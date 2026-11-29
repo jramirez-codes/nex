@@ -70,7 +70,7 @@ pub(super) struct Card {
     /// Each member's, in `group.members`' order.
     pub(super) members: Vec<MemberText>,
     /// Each member's connector ([`Group::branches`]).
-    pub(super) branches: Vec<Option<Branch>>,
+    pub(super) branches: Vec<Branch>,
     /// A pipeline's own card: how its stages stand (`None` before it has any).
     pub(super) pipeline: Option<PipelineState>,
     pub(super) nested: Vec<Nested>,

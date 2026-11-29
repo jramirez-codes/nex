@@ -11,8 +11,11 @@
 //! inset list inside the card, like a grouped table. Opening is the card growing: its rows are
 //! uncovered as it does, and the capsules fade as the list comes in. A helper goes by a tag
 //! ([`member_tag`](text::member_tag): `Build-01`): its word on its capsule, the whole tag in a small capsule
-//! leading its row, before the task its terminal's title says it's on. A pipeline's stages
-//! hang off it by a tree connector each (`icons::icon_branch`), a step further in.
+//! leading its row, before the task its terminal's title says it's on. Every row hangs off the
+//! agent that started it (the card's lead at the top) by a tree connector
+//! (`icons::icon_branch`), a step further in, with the lines of its ancestors running on
+//! past it ([`Group::branches`](crate::agents::group::Group::branches)): one tree whatever
+//! kind each is, so a pipeline a stage ran reads as a top-level one, one level in.
 //!
 //! A card whose agent is on screen says so (`viewing`): a "Viewing" pill left of its status
 //! and a soft accent ring, fuller (with a glow) for the agent in the focused pane than for
@@ -33,8 +36,8 @@
 //! slide under it to make room) and its capsule slides along the strip. Clicks go where a
 //! row is drawn; the keys go by the slots the rows are headed for.
 //! A closed card's capsules open it, but a sub-agent's, which opens its tab (the one
-//! following its transcript) like its row. A team's sub-agents are drawn as a pipeline's
-//! stages are: each hangs off its agent by a connector, tagged by its type, over its folder.
+//! following its transcript) like its row. A sub-agent's row is tagged by its type, over its
+//! folder.
 //!
 //! Pressing and holding a card or a helper row (or right-clicking it) scrolls what's cut off
 //! of its lines into view until it's let go (`reveal`), without opening its agent.
@@ -64,7 +67,7 @@ use crate::agents::model::{Agent, Agents, Status, Viewing};
 use crate::agents::motion::{Motion, TeamMotion};
 use crate::agents::view::card::{Card, Cards, Header};
 use crate::agents::view::layout::{
-    Layout, capsule_layout, chevron_hit, layout, list_rect, row_depth, row_rect, row_text_x, shown_members, team_height,
+    Layout, capsule_layout, chevron_hit, indent_cap, layout, list_rect, row_level, row_rect, row_text_x, shown_members, team_height,
 };
 use crate::agents::view::paint::{
     Look, TileLook, agent_header, border_for, branch_lines, card_body, empty_state, helper_row, host_notes, member_glyph, needs_you_tint,
@@ -113,6 +116,9 @@ const ROW_H: f32 = 46.0;
 const INDENT_STEP: f32 = 22.0;
 const LIST_INSET: f32 = 12.0;
 const MORE_H: f32 = 34.0;
+/// An open team's list at least this wide indents five levels of helpers, a narrower one
+/// (a phone's) three ([`layout::indent_cap`]).
+const WIDE_LIST: f32 = 520.0;
 /// Helpers listed before "Show all".
 const ROWS_SHOWN: usize = 6;
 
@@ -701,6 +707,7 @@ impl AgentsPane {
         let key = g.key();
         let now = f.time;
         let rows = shown_members(g, all);
+        let cap = indent_cap(list.width());
         let slots: Vec<(&Member, &str, f32)> =
             rows.iter().zip(&card.members).enumerate().map(|(i, (m, t))| (m, t.tag.as_str(), i as f32 * ROW_H)).collect();
         inside.update_rows(now, slide, &slots);
@@ -733,7 +740,7 @@ impl AgentsPane {
             if i + 1 < rows.len() || g.members.len() > rows.len() {
                 let y = list.top() + (i + 1) as f32 * ROW_H;
                 p.line_segment(
-                    [Pos2::new(row_text_x(list.left(), row_depth(g, m)), y), Pos2::new(list.right(), y)],
+                    [Pos2::new(row_text_x(list.left(), row_level(m, cap)), y), Pos2::new(list.right(), y)],
                     Stroke::new(1.0_f32, white_alpha(10)),
                 );
             }
@@ -793,7 +800,7 @@ impl AgentsPane {
                 Some(i) => std::borrow::Cow::Borrowed(card.members[i].detail.as_str()),
                 None => std::borrow::Cow::Owned(member_detail(&m.member.agent)),
             };
-            let shifted = helper_row(f, &rp, row, &m.member, row_depth(g, &m.member), (&m.tag, &detail), seen, glyph, held);
+            let shifted = helper_row(f, &rp, row, &m.member, row_level(&m.member, cap), (&m.tag, &detail), seen, glyph, held);
             self.shifted(Held::Row(id), shifted);
         }
         if g.members.len() > ROWS_SHOWN {

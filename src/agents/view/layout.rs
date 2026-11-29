@@ -11,7 +11,7 @@ use egui::{Pos2, Rect, Vec2};
 use crate::agents::group::{Branch, Group, Member, Step, same_step};
 use crate::agents::model::Status;
 use crate::agents::view::{
-    CARD_H, GAP, INDENT_STEP, LIST_INSET, MAX_COLUMNS, MIN_CARD_W, MORE_H, MORE_W, ROW_H, ROWS_SHOWN, SECTION_H, SIDE, STRIP_H, TITLE_Y,
+    CARD_H, GAP, INDENT_STEP, LIST_INSET, MAX_COLUMNS, MIN_CARD_W, MORE_H, MORE_W, ROW_H, ROWS_SHOWN, SECTION_H, SIDE, STRIP_H, TITLE_Y, WIDE_LIST,
 };
 use crate::layout::PaneId;
 
@@ -172,58 +172,73 @@ pub(super) fn capsule_layout(steps: &[Step], widths: &[f32], strip_w: f32) -> Ca
 }
 
 /// Where a helper row's text starts, for a row whose left edge is `left`: after its tile,
-/// indented for a helper's own helpers.
-pub(super) fn row_text_x(left: f32, depth: usize) -> f32 {
-    left + 12.0 + row_indent(depth) + 26.0 + 10.0
+/// `level` steps in ([`row_level`]).
+pub(super) fn row_text_x(left: f32, level: usize) -> f32 {
+    left + 12.0 + row_indent(level) + 26.0 + 10.0
 }
 
-/// How far a row at `depth` ([`row_depth`]) has its tile in: a step a level, so a child's
-/// tile starts a little right of its parent's centre, room for the connector's arm.
-pub(super) fn row_indent(depth: usize) -> f32 {
-    INDENT_STEP * (depth.saturating_sub(1).min(3)) as f32
+/// How far a row `level` steps in has its tile in: a step a level, so a child's tile starts
+/// a little right of its parent's centre, room for the connector's arm.
+pub(super) fn row_indent(level: usize) -> f32 {
+    INDENT_STEP * level as f32
 }
 
-/// How far in member `m` of `g`'s list sits: its depth, one more in a pipeline's card,
-/// whose stages hang off the card's own (unlisted) row by a connector, and one more for a
-/// sub-agent of a team's lead, which hangs off it the same way.
-pub(super) fn row_depth(g: &Group, m: &Member) -> usize {
-    m.depth + (g.is_pipeline() || (m.depth == 1 && m.agent.team.sub)) as usize
+/// How many levels a list `list_w` wide indents before deeper rows line up with the
+/// deepest: five where there's room, three in a phone-narrow card.
+pub(super) fn indent_cap(list_w: f32) -> usize {
+    if list_w >= WIDE_LIST { 5 } else { 3 }
 }
 
-/// Where the connectors to `g`'s stages go in its list `list` (its first `shown` rows; its
-/// `branches` are [`Group::branches`], worked out once per list): for
-/// each, its [`icons::icon_branch`](crate::ui::icons::icon_branch) slot, from its pipeline's tile centre to just short of the
-/// stage's tile, plus the line's lead-in from a nested pipeline's tile to its first stage and
-/// its run past a stage's own helpers to the next stage (zero-width slots). By slot, so they
-/// stay while rows glide.
-pub(super) fn branch_slots(list: Rect, g: &Group, branches: &[Option<Branch>], shown: usize) -> Vec<(Rect, bool)> {
-    let tile_left = |m: &Member| list.left() + 12.0 + row_indent(row_depth(g, m));
+/// How many steps in member `m`'s row sits: every member hangs off its parent (the card's
+/// own, unlisted row at depth 1) one step further in, up to `cap` steps.
+pub(super) fn row_level(m: &Member, cap: usize) -> usize {
+    m.depth.min(cap)
+}
+
+/// Where the connectors in `g`'s list `list` go (its first `shown` rows; `branches` are
+/// [`Group::branches`], worked out once per list), as [`icons::icon_branch`](crate::ui::icons::icon_branch)
+/// slots (`true`: it ends there, an L) and zero-width runs of plain line. For each row: its
+/// own ├ or └, from the column one step left of its tile (its parent's tile centre) to just
+/// short of its tile; a run through it for each ancestor's line that carries on past it;
+/// and, when the next row is its child, the lead-in from just under its tile down to it. By
+/// slot, so they stay while rows glide.
+pub(super) fn branch_slots(list: Rect, g: &Group, branches: &[Branch], shown: usize) -> Vec<(Rect, bool)> {
+    let cap = indent_cap(list.width());
+    // The line for the children of a row `level` steps in comes down its tile's centre.
+    let column = |level: usize| list.left() + 12.0 + row_indent(level) + 13.0;
     let slot_top = |i: usize| list.top() + i as f32 * ROW_H;
+    let shown = shown.min(branches.len());
     let mut out = Vec::new();
-    for (i, b) in branches.iter().enumerate().take(shown) {
-        let Some(b) = *b else { continue };
-        let m = &g.members[i];
-        let x = b.parent.map_or(list.left() + 12.0, |j| tile_left(&g.members[j])) + 13.0;
-        let right = tile_left(m) - 3.0;
-        if right <= x {
-            continue; // As deep as rows go: no room for an arm.
-        }
-        let row = Rect::from_min_max(Pos2::new(x, slot_top(i)), Pos2::new(right, slot_top(i + 1)));
-        // A nested pipeline's first stage: down from just under the pipeline's tile. (The
-        // card's own comes down from the list's top: [`branch_lines`] clips it there.)
-        if let Some(j) = b.parent
-            && j + 1 == i
-        {
-            let top = slot_top(i) - (ROW_H / 2.0 - 13.0) + 3.0;
-            out.push((Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, row.top())), false));
-        }
-        out.push((row, b.last));
-        if !b.last {
-            // On past this stage's own helpers to the next stage.
-            let past = g.members[i + 1..].iter().take_while(|n| n.depth > m.depth).count().min(shown.saturating_sub(i + 1));
-            if past > 0 {
-                out.push((Rect::from_min_max(Pos2::new(x, slot_top(i + 1)), Pos2::new(x, slot_top(i + 1 + past))), false));
+    for (i, (m, b)) in g.members.iter().zip(branches).enumerate().take(shown) {
+        let level = row_level(m, cap);
+        // Its own column; past the cap rows stop indenting and hang off the deepest one.
+        let own = level - 1;
+        let (top, bottom) = (slot_top(i), slot_top(i + 1));
+        // The ancestors' lines that carry on past it, each in its level's column; those
+        // that have run into the cap's columns merge (and one in its own makes it a ├).
+        let mut tee = !b.last;
+        let mut runs: Vec<usize> = Vec::new();
+        for (d, _) in b.guides.iter().enumerate().filter(|(_, g)| **g) {
+            // Level `d`'s line: the one the ancestor at depth `d + 1` hangs off.
+            match d.min(cap - 1) {
+                c if c == own => tee = true,
+                c if c < own && !runs.contains(&c) => runs.push(c),
+                _ => {}
             }
+        }
+        // A capped row whose child follows in the same column: the line goes on to it.
+        let next_level = (i + 1 < shown).then(|| &g.members[i + 1]).filter(|n| n.depth == m.depth + 1).map(|n| row_level(n, cap));
+        if next_level == Some(level) {
+            tee = true;
+        }
+        for c in runs {
+            out.push((Rect::from_min_max(Pos2::new(column(c), top), Pos2::new(column(c), bottom)), false));
+        }
+        out.push((Rect::from_min_max(Pos2::new(column(own), top), Pos2::new(list.left() + 12.0 + row_indent(level) - 3.0, bottom)), !tee));
+        if next_level == Some(level + 1) {
+            // Down from just under its tile to its first child's row.
+            let x = column(level);
+            out.push((Rect::from_min_max(Pos2::new(x, top + ROW_H / 2.0 + 13.0 + 3.0), Pos2::new(x, bottom)), false));
         }
     }
     out

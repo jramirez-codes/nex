@@ -16,6 +16,13 @@ All notable changes to nex are documented here. The format follows
   on the PR. PRs that are large or touch dependencies, CI, release files, formats, auth or
   UI it couldn't see are approved with a `needs-human` label and left for you to merge.
 
+- An open team card on the Agents pane draws its whole tree: every agent hangs off the one
+  that started it by a `├` or `└` connector, with `│` lines carrying on past deeper rows, at
+  every depth and whatever kind each is (a helper, a sub-agent, a pipeline or its stages).
+  Before, only a pipeline's stages and a lead's sub-agents had connectors. A pipeline a stage
+  ran nests under it like a top-level one, one step in. Rows indent up to five levels (three
+  in a phone-narrow card); deeper ones line up with the deepest and keep their connector.
+
 - Holding a long pane title or an Agents pane card to read it starts scrolling sooner: the
   hold takes after a third of a second (it waited out egui's 0.8 s long press before), and
   the line sets off at once instead of pausing and creeping first. It still pauses at the
