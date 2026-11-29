@@ -259,7 +259,7 @@ pub(super) fn chevron(p: &Painter, at: Pos2, open: f32, color: Color32) {
 /// only runs on (a zero-width slot), both on the pixel grid so the pieces of one line stack
 /// into a single column. A quiet hairline, a step over the separators, starting a little
 /// below the list's top.
-pub(super) fn branch_lines(p: &Painter, list: Rect, g: &Group, branches: &[Option<Branch>], shown: usize) {
+pub(super) fn branch_lines(p: &Painter, list: Rect, g: &Group, branches: &[Branch], shown: usize) {
     let c = white_alpha(22);
     let p = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(list.min + Vec2::new(0.0, 6.0), list.max)));
     for (r, last) in branch_slots(list, g, branches, shown) {
@@ -282,7 +282,7 @@ pub(super) fn helper_row(
     p: &Painter,
     row: Rect,
     m: &Member,
-    depth: usize,
+    level: usize,
     (tag, detail): (&str, &str),
     seen: (f32, f32),
     (tick, tile_look): (f32, Option<TileLook>),
@@ -290,9 +290,9 @@ pub(super) fn helper_row(
 ) -> f32 {
     let c = f.c;
     let a = &m.agent;
-    let tile = Rect::from_center_size(Pos2::new(row.left() + 12.0 + row_indent(depth) + 13.0, row.center().y), Vec2::splat(26.0));
+    let tile = Rect::from_center_size(Pos2::new(row.left() + 12.0 + row_indent(level) + 13.0, row.center().y), Vec2::splat(26.0));
     pipeline_tile(f, p, tile, a, tile_look.as_ref());
-    let x = row_text_x(row.left(), depth);
+    let x = row_text_x(row.left(), level);
 
     let color = status_color(a.status, c);
     let since = elapsed(f.now.saturating_duration_since(a.since));
