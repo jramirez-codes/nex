@@ -709,8 +709,12 @@ impl AgentsPane {
         let now = f.time;
         let rows = shown_members(g, all);
         let cap = indent_cap(list.width());
-        let slots: Vec<(&Member, &str, f32)> =
-            rows.iter().zip(&card.members).enumerate().map(|(i, (m, t))| (m, t.tag.as_str(), i as f32 * ROW_H)).collect();
+        let slots: Vec<(&Member, &str, f32, usize)> = rows
+            .iter()
+            .zip(&card.members)
+            .enumerate()
+            .map(|(i, (m, t))| (m, t.tag.as_str(), i as f32 * ROW_H, row_level(&card.branches[i], cap)))
+            .collect();
         inside.update_rows(now, slide, &slots);
         // Each row's "Viewing" mark fades in and out with its helper on screen.
         for m in inside.rows.values_mut() {
@@ -801,9 +805,8 @@ impl AgentsPane {
                 Some(i) => std::borrow::Cow::Borrowed(card.members[i].detail.as_str()),
                 None => std::borrow::Cow::Owned(member_detail(&m.member.agent)),
             };
-            // A row fading out keeps the level it had (near enough: its depth's).
-            let level = card.member_index(id).map_or(m.member.depth.saturating_sub(1).min(cap), |i| row_level(&card.branches[i], cap));
-            let shifted = helper_row(f, &rp, row, &m.member, level, (&m.tag, &detail), seen, glyph, held);
+            // At the level it was last listed at, so one fading out stays where it was.
+            let shifted = helper_row(f, &rp, row, &m.member, m.level, (&m.tag, &detail), seen, glyph, held);
             self.shifted(Held::Row(id), shifted);
         }
         if g.members.len() > ROWS_SHOWN {

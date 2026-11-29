@@ -1340,3 +1340,30 @@ fn a_right_click_reveals_a_helper_rows_cut_off_task_until_the_next_press() {
     assert_eq!(pane.view.reveal, None);
     assert_eq!(pane.requests, vec![super::super::Request::Focus(2)]);
 }
+
+/// A sub-agent that's gone fades out where it was drawn, one step in off its agent, not a
+/// step left of it: its row keeps the level it was last listed at.
+#[test]
+fn a_row_fading_out_keeps_its_level() {
+    let ctx = egui::Context::default();
+    crate::render::fonts::install(&ctx, &crate::config::Config::default());
+    crate::ui::glide::set_animations(&ctx, true);
+    let sub = |pane| Agent { team: Team { sub: true, ..agent(pane, Some(1)).team }, ..agent(pane, Some(1)) };
+    let mut list = Agents::new(vec![agent(1, None), agent(2, Some(1)), sub(3)]);
+    let mut pane = AgentsPane::new();
+    let mut time = 0.0;
+    frame(&ctx, &mut pane, &list, &mut time, vec![]);
+    pane.expanded.insert(1, false);
+    for _ in 0..14 {
+        frame(&ctx, &mut pane, &list, &mut time, vec![]);
+    }
+    let level = |pane: &AgentsPane, p: PaneId| pane.view.motion.teams[&1].rows[&p].level;
+    assert_eq!((level(&pane, 2), level(&pane, 3)), (0, 1), "a plain helper flush, the sub-agent a step in");
+
+    // The sub-agent is gone: its row fades at the level it had.
+    list = Agents::new(vec![agent(1, None), agent(2, Some(1))]);
+    frame(&ctx, &mut pane, &list, &mut time, vec![]);
+    let row = &pane.view.motion.teams[&1].rows[&3];
+    assert!(row.leaving);
+    assert_eq!(row.level, 1);
+}
