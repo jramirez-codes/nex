@@ -333,6 +333,9 @@ impl SectionMotion {
 pub struct RowMotion {
     pub member: Member,
     pub tag: String,
+    /// How many steps in its row was last drawn ([`Branch::level`](crate::agents::group::Branch::level),
+    /// capped): kept while it fades out, when its card no longer says.
+    pub level: usize,
     /// Its top, from the top of the list.
     pub y: Tween<f32>,
     pub opacity: Tween<f32>,
@@ -349,10 +352,11 @@ pub struct RowMotion {
 }
 
 impl RowMotion {
-    fn new(member: Member, tag: &str, y: f32) -> Self {
+    fn new(member: Member, tag: &str, y: f32, level: usize) -> Self {
         RowMotion {
             member,
             tag: tag.to_string(),
+            level,
             y: Tween::new(y, MOVE, ease_in_out),
             opacity: Tween::new(0.0, FADE, ease_out),
             seen: SeenFade::default(),
@@ -414,10 +418,11 @@ impl TeamMotion {
     /// the top of the list) for its slot. New ones fade in where they belong, ones no
     /// longer listed fade out where they were. `animate` false, or a list that has just
     /// opened, puts them in place.
-    pub fn update_rows(&mut self, now: f64, animate: bool, rows: &[(&Member, &str, f32)]) {
+    pub fn update_rows(&mut self, now: f64, animate: bool, rows: &[(&Member, &str, f32, usize)]) {
         let animate = animate && !self.rows.is_empty();
-        for &(member, tag, y) in rows {
-            let r = self.rows.entry(member.agent.pane).or_insert_with(|| RowMotion::new(member.clone(), tag, y));
+        for &(member, tag, y, level) in rows {
+            let r = self.rows.entry(member.agent.pane).or_insert_with(|| RowMotion::new(member.clone(), tag, y, level));
+            r.level = level;
             // A new status is what moves a row; a settled one only pushed along by the
             // others slides under it.
             if !animate {
@@ -852,8 +857,8 @@ mod tests {
     const ROW: f32 = 46.0;
 
     /// `members` as an open list's rows, one slot each from the top.
-    fn slots(members: &[Member]) -> Vec<(&Member, &str, f32)> {
-        members.iter().enumerate().map(|(i, m)| (m, "Build-01", i as f32 * ROW)).collect()
+    fn slots(members: &[Member]) -> Vec<(&Member, &str, f32, usize)> {
+        members.iter().enumerate().map(|(i, m)| (m, "Build-01", i as f32 * ROW, 1)).collect()
     }
 
     #[test]

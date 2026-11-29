@@ -189,56 +189,91 @@ pub(super) fn indent_cap(list_w: f32) -> usize {
     if list_w >= WIDE_LIST { 5 } else { 3 }
 }
 
-/// How many steps in member `m`'s row sits: every member hangs off its parent (the card's
-/// own, unlisted row at depth 1) one step further in, up to `cap` steps.
-pub(super) fn row_level(m: &Member, cap: usize) -> usize {
-    m.depth.min(cap)
+/// How many steps in a row sits, its [`Branch::level`] up to `cap` steps.
+pub(super) fn row_level(b: &Branch, cap: usize) -> usize {
+    b.level.min(cap)
 }
 
-/// Where the connectors in `g`'s list `list` go (its first `shown` rows; `branches` are
+/// Where the connectors in a list `list` go (its first `shown` rows; `branches` are its
 /// [`Group::branches`], worked out once per list), as [`icons::icon_branch`](crate::ui::icons::icon_branch)
-/// slots (`true`: it ends there, an L) and zero-width runs of plain line. For each row: its
-/// own ├ or └, from the column one step left of its tile (its parent's tile centre) to just
-/// short of its tile; a run through it for each ancestor's line that carries on past it;
-/// and, when the next row is its child, the lead-in from just under its tile down to it. By
-/// slot, so they stay while rows glide.
-pub(super) fn branch_slots(list: Rect, g: &Group, branches: &[Branch], shown: usize) -> Vec<(Rect, bool)> {
+/// slots (`true`: it ends there, an L) and zero-width runs of plain line. A connected row
+/// has its own ├ or └, from the column one step left of its tile to just short of its tile.
+/// Each parent's line comes down that column: from just under its tile (from its row's
+/// middle when the cap has it beside the column, or from its first child's row for the
+/// card's lead) to its last connected child, running through the rows between, around a
+/// tile that sits on it (a pipeline at its agent's level). Lines that meet in one column
+/// merge. By slot, so they stay while rows glide.
+pub(super) fn branch_slots(list: Rect, branches: &[Branch], shown: usize) -> Vec<(Rect, bool)> {
     let cap = indent_cap(list.width());
     // The line for the children of a row `level` steps in comes down its tile's centre.
     let column = |level: usize| list.left() + 12.0 + row_indent(level) + 13.0;
     let slot_top = |i: usize| list.top() + i as f32 * ROW_H;
     let shown = shown.min(branches.len());
+    let level = |i: usize| row_level(&branches[i], cap);
+    // Per row: the columns lines run through it in, and the one a line leaves it down by.
+    let mut through: Vec<Vec<usize>> = vec![Vec::new(); shown];
+    let mut lead_in: Vec<Option<usize>> = vec![None; shown];
+    let mut parents: Vec<Option<usize>> = branches.iter().filter(|b| b.linked).map(|b| b.parent).collect();
+    parents.sort();
+    parents.dedup();
+    for p in parents {
+        let kids: Vec<usize> = (0..branches.len()).filter(|&i| branches[i].linked && branches[i].parent == p).collect();
+        let (Some(&first), Some(&last)) = (kids.first(), kids.last()) else { continue };
+        let col = level(first) - 1;
+        let start = match p {
+            None => first,
+            Some(j) => {
+                if first < shown {
+                    lead_in[j] = Some(col);
+                }
+                j + 1
+            }
+        };
+        for r in (start..=last).take_while(|&r| r < shown).filter(|r| !kids.contains(r)) {
+            through[r].push(col);
+        }
+    }
     let mut out = Vec::new();
-    for (i, (m, b)) in g.members.iter().zip(branches).enumerate().take(shown) {
-        let level = row_level(m, cap);
-        // Its own column; past the cap rows stop indenting and hang off the deepest one.
-        let own = level - 1;
+    for (i, b) in branches.iter().enumerate().take(shown) {
         let (top, bottom) = (slot_top(i), slot_top(i + 1));
-        // The ancestors' lines that carry on past it, each in its level's column; those
-        // that have run into the cap's columns merge (and one in its own makes it a ├).
-        let mut tee = !b.last;
-        let mut runs: Vec<usize> = Vec::new();
-        for (d, _) in b.guides.iter().enumerate().filter(|(_, g)| **g) {
-            // Level `d`'s line: the one the ancestor at depth `d + 1` hangs off.
-            match d.min(cap - 1) {
-                c if c == own => tee = true,
-                c if c < own && !runs.contains(&c) => runs.push(c),
-                _ => {}
+        let mid = top + ROW_H / 2.0;
+        let own = b.linked.then(|| level(i) - 1);
+        let mut last = b.last;
+        let mut cols = std::mem::take(&mut through[i]);
+        cols.sort_unstable();
+        cols.dedup();
+        // A line through its own column makes its connector a ├.
+        if let Some(c) = own
+            && let Some(k) = cols.iter().position(|&x| x == c)
+        {
+            cols.remove(k);
+            last = false;
+        }
+        for &c in &cols {
+            let x = column(c);
+            if c == level(i) {
+                // Its tile is on the line: around it.
+                out.push((Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, mid - 13.0 - 3.0)), false));
+                out.push((Rect::from_min_max(Pos2::new(x, mid + 13.0 + 3.0), Pos2::new(x, bottom)), false));
+            } else {
+                out.push((Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)), false));
             }
         }
-        // A capped row whose child follows in the same column: the line goes on to it.
-        let next_level = (i + 1 < shown).then(|| &g.members[i + 1]).filter(|n| n.depth == m.depth + 1).map(|n| row_level(n, cap));
-        if next_level == Some(level) {
-            tee = true;
+        if let Some(c) = own {
+            out.push((Rect::from_min_max(Pos2::new(column(c), top), Pos2::new(list.left() + 12.0 + row_indent(level(i)) - 3.0, bottom)), last));
         }
-        for c in runs {
-            out.push((Rect::from_min_max(Pos2::new(column(c), top), Pos2::new(column(c), bottom)), false));
-        }
-        out.push((Rect::from_min_max(Pos2::new(column(own), top), Pos2::new(list.left() + 12.0 + row_indent(level) - 3.0, bottom)), !tee));
-        if next_level == Some(level + 1) {
-            // Down from just under its tile to its first child's row.
-            let x = column(level);
-            out.push((Rect::from_min_max(Pos2::new(x, top + ROW_H / 2.0 + 13.0 + 3.0), Pos2::new(x, bottom)), false));
+        match lead_in[i] {
+            // Capped beside its children: its own connector carries the line on.
+            Some(c) if Some(c) == own => {
+                if let Some(slot) = out.last_mut() {
+                    slot.1 = false;
+                }
+            }
+            Some(c) if !cols.contains(&c) => {
+                let from = if c == level(i) { mid + 13.0 + 3.0 } else { mid };
+                out.push((Rect::from_min_max(Pos2::new(column(c), from), Pos2::new(column(c), bottom)), false));
+            }
+            _ => {}
         }
     }
     out
