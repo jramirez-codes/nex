@@ -11,11 +11,12 @@
 //! inset list inside the card, like a grouped table. Opening is the card growing: its rows are
 //! uncovered as it does, and the capsules fade as the list comes in. A helper goes by a tag
 //! ([`member_tag`](text::member_tag): `Build-01`): its word on its capsule, the whole tag in a small capsule
-//! leading its row, before the task its terminal's title says it's on. Every row hangs off the
-//! agent that started it (the card's lead at the top) by a tree connector
-//! (`icons::icon_branch`), a step further in, with the lines of its ancestors running on
-//! past it ([`Group::branches`](crate::agents::group::Group::branches)): one tree whatever
-//! kind each is, so a pipeline a stage ran reads as a top-level one, one level in.
+//! leading its row, before the task its terminal's title says it's on. A pipeline's stages
+//! and an agent's sub-agents hang off it by a tree connector each (`icons::icon_branch`), a
+//! step further in, as does a pipeline a stage ran; a pipeline an agent ran sits at the
+//! agent's level with no connector of its own, and plain helpers have none
+//! ([`Group::branches`](crate::agents::group::Group::branches)), so a narrow list keeps its
+//! width for the rows.
 //!
 //! A card whose agent is on screen says so (`viewing`): a "Viewing" pill left of its status
 //! and a soft accent ring, fuller (with a glow) for the agent in the focused pane than for
@@ -736,16 +737,16 @@ impl AgentsPane {
         }
 
         // The hairlines stay where the slots are, each starting at its slot's text.
-        for (i, m) in rows.iter().enumerate() {
+        for i in 0..rows.len() {
             if i + 1 < rows.len() || g.members.len() > rows.len() {
                 let y = list.top() + (i + 1) as f32 * ROW_H;
                 p.line_segment(
-                    [Pos2::new(row_text_x(list.left(), row_level(m, cap)), y), Pos2::new(list.right(), y)],
+                    [Pos2::new(row_text_x(list.left(), row_level(&card.branches[i], cap)), y), Pos2::new(list.right(), y)],
                     Stroke::new(1.0_f32, white_alpha(10)),
                 );
             }
         }
-        branch_lines(p, list, g, &card.branches, rows.len());
+        branch_lines(p, list, &card.branches, rows.len());
 
         // Settled rows first, then the ones making room, then the ones whose helper changed
         // state (the latest on top), each on a backing so it reads as it passes over.
@@ -800,7 +801,9 @@ impl AgentsPane {
                 Some(i) => std::borrow::Cow::Borrowed(card.members[i].detail.as_str()),
                 None => std::borrow::Cow::Owned(member_detail(&m.member.agent)),
             };
-            let shifted = helper_row(f, &rp, row, &m.member, row_level(&m.member, cap), (&m.tag, &detail), seen, glyph, held);
+            // A row fading out keeps the level it had (near enough: its depth's).
+            let level = card.member_index(id).map_or(m.member.depth.saturating_sub(1).min(cap), |i| row_level(&card.branches[i], cap));
+            let shifted = helper_row(f, &rp, row, &m.member, level, (&m.tag, &detail), seen, glyph, held);
             self.shifted(Held::Row(id), shifted);
         }
         if g.members.len() > ROWS_SHOWN {

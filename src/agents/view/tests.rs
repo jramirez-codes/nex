@@ -41,7 +41,8 @@ fn a_pipelines_stages_hang_off_it_by_one_connector_each() {
     let sub = |pane, parent| Agent { team: Team { sub: true, ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
     let teams = groups(&Agents::new(vec![pipe, stage(2), sub(4, 2), stage(3)]));
     let g = &teams[0];
-    assert_eq!(g.members.iter().map(|m| (m.agent.pane, row_level(m, 5))).collect::<Vec<_>>(), [(2, 1), (4, 2), (3, 1)]);
+    let levels = |cap| g.branches().iter().map(|b| row_level(b, cap)).collect::<Vec<_>>();
+    assert_eq!(levels(5), [1, 2, 1]);
 
     let list = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(600.0, 3.0 * ROW_H));
     let column = |level: usize| list.left() + 12.0 + row_indent(level) + 13.0;
@@ -53,15 +54,12 @@ fn a_pipelines_stages_hang_off_it_by_one_connector_each() {
     let run = |x: f32, top: f32, bottom: f32| Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom));
     let lead_in = run(column(1), ROW_H / 2.0 + 16.0, ROW_H);
     let past = run(column(0), ROW_H, 2.0 * ROW_H);
-    assert_eq!(
-        branch_slots(list, g, &g.branches(), 3),
-        [(slot(0, 1), false), (lead_in, false), (past, false), (slot(1, 2), true), (slot(2, 1), true)]
-    );
+    assert_eq!(branch_slots(list, &g.branches(), 3), [(slot(0, 1), false), (lead_in, false), (past, false), (slot(1, 2), true), (slot(2, 1), true)]);
     // The separators clear the lines: each starts at its row's text, right of its column.
-    assert!(g.members.iter().all(|m| row_text_x(list.left(), row_level(m, 5)) > column(row_level(m, 5) - 1)));
+    assert!(levels(5).iter().all(|&l| row_text_x(list.left(), l) > column(l - 1)));
 
     // Cut off after the first stage: its line still runs on, out of the list.
-    assert_eq!(branch_slots(list, g, &g.branches(), 1), [(slot(0, 1), false)]);
+    assert_eq!(branch_slots(list, &g.branches(), 1), [(slot(0, 1), false)]);
 }
 
 /// A pipeline nested in a pipeline, its list at a fractional place and any scale: every
@@ -80,7 +78,7 @@ fn a_connector_lines_pieces_stack_into_one_pixel_column_at_every_depth() {
             let list = Rect::from_min_size(origin, Vec2::new(600.0, 7.0 * ROW_H));
             // Each slot's vertical piece, by the column its slot is at.
             let mut columns: Vec<(f32, Vec<Rect>)> = Vec::new();
-            for (r, last) in branch_slots(list, g, &g.branches(), 7) {
+            for (r, last) in branch_slots(list, &g.branches(), 7) {
                 let stem =
                     if r.width() > 0.0 { icons::branch_geometry(r, last, ppp).stem } else { icons::branch_stem(r.left(), r.top(), r.bottom(), ppp) };
                 match columns.iter_mut().find(|(x, _)| *x == r.left()) {
@@ -103,8 +101,10 @@ fn a_connector_lines_pieces_stack_into_one_pixel_column_at_every_depth() {
     }
 }
 
-/// The lines a list draws, at three levels, with pipelines, stages, helpers and sub-agents
-/// mixed: each row's own piece and the runs through it, as an outline's text.
+/// The lines a list draws in an agent's card with pipelines, stages, helpers and sub-agents
+/// mixed: the pipeline the agent ran sits at its level with no connector, its stages hang
+/// off it (the line leaving from under its tile), a stage's sub-agent off the stage, and a
+/// plain helper has none. Each row's own piece and the runs through it, as an outline's text.
 #[test]
 fn a_mixed_tree_draws_its_lines_at_every_depth() {
     let stage = |pane, parent| Agent { team: Team { role: Some(format!("s{pane}")), ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
@@ -125,7 +125,7 @@ fn a_mixed_tree_draws_its_lines_at_every_depth() {
     // Per row: each piece's column, `├`/`└` for its own and `│` for a run through it
     // (lead-ins, which start under the tile, as `╷`).
     let mut rows = vec![String::new(); 6];
-    for (r, last) in branch_slots(list, g, &g.branches(), 6) {
+    for (r, last) in branch_slots(list, &g.branches(), 6) {
         let i = (r.top() / ROW_H).floor() as usize;
         let glyph = match (r.width() > 0.0, last, r.top() > i as f32 * ROW_H) {
             (true, true, _) => '└',
@@ -137,23 +137,44 @@ fn a_mixed_tree_draws_its_lines_at_every_depth() {
     }
     let panes: Vec<PaneId> = g.members.iter().map(|m| m.agent.pane).collect();
     assert_eq!(panes, [2, 3, 4, 5, 6, 7]);
-    assert_eq!(rows, ["0├ 1╷ ", "0│ 1├ 2╷ ", "0│ 1│ 2├ ", "0│ 1│ 2└ ", "0│ 1└ ", "0└ "]);
+    assert_eq!(g.branches().iter().map(|b| row_level(b, 3)).collect::<Vec<_>>(), [0, 1, 2, 2, 1, 1]);
+    assert_eq!(rows, ["0╷ ", "0├ 1╷ ", "0│ 1└ ", "0│ ", "0└ ", "0└ "]);
+}
+
+/// The card's lead's own line, past a pipeline it ran that sits on it: around the
+/// pipeline's tile, never through it, and on to the sub-agent after it.
+#[test]
+fn a_leads_line_goes_round_a_pipeline_sitting_on_it() {
+    let sub = |pane, parent| Agent { team: Team { sub: true, ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
+    let working = |a: Agent| Agent { status: Status::Working, ..a };
+    let agents = vec![agent(1, None), working(sub(2, 1)), working(Agent { kind: AgentKind::Pipeline, ..agent(3, Some(1)) }), sub(4, 1)];
+    let teams = groups(&Agents::new(agents));
+    let g = &teams[0];
+    assert_eq!(g.members.iter().map(|m| m.agent.pane).collect::<Vec<_>>(), [2, 3, 4]);
+    let list = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 3.0 * ROW_H));
+    let x = 12.0 + 13.0;
+    let mid = ROW_H + ROW_H / 2.0;
+    let run = |top: f32, bottom: f32| (Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)), false);
+    let slots = branch_slots(list, &g.branches(), 3);
+    assert_eq!(slots[1..3], [run(ROW_H, mid - 16.0), run(mid + 16.0, 2.0 * ROW_H)]);
+    assert_eq!((slots[0].1, slots[3].1, slots.len()), (false, true, 4), "├ then └");
 }
 
 /// Past the levels it indents (three in a phone-narrow list), a row lines up with the
 /// deepest and hangs off that level's column: the line runs on into it, never through a tile.
 #[test]
 fn rows_deeper_than_the_cap_line_up_and_keep_their_connector() {
-    let chain: Vec<Agent> = (1..=6).map(|p| agent(p, (p > 1).then(|| p - 1))).collect();
+    let chain: Vec<Agent> = (1..=6).map(|p| Agent { team: Team { sub: p > 1, ..agent(p, (p > 1).then(|| p - 1)).team }, ..agent(p, None) }).collect();
     let teams = groups(&Agents::new(chain));
     let g = &teams[0];
     assert_eq!((indent_cap(360.0), indent_cap(700.0)), (3, 5));
     let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 5.0 * ROW_H));
-    assert_eq!(g.members.iter().map(|m| row_level(m, 3)).collect::<Vec<_>>(), [1, 2, 3, 3, 3]);
+    let branches = g.branches();
+    assert_eq!(branches.iter().map(|b| row_level(b, 3)).collect::<Vec<_>>(), [1, 2, 3, 3, 3]);
     let tile_left = |level: usize| 12.0 + row_indent(level);
-    for (r, _) in branch_slots(narrow, g, &g.branches(), 5) {
+    for (r, _) in branch_slots(narrow, &g.branches(), 5) {
         let i = (r.top() / ROW_H).floor() as usize;
-        let level = row_level(&g.members[i], 3);
+        let level = row_level(&branches[i], 3);
         // Nothing runs through a row's tile (a lead-in starts under it).
         let tile_y = (i as f32 * ROW_H + ROW_H / 2.0 - 13.0, i as f32 * ROW_H + ROW_H / 2.0 + 13.0);
         let beside = r.left() < tile_left(level) || r.left() > tile_left(level) + 26.0;
@@ -161,7 +182,7 @@ fn rows_deeper_than_the_cap_line_up_and_keep_their_connector() {
     }
     // The capped rows' own pieces are one column, a ├ into the next and an └ at the end.
     let own: Vec<(f32, bool)> =
-        branch_slots(narrow, g, &g.branches(), 5).into_iter().filter(|(r, _)| r.width() > 0.0).map(|(r, l)| (r.left(), l)).collect();
+        branch_slots(narrow, &g.branches(), 5).into_iter().filter(|(r, _)| r.width() > 0.0).map(|(r, l)| (r.left(), l)).collect();
     let col2 = 12.0 + row_indent(2) + 13.0;
     assert_eq!(&own[2..], [(col2, false), (col2, false), (col2, true)]);
 }
