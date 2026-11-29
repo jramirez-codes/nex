@@ -714,9 +714,12 @@ mod tests {
         let p = Process::nex(Exec::hanging(format!("{line}\n").as_bytes()), false, ());
         let quiet = Duration::from_millis(150);
         let started = Instant::now();
-        let run = read(p.stdout, p.running, &w.snapshot, &w.stop, &w.running, &|| {}, [Duration::from_secs(5), quiet]);
+        // The first-line deadline far beyond the bound below, so a slow runner has room and
+        // ending under the bound still shows it was the after-first-line deadline that ended it.
+        let run = read(p.stdout, p.running, &w.snapshot, &w.stop, &w.running, &|| {}, [Duration::from_secs(30), quiet]);
         assert!(run.silent && run.lines == 1);
-        assert!(started.elapsed() < quiet + Duration::from_secs(1), "ended after {:?}", started.elapsed());
+        assert!(started.elapsed() >= quiet, "ended before its deadline, after {:?}", started.elapsed());
+        assert!(started.elapsed() < quiet + Duration::from_secs(10), "ended after {:?}", started.elapsed());
         assert!(run.running.is_some() && w.running.lock().unwrap().is_none());
     }
 
@@ -741,11 +744,14 @@ mod tests {
         let w = Watch::fake(Snapshot::default());
         let p = Process::nex(Exec::hanging(b""), false, ());
         let line = serde_json::to_string(&serde_json::json!({ "ok": true, "sessions": [session("a")] })).unwrap();
+        // The read restarts its deadline at every line, so the gap between keepalives must
+        // stay under it: a twentieth of it, so a loaded runner's late wakeups (macOS CI
+        // overshot 50 ms) can't add up to a silence. Four times the deadline in all.
+        let (keepalive, quiet) = (Duration::from_millis(25), Duration::from_millis(500));
         let feeder = std::thread::spawn(move || {
             writeln!(feed, "{line}").unwrap();
-            // Four times the deadline in all, never quiet for as long as it.
-            for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(50));
+            for _ in 0..80 {
+                std::thread::sleep(keepalive);
                 writeln!(feed).unwrap();
             }
             writeln!(feed, "{line}").unwrap();
@@ -754,9 +760,13 @@ mod tests {
         let wake = || {
             wakes.fetch_add(1, Ordering::Relaxed);
         };
-        let run = read(Box::new(out), p.running, &w.snapshot, &w.stop, &w.running, &wake, [Duration::from_secs(5), Duration::from_millis(100)]);
+        let started = Instant::now();
+        let run = read(Box::new(out), p.running, &w.snapshot, &w.stop, &w.running, &wake, [Duration::from_secs(5), quiet]);
+        // Before joining: had the read ended early, the feeder's next write fails, and its
+        // panic would hide why.
+        assert!(!run.silent, "kept alive, but ended as silent after {:?}", started.elapsed());
+        assert!(started.elapsed() >= 3 * quiet, "outlasted its deadline several times over: {:?}", started.elapsed());
         feeder.join().unwrap();
-        assert!(!run.silent, "kept alive");
         assert_eq!((run.lines, wakes.load(Ordering::Relaxed), run.check.as_str()), (2, 2, ""), "blank lines are neither lines nor wakes");
         assert_eq!(w.with_snapshot(|s| s.sessions.len()), 1);
     }
