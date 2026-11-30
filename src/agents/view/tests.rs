@@ -11,7 +11,11 @@ use crate::agents::view::layout::{
 use crate::agents::view::paint::{border_for, pipeline_state, team_breathes};
 use crate::agents::view::reveal::Held;
 use crate::agents::view::text::{card_detail, header_text, member_detail, member_tag, member_tags, member_task, member_word, numbered};
+use egui::Pos2;
+
+use crate::ui;
 use crate::ui::icons;
+use crate::ui::theme::white_alpha;
 
 fn agent(pane: PaneId, parent: Option<PaneId>) -> Agent {
     Agent {
