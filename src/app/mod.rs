@@ -541,6 +541,12 @@ impl App {
             self.agent_notifier = agents::notify::Notifier::default();
             return;
         }
+        // What's so the first time it sees the list isn't news: wait until the agents' files
+        // have been read, or an agent already asking you something would read as idle first
+        // and then seem to start asking.
+        if !self.agent_notifier.started() && !self.local_reads.caught_up() {
+            return;
+        }
         let looking = agents::notify::Looking { focused, agents_tab: self.home_active && !self.home_is_files(), pane };
         let list = self.agent_tracker.agents();
         for note in self.agent_notifier.update(list, list.generation(), looking) {

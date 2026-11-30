@@ -42,6 +42,8 @@ struct LocalScan {
 pub(in crate::app) struct LocalReads {
     job: Job<HashMap<(u32, Cli), LocalRead>>,
     last: HashMap<(u32, Cli), LocalRead>,
+    /// The agents asked for most recently, answered or not.
+    wanted: Vec<(u32, Cli)>,
     wake: egui::Context,
 }
 
@@ -54,7 +56,7 @@ struct LocalRead {
 
 impl LocalReads {
     pub(in crate::app) fn new(wake: egui::Context) -> Self {
-        LocalReads { job: Job::new(), last: HashMap::new(), wake }
+        LocalReads { job: Job::new(), last: HashMap::new(), wanted: Vec::new(), wake }
     }
 
     /// Take the job's answer if one came in: true when it did (the agents are worth
@@ -68,11 +70,12 @@ impl LocalReads {
     /// Ask again for `wanted` (each local agent: its pid, CLI and folder), unless a job is
     /// already on its way.
     fn request(&mut self, wanted: Vec<(u32, Cli, Option<PathBuf>)>) {
-        if self.job.running() {
-            return;
-        }
+        self.wanted = wanted.iter().map(|(pid, cli, _)| (*pid, *cli)).collect();
         if wanted.is_empty() {
             self.last.clear();
+            return;
+        }
+        if self.job.running() {
             return;
         }
         self.job.start("nex-agent-files", self.wake.clone(), move || {
@@ -85,6 +88,12 @@ impl LocalReads {
                 })
                 .collect()
         });
+    }
+
+    /// Whether every agent asked for most recently has an answer. Until then the list shows
+    /// them without what their files say (a Claude Code agent asking you something looks idle).
+    pub(in crate::app) fn caught_up(&self) -> bool {
+        self.wanted.iter().all(|key| self.last.contains_key(key))
     }
 
     fn get(&self, pid: u32, cli: Cli) -> Option<&LocalRead> {
@@ -549,6 +558,36 @@ mod tests {
         assert!(read.subagents.is_empty());
         reads.request(Vec::new());
         assert!(reads.get(u32::MAX, cli).is_none(), "no agents left: the last answer goes");
+    }
+
+    #[test]
+    fn caught_up_once_every_agent_asked_for_has_an_answer() {
+        let cli = claude();
+        let mut reads = LocalReads::new(egui::Context::default());
+        assert!(reads.caught_up(), "nothing asked for");
+        reads.request(vec![(u32::MAX, cli, None)]);
+        assert!(!reads.caught_up(), "asked, not answered");
+        wait(&mut reads);
+        assert!(reads.caught_up());
+        // A new agent alongside: not caught up until it has been read too.
+        reads.request(vec![(u32::MAX, cli, None), (u32::MAX - 1, cli, None)]);
+        assert!(!reads.caught_up());
+        wait(&mut reads);
+        assert!(reads.caught_up());
+        reads.request(Vec::new());
+        assert!(reads.caught_up());
+    }
+
+    #[test]
+    fn no_agents_left_drops_the_last_answer_even_while_a_job_runs() {
+        let cli = claude();
+        let mut reads = LocalReads::new(egui::Context::default());
+        reads.request(vec![(u32::MAX, cli, None)]);
+        wait(&mut reads);
+        reads.request(vec![(u32::MAX - 1, cli, None)]);
+        reads.request(Vec::new());
+        assert!(reads.get(u32::MAX, cli).is_none());
+        wait(&mut reads);
     }
 
     #[test]
