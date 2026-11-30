@@ -150,7 +150,7 @@ fn finish(
         store.apply(upserts, removals)?;
     }
     if store.edges_stale()? {
-        let edges = resolve::resolve(&store.node_keys()?, &store.raw_refs()?, langs);
+        let edges = resolve::resolve_at(store.root(), &store.node_keys()?, &store.raw_refs()?, langs);
         store.replace_edges(&edges)?;
     }
     let counts = store.counts()?;
