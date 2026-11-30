@@ -6,7 +6,7 @@
 //! wire/
 //!   mod.rs      ToolResult, Table, TextBlock, trait Encoder, the encoder registry
 //!   json.rs     JSON
-//!   compact.rs  the compact tab-separated format (a later change)
+//!   compact.rs  NCX1, the compact tab-separated format, and its decoder
 //! ```
 
 pub mod compact;
@@ -139,11 +139,12 @@ pub struct ToolResult {
 pub trait Encoder: Send + Sync {
     /// The `format` argument that selects it: `"json"`.
     fn name(&self) -> &'static str;
-    fn encode(&self, result: &ToolResult) -> String;
+    /// Render `result`, which the tool named `tool` returned.
+    fn encode(&self, tool: &str, result: &ToolResult) -> String;
 }
 
-/// The format used when a call names none.
-pub const DEFAULT_FORMAT: &str = "json";
+/// The format used when a call names none; `format: "json"` opts out.
+pub const DEFAULT_FORMAT: &str = "compact";
 
 /// Every encoder.
 pub fn encoders() -> Vec<Box<dyn Encoder>> {

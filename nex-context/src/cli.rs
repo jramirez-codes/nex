@@ -5,7 +5,7 @@
 //! nex-context serve [--root ROOT]                  serve MCP on stdio (indexing on the first call)
 //! nex-context outline [ROOT] [--prefix P] [--format F]   print the repository outline
 //! nex-context symbol NAME [--root ROOT] [--file F] [--format F]   print a symbol's source
-//! nex-context savings [--json]                     the token-savings dashboard (not yet)
+//! nex-context savings [--verbose] [--json] [--model M] [--utc] [--reset]   the token-savings dashboard
 //! nex-context --version | --help
 //! ```
 //!
@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 use crate::ctx::Ctx;
 use crate::index::{IndexStats, index_repo};
 use crate::lang::Languages;
+use crate::savings::{self, dashboard};
 use crate::store::{SnapshotStore, Store, default_index_path};
 use crate::tools::registry::Registry;
 use crate::{Error, mcp, wire};
@@ -33,11 +34,12 @@ usage:
   nex-context serve [--root ROOT]                  serve MCP on stdio (indexing on the first call)
   nex-context outline [ROOT] [--prefix P] [--format F]   print the repository outline
   nex-context symbol NAME [--root ROOT] [--file F] [--format F]   print a symbol's source
-  nex-context savings [--json]                     the token-savings dashboard (not yet)
+  nex-context savings [--verbose] [--json] [--model M] [--utc] [--reset]   the token-savings dashboard
   nex-context --version | --help
 
 ROOT defaults to the git work tree you are in (else the current directory).
 index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.snap).
+outline and symbol print NCX1 (the compact wire format) unless --format json.
 ";
 
 /// A parsed command line.
@@ -49,7 +51,7 @@ pub enum Command {
     Serve { root: Option<PathBuf>, db: Option<PathBuf> },
     Outline { root: Option<PathBuf>, db: Option<PathBuf>, prefix: Option<String>, format: String },
     Symbol { root: Option<PathBuf>, db: Option<PathBuf>, name: String, file: Option<String>, format: String },
-    Savings { json: bool },
+    Savings(dashboard::Options),
 }
 
 /// The flags and positionals after the command name.
@@ -60,7 +62,11 @@ struct Rest {
     prefix: Option<String>,
     file: Option<String>,
     format: Option<String>,
+    model: Option<String>,
     json: bool,
+    verbose: bool,
+    utc: bool,
+    reset: bool,
     positionals: Vec<String>,
 }
 
@@ -81,8 +87,15 @@ impl Rest {
             if !allowed.contains(&arg.as_str()) {
                 return Err(format!("unknown flag {arg} for {command}"));
             }
-            if arg == "--json" {
-                rest.json = true;
+            let switch = match arg.as_str() {
+                "--json" => Some(&mut rest.json),
+                "--verbose" => Some(&mut rest.verbose),
+                "--utc" => Some(&mut rest.utc),
+                "--reset" => Some(&mut rest.reset),
+                _ => None,
+            };
+            if let Some(switch) = switch {
+                *switch = true;
                 continue;
             }
             let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?.clone();
@@ -92,6 +105,7 @@ impl Rest {
                 "--prefix" => rest.prefix = Some(value),
                 "--file" => rest.file = Some(value),
                 "--format" => rest.format = Some(value),
+                "--model" => rest.model = Some(value),
                 _ => return Err(format!("unknown flag {arg} for {command}")),
             }
         }
@@ -133,8 +147,8 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
             Ok(Command::Symbol { root: rest.root, db: rest.db, name, file: rest.file, format: or_default_format(rest.format) })
         }
         "savings" => {
-            let rest = Rest::read(command, args, &["--json"], 0)?;
-            Ok(Command::Savings { json: rest.json })
+            let rest = Rest::read(command, args, &["--verbose", "--json", "--model", "--utc", "--reset"], 0)?;
+            Ok(Command::Savings(dashboard::Options { verbose: rest.verbose, json: rest.json, model: rest.model, utc: rest.utc, reset: rest.reset }))
         }
         _ => Err(format!("unknown command {command}")),
     }
@@ -198,9 +212,9 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
             let text = call_tool(&mut ctx, "get_symbol_source", args_object([("name", Some(name)), ("file", file)]), &format)?;
             writeln!(out, "{text}")?;
         }
-        Command::Savings { json: _ } => {
-            writeln!(err, "nex-context savings: not implemented yet")?;
-            return Ok(ExitCode::FAILURE);
+        Command::Savings(opts) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            dashboard::run(&opts, savings::log::ledger_dir().as_deref(), now, out)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -283,7 +297,7 @@ fn call_tool(ctx: &mut Ctx, name: &str, args: Value, format: &str) -> crate::Res
     let tool = registry.get(name).ok_or_else(|| Error::NotFound(format!("tool {name}")))?;
     // As over MCP: a file the call finds changed, created or deleted is brought up to date.
     let result = crate::mcp::dispatch::run_fresh(ctx, tool, args)?;
-    Ok(encoder.encode(&result))
+    Ok(encoder.encode(name, &result))
 }
 
 #[cfg(test)]
@@ -326,7 +340,7 @@ mod tests {
         assert_eq!(parsed("serve"), Ok(Command::Serve { root: here(), db: None }));
         assert_eq!(parsed("outline"), Ok(Command::Outline { root: here(), db: None, prefix: None, format: json() }));
         assert_eq!(parsed("symbol foo"), Ok(Command::Symbol { root: here(), db: None, name: "foo".into(), file: None, format: json() }));
-        assert_eq!(parsed("savings"), Ok(Command::Savings { json: false }));
+        assert_eq!(parsed("savings"), Ok(Command::Savings(dashboard::Options::default())));
     }
 
     #[test]
@@ -348,7 +362,10 @@ mod tests {
                 format: "compact".into()
             })
         );
-        assert_eq!(parsed("savings --json"), Ok(Command::Savings { json: true }));
+        assert_eq!(
+            parsed("savings --json --verbose --model claude-sonnet-5-5 --utc --reset"),
+            Ok(Command::Savings(dashboard::Options { verbose: true, json: true, model: Some("claude-sonnet-5-5".into()), utc: true, reset: true }))
+        );
     }
 
     #[test]
@@ -359,6 +376,7 @@ mod tests {
             assert_eq!(parsed(&format!("symbol x {flag}")), Err(format!("{flag} needs a value")));
         }
         assert_eq!(parsed("outline --prefix"), Err("--prefix needs a value".into()));
+        assert_eq!(parsed("savings --model"), Err("--model needs a value".into()));
 
         // Each line, and what its message must name.
         for (line, named) in [
@@ -378,6 +396,9 @@ mod tests {
             ("symbol x --prefix p", "--prefix"),
             ("symbol x --json", "--json"),
             ("savings --db i.db", "--db"),
+            ("savings --format json", "--format"),
+            ("outline --verbose", "--verbose"),
+            ("symbol x --model m", "--model"),
         ] {
             let msg = parsed(line).expect_err(line);
             assert!(msg.split_whitespace().any(|word| word == named), "{line}: {msg}");
@@ -400,14 +421,6 @@ mod tests {
         assert_code(code.unwrap(), ExitCode::SUCCESS);
         assert_eq!(out, format!("nex-context {}\n", env!("CARGO_PKG_VERSION")));
         assert_eq!(err, "");
-    }
-
-    #[test]
-    fn execute_savings_is_not_implemented() {
-        let (code, out, err) = executed(Command::Savings { json: false });
-        assert_code(code.unwrap(), ExitCode::FAILURE);
-        assert_eq!(out, "");
-        assert!(err.contains("not implemented yet"), "{err}");
     }
 
     #[test]

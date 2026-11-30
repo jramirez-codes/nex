@@ -11,7 +11,7 @@ impl Encoder for JsonEncoder {
 
     /// `{"blocks":[…],"next_cursor":"…","truncated":true}`, compact; the last two only when
     /// set. `files` is not sent.
-    fn encode(&self, result: &ToolResult) -> String {
+    fn encode(&self, _tool: &str, result: &ToolResult) -> String {
         let mut out = String::from("{\"blocks\":[");
         for (i, block) in result.blocks.iter().enumerate() {
             if i > 0 {
@@ -93,7 +93,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn encode_table(table: Table) -> String {
-        JsonEncoder.encode(&ToolResult { blocks: vec![Block::Table(table)], ..ToolResult::default() })
+        JsonEncoder.encode("t", &ToolResult { blocks: vec![Block::Table(table)], ..ToolResult::default() })
     }
 
     #[test]
@@ -114,7 +114,7 @@ mod tests {
             next_cursor: Some(nasty.into()),
             ..ToolResult::default()
         };
-        let v: Value = serde_json::from_str(&JsonEncoder.encode(&result)).unwrap();
+        let v: Value = serde_json::from_str(&JsonEncoder.encode("t", &result)).unwrap();
         assert_eq!(v["blocks"][0]["name"], nasty);
         assert_eq!(v["blocks"][0]["rows"][0][nasty], nasty);
         for key in ["label", "lang", "text"] {
@@ -145,10 +145,10 @@ mod tests {
     #[test]
     fn optional_fields() {
         let mut result = ToolResult { files: vec!["src/a.rs".into()], ..ToolResult::default() };
-        assert_eq!(JsonEncoder.encode(&result), r#"{"blocks":[]}"#);
+        assert_eq!(JsonEncoder.encode("t", &result), r#"{"blocks":[]}"#);
         result.next_cursor = Some("10".into());
         result.truncated = true;
-        assert_eq!(JsonEncoder.encode(&result), r#"{"blocks":[],"next_cursor":"10","truncated":true}"#);
+        assert_eq!(JsonEncoder.encode("t", &result), r#"{"blocks":[],"next_cursor":"10","truncated":true}"#);
     }
 
     #[test]
@@ -156,7 +156,7 @@ mod tests {
         let block = |lang: Option<&str>| Block::Text(TextBlock { label: "l".into(), lang: lang.map(Into::into), text: "x".into() });
         let result = ToolResult { blocks: vec![block(Some("rust")), block(None)], ..ToolResult::default() };
         assert_eq!(
-            JsonEncoder.encode(&result),
+            JsonEncoder.encode("t", &result),
             r#"{"blocks":[{"type":"text","label":"l","lang":"rust","text":"x"},{"type":"text","label":"l","text":"x"}]}"#
         );
     }
