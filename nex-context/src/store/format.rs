@@ -15,10 +15,13 @@
 //! over the snapshot, so a reader sees the old file or the new one, never part of one. Writers
 //! serialize on a lock file next to the snapshot ([`lock`]); readers never lock.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Edge, FileRecord, Node, RawRef};
@@ -79,43 +82,106 @@ pub struct FileId {
 
 impl FileId {
     pub fn of(meta: &std::fs::Metadata) -> FileId {
-        let _ = meta;
-        FileId { len: 0, modified: None, inode: 0 }
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(meta);
+        #[cfg(not(unix))]
+        let inode = 0;
+        FileId { len: meta.len(), modified: meta.modified().ok(), inode }
     }
 }
 
 /// The snapshot file's bytes: header and payload.
 pub fn encode(snap: &Snapshot) -> Result<Vec<u8>> {
-    let _ = snap;
-    Err(Error::NotImplemented("store::format::encode"))
+    let payload = postcard::to_stdvec(snap).map_err(|e| Error::Encode(e.to_string()))?;
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(blake3::hash(&payload).as_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
 }
 
 /// The snapshot in `bytes`, after checking everything in the header.
 pub fn decode(bytes: &[u8]) -> std::result::Result<Snapshot, DecodeError> {
-    let _ = bytes;
-    Err(DecodeError::BadMagic)
+    let rest = bytes.strip_prefix(&MAGIC).ok_or(DecodeError::BadMagic)?;
+    // The version comes first: another format's header may be laid out differently after it.
+    let (version, rest) = rest.split_first_chunk::<4>().ok_or(DecodeError::Length)?;
+    let found = u32::from_le_bytes(*version);
+    if found != FORMAT_VERSION {
+        return Err(DecodeError::Version { found, expected: FORMAT_VERSION });
+    }
+    let (len, rest) = rest.split_first_chunk::<8>().ok_or(DecodeError::Length)?;
+    let (hash, payload) = rest.split_first_chunk::<32>().ok_or(DecodeError::Length)?;
+    if payload.len() as u64 != u64::from_le_bytes(*len) {
+        return Err(DecodeError::Length);
+    }
+    if blake3::hash(payload).as_bytes() != hash {
+        return Err(DecodeError::Checksum);
+    }
+    postcard::from_bytes(payload).map_err(|e| DecodeError::Payload(e.to_string()))
 }
 
 /// The id of the file at `path` now, `None` when there is none.
 pub fn file_id(path: &Path) -> Result<Option<FileId>> {
-    let _ = path;
-    Err(Error::NotImplemented("store::format::file_id"))
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(FileId::of(&meta))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Read the snapshot at `path`: `None` when there is no file, else the id of the file read and
 /// its decoded contents (or why they don't decode). The id and the bytes come from the same open
 /// file, so they always match.
 pub fn read(path: &Path) -> Result<Option<(FileId, std::result::Result<Snapshot, DecodeError>)>> {
-    let _ = path;
-    Err(Error::NotImplemented("store::format::read"))
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let id = FileId::of(&file.metadata()?);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some((id, decode(&bytes))))
 }
 
 /// Replace the file at `path` with `bytes` atomically: write a temporary file in the same
 /// directory, fsync it, rename it over `path`, and (on Unix) fsync the directory. Returns the
 /// new file's id. The temporary file is removed if anything fails.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<FileId> {
-    let _ = (path, bytes);
-    Err(Error::NotImplemented("store::format::write_atomic"))
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let tmp = dir.join(temp_name(path));
+    let id = replace_via(&tmp, path, bytes).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    // Make the rename durable. Some filesystems refuse to fsync a directory.
+    #[cfg(unix)]
+    let _ = File::open(dir).and_then(|d| d.sync_all());
+    Ok(id)
+}
+
+/// A temporary file name next to `path` that no other call, thread or process is using.
+fn temp_name(path: &Path) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().map_or("snapshot".into(), |n| n.to_string_lossy());
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let n = nanos + u128::from(COUNTER.fetch_add(1, Ordering::Relaxed));
+    format!(".{name}.tmp-{}-{n}", std::process::id())
+}
+
+/// Write `bytes` to the new file `tmp`, fsync it and rename it over `path`.
+fn replace_via(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<FileId> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let id = FileId::of(&file.metadata()?);
+    drop(file);
+    std::fs::rename(tmp, path)?;
+    Ok(id)
 }
 
 /// The lock file writers of the snapshot at `path` serialize on: `<path>.lock`.
@@ -128,13 +194,190 @@ pub fn lock_path(path: &Path) -> PathBuf {
 /// An exclusive lock on [`lock_path`]; released when dropped.
 #[derive(Debug)]
 pub struct WriteLock {
-    #[allow(dead_code)]
     file: File,
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
 }
 
 /// Take the write lock for the snapshot at `path`, waiting for any other writer (in this
 /// process or another) to drop theirs. Creates the lock file if needed.
 pub fn lock(path: &Path) -> Result<WriteLock> {
-    let _ = path;
-    Err(Error::NotImplemented("store::format::lock"))
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path(path))?;
+    FileExt::lock_exclusive(&file)?;
+    Ok(WriteLock { file })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::model::{EdgeKind, NodeKind, Span};
+
+    fn node(name: &str, doc: Option<&str>) -> Node {
+        Node {
+            id: format!("src/a.rs::{name}"),
+            kind: NodeKind::Function,
+            name: name.into(),
+            qual_name: name.into(),
+            file: "src/a.rs".into(),
+            span: Span { start_line: 1, end_line: 3, start_byte: 0, end_byte: 40 },
+            signature: format!("fn {name}()"),
+            doc: doc.map(Into::into),
+        }
+    }
+
+    fn sample() -> Snapshot {
+        Snapshot {
+            generation: 7,
+            edges_stale: true,
+            files: vec![FileRecord {
+                path: "src/a.rs".into(),
+                lang: "rust".into(),
+                hash: "abc123".into(),
+                extractor: "v1".into(),
+                bytes: 80,
+                lines: 6,
+            }],
+            nodes: vec![node("a", Some("Calls b.")), node("b", None)],
+            refs: vec![RawRef {
+                kind: EdgeKind::Calls,
+                from: "src/a.rs::a".into(),
+                name: "b".into(),
+                qualifier: None,
+                file: "src/a.rs".into(),
+                line: 2,
+            }],
+            edges: vec![Edge { kind: EdgeKind::Calls, from: "src/a.rs::a".into(), to: "src/a.rs::b".into(), confidence: 0.9 }],
+        }
+    }
+
+    fn sample_bytes() -> Vec<u8> {
+        encode(&sample()).unwrap()
+    }
+
+    #[test]
+    fn encode_then_decode_round_trips() {
+        for s in [sample(), Snapshot::default()] {
+            assert_eq!(decode(&encode(&s).unwrap()), Ok(s));
+        }
+    }
+
+    #[test]
+    fn header_layout() {
+        let bytes = sample_bytes();
+        assert_eq!(bytes[..8], MAGIC);
+        assert_eq!(bytes[8..12], FORMAT_VERSION.to_le_bytes());
+        assert_eq!(bytes[12..20], ((bytes.len() - HEADER_LEN) as u64).to_le_bytes());
+    }
+
+    #[test]
+    fn bad_magic() {
+        let mut bytes = sample_bytes();
+        bytes[0] ^= 1;
+        assert_eq!(decode(&bytes), Err(DecodeError::BadMagic));
+        assert_eq!(decode(&[]), Err(DecodeError::BadMagic));
+        assert_eq!(decode(b"NEX"), Err(DecodeError::BadMagic));
+    }
+
+    #[test]
+    fn other_version() {
+        let mut bytes = sample_bytes();
+        bytes[8..12].copy_from_slice(&99u32.to_le_bytes());
+        assert_eq!(decode(&bytes), Err(DecodeError::Version { found: 99, expected: FORMAT_VERSION }));
+    }
+
+    #[test]
+    fn truncated_and_trailing() {
+        let mut bytes = sample_bytes();
+        assert_eq!(decode(&bytes[..bytes.len() - 1]), Err(DecodeError::Length));
+        for end in [8, 11, 12, 20, HEADER_LEN - 1] {
+            assert_eq!(decode(&bytes[..end]), Err(DecodeError::Length), "first {end} bytes");
+        }
+        bytes.push(0);
+        assert_eq!(decode(&bytes), Err(DecodeError::Length));
+    }
+
+    #[test]
+    fn flipped_payload_byte_fails_the_checksum() {
+        let mut bytes = sample_bytes();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert_eq!(decode(&bytes), Err(DecodeError::Checksum));
+    }
+
+    #[test]
+    fn garbage_payload_with_a_valid_header() {
+        let payload = [0xff; 16];
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
+        bytes.extend_from_slice(&payload);
+        assert!(matches!(decode(&bytes), Err(DecodeError::Payload(_))));
+    }
+
+    #[test]
+    fn read_missing_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read(&dir.path().join("index.snap")).unwrap().is_none());
+    }
+
+    #[test]
+    fn file_id_missing_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(file_id(&dir.path().join("index.snap")).unwrap(), None);
+    }
+
+    #[test]
+    fn write_atomic_then_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.snap");
+        let id = write_atomic(&path, &sample_bytes()).unwrap();
+        assert_eq!(read(&path).unwrap(), Some((id, Ok(sample()))));
+        assert_eq!(file_id(&path).unwrap(), Some(id));
+
+        write_atomic(&path, &encode(&Snapshot::default()).unwrap()).unwrap();
+        assert_ne!(file_id(&path).unwrap(), Some(id));
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(!name.to_string_lossy().contains(".tmp-"), "left behind: {name:?}");
+        }
+    }
+
+    #[test]
+    fn write_atomic_into_a_missing_dir_fails_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(write_atomic(&dir.path().join("missing/index.snap"), b"x").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn lock_excludes_a_second_locker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.snap");
+        let held = Arc::new(AtomicBool::new(false));
+        let first = std::thread::spawn({
+            let (path, held) = (path.clone(), held.clone());
+            move || {
+                let guard = lock(&path).unwrap();
+                held.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(200));
+                held.store(false, Ordering::SeqCst);
+                drop(guard);
+            }
+        });
+        while !held.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let _second = lock(&path).unwrap();
+        assert!(!held.load(Ordering::SeqCst));
+        assert!(lock_path(&path).exists());
+        first.join().unwrap();
+    }
 }
