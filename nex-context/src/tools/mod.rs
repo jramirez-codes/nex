@@ -9,22 +9,21 @@
 //!   get_symbol_source.rs    one symbol's source
 //!   get_repo_outline.rs     the files and their top-level symbols
 //!   search_symbols.rs       symbols by name
-//!   find_usages.rs          every reference to a symbol
-//!   get_callers.rs          who calls a symbol
+//!   refs.rs                 find_usages and get_callers: references to a symbol
 //!   get_call_chain.rs       what a symbol calls (or what calls it), transitively
 //!   get_editing_context.rs  what you need to edit a symbol
 //! ```
 //!
-//! Every tool takes `limit`, `max_tokens` and `cursor` (see [`Page`](crate::query::Page)) and
-//! `format` (an [`Encoder`](crate::wire::Encoder) name, applied by the dispatcher).
+//! Every tool takes `limit`, `max_tokens` and `cursor` (see [`Page`](crate::query::Page)). The
+//! dispatcher also accepts `format` (an [`Encoder`](crate::wire::Encoder) name), which the
+//! schemas leave out.
 
-pub mod find_usages;
 pub mod get_call_chain;
-pub mod get_callers;
 pub mod get_editing_context;
 pub mod get_file_summary;
 pub mod get_repo_outline;
 pub mod get_symbol_source;
+pub mod refs;
 pub mod registry;
 pub mod search_symbols;
 pub mod tables;
@@ -50,24 +49,19 @@ pub trait Tool: Send + Sync {
     /// The JSON Schema of its arguments (build it with [`schema`]).
     fn schema(&self) -> Value;
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult>;
-
-    /// Whether it is implemented yet. `tools/list` leaves out tools that aren't.
-    fn available(&self) -> bool {
-        true
-    }
 }
 
 /// An arguments schema: `properties` (an object of the tool's own properties) plus the shared
-/// `limit`, `max_tokens`, `cursor` and `format`, with `required` naming the required ones.
+/// `limit`, `max_tokens` and `cursor`, with `required` naming the required ones. The shared ones
+/// have no descriptions, and `format` is left out: the server's instructions cover them once.
 pub fn schema(properties: Value, required: &[&str]) -> Value {
     let mut props = match properties {
         Value::Object(m) => m,
         _ => Map::new(),
     };
-    props.insert("limit".into(), json!({"type": "integer", "minimum": 1, "description": "At most this many rows."}));
-    props.insert("max_tokens".into(), json!({"type": "integer", "minimum": 1, "description": "A token budget for the response."}));
-    props.insert("cursor".into(), json!({"type": "string", "description": "next_cursor from the previous page."}));
-    props.insert("format".into(), json!({"type": "string", "enum": ["json", "compact"], "description": "Response encoding."}));
+    props.insert("limit".into(), json!({"type": "integer", "minimum": 1}));
+    props.insert("max_tokens".into(), json!({"type": "integer", "minimum": 1}));
+    props.insert("cursor".into(), json!({"type": "string"}));
     json!({"type": "object", "properties": props, "required": required})
 }
 
@@ -155,9 +149,12 @@ mod tests {
     #[test]
     fn schema_adds_the_shared_properties() {
         let s = schema(json!({"file": {"type": "string"}}), &["file"]);
-        for key in ["file", "limit", "max_tokens", "cursor", "format"] {
-            assert!(s["properties"].get(key).is_some(), "{key}");
+        assert!(s["properties"].get("file").is_some());
+        for key in ["limit", "max_tokens", "cursor"] {
+            let prop = s["properties"].get(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(prop.get("description").is_none(), "{key}");
         }
+        assert!(s["properties"].get("format").is_none());
         assert_eq!(s["required"], json!(["file"]));
     }
 

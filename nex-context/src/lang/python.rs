@@ -7,8 +7,9 @@
 
 use tree_sitter::Node;
 
+use crate::lang::common::{self, line, named_children};
 use crate::lang::modules::{join, parent};
-use crate::lang::{FileSet, Language, common};
+use crate::lang::{FileSet, Language};
 use crate::model::Import;
 
 pub struct Python;
@@ -78,9 +79,7 @@ impl Language for Python {
                 "import_statement" | "import_from_statement" => statement_imports(node, src, &mut imports),
                 _ => {
                     // Reversed, so statements come off the stack in source order.
-                    let mut cursor = node.walk();
-                    let children: Vec<_> = node.named_children(&mut cursor).collect();
-                    stack.extend(children.into_iter().rev());
+                    stack.extend(named_children(node).into_iter().rev());
                 }
             }
         }
@@ -170,7 +169,7 @@ fn clean_doc(doc: &str) -> String {
 
 /// The imports one `import` or `from … import` statement makes.
 fn statement_imports(node: Node<'_>, src: &[u8], out: &mut Vec<Import>) {
-    let line = node.start_position().row as u32 + 1;
+    let line = line(node);
     let squeeze = |n: Node<'_>| text(n, src).split_whitespace().collect::<String>();
     let from = node.child_by_field_name("module_name").map(squeeze);
     let mut cursor = node.walk();
@@ -220,34 +219,20 @@ fn relative_module(from: &str, dots: usize, path: &str, files: &FileSet) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(src: &str) -> tree_sitter::Tree {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&Python.grammar()).unwrap();
-        parser.parse(src, None).unwrap()
-    }
-
-    /// The first node of kind `kind`, in source order.
-    fn find<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
-        if node.kind() == kind {
-            return Some(node);
-        }
-        let mut cursor = node.walk();
-        node.named_children(&mut cursor).find_map(|child| find(child, kind))
-    }
+    use crate::lang::common::test_support::{find, parse};
 
     fn doc(src: &str, kind: &str) -> Option<String> {
-        let tree = parse(src);
+        let tree = parse(&Python, src);
         Python.doc(find(tree.root_node(), kind).unwrap(), src.as_bytes())
     }
 
     fn sig(src: &str, kind: &str) -> String {
-        let tree = parse(src);
+        let tree = parse(&Python, src);
         Python.signature(find(tree.root_node(), kind).unwrap(), src.as_bytes())
     }
 
     fn imports(src: &str) -> Vec<(String, String, Option<String>)> {
-        Python.imports(parse(src).root_node(), src.as_bytes()).into_iter().map(|i| (i.local, i.module, i.symbol)).collect()
+        Python.imports(parse(&Python, src).root_node(), src.as_bytes()).into_iter().map(|i| (i.local, i.module, i.symbol)).collect()
     }
 
     fn imp(local: &str, module: &str, symbol: Option<&str>) -> (String, String, Option<String>) {

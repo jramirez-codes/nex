@@ -85,6 +85,5 @@ mod tests {
         for args in [json!({"kind": "nope", "pattern": "x"}), json!({})] {
             assert!(matches!(SearchSymbols.run(&ctx, args), Err(Error::InvalidArgs(_))));
         }
-        assert!(SearchSymbols.available());
     }
 }

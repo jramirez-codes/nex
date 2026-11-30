@@ -1,7 +1,8 @@
 //! Rust.
 
+use crate::lang::common::{self, line, named_children, node_text};
 use crate::lang::modules::{file_name, parent, stem};
-use crate::lang::{FileSet, Language, common};
+use crate::lang::{FileSet, Language};
 use crate::model::Import;
 
 pub struct Rust;
@@ -38,12 +39,11 @@ impl Language for Rust {
         while let Some(node) = stack.pop() {
             if node.kind() == "use_declaration" {
                 if let Some(arg) = node.child_by_field_name("argument") {
-                    use_tree(arg, "", src, node.start_position().row as u32 + 1, &mut imports);
+                    use_tree(arg, "", src, line(node), &mut imports);
                 }
                 continue;
             }
-            let mut cursor = node.walk();
-            stack.extend(node.named_children(&mut cursor));
+            stack.extend(named_children(node));
         }
         imports.sort_by_key(|i| i.line);
         imports
@@ -56,7 +56,7 @@ impl Language for Rust {
 
 /// The imports one use tree (`a::b`, `a::{b, c as d}`, `a::*`) under path `prefix` makes.
 fn use_tree(node: tree_sitter::Node<'_>, prefix: &str, src: &[u8], line: u32, out: &mut Vec<Import>) {
-    let text = |n: tree_sitter::Node<'_>| String::from_utf8_lossy(&src[n.byte_range()]).split_whitespace().collect::<String>();
+    let text = |n: tree_sitter::Node<'_>| node_text(n, src).split_whitespace().collect::<String>();
     let join = |path: &str| {
         if prefix.is_empty() {
             path.to_string()
@@ -112,8 +112,7 @@ fn use_tree(node: tree_sitter::Node<'_>, prefix: &str, src: &[u8], line: u32, ou
             }
         }
         "use_list" => {
-            let mut cursor = node.walk();
-            for item in node.named_children(&mut cursor) {
+            for item in named_children(node) {
                 use_tree(item, prefix, src, line, out);
             }
         }
@@ -221,16 +220,12 @@ fn outer_doc(def: tree_sitter::Node<'_>, src: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::common::test_support::{find, parse};
 
     /// The doc of the function in `src`.
     fn doc(src: &str) -> Option<String> {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&Rust.grammar()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let root = tree.root_node();
-        let mut cursor = root.walk();
-        let def = root.children(&mut cursor).find(|n| n.kind() == "function_item").unwrap();
-        Rust.doc(def, src.as_bytes())
+        let tree = parse(&Rust, src);
+        Rust.doc(find(tree.root_node(), "function_item").unwrap(), src.as_bytes())
     }
 
     #[test]
@@ -254,9 +249,7 @@ mod tests {
     }
 
     fn imports(src: &str) -> Vec<(String, String, Option<String>)> {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&Rust.grammar()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
+        let tree = parse(&Rust, src);
         Rust.imports(tree.root_node(), src.as_bytes()).into_iter().map(|i| (i.local, i.module, i.symbol)).collect()
     }
 

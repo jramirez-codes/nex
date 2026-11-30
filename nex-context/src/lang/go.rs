@@ -4,11 +4,19 @@
 //! - `doc`: the comments above a definition, or above the declaration grouping it.
 //! - `receiver`: the type a method is declared on, without `*` and type arguments.
 //! - `imports`: each `import` spec, bound to its alias or the package's default name.
-//! - `module_files`: the `.go` files of the directory the import path ends in.
+//! - `module_files`: the `.go` files of the import path's directory. With `go.mod` files known
+//!   ([`read_go_modules`]), that is the directory under the deepest module whose path starts the
+//!   import path, and an import of no such module names nothing. With none (a GOPATH-style
+//!   repository), it is the directory the longest tail of the import path names.
+
+use std::collections::BTreeSet;
+use std::path::Path;
 
 use tree_sitter::Node;
 
-use crate::lang::{FileSet, Language, common};
+use crate::lang::common::{self, line, named_children, node_text};
+use crate::lang::modules::{join, parent};
+use crate::lang::{FileSet, Language};
 use crate::model::Import;
 
 pub struct Go;
@@ -69,8 +77,7 @@ impl Language for Go {
             return None;
         }
         let list = def.child_by_field_name("receiver")?;
-        let mut cursor = list.walk();
-        let parameter = list.named_children(&mut cursor).find(|n| n.kind() == "parameter_declaration")?;
+        let parameter = named_children(list).into_iter().find(|n| n.kind() == "parameter_declaration")?;
         let mut ty = parameter.child_by_field_name("type")?;
         if ty.kind() == "pointer_type" {
             ty = ty.named_child(0)?;
@@ -89,8 +96,7 @@ impl Language for Go {
                 imports.extend(import(node, src));
                 continue;
             }
-            let mut cursor = node.walk();
-            stack.extend(node.named_children(&mut cursor));
+            stack.extend(named_children(node));
         }
         imports.sort_by_key(|i| i.line);
         imports
@@ -103,7 +109,10 @@ impl Language for Go {
         if !first.contains('.') && STD_ROOTS.contains(&first) {
             return Vec::new();
         }
-        files.dirs_with_longest_suffix(module).iter().flat_map(|dir| files.in_dir(dir, &["go"])).collect()
+        if files.go_modules().is_empty() {
+            return files.dirs_with_longest_suffix(module).iter().flat_map(|dir| files.in_dir(dir, &["go"])).collect();
+        }
+        module_dir(module, files).map(|dir| files.in_dir(&dir, &["go"])).unwrap_or_default()
     }
 
     fn directory_is_module(&self) -> bool {
@@ -166,8 +175,47 @@ const STD_ROOTS: &[&str] = &[
     "weak",
 ];
 
-fn node_text(node: Node<'_>, src: &[u8]) -> String {
-    String::from_utf8_lossy(&src[node.byte_range()]).into_owned()
+/// The directory of package `import` in the deepest known module that holds it; `None` when it
+/// is in none of them.
+fn module_dir(import: &str, files: &FileSet) -> Option<String> {
+    let (dir, rest) = files.go_modules().iter().find_map(|(dir, path)| {
+        let rest = import.strip_prefix(path.as_str())?;
+        if rest.is_empty() { Some((dir, rest)) } else { Some((dir, rest.strip_prefix('/')?)) }
+    })?;
+    join(dir, rest)
+}
+
+/// The module path a go.mod declares: its `module` directive (quotes, comments, and a trailing
+/// `// ...` stripped). None when it has none.
+pub fn go_mod_module(contents: &str) -> Option<String> {
+    contents.lines().find_map(|line| {
+        let line = line.split("//").next().unwrap_or_default();
+        let mut words = line.split_whitespace();
+        if words.next() != Some("module") {
+            return None;
+        }
+        let path = words.next()?.trim_matches(['"', '`']);
+        (!path.is_empty() && path != "(").then(|| path.to_string())
+    })
+}
+
+/// The Go modules under `root`: for every directory holding indexed `.go` files in `files` and
+/// each of its ancestors up to the root, a readable `<dir>/go.mod`'s module. Each directory is
+/// read at most once.
+pub fn read_go_modules(root: &Path, files: &FileSet) -> Vec<(String, String)> {
+    let mut dirs = BTreeSet::new();
+    for mut dir in files.dirs().filter(|dir| !files.in_dir(dir, &["go"]).is_empty()) {
+        // A directory already there brought its ancestors with it.
+        while dirs.insert(dir) && !dir.is_empty() {
+            dir = parent(dir);
+        }
+    }
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let contents = std::fs::read_to_string(root.join(dir).join("go.mod")).ok()?;
+            Some((dir.to_string(), go_mod_module(&contents)?))
+        })
+        .collect()
 }
 
 /// The `type`, `const` or `var` declaration a spec is in.
@@ -194,7 +242,7 @@ fn import(spec: Node<'_>, src: &[u8]) -> Option<Import> {
         },
         None => package_name(&module).to_string(),
     };
-    Some(Import { local, module, symbol: None, line: spec.start_position().row as u32 + 1 })
+    Some(Import { local, module, symbol: None, line: line(spec) })
 }
 
 /// The name a package is by default bound to, guessed from its import path: `y` for
@@ -213,24 +261,10 @@ fn package_name(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(src: &str) -> tree_sitter::Tree {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&Go.grammar()).unwrap();
-        parser.parse(src, None).unwrap()
-    }
-
-    /// The first node of kind `kind`, in source order.
-    fn find<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
-        if node.kind() == kind {
-            return Some(node);
-        }
-        let mut cursor = node.walk();
-        node.named_children(&mut cursor).find_map(|child| find(child, kind))
-    }
+    use crate::lang::common::test_support::{find, parse};
 
     fn imports(src: &str) -> Vec<(String, String, Option<String>)> {
-        let tree = parse(src);
+        let tree = parse(&Go, src);
         Go.imports(tree.root_node(), src.as_bytes()).into_iter().map(|i| (i.local, i.module, i.symbol)).collect()
     }
 
@@ -281,9 +315,53 @@ import (
     }
 
     #[test]
+    fn go_mod_names_its_module() {
+        let module = |contents: &str| go_mod_module(contents);
+        assert_eq!(module("module example.com/m\n").as_deref(), Some("example.com/m"));
+        assert_eq!(module("module \"example.com/m\" // c\n").as_deref(), Some("example.com/m"));
+        assert_eq!(module("// module no\ngo 1.22\n\nmodule example.com/m// c\n").as_deref(), Some("example.com/m"));
+        assert_eq!(module("go 1.22\nrequire example.com/m v1.0.0\n"), None);
+        assert_eq!(module(""), None);
+    }
+
+    #[test]
+    fn known_modules_decide_what_an_import_names() {
+        let paths = ["main.go", "util/a.go", "util/b.go", "sub/pkg/c.go"];
+        let files = FileSet::new(paths).with_go_modules(vec![("".into(), "example.com/m".into())]);
+        let m = |module: &str| Go.module_files("main.go", module, &files);
+        assert_eq!(m("example.com/m/util"), ["util/a.go", "util/b.go"]);
+        assert_eq!(m("example.com/m"), ["main.go"]);
+        assert!(m("github.com/x/util").is_empty(), "a third-party package is not util/");
+        assert!(m("example.com/mm/util").is_empty());
+        assert!(m("example.com/m/nope").is_empty());
+
+        let nested = FileSet::new(paths).with_go_modules(vec![("".into(), "example.com/m".into()), ("sub".into(), "example.com/sub".into())]);
+        assert_eq!(Go.module_files("main.go", "example.com/sub/pkg", &nested), ["sub/pkg/c.go"]);
+        assert_eq!(Go.module_files("main.go", "example.com/m/util", &nested), ["util/a.go", "util/b.go"]);
+    }
+
+    #[test]
+    fn go_mods_are_read_from_go_directories_and_their_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, contents) in [
+            ("go.mod", "module example.com/m\n"),
+            ("sub/go.mod", "module example.com/sub\n"),
+            // No Go files here or below.
+            ("docs/go.mod", "module example.com/docs\n"),
+        ] {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let files = FileSet::new(["sub/pkg/c.go", "sub/pkg/deeper/d.go", "docs/a.md"]);
+        let modules = FileSet::default().with_go_modules(read_go_modules(dir.path(), &files));
+        assert_eq!(modules.go_modules(), [("sub".to_string(), "example.com/sub".to_string()), (String::new(), "example.com/m".to_string())]);
+    }
+
+    #[test]
     fn receivers_drop_pointers_and_type_arguments() {
         let receiver = |src: &str, kind: &str| {
-            let tree = parse(src);
+            let tree = parse(&Go, src);
             Go.receiver(find(tree.root_node(), kind).unwrap(), src.as_bytes())
         };
         let method = |src| receiver(src, "method_declaration");
@@ -297,7 +375,7 @@ import (
     fn a_declarations_comment_documents_its_spec() {
         let doc = |src: &str| {
             let src = format!("package a\n\n{src}\n");
-            let tree = parse(&src);
+            let tree = parse(&Go, &src);
             Go.doc(find(tree.root_node(), "type_spec").unwrap(), src.as_bytes())
         };
         assert_eq!(doc("// A thing.\ntype A int").as_deref(), Some("A thing."));
