@@ -8,11 +8,11 @@
 //!   get_file_summary.rs     a file's signatures and docs, no bodies
 //!   get_symbol_source.rs    one symbol's source
 //!   get_repo_outline.rs     the files and their top-level symbols
-//!   search_symbols.rs       symbols by name                       (stub)
-//!   find_usages.rs          every reference to a symbol           (stub)
-//!   get_callers.rs          who calls a symbol                    (stub)
-//!   get_call_chain.rs       what a symbol calls, transitively     (stub)
-//!   get_editing_context.rs  what you need to edit a symbol        (stub)
+//!   search_symbols.rs       symbols by name
+//!   find_usages.rs          every reference to a symbol
+//!   get_callers.rs          who calls a symbol
+//!   get_call_chain.rs       what a symbol calls (or what calls it), transitively
+//!   get_editing_context.rs  what you need to edit a symbol
 //! ```
 //!
 //! Every tool takes `limit`, `max_tokens` and `cursor` (see [`Page`](crate::query::Page)) and

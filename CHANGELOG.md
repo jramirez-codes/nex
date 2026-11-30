@@ -16,6 +16,13 @@ All notable changes to nex are documented here. The format follows
   `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
   `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
   a savings dashboard follow.
+- nex-context's retrieval tools, each a small exact answer in place of a grep-then-read sweep:
+  `search_symbols` (ranked name search: exact, prefix, substring and camelCase/snake_case
+  subwords, filtered by kind and path), `find_usages` and `get_callers` (file, line and the
+  enclosing symbol's signature, most certain first), `get_call_chain` (callees or callers to a
+  depth, cycles marked) and `get_editing_context` (a symbol's source with its callers', callees'
+  and types' signatures). All are paged by `limit`, `max_tokens` and `cursor`, and
+  `get_repo_outline`'s cursor now holds its place while files are reindexed between pages.
 
 - Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
   is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept

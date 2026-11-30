@@ -30,10 +30,17 @@ To use it from Claude Code, add it as an MCP server run in the repository:
 | `get_repo_outline` | the indexed files: language, lines, symbol count, top-level symbols |
 | `get_file_summary` | one file's symbols: kind, qualified name, lines, signature, doc; no bodies |
 | `get_symbol_source` | one symbol's source, by id or (qualified) name |
+| `search_symbols` | symbols by name, best match first: exact, prefix, substring, camelCase/snake_case subwords; filter by `kind` and `path` |
+| `find_usages` | every reference to a symbol: file, line and the enclosing symbol's signature, most certain first |
+| `get_callers` | the call sites of a function or method, the same way |
+| `get_call_chain` | what a symbol calls (or, `direction: callers`, what calls it) transitively, to `depth` 3 (max 6), as an edge table with cycles marked |
+| `get_editing_context` | what you need to edit a symbol in one call: its source plus the signatures of its callers, callees and the types it uses |
 
 Every tool takes `limit`, `max_tokens` and `cursor` (pass a response's `next_cursor` back for the
-next page) and `format`. `search_symbols`, `find_usages`, `get_callers`, `get_call_chain` and
-`get_editing_context` are registered but not listed until they are written.
+next page) and `format`, and says when it cut its answer short (`truncated`). Tools that take a
+symbol accept its `id` (from another tool) or a `name`, narrowed by `file`; a name that matches
+several symbols is an error listing their ids. Answers are signatures and lines, never other
+symbols' bodies. The outline's cursor holds its place while files are reindexed between pages.
 
 ## Status
 
