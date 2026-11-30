@@ -129,6 +129,8 @@ impl SnapshotStore {
             Err(e) => {
                 // The change isn't stored, and the old index may have been taken apart to build it.
                 *state = load(path).unwrap_or_default();
+                // What it reloaded may be another generation than the reads before saw.
+                self.mixed.set(true);
                 return Err(e);
             }
         }
