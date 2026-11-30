@@ -54,7 +54,7 @@ pub fn index_repo(root: &Path, store: &mut dyn Store, langs: &Languages) -> Resu
     let present: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
     let mut removals: Vec<String> = stored.keys().filter(|path| !present.contains(path.as_str())).cloned().collect();
     removals.sort();
-    finish(store, &upserts, &removals, files.len(), start)
+    finish(store, langs, &upserts, &removals, files.len(), start)
 }
 
 /// Bring only the files at `paths` (repository-relative, `/`-separated) up to date: extract the
@@ -73,7 +73,7 @@ pub fn update_files(root: &Path, store: &mut dyn Store, langs: &Languages, paths
         }
     }
     let upserts = extract_changed(&files, &stored, langs)?;
-    finish(store, &upserts, &removals, files.len(), start)
+    finish(store, langs, &upserts, &removals, files.len(), start)
 }
 
 /// Extract, in parallel, those of `files` whose contents or extractor differ from `stored`.
@@ -118,12 +118,19 @@ fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, l
 
 /// Store `upserts` and `removals`, then resolve the edges again if anything changed since they
 /// last were (this run, or an earlier one stopped between the two steps).
-fn finish(store: &mut dyn Store, upserts: &[FileIndex], removals: &[String], scanned: usize, start: Instant) -> Result<IndexStats> {
+fn finish(
+    store: &mut dyn Store,
+    langs: &Languages,
+    upserts: &[FileIndex],
+    removals: &[String],
+    scanned: usize,
+    start: Instant,
+) -> Result<IndexStats> {
     if !upserts.is_empty() || !removals.is_empty() {
         store.apply(upserts, removals)?;
     }
     if store.edges_stale()? {
-        let edges = resolve::resolve(&store.node_keys()?, &store.raw_refs()?);
+        let edges = resolve::resolve(&store.node_keys()?, &store.raw_refs()?, langs);
         store.replace_edges(&edges)?;
     }
     let counts = store.counts()?;

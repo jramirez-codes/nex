@@ -1,5 +1,6 @@
 //! One file → [`FileIndex`]: parse it with its language's grammar, run its tags query, and turn
-//! the captures into nodes (nested into qualified names by their byte ranges) and raw references.
+//! the captures into nodes (nested into qualified names by their byte ranges) and raw references,
+//! plus the file's imports (the language's `imports` hook) as raw references of kind `imports`.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -10,9 +11,10 @@ use crate::lang::Language;
 use crate::model::{EdgeKind, FileIndex, FileRecord, Node, NodeKind, RawRef, Span, node_id};
 use crate::{Error, Result};
 
-/// Bump when extraction changes (this file, the shared hooks in `lang/common.rs`): every file
-/// is then extracted again, even unchanged ones.
-pub const EXTRACTOR_VERSION: u32 = 1;
+/// Bump when extraction changes (this file, the shared hooks in `lang/common.rs`, a language's
+/// `signature`, `doc` or `imports` hook): every file is then extracted again, even unchanged
+/// ones.
+pub const EXTRACTOR_VERSION: u32 = 2;
 
 /// What extracts a file of `lang`: [`EXTRACTOR_VERSION`] and the language's tags query, hashed.
 /// Stored with each file, so a file is extracted again when its language's query changes.
@@ -58,6 +60,8 @@ struct Definition {
     span: Span,
     signature: String,
     doc: Option<String>,
+    /// The type it is declared on, when not nested inside it (see `Language::receiver`).
+    receiver: Option<String>,
 }
 
 /// A reference capture, before it is attributed to the definition around it.
@@ -81,7 +85,9 @@ pub fn extract_with_query(rel: &str, src: &[u8], lang: &dyn Language, query: &tr
 
     let (definitions, references) = captures(&tree, src, lang, query);
     let (nodes, ranges) = nest(rel, definitions.0, lang.scope_separator());
-    let refs = attribute(rel, references, &definitions.1, &nodes, &ranges);
+    let mut refs = attribute(rel, references, &definitions.1, &nodes, &ranges);
+    refs.extend(lang.imports(tree.root_node(), src).iter().map(|import| import.to_raw_ref(rel)));
+    refs.sort_by_key(|r| r.line);
     Ok(FileIndex { file: Some(file), nodes, refs })
 }
 
@@ -130,6 +136,7 @@ fn captures(tree: &tree_sitter::Tree, src: &[u8], lang: &dyn Language, query: &t
                 },
                 signature: lang.signature(node, src),
                 doc: lang.doc(node, src),
+                receiver: lang.receiver(node, src),
             };
             definitions.push((node.byte_range(), definition));
         } else if let Some(kind) = EdgeKind::from_capture(tag) {
@@ -163,12 +170,14 @@ fn nest(rel: &str, definitions: Vec<(Range<usize>, Definition)>, separator: &str
             stack.pop();
         }
         let parent = stack.last().map(|&i| &nodes[i]);
-        let qual_name = match parent {
-            Some(p) => format!("{}{separator}{}", p.qual_name, d.name),
-            None => d.name.clone(),
+        let qual_name = match (parent, &d.receiver) {
+            (Some(p), _) => format!("{}{separator}{}", p.qual_name, d.name),
+            (None, Some(receiver)) => format!("{receiver}{separator}{}", d.name),
+            (None, None) => d.name.clone(),
         };
         let kind = match parent {
             Some(p) if d.kind == NodeKind::Function && p.kind.is_container() && p.kind != NodeKind::Module => NodeKind::Method,
+            None if d.kind == NodeKind::Function && d.receiver.is_some() => NodeKind::Method,
             _ => d.kind,
         };
         let n = seen.entry(qual_name.clone()).or_insert(0);
@@ -227,6 +236,7 @@ fn attribute(
 mod tests {
     use super::*;
     use crate::lang::rust::Rust;
+    use crate::model::Import;
 
     const PARSER: &str = include_str!("../../tests/fixtures/rust/src/parser.rs");
     const LIB: &str = include_str!("../../tests/fixtures/rust/src/lib.rs");
@@ -297,6 +307,16 @@ mod tests {
         assert_eq!(node(&lib, "src/lib.rs::Greeter::greet").kind, NodeKind::Method);
         assert!(has_ref(&lib, EdgeKind::Calls, "src/lib.rs::run", "new", Some("parser::Parser")));
         assert!(has_ref(&lib, EdgeKind::Calls, "src/lib.rs::Config::new", "helper", Some("util")));
+    }
+
+    #[test]
+    fn imports_are_raw_references_of_the_file() {
+        let index = rust("src/parser.rs", include_str!("../../tests/fixtures/rust/src/parser.rs"));
+        let imports: Vec<_> = index.refs.iter().filter_map(Import::from_raw_ref).collect();
+        let import =
+            |local: &str, module: &str, symbol: &str, line| Import { local: local.into(), module: module.into(), symbol: Some(symbol.into()), line };
+        assert_eq!(imports, [import("Greeter", "crate", "Greeter", 1), import("helper", "crate::util", "helper", 2)]);
+        assert!(index.refs.iter().filter(|r| r.kind == EdgeKind::Imports).all(|r| r.from == "src/parser.rs"));
     }
 
     #[test]

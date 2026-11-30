@@ -1,6 +1,6 @@
 //! The index's data: [`Node`] (a symbol), [`Edge`] (a resolved reference between two),
-//! [`RawRef`] (a reference before resolution), [`FileRecord`] and [`FileIndex`] (what
-//! extracting one file yields).
+//! [`RawRef`] (a reference before resolution), [`Import`] (a name a file imports, kept as a
+//! raw reference), [`FileRecord`] and [`FileIndex`] (what extracting one file yields).
 
 use serde::{Deserialize, Serialize};
 
@@ -144,6 +144,9 @@ pub enum EdgeKind {
     References,
     /// `from` implements trait/interface `to`. `@reference.implementation`.
     Implements,
+    /// Only on a raw reference, never an edge: an import (see [`Import`]), which the resolver
+    /// uses to resolve the other references in its file.
+    Imports,
 }
 
 impl EdgeKind {
@@ -152,11 +155,12 @@ impl EdgeKind {
             EdgeKind::Calls => "calls",
             EdgeKind::References => "references",
             EdgeKind::Implements => "implements",
+            EdgeKind::Imports => "imports",
         }
     }
 
     pub fn parse(s: &str) -> Option<EdgeKind> {
-        [EdgeKind::Calls, EdgeKind::References, EdgeKind::Implements].into_iter().find(|k| k.as_str() == s)
+        [EdgeKind::Calls, EdgeKind::References, EdgeKind::Implements, EdgeKind::Imports].into_iter().find(|k| k.as_str() == s)
     }
 
     /// The kind a tags-query capture names: `"reference.call"` → `Calls`,
@@ -194,6 +198,70 @@ pub struct RawRef {
     pub file: String,
     /// 1-based line of the reference.
     pub line: u32,
+}
+
+/// A name a file imports, from a language's [`imports`](crate::lang::Language::imports) hook.
+///
+/// It is stored as a [`RawRef`] of kind [`EdgeKind::Imports`] (see [`Import::to_raw_ref`]), so
+/// the store keeps it like any other reference and the resolver gets it back with the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Import {
+    /// The name the import binds in the file: `h` for `use util::helper as h;`, `u` for
+    /// `import * as u from "./util"`, `util` for Go's `import "example.com/m/util"`, `os.path`
+    /// for Python's `import os.path`. [`Import::GLOB`] for an import of everything a module
+    /// exports (`use util::*;`, `from m import *`, Go's `import . "m"`).
+    pub local: String,
+    /// The module as the import writes it, quotes removed: `crate::util`, `./util`, `..pkg.util`,
+    /// `example.com/m/util`. The language's [`module_files`](crate::lang::Language::module_files)
+    /// hook turns it into files.
+    pub module: String,
+    /// The name imported from the module: `helper` for `use util::helper as h;`, `default` for
+    /// a JS default import. `None` when the binding is the module itself (`import os`,
+    /// `import * as u`, a Go import, `use crate::util;`) or a glob.
+    pub symbol: Option<String>,
+    /// 1-based line of the import.
+    pub line: u32,
+}
+
+impl Import {
+    /// The [`Import::local`] of a glob import.
+    pub const GLOB: &'static str = "*";
+
+    /// The raw reference that stores this import, for file `file`: kind
+    /// [`EdgeKind::Imports`], `from` the file's path (an import belongs to no definition),
+    /// `name` the local name, `qualifier` the module and the symbol joined by a tab.
+    pub fn to_raw_ref(&self, file: &str) -> RawRef {
+        let qualifier = match &self.symbol {
+            Some(symbol) => format!("{}\t{symbol}", self.module),
+            None => self.module.clone(),
+        };
+        RawRef {
+            kind: EdgeKind::Imports,
+            from: file.to_string(),
+            name: self.local.clone(),
+            qualifier: Some(qualifier),
+            file: file.to_string(),
+            line: self.line,
+        }
+    }
+
+    /// The import a raw reference stores, if it stores one.
+    pub fn from_raw_ref(r: &RawRef) -> Option<Import> {
+        if r.kind != EdgeKind::Imports {
+            return None;
+        }
+        let qualifier = r.qualifier.as_deref()?;
+        let (module, symbol) = match qualifier.split_once('\t') {
+            Some((module, symbol)) => (module, Some(symbol.to_string())),
+            None => (qualifier, None),
+        };
+        Some(Import { local: r.name.clone(), module: module.to_string(), symbol, line: r.line })
+    }
+
+    /// Whether this is a glob import.
+    pub fn is_glob(&self) -> bool {
+        self.local == Import::GLOB
+    }
 }
 
 /// One indexed file.
@@ -244,6 +312,20 @@ mod tests {
         assert_eq!(EdgeKind::from_capture("reference.call"), Some(EdgeKind::Calls));
         assert_eq!(EdgeKind::from_capture("reference.type"), Some(EdgeKind::References));
         assert_eq!(EdgeKind::from_capture("definition.function"), None);
+    }
+
+    #[test]
+    fn imports_round_trip_through_raw_refs() {
+        let with_symbol = Import { local: "h".into(), module: "crate::util".into(), symbol: Some("helper".into()), line: 3 };
+        let module = Import { local: "u".into(), module: "./util".into(), symbol: None, line: 1 };
+        for import in [with_symbol, module] {
+            let r = import.to_raw_ref("src/a.rs");
+            assert_eq!((r.kind, r.from.as_str(), r.file.as_str()), (EdgeKind::Imports, "src/a.rs", "src/a.rs"));
+            assert_eq!(Import::from_raw_ref(&r), Some(import));
+        }
+        let call = RawRef { kind: EdgeKind::Calls, from: "a".into(), name: "f".into(), qualifier: None, file: "a.rs".into(), line: 1 };
+        assert_eq!(Import::from_raw_ref(&call), None);
+        assert_eq!(EdgeKind::parse("imports"), Some(EdgeKind::Imports));
     }
 
     #[test]

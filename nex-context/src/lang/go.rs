@@ -32,4 +32,8 @@ impl Language for Go {
     fn scope_separator(&self) -> &'static str {
         "."
     }
+
+    fn directory_is_module(&self) -> bool {
+        true
+    }
 }
