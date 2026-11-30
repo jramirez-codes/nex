@@ -47,6 +47,8 @@ if [ -n "$FAKE_SLOW" ]; then case " $* " in *" --resume "*) sleep "$FAKE_SLOW";;
 start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
 mkdir -p "$FAKE_DIR/home/sessions"
 printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$start" "$FAKE_SESSION" > "$FAKE_DIR/home/sessions/$$.json"
+# Its conversation's transcript (cwd `/` is project folder `-`), unless saving is off.
+if [ -z "$FAKE_NO_SAVE" ]; then mkdir -p "$FAKE_DIR/home/projects/-" && : > "$FAKE_DIR/home/projects/-/$FAKE_SESSION.jsonl"; fi
 if [ -e "$FAKE_DIR/refuse-resume" ]; then
   case " $* " in *" --resume "*) exit 1;; esac
 fi
@@ -214,6 +216,18 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         });
         assert_eq!(fake.runs().len(), 2, "woken once");
         assert!(!a.resting() && !a.exited());
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_conversation_that_isnt_saved_never_sleeps() {
+        // Claude Code started with saving off (CLAUDE_CODE_CHILD_SESSION) writes its session
+        // file but no transcript: resuming would find nothing, so waking would end it.
+        let state = state();
+        let fake = Fake::new("nosave");
+        let a = fake.start(&state, "a1", None, &[("FAKE_NO_SAVE", "1")]);
+        stays_awake(&state, &a, 1500);
+        assert_eq!(fake.runs().len(), 1);
         kill_all(&state);
     }
 

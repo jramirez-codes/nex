@@ -104,6 +104,10 @@ impl AgentCli for ClaudeCode {
         resume_all(argv, session_id)
     }
 
+    fn saved(&self, home: &Path, cwd: &str, session_id: &str) -> bool {
+        subagents::transcript_saved(home, cwd, session_id)
+    }
+
     fn manual(&self, manual: &str) -> Option<Manual> {
         Some(Manual::File {
             path: "skills/nex/SKILL.md",
