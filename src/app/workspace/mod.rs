@@ -1,6 +1,6 @@
 //! Tabs and panes: opening and closing them and finding the focused one (here), the pane
 //! store (`panes`: every pane as the kind it is), the split tree each tab arranges them in
-//! (`layout`), drawing them, their cell metrics, dragging panes around, and going back to the
+//! (`layout`), drawing them (`draw`, with each pane's header in `header`), their cell metrics, dragging panes around, and going back to the
 //! previous tab (`history`).
 
 pub(super) mod agents;
