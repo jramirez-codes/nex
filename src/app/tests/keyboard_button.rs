@@ -9,7 +9,9 @@ use crate::app::App;
 use crate::app::chrome::keyboard_button::SETTLE;
 use crate::app::input::keymap;
 use crate::app::input::press::DOUBLE_TAP;
-use crate::app::tests::{STEP, TempDir, TestApp};
+#[cfg(unix)]
+use crate::app::tests::TempDir;
+use crate::app::tests::{STEP, TestApp};
 use crate::pane::PaneKind;
 use crate::platform::ShortcutStyle;
 
