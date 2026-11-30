@@ -90,7 +90,10 @@ pub fn search(
     let mut budget = Budget::new(tokenizer, page.max_tokens);
     let mut items = Vec::new();
     let mut truncated = false;
+    // Keys consumed, which the cursor counts (a key whose node is gone yields no item).
+    let mut consumed = 0;
     for (_, key) in matches.into_iter().skip(offset).take(page.limit) {
+        consumed += 1;
         let Some(mut node) = store.node(&key.id)? else { continue };
         let text = format!("{} {} {}\n{}", node.qual_name, node.file, node.signature, node.doc.as_deref().unwrap_or(""));
         if !budget.take(&text) {
@@ -98,12 +101,16 @@ pub fn search(
             if items.is_empty() {
                 node.doc = None;
                 items.push(node);
+            } else {
+                consumed -= 1;
             }
             break;
         }
         items.push(node);
     }
-    let end = offset.saturating_add(items.len());
+    // The rows report spans: files changed since indexing are refreshed first.
+    crate::query::check_fresh(store, items.iter().map(|n| n.file.as_str()))?;
+    let end = offset.saturating_add(consumed);
     let next_cursor = (end < total).then(|| Page::cursor_at(end));
     Ok(Paged { items, next_cursor, truncated })
 }

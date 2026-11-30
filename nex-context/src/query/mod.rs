@@ -62,6 +62,25 @@ pub fn read_indexed(store: &dyn Store, file: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Check that every one of `files` is still as indexed ([`read_indexed`]), for a query that
+/// reports their spans: one `Error::Stale` naming all that aren't, so the dispatcher refreshes
+/// them in one round.
+pub fn check_fresh<'f>(store: &dyn Store, files: impl IntoIterator<Item = &'f str>) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    let mut stale = Vec::new();
+    for file in files {
+        if !seen.insert(file) {
+            continue;
+        }
+        match read_indexed(store, file) {
+            Ok(_) => {}
+            Err(Error::Stale { files }) => stale.extend(files),
+            Err(e) => return Err(e),
+        }
+    }
+    if stale.is_empty() { Ok(()) } else { Err(Error::Stale { files: stale }) }
+}
+
 /// How much a query may return, and where to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -226,12 +245,20 @@ pub fn find_symbol(store: &dyn Store, selector: &SymbolSelector) -> Result<Node>
 
 /// The line of the reference to `name` inside `from`: the first line of `from`'s span in `src`
 /// (its file as indexed) where `name` appears as a whole word, else `from`'s first line. An edge
-/// records only which symbols are joined, so this finds where.
+/// records only which symbols are joined, so this finds where. Comment lines are skipped, and so
+/// is the first line when `name` is `from`'s own name (its declaration, not the reference).
 pub fn ref_line(src: &[u8], from: &Node, name: &str) -> u32 {
     let body = src.get(from.span.start_byte as usize..from.span.end_byte as usize).unwrap_or_default();
     let body = String::from_utf8_lossy(body);
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let is_comment = |line: &str| {
+        let t = line.trim_start();
+        ["//", "/*", "* ", "# ", "--"].iter().any(|c| t.starts_with(c)) || t == "*" || t == "#"
+    };
     for (i, line) in body.lines().enumerate() {
+        if is_comment(line) || (i == 0 && from.name == name) {
+            continue;
+        }
         let found = line.match_indices(name).any(|(at, _)| {
             let before = line[..at].chars().next_back();
             let after = line[at + name.len()..].chars().next();
@@ -252,10 +279,21 @@ pub fn ref_line(src: &[u8], from: &Node, name: &str) -> u32 {
 pub fn refs_into(store: &dyn Store, tokenizer: &dyn Tokenizer, id: &str, kind: Option<EdgeKind>, page: &Page) -> Result<Paged<Ref>> {
     let offset = page.offset()?;
     let target = store.node(id)?.ok_or_else(|| Error::NotFound(format!("no symbol with id {id}")))?;
+    let mut edges = store.edges_to(id, kind, MAX_EDGES + 1)?;
+    // More than can be listed: say so rather than end the pages as if complete.
+    let capped = edges.len() > MAX_EDGES;
+    edges.truncate(MAX_EDGES);
+    let mut froms = Vec::new();
+    for edge in edges {
+        if let Some(node) = store.node(&edge.from)? {
+            froms.push((edge, node));
+        }
+    }
+    // Every referencing file changed since indexing is reported at once, so one refresh does.
+    check_fresh(store, froms.iter().map(|(_, n)| n.file.as_str()))?;
     let mut sources: HashMap<String, Vec<u8>> = HashMap::new();
     let mut refs = Vec::new();
-    for edge in store.edges_to(id, kind, MAX_EDGES)? {
-        let Some(node) = store.node(&edge.from)? else { continue };
+    for (edge, node) in froms {
         if !sources.contains_key(&node.file) {
             sources.insert(node.file.clone(), read_indexed(store, &node.file)?);
         }
@@ -286,7 +324,7 @@ pub fn refs_into(store: &dyn Store, tokenizer: &dyn Tokenizer, id: &str, kind: O
     }
     let end = offset.saturating_add(items.len());
     let next_cursor = (end < total).then(|| Page::cursor_at(end));
-    Ok(Paged { items, next_cursor, truncated })
+    Ok(Paged { items, next_cursor, truncated: truncated || capped })
 }
 
 #[cfg(test)]
@@ -356,6 +394,55 @@ mod tests {
         };
         assert_eq!(ref_line(src.as_bytes(), &node, "helper"), 7);
         assert_eq!(ref_line(src.as_bytes(), &node, "absent"), 5);
+    }
+
+    #[test]
+    fn ref_line_skips_comments_and_the_declaration() {
+        let src = "fn parse() {\n    // parse the input\n    inner.parse();\n}\n";
+        let node = Node {
+            id: "a.rs::parse".into(),
+            kind: NodeKind::Function,
+            name: "parse".into(),
+            qual_name: "parse".into(),
+            file: "a.rs".into(),
+            span: crate::model::Span { start_line: 1, end_line: 4, start_byte: 0, end_byte: src.len() as u32 },
+            signature: "fn parse()".into(),
+            doc: None,
+        };
+        assert_eq!(ref_line(src.as_bytes(), &node, "parse"), 3);
+    }
+
+    #[test]
+    fn refs_into_reports_every_stale_file_at_once() {
+        let (dir, store) = test_support::fixture();
+        for f in ["src/lib.rs", "src/parser.rs"] {
+            let path = dir.path().join(f);
+            std::fs::write(&path, format!("// edited\n{}", std::fs::read_to_string(&path).unwrap())).unwrap();
+        }
+        match refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page::default()) {
+            Err(Error::Stale { mut files }) => {
+                files.sort();
+                assert_eq!(files, ["src/lib.rs", "src/parser.rs"]);
+            }
+            other => panic!("{:?}", other.map(|p| p.items.len())),
+        }
+    }
+
+    #[test]
+    fn refs_into_says_when_there_are_more_than_it_lists() {
+        let (_dir, mut store) = test_support::fixture();
+        let edges: Vec<Edge> = (0..=MAX_EDGES)
+            .map(|i| Edge { kind: EdgeKind::Calls, from: format!("gone{i}"), to: "src/util.rs::helper".into(), confidence: 1.0 })
+            .chain(std::iter::once(Edge {
+                kind: EdgeKind::Calls,
+                from: "src/lib.rs::Config::new".into(),
+                to: "src/util.rs::helper".into(),
+                confidence: 0.5,
+            }))
+            .collect();
+        store.replace_edges(&edges).unwrap();
+        let page = refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page::default()).unwrap();
+        assert!(page.truncated, "the edges past MAX_EDGES are not silently dropped");
     }
 
     #[test]

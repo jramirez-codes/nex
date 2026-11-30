@@ -83,6 +83,8 @@ impl Tool for GetEditingContext {
         let offset = page.offset()?;
         let node = find_symbol(ctx.store.as_ref(), &selector(ctx.store.root(), &args)?)?;
         let neighbours = neighbours(ctx.store.as_ref(), &node)?;
+        // The rows report spans: files changed since indexing are refreshed first.
+        crate::query::check_fresh(ctx.store.as_ref(), neighbours.iter().skip(offset).take(page.limit).map(|(_, _, n)| n.file.as_str()))?;
         let mut budget = Budget::new(ctx.tokenizer.as_ref(), page.max_tokens);
         let mut blocks = Vec::new();
         let mut truncated = false;

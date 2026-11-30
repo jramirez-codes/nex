@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::model::{Edge, EdgeKind};
-use crate::query::{Budget, ChainStep, MAX_EDGES, Page, Paged};
+use crate::query::{Budget, ChainStep, MAX_EDGES, Page, Paged, check_fresh};
 use crate::savings::Tokenizer;
 use crate::store::Store;
 use crate::{Error, Result};
@@ -73,6 +73,8 @@ pub fn call_chain(
         }
         items.push(step);
     }
+    // The rows report spans: files changed since indexing are refreshed first.
+    check_fresh(store, items.iter().map(|s| s.node.file.as_str()))?;
     let end = offset.saturating_add(items.len());
     let next_cursor = (end < total).then(|| Page::cursor_at(end));
     Ok(Paged { items, next_cursor, truncated: truncated || capped })
@@ -215,5 +217,18 @@ mod tests {
         let tiny = Page { max_tokens: 1, ..Page::default() };
         let tiny = call_chain(&store, &CharsDiv4, RUN, Direction::Callees, DEFAULT_DEPTH, &tiny).unwrap();
         assert_eq!((tiny.items.len(), tiny.truncated, tiny.next_cursor.as_deref()), (1, true, Some("1")));
+    }
+
+    #[test]
+    fn a_changed_file_on_the_page_is_stale() {
+        let (dir, store) = crate::query::test_support::fixture();
+        let path = dir.path().join("src/parser.rs");
+        std::fs::write(&path, format!("// edited\n{}", std::fs::read_to_string(&path).unwrap())).unwrap();
+        let chain = call_chain(&store, &CharsDiv4, "src/lib.rs::Config::new", Direction::Callees, 3, &Page::default());
+        let any = call_chain(&store, &CharsDiv4, "src/parser.rs::Parser::parse", Direction::Callees, 3, &Page::default());
+        assert!(
+            [chain, any].into_iter().any(|r| matches!(r, Err(Error::Stale { files }) if files == ["src/parser.rs"])),
+            "a step in src/parser.rs reports it stale"
+        );
     }
 }
