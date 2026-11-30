@@ -66,10 +66,17 @@ pub trait Ledger: Send {
 
 /// The tokenizer `Ctx::new` uses.
 pub fn default_tokenizer() -> Box<dyn Tokenizer> {
-    Box::new(tokenizer::CharsDiv4)
+    Box::new(tokenizer::Cl100k)
 }
 
-/// The ledger `Ctx::new` uses. Unit tests never write to the user's ledger.
+/// The ledger `Ctx::new` uses: a [`ledger::FileLedger`] in [`log::ledger_dir`], when that is
+/// known. Unit tests never write to the user's ledger.
 pub fn default_ledger() -> Box<dyn Ledger> {
-    Box::new(ledger::NoopLedger)
+    if cfg!(test) {
+        return Box::new(ledger::NoopLedger);
+    }
+    match log::ledger_dir() {
+        Some(dir) => Box::new(ledger::FileLedger::new(dir)),
+        None => Box::new(ledger::NoopLedger),
+    }
 }
