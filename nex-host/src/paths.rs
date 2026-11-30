@@ -9,6 +9,7 @@
 //!     lock           held by the running daemon
 //!     daemon.log     what the daemon had to say (errors only)
 //!     mail/          agents' mailboxes, and long messages in full
+//!     nex-context.mcp.json  Claude Code's MCP config for nex-context (see `context.rs`)
 //!   worktrees/       git worktrees made by `spawn --worktree`
 //! ```
 
@@ -40,6 +41,11 @@ pub fn lock() -> Option<PathBuf> {
 /// Agents' mailboxes (`<id>.jsonl`) and the whole text of long messages (`<message id>.md`).
 pub fn mail_dir() -> Option<PathBuf> {
     Some(run_dir()?.join("mail"))
+}
+
+/// The MCP config naming nex-context that agents' Claude Code gets with `--mcp-config`.
+pub fn context_mcp_config() -> Option<PathBuf> {
+    Some(run_dir()?.join("nex-context.mcp.json"))
 }
 
 /// Where `spawn --worktree` puts git worktrees.
