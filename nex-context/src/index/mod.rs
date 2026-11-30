@@ -1,12 +1,14 @@
 //! Indexing a repository: walk it (respecting `.gitignore`), extract each changed file's
 //! symbols and references in parallel, store them, then resolve the references into edges.
 //! Incremental: a file whose blake3 hash and extractor fingerprint match the stored ones is
-//! skipped.
+//! skipped, a language's tags query is compiled only when a file of it is extracted (and then
+//! cached for the process), and only the references a change can affect are resolved again
+//! ([`resolve::resolve_changed`]).
 //!
 //! ```text
 //! index/
 //!   mod.rs      index_repo (the whole run), update_files (a few files), IndexStats
-//!   walk.rs     which files to index (the `ignore` crate) and their languages
+//!   walk.rs     which files to index (the `ignore` crate, in parallel) and their languages
 //!   extract.rs  one file → FileIndex, with a tree-sitter tags query
 //!   resolve.rs  raw references → edges, by name and scope, with a confidence
 //! ```
@@ -88,22 +90,18 @@ enum Extracted {
 /// Extract, in parallel, those of `files` whose contents or extractor differ from `stored`.
 /// Returns them, and the paths of the files that couldn't be read.
 fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, langs: &Languages) -> Result<(Vec<FileIndex>, Vec<String>)> {
-    // Each language's query compiled once, and its extractor fingerprint.
-    let mut parsers: HashMap<&'static str, (&dyn Language, tree_sitter::Query, String)> = HashMap::new();
+    // The languages present, each with its extractor fingerprint.
+    let mut parsers: HashMap<&'static str, (&dyn Language, String)> = HashMap::new();
     for file in files {
-        if let Some(lang) = langs.get(file.lang)
-            && !parsers.contains_key(file.lang)
-        {
-            let query =
-                tree_sitter::Query::new(&lang.grammar(), lang.tags_query()).map_err(|e| Error::Query { lang: lang.id(), msg: e.to_string() })?;
-            parsers.insert(file.lang, (lang, query, extract::extractor_fingerprint(lang)));
+        if let Some(lang) = langs.get(file.lang) {
+            parsers.entry(file.lang).or_insert_with(|| (lang, extract::extractor_fingerprint(lang)));
         }
     }
 
     let results: Vec<Extracted> = files
         .par_iter()
         .map(|f| {
-            let Some((lang, query, fingerprint)) = parsers.get(f.lang) else {
+            let Some((lang, fingerprint)) = parsers.get(f.lang) else {
                 return Ok(Extracted::Unchanged);
             };
             let Ok(bytes) = std::fs::read(&f.abs) else {
@@ -113,6 +111,8 @@ fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, l
             if stored.get(&f.rel).is_some_and(|r| r.hash == hash && &r.extractor == fingerprint) {
                 return Ok(Extracted::Unchanged);
             }
+            // Compiled here, so a run where nothing changed compiles nothing.
+            let query = extract::query_for(*lang)?;
             match extract::extract_with_query(&f.rel, &bytes, *lang, query) {
                 Ok(index) => Ok(Extracted::Changed(index)),
                 // Still listed, without symbols, and not parsed again until it changes.
@@ -156,6 +156,7 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Edge;
     use crate::store::SnapshotStore;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
@@ -240,6 +241,40 @@ mod tests {
         assert_eq!(again.reindexed, 3);
         assert!(store.node("src/parser.rs::Parser").unwrap().is_none(), "the new query has no structs");
         assert_eq!(index_repo(dir.path(), &mut store, &edited).unwrap().reindexed, 0);
+    }
+
+    /// Every edge in the index, by the node it is from.
+    fn all_edges(store: &SnapshotStore) -> Vec<Edge> {
+        let mut edges = Vec::new();
+        for file in store.files(None, 0, usize::MAX).unwrap() {
+            for node in store.nodes_in_file(&file.path).unwrap() {
+                edges.extend(store.edges_from(&node.id, None, usize::MAX).unwrap());
+            }
+        }
+        edges
+    }
+
+    #[test]
+    fn incremental_refresh_matches_a_full_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        copy(Path::new(FIXTURE), root);
+        let mut store = SnapshotStore::open_in_memory(root).unwrap();
+        let langs = Languages::all();
+        index_repo(root, &mut store, &langs).unwrap();
+
+        let util = root.join("src").join("util.rs");
+        let renamed = std::fs::read_to_string(&util).unwrap().replace("fn helper", "fn helper2");
+        std::fs::write(&util, format!("{renamed}\npub fn caller() {{\n    helper2();\n}}\n")).unwrap();
+        assert_eq!(index_repo(root, &mut store, &langs).unwrap().reindexed, 1);
+        assert!(!calls_helper(&store));
+
+        let mut fresh = SnapshotStore::open_in_memory(root).unwrap();
+        index_repo(root, &mut fresh, &langs).unwrap();
+        assert_eq!(store.counts().unwrap(), fresh.counts().unwrap());
+        let edges = all_edges(&store);
+        assert_eq!(edges, all_edges(&fresh));
+        assert!(edges.iter().any(|e| e.from == "src/util.rs::caller" && e.to == "src/util.rs::helper2"));
     }
 
     #[test]
