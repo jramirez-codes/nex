@@ -77,7 +77,7 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
     }
     Ok(match run_fresh(ctx, tool, arguments) {
         Ok(result) => {
-            let encoded = encoder.encode(&result);
+            let encoded = encoder.encode(name, &result);
             // Savings are bookkeeping: they must never fail a call.
             let _ = hook::after_call(ctx, name, &result, &encoded);
             tool_result(encoded, false)
@@ -116,7 +116,7 @@ fn tool_result(text: String, is_error: bool) -> Value {
 pub(crate) mod tests {
     use super::*;
     use crate::lang::Languages;
-    use crate::savings::{CallRecord, Credit, Ledger};
+    use crate::savings::{CallRecord, Credit, FileTokens, Ledger};
     use crate::store::SqliteStore;
     use crate::tools::{Args, Tool, schema};
     use crate::wire::{ColType, Table, ToolResult};
@@ -290,7 +290,7 @@ pub(crate) mod tests {
     }
 
     impl Ledger for Spy {
-        fn record(&mut self, _session: &Session, call: &CallRecord<'_>) -> crate::Result<Credit> {
+        fn record(&mut self, _session: &Session, call: &CallRecord<'_>, _file_tokens: &FileTokens<'_>) -> crate::Result<Credit> {
             self.calls.lock().unwrap().push((call.tool.to_string(), call.returned_tokens, call.files.to_vec()));
             if self.fail { Err(Error::NotFound("ledger".into())) } else { Ok(Credit::default()) }
         }
