@@ -182,6 +182,9 @@ pub struct ChainStep {
     /// The node this step reaches: the callee when following calls, the caller when following
     /// callers.
     pub node: Node,
+    /// `node` was already reached earlier in the chain (a cycle, or two paths to one symbol):
+    /// the edge is listed, but the chain doesn't go on from `node` a second time.
+    pub revisit: bool,
 }
 
 /// The one node `selector` names. By `id`: that node, or `NotFound`. By `name` (bare or
