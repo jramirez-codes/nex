@@ -55,8 +55,7 @@ fn outline_and_symbol_print_from_the_index() {
     let paths: Vec<_> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
     assert_eq!(paths, ["src/lib.rs", "src/parser.rs", "src/util.rs"]);
 
-    let symbol: Value =
-        serde_json::from_str(&run(&["symbol", "Parser::new", "--root", root])).unwrap();
+    let symbol: Value = serde_json::from_str(&run(&["symbol", "Parser::new", "--root", root])).unwrap();
     let text = symbol["blocks"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("pub fn new(src: &str) -> Self"), "{text}");
 }
@@ -93,12 +92,7 @@ fn mcp_handshake_over_stdio() {
     assert!(call(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
 
     let list = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
-    let names: Vec<_> = list["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap().to_string())
-        .collect();
+    let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     for name in ["get_repo_outline", "get_file_summary", "get_symbol_source"] {
         assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
     }
