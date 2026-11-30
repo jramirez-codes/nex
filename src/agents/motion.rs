@@ -19,12 +19,11 @@ use std::sync::Arc;
 
 use egui::{Color32, Rect};
 
-use crate::pane::PaneId;
 pub use crate::ui::glide::spring_pop;
 use crate::ui::glide::{Tween, ease_in_out, ease_out};
 
 use super::group::Member;
-use super::model::{Agent, Seen, Status};
+use super::model::{Agent, AgentKey, Seen, Status};
 
 /// A card or header moving to its new place.
 pub const MOVE: f64 = 0.45;
@@ -387,14 +386,14 @@ impl CapsuleMotion {
 /// while it's open, the capsules of its strip while it's closed.
 #[derive(Default)]
 pub struct TeamMotion {
-    pub rows: HashMap<PaneId, RowMotion>,
-    pub capsules: HashMap<PaneId, CapsuleMotion>,
+    pub rows: HashMap<AgentKey, RowMotion>,
+    pub capsules: HashMap<AgentKey, CapsuleMotion>,
     /// How wide the card was last laid out: when that changes, everything inside is put in
     /// place instead of sliding.
     pub width: f32,
     /// Each helper's status as last seen, and when it last became done (its tick draws
     /// itself in from then).
-    ticks: HashMap<PaneId, (Status, f64)>,
+    ticks: HashMap<AgentKey, (Status, f64)>,
 }
 
 impl TeamMotion {
@@ -448,7 +447,7 @@ impl TeamMotion {
     /// Head each of the strip's capsules (`capsules`: the helper's pane and its left edge
     /// from the left of the strip) for its place, by the same rules as the rows: one that
     /// is new, or back from the `+N`, fades in, one no longer shown fades out.
-    pub fn update_capsules(&mut self, now: f64, animate: bool, capsules: &[(PaneId, f32)]) {
+    pub fn update_capsules(&mut self, now: f64, animate: bool, capsules: &[(AgentKey, f32)]) {
         let animate = animate && !self.capsules.is_empty();
         for &(pane, x) in capsules {
             let c = self.capsules.entry(pane).or_insert_with(|| CapsuleMotion {
@@ -502,7 +501,7 @@ impl TeamMotion {
     }
 
     /// How far helper `pane`'s tick is drawn, 0 to 1 (1 for one that isn't drawing).
-    pub fn tick(&self, now: f64, pane: PaneId) -> f32 {
+    pub fn tick(&self, now: f64, pane: AgentKey) -> f32 {
         self.ticks.get(&pane).map_or(1.0, |&(_, at)| tick_drawn(now - at))
     }
 
@@ -521,9 +520,9 @@ impl TeamMotion {
 /// Every card and header the pane has drawn, by agent pane and by section.
 #[derive(Default)]
 pub struct Motion {
-    pub cards: HashMap<PaneId, CardMotion>,
+    pub cards: HashMap<AgentKey, CardMotion>,
     /// What's inside each team's card, by its lead: kept as long as the card is.
-    pub teams: HashMap<PaneId, TeamMotion>,
+    pub teams: HashMap<AgentKey, TeamMotion>,
     pub sections: HashMap<Status, SectionMotion>,
     /// The content width the layout was last made for: a resize snaps everything into place
     /// instead of sliding it.
@@ -580,7 +579,7 @@ impl Motion {
         }
         // Only when some card isn't in the layout any more: the set of those that are.
         if self.cards.len() > cards.len() {
-            let present: HashSet<PaneId> = cards.iter().map(|(a, _)| a.borrow().pane).collect();
+            let present: HashSet<AgentKey> = cards.iter().map(|(a, _)| a.borrow().pane).collect();
             for (pane, c) in &mut self.cards {
                 if !present.contains(pane) {
                     c.leaving = true;
@@ -762,24 +761,28 @@ mod tests {
         let mut t = TeamMotion::default();
         let (a, b) = (agent(1, Status::Working), agent(2, Status::Done));
         t.note_statuses(0.0, true, [&*a, &*b]);
-        assert_eq!((t.tick(0.0, 2), t.busy(0.0)), (1.0, false), "one already done is drawn whole");
+        assert_eq!((t.tick(0.0, key(2)), t.busy(0.0)), (1.0, false), "one already done is drawn whole");
         let a = agent(1, Status::Done);
         t.note_statuses(1.0, true, [&*a, &*b]);
-        assert_eq!(t.tick(1.0, 1), 0.0);
-        assert!(t.busy(1.0 + TICK / 2.0) && t.tick(1.0 + TICK / 2.0, 1) > 0.0);
-        assert_eq!((t.tick(1.0 + TICK, 1), t.busy(1.0 + TICK)), (1.0, false));
+        assert_eq!(t.tick(1.0, key(1)), 0.0);
+        assert!(t.busy(1.0 + TICK / 2.0) && t.tick(1.0 + TICK / 2.0, key(1)) > 0.0);
+        assert_eq!((t.tick(1.0 + TICK, key(1)), t.busy(1.0 + TICK)), (1.0, false));
         // With animations off it's simply there.
         let c = agent(3, Status::Working);
         t.note_statuses(2.0, false, [&*a, &*b, &*c]);
         let c = agent(3, Status::Done);
         t.note_statuses(3.0, false, [&*a, &*b, &*c]);
-        assert_eq!(t.tick(3.0, 3), 1.0);
+        assert_eq!(t.tick(3.0, key(3)), 1.0);
     }
 
-    fn agent(pane: PaneId, status: Status) -> Arc<Agent> {
+    fn key(n: u64) -> AgentKey {
+        AgentKey::Pane(n)
+    }
+
+    fn agent(pane: u64, status: Status) -> Arc<Agent> {
         use crate::agents::model::{AgentKind, Source};
         Arc::new(Agent {
-            pane,
+            pane: key(pane),
             tab: Some(0),
             kind: AgentKind::CLAUDE,
             name: "a".into(),
@@ -805,23 +808,23 @@ mod tests {
         let sec = |s, y| (s, 1, at(y));
         // The first layout appears as it is.
         m.update(0.0, true, &[sec(Status::Working, 0.0), sec(Status::Idle, 100.0)], &[(&working, at(30.0)), (&idle, at(130.0))], 300.0);
-        assert!(!m.cards[&1].busy(0.0) && m.cards[&1].opacity.get(0.0) == 1.0);
+        assert!(!m.cards[&key(1)].busy(0.0) && m.cards[&key(1)].opacity.get(0.0) == 1.0);
 
         // Agent 1 goes idle: its card glides down from where it was, the Working header fades.
         let now_idle = agent(1, Status::Idle);
         m.update(1.0, true, &[sec(Status::Idle, 0.0)], &[(&idle, at(30.0)), (&now_idle, at(110.0))], 300.0);
-        assert_eq!(m.cards[&1].rect.get(1.0), at(30.0));
-        assert!(m.cards[&1].rect.moving(1.2));
-        assert_eq!(m.cards[&1].rect.get(1.0 + MOVE), at(110.0));
+        assert_eq!(m.cards[&key(1)].rect.get(1.0), at(30.0));
+        assert!(m.cards[&key(1)].rect.moving(1.2));
+        assert_eq!(m.cards[&key(1)].rect.get(1.0 + MOVE), at(110.0));
         assert!(m.sections[&Status::Working].leaving);
         m.forget_gone(1.0 + FADE);
         assert!(!m.sections.contains_key(&Status::Working));
 
         // Agent 2's pane closes: its card fades out in place, then is forgotten.
         m.update(2.0, true, &[sec(Status::Idle, 0.0)], &[(&now_idle, at(30.0))], 300.0);
-        assert!(m.cards[&2].leaving && m.cards[&2].rect.get(2.1) == at(30.0));
+        assert!(m.cards[&key(2)].leaving && m.cards[&key(2)].rect.get(2.1) == at(30.0));
         m.forget_gone(2.0 + FADE);
-        assert!(!m.cards.contains_key(&2));
+        assert!(!m.cards.contains_key(&key(2)));
 
         // Only the card that changed sections lifts; the ones making room slide flat.
         let mut m = Motion::new();
@@ -829,20 +832,20 @@ mod tests {
         m.update(0.0, true, &[sec(Status::Working, 0.0), sec(Status::Idle, 100.0)], &[(&working, at(30.0)), (&pushed, at(130.0))], 300.0);
         m.update(1.0, true, &[sec(Status::Idle, 0.0)], &[(&pushed, at(30.0)), (&now_idle, at(110.0))], 300.0);
         let mid = 1.0 + MOVE / 2.0;
-        assert!(m.cards[&1].rect.moving(mid) && m.cards[&2].rect.moving(mid));
-        assert!(m.cards[&1].lift(mid, Some(0)) > 0.9);
-        assert_eq!(m.cards[&2].lift(mid, Some(0)), 0.0);
-        assert_eq!(m.cards[&1].lift(1.0 + MOVE, Some(0)), 0.0);
+        assert!(m.cards[&key(1)].rect.moving(mid) && m.cards[&key(2)].rect.moving(mid));
+        assert!(m.cards[&key(1)].lift(mid, Some(0)) > 0.9);
+        assert_eq!(m.cards[&key(2)].lift(mid, Some(0)), 0.0);
+        assert_eq!(m.cards[&key(1)].lift(1.0 + MOVE, Some(0)), 0.0);
         // ...and only while its tab is the one shown.
-        assert_eq!(m.cards[&1].lift(mid, Some(1)), 0.0);
-        assert_eq!(m.cards[&1].lift(mid, None), 0.0);
+        assert_eq!(m.cards[&key(1)].lift(mid, Some(1)), 0.0);
+        assert_eq!(m.cards[&key(1)].lift(mid, None), 0.0);
 
         // A resize puts cards in place instead of sliding them.
         m.update(3.0, true, &[sec(Status::Idle, 0.0)], &[(&now_idle, at(500.0))], 900.0);
-        assert!(!m.cards[&1].rect.moving(3.0));
+        assert!(!m.cards[&key(1)].rect.moving(3.0));
     }
 
-    fn member(pane: PaneId, status: Status) -> Member {
+    fn member(pane: u64, status: Status) -> Member {
         Member { agent: agent(pane, status), depth: 1 }
     }
 
@@ -859,37 +862,38 @@ mod tests {
         let was = [member(1, Status::Working), member(2, Status::Working), member(3, Status::Idle)];
         // A list that has just opened shows its rows in place.
         t.update_rows(0.0, true, &slots(&was));
-        assert!(!t.busy(0.0) && t.rows[&2].y.get(0.0) == ROW && t.rows[&2].opacity.get(0.0) == 1.0);
+        assert!(!t.busy(0.0) && t.rows[&key(2)].y.get(0.0) == ROW && t.rows[&key(2)].opacity.get(0.0) == 1.0);
 
         // Helper 2 finishes: its row eases up to the top over MOVE, helper 1's makes room.
         let now = [member(2, Status::Done), member(1, Status::Working), member(3, Status::Idle)];
         t.update_rows(1.0, true, &slots(&now));
-        assert_eq!((t.rows[&2].y.get(1.0), t.rows[&1].y.get(1.0)), (ROW, 0.0), "from where they were");
+        assert_eq!((t.rows[&key(2)].y.get(1.0), t.rows[&key(1)].y.get(1.0)), (ROW, 0.0), "from where they were");
         let mid = 1.0 + MOVE / 2.0;
-        assert!(t.busy(mid) && (t.rows[&2].y.get(mid) - ROW / 2.0).abs() < 0.01, "halfway there");
-        assert_eq!((t.rows[&2].y.get(1.0 + MOVE), t.rows[&1].y.get(1.0 + MOVE)), (0.0, ROW));
+        assert!(t.busy(mid) && (t.rows[&key(2)].y.get(mid) - ROW / 2.0).abs() < 0.01, "halfway there");
+        assert_eq!((t.rows[&key(2)].y.get(1.0 + MOVE), t.rows[&key(1)].y.get(1.0 + MOVE)), (0.0, ROW));
         assert!(!t.busy(1.0 + MOVE));
         // Only the row whose own helper changed is flagged, while it's on its way.
-        assert!(t.rows[&2].status_change && !t.rows[&1].status_change && !t.rows[&3].status_change);
-        assert!(t.rows[&2].sliding(mid) && t.rows[&1].sliding(mid) && !t.rows[&3].sliding(mid));
+        assert!(t.rows[&key(2)].status_change && !t.rows[&key(1)].status_change && !t.rows[&key(3)].status_change);
+        assert!(t.rows[&key(2)].sliding(mid) && t.rows[&key(1)].sliding(mid) && !t.rows[&key(3)].sliding(mid));
         t.update_rows(1.0 + MOVE, true, &slots(&now));
-        assert!(!t.rows[&2].status_change, "settled");
+        assert!(!t.rows[&key(2)].status_change, "settled");
 
         // A helper that's gone fades out where it was; a new one fades in where it belongs.
         let later = [member(2, Status::Done), member(4, Status::Working), member(3, Status::Idle)];
         t.update_rows(2.0, true, &slots(&later));
-        assert!(t.rows[&1].leaving && t.rows[&1].y.get(2.1) == ROW && t.rows[&1].opacity.get(2.1) < 1.0);
-        assert!(t.rows[&4].y.get(2.0) == ROW && !t.rows[&4].sliding(2.0) && t.rows[&4].opacity.get(2.0) == 0.0);
+        assert!(t.rows[&key(1)].leaving && t.rows[&key(1)].y.get(2.1) == ROW && t.rows[&key(1)].opacity.get(2.1) < 1.0);
+        assert!(t.rows[&key(4)].y.get(2.0) == ROW && !t.rows[&key(4)].sliding(2.0) && t.rows[&key(4)].opacity.get(2.0) == 0.0);
         t.forget_gone(2.0 + FADE);
-        assert!(!t.rows.contains_key(&1) && t.rows[&4].opacity.get(2.0 + FADE) == 1.0);
+        assert!(!t.rows.contains_key(&key(1)) && t.rows[&key(4)].opacity.get(2.0 + FADE) == 1.0);
     }
 
     #[test]
     fn rows_jump_with_animations_off_on_a_resize_and_when_the_list_opens() {
         let was = [member(1, Status::Working), member(2, Status::Working)];
         let now = [member(2, Status::Done), member(1, Status::Working)];
-        let settled =
-            |t: &TeamMotion, at: f64| !t.busy(at) && t.rows[&2].y.get(at) == 0.0 && t.rows[&1].y.get(at) == ROW && !t.rows[&2].status_change;
+        let settled = |t: &TeamMotion, at: f64| {
+            !t.busy(at) && t.rows[&key(2)].y.get(at) == 0.0 && t.rows[&key(1)].y.get(at) == ROW && !t.rows[&key(2)].status_change
+        };
 
         let mut t = TeamMotion::default();
         t.update_rows(0.0, false, &slots(&was));
@@ -909,32 +913,32 @@ mod tests {
         t.update_rows(0.0, true, &slots(&was));
         t.close_rows();
         t.update_rows(1.0, true, &slots(&now));
-        assert!(settled(&t, 1.0) && t.rows[&2].opacity.get(1.0) == 1.0, "just opened");
+        assert!(settled(&t, 1.0) && t.rows[&key(2)].opacity.get(1.0) == 1.0, "just opened");
     }
 
     #[test]
     fn capsules_slide_along_the_strip_and_fade_into_the_overflow() {
         let mut t = TeamMotion::default();
-        t.update_capsules(0.0, true, &[(1, 0.0), (2, 70.0), (3, 140.0)]);
-        assert!(!t.busy(0.0) && t.capsules[&3].opacity.get(0.0) == 1.0, "the first strip is as it is");
+        t.update_capsules(0.0, true, &[(key(1), 0.0), (key(2), 70.0), (key(3), 140.0)]);
+        assert!(!t.busy(0.0) && t.capsules[&key(3)].opacity.get(0.0) == 1.0, "the first strip is as it is");
 
         // 2 and 1 change places; 3 no longer fits (it's in the +N now).
-        t.update_capsules(1.0, true, &[(2, 0.0), (1, 70.0)]);
+        t.update_capsules(1.0, true, &[(key(2), 0.0), (key(1), 70.0)]);
         let mid = 1.0 + MOVE / 2.0;
-        assert!((t.capsules[&2].x.get(mid) - 35.0).abs() < 0.01 && (t.capsules[&1].x.get(mid) - 35.0).abs() < 0.01);
-        assert_eq!((t.capsules[&2].x.get(1.0 + MOVE), t.capsules[&1].x.get(1.0 + MOVE)), (0.0, 70.0));
-        assert!(t.capsules[&3].leaving && t.capsules[&3].x.get(mid) == 140.0 && t.capsules[&3].opacity.get(1.1) < 1.0);
+        assert!((t.capsules[&key(2)].x.get(mid) - 35.0).abs() < 0.01 && (t.capsules[&key(1)].x.get(mid) - 35.0).abs() < 0.01);
+        assert_eq!((t.capsules[&key(2)].x.get(1.0 + MOVE), t.capsules[&key(1)].x.get(1.0 + MOVE)), (0.0, 70.0));
+        assert!(t.capsules[&key(3)].leaving && t.capsules[&key(3)].x.get(mid) == 140.0 && t.capsules[&key(3)].opacity.get(1.1) < 1.0);
 
         // Back out of the +N before it has faded: where it belongs now, fading in.
-        t.update_capsules(1.1, true, &[(2, 0.0), (1, 70.0), (3, 150.0)]);
-        assert!(!t.capsules[&3].leaving && t.capsules[&3].x.get(1.1) == 150.0);
-        t.update_capsules(2.0, true, &[(2, 0.0), (1, 70.0)]);
+        t.update_capsules(1.1, true, &[(key(2), 0.0), (key(1), 70.0), (key(3), 150.0)]);
+        assert!(!t.capsules[&key(3)].leaving && t.capsules[&key(3)].x.get(1.1) == 150.0);
+        t.update_capsules(2.0, true, &[(key(2), 0.0), (key(1), 70.0)]);
         t.forget_gone(2.0 + FADE);
-        assert!(!t.capsules.contains_key(&3) && !t.busy(2.0 + FADE));
+        assert!(!t.capsules.contains_key(&key(3)) && !t.busy(2.0 + FADE));
 
         // With animations off they jump.
-        t.update_capsules(3.0, false, &[(1, 0.0), (2, 70.0)]);
-        assert!(!t.busy(3.0) && t.capsules[&1].x.get(3.0) == 0.0);
+        t.update_capsules(3.0, false, &[(key(1), 0.0), (key(2), 70.0)]);
+        assert!(!t.busy(3.0) && t.capsules[&key(1)].x.get(3.0) == 0.0);
     }
 
     /// One card, row or capsule swapped for another, the count unchanged: the one gone still
@@ -946,22 +950,22 @@ mod tests {
         let mut m = Motion::new();
         m.update(0.0, true, &[(Status::Idle, 1, at(0.0))], &[(&one, at(30.0))], 300.0);
         m.update(1.0, true, &[(Status::Idle, 1, at(0.0))], &[(&two, at(30.0))], 300.0);
-        assert!(m.cards[&1].leaving && m.cards[&1].opacity.get(1.0 + FADE / 2.0) < 1.0);
-        assert!(!m.cards[&2].leaving && m.cards[&2].opacity.get(1.0) == 0.0, "fading in");
+        assert!(m.cards[&key(1)].leaving && m.cards[&key(1)].opacity.get(1.0 + FADE / 2.0) < 1.0);
+        assert!(!m.cards[&key(2)].leaving && m.cards[&key(2)].opacity.get(1.0) == 0.0, "fading in");
         m.update(1.0 + FADE, true, &[(Status::Idle, 1, at(0.0))], &[(&two, at(30.0))], 300.0);
-        assert_eq!(m.cards.keys().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(m.cards.keys().copied().collect::<Vec<_>>(), [key(2)]);
 
         let mut t = TeamMotion::default();
         let (a, b) = (member(1, Status::Idle), member(2, Status::Idle));
         t.update_rows(0.0, true, &slots(std::slice::from_ref(&a)));
         t.update_rows(1.0, true, &slots(std::slice::from_ref(&b)));
-        assert!(t.rows[&1].leaving && !t.rows[&2].leaving);
-        t.update_capsules(0.0, true, &[(1, 0.0)]);
-        t.update_capsules(1.0, true, &[(2, 0.0)]);
-        assert!(t.capsules[&1].leaving && !t.capsules[&2].leaving);
+        assert!(t.rows[&key(1)].leaving && !t.rows[&key(2)].leaving);
+        t.update_capsules(0.0, true, &[(key(1), 0.0)]);
+        t.update_capsules(1.0, true, &[(key(2), 0.0)]);
+        assert!(t.capsules[&key(1)].leaving && !t.capsules[&key(2)].leaving);
         t.update_rows(1.0 + FADE, true, &slots(std::slice::from_ref(&b)));
-        t.update_capsules(1.0 + FADE, true, &[(2, 0.0)]);
-        assert!(!t.rows.contains_key(&1) && !t.capsules.contains_key(&1));
+        t.update_capsules(1.0 + FADE, true, &[(key(2), 0.0)]);
+        assert!(!t.rows.contains_key(&key(1)) && !t.capsules.contains_key(&key(1)));
     }
 
     #[test]
@@ -969,9 +973,9 @@ mod tests {
         let mut m = Motion::new();
         let lead = agent(1, Status::Idle);
         m.update(0.0, true, &[(Status::Idle, 1, at(0.0))], &[(&lead, at(30.0))], 300.0);
-        m.teams.entry(1).or_default().update_rows(0.0, true, &slots(&[member(2, Status::Idle)]));
+        m.teams.entry(key(1)).or_default().update_rows(0.0, true, &slots(&[member(2, Status::Idle)]));
         m.forget_gone(0.5);
-        assert!(m.teams.contains_key(&1));
+        assert!(m.teams.contains_key(&key(1)));
         m.update::<Arc<Agent>>(1.0, true, &[], &[], 300.0);
         m.forget_gone(1.0 + FADE);
         assert!(m.teams.is_empty() && m.cards.is_empty());
@@ -986,14 +990,14 @@ mod tests {
         m.pulse_tab(1.0, 0);
         let mid = 1.0 + MOVE / 2.0;
         // Nothing moves, but tab 0's card bubbles up and back down.
-        assert!(!m.cards[&1].rect.moving(mid));
-        assert!(m.cards[&1].lift(mid, Some(0)) > 0.9 && m.cards[&1].busy(mid));
+        assert!(!m.cards[&key(1)].rect.moving(mid));
+        assert!(m.cards[&key(1)].lift(mid, Some(0)) > 0.9 && m.cards[&key(1)].busy(mid));
         let after = 1.0 + MOVE + 0.01;
-        assert_eq!(m.cards[&1].lift(after, Some(0)), 0.0);
-        assert!(!m.cards[&1].busy(after));
+        assert_eq!(m.cards[&key(1)].lift(after, Some(0)), 0.0);
+        assert!(!m.cards[&key(1)].busy(after));
         // The agent on another tab stays flat.
-        assert_eq!(m.cards[&2].lift(mid, Some(0)), 0.0);
-        assert_eq!(m.cards[&2].lift(mid, Some(1)), 0.0);
+        assert_eq!(m.cards[&key(2)].lift(mid, Some(0)), 0.0);
+        assert_eq!(m.cards[&key(2)].lift(mid, Some(1)), 0.0);
     }
 
     #[test]

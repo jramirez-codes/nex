@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::agents::group::{Group, Step, groups};
-use crate::agents::model::{AgentKind, Source, Team};
+use crate::agents::model::{AgentKey, AgentKind, Source, Team};
 use crate::agents::view::layout::{
     CapsuleLayout, Layout, branch_slots, capsule_layout, chevron_center, chevron_hit, indent_cap, layout, pill_rect, row_indent, row_level, row_rect,
     row_text_x, shown_members,
@@ -11,11 +11,23 @@ use crate::agents::view::layout::{
 use crate::agents::view::paint::{border_for, pipeline_state, team_breathes};
 use crate::agents::view::reveal::Held;
 use crate::agents::view::text::{card_detail, header_text, member_detail, member_tag, member_tags, member_task, member_word, numbered};
-use crate::ui::icons;
+use egui::Pos2;
 
-fn agent(pane: PaneId, parent: Option<PaneId>) -> Agent {
+use crate::ui;
+use crate::ui::icons;
+use crate::ui::theme::white_alpha;
+
+fn key(n: u64) -> AgentKey {
+    AgentKey::Pane(n)
+}
+
+fn num(k: AgentKey) -> u64 {
+    k.pane().expect("a pane's key")
+}
+
+fn agent(pane: u64, parent: Option<u64>) -> Agent {
     Agent {
-        pane,
+        pane: key(pane),
         tab: None,
         kind: AgentKind::CLAUDE,
         name: format!("a{pane}"),
@@ -26,7 +38,7 @@ fn agent(pane: PaneId, parent: Option<PaneId>) -> Agent {
         status: Status::Idle,
         since: Instant::now(),
         source: Source::Local,
-        team: Team { parent, role: None, started: pane, sub: false },
+        team: Team { parent: parent.map(key), role: None, started: pane, sub: false },
     }
 }
 
@@ -135,7 +147,7 @@ fn a_mixed_tree_draws_its_lines_at_every_depth() {
         };
         rows[i].push_str(&format!("{}{glyph} ", column(r.left())));
     }
-    let panes: Vec<PaneId> = g.members.iter().map(|m| m.agent.pane).collect();
+    let panes: Vec<u64> = g.members.iter().map(|m| num(m.agent.pane)).collect();
     assert_eq!(panes, [2, 3, 4, 5, 6, 7]);
     assert_eq!(g.branches().iter().map(|b| row_level(b, 3)).collect::<Vec<_>>(), [0, 1, 2, 2, 1, 1]);
     assert_eq!(rows, ["0╷ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ ", "0└ ", "0└ "]);
@@ -179,7 +191,7 @@ fn a_pipelines_stages_and_the_helpers_they_spawned_draw_their_connectors() {
     ];
     let teams = groups(&Agents::new(agents));
     let g = &teams[0];
-    assert_eq!(g.members.iter().map(|m| m.agent.pane).collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(g.members.iter().map(|m| num(m.agent.pane)).collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(g.branches().iter().map(|b| row_level(b, 5)).collect::<Vec<_>>(), [0, 1, 1, 2, 2, 3, 4, 1]);
     let list = Rect::from_min_size(Pos2::new(40.0, 120.0), Vec2::new(700.0, 8.0 * ROW_H));
     assert_eq!(outline(list, g, 8), ["0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2└ 3╷ ", "0│ 3└ ", "0└ "]);
@@ -199,7 +211,7 @@ fn a_leads_line_goes_round_a_pipeline_sitting_on_it() {
     let agents = vec![agent(1, None), working(sub(2, 1)), working(Agent { kind: AgentKind::Pipeline, ..agent(3, Some(1)) }), sub(4, 1)];
     let teams = groups(&Agents::new(agents));
     let g = &teams[0];
-    assert_eq!(g.members.iter().map(|m| m.agent.pane).collect::<Vec<_>>(), [2, 3, 4]);
+    assert_eq!(g.members.iter().map(|m| num(m.agent.pane)).collect::<Vec<_>>(), [2, 3, 4]);
     let list = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 3.0 * ROW_H));
     let x = 12.0 + 13.0;
     let mid = ROW_H + ROW_H / 2.0;
@@ -236,7 +248,7 @@ fn rows_deeper_than_the_cap_line_up_and_keep_their_connector() {
     assert_eq!(&own[2..], [(col2, false), (col2, false), (col2, true)]);
 }
 
-fn pipeline(pane: PaneId, status: Status) -> Agent {
+fn pipeline(pane: u64, status: Status) -> Agent {
     Agent { kind: AgentKind::Pipeline, status, ..agent(pane, None) }
 }
 
@@ -261,15 +273,15 @@ fn a_running_pipeline_keeps_its_card_breathing() {
     // A pipeline whose stage is working: its card says Working, its tile moves.
     let agents = Agents::new(vec![pipeline(1, Status::Working), working(2, Some(1)), agent(3, Some(1))]);
     let teams = groups(&agents);
-    let g = teams.iter().find(|g| g.key() == 1).unwrap();
+    let g = teams.iter().find(|g| g.key() == key(1)).unwrap();
     assert!(g.is_team() && team_breathes(g));
     assert!(g.lead.tile_phase(true, 0.2).is_some());
     // A pipeline in an idle agent's team, its runner printing between stages: the card
     // is idle, but the pipeline's row shows it working, its tile moving.
-    let nested = Agent { team: Team { parent: Some(1), role: None, started: 2, sub: false }, ..pipeline(2, Status::Working) };
+    let nested = Agent { team: Team { parent: Some(key(1)), role: None, started: 2, sub: false }, ..pipeline(2, Status::Working) };
     let agents = Agents::new(vec![agent(1, None), nested, agent(3, Some(2))]);
     let teams = groups(&agents);
-    let g = teams.iter().find(|g| g.key() == 1).unwrap();
+    let g = teams.iter().find(|g| g.key() == key(1)).unwrap();
     assert!(g.lead.status == Status::Idle && team_breathes(g));
     // Nothing working: still.
     let agents = Agents::new(vec![pipeline(1, Status::Idle), agent(2, Some(1))]);
@@ -281,7 +293,7 @@ fn a_pipeline_tile_keeps_moving_while_a_stage_works() {
     let with = |pane, status| Agent { status, ..agent(pane, Some(1)) };
     // The pipeline's card and whether its tile's dots move.
     let state = |agents: &Agents| {
-        let g = groups(agents).into_iter().find(|g| g.key() == 1).unwrap();
+        let g = groups(agents).into_iter().find(|g| g.key() == key(1)).unwrap();
         let stages: Vec<Agent> = g.direct().map(|m| (*m.agent).clone()).collect();
         let (_, _, moving) = pipeline_state(&stages.iter().collect::<Vec<_>>()).unwrap();
         (g, moving)
@@ -312,7 +324,7 @@ fn a_closed_team_is_a_cell_of_the_grid_and_spans_the_row_when_open() {
     agents.extend((20..22).map(|p| agent(p, Some(4))));
     let teams = groups(&Agents::new(agents));
     let closed = layout(&teams, 700.0, &HashMap::new());
-    let rect = |l: &Layout<Group>, key| l.cards.iter().find(|(g, _)| g.key() == key).unwrap().1;
+    let rect = |l: &Layout<Group>, id| l.cards.iter().find(|(g, _)| g.key() == key(id)).unwrap().1;
     assert_eq!(closed.cards.len(), 5, "helpers are inside their team's card");
     let (t3, t4) = (rect(&closed, 3), rect(&closed, 4));
     assert_eq!((t3.width(), t3.height()), (rect(&closed, 1).width(), CARD_H + STRIP_H), "as wide as a card, taller");
@@ -321,11 +333,11 @@ fn a_closed_team_is_a_cell_of_the_grid_and_spans_the_row_when_open() {
     assert!(singles.iter().all(|r| r.top() > t3.bottom()), "singles come after, on rows of their own");
     assert!(singles[0].top() == singles[1].top() && singles[2].top() > singles[0].bottom());
 
-    let open = layout(&teams, 700.0, &HashMap::from([(3, false)]));
+    let open = layout(&teams, 700.0, &HashMap::from([(key(3), false)]));
     let o3 = rect(&open, 3);
     assert_eq!((o3.width(), o3.height()), (700.0, CARD_H + 2.0 + ROWS_SHOWN as f32 * ROW_H + MORE_H + LIST_INSET), "open, it spans the row");
     assert!(rect(&open, 4).top() > o3.bottom(), "nothing beside an open team");
-    let all = layout(&teams, 700.0, &HashMap::from([(3, true)]));
+    let all = layout(&teams, 700.0, &HashMap::from([(key(3), true)]));
     assert_eq!(rect(&all, 3).height(), CARD_H + 2.0 + 8.0 * ROW_H + MORE_H + LIST_INSET);
     assert!(all.content_h > open.content_h && open.content_h > closed.content_h);
     assert_eq!(row_rect(o3, 1).top() - row_rect(o3, 0).top(), ROW_H);
@@ -431,12 +443,12 @@ fn a_card_and_a_helper_row_fade_their_viewing_mark_in_and_out() {
     for _ in 0..2 {
         frame(&ctx, &mut pane, &list, &mut time, vec![]);
     }
-    pane.expanded.insert(1, false);
+    pane.expanded.insert(key(1), false);
     for _ in 0..14 {
         frame(&ctx, &mut pane, &list, &mut time, vec![]);
     }
-    let card = |pane: &AgentsPane, id, t| pane.view.motion.cards[&id].seen.shown(t);
-    let row = |pane: &AgentsPane, t| pane.view.motion.teams[&1].rows[&2].seen.shown(t);
+    let card = |pane: &AgentsPane, id, t| pane.view.motion.cards[&key(id)].seen.shown(t);
+    let row = |pane: &AgentsPane, t| pane.view.motion.teams[&key(1)].rows[&key(2)].seen.shown(t);
     assert_eq!((card(&pane, 9, time), row(&pane, time)), (0.0, 0.0));
 
     // Card 9 is in the focused pane, helper 2 shares the tab: both ease in, partway after
@@ -447,13 +459,13 @@ fn a_card_and_a_helper_row_fade_their_viewing_mark_in_and_out() {
     frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &on);
     let (c, r) = (card(&pane, 9, time), row(&pane, time));
     assert!(c > 0.0 && c < 1.0 && r > 0.0 && r < 1.0, "fading in: {c} {r}");
-    assert!(pane.view.motion.cards[&9].busy(time));
+    assert!(pane.view.motion.cards[&key(9)].busy(time));
     while time < started + VIEW {
         frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &on);
     }
     assert_eq!((card(&pane, 9, time), row(&pane, time)), (1.0, 1.0));
-    assert_eq!(pane.view.motion.cards[&9].seen.primary(time), 1.0);
-    assert!(!pane.view.motion.cards[&9].busy(time) && !pane.view.motion.teams[&1].busy(time), "settled: nothing left to redraw");
+    assert_eq!(pane.view.motion.cards[&key(9)].seen.primary(time), 1.0);
+    assert!(!pane.view.motion.cards[&key(9)].busy(time) && !pane.view.motion.teams[&key(1)].busy(time), "settled: nothing left to redraw");
 
     // Off screen again: they ease back out to exactly none.
     frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &none);
@@ -464,7 +476,7 @@ fn a_card_and_a_helper_row_fade_their_viewing_mark_in_and_out() {
         frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &none);
     }
     assert_eq!((card(&pane, 9, time), row(&pane, time)), (0.0, 0.0));
-    assert!(!pane.view.motion.cards[&9].busy(time));
+    assert!(!pane.view.motion.cards[&key(9)].busy(time));
 }
 
 /// Viewing a pipeline's stage moves the card's ring and glow onto that stage's row
@@ -480,22 +492,23 @@ fn a_viewed_stage_takes_the_ring_and_glow_off_its_pipelines_card() {
     let mut pane = AgentsPane::new();
     let mut time = 0.0;
     frame(&ctx, &mut pane, &list, &mut time, vec![]);
-    assert!(!pane.expanded.contains_key(&1), "closed to begin with");
+    assert!(!pane.expanded.contains_key(&key(1)), "closed to begin with");
     // No keyboard highlight, whose ring would stand in for the viewing one.
     pane.view.jumped = true;
 
     let card = |pane: &AgentsPane, time| {
-        let c = &pane.view.motion.cards[&1];
+        let c = &pane.view.motion.cards[&key(1)];
         (c.seen.shown(time), c.ring.shown(time))
     };
-    let row =
-        |pane: &AgentsPane, id, time| pane.view.motion.teams[&1].rows.get(&id).map_or((0.0, 0.0), |r| (r.seen.shown(time), r.seen.primary(time)));
+    let row = |pane: &AgentsPane, id, time| {
+        pane.view.motion.teams[&key(1)].rows.get(&key(id)).map_or((0.0, 0.0), |r| (r.seen.shown(time), r.seen.primary(time)))
+    };
 
     let child = Viewing { panes: vec![2], primary: Some(2) };
     for _ in 0..3 {
         frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &child);
     }
-    assert!(pane.expanded.contains_key(&1), "the card opens to show the stage");
+    assert!(pane.expanded.contains_key(&key(1)), "the card opens to show the stage");
     assert_eq!(card(&pane, time), (0.0, 0.0), "no ring or glow on the pipeline's card");
     assert_eq!(row(&pane, 2, time), (1.0, 1.0), "the stage's row has them, at full strength");
     assert_eq!(row(&pane, 3, time), (0.0, 0.0));
@@ -543,7 +556,7 @@ fn the_chevron_drawn_on_a_pipelines_card_opens_and_closes_it() {
     assert!(chevron_hit(pill).contains(arrow) && !chevron_hit(pill).intersects(pill), "the box is around the arrow, short of the pill");
 
     click(&ctx, &mut pane, &agents, &mut time, arrow);
-    assert_eq!(pane.expanded.get(&1), Some(&false), "the arrow opens the list");
+    assert_eq!(pane.expanded.get(&key(1)), Some(&false), "the arrow opens the list");
     assert!(pane.requests.is_empty(), "rather than jumping to the pipeline");
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     // Open, it spans the row, so its arrow moved with the pill. Its edge closes it too,
@@ -557,16 +570,16 @@ fn the_chevron_drawn_on_a_pipelines_card_opens_and_closes_it() {
     // The capsules under a closed card open it; the rest of the header jumps.
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     click(&ctx, &mut pane, &agents, &mut time, Pos2::new(card.center().x, head.bottom() + STRIP_H / 2.0));
-    assert_eq!(pane.expanded.get(&1), Some(&false));
+    assert_eq!(pane.expanded.get(&key(1)), Some(&false));
     // Open, its rows are where they're drawn: the second stage's.
     let open = layout(&teams, body.width() - 2.0 * SIDE, &pane.expanded).cards[0].1.translate(body.min.to_vec2());
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     click(&ctx, &mut pane, &agents, &mut time, row_rect(open, 1).center());
-    assert_eq!(pane.requests, vec![super::super::Request::Focus(3)]);
-    assert_eq!((pane.selected, pane.highlighted()), (Some(3), None), "a jump leaves no highlight drawn");
+    assert_eq!(pane.requests, vec![super::super::Request::Focus(key(3))]);
+    assert_eq!((pane.selected, pane.highlighted()), (Some(key(3)), None), "a jump leaves no highlight drawn");
     pane.requests.clear();
     click(&ctx, &mut pane, &agents, &mut time, head.left_center() + Vec2::new(30.0, 0.0));
-    assert_eq!(pane.requests, vec![super::super::Request::Focus(1)]);
+    assert_eq!(pane.requests, vec![super::super::Request::Focus(key(1))]);
 }
 
 #[test]
@@ -596,7 +609,7 @@ fn clicking_a_sub_agent_opens_its_tab_from_its_capsule_and_its_row() {
 
     // The strip past the capsules still opens it.
     click(&ctx, &mut pane, &agents, &mut time, Pos2::new(card.right() - 20.0, strip_y));
-    assert_eq!(pane.expanded.get(&1), Some(&false));
+    assert_eq!(pane.expanded.get(&key(1)), Some(&false));
     assert!(pane.requests.is_empty());
 
     // Open, a sub-agent's row asks for it too.
@@ -610,20 +623,20 @@ fn clicking_a_sub_agent_opens_its_tab_from_its_capsule_and_its_row() {
     let mut pipe = agent(1, None);
     pipe.kind = AgentKind::Pipeline;
     let mut stage = helper(2, "build", Some("build"), 5);
-    stage.team.parent = Some(1);
+    stage.team.parent = Some(key(1));
     let mut under = sub(3, Some("Explore"), 10);
-    under.team.parent = Some(2);
+    under.team.parent = Some(key(2));
     let agents = Agents::new(vec![pipe, stage, under]);
     let mut pane = AgentsPane::new();
-    pane.expanded.insert(1, false);
+    pane.expanded.insert(key(1), false);
     for _ in 0..3 {
         frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     }
     let teams = groups(&agents);
     let open = layout(&teams, body.width() - 2.0 * SIDE, &pane.expanded).cards[0].1.translate(body.min.to_vec2());
-    assert_eq!(shown_members(&teams[0], false)[1].agent.pane, 3);
+    assert_eq!(shown_members(&teams[0], false)[1].agent.pane, key(3));
     click(&ctx, &mut pane, &agents, &mut time, row_rect(open, 1).center());
-    assert_eq!(pane.requests, vec![super::super::Request::Focus(3)]);
+    assert_eq!(pane.requests, vec![super::super::Request::Focus(key(3))]);
 }
 
 #[test]
@@ -633,8 +646,8 @@ fn a_frame_shares_the_trackers_agents_and_regroups_only_when_they_change() {
     crate::render::fonts::install(&ctx, &crate::config::Config::default());
     crate::ui::glide::set_animations(&ctx, false);
     let at = Instant::now();
-    let probe = |pane: PaneId, parent: Option<PaneId>, status: Status| Probe {
-        pane,
+    let probe = |pane: u64, parent: Option<u64>, status: Status| Probe {
+        pane: key(pane),
         tab: Some(0),
         kind: AgentKind::CLAUDE,
         title: format!("task {pane}"),
@@ -647,7 +660,7 @@ fn a_frame_shares_the_trackers_agents_and_regroups_only_when_they_change() {
         last_input: at,
         source: Source::Local,
         reported: Some(status),
-        team: Team { parent, role: None, started: pane, sub: false },
+        team: Team { parent: parent.map(key), role: None, started: pane, sub: false },
     };
     let probes = |second: Status| vec![probe(1, None, Status::Idle), probe(2, Some(1), Status::Idle), probe(3, None, second)];
     let mut tracker = Tracker::default();
@@ -658,12 +671,12 @@ fn a_frame_shares_the_trackers_agents_and_regroups_only_when_they_change() {
 
     frame(&ctx, &mut pane, tracker.agents(), &mut time, vec![]);
     let first = teams(&pane);
-    assert_eq!(first.iter().map(|c| (c.key(), c.group.members.len())).collect::<Vec<_>>(), [(1, 1), (3, 0)]);
+    assert_eq!(first.iter().map(|c| (num(c.key()), c.group.members.len())).collect::<Vec<_>>(), [(1, 1), (3, 0)]);
     // Nothing is copied on the way to the screen: the cards hold the tracker's agents.
-    let tracked = |tracker: &Tracker, pane: PaneId| Arc::clone(tracker.agents().iter().find(|a| a.pane == pane).unwrap());
+    let tracked = |tracker: &Tracker, pane: u64| Arc::clone(tracker.agents().iter().find(|a| a.pane == key(pane)).unwrap());
     assert!(Arc::ptr_eq(&first[0].group.lead, &tracked(&tracker, 1)) && Arc::ptr_eq(&first[0].group.members[0].agent, &tracked(&tracker, 2)));
-    assert!(Arc::ptr_eq(&pane.view.motion.cards[&3].agent, &tracked(&tracker, 3)));
-    assert!(Arc::ptr_eq(&pane.view.cards[&1], &first[0]));
+    assert!(Arc::ptr_eq(&pane.view.motion.cards[&key(3)].agent, &tracked(&tracker, 3)));
+    assert!(Arc::ptr_eq(&pane.view.cards[&key(1)], &first[0]));
 
     // More frames, and polls that find the agents as they were: the same teams.
     for _ in 0..3 {
@@ -672,14 +685,14 @@ fn a_frame_shares_the_trackers_agents_and_regroups_only_when_they_change() {
     }
     frame(&ctx, &mut pane, tracker.agents(), &mut time, vec![]);
     assert!(Arc::ptr_eq(&first, &teams(&pane)), "not made again while nothing changed");
-    assert!(Arc::ptr_eq(&pane.view.motion.cards[&3].agent, &tracked(&tracker, 3)));
+    assert!(Arc::ptr_eq(&pane.view.motion.cards[&key(3)].agent, &tracked(&tracker, 3)));
 
     // An agent starts working: made again, from the new list.
     tracker.update(probes(Status::Working), at + Duration::from_secs(2));
     frame(&ctx, &mut pane, tracker.agents(), &mut time, vec![]);
     let second = teams(&pane);
     assert!(!Arc::ptr_eq(&first, &second));
-    assert_eq!(second.iter().map(|c| (c.key(), c.group.lead.status)).collect::<Vec<_>>(), [(3, Status::Working), (1, Status::Idle)]);
+    assert_eq!(second.iter().map(|c| (num(c.key()), c.group.lead.status)).collect::<Vec<_>>(), [(3, Status::Working), (1, Status::Idle)]);
 }
 
 #[test]
@@ -697,7 +710,7 @@ fn a_pipelines_tile_rings_its_finished_stages_and_a_finished_stage_draws_its_tic
         frame(&ctx, &mut pane, &Agents::new(agents.clone()), &mut time, vec![]);
     }
     fn card(pane: &AgentsPane) -> &crate::agents::motion::CardMotion {
-        &pane.view.motion.cards[&1]
+        &pane.view.motion.cards[&key(1)]
     }
     assert!((card(&pane).tile.ring(time) - 1.0 / 3.0).abs() < 1e-6, "1 of 3 stages finished");
     assert!(card(&pane).tile.badge(time).is_none());
@@ -707,18 +720,18 @@ fn a_pipelines_tile_rings_its_finished_stages_and_a_finished_stage_draws_its_tic
     let list = Agents::new(agents.clone());
     frame(&ctx, &mut pane, &list, &mut time, vec![]);
     let started = time;
-    assert_eq!(pane.view.motion.teams[&1].tick(time, 3), 0.0);
+    assert_eq!(pane.view.motion.teams[&key(1)].tick(time, key(3)), 0.0);
     frame(&ctx, &mut pane, &list, &mut time, vec![]);
     let ring = card(&pane).tile.ring(time);
     assert!(1.0 / 3.0 < ring && ring < 2.0 / 3.0, "on its way: {ring}");
-    assert!(card(&pane).busy(time) && pane.view.motion.teams[&1].busy(time));
+    assert!(card(&pane).busy(time) && pane.view.motion.teams[&key(1)].busy(time));
     while time < started + MOVE.max(TICK) {
         frame(&ctx, &mut pane, &list, &mut time, vec![]);
     }
     assert!((card(&pane).tile.ring(time) - 2.0 / 3.0).abs() < 1e-6);
-    assert_eq!(pane.view.motion.teams[&1].tick(time, 3), 1.0);
+    assert_eq!(pane.view.motion.teams[&key(1)].tick(time, key(3)), 1.0);
     // The team is Done (an unseen stage finished), but stage 4 still works: no tick yet.
-    assert_eq!(pane.view.cards[&1].group.lead.status, Status::Done);
+    assert_eq!(pane.view.cards[&key(1)].group.lead.status, Status::Done);
     assert_eq!(card(&pane).tile.badge(time), None, "no Done badge mid-run");
 
     // The last stage finishes: the ring closes and the Done badge pops in.
@@ -732,7 +745,7 @@ fn a_pipelines_tile_rings_its_finished_stages_and_a_finished_stage_draws_its_tic
     }
     assert!((card(&pane).tile.ring(time) - 1.0).abs() < 1e-6);
     assert_eq!(card(&pane).tile.badge(time), Some((Badge::Done, 1.0, 1.0)));
-    assert!(!card(&pane).busy(time) && !pane.view.motion.teams[&1].busy(time), "settled: no more redraws");
+    assert!(!card(&pane).busy(time) && !pane.view.motion.teams[&key(1)].busy(time), "settled: no more redraws");
 }
 
 #[test]
@@ -753,15 +766,15 @@ fn a_helper_changing_state_glides_its_row_to_its_new_slot() {
     };
     // Open the team and let its card grow: the rows are simply there, in start order.
     frames(&mut pane, &list, &mut time, 2);
-    pane.expanded.insert(1, false);
+    pane.expanded.insert(key(1), false);
     frames(&mut pane, &list, &mut time, 14);
     let ys = |pane: &AgentsPane, time: f64| {
-        let rows = &pane.view.motion.teams[&1].rows;
-        (rows[&2].y.get(time), rows[&3].y.get(time))
+        let rows = &pane.view.motion.teams[&key(1)].rows;
+        (rows[&key(2)].y.get(time), rows[&key(3)].y.get(time))
     };
     assert_eq!(ys(&pane, time), (0.0, ROW_H));
-    assert!(!pane.view.motion.teams[&1].busy(time));
-    let order = |pane: &AgentsPane| pane.targets.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    assert!(!pane.view.motion.teams[&key(1)].busy(time));
+    let order = |pane: &AgentsPane| pane.targets.iter().map(|(id, _)| num(*id)).collect::<Vec<_>>();
     assert_eq!(order(&pane), [1, 2, 3]);
 
     // Helper 3 finishes: it belongs above 2. The keys go by the new order at once...
@@ -776,13 +789,13 @@ fn a_helper_changing_state_glides_its_row_to_its_new_slot() {
     assert!(time < started + MOVE);
     let (two, three) = ys(&pane, time);
     assert!(0.0 < two && two < ROW_H && 0.0 < three && three < ROW_H, "{two} {three}");
-    let team = &pane.view.motion.teams[&1];
-    assert!(team.busy(time) && team.rows[&3].status_change && !team.rows[&2].status_change);
+    let team = &pane.view.motion.teams[&key(1)];
+    assert!(team.busy(time) && team.rows[&key(3)].status_change && !team.rows[&key(2)].status_change);
     // ...and after MOVE they have settled where the keys already had them.
     frames(&mut pane, &list, &mut time, 6);
     assert!(time > started + MOVE);
     assert_eq!(ys(&pane, time), (ROW_H, 0.0));
-    assert!(!pane.view.motion.teams[&1].busy(time));
+    assert!(!pane.view.motion.teams[&key(1)].busy(time));
     assert_eq!(order(&pane), [1, 3, 2]);
     assert!(pane.targets[1].1.top() < pane.targets[2].1.top());
 
@@ -792,7 +805,7 @@ fn a_helper_changing_state_glides_its_row_to_its_new_slot() {
     list = Agents::new(agents.clone());
     frames(&mut pane, &list, &mut time, 1);
     assert_eq!(ys(&pane, time), (0.0, ROW_H));
-    assert!(!pane.view.motion.teams[&1].busy(time));
+    assert!(!pane.view.motion.teams[&key(1)].busy(time));
 }
 
 #[test]
@@ -835,7 +848,7 @@ fn a_reorder_leaves_the_helpers_tags_as_they_were() {
     ];
     let tags = |agents: &[Agent]| {
         let g = &groups(&Agents::new(agents.to_vec()))[0];
-        g.members.iter().zip(member_tags(g)).map(|(m, tag)| (m.agent.pane, tag)).collect::<Vec<_>>()
+        g.members.iter().zip(member_tags(g)).map(|(m, tag)| (num(m.agent.pane), tag)).collect::<Vec<_>>()
     };
     let before = tags(&agents);
     assert_eq!(before, [(2, "Build-01".to_string()), (3, "Build-02".into()), (4, "Build-03".into()), (5, "Merge-01".into())]);
@@ -891,7 +904,7 @@ fn a_helper_row_says_which_folder_it_works_in() {
 }
 
 /// A helper of card 1 that `nex-host` started as `session`, at `started`.
-fn helper(pane: PaneId, session: &str, role: Option<&str>, started: u64) -> Agent {
+fn helper(pane: u64, session: &str, role: Option<&str>, started: u64) -> Agent {
     let mut a = agent(pane, Some(1));
     a.name = session.into();
     a.session = Some(session.into());
@@ -900,11 +913,11 @@ fn helper(pane: PaneId, session: &str, role: Option<&str>, started: u64) -> Agen
     a
 }
 
-fn sub(pane: PaneId, kind: Option<&str>, started: u64) -> Agent {
+fn sub(pane: u64, kind: Option<&str>, started: u64) -> Agent {
     let mut a = agent(pane, Some(1));
     a.name = "Find where titles are set".into();
     a.task = Some(a.name.clone());
-    a.team = Team { parent: Some(1), role: kind.map(Into::into), started, sub: true };
+    a.team = Team { parent: Some(key(1)), role: kind.map(Into::into), started, sub: true };
     a
 }
 
@@ -965,7 +978,7 @@ fn a_helper_row_is_its_tag_then_the_task_in_its_title() {
     let merge = helper(4, "merge", Some("merge"), 30);
     // A stage's own sub-agents are numbered among themselves.
     let mut explore = sub(5, Some("Explore"), 15);
-    explore.team.parent = Some(2);
+    explore.team.parent = Some(key(2));
     build.cwd = Some("/home/me/.nex/worktrees/nex-feature-build-17".into());
     second.name = "Fix the login redirect".into();
     second.task = Some(second.name.clone());
@@ -1041,7 +1054,7 @@ fn a_frame_leaves_the_cards_and_an_open_teams_rows_for_the_keys_in_reading_order
     crate::ui::glide::set_animations(&ctx, false);
     let mut working = agent(5, None);
     working.status = Status::Working;
-    let list = |helpers: &[PaneId]| {
+    let list = |helpers: &[u64]| {
         let mut agents = vec![agent(1, None), agent(4, None), working.clone()];
         agents.extend(helpers.iter().map(|&p| agent(p, Some(1))));
         Agents::new(agents)
@@ -1050,33 +1063,33 @@ fn a_frame_leaves_the_cards_and_an_open_teams_rows_for_the_keys_in_reading_order
     let mut pane = AgentsPane::new();
     let mut time = 0.0;
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    let targets = |pane: &AgentsPane| pane.targets.iter().map(|(p, _)| *p).collect::<Vec<_>>();
+    let targets = |pane: &AgentsPane| pane.targets.iter().map(|(p, _)| num(*p)).collect::<Vec<_>>();
     assert_eq!(targets(&pane), [5, 1, 4], "working first; idle: the team, then the single card");
-    assert_eq!(pane.selected, Some(5), "the first card is highlighted");
-    assert_eq!(pane.team_of, HashMap::from([(1, 1), (2, 1), (3, 1)]));
+    assert_eq!(pane.selected, Some(key(5)), "the first card is highlighted");
+    assert_eq!(pane.team_of, HashMap::from([(key(1), key(1)), (key(2), key(1)), (key(3), key(1))]));
 
-    pane.selected = Some(1);
+    pane.selected = Some(key(1));
     assert!(pane.key(egui::Key::Space, egui::Modifiers::NONE), "space opens the team");
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     assert_eq!(targets(&pane), [5, 1, 2, 3, 4], "its rows follow its card");
     pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
     pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
-    assert_eq!(pane.selected, Some(3));
+    assert_eq!(pane.selected, Some(key(3)));
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    assert_eq!(pane.selected, Some(3), "a frame that changes nothing keeps the highlight");
+    assert_eq!(pane.selected, Some(key(3)), "a frame that changes nothing keeps the highlight");
 
     // The team is closed with 3 highlighted: the highlight goes up to its card.
     pane.expanded.clear();
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    assert_eq!((targets(&pane), pane.selected), (vec![5, 1, 4], Some(1)));
+    assert_eq!((targets(&pane), pane.selected), (vec![5, 1, 4], Some(key(1))));
 
     // Open again, helper 3 highlighted, and then gone: the first card is highlighted.
-    pane.expanded.insert(1, false);
-    pane.selected = Some(3);
+    pane.expanded.insert(key(1), false);
+    pane.selected = Some(key(3));
     let fewer = list(&[2]);
     frame(&ctx, &mut pane, &fewer, &mut time, vec![]);
     assert_eq!(targets(&pane), [5, 1, 2, 4]);
-    assert_eq!(pane.selected, Some(5));
+    assert_eq!(pane.selected, Some(key(5)));
 
     // The team breaks up: it closes, and opens closed should it come back.
     frame(&ctx, &mut pane, &list(&[]), &mut time, vec![]);
@@ -1104,13 +1117,13 @@ fn the_layout_is_kept_until_the_list_the_width_or_an_open_team_changes() {
     assert!(Arc::ptr_eq(&first, &laid(&pane)), "nothing changed: the same layout");
 
     // A team opens: laid out again, the team spanning the row.
-    pane.expanded.insert(1, false);
+    pane.expanded.insert(key(1), false);
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     let open = laid(&pane);
     assert!(!Arc::ptr_eq(&first, &open));
     assert!(Arc::ptr_eq(&open.cards, &first.cards), "the cards themselves are kept");
-    assert_eq!(open.layout.cards.iter().find(|(c, _)| c.key() == 1).unwrap().1.width(), 800.0 - 2.0 * SIDE);
-    assert_eq!(pane.targets.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(open.layout.cards.iter().find(|(c, _)| c.key() == key(1)).unwrap().1.width(), 800.0 - 2.0 * SIDE);
+    assert_eq!(pane.targets.iter().map(|(p, _)| num(*p)).collect::<Vec<_>>(), [1, 2, 3]);
 
     // A narrower pane: laid out again.
     let theme = Theme::from_config(&crate::config::Config::default());
@@ -1137,7 +1150,7 @@ fn the_layout_is_kept_until_the_list_the_width_or_an_open_team_changes() {
     frame(&ctx, &mut pane, &again, &mut time, vec![]);
     let relisted = laid(&pane);
     assert!(!Arc::ptr_eq(&relisted.cards, &narrow.cards));
-    assert!(Arc::ptr_eq(&pane.view.cards[&1], &relisted.cards[0]), "the card drawn is the new one");
+    assert!(Arc::ptr_eq(&pane.view.cards[&key(1)], &relisted.cards[0]), "the card drawn is the new one");
 }
 
 /// A card's words, worked out once with it, are what the text functions say: its header,
@@ -1173,19 +1186,19 @@ fn a_card_works_out_what_it_shows_once_as_the_text_says() {
         (direct.title.as_str(), direct.detail.as_str(), true)
     );
     let tags = member_tags(g);
-    let siblings: Vec<&Agent> = g.members.iter().map(|m| &*m.agent).filter(|a| a.team.parent == Some(1)).collect();
+    let siblings: Vec<&Agent> = g.members.iter().map(|m| &*m.agent).filter(|a| a.team.parent == Some(key(1))).collect();
     for (i, m) in g.members.iter().enumerate() {
         assert_eq!(card.members[i].tag, tags[i]);
         assert_eq!(card.members[i].detail, member_detail(&m.agent));
         assert_eq!(card.member_index(m.agent.pane), Some(i));
-        if m.agent.team.parent == Some(1) {
+        if m.agent.team.parent == Some(key(1)) {
             assert_eq!(tags[i], member_tag(&m.agent, &siblings), "a whole team tagged at once tags each as alone");
             assert_eq!(card.members[i].parent, Some(Parent::Lead));
         }
     }
-    let at = |pane| card.member_index(pane).unwrap();
+    let at = |pane| card.member_index(key(pane)).unwrap();
     assert_eq!(card.members[at(7)].parent, Some(Parent::Member(at(6))));
-    assert_eq!(card.parent(at(7)).map(|a| a.pane), Some(6));
+    assert_eq!(card.parent(at(7)).map(|a| a.pane), Some(key(6)));
     assert_eq!(card.members[at(2)].detail, "nex-build");
     let words: Vec<&str> = card.labels.iter().map(String::as_str).collect();
     assert_eq!(words.len(), g.strip().len());
@@ -1254,11 +1267,11 @@ fn touch(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut
 }
 
 /// Where card `key` is drawn in [`frame`]'s window, before any scrolling.
-fn card_rect(agents: &Agents, expanded: &HashMap<PaneId, bool>, key: PaneId) -> Rect {
+fn card_rect(agents: &Agents, expanded: &HashMap<AgentKey, bool>, id: u64) -> Rect {
     let body = Rect::from_min_max(Pos2::new(0.0, 6.0), Pos2::new(800.0, 600.0));
     let teams = groups(agents);
     let laid = layout(&teams, body.width() - 2.0 * SIDE, expanded);
-    laid.cards.iter().find(|(c, _)| c.key() == key).unwrap().1.translate(body.min.to_vec2())
+    laid.cards.iter().find(|(c, _)| c.key() == key(id)).unwrap().1.translate(body.min.to_vec2())
 }
 
 fn reveal_ctx() -> egui::Context {
@@ -1298,7 +1311,7 @@ fn holding_a_card_scrolls_its_cut_off_task_until_the_finger_lifts() {
     }
     let r = pane.view.reveal.expect("still held");
     assert!(r.since - start < 0.45, "the hold restarted at egui's long press: {}", r.since - start);
-    assert_eq!((r.held, r.touch), (Held::Card(1), true));
+    assert_eq!((r.held, r.touch), (Held::Card(key(1)), true));
     for _ in 0..30 {
         touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::Move, at);
     }
@@ -1321,7 +1334,7 @@ fn holding_a_card_scrolls_its_cut_off_task_until_the_finger_lifts() {
         touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::Move, at2);
     }
     let r = pane.view.reveal.expect("held");
-    assert_eq!((r.held, r.shifted), (Held::Card(2), 0.0), "its name fits: it stays put");
+    assert_eq!((r.held, r.shifted), (Held::Card(key(2)), 0.0), "its name fits: it stays put");
     touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::End, at2);
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     assert!(pane.requests.is_empty() && pane.view.reveal.is_none());
@@ -1340,7 +1353,7 @@ fn holding_a_card_scrolls_its_cut_off_task_until_the_finger_lifts() {
     touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::Start, at);
     touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::End, at);
     frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    assert_eq!(pane.requests, vec![super::super::Request::Focus(1)]);
+    assert_eq!(pane.requests, vec![super::super::Request::Focus(key(1))]);
     assert_eq!(pane.view.reveal, None);
 }
 
@@ -1357,20 +1370,20 @@ fn a_right_click_reveals_a_helper_rows_cut_off_task_until_the_next_press() {
     let short = helper(3, "merge", Some("merge"), 20);
     let agents = Agents::new(vec![lead, build, short]);
     let mut pane = AgentsPane::new();
-    pane.expanded.insert(1, false);
+    pane.expanded.insert(key(1), false);
     let mut time = 0.0;
     for _ in 0..3 {
         frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     }
     let open = card_rect(&agents, &pane.expanded, 1);
     let teams = groups(&agents);
-    let index = |pane: PaneId| shown_members(&teams[0], false).iter().position(|m| m.agent.pane == pane).unwrap();
+    let index = |pane: u64| shown_members(&teams[0], false).iter().position(|m| m.agent.pane == key(pane)).unwrap();
     let at = row_rect(open, index(2)).center();
     let right = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
     for events in [vec![egui::Event::PointerMoved(at)], vec![right(true)], vec![right(false)]] {
         frame(&ctx, &mut pane, &agents, &mut time, events);
     }
-    assert_eq!(pane.view.reveal.map(|r| (r.held, r.touch)), Some((Held::Row(2), false)));
+    assert_eq!(pane.view.reveal.map(|r| (r.held, r.touch)), Some((Held::Row(key(2)), false)));
     for _ in 0..30 {
         frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     }
@@ -1386,12 +1399,12 @@ fn a_right_click_reveals_a_helper_rows_cut_off_task_until_the_next_press() {
     for _ in 0..30 {
         frame(&ctx, &mut pane, &agents, &mut time, vec![]);
     }
-    assert_eq!(pane.view.reveal.map(|r| (r.held, r.shifted)), Some((Held::Row(3), 0.0)));
+    assert_eq!(pane.view.reveal.map(|r| (r.held, r.shifted)), Some((Held::Row(key(3)), 0.0)));
 
     // A click ends it, and opens the helper as ever.
     click(&ctx, &mut pane, &agents, &mut time, at);
     assert_eq!(pane.view.reveal, None);
-    assert_eq!(pane.requests, vec![super::super::Request::Focus(2)]);
+    assert_eq!(pane.requests, vec![super::super::Request::Focus(key(2))]);
 }
 
 /// A sub-agent that's gone fades out where it was drawn, one step in off its agent, not a
@@ -1406,17 +1419,17 @@ fn a_row_fading_out_keeps_its_level() {
     let mut pane = AgentsPane::new();
     let mut time = 0.0;
     frame(&ctx, &mut pane, &list, &mut time, vec![]);
-    pane.expanded.insert(1, false);
+    pane.expanded.insert(key(1), false);
     for _ in 0..14 {
         frame(&ctx, &mut pane, &list, &mut time, vec![]);
     }
-    let level = |pane: &AgentsPane, p: PaneId| pane.view.motion.teams[&1].rows[&p].level;
+    let level = |pane: &AgentsPane, p: u64| pane.view.motion.teams[&key(1)].rows[&key(p)].level;
     assert_eq!((level(&pane, 2), level(&pane, 3)), (0, 1), "a plain helper flush, the sub-agent a step in");
 
     // The sub-agent is gone: its row fades at the level it had.
     list = Agents::new(vec![agent(1, None), agent(2, Some(1))]);
     frame(&ctx, &mut pane, &list, &mut time, vec![]);
-    let row = &pane.view.motion.teams[&1].rows[&3];
+    let row = &pane.view.motion.teams[&key(1)].rows[&key(3)];
     assert!(row.leaving);
     assert_eq!(row.level, 1);
 }
@@ -1443,7 +1456,7 @@ fn an_open_pipeline_paints_its_stages_and_their_helpers_connectors() {
     let mut shapes = Vec::new();
     for i in 0..6 {
         if i == 1 {
-            pane.expanded.insert(1, false);
+            pane.expanded.insert(key(1), false);
         }
         time += 0.05;
         let input =

@@ -217,7 +217,7 @@ mod tests {
 
     use super::*;
     use crate::daemon::broker::Filter;
-    use crate::daemon::testing::{kill_all, start, start_kind, state, wait_for};
+    use crate::daemon::testing::{WAIT, kill_all, start, start_kind, state, wait_for};
 
     fn draft(from: Option<&str>, to: &str, kind: MessageKind, body: &str) -> Draft {
         Draft { from: from.map(str::to_string), to: to.into(), kind, payload: Payload::text(body) }
@@ -287,7 +287,7 @@ mod tests {
         let a = start(&state, "a1", "dev", &["sleep", "30"], None);
         let taker = state.clone();
         let recv = std::thread::spawn(move || taker.broker().take("a1", &Filter::default(), Duration::from_secs(5)));
-        wait_for("the recv to wait", || state.broker().waiting());
+        wait_for("the recv to wait", WAIT, || state.broker().waiting());
         let (_, notes) = post(&state, draft(None, "dev", MessageKind::Note, "for recv"), false).unwrap();
         assert!(notes.is_empty());
         assert!(state.take_pending().is_empty());

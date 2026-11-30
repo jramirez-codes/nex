@@ -2,11 +2,13 @@
 //! agents that are plain programs (`sleep`, `sh`) rather than agent CLIs.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::daemon::agent::{Agent, Spec};
 use crate::daemon::lifecycle::launch;
 use crate::daemon::state::State;
+
+pub(super) use nex_host::testing::wait_for;
 
 pub(super) fn state() -> Arc<State> {
     Arc::new(State::in_memory())
@@ -39,14 +41,8 @@ pub(super) fn start_kind(state: &Arc<State>, id: &str, name: &str, argv: &[&str]
     state.get(id).expect("it's on the list")
 }
 
-/// Wait up to five seconds for `done`.
-pub(super) fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
+/// How long a daemon test waits for something: five seconds.
+pub(super) const WAIT: Duration = Duration::from_secs(5);
 
 /// End every agent still running, so no `sleep` outlives the test.
 pub(super) fn kill_all(state: &State) {

@@ -410,7 +410,7 @@ fn a_tap_on_the_button_over_an_agents_card_is_the_buttons_not_the_cards() {
     let now = Instant::now();
     let probes = (0..16)
         .map(|i| Probe {
-            pane: 1000 + i,
+            pane: crate::agents::model::AgentKey::Pane(1000 + i),
             tab: None,
             kind: AgentKind::CLAUDE,
             title: format!("Agent {i}"),

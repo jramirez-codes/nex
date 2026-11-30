@@ -12,8 +12,7 @@ use egui::epaint::Shadow;
 use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::agents::group::{Group, Member};
-use crate::agents::model::{Agent, Seen, Viewing};
-use crate::pane::PaneId;
+use crate::agents::model::{Agent, AgentKey, Seen, Viewing};
 use crate::ui::glide::Lerp;
 use crate::ui::icons;
 use crate::ui::paint;
@@ -61,7 +60,7 @@ pub(super) fn teams_to_open<T: AsRef<Group>>(
     was: &Viewing,
     teams: &[std::sync::Arc<T>],
     rows_shown: usize,
-) -> Vec<(PaneId, bool)> {
+) -> Vec<(AgentKey, bool)> {
     if viewing == was {
         return Vec::new();
     }
@@ -181,13 +180,21 @@ pub(super) fn row_eye(p: &Painter, at: Pos2, shown: f32, primary: f32) {
 mod tests {
     use super::*;
     use crate::agents::group::groups;
-    use crate::agents::model::{Agent, AgentKind, Agents, Source, Status, Team};
+    use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status, Team};
     use crate::pane::PaneId;
     use std::time::Instant;
 
-    fn agent(pane: PaneId, parent: Option<PaneId>) -> Agent {
+    fn key(n: u64) -> AgentKey {
+        AgentKey::Pane(n)
+    }
+
+    fn num(k: AgentKey) -> u64 {
+        k.pane().expect("a pane's key")
+    }
+
+    fn agent(pane: u64, parent: Option<u64>) -> Agent {
         Agent {
-            pane,
+            pane: key(pane),
             tab: Some(0),
             kind: AgentKind::CLAUDE,
             name: format!("a{pane}"),
@@ -198,16 +205,16 @@ mod tests {
             status: Status::Working,
             since: Instant::now(),
             source: Source::Local,
-            team: Team { parent, role: None, started: pane, sub: false },
+            team: Team { parent: parent.map(key), role: None, started: pane, sub: false },
         }
     }
 
     #[test]
     fn a_teams_card_is_seen_only_as_its_lead_and_a_helper_only_on_its_own_row() {
         let teams = groups(&Agents::new(vec![agent(1, None), agent(2, Some(1)), agent(3, Some(1)), agent(9, None)]));
-        let team = teams.iter().find(|g| g.key() == 1).unwrap();
+        let team = teams.iter().find(|g| g.key() == key(1)).unwrap();
         let on = |panes: &[PaneId], primary| Viewing { panes: panes.to_vec(), primary };
-        let row = |v: &Viewing, pane| member_seen(v, team, team.members.iter().find(|m| m.agent.pane == pane).unwrap());
+        let row = |v: &Viewing, pane| member_seen(v, team, team.members.iter().find(|m| m.agent.pane == key(pane)).unwrap());
         assert_eq!(team_seen(&on(&[1, 9], Some(1)), team), Some(Seen::Primary));
         assert_eq!(team_seen(&on(&[1, 9], Some(9)), team), Some(Seen::Shared));
         assert_eq!(team_seen(&on(&[9], Some(9)), team), None);
@@ -224,7 +231,7 @@ mod tests {
     fn a_sub_agents_tab_marks_its_row_as_a_stages_does_and_its_agents_pane_does_not() {
         let with_tab = |pane| {
             let mut sub = agent(5, Some(1));
-            sub.source = Source::Sub { lead: 1, id: "x".into(), pane };
+            sub.source = Source::Sub { lead: key(1), id: "x".into(), pane };
             sub.team.sub = true;
             groups(&Agents::new(vec![agent(1, None), sub]))
         };
@@ -239,7 +246,7 @@ mod tests {
         let tab = Viewing { panes: vec![9], primary: Some(9) };
         assert_eq!((team_seen(&tab, team), member_seen(&tab, team, &team.members[0])), (None, Some(Seen::Primary)));
         assert_eq!(member_seen(&lead, team, &team.members[0]), None);
-        assert_eq!(teams_to_open(&tab, &Viewing::default(), &teams, 6), vec![(1, false)]);
+        assert_eq!(teams_to_open(&tab, &Viewing::default(), &teams, 6), vec![(key(1), false)]);
     }
 
     #[test]
@@ -248,11 +255,11 @@ mod tests {
         list.extend((2..=9).map(|p| agent(p, Some(1))));
         let teams = groups(&Agents::new(list));
         let none = Viewing::default();
-        let first = teams[0].members[0].agent.pane;
-        let last = teams[0].members.last().unwrap().agent.pane;
+        let first = num(teams[0].members[0].agent.pane);
+        let last = num(teams[0].members.last().unwrap().agent.pane);
         let on = |pane| Viewing { panes: vec![pane], primary: Some(pane) };
-        assert_eq!(teams_to_open(&on(first), &none, &teams, 6), vec![(1, false)]);
-        assert_eq!(teams_to_open(&on(last), &none, &teams, 6), vec![(1, true)], "past the first rows, it shows them all");
+        assert_eq!(teams_to_open(&on(first), &none, &teams, 6), vec![(key(1), false)]);
+        assert_eq!(teams_to_open(&on(last), &none, &teams, 6), vec![(key(1), true)], "past the first rows, it shows them all");
         assert_eq!(teams_to_open(&on(first), &on(first), &teams, 6), vec![], "unchanged, a team you closed stays closed");
         assert_eq!(teams_to_open(&on(1), &none, &teams, 6), vec![], "the lead in view marks the card, no need to open");
     }

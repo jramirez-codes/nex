@@ -8,7 +8,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{Host, eventually};
+use common::{EVENTUALLY, Host, wait_for};
 use nex_host::proto::{Message, MessageKind};
 
 impl Host {
@@ -60,7 +60,7 @@ fn builders_report_their_prs_to_a_merger() {
     }
 
     // Each builder's message reached the merger, PR and all.
-    eventually("three PR messages for the merger", || h.mail(&merger).iter().filter(|m| m.kind == MessageKind::Note).count() == 3);
+    wait_for("three PR messages for the merger", EVENTUALLY, || h.mail(&merger).iter().filter(|m| m.kind == MessageKind::Note).count() == 3);
     let notes: Vec<Message> = h.mail(&merger).into_iter().filter(|m| m.kind == MessageKind::Note).collect();
     for (id, pr) in &builders {
         let m = notes.iter().find(|m| m.from == *id).unwrap_or_else(|| panic!("nothing from {id}: {notes:#?}"));
@@ -94,7 +94,7 @@ fn parallel_pipeline_stages_get_worktrees_of_their_own() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let stage = |name: &str| h.sessions().into_iter().find(|s| s.name == name && s.kind == "cat");
-    eventually("the three stages", || ["a", "b", "merge"].iter().all(|n| stage(n).is_some()));
+    wait_for("the three stages", EVENTUALLY, || ["a", "b", "merge"].iter().all(|n| stage(n).is_some()));
     let (a, b, merge) = (stage("a").unwrap().cwd, stage("b").unwrap().cwd, stage("merge").unwrap().cwd);
     let trees = h.home.join(".nex/worktrees");
     assert!(Path::new(&a).starts_with(&trees) && Path::new(&b).starts_with(&trees), "{a} {b}");
@@ -105,7 +105,7 @@ fn parallel_pipeline_stages_get_worktrees_of_their_own() {
 
     // The run's title says where it stands, for the Agents pane's card: the daemon reports it.
     let title = || h.sessions().into_iter().find(|s| s.kind == nex_host::proto::PIPELINE_KIND).and_then(|s| s.title).unwrap_or_default();
-    eventually("the pipeline's title", || title().starts_with("stage 1 of 1: a + b + merge — ▸ merge (cat) is on it"));
+    wait_for("the pipeline's title", EVENTUALLY, || title().starts_with("stage 1 of 1: a + b + merge — ▸ merge (cat) is on it"));
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn prune_removes_only_worktrees_that_cant_lose_work() {
     for id in [&merged, &ahead, &dirty] {
         h.run(&["kill", id]);
     }
-    eventually("agents gone", || h.sessions().iter().all(|s| s.exit.is_some()));
+    wait_for("agents gone", EVENTUALLY, || h.sessions().iter().all(|s| s.exit.is_some()));
     let dry = h.run(&["worktree", "prune", "--dry-run"]);
     assert!(dry.contains("would go") && merged_dir.exists(), "{dry}");
 
@@ -247,12 +247,12 @@ fn another_pipe_of_a_pipeline_joins_the_run_going() {
     .unwrap();
     let first = h.run(&["pipe", "feature", "one", "--bg"]).trim().to_string();
     let screen = || h.run(&["read", &first, "--lines", "60"]);
-    eventually("the first feature merged", || screen().contains("merge approved 1: build (PR build one)"));
+    wait_for("the first feature merged", EVENTUALLY, || screen().contains("merge approved 1: build (PR build one)"));
 
     // A second feature in the same folder joins that run: one group, one merger.
     let second = h.run(&["pipe", "feature", "two", "--bg"]).trim().to_string();
     assert_eq!(second, first);
-    eventually("the second feature merged", || screen().contains("merge approved 1: build-2 (PR build two)"));
+    wait_for("the second feature merged", EVENTUALLY, || screen().contains("merge approved 1: build-2 (PR build two)"));
     let sessions = h.sessions();
     assert_eq!(sessions.iter().filter(|s| s.kind == "pipeline").count(), 1, "{sessions:#?}");
     let mut names: Vec<&str> = sessions.iter().filter(|s| s.parent.as_deref() == Some(first.as_str())).map(|s| s.name.as_str()).collect();
@@ -292,13 +292,13 @@ fn a_pipe_from_an_agent_shows_under_it_and_outlives_it() {
     let run = pipe("one");
     assert_eq!(h.session(&run).unwrap().parent.as_deref(), Some(asker.as_str()), "under the agent that asked");
     assert_eq!(pipe("two"), run, "the second joins the same run");
-    eventually("both builders and the merger under the run", || {
+    wait_for("both builders and the merger under the run", EVENTUALLY, || {
         h.sessions().iter().filter(|s| s.parent.as_deref() == Some(run.as_str())).count() == 3
     });
 
     // The asker ending doesn't end the run it asked for.
     h.run(&["kill", &asker]);
-    eventually("the asker ended", || h.session(&asker).is_none_or(|s| s.exit.is_some()));
+    wait_for("the asker ended", EVENTUALLY, || h.session(&asker).is_none_or(|s| s.exit.is_some()));
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(h.session(&run).is_some_and(|s| s.exit.is_none()), "the pipeline is still running");
 }

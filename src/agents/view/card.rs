@@ -11,10 +11,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::agents::group::{Branch, Group, Step};
-use crate::agents::model::{Agent, AgentKind, Status};
+use crate::agents::model::{Agent, AgentKey, AgentKind, Status};
 use crate::agents::view::paint::{pipeline_state, team_breathes};
 use crate::agents::view::text::{HeaderText, header_text, member_detail, member_tags, member_word};
-use crate::pane::PaneId;
 
 /// How a pipeline stands from its stages ([`pipeline_state`]): the fraction done, the most
 /// urgent status among them, and whether one is at work.
@@ -79,7 +78,7 @@ pub(super) struct Card {
     /// The "Show All N" row's words, closed.
     pub(super) show_all: String,
     /// Each member's index, by its pane.
-    index: HashMap<PaneId, usize>,
+    index: HashMap<AgentKey, usize>,
 }
 
 impl AsRef<Group> for Card {
@@ -93,7 +92,7 @@ impl Card {
         let g = &*group;
         let team = g.is_team();
         let size = team.then(|| g.size());
-        let index: HashMap<PaneId, usize> = g.members.iter().enumerate().map(|(i, m)| (m.agent.pane, i)).collect();
+        let index: HashMap<AgentKey, usize> = g.members.iter().enumerate().map(|(i, m)| (m.agent.pane, i)).collect();
         let strip = if team { g.strip() } else { Vec::new() };
         let labels = strip.iter().map(|step| capsule_label(g, step)).collect();
         let members = g
@@ -135,12 +134,12 @@ impl Card {
         }
     }
 
-    pub(super) fn key(&self) -> PaneId {
+    pub(super) fn key(&self) -> AgentKey {
         self.group.key()
     }
 
     /// The index in `group.members` of the helper with card `pane`.
-    pub(super) fn member_index(&self, pane: PaneId) -> Option<usize> {
+    pub(super) fn member_index(&self, pane: AgentKey) -> Option<usize> {
         self.index.get(&pane).copied()
     }
 

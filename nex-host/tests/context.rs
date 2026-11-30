@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Host, eventually};
+use common::{EVENTUALLY, Host, wait_for};
 
 /// A folder of stand-in programs, first on the PATH.
 fn bin(h: &Host) -> PathBuf {
@@ -52,7 +52,7 @@ fn configs(h: &Host) -> Vec<PathBuf> {
 /// What the stand-in CLI `name` in `dir` was started with.
 fn args_of(dir: &Path, name: &str) -> Vec<String> {
     let file = dir.join(format!("{name}.args"));
-    eventually(&format!("{name} to start"), || file.exists() && std::fs::read_to_string(&file).is_ok_and(|s| !s.is_empty()));
+    wait_for(&format!("{name} to start"), EVENTUALLY, || file.exists() && std::fs::read_to_string(&file).is_ok_and(|s| !s.is_empty()));
     std::fs::read_to_string(&file).unwrap().lines().map(str::to_string).collect()
 }
 

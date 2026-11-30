@@ -257,17 +257,10 @@ mod tests {
 
     fn msg(kind: MessageKind, body: &str) -> Message {
         Message {
-            id: "m12".into(),
-            from: "b7c1d2e3".into(),
             from_name: "reviewer".into(),
-            to: "a1".into(),
             to_name: "lead".into(),
-            kind,
             payload: Payload::text(body),
-            re: None,
-            more: None,
-            more_lines: None,
-            sent: 0,
+            ..crate::testing::msg("m12", "b7c1d2e3", "a1", kind)
         }
     }
 

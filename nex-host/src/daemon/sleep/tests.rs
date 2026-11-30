@@ -33,10 +33,12 @@ mod with_a_fake_claude {
     use crate::daemon::broker::Filter;
     use crate::daemon::lifecycle::launch;
     use crate::daemon::mail::{Draft, post, type_in_waiting};
-    use crate::daemon::testing::{env, kill_all, start, start_kind, state};
+    use crate::daemon::testing::{env, kill_all, start, start_kind, state, wait_for};
 
     /// How long these agents are idle before they sleep.
     const AFTER: Duration = Duration::from_millis(300);
+    /// Waking takes a few seconds: wait up to fifteen.
+    const WAKE: Duration = Duration::from_secs(15);
     const SESSION: &str = "0b9c5d1e-1111-2222-3333-444455556666";
 
     const SCRIPT: &str = r#"#!/bin/sh
@@ -108,7 +110,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
             };
             launch(state, id.into(), spec).expect("start the fake");
             let a = state.get(id).unwrap();
-            wait("its session file", || a.session(now_ms()).claude.is_some_and(|c| c.session_id.is_some()));
+            wait_for("its session file", WAKE, || a.session(now_ms()).claude.is_some_and(|c| c.session_id.is_some()));
             a
         }
 
@@ -128,15 +130,6 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         }
     }
 
-    /// Wait up to fifteen seconds for `done` (waking takes a few).
-    fn wait(what: &str, done: impl Fn() -> bool) {
-        let start = Instant::now();
-        while !done() {
-            assert!(start.elapsed() < Duration::from_secs(15), "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
     /// Whether `pid` is gone.
     fn gone(pid: u32) -> bool {
         unsafe { libc::kill(pid as libc::pid_t, 0) != 0 }
@@ -145,7 +138,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
     /// Run the idle tick until `a` is asleep: its program ended, and it resting.
     fn sleep_it(state: &State, a: &Arc<Agent>) {
         let pid = a.pid();
-        wait("it to sleep", || {
+        wait_for("it to sleep", WAKE, || {
             check(state, AFTER);
             a.resting() && gone(pid)
         });
@@ -194,9 +187,9 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         BufReader::new(client.try_clone().unwrap()).read_line(&mut reply).unwrap();
         assert!(reply.contains("\"ok\":true"), "{reply}");
         assert!(!a.resting());
-        wait("it to run again", || fake.runs().len() == 2);
+        wait_for("it to run again", WAKE, || fake.runs().len() == 2);
         assert_eq!(fake.runs()[1], format!("--resume {SESSION}"), "the task isn't sent again");
-        wait("it to be attached", || a.session(now_ms()).attached);
+        wait_for("it to be attached", WAKE, || a.session(now_ms()).attached);
         drop(client);
         kill_all(&state);
     }
@@ -210,7 +203,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let draft = Draft { from: None, to: "a1".into(), kind: MessageKind::Note, payload: Payload::text("wake up") };
         let (_, notes) = post(&state, draft, false).unwrap();
         assert!(notes.iter().any(|n| n.contains("was asleep")), "{notes:?}");
-        wait("it to be typed in", || {
+        wait_for("it to be typed in", WAKE, || {
             type_in_waiting(&state);
             fake.typed().contains("wake up")
         });
@@ -239,7 +232,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         sleep_it(&state, &a);
         std::fs::write(fake.dir.join("refuse-resume"), "").unwrap();
         a.wake().unwrap();
-        wait("it to try again", || fake.runs().len() == 3);
+        wait_for("it to try again", WAKE, || fake.runs().len() == 3);
         assert_eq!(fake.runs()[1..], [format!("--resume {SESSION}"), "--continue".to_string()]);
         std::thread::sleep(Duration::from_millis(500));
         assert!(!a.exited() && !a.resting(), "it runs, continued");
@@ -292,7 +285,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         assert!(!may_sleep(&wrapper), "not Claude Code's command line");
         sleep_it(&state, &kept);
         kept.wake().unwrap();
-        wait("it to run again", || fake.runs().len() == 3);
+        wait_for("it to run again", WAKE, || fake.runs().len() == 3);
         assert_eq!(fake.runs()[2], format!("--resume {SESSION} --disallowedTools Bash(rm:*) --verbose"));
         kill_all(&state);
     }
@@ -302,13 +295,13 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let state = state();
         let fake = Fake::new("held");
         let a = fake.start(&state, "a1", None, &[("FAKE_ORPHAN", "1")]);
-        wait("the orphan", || fake.dir.join("orphan").exists());
+        wait_for("the orphan", WAKE, || fake.dir.join("orphan").exists());
         let orphan: libc::pid_t = std::fs::read_to_string(fake.dir.join("orphan")).unwrap().trim().parse().unwrap();
         assert!(!working(a.pid()), "it isn't the agent's any more");
         sleep_it(&state, &a);
         assert!(!gone(orphan as u32), "its terminal is still held open");
         a.wake().unwrap();
-        wait("it to run again", || fake.runs().len() == 2);
+        wait_for("it to run again", WAKE, || fake.runs().len() == 2);
         // What the first program's reader sees from now on is nobody's business.
         unsafe { libc::kill(orphan, libc::SIGKILL) };
         std::thread::sleep(Duration::from_millis(300));
@@ -321,11 +314,11 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let state = state();
         let fake = Fake::new("killed-dozing");
         let a = fake.start(&state, "a1", None, &[("FAKE_ORPHAN", "1")]);
-        wait("the orphan", || fake.dir.join("orphan").exists());
+        wait_for("the orphan", WAKE, || fake.dir.join("orphan").exists());
         let orphan: libc::pid_t = std::fs::read_to_string(fake.dir.join("orphan")).unwrap().trim().parse().unwrap();
         assert!(a.doze(a.rest(now_ms()).unwrap()));
         a.kill();
-        wait("it to end and be forgotten", || a.exited() && state.get("a1").is_none());
+        wait_for("it to end and be forgotten", WAKE, || a.exited() && state.get("a1").is_none());
         unsafe { libc::kill(orphan, libc::SIGKILL) };
     }
 
@@ -337,7 +330,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         sleep_it(&state, &a);
         std::fs::write(fake.dir.join("refuse-wake"), "").unwrap();
         a.wake().unwrap();
-        wait("it to give up", || a.exited());
+        wait_for("it to give up", WAKE, || a.exited());
         assert_eq!(fake.runs().len(), 3, "resumed, then continued");
         let words = a.last_words(15);
         assert!(words.contains("ready") && !words.contains("waking"), "{words}");
@@ -349,7 +342,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let state = state();
         let fake = Fake::new("settling");
         let a = fake.start(&state, "a1", None, &[("FAKE_SLOW", "2")]);
-        wait("its idle-marked title", || a.session(now_ms()).title.as_deref() == Some("\u{2733} idle"));
+        wait_for("its idle-marked title", WAKE, || a.session(now_ms()).title.as_deref() == Some("\u{2733} idle"));
         sleep_it(&state, &a);
         a.wake().unwrap();
         // Loading: the last program's title is gone, and with no session file of its own yet
@@ -363,7 +356,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         std::thread::sleep(Duration::from_millis(1000));
         type_in_waiting(&state);
         assert!(!fake.typed().contains("hello"), "not pasted into a resume still loading");
-        wait("it to be typed in once it's loaded", || {
+        wait_for("it to be typed in once it's loaded", WAKE, || {
             type_in_waiting(&state);
             fake.typed().contains("hello")
         });
@@ -395,7 +388,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let a = fake.start(&state, "a1", None, &[("FAKE_BACKGROUND", "2")]);
         assert!(working(a.pid()), "the background shell counts");
         stays_awake(&state, &a, 1200);
-        wait("the background shell to end", || !working(a.pid()));
+        wait_for("the background shell to end", WAKE, || !working(a.pid()));
         assert!(!a.resting());
         // Its idle time starts over once the work is done, and the helper in its own group
         // (an MCP server's place) doesn't count.
@@ -424,7 +417,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         assert!(!state.idle(), "a daemon with it asleep doesn't retire");
         // It still ends with its parent.
         parent.kill();
-        wait("it to end with its parent", || state.get("c1").is_none());
+        wait_for("it to end with its parent", WAKE, || state.get("c1").is_none());
         assert!(a.exited());
         kill_all(&state);
     }

@@ -12,7 +12,7 @@ use std::time::Instant;
 use nex_host::clis::Cli;
 use nex_host::proto::{Claude, SubAgent};
 
-use crate::agents::model::{AgentKind, Probe, Source, Status, Team, Viewing, is_remote_key, remote_key, sub_key};
+use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, Team, Viewing, remote_key, sub_key};
 use crate::agents::{AgentsPane, local};
 use crate::jobs::Job;
 use crate::pane::{Axis, PaneId, PaneKind};
@@ -176,7 +176,7 @@ impl App {
                 let title = t.title();
                 let (mark, rest) = icons::title_mark(&t.process, title);
                 let lead = Probe {
-                    pane: id,
+                    pane: AgentKey::Pane(id),
                     tab: index,
                     kind,
                     title: rest.to_string(),
@@ -352,9 +352,9 @@ impl App {
     /// Show the agent behind card `key`: jump to its pane, or, for an agent on an ssh host
     /// that no pane shows, open a tab attached to it. A sub-agent's is the tab following its
     /// transcript: the one already open on it, else a new one.
-    pub(in crate::app) fn focus_agent(&mut self, ctx: &egui::Context, key: PaneId) {
-        if !is_remote_key(key) && !crate::agents::model::is_sub_key(key) {
-            self.focus_pane(key);
+    pub(in crate::app) fn focus_agent(&mut self, ctx: &egui::Context, key: AgentKey) {
+        if let AgentKey::Pane(p) = key {
+            self.focus_pane(p);
             return;
         }
         let Some(agent) = self.agent_tracker.agents().iter().find(|a| a.pane == key) else { return };
@@ -382,7 +382,7 @@ impl App {
     /// Show sub-agent `id` (card `key`) of the agent with card `lead`: focus the tab already
     /// following it, else open one, like a pipeline stage's: a terminal tab, closing which
     /// only closes the view. Should none open, its agent's pane is shown instead.
-    fn open_sub_agent(&mut self, ctx: &egui::Context, key: PaneId, lead: PaneId, id: &str) {
+    fn open_sub_agent(&mut self, ctx: &egui::Context, key: AgentKey, lead: AgentKey, id: &str) {
         if let Some(&p) = self.sub_views.get(&key)
             && self.panes.is_terminal(p)
         {
@@ -402,7 +402,7 @@ impl App {
                 self.new_tab(ctx, None, Some(target.subagent_command(session, id)));
             }
             Source::Local => {
-                let Some(command) = self.local_follower(lead, id) else { return self.focus_agent(ctx, lead) };
+                let Some(command) = lead.pane().and_then(|p| self.local_follower(p, id)) else { return self.focus_agent(ctx, lead) };
                 self.new_tab(ctx, lead_agent.cwd.clone(), Some(command));
             }
             Source::Sub { .. } => return self.focus_agent(ctx, lead),
@@ -459,7 +459,7 @@ impl App {
     }
 
     /// `Delete` on card `key`, for an agent on an ssh host: ask before stopping it.
-    pub(in crate::app) fn dismiss_agent(&mut self, key: PaneId) {
+    pub(in crate::app) fn dismiss_agent(&mut self, key: AgentKey) {
         let Some(agent) = self.agent_tracker.agents().iter().find(|a| a.pane == key) else { return };
         let Source::Remote { target, session, .. } = agent.source.clone() else { return };
         let what = format!("{} \u{00b7} {}", agent.kind.label(), agent.name);

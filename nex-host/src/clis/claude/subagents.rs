@@ -169,10 +169,7 @@ mod tests {
     const ID: &str = "4c4075db-1701-4574-82f5-7b6f9e0e0882";
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("nex-subagents-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testing::tmp(&format!("subagents-{name}"))
     }
 
     #[test]

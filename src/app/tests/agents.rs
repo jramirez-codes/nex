@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::Vec2;
 
-use crate::agents::model::{AgentKind, Probe, Source, Status, remote_key};
+use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, remote_key};
 use crate::app::actions::Action;
 use crate::app::tests::TestApp;
 use crate::config::Config;
@@ -16,7 +16,7 @@ use crate::session::PaneKind;
 fn probe(pane: u64, tab: Option<usize>, kind: AgentKind, status: &str) -> Probe {
     let now = Instant::now();
     Probe {
-        pane,
+        pane: AgentKey::Pane(pane),
         tab,
         kind,
         title: "Refactor the session reader".into(),
@@ -66,7 +66,7 @@ fn ctrl_shift_a_toggles_an_agents_pane_that_draws_jumps_and_restores() {
     }
     h.screen.x = 1400.0;
     // The one that needs you comes first; Enter jumps to it, in this tab.
-    assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(other));
+    assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(AgentKey::Pane(other)));
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::ArrowDown, egui::Modifiers::NONE);
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
     h.frames(1);
@@ -254,7 +254,7 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
         ];
         app.agent_tracker.update(agents, Instant::now());
     };
-    let seen = |app: &crate::app::App, v: &Viewing, pane| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == pane).unwrap());
+    let seen = |app: &crate::app::App, v: &Viewing, pane| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == AgentKey::Pane(pane)).unwrap());
 
     // On the Agents tab, no terminal tab is on screen: nothing is viewed.
     h.app.show_tab(0);
@@ -281,7 +281,7 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
     // Agents tab, nothing is.
     h.app.pending.push(Action::ToggleAgentsTab);
     h.frames(1);
-    h.app.panes.agents_mut(id).unwrap().selected = Some(other);
+    h.app.panes.agents_mut(id).unwrap().selected = Some(AgentKey::Pane(other));
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
     h.frames(1);
     h.frames(1);
@@ -321,7 +321,7 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
         let agents = vec![probe(left, Some(0), AgentKind::CLAUDE, "busy"), probe(pinned, Some(0), AgentKind::CODEX, "busy")];
         app.agent_tracker.update(agents, Instant::now());
     };
-    let seen = |app: &crate::app::App, v: &Viewing, pane| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == pane).unwrap());
+    let seen = |app: &crate::app::App, v: &Viewing, pane| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == AgentKey::Pane(pane)).unwrap());
 
     // In the terminal tab, the pinned pane is one of its panes like any other.
     h.app.pending.push(Action::ToggleAgents);
@@ -371,7 +371,7 @@ fn switching_to_the_agents_tab_clears_every_viewing_mark() {
         let agents = vec![probe(left, Some(0), AgentKind::CLAUDE, "busy"), probe(right, Some(0), AgentKind::CODEX, "busy")];
         app.agent_tracker.update(agents, Instant::now());
     };
-    let seen = |app: &crate::app::App, v: &Viewing, pane| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == pane).unwrap());
+    let seen = |app: &crate::app::App, v: &Viewing, pane| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == AgentKey::Pane(pane)).unwrap());
 
     // An Agents pane split beside the terminals marks both of them.
     h.app.pending.push(Action::ToggleAgents);
@@ -422,7 +422,7 @@ fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
     assert!(h.app.panes.agents(id).unwrap().highlighted().is_some());
 
     // Enter on the second tab's card swaps to that tab.
-    h.app.panes.agents_mut(id).unwrap().selected = Some(second);
+    h.app.panes.agents_mut(id).unwrap().selected = Some(AgentKey::Pane(second));
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
     h.frames(1);
     h.frames(1);
@@ -438,7 +438,7 @@ fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
     h.frames(1);
     assert_eq!(h.app.viewing(id), Viewing::default());
     assert_eq!(h.app.panes.agents(id).unwrap().highlighted(), None);
-    assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(second), "Enter still goes where it went");
+    assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(AgentKey::Pane(second)), "Enter still goes where it went");
 
     // A key brings the highlight back.
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::ArrowLeft, egui::Modifiers::NONE);
@@ -493,7 +493,7 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
         app.agent_tracker.update(agents, Instant::now());
     };
     let seen = |app: &crate::app::App, v: &Viewing, key| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == key).unwrap());
-    let marks = |app: &crate::app::App, v: &Viewing| (seen(app, v, key), seen(app, v, shell), seen(app, v, pinned));
+    let marks = |app: &crate::app::App, v: &Viewing| (seen(app, v, key), seen(app, v, AgentKey::Pane(shell)), seen(app, v, AgentKey::Pane(pinned)));
     pretend(&mut h.app);
     h.frames(1);
 
@@ -517,7 +517,7 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
     pretend(&mut h.app);
     let v = h.app.viewing(id);
     assert_eq!(seen(&h.app, &v, key), None);
-    assert!(seen(&h.app, &v, shell).is_some() && seen(&h.app, &v, pinned).is_some());
+    assert!(seen(&h.app, &v, AgentKey::Pane(shell)).is_some() && seen(&h.app, &v, AgentKey::Pane(pinned)).is_some());
 }
 
 #[test]
@@ -573,7 +573,8 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
         ..probe(0, Some(2), AgentKind::CLAUDE, "")
     };
     let pipe_key = pipe.pane;
-    let leads = [(lead_claude.clone(), "c1", claude), (lead_codex.clone(), "x1", codex), (stage.clone(), "s1", pipe_key)];
+    let leads =
+        [(lead_claude.clone(), "c1", AgentKey::Pane(claude)), (lead_codex.clone(), "x1", AgentKey::Pane(codex)), (stage.clone(), "s1", pipe_key)];
     let poll = |app: &mut crate::app::App| {
         let mut agents = vec![lead_claude.clone(), lead_codex.clone(), pipe.clone(), stage.clone()];
         agents.extend(leads.iter().map(|(lead, s, _)| sub(app, lead, s)));
@@ -636,9 +637,9 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
     // (Tracking for real finds no agents in these shells: the poll stands in for it.)
     poll(&mut h.app);
     h.frames(1);
-    let c1 = sub_key(claude, "c1");
+    let c1 = sub_key(AgentKey::Pane(claude), "c1");
     let tabs = h.app.tabs.len();
-    h.app.panes.agents_mut(side).unwrap().selected = Some(claude);
+    h.app.panes.agents_mut(side).unwrap().selected = Some(AgentKey::Pane(claude));
     h.app.panes.agents_mut(side).unwrap().key(egui::Key::Space, egui::Modifiers::NONE);
     h.frames(1);
     h.app.panes.agents_mut(side).unwrap().selected = Some(c1);

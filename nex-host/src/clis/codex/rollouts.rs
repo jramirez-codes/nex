@@ -172,10 +172,7 @@ mod tests {
     use crate::subagents::now_ms;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("nex-subagents-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testing::tmp(&format!("subagents-{name}"))
     }
 
     fn head_line(id: &str, cwd: &str, parent: Option<&str>, role: Option<&str>) -> String {

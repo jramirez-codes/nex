@@ -6,15 +6,19 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 
 use super::AgentsPane;
-use super::model::{AgentKind, Counts, Probe, Source, Status, Team, Tracker, elapsed, is_remote_key, is_sub_key, remote_key, sub_key};
+use super::model::{AgentKey, AgentKind, Counts, Probe, Source, Status, Team, Tracker, elapsed, remote_key, sub_key};
 
 fn v(s: &[&str]) -> Vec<String> {
     s.iter().map(|s| s.to_string()).collect()
 }
 
+fn key(n: u64) -> AgentKey {
+    AgentKey::Pane(n)
+}
+
 fn probe(pane: u64, tab: usize, kind: AgentKind, at: Instant) -> Probe {
     Probe {
-        pane,
+        pane: key(pane),
         tab: Some(tab),
         kind,
         title: String::new(),
@@ -164,8 +168,8 @@ fn sorts_by_need_then_tab_and_keeps_time_in_state() {
 
     let mut t = Tracker::default();
     t.update(vec![idle.clone(), working.clone(), waiting.clone(), also_idle.clone()], start);
-    let order: Vec<u64> = t.agents().iter().map(|a| a.pane).collect();
-    assert_eq!(order, vec![9, 3, 2, 5]);
+    let order: Vec<AgentKey> = t.agents().iter().map(|a| a.pane).collect();
+    assert_eq!(order, [9, 3, 2, 5].map(key));
     assert_eq!(t.counts(), Counts { needs_you: 1, done: 0, working: 1, idle: 2 });
     assert_eq!(t.counts().summary(), "1 needs you · 1 working · 2 idle");
 
@@ -173,7 +177,7 @@ fn sorts_by_need_then_tab_and_keeps_time_in_state() {
     let later = start + Duration::from_secs(60);
     working.session_status = Some("idle".into());
     t.update(vec![idle, working, also_idle], later);
-    let since = |pane| t.agents().iter().find(|a| a.pane == pane).unwrap().since;
+    let since = |pane| t.agents().iter().find(|a| a.pane == key(pane)).unwrap().since;
     assert_eq!(since(5), start);
     assert_eq!(since(3), later);
     assert_eq!(t.counts().summary(), "1 done · 2 idle", "it stopped working while nobody looked");
@@ -202,25 +206,25 @@ fn keys_move_through_cards_and_jump() {
     let mut a = AgentsPane::new();
     // Two to a row: 10 11 / 12 13 / 14.
     a.targets = vec![
-        (10, at(0.0, 0.0, 300.0, 74.0)),
-        (11, at(310.0, 0.0, 300.0, 74.0)),
-        (12, at(0.0, 84.0, 300.0, 74.0)),
-        (13, at(310.0, 84.0, 300.0, 74.0)),
-        (14, at(0.0, 168.0, 300.0, 74.0)),
+        (key(10), at(0.0, 0.0, 300.0, 74.0)),
+        (key(11), at(310.0, 0.0, 300.0, 74.0)),
+        (key(12), at(0.0, 84.0, 300.0, 74.0)),
+        (key(13), at(310.0, 84.0, 300.0, 74.0)),
+        (key(14), at(0.0, 168.0, 300.0, 74.0)),
     ];
-    a.selected = Some(10);
+    a.selected = Some(key(10));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(12));
+    assert_eq!(a.selected, Some(key(12)));
     assert!(a.key(Key::L, Modifiers::NONE));
-    assert_eq!(a.selected, Some(13));
+    assert_eq!(a.selected, Some(key(13)));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(14), "the nearest one in the row below");
+    assert_eq!(a.selected, Some(key(14)), "the nearest one in the row below");
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(14), "nothing below the last");
+    assert_eq!(a.selected, Some(key(14)), "nothing below the last");
     assert!(a.key(Key::Home, Modifiers::NONE));
-    assert_eq!(a.selected, Some(10));
+    assert_eq!(a.selected, Some(key(10)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
-    assert_eq!(a.requests, vec![super::Request::Focus(10)]);
+    assert_eq!(a.requests, vec![super::Request::Focus(key(10))]);
     // Shortcuts with modifiers aren't the pane's.
     assert!(!a.key(Key::J, Modifiers::CTRL));
     assert!(!a.key(Key::Q, Modifiers::NONE));
@@ -230,48 +234,52 @@ fn keys_move_through_cards_and_jump() {
 fn space_opens_and_closes_a_team_and_keys_go_through_its_helpers() {
     let mut a = AgentsPane::new();
     // A team (lead 1, helpers 2 and 3) across the row, with a card under it.
-    a.team_of = std::collections::HashMap::from([(1, 1), (2, 1), (3, 1)]);
-    a.targets = vec![(1, at(0.0, 0.0, 620.0, 74.0)), (9, at(0.0, 200.0, 300.0, 74.0))];
-    a.selected = Some(1);
+    a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (key(3), key(1))]);
+    a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(9), at(0.0, 200.0, 300.0, 74.0))];
+    a.selected = Some(key(1));
     assert!(a.key(Key::Space, Modifiers::NONE));
-    assert_eq!(a.expanded.get(&1), Some(&false), "open");
+    assert_eq!(a.expanded.get(&key(1)), Some(&false), "open");
     assert!(a.requests.is_empty(), "Space on a team opens it rather than jumping");
     // Drawn open: its rows are targets after it.
-    a.targets =
-        vec![(1, at(0.0, 0.0, 620.0, 74.0)), (2, at(12.0, 76.0, 596.0, 46.0)), (3, at(12.0, 122.0, 596.0, 46.0)), (9, at(0.0, 200.0, 300.0, 74.0))];
+    a.targets = vec![
+        (key(1), at(0.0, 0.0, 620.0, 74.0)),
+        (key(2), at(12.0, 76.0, 596.0, 46.0)),
+        (key(3), at(12.0, 122.0, 596.0, 46.0)),
+        (key(9), at(0.0, 200.0, 300.0, 74.0)),
+    ];
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(2));
+    assert_eq!(a.selected, Some(key(2)));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(3));
+    assert_eq!(a.selected, Some(key(3)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
-    assert_eq!(a.requests, vec![super::Request::Focus(3)], "Enter jumps to the helper");
+    assert_eq!(a.requests, vec![super::Request::Focus(key(3))], "Enter jumps to the helper");
     // Closing it from a helper takes the highlight back up to the team.
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.is_empty());
-    assert_eq!(a.selected, Some(1));
+    assert_eq!(a.selected, Some(key(1)));
     // Space on a card that isn't a team jumps to it, as before.
-    a.selected = Some(9);
+    a.selected = Some(key(9));
     a.requests.clear();
     assert!(a.key(Key::Space, Modifiers::NONE));
-    assert_eq!(a.requests, vec![super::Request::Focus(9)]);
+    assert_eq!(a.requests, vec![super::Request::Focus(key(9))]);
 }
 
 #[test]
 fn space_on_a_sub_agents_row_opens_its_tab_rather_than_closing_its_team() {
     let mut a = AgentsPane::new();
     // An open team: an agent (1), a helper (2), and a sub-agent it runs.
-    let s = sub_key(1, "a1b2");
-    a.team_of = std::collections::HashMap::from([(1, 1), (2, 1), (s, 1)]);
-    a.expanded.insert(1, false);
-    a.targets = vec![(1, at(0.0, 0.0, 620.0, 74.0)), (2, at(12.0, 76.0, 596.0, 46.0)), (s, at(12.0, 122.0, 596.0, 46.0))];
+    let s = sub_key(key(1), "a1b2");
+    a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (s, key(1))]);
+    a.expanded.insert(key(1), false);
+    a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(2), at(12.0, 76.0, 596.0, 46.0)), (s, at(12.0, 122.0, 596.0, 46.0))];
     a.selected = Some(s);
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s)], "the app opens (or focuses) its tab");
-    assert_eq!(a.expanded.get(&1), Some(&false), "still open");
+    assert_eq!(a.expanded.get(&key(1)), Some(&false), "still open");
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s), super::Request::Focus(s)]);
     // Space on another helper still closes the team.
-    a.selected = Some(2);
+    a.selected = Some(key(2));
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.is_empty());
 }
@@ -292,8 +300,33 @@ fn agents_on_ssh_hosts_have_keys_no_pane_has() {
     let k = remote_key("devbox", "3fa91c0e");
     assert_eq!(k, remote_key("devbox", "3fa91c0e"), "the same card every poll");
     assert_ne!(k, remote_key("gpu", "3fa91c0e"));
-    assert!(is_remote_key(k));
-    assert!(!is_remote_key(1) && !is_remote_key(4096));
+    assert_eq!(k.pane(), None);
+}
+
+#[test]
+fn agent_keys_are_never_panes() {
+    assert_eq!(remote_key("h", "s").pane(), None);
+    assert_eq!(sub_key(AgentKey::Pane(3), "a").pane(), None);
+    assert_eq!(AgentKey::Pane(3).pane(), Some(3));
+}
+
+#[test]
+fn agent_keys_are_stable_and_distinct() {
+    let (remote, sub) = (remote_key("h", "s"), sub_key(key(3), "a"));
+    assert_eq!(remote, remote_key("h", "s"));
+    assert_eq!(sub, sub_key(key(3), "a"));
+    assert_ne!(remote, remote_key("other", "s"));
+    assert_ne!(remote, remote_key("h", "other"));
+    assert_ne!(sub, sub_key(key(4), "a"));
+    assert_ne!(sub, sub_key(key(3), "b"));
+    assert_ne!(remote, sub);
+}
+
+#[test]
+fn agent_keys_sort_panes_then_subs_then_remote() {
+    let (sub, remote) = (sub_key(key(1), "a"), remote_key("h", "s"));
+    assert!(AgentKey::Pane(u64::MAX) < sub);
+    assert!(sub < remote);
 }
 
 #[test]
@@ -314,7 +347,7 @@ fn claude(pane: u64, status: &str, at: Instant) -> Probe {
     Probe { session_status: Some(status.into()), ..probe(pane, 0, AgentKind::CLAUDE, at) }
 }
 
-fn status_of(t: &Tracker, pane: u64) -> Status {
+fn status_of(t: &Tracker, pane: AgentKey) -> Status {
     t.agents().iter().find(|a| a.pane == pane).unwrap().status
 }
 
@@ -324,36 +357,36 @@ fn an_agent_that_stops_working_unseen_is_done_until_its_pane_is_looked_at() {
     let mut t = Tracker::default();
     // Idle from the start: nothing was finished.
     t.update(vec![claude(1, "idle", at)], at);
-    assert_eq!(status_of(&t, 1), Status::Idle);
+    assert_eq!(status_of(&t, key(1)), Status::Idle);
     assert!(!t.wants_you(1));
 
     t.update(vec![claude(1, "busy", at)], at);
     t.update(vec![claude(1, "idle", at)], at);
-    assert_eq!(status_of(&t, 1), Status::Done);
+    assert_eq!(status_of(&t, key(1)), Status::Done);
     assert!(t.wants_you(1), "its tab gets the dot");
     assert!(t.take_alerted() && !t.take_alerted(), "the window is flagged once");
     // Still done on the next poll, and the dot doesn't flag the window again.
     t.update(vec![claude(1, "idle", at)], at);
-    assert_eq!(status_of(&t, 1), Status::Done);
+    assert_eq!(status_of(&t, key(1)), Status::Done);
     assert!(!t.take_alerted());
 
     // Looking at another pane changes nothing; looking at its pane makes it idle.
     t.mark_seen(Some(2), at);
-    assert_eq!(status_of(&t, 1), Status::Done);
+    assert_eq!(status_of(&t, key(1)), Status::Done);
     let later = at + Duration::from_secs(5);
     t.mark_seen(Some(1), later);
-    assert_eq!(status_of(&t, 1), Status::Idle);
+    assert_eq!(status_of(&t, key(1)), Status::Idle);
     assert_eq!(t.agents()[0].since, later);
     assert!(!t.wants_you(1));
     t.mark_seen(None, later);
     t.update(vec![claude(1, "idle", at)], later);
-    assert_eq!(status_of(&t, 1), Status::Idle, "and stays idle");
+    assert_eq!(status_of(&t, key(1)), Status::Idle, "and stays idle");
 
     // Working again, then done again.
     t.update(vec![claude(1, "busy", at)], later);
-    assert_eq!(status_of(&t, 1), Status::Working);
+    assert_eq!(status_of(&t, key(1)), Status::Working);
     t.update(vec![claude(1, "idle", at)], later);
-    assert_eq!(status_of(&t, 1), Status::Done);
+    assert_eq!(status_of(&t, key(1)), Status::Done);
 }
 
 #[test]
@@ -363,7 +396,7 @@ fn an_agent_that_finishes_while_watched_goes_straight_to_idle() {
     t.update(vec![claude(1, "busy", at)], at);
     t.mark_seen(Some(1), at);
     t.update(vec![claude(1, "idle", at)], at);
-    assert_eq!(status_of(&t, 1), Status::Idle);
+    assert_eq!(status_of(&t, key(1)), Status::Idle);
     assert!(!t.wants_you(1) && !t.take_alerted());
 }
 
@@ -373,8 +406,8 @@ fn sorts_done_between_needs_you_and_working() {
     let mut t = Tracker::default();
     t.update(vec![claude(1, "busy", at), claude(2, "busy", at), claude(3, "busy", at)], at);
     t.update(vec![claude(1, "busy", at), claude(2, "idle", at), claude(3, "waiting_for_permission", at)], at);
-    let order: Vec<(u64, Status)> = t.agents().iter().map(|a| (a.pane, a.status)).collect();
-    assert_eq!(order, vec![(3, Status::NeedsYou), (2, Status::Done), (1, Status::Working)]);
+    let order: Vec<(AgentKey, Status)> = t.agents().iter().map(|a| (a.pane, a.status)).collect();
+    assert_eq!(order, vec![(key(3), Status::NeedsYou), (key(2), Status::Done), (key(1), Status::Working)]);
     assert_eq!(t.counts().summary(), "1 needs you · 1 done · 1 working");
 }
 
@@ -395,7 +428,7 @@ fn an_agent_over_ssh_lights_the_tab_of_the_pane_showing_it() {
     // nex-host says it wants input; no bell reached the pane.
     t.update(vec![shown(Status::NeedsYou)], at);
     assert!(t.wants_you(7));
-    assert!(!t.wants_you(key), "the dot goes on the pane, not the card's key");
+    assert_eq!(key.pane(), None, "the dot goes on the pane, not the card's key");
     t.mark_seen(Some(7), at);
     assert!(!t.wants_you(7));
     t.mark_seen(None, at);
@@ -421,11 +454,11 @@ fn sub_agents_are_not_counted_and_never_ask_for_you() {
     let now = Instant::now();
     let lead = probe(1, 0, AgentKind::CLAUDE, now);
     let sub = |id: &str, status| Probe {
-        pane: sub_key(1, id),
+        pane: sub_key(key(1), id),
         title: format!("task {id}"),
-        source: Source::Sub { lead: 1, id: "x".into(), pane: Some(1) },
+        source: Source::Sub { lead: key(1), id: "x".into(), pane: Some(1) },
         reported: Some(status),
-        team: Team { parent: Some(1), role: Some("Explore".into()), started: 0, sub: true },
+        team: Team { parent: Some(key(1)), role: Some("Explore".into()), started: 0, sub: true },
         ..lead.clone()
     };
     let mut t = Tracker::default();
@@ -436,7 +469,7 @@ fn sub_agents_are_not_counted_and_never_ask_for_you() {
     assert_eq!(t.agents().iter().find(|a| a.team.sub).map(|a| a.status), Some(Status::Done));
 
     let k = sub_key(remote_key("h", "s"), "a");
-    assert!(is_sub_key(k) && !is_remote_key(k) && !is_sub_key(remote_key("h", "s")) && !is_sub_key(7));
+    assert!(matches!(k, AgentKey::Sub(_)) && matches!(remote_key("h", "s"), AgentKey::Remote(_)));
     assert_eq!(k, sub_key(remote_key("h", "s"), "a"));
     assert_ne!(k, sub_key(remote_key("h", "s"), "b"));
 }
@@ -466,7 +499,7 @@ fn the_list_is_the_same_one_until_an_agent_changes() {
     t.update(probes(now), later);
     let second = t.agents().generation();
     assert_ne!(second, first);
-    assert_eq!(status_of(&t, 2), Status::Done);
+    assert_eq!(status_of(&t, key(2)), Status::Done);
     // Looking at it changes it again (done to idle); looking twice doesn't.
     t.mark_seen(Some(2), later);
     let third = t.agents().generation();
@@ -515,10 +548,10 @@ fn viewing_marks_the_agents_in_the_tabs_panes_the_focused_one_first() {
     if let Source::Remote { pane, .. } = &mut attached.source {
         *pane = Some(5);
     }
-    let mut sub = probe(sub_key(1, "x"), 0, AgentKind::CLAUDE, now);
+    let mut sub = Probe { pane: sub_key(key(1), "x"), ..probe(0, 0, AgentKind::CLAUDE, now) };
     // Its tab is pane 9.
-    sub.source = Source::Sub { lead: 1, id: "x".into(), pane: Some(9) };
-    sub.team = Team { parent: Some(1), role: None, started: 0, sub: true };
+    sub.source = Source::Sub { lead: key(1), id: "x".into(), pane: Some(9) };
+    sub.team = Team { parent: Some(key(1)), role: None, started: 0, sub: true };
     if let Source::Remote { pane, .. } = &mut detached.source {
         *pane = None;
     }
@@ -526,22 +559,22 @@ fn viewing_marks_the_agents_in_the_tabs_panes_the_focused_one_first() {
         vec![probe(1, 0, AgentKind::CLAUDE, now), probe(2, 0, AgentKind::CODEX, now), probe(3, 1, AgentKind::CLAUDE, now), detached, attached, sub],
         now,
     );
-    let seen = |v: &Viewing, key: u64| v.of(t.agents().iter().find(|a| a.pane == key).unwrap());
+    let seen = |v: &Viewing, card: AgentKey| v.of(t.agents().iter().find(|a| a.pane == card).unwrap());
 
     // A split of two: the focused one is the primary, its neighbour shares the tab.
     let split = Viewing { panes: vec![1, 2, 5], primary: Some(2) };
-    assert_eq!(seen(&split, 2), Some(Seen::Primary));
-    assert_eq!(seen(&split, 1), Some(Seen::Shared));
-    assert_eq!(seen(&split, 3), None, "on another tab");
+    assert_eq!(seen(&split, key(2)), Some(Seen::Primary));
+    assert_eq!(seen(&split, key(1)), Some(Seen::Shared));
+    assert_eq!(seen(&split, key(3)), None, "on another tab");
     assert_eq!(seen(&split, remote_key("devbox", "b")), Some(Seen::Shared), "an ssh agent by the pane attached to it");
     assert_eq!(seen(&split, remote_key("devbox", "a")), None, "a detached one never is");
-    assert_eq!(seen(&split, sub_key(1, "x")), None, "a sub-agent by its own tab, not its agent's pane");
-    assert_eq!(seen(&Viewing { panes: vec![9], primary: Some(9) }, sub_key(1, "x")), Some(Seen::Primary));
+    assert_eq!(seen(&split, sub_key(key(1), "x")), None, "a sub-agent by its own tab, not its agent's pane");
+    assert_eq!(seen(&Viewing { panes: vec![9], primary: Some(9) }, sub_key(key(1), "x")), Some(Seen::Primary));
     // Zoomed: only the focused pane.
     let zoomed = Viewing { panes: vec![1], primary: Some(1) };
-    assert_eq!(seen(&zoomed, 1), Some(Seen::Primary));
-    assert_eq!(seen(&zoomed, 2), None);
-    assert_eq!(seen(&Viewing::default(), 1), None);
+    assert_eq!(seen(&zoomed, key(1)), Some(Seen::Primary));
+    assert_eq!(seen(&zoomed, key(2)), None);
+    assert_eq!(seen(&Viewing::default(), key(1)), None);
 }
 
 #[test]

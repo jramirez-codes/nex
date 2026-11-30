@@ -139,7 +139,7 @@ pub struct App {
     connect: connect::Connect,
     /// The pane showing each sub-agent opened from the Agents pane, by its card's key (see
     /// `workspace/agents.rs`).
-    sub_views: std::collections::HashMap<crate::pane::PaneId, crate::pane::PaneId>,
+    sub_views: std::collections::HashMap<crate::agents::model::AgentKey, crate::pane::PaneId>,
     /// The folder on the host the next pane opened there starts in, when it isn't the
     /// focused pane's (a Files pane's "Open Terminal Here").
     next_remote_cwd: Option<String>,

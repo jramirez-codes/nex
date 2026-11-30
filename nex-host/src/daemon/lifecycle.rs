@@ -229,7 +229,7 @@ mod tests {
 
     use super::*;
     use crate::daemon::broker::Filter;
-    use crate::daemon::testing::{env, kill_all, start, state, wait_for};
+    use crate::daemon::testing::{WAIT, env, kill_all, start, state, wait_for};
 
     fn hire(name: &str, argv: &[&str], parent: Option<&str>, task: &str) -> Hire {
         Hire {
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(unique_name(&state, "dev"), "dev-3");
         assert_eq!(unique_name(&state, "other"), "other");
         let gone = start(&state, "a3", "gone", &["true"], None);
-        wait_for("`true` to exit", || gone.exited());
+        wait_for("`true` to exit", WAIT, || gone.exited());
         assert_eq!(unique_name(&state, "gone"), "gone", "an exited agent's name is free");
         kill_all(&state);
     }
@@ -357,8 +357,8 @@ mod tests {
         let child = start(&state, "c1", "helper", &["sleep", "30"], Some("p1"));
         let pipeline = start_pipeline(&state);
         parent.kill();
-        wait_for("the child to end", || child.exited());
-        wait_for("both to be forgotten", || state.get("p1").is_none() && state.get("c1").is_none());
+        wait_for("the child to end", WAIT, || child.exited());
+        wait_for("both to be forgotten", WAIT, || state.get("p1").is_none() && state.get("c1").is_none());
         assert!(!pipeline.exited(), "a pipeline it asked for runs on");
         kill_all(&state);
     }
@@ -371,8 +371,8 @@ mod tests {
     fn a_shell_is_forgotten_when_it_ends() {
         let state = state();
         let sh = crate::daemon::testing::start_kind(&state, "s1", "sh", &["true"], None, proto::SHELL_KIND);
-        wait_for("the shell to end", || sh.exited());
-        wait_for("it to be forgotten", || state.get("s1").is_none());
+        wait_for("the shell to end", WAIT, || sh.exited());
+        wait_for("it to be forgotten", WAIT, || state.get("s1").is_none());
     }
 
     #[test]
@@ -381,7 +381,7 @@ mod tests {
         let old = start(&state, "old", "old", &["true"], None);
         let new = start(&state, "new", "new", &["true"], None);
         start(&state, "live", "live", &["sleep", "30"], None);
-        wait_for("both to exit", || old.exited() && new.exited());
+        wait_for("both to exit", WAIT, || old.exited() && new.exited());
         old.ended_at.store(1, Ordering::Relaxed);
         expire(&state);
         assert!(state.get("old").is_none());

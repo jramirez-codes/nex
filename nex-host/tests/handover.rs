@@ -4,13 +4,15 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{File, Permissions};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Host, eventually};
+use common::{EVENTUALLY, Host, wait_for};
 use nex_host::proto::{self, Request, Response};
 
 const OLD: &str = "nex-host 0.0.1 (protocol 3)";
@@ -28,6 +30,22 @@ fn daemon_version(h: &Host) -> Option<String> {
     ask(h, &Request::Version)?.text
 }
 
+/// `cmd` spawned, trying again for up to two seconds while its program is busy (ETXTBSY):
+/// another test thread that forked while the file was open for writing keeps it busy until
+/// that child execs.
+fn spawn_retrying(cmd: &mut Command) -> Child {
+    let start = Instant::now();
+    loop {
+        match cmd.spawn() {
+            Ok(child) => return child,
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("spawn {cmd:?}: {e}"),
+        }
+    }
+}
+
 /// The old daemon: this nex-host copied to where nex installs it, run as `OLD`. It's then
 /// replaced there by a stub that says it's `installed`, as an update would.
 struct Old {
@@ -39,17 +57,18 @@ impl Old {
     fn start(h: &Host) -> Old {
         let exe = h.home.join(".nex/bin/nex-host");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_nex-host"), &exe).unwrap();
-        let daemon = h
-            .cmd_at(&exe, &["daemon"])
-            .env("NEX_HOST_TEST_VERSION", OLD)
-            .env("NEX_HOST_IDLE_EXIT", "300")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        eventually("the old daemon", || daemon_version(h).as_deref() == Some(OLD));
+        // Written under another name, synced and closed before it takes the one it runs as.
+        let new = exe.with_extension("new");
+        let mut to = File::create(&new).unwrap();
+        std::io::copy(&mut File::open(env!("CARGO_BIN_EXE_nex-host")).unwrap(), &mut to).unwrap();
+        to.set_permissions(Permissions::from_mode(0o755)).unwrap();
+        to.sync_all().unwrap();
+        drop(to);
+        std::fs::rename(&new, &exe).unwrap();
+        let mut cmd = h.cmd_at(&exe, &["daemon"]);
+        cmd.env("NEX_HOST_TEST_VERSION", OLD).env("NEX_HOST_IDLE_EXIT", "300").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let daemon = spawn_retrying(&mut cmd);
+        wait_for("the old daemon", EVENTUALLY, || daemon_version(h).as_deref() == Some(OLD));
         Old { exe, daemon }
     }
 
@@ -57,7 +76,7 @@ impl Old {
     fn install(&self, version: &str) {
         let tmp = self.exe.with_extension("tmp");
         std::fs::write(&tmp, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
-        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&tmp, Permissions::from_mode(0o755)).unwrap();
         std::fs::rename(&tmp, &self.exe).unwrap();
     }
 
@@ -98,7 +117,7 @@ fn an_idle_old_daemon_is_replaced_on_connect() {
     let out = h.cmd(&["launch", "--cols", "40", "--rows", "10", "--", "sleep", "30"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let id = String::from_utf8(out.stdout).unwrap().trim().to_string();
-    eventually("the old daemon gone", || old.gone());
+    wait_for("the old daemon gone", EVENTUALLY, || old.gone());
     assert_eq!(daemon_version(&h), Some(proto::version_line()));
     assert!(h.session(&id).is_some_and(|s| s.exit.is_none()), "launched on the new daemon");
     assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -138,7 +157,7 @@ fn an_old_daemon_with_agents_is_kept_until_they_finish() {
     assert!(!old.gone());
     h.run(&["kill", &second]);
     let start = Instant::now();
-    eventually("the old daemon retired", || old.gone());
+    wait_for("the old daemon retired", EVENTUALLY, || old.gone());
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(!h.home.join(".nex/run/sock").exists());
 }
