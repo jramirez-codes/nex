@@ -18,9 +18,17 @@ All notable changes to nex are documented here. The format follows
   Agents pane draws sleeping agents dimmed (`Asleep`), and older versions of nex see them as
   idle. A daemon with sleeping agents waits to hand over to a newer nex-host, as it does with
   running ones.
+- Pipeline stages take an `env` table: environment variables for the stage's agent, on top
+  of the runner's, and so for anything that agent spawns.
 
 ### Changed
 
+- The example `feature` pipeline builds each feature in parallel: its build agent leads,
+  plans the feature, commits the code the parts share, and writes a spec per part (files,
+  exact interfaces, steps, tests, commands); then it spawns one builder per part at once,
+  each in a worktree of its own, merges their branches, tests the whole and opens one PR.
+  The builders run `NEX_BUILDER` from the stage's `env` (Sonnet by default). Its stage
+  timeout is now 2 hours.
 - The example `feature` pipeline's reviewer audits each PR before merging it, instead of
   reading the diff and merging. It checks the PR against the request word for word (each
   builder now puts it in the PR), runs the build and tests on the PR merged with the base,

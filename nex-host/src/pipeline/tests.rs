@@ -225,3 +225,14 @@ fn every_example_pipeline_parses() {
         }
     }
 }
+
+#[test]
+fn a_stage_env_goes_on_top_of_the_runners() {
+    let p = Pipeline::parse("[[stage]]\nname='a'\ntask='x'\nenv={ NEX_BUILDER='claude --model m', HOME='/h' }").unwrap();
+    let base = vec![("HOME".to_string(), "/home/me".to_string()), ("PATH".to_string(), "/bin".to_string())];
+    let mut env = super::run::stage_env(&base, &p.stages[0]);
+    env.sort();
+    let want = [("HOME", "/h"), ("NEX_BUILDER", "claude --model m"), ("PATH", "/bin")];
+    assert_eq!(env, want.map(|(k, v)| (k.to_string(), v.to_string())));
+    assert!(Pipeline::parse("[[stage]]\nname='a'\ntask='x'\nenv={ 'A=B'='c' }").is_err());
+}

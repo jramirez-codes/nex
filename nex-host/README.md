@@ -211,6 +211,8 @@ retry = { stage = "build", unless = "approved", max = 3 }
 - `worktree = true` on a stage gives it a git worktree and branch of its own, so stages
   running in parallel don't edit one checkout.
 - `command = ["prog", "arg"]` runs that program instead of `kind`'s; the task is typed in.
+- `env = { NAME = "value" }` sets environment variables for that stage's agent, on top of the
+  runner's, and so for anything it spawns.
 
 #### Many builders, one merger, first come first served
 
@@ -254,7 +256,10 @@ task = "Review PR {pr} from {from}: {report}. Merged before it: {merged}. Merge 
   only when you press Enter in it.
 - `examples/pr-team/` is a full run of this with real Claude agents and GitHub PRs.
 - `examples/feature/pipeline.toml` is a general one for any GitHub repository: build a
-  feature in a worktree, open a PR, review and merge it, with its agents in full auto. Its
+  feature in a worktree, open a PR, review and merge it, with its agents in full auto. Each
+  feature's lead plans it and splits it into parts that touch separate files, then spawns a
+  builder per part (`NEX_BUILDER` in the stage's `env`, Sonnet by default), all at once, each with a written spec and a worktree of its
+  own; the lead merges their branches, tests the whole and opens one PR. Its
   reviewer checks each PR against the request as asked, runs the build and tests on it
   merged with the base, waits for CI, gets a second review from `/code-review`, and posts
   what it found on the PR. Risky PRs it approves with a `needs-human` label and leaves for
