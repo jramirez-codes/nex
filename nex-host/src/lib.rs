@@ -10,6 +10,8 @@
 //!   subagents.rs  sub-agents an agent runs inside its own process: what the CLIs share
 //!   transcript.rs a sub-agent's transcript as terminal text, followed live (its tab)
 //!   paths.rs      where nex-host keeps its socket and lock (~/.nex/run)
+//!   util.rs       small helpers for both sides: a lock a panicked thread left poisoned, the
+//!                 clock, shell quoting, durations, a file's first line, the home folder
 //!
 //!   main.rs       the `nex-host` program: its subcommands (the modules below are its own)
 //!   daemon/       the background process that owns the agents:
@@ -17,12 +19,10 @@
 //!     pty.rs        the pty and process it runs in: login shell, environment, size
 //!     redraw.rs     that screen as escape sequences, for a pane attaching to it
 //!     broker.rs     the daemon's post office: addresses, mailboxes, `recv` waiting on one
-//!     deliver.rs    how a message reaches an agent: its text, typed into its terminal
 //!     mail.rs, lifecycle.rs, serve.rs, retire.rs  messages, agents coming and going,
 //!                   one connection, handing over to a newer nex-host
 //!   attach.rs     `nex-host attach`: a pane's view of one agent
 //!   client.rs     talking to the daemon (starting it when it isn't running)
-//!   util.rs       helpers both sides use: a lock a panicked thread left poisoned, the time
 //!   agentcli/     the commands agents use to work with each other (`spawn`, `send`, `done`, …)
 //!   pipeline/     pipelines: stages of agents, run with those same commands
 //!   shim.rs       `nex-host shim`: `claude` and `codex` typed in a nex pane start through nex-host
@@ -30,11 +30,12 @@
 //!   context.rs    nex-context (code intelligence) as agents' MCP server; `nex-host savings`
 //! ```
 //!
-//! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript` and
-//! `paths` are built: that's what nex itself uses.
+//! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript`,
+//! `paths` and `util` are built: that's what nex itself uses.
 
 pub mod clis;
 pub mod paths;
 pub mod proto;
 pub mod subagents;
 pub mod transcript;
+pub mod util;

@@ -54,8 +54,8 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 
-use crate::file_explorer::fs::ops::parse_paths;
 use crate::platform::{ClipboardFiles, DragImage, dnd_log as log};
+use crate::uri::{file_uri, parse_paths};
 
 macro_rules! trace {
     ($($t:tt)*) => { log(format_args!($($t)*)) };
@@ -948,20 +948,6 @@ impl Dispatch<WlDataSource, SourceData> for State {
     }
 }
 
-/// `path` as a `file://` URI, percent-encoding everything but unreserved characters and `/`.
-fn file_uri(path: &std::path::Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    let mut out = String::from("file://");
-    for &b in path.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -978,18 +964,6 @@ mod tests {
         assert!(panicked.is_err() && shared.is_poisoned());
         lock(&shared).hover = Some((1.0, 2.0));
         assert_eq!(lock(&shared).hover, Some((1.0, 2.0)));
-    }
-
-    #[test]
-    fn file_uris_round_trip() {
-        let dir = std::env::temp_dir().join(format!("nex uri ü%#{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a b&c.txt");
-        std::fs::write(&file, "x").unwrap();
-        let uri = file_uri(&file);
-        assert!(!uri.contains(' '));
-        assert_eq!(parse_paths(&format!("{uri}\r\n")), vec![file]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! know or can't parse); [`follow`] reads the file as it grows. `nex-host subagent` runs it
 //! for an agent on an ssh host, a hidden `nex --follow-subagent` for one in a local pane.
 
-use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -224,9 +224,7 @@ impl Follower {
         if let Some(r) = &self.renderer {
             return Some(r.cli());
         }
-        let f = std::fs::File::open(&self.path).ok()?;
-        let mut first = String::new();
-        io::BufReader::new(f.take(256 * 1024)).read_line(&mut first).ok()?;
+        let first = crate::util::read_first_line(&self.path, 256 * 1024)?;
         (!first.trim().is_empty()).then(|| crate::clis::of_transcript(&first))
     }
 

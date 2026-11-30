@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::proto;
+
 #[cfg(doc)]
 use crate::proto::Request;
 
@@ -13,8 +15,9 @@ pub const SHELL_KIND: &str = "shell";
 /// The kind of a session running `nex-host pipe`: it takes its messages with `recv`, so
 /// none are typed into it.
 pub const PIPELINE_KIND: &str = "pipeline";
-/// Output this recent (and not just the echo of typing) counts as working.
-pub const BUSY_WINDOW_MS: u64 = 1500;
+/// The kind of session a nex pane runs a command in (a sub-agent's tab): neither a shell to
+/// adopt again nor an agent to list.
+pub const VIEW_KIND: &str = "view";
 /// What sits between the two halves of the terminal title a pipeline's runner sets, for the
 /// Agents pane's card: how its work stands (`2 building · 1 in review`), then the last
 /// thing that happened. See [`pipeline_title`].
@@ -221,37 +224,17 @@ impl Session {
         self.running.as_deref().unwrap_or(&self.kind)
     }
 
-    /// The best guess at what it's doing at `now` (unix ms): ended, then Claude Code's own
-    /// word, then the bell, then the title mark of a CLI that keeps one there
-    /// (`AgentCli::title_status`: Claude Code's ✳ waiting, a spinner frame working),
-    /// then whether it has been printing on its own. nex's `agents::model::Probe::status`
-    /// applies the same rules to its local panes; keep the two in step.
+    /// The best guess at what it's doing at `now` (unix ms): ended, else [`proto::status`]
+    /// with Claude Code's own word, the bell, what its CLI reads from its title's
+    /// [`proto::title_mark`] (`AgentCli::title_status`), and its last output and input.
     pub fn compute_status(&self, now: u64) -> Status {
         if self.exit.is_some() {
             return Status::Exited;
         }
         let reported = self.claude.as_ref().and_then(|c| c.status.as_deref()).and_then(Status::from_claude);
-        if reported == Some(Status::NeedsYou) || self.bell {
-            return Status::NeedsYou;
-        }
-        if let Some(s) = reported {
-            return s;
-        }
-        if let Some(cli) = crate::clis::by_kind(self.agent_kind())
-            && let Some(mark) = self.title.as_deref().and_then(title_mark)
-            && let Some(s) = cli.title_status(mark.encode_utf8(&mut [0; 4]))
-        {
-            return s;
-        }
-        let recent = |t: u64| now.saturating_sub(t) < BUSY_WINDOW_MS;
-        if recent(self.last_output) && !recent(self.last_input) { Status::Working } else { Status::Idle }
+        let mark = crate::clis::by_kind(self.agent_kind())
+            .zip(self.title.as_deref().and_then(|t| proto::title_mark(t).0))
+            .and_then(|(cli, mark)| cli.title_status(mark));
+        proto::status(reported, self.bell, mark, self.last_output, self.last_input, now)
     }
-}
-
-/// The icon leading a title (`✳ Fixing tests` → `✳`), if it starts with one followed by a space.
-fn title_mark(title: &str) -> Option<char> {
-    let mut chars = title.chars();
-    let first = chars.next()?;
-    let icon = !first.is_alphanumeric() && !first.is_ascii() || first == '*';
-    (icon && chars.next().is_none_or(char::is_whitespace)).then_some(first)
 }

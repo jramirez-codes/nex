@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::jobs::Jobs;
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::platform::ClipboardFiles;
 use crate::remote::{self, RemoteError, SshTarget};
 use crate::ui::toast::Toast;

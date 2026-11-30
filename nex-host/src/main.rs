@@ -33,8 +33,9 @@ mod pipeline;
 mod shim;
 #[cfg(unix)]
 mod skill;
+// The library's helpers, as `crate::util` for the modules above.
 #[cfg(unix)]
-mod util;
+use nex_host::util;
 
 #[cfg(not(unix))]
 fn main() {

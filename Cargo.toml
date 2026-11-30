@@ -1,32 +1,34 @@
 [package]
 name = "nex"
-version = "0.17.0"
-edition = "2024"
-rust-version = "1.88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "A fast, GPU-accelerated terminal emulator for Linux and macOS with tabs, split panes and a file explorer built in."
-license = "MIT"
-repository = "https://github.com/jramirez-codes/nex"
+license.workspace = true
+repository.workspace = true
 homepage = "https://jramirez-codes.github.io/nex/"
 readme = "README.md"
 keywords = ["terminal-emulator", "terminal", "gpu", "linux", "macos"]
 categories = ["command-line-utilities", "gui"]
+default-run = "nex"
 exclude = ["tools/", "site/", "bench/"]
 
 [lints]
 workspace = true
 
 [dependencies]
-alacritty_terminal = "0.26.0"
+# The workspace pins it without default features; nex wants its `serde` default.
+alacritty_terminal = { workspace = true, features = ["serde"] }
 # eframe itself is under the per-OS dependencies below: Android needs a different feature set.
 egui = "0.33.3"
 # nex runs eframe on its own event loop (see src/platform/winit_app.rs); same version as eframe's.
-winit = { version = "0.30.13", default-features = false }
+winit = { workspace = true }
 memmap2 = "0.9"
 # Recording the microphone to share with an ssh host (see src/remote/audio.rs). Cross-platform
 # itself (CoreAudio, ALSA, WASAPI); on Linux it needs libasound2-dev to build.
 cpal = "0.18.2"
 # The saved window layout (see src/session.rs) and the Wayland drag-and-drop relay.
-serde_json = "1"
+serde_json = { workspace = true }
 # gzipping nex-host on its way to a host (see src/remote/host.rs).
 flate2 = "1"
 # What nex says to `nex-host`, its helper on ssh hosts (see nex-host/ and src/remote/host.rs):
@@ -41,7 +43,7 @@ russh = { version = "0.63.1", default-features = false, features = ["ring", "fla
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 # The device key and its comment (see src/remote/ssh/device.rs); russh's own version.
 rand = { version = "0.10", features = ["thread_rng"] }
-serde = { version = "1", features = ["derive"] }
+serde = { workspace = true }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 
@@ -53,7 +55,7 @@ eframe = "0.33.3"
 # accesskit can't be built with NativeActivity, so its default features are spelled out.
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
-winit = { version = "0.30.13", default-features = false, features = ["android-native-activity"] }
+winit = { workspace = true, features = ["android-native-activity"] }
 # The system clipboard, through ClipboardManager (see src/platform/android/clipboard.rs).
 jni = "0.21"
 ndk-context = "0.1"
@@ -64,7 +66,7 @@ ndk-context = "0.1"
 eframe = { version = "0.33.3", default-features = false, features = ["wgpu", "default_fonts"] }
 # Only for its default features, which give wgpu its Metal backend (eframe's are off).
 egui-wgpu = "0.33.3"
-objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2 = { workspace = true }
 # The safe area and keyboard (platform/ios/screen.rs), the clipboard, haptics and links.
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSNotification", "NSValue", "NSGeometry", "NSDictionary", "block2", "NSOperation", "NSURL"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIPasteboard", "UIApplication", "UIResponder", "UIWindow", "UIView", "UIScreen", "UIGeometry", "UIFeedbackGenerator", "UIImpactFeedbackGenerator", "UISelectionFeedbackGenerator", "UINotificationFeedbackGenerator", "UITextView", "UIScrollView", "UITextInput", "UITextInputTraits", "UIColor", "objc2-core-foundation", "block2"] }
@@ -73,7 +75,7 @@ block2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes", "block2"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 # Registering the PTY wrapper that scans for OSC 7 (see src/terminal/osc7.rs); alacritty_terminal's version.
 polling = "3.8"
 
@@ -90,16 +92,36 @@ fontdb = { version = "0.23", default-features = false, features = ["std", "fs", 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Centering the native traffic lights in nex's title bar and naming the app menu
 # (see src/platform/macos/window.rs and menu.rs).
-objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2 = { workspace = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSControl", "NSButton", "NSApplication", "NSMenu", "NSMenuItem"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 raw-window-handle = "0.6"
 
 # `nex-host`, the helper nex installs on ssh hosts to keep agents running after their pane
-# closes (see nex-host/README.md). `cargo build` here still builds nex alone.
+# closes (see nex-host/README.md).
 # `nex-android` and `nex-ios` build the phone apps around this crate (see their README.md).
 [workspace]
 members = ["nex-host", "nex-context", "nex-android", "nex-ios"]
+# `cargo build` / `cargo test` at the root: nex and nex-host. `--workspace` adds the rest.
+default-members = [".", "nex-host"]
+
+# What every crate shares. nex-host's version must stay equal to nex's: nex reinstalls the
+# helper on a host when they differ.
+[workspace.package]
+version = "0.17.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/jramirez-codes/nex"
+
+# Dependencies more than one crate uses, at one version. Members add features of their own.
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+alacritty_terminal = { version = "0.26.0", default-features = false }
+winit = { version = "0.30.13", default-features = false }
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
 
 [profile.release]
 lto = "thin"

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use nex_host::clis::Cli;
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 /// Output this recent (and not just the echo of typing) counts as working.
 const BUSY_WINDOW: Duration = Duration::from_millis(nex_host::proto::BUSY_WINDOW_MS);

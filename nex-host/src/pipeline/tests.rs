@@ -10,7 +10,8 @@ use nex_host::proto::Verdict;
 
 use crate::pipeline::Outcome;
 use crate::pipeline::files::joins;
-use crate::pipeline::spec::{Next, Pipeline, after, fill, fill_each, parse_duration};
+use crate::pipeline::spec::{Next, Pipeline, after, fill, fill_each};
+use crate::util::parse_duration;
 
 const FEATURE: &str = r#"
     worktree = true

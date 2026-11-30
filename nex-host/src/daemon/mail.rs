@@ -10,7 +10,6 @@ use nex_host::proto::{self, Message, MessageKind, Payload, Status, USER};
 
 use crate::daemon::agent::Agent;
 use crate::daemon::broker::{self, Posted};
-use crate::daemon::deliver;
 use crate::daemon::log;
 use crate::daemon::sleep::rouse;
 use crate::daemon::state::State;
@@ -41,7 +40,7 @@ pub(super) struct Draft {
 pub(super) fn letter(state: &State, from: &str, from_name: &str, to: &str, to_name: &str, kind: MessageKind, payload: Payload) -> Message {
     let id = state.broker().next_id();
     let body = payload.body.as_str();
-    let (short, cut) = deliver::clip(body);
+    let (short, cut) = proto::clip(body);
     let more = cut.and_then(|_| {
         let dir = paths::mail_dir()?;
         std::fs::create_dir_all(&dir).ok()?;
@@ -88,7 +87,7 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
         let to_name = recipient.as_ref().map_or_else(|| to.clone(), |a| a.name.clone());
         let m = letter(state, &from, &from_name, &to, &to_name, d.kind, payload.clone());
         ids.push(m.id.clone());
-        let rendered = deliver::render(&m);
+        let rendered = proto::render(&m);
         if state.broker().post(m) == Posted::Taken {
             continue;
         }

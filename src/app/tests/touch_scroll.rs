@@ -6,7 +6,7 @@ use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
 use crate::app::App;
-use crate::layout::{PaneId, PaneKind};
+use crate::pane::{PaneId, PaneKind};
 
 pub(super) struct Sim {
     pub(super) ctx: egui::Context,

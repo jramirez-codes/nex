@@ -2847,6 +2847,7 @@ dependencies = [
  "blake3",
  "fs4",
  "ignore",
+ "libc",
  "postcard",
  "rayon",
  "serde",

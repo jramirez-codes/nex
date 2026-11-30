@@ -113,7 +113,7 @@ fn window_args(folders: bool, uris: &[String]) -> Vec<String> {
 /// A `file://` URI (with an empty or `localhost` host) or an absolute path, as a path.
 fn local_path(uri: &str) -> Option<PathBuf> {
     let path = match uri.strip_prefix("file://") {
-        Some(rest) => crate::file_explorer::fs::ops::percent_decode(rest.strip_prefix("localhost").unwrap_or(rest)),
+        Some(rest) => crate::uri::percent_decode(rest.strip_prefix("localhost").unwrap_or(rest)),
         None if uri.starts_with('/') => uri.to_string(),
         None => return None,
     };

@@ -3,7 +3,7 @@
 use egui::{Pos2, RawInput, Rect, Vec2};
 
 use crate::app::App;
-use crate::layout::Axis;
+use crate::pane::Axis;
 use crate::session::{PaneKind, PaneNode, PaneState, Session, TabState};
 
 fn frames(ctx: &egui::Context, app: &mut App, n: usize) {
@@ -133,7 +133,7 @@ fn frame_with(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
 }
 
 /// Pane `id`'s shell ends, `typed` whether the user had just typed into it (`exit`).
-fn shell_exits(ctx: &egui::Context, app: &mut App, id: crate::layout::PaneId, typed: bool) {
+fn shell_exits(ctx: &egui::Context, app: &mut App, id: crate::pane::PaneId, typed: bool) {
     let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(60);
     let t = app.panes.terminal_mut(id).unwrap();
     t.last_input = if typed { std::time::Instant::now() } else { long_ago };
@@ -152,7 +152,7 @@ fn file_policy(app: &mut App) -> (bool, bool) {
     policy
 }
 
-fn terminals(app: &App) -> Vec<crate::layout::PaneId> {
+fn terminals(app: &App) -> Vec<crate::pane::PaneId> {
     app.tabs.iter().flat_map(|t| t.root.panes()).filter(|id| app.panes.is_terminal(*id)).collect()
 }
 

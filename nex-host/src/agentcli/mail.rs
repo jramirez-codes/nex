@@ -6,8 +6,7 @@ use nex_host::proto::{self, MessageKind, Payload, Request};
 
 use crate::agentcli::args::Args;
 use crate::agentcli::{bad, me, text};
-use crate::daemon::deliver;
-use crate::{client, pipeline};
+use crate::client;
 
 pub fn send(args: &[String]) -> io::Result<i32> {
     let a = Args::parse(args, &["--reply-to", "--files", "--verdict", "--kind", "--pr"], &["--ask", "--task", "--note", "--force", "--json"])?;
@@ -61,7 +60,7 @@ pub fn recv(args: &[String]) -> io::Result<i32> {
     let a = Args::parse(args, &["--from", "--reply-to", "--kind", "--timeout"], &["--json"])?;
     let kind = a.value("--kind").map(|k| MessageKind::parse(k).ok_or_else(|| bad("--kind is task, ask, reply, done or note"))).transpose()?;
     let timeout = match a.value("--timeout") {
-        Some(t) => pipeline::parse_duration(t).ok_or_else(|| bad("--timeout: like 30s, 10m or 1h"))?,
+        Some(t) => crate::util::parse_duration(t).ok_or_else(|| bad("--timeout: like 30s, 10m or 1h"))?,
         None => std::time::Duration::from_millis(proto::RECV_DEFAULT_MS),
     };
     let r = client::request(
@@ -86,7 +85,7 @@ pub fn recv(args: &[String]) -> io::Result<i32> {
     if a.flag("--json") {
         println!("{}", serde_json::to_string(&m).map_err(io::Error::other)?);
     } else {
-        println!("{}", deliver::render(&m));
+        println!("{}", proto::render(&m));
     }
     Ok(0)
 }

@@ -17,7 +17,7 @@ pub mod restore;
 mod ssh;
 #[cfg(test)]
 mod tests;
-mod workspace;
+pub(crate) mod workspace;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
@@ -28,7 +28,7 @@ use crate::agents;
 use crate::config::{self, Config};
 use crate::file_explorer;
 use crate::git_diff;
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::render::CellMetrics;
 use crate::render::fonts;
 use crate::render::glyphs::GlyphCache;
@@ -137,7 +137,7 @@ pub struct App {
     connect: connect::Connect,
     /// The pane showing each sub-agent opened from the Agents pane, by its card's key (see
     /// `workspace/agents.rs`).
-    sub_views: std::collections::HashMap<crate::layout::PaneId, crate::layout::PaneId>,
+    sub_views: std::collections::HashMap<crate::pane::PaneId, crate::pane::PaneId>,
     /// The folder on the host the next pane opened there starts in, when it isn't the
     /// focused pane's (a Files pane's "Open Terminal Here").
     next_remote_cwd: Option<String>,

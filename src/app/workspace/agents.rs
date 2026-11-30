@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use crate::agents::model::{AgentKind, Probe, Source, Status, Team, Viewing, is_remote_key, remote_key, sub_key};
 use crate::agents::{AgentsPane, local};
-use crate::layout::{Axis, PaneId, PaneKind};
+use crate::pane::{Axis, PaneId, PaneKind};
 use crate::remote::SshTarget;
 use crate::ui::icons;
 

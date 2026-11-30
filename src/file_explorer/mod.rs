@@ -42,6 +42,7 @@ use std::time::Instant;
 
 use egui::{Pos2, Rect};
 
+use crate::config::View;
 use crate::jobs::{Job, Jobs};
 use crate::remote::RemoteError;
 use crate::remote::exec::{ExecError, Transport};
@@ -91,13 +92,6 @@ pub(in crate::file_explorer) enum After {
     Select(PathBuf),
     /// Select it and start renaming it, the whole name selected (a new item).
     Rename(PathBuf),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum View {
-    #[default]
-    List,
-    Grid,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -6,7 +6,7 @@
 //! when none of its agents is running; while some are, it's kept, and it hands over by
 //! itself once they finish (see `daemon/retire.rs`).
 
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -157,26 +157,11 @@ fn spawn_daemon() -> io::Result<()> {
     cmd.spawn().map(drop)
 }
 
-/// Send `request` on `stream` and read the answer line (byte by byte, so nothing after it is
-/// consumed: for `attach` the terminal stream follows).
+/// Send `request` on `stream` and read the answer line (nothing after it is consumed: for
+/// `attach` the terminal stream follows).
 pub fn ask(stream: &mut UnixStream, request: &Request) -> io::Result<Response> {
-    let mut line = serde_json::to_string(request).map_err(io::Error::other)?;
-    line.push('\n');
-    stream.write_all(line.as_bytes())?;
-    read_response(stream)
-}
-
-pub fn read_response(stream: &mut impl Read) -> io::Result<Response> {
-    let mut buf = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        match stream.read(&mut byte)? {
-            0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the daemon hung up")),
-            _ if byte[0] == b'\n' => break,
-            _ => buf.push(byte[0]),
-        }
-    }
-    serde_json::from_slice(&buf).map_err(io::Error::other)
+    proto::write_request(stream, request)?;
+    proto::read_response(stream)
 }
 
 /// Connect (starting the daemon if `start`), ask, and fail on an error answer.
@@ -185,7 +170,7 @@ pub fn request(request: &Request, start: bool) -> io::Result<Response> {
         let mut stream = connect(start)?;
         ask(&mut stream, request)
     })?;
-    if r.ok { Ok(r) } else { Err(io::Error::other(r.error.unwrap_or_else(|| "failed".into()))) }
+    r.into_result()
 }
 
 /// `once`, and once more if it started something on a daemon that's handing over to a newer

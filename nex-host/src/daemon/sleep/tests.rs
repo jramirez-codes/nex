@@ -8,14 +8,14 @@ use super::*;
 
 #[test]
 fn how_long_before_sleeping_is_read_leniently() {
-    assert_eq!(parse_after("0"), Some(Duration::ZERO));
-    assert_eq!(parse_after("90"), Some(Duration::from_secs(90)));
-    assert_eq!(parse_after("30s"), Some(Duration::from_secs(30)));
-    assert_eq!(parse_after(" 10m "), Some(Duration::from_secs(600)));
-    assert_eq!(parse_after("1h"), Some(Duration::from_secs(3600)));
-    assert_eq!(parse_after("soon"), None);
-    assert_eq!(parse_after(&format!("{}h", u64::MAX)), None, "too long to count");
-    assert_eq!(parse_after(""), None);
+    assert_eq!(crate::util::parse_duration("0"), Some(Duration::ZERO));
+    assert_eq!(crate::util::parse_duration("90"), Some(Duration::from_secs(90)));
+    assert_eq!(crate::util::parse_duration("30s"), Some(Duration::from_secs(30)));
+    assert_eq!(crate::util::parse_duration(" 10m "), Some(Duration::from_secs(600)));
+    assert_eq!(crate::util::parse_duration("1h"), Some(Duration::from_secs(3600)));
+    assert_eq!(crate::util::parse_duration("soon"), None);
+    assert_eq!(crate::util::parse_duration(&format!("{}h", u64::MAX)), None, "too long to count");
+    assert_eq!(crate::util::parse_duration(""), None);
 }
 
 #[cfg(target_os = "linux")]

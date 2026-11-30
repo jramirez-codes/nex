@@ -14,6 +14,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::util::home;
+
 /// The first and last line of the block in bash and zsh files.
 const BEGIN: &str = "# >>> nex-host >>>";
 const END: &str = "# <<< nex-host <<<";
@@ -65,10 +67,6 @@ fn targets(home: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     let fish_dir = home.join(".config/fish");
     let fish = (fish_dir.exists() || shell == "fish").then(|| fish_dir.join("conf.d/nex-host.fish"));
     (rc, fish)
-}
-
-fn home() -> io::Result<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("$HOME is unset"))
 }
 
 /// `text` without the block (and the blank line before it, if nex-host added one).

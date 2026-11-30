@@ -1,12 +1,12 @@
 [package]
 name = "nex-android"
-# Kept equal to nex's own version.
-version = "0.17.0"
-edition = "2024"
-rust-version = "1.88"
+# nex's own version (the workspace's).
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "The nex Android app: nex's window on the phone, every pane on an ssh host."
-license = "MIT"
-repository = "https://github.com/jramirez-codes/nex"
+license.workspace = true
+repository.workspace = true
 publish = false
 
 # Android loads the app as a shared library (`libnex_android.so`) through NativeActivity.
@@ -19,7 +19,7 @@ path = "src/lib.rs"
 nex = { path = ".." }
 
 [target.'cfg(target_os = "android")'.dependencies]
-winit = { version = "0.30.13", default-features = false, features = ["android-native-activity"] }
+winit = { workspace = true, features = ["android-native-activity"] }
 
 [lints]
 workspace = true

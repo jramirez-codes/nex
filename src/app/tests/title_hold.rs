@@ -6,7 +6,7 @@
 use egui::{Event, PointerButton, Pos2, TouchPhase, Vec2};
 
 use super::touch_scroll::Sim;
-use crate::layout::{Axis, PaneId};
+use crate::pane::{Axis, PaneId};
 
 const LONG: &str = "cargo nextest run --workspace --profile ci -- a title much too long for half a window to show whole";
 

@@ -35,7 +35,7 @@ use egui::{Color32, Id, Key, LayerId, Modifiers, Order, Painter, Pos2, Rect, Sha
 
 use crate::app::App;
 use crate::app::input::press::{DOUBLE_TAP, FIRST_REPEAT, HOLD_TO_TALK};
-use crate::layout::{PaneId, PaneKind};
+use crate::pane::{PaneId, PaneKind};
 use crate::platform::{self, Haptic};
 use crate::ui::glide::{Lerp, animations, ease_out};
 use crate::ui::icons::{icon_control, icon_keyboard, icon_keyboard_hide, icon_mic};

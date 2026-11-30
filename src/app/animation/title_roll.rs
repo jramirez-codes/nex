@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::ui::glide::ease_out;
 
 /// Length of a roll, in seconds.

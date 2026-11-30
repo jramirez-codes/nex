@@ -10,7 +10,7 @@ use egui::{Color32, FontId, Id, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
 use crate::agents::model::{AgentKind, Status, tile_phase};
 use crate::agents::notify;
 use crate::config::AgentsTab;
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::platform;
 use crate::ui::glide::{Glide, Lerp};
 use crate::ui::theme::{HOVER, HOVER_STRONG, Theme, white_alpha};

@@ -9,7 +9,7 @@
 //! from `ui::glide`); the painters
 //! (`paint`) draw each line [`offset`] along.
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 /// What's held: a card (a team's header) or a helper's row in an open team.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

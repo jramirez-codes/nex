@@ -229,7 +229,7 @@ fn a_tab_keeps_its_terminals_name_while_its_agents_pane_has_focus() {
 #[test]
 fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_card_jumped_not_from_the_agents_tab() {
     use crate::agents::model::{Seen, Viewing};
-    use crate::layout::Axis;
+    use crate::pane::Axis;
     let ctx = egui::Context::default();
     let mut app = new_app(&ctx, Config::default());
     run(&mut app, &ctx, 1400.0);
@@ -302,7 +302,7 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
 #[test]
 fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
     use crate::agents::model::{Seen, Viewing};
-    use crate::layout::Axis;
+    use crate::pane::Axis;
     let ctx = egui::Context::default();
     let mut app = new_app(&ctx, Config::default());
     run(&mut app, &ctx, 1400.0);
@@ -355,7 +355,7 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
 #[test]
 fn switching_to_the_agents_tab_clears_every_viewing_mark() {
     use crate::agents::model::{Seen, Viewing};
-    use crate::layout::Axis;
+    use crate::pane::Axis;
     let ctx = egui::Context::default();
     let mut app = new_app(&ctx, Config::default());
     run(&mut app, &ctx, 1400.0);
@@ -447,7 +447,7 @@ fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
 #[test]
 fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_only_it() {
     use crate::agents::model::{Seen, Viewing};
-    use crate::layout::Axis;
+    use crate::pane::Axis;
     let ctx = egui::Context::default();
     let mut app = new_app(&ctx, Config::default());
     run(&mut app, &ctx, 1400.0);
@@ -629,7 +629,7 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
     // Its agent's pane on screen beside the Agents pane makes no difference.
     app.show_tab(0);
     run(&mut app, &ctx, 1400.0);
-    app.split_agents(&ctx, claude, crate::layout::Axis::Horizontal);
+    app.split_agents(&ctx, claude, crate::pane::Axis::Horizontal);
     run(&mut app, &ctx, 1400.0);
     let side = app.tabs[0].root.iter().find(|p| app.panes.agents(*p).is_some()).unwrap();
     // (Tracking for real finds no agents in these shells: the poll stands in for it.)

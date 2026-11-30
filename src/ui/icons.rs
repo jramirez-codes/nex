@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use egui::{Align2, Color32, FontFamily, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
-use crate::layout::Axis;
+use crate::pane::Axis;
 use crate::render::FONT_ICONS;
 
 use super::file_icons::{paint_glyph, paint_glyph_ink};

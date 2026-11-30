@@ -28,10 +28,8 @@ pub(crate) fn ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Milliseconds since the Unix epoch (the daemon's clock too: `util` re-exports this).
-pub fn now_ms() -> u64 {
-    ms(SystemTime::now())
-}
+/// The clock: [`crate::util::now_ms`], here too for the callers that know it from here.
+pub use crate::util::now_ms;
 
 /// Read `path` through `map` unless it hasn't changed since last time.
 pub(crate) fn cached<T: Clone>(
@@ -59,15 +57,6 @@ pub(crate) fn clean(s: &str) -> Option<String> {
 /// Whether `id` can name a sub-agent's file: no path in it.
 pub(crate) fn valid_sub_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// The first line of the file at `path` (reading at most 256 KiB).
-pub(crate) fn first_line(path: &Path) -> Option<String> {
-    use std::io::{BufRead, Read};
-    let f = std::fs::File::open(path).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(f.take(256 * 1024)).read_line(&mut line).ok()?;
-    Some(line)
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 //! `explorer-view` picks the layout of every new file explorer, with the sidebar tab bar too;
 //! on a phone (the sidebar tab bar) new explorers are touch-sized from the start.
 
+use crate::config::View;
 use crate::config::{Config, TabBar};
-use crate::file_explorer::View;
-use crate::layout::{Axis, PaneKind};
+use crate::pane::{Axis, PaneKind};
 
 use super::{new_app, run};
 

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::agents::{self, AgentsPane};
 use crate::file_explorer::{self, FileExplorer};
 use crate::git_diff::{self, GitDiff};
-use crate::layout::{PaneId, PaneKind};
+use crate::pane::{PaneId, PaneKind};
 use crate::terminal::Terminal;
 
 use crate::app::App;

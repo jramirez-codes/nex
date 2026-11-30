@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use egui::{Color32, Id, Key, RichText, Sense, Vec2};
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::terminal::tilde;
 use crate::ui::theme::{ACCENT, Theme};
 

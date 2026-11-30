@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::app::chrome::keyboard_button::SETTLE;
 use crate::app::input::keymap;
 use crate::app::input::press::DOUBLE_TAP;
-use crate::layout::PaneKind;
+use crate::pane::PaneKind;
 use crate::platform::ShortcutStyle;
 
 const STEP: f64 = 0.016;

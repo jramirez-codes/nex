@@ -28,7 +28,7 @@ use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use nex_host::clis::{self, Running};
 use nex_host::proto::{self, Session, Status};
 
-use crate::daemon::{deliver, log, pty, redraw};
+use crate::daemon::{log, pty, redraw};
 use crate::util::{Locked, now_ms};
 
 /// Lines of scrollback kept for a pane that attaches later.
@@ -285,7 +285,7 @@ impl Agent {
                     break;
                 }
                 let bracketed = agent.inner.locked().screen.term.mode().contains(term::TermMode::BRACKETED_PASTE);
-                let _ = (&*agent.pty()).write_all(&deliver::paste(&text, bracketed));
+                let _ = (&*agent.pty()).write_all(&proto::paste(&text, bracketed));
                 drop(agent);
                 std::thread::sleep(Duration::from_millis(200));
                 let Some(agent) = weak.upgrade() else { break };
@@ -539,7 +539,7 @@ impl Agent {
             // A new program: none of the last one's modes (alternate screen, bracketed paste,
             // mouse…), and a clean screen saying so until it draws.
             let Screen { term, parser, .. } = &mut inner.screen;
-            parser.advance(term, redraw::RESET_MODES.as_bytes());
+            parser.advance(term, proto::RESET_MODES.as_bytes());
             parser.advance(term, WAKING);
             self.idle_since.store(0, Ordering::Relaxed);
             self.waking.store(true, Ordering::Relaxed);
@@ -839,14 +839,6 @@ pub fn detect_kind(argv: &[String]) -> Option<&'static str> {
     clis::detect(argv).map(|c| c.kind())
 }
 
-/// `argv` as one word for a shell: `'it'\''s'`.
-pub fn quote(word: &str) -> String {
-    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
-        return word.to_string();
-    }
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,13 +873,5 @@ mod tests {
     fn a_resume_that_fails_continues_instead() {
         assert_eq!(continue_argv(&v(&["claude", "--resume", "abc", "--model", "opus"])), Some(v(&["claude", "--continue", "--model", "opus"])));
         assert_eq!(continue_argv(&v(&["claude", "--continue"])), None, "nothing else to try");
-    }
-
-    #[test]
-    fn quotes_for_any_shell() {
-        assert_eq!(quote("claude"), "claude");
-        assert_eq!(quote("--model=opus"), "--model=opus");
-        assert_eq!(quote("fix it's tests"), r"'fix it'\''s tests'");
-        assert_eq!(quote(""), "''");
     }
 }

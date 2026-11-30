@@ -1,4 +1,7 @@
-//! The first line a client sends ([`Request`]) and the daemon's answer ([`Response`]).
+//! The first line a client sends ([`Request`]) and the daemon's answer ([`Response`]), and
+//! the line framing both go in ([`write_request`], [`read_response`]).
+
+use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
@@ -156,4 +159,31 @@ impl Response {
         let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
         Self { ok: true, sessions: Some(sessions), home, ..Self::default() }
     }
+
+    /// Itself when `ok`, else its error (`failed` when it gave none).
+    pub fn into_result(self) -> io::Result<Response> {
+        if self.ok { Ok(self) } else { Err(io::Error::other(self.error.unwrap_or_else(|| "failed".into()))) }
+    }
+}
+
+/// Write `request` to `w` as its line (JSON and a newline).
+pub fn write_request(w: &mut impl Write, request: &Request) -> io::Result<()> {
+    let mut line = serde_json::to_string(request).map_err(io::Error::other)?;
+    line.push('\n');
+    w.write_all(line.as_bytes())
+}
+
+/// Read one [`Response`] line from `r`, byte by byte, so nothing after it is consumed (for
+/// `attach`, the terminal stream follows it).
+pub fn read_response(r: &mut impl Read) -> io::Result<Response> {
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match r.read(&mut byte)? {
+            0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the daemon hung up")),
+            _ if byte[0] == b'\n' => break,
+            _ => buf.push(byte[0]),
+        }
+    }
+    serde_json::from_slice(&buf).map_err(io::Error::other)
 }

@@ -17,7 +17,8 @@ src/
 ├── lib.rs            command line, window setup (eframe / winit), the Android entry point
 ├── cli.rs            command-line flags
 ├── config.rs         config parsing and reloading
-├── layout.rs         binary split tree + directional focus (PaneId, Axis)
+├── pane.rs           what names a pane and where it goes (PaneId, PaneKind, Axis, Direction)
+├── uri.rs            file:// URIs: percent decoding, uri-lists, writing a path as a URI
 ├── jobs.rs           background jobs: `Job` (one at a time; a superseded one's result is
 │                     dropped) and `Jobs` (many at once), each repainting when done
 ├── session/          the saved window layout (session.json): its format, saving and loading,
@@ -34,6 +35,7 @@ src/
 │   │                     press/hold timings the touch controls share (press.rs)
 │   ├── chrome/           title bar and tab strip, mobile sidebar, window edges and drops
 │   ├── workspace/        tabs, splits, opening and closing panes, the pane store (panes.rs),
+│   │                     the binary split tree + directional focus (layout.rs),
 │   │                     drawing panes, pane drag, sticky panes, keeping Agents panes up
 │   │                     to date, and Back to the previous tab (history.rs)
 │   ├── animation/        pane motion, tab close, tab-switch transitions, sticky glide,
@@ -132,12 +134,12 @@ Outside the Rust code:
 
 - **Nothing outside `platform/` checks the OS.** Porting nex to another OS means adding a folder
   there that provides the same items (`platform/mod.rs` lists them).
-- **Panes live in the split tree** (`layout.rs`), keyed by `PaneId`. A pane is a terminal, a file
-  explorer, a Changes pane or an Agents pane (`layout::PaneKind`); `App::panes` keeps them all
-  in one store, each as a `Pane` (`app/workspace/panes.rs`). Code that treats kinds differently
-  matches on `Pane` (or `App::pane_kind(id)`) rather than testing one kind after another, so
-  the compiler finds every place a new kind needs handling; code that wants one kind uses the
-  store's typed lookups (`panes.terminal(id)`, `panes.explorer_mut(id)`, …).
+- **Panes live in the split tree** (`app/workspace/layout.rs`), keyed by `PaneId` (`pane.rs`).
+  A pane is a terminal, a file explorer, a Changes pane or an Agents pane (`pane::PaneKind`);
+  `App::panes` keeps them all in one store, each as a `Pane` (`app/workspace/panes.rs`). Code
+  that treats kinds differently matches on `Pane` (or `App::pane_kind(id)`) rather than testing
+  one kind after another, so the compiler finds every place a new kind needs handling; code
+  that wants one kind uses the store's typed lookups (`panes.terminal(id)`, `panes.explorer_mut(id)`, …).
 - **`ui/` is stateless and shared.** Colors shared across the chrome belong in `ui/theme.rs`;
   easing curves, `smoothstep`, `Lerp` and `Tween` in `ui/glide.rs`; font size limits in
   `config.rs`.
@@ -149,7 +151,7 @@ Outside the Rust code:
 ## Where to start for common changes
 
 - **A new action or shortcut:** `app/actions.rs` (the action), `app/input/keymap.rs` (the key).
-- **A new pane kind:** add it to `layout::PaneKind` and as a variant of `Pane`
+- **A new pane kind:** add it to `pane::PaneKind` and as a variant of `Pane`
   (`app/workspace/panes.rs`), with a typed lookup on `Panes` if code needs that kind alone and
   a `PaneRequest` variant if it asks for things while painting (handled in
   `App::drain_pending`). Then follow the compiler through every `match` on `Pane` and

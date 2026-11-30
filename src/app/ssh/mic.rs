@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::config::SshMic;
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::platform;
 use crate::remote::audio::CaptureError;
 use crate::remote::mic::{Event, MicError, Share};
