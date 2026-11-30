@@ -12,10 +12,15 @@ All notable changes to nex are documented here. The format follows
   by serving exactly the code they ask for instead of whole files. `nex-context index` indexes a
   repository's Rust into symbols and references (tree-sitter tags queries, respecting
   `.gitignore`, in parallel, and incrementally: unchanged files are skipped by content hash) in
-  `.nex-context/index.db`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
+  `.nex-context/index.snap`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
   `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
   `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
   a savings dashboard follow.
+
+- nex-context keeps its index in one pure-Rust snapshot file instead of SQLite (rusqlite is
+  gone): written atomically under a lock, so several `nex-context index` runs and one
+  `nex-context serve` per agent share it safely, and each `serve` reloads it when it changes.
+  A corrupt index, or one of an older format, is rebuilt.
 
 - Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
   is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept

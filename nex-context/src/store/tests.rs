@@ -49,7 +49,14 @@ fn file(path: &str, name: &str, hash: &str) -> FileIndex {
             signature: format!("fn {name}()"),
             doc: None,
         }],
-        refs: vec![RawRef { kind: EdgeKind::Calls, from: node_id(path, name, 0), name: "helper".into(), qualifier: None, file: path.into(), line: 1 }],
+        refs: vec![RawRef {
+            kind: EdgeKind::Calls,
+            from: node_id(path, name, 0),
+            name: "helper".into(),
+            qualifier: None,
+            file: path.into(),
+            line: 1,
+        }],
     }
 }
 
@@ -275,7 +282,10 @@ fn rss_kib() -> Option<u64> {
     status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim().parse().ok()
 }
 
-/// `cargo test -p nex-context --release -- --ignored --nocapture bench_index_this_repo`
+/// Where the bench's child process finds the index to load.
+const BENCH_DB: &str = "NEX_CONTEXT_BENCH_DB";
+
+/// `cargo test -p nex-context --release --lib -- --ignored --nocapture bench_index_this_repo`
 #[test]
 #[ignore = "a benchmark: indexes the whole nex repository"]
 fn bench_index_this_repo() {
@@ -287,28 +297,42 @@ fn bench_index_this_repo() {
     let stats = index_repo(repo, &mut SnapshotStore::open(repo, &db).unwrap(), &langs).unwrap();
     let again = index_repo(repo, &mut SnapshotStore::open(repo, &db).unwrap(), &langs).unwrap();
     assert_eq!(again.reindexed, 0);
+    eprintln!(
+        "indexed {} files ({} nodes, {} edges) in {:?}; reindex with nothing changed {:?}; snapshot {} KiB",
+        stats.scanned,
+        stats.nodes,
+        stats.edges,
+        stats.elapsed,
+        again.elapsed,
+        std::fs::metadata(&db).unwrap().len() / 1024
+    );
+    // Load it in a fresh process, so memory freed by indexing doesn't hide what loading takes.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::tests::bench_load", "--ignored", "--nocapture"])
+        .env(BENCH_DB, &db)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
 
+/// The bench's second half, run by [`bench_index_this_repo`] in a child process.
+#[test]
+#[ignore = "run by bench_index_this_repo"]
+fn bench_load() {
+    let Some(db) = std::env::var_os(BENCH_DB) else { return };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let before = rss_kib();
     let start = Instant::now();
-    let store = SnapshotStore::open(repo, &db).unwrap();
+    let store = SnapshotStore::open(repo, Path::new(&db)).unwrap();
     let counts = store.counts().unwrap();
     let load = start.elapsed();
     let after = rss_kib();
     let start = Instant::now();
     let found = store.nodes_named("index_repo", None, 10).unwrap().len();
     let lookup = start.elapsed();
-
+    let rss = after.zip(before).map_or("n/a (Linux only)".to_string(), |(a, b)| format!("+{} KiB", a.saturating_sub(b)));
     eprintln!(
-        "indexed {} files ({} nodes, {} edges) in {:?}; reindex {:?}; snapshot {} KiB; load {:?}; \
-         RSS +{} KiB; nodes_named {:?} ({found} found)",
-        counts.files,
-        counts.nodes,
-        counts.edges,
-        stats.elapsed,
-        again.elapsed,
-        std::fs::metadata(&db).unwrap().len() / 1024,
-        load,
-        after.zip(before).map_or(0, |(a, b)| a.saturating_sub(b)),
-        lookup,
+        "loaded {} files, {} nodes, {} edges in {load:?}; RSS {rss}; nodes_named {lookup:?} ({found} found)",
+        counts.files, counts.nodes, counts.edges
     );
 }
