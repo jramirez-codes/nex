@@ -1,6 +1,7 @@
 //! The tables tools share, so every tool that returns symbols returns the same columns.
 
 use crate::model::{Node, Span};
+use crate::query::Ref;
 use crate::wire::{ColType, Table};
 
 /// `10-24`: a span's lines.
@@ -35,6 +36,45 @@ pub fn symbols_table(nodes: &[Node]) -> Table {
         ]);
     }
     table
+}
+
+/// The references table `find_usages` and `get_callers` return, one row per [`Ref`]: columns
+/// file (Str), line (Int), kind (Str: the edge kind), confidence (Float), from (Str: the id of the
+/// symbol the reference sits in), signature (Str: that symbol's one-line signature).
+pub fn refs_table(name: &str, refs: &[Ref]) -> Table {
+    let mut table = Table::new(
+        name,
+        &[
+            ("file", ColType::Str),
+            ("line", ColType::Int),
+            ("kind", ColType::Str),
+            ("confidence", ColType::Float),
+            ("from", ColType::Str),
+            ("signature", ColType::Str),
+        ],
+    );
+    for r in refs {
+        table.push(vec![
+            r.node.file.as_str().into(),
+            r.line.into(),
+            r.edge.kind.as_str().into(),
+            r.edge.confidence.into(),
+            r.node.id.as_str().into(),
+            r.node.signature.as_str().into(),
+        ]);
+    }
+    table
+}
+
+/// `files` without repeats, in first-seen order: a `ToolResult::files`.
+pub fn unique_files<'a>(files: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in files {
+        if !out.iter().any(|o| o == f) {
+            out.push(f.to_string());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -75,5 +115,26 @@ mod tests {
             Cell::Null,
         ];
         assert_eq!(table.rows, [row]);
+    }
+
+    #[test]
+    fn refs_have_their_columns_and_files_dedupe() {
+        use crate::model::{Edge, EdgeKind};
+        let node = Node {
+            id: "src/a.rs::f".into(),
+            kind: NodeKind::Function,
+            name: "f".into(),
+            qual_name: "f".into(),
+            file: "src/a.rs".into(),
+            span: Span::default(),
+            signature: "fn f()".into(),
+            doc: None,
+        };
+        let edge = Edge { kind: EdgeKind::Calls, from: node.id.clone(), to: "src/b.rs::g".into(), confidence: 0.5 };
+        let table = refs_table("callers", &[Ref { edge, node, line: 3 }]);
+        assert_eq!(table.name, "callers");
+        let row: Vec<Cell> = vec!["src/a.rs".into(), Cell::Int(3), "calls".into(), Cell::Float(0.5), "src/a.rs::f".into(), "fn f()".into()];
+        assert_eq!(table.rows, [row]);
+        assert_eq!(unique_files(["b", "a", "b"]), ["b", "a"]);
     }
 }

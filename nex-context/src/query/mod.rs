@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! query/
-//!   mod.rs            Page, Paged, Budget, Ref, ChainStep
+//!   mod.rs            Page, Paged, Budget, Ref, ChainStep, find_symbol, refs_into
 //!   outline.rs        the repository's files and their top-level symbols
 //!   summary.rs        one file's symbols: signatures and docs, no bodies
 //!   symbol_source.rs  one symbol's source
@@ -12,6 +12,7 @@
 //!   usages.rs         every reference to a symbol
 //!   call_chain.rs     what a symbol calls, transitively
 //!   search.rs         symbols by name
+//!   test_support.rs   (tests) the Rust fixture repo, indexed
 //! ```
 
 pub mod call_chain;
@@ -22,9 +23,15 @@ pub mod summary;
 pub mod symbol_source;
 pub mod usages;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
+use std::collections::HashMap;
+
 use serde_json::Value;
 
-use crate::model::{Edge, Node};
+use crate::model::{Edge, EdgeKind, Node, NodeKind};
+use crate::query::symbol_source::SymbolSelector;
 use crate::savings::Tokenizer;
 use crate::store::Store;
 use crate::{Error, Result};
@@ -152,22 +159,123 @@ impl<'a> Budget<'a> {
     }
 }
 
+/// At most this many edges into or out of one node are read; a node with more is a hub whose
+/// full list would never fit a response anyway.
+pub const MAX_EDGES: usize = 10_000;
+
 /// A reference to a symbol, with the node it comes from (callers, usages).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ref {
     pub edge: Edge,
-    /// The node the edge comes from.
+    /// The node the edge comes from: the symbol the reference sits in.
+    pub node: Node,
+    /// The 1-based line of the reference in `node.file` (see [`ref_line`]).
+    pub line: u32,
+}
+
+/// One step of a call chain: an edge and the node it reaches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainStep {
+    /// 1 for the starting symbol's direct neighbours, 2 for theirs, ….
+    pub depth: usize,
+    pub edge: Edge,
+    /// The node this step reaches: the callee when following calls, the caller when following
+    /// callers.
     pub node: Node,
 }
 
-/// One step of a call chain.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChainStep {
-    /// 1 for what the starting symbol calls directly, 2 for what those call, ….
-    pub depth: usize,
-    pub edge: Edge,
-    /// The node called.
-    pub node: Node,
+/// The one node `selector` names. By `id`: that node, or `NotFound`. By `name` (bare or
+/// qualified, only in `file` if given): `NotFound` when nothing matches; when several do, `impl`
+/// blocks are dropped in favour of the type they implement, and if more than one is still left
+/// it is an `InvalidArgs` error listing (up to 10 of) their ids, so the caller can pass one.
+pub fn find_symbol(store: &dyn Store, selector: &SymbolSelector) -> Result<Node> {
+    if let Some(id) = &selector.id {
+        return store.node(id)?.ok_or_else(|| Error::NotFound(format!("no symbol with id {id}")));
+    }
+    let Some(name) = &selector.name else {
+        return Err(Error::InvalidArgs("give id or name".into()));
+    };
+    let mut nodes = store.nodes_named(name, selector.file.as_deref(), MAX_EDGES)?;
+    if nodes.len() > 1 && nodes.iter().any(|n| n.kind != NodeKind::Impl) {
+        nodes.retain(|n| n.kind != NodeKind::Impl);
+    }
+    match nodes.len() {
+        0 => {
+            let place = selector.file.as_ref().map(|f| format!(" in {f}")).unwrap_or_default();
+            Err(Error::NotFound(format!("no symbol named {name}{place}")))
+        }
+        1 => Ok(nodes.remove(0)),
+        n => {
+            let ids: Vec<&str> = nodes.iter().take(10).map(|n| n.id.as_str()).collect();
+            let more = if n > ids.len() { format!(" and {} more", n - ids.len()) } else { String::new() };
+            Err(Error::InvalidArgs(format!("{name} is ambiguous, pass one of these as id: {}{more}", ids.join(", "))))
+        }
+    }
+}
+
+/// The line of the reference to `name` inside `from`: the first line of `from`'s span in `src`
+/// (its file as indexed) where `name` appears as a whole word, else `from`'s first line. An edge
+/// records only which symbols are joined, so this finds where.
+pub fn ref_line(src: &[u8], from: &Node, name: &str) -> u32 {
+    let body = src.get(from.span.start_byte as usize..from.span.end_byte as usize).unwrap_or_default();
+    let body = String::from_utf8_lossy(body);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    for (i, line) in body.lines().enumerate() {
+        let found = line.match_indices(name).any(|(at, _)| {
+            let before = line[..at].chars().next_back();
+            let after = line[at + name.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        });
+        if found {
+            return from.span.start_line + i as u32;
+        }
+    }
+    from.span.start_line
+}
+
+/// The references into node `id` (only `kind` edges if given): each edge with the node it
+/// comes from and the line it is on, sorted by confidence (highest first), then file, then
+/// line, then the from-node's id, and paged. Each row costs the tokens of
+/// `"{file}:{line} {signature}"`; the first row is kept even when it alone is over the budget.
+/// `NotFound` when `id` is not a node.
+pub fn refs_into(store: &dyn Store, tokenizer: &dyn Tokenizer, id: &str, kind: Option<EdgeKind>, page: &Page) -> Result<Paged<Ref>> {
+    let offset = page.offset()?;
+    let target = store.node(id)?.ok_or_else(|| Error::NotFound(format!("no symbol with id {id}")))?;
+    let mut sources: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut refs = Vec::new();
+    for edge in store.edges_to(id, kind, MAX_EDGES)? {
+        let Some(node) = store.node(&edge.from)? else { continue };
+        if !sources.contains_key(&node.file) {
+            sources.insert(node.file.clone(), read_indexed(store, &node.file)?);
+        }
+        let line = ref_line(&sources[&node.file], &node, &target.name);
+        refs.push(Ref { edge, node, line });
+    }
+    refs.sort_by(|a, b| {
+        b.edge
+            .confidence
+            .total_cmp(&a.edge.confidence)
+            .then_with(|| a.node.file.cmp(&b.node.file))
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.node.id.cmp(&b.node.id))
+    });
+    let total = refs.len();
+    let mut budget = Budget::new(tokenizer, page.max_tokens);
+    let mut items = Vec::new();
+    let mut truncated = false;
+    for r in refs.into_iter().skip(offset).take(page.limit) {
+        if !budget.take(&format!("{}:{} {}", r.node.file, r.line, r.node.signature)) {
+            truncated = true;
+            if items.is_empty() {
+                items.push(r);
+            }
+            break;
+        }
+        items.push(r);
+    }
+    let end = offset.saturating_add(items.len());
+    let next_cursor = (end < total).then(|| Page::cursor_at(end));
+    Ok(Paged { items, next_cursor, truncated })
 }
 
 #[cfg(test)]
@@ -187,6 +295,56 @@ mod tests {
         assert!(Page::from_args(&json!({"cursor": 3})).is_err());
         let bad = Page { cursor: Some("x".into()), ..Page::default() };
         assert!(bad.offset().is_err());
+    }
+
+    #[test]
+    fn find_symbol_picks_one_or_explains() {
+        let (_dir, store) = test_support::fixture();
+        let by_name = |name: &str, file: Option<&str>| SymbolSelector { id: None, name: Some(name.into()), file: file.map(str::to_string) };
+        assert_eq!(find_symbol(&store, &by_name("helper", None)).unwrap().id, "src/util.rs::helper");
+        // The struct, not its `impl` blocks.
+        assert_eq!(find_symbol(&store, &by_name("Parser", None)).unwrap().id, "src/parser.rs::Parser");
+        assert_eq!(find_symbol(&store, &by_name("new", Some("src/lib.rs"))).unwrap().id, "src/lib.rs::Config::new");
+        let Err(Error::InvalidArgs(msg)) = find_symbol(&store, &by_name("new", None)) else { panic!() };
+        assert!(msg.contains("src/lib.rs::Config::new") && msg.contains("src/parser.rs::Parser::new"), "{msg}");
+        assert!(matches!(find_symbol(&store, &by_name("nope", None)), Err(Error::NotFound(_))));
+        let id = SymbolSelector { id: Some("src/util.rs::nope".into()), ..SymbolSelector::default() };
+        assert!(matches!(find_symbol(&store, &id), Err(Error::NotFound(_))));
+        assert!(matches!(find_symbol(&store, &SymbolSelector::default()), Err(Error::InvalidArgs(_))));
+    }
+
+    #[test]
+    fn refs_into_finds_the_lines_and_sorts() {
+        let (_dir, store) = test_support::fixture();
+        let all = refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page::default()).unwrap();
+        let got: Vec<_> = all.items.iter().map(|r| (r.node.id.as_str(), r.line)).collect();
+        // Config::new calls it on line 14, Parser::parse on line 22 (with less confidence).
+        assert_eq!(got, [("src/lib.rs::Config::new", 14), ("src/parser.rs::Parser::parse", 22)]);
+        assert!(all.items[0].edge.confidence >= all.items[1].edge.confidence);
+        let first = refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page { limit: 1, ..Page::default() }).unwrap();
+        assert_eq!((first.items.len(), first.next_cursor.as_deref()), (1, Some("1")));
+        let tiny = refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page { max_tokens: 1, ..Page::default() }).unwrap();
+        assert_eq!((tiny.items.len(), tiny.truncated, tiny.next_cursor.as_deref()), (1, true, Some("1")));
+        let calls = refs_into(&store, &CharsDiv4, "src/parser.rs::Token", Some(EdgeKind::Calls), &Page::default()).unwrap();
+        assert!(calls.items.is_empty());
+        assert!(matches!(refs_into(&store, &CharsDiv4, "nope", None, &Page::default()), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn ref_line_wants_a_whole_word() {
+        let src = "fn f() {\n    helpers();\n    helper();\n}\n";
+        let node = Node {
+            id: "a.rs::f".into(),
+            kind: NodeKind::Function,
+            name: "f".into(),
+            qual_name: "f".into(),
+            file: "a.rs".into(),
+            span: crate::model::Span { start_line: 5, end_line: 8, start_byte: 0, end_byte: src.len() as u32 },
+            signature: "fn f()".into(),
+            doc: None,
+        };
+        assert_eq!(ref_line(src.as_bytes(), &node, "helper"), 7);
+        assert_eq!(ref_line(src.as_bytes(), &node, "absent"), 5);
     }
 
     #[test]
