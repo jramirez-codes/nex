@@ -40,15 +40,17 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use egui::{Pos2, Rect};
+use egui::{Color32, Pos2, Rect};
 
 use crate::config::View;
 use crate::jobs::{Job, Jobs};
 use crate::remote::RemoteError;
 use crate::remote::exec::{ExecError, Transport};
 use crate::terminal::tilde;
+use crate::ui::file_icons::file_glyph;
 
 use fs::backend::{Answer, FsBackend};
+use fs::ops::human_size;
 use fs::transfer::{Done, FS_GENERATION, Transfer};
 use input::Press;
 use input::edit::{Find, OpenWith, Rename};
@@ -94,6 +96,8 @@ pub(in crate::file_explorer) enum After {
     Rename(PathBuf),
 }
 
+/// One item of a listing. The labels its row or tile shows (glyph, size, extension) are
+/// worked out once, when it is made, rather than on every frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: String,
@@ -104,13 +108,40 @@ pub struct Entry {
     pub is_symlink: bool,
     /// A file with an execute bit set.
     pub executable: bool,
+    /// The colored glyph of a known kind of file (`None` for folders and unknown files).
+    glyph: Option<(char, Color32)>,
+    /// The size as the listing shows it ("12 KB"; empty when `size` is `None`, as for folders).
+    size_label: String,
+    /// An unknown file's extension printed on its page in grid tiles: upper case, up to four
+    /// characters (`None` when there is none, it is longer, or the file has a glyph or is a folder).
+    ext_label: Option<String>,
 }
 
 impl Entry {
     /// An item of a listing. Every `Entry` is made here, so what is worked out from these
     /// fields once (for drawing its row) stays in step with them.
     pub fn new(name: String, path: PathBuf, is_dir: bool, size: Option<u64>, is_symlink: bool, executable: bool) -> Entry {
-        Entry { name, path, is_dir, size, is_symlink, executable }
+        let glyph = (!is_dir).then(|| file_glyph(&name, executable)).flatten();
+        let size_label = size.map(human_size).unwrap_or_default();
+        let ext_label = (!is_dir && glyph.is_none())
+            .then(|| path.extension().map(|x| x.to_string_lossy().to_uppercase()).filter(|x| x.chars().count() <= 4))
+            .flatten();
+        Entry { name, path, is_dir, size, is_symlink, executable, glyph, size_label, ext_label }
+    }
+
+    /// The colored glyph of a known kind of file (`None` for folders and unknown files).
+    pub fn glyph(&self) -> Option<(char, Color32)> {
+        self.glyph
+    }
+
+    /// The size as the listing shows it (empty when `size` is `None`, as for folders).
+    pub fn size_label(&self) -> &str {
+        &self.size_label
+    }
+
+    /// An unknown file's extension, as printed on its page in grid tiles.
+    pub fn ext_label(&self) -> Option<&str> {
+        self.ext_label.as_deref()
     }
 }
 
