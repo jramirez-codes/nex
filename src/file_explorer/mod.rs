@@ -106,6 +106,14 @@ pub struct Entry {
     pub executable: bool,
 }
 
+impl Entry {
+    /// An item of a listing. Every `Entry` is made here, so what is worked out from these
+    /// fields once (for drawing its row) stays in step with them.
+    pub fn new(name: String, path: PathBuf, is_dir: bool, size: Option<u64>, is_symlink: bool, executable: bool) -> Entry {
+        Entry { name, path, is_dir, size, is_symlink, executable }
+    }
+}
+
 pub struct FileExplorer {
     pub dir: PathBuf,
     pub entries: Vec<Entry>,

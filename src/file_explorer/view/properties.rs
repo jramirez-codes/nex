@@ -114,14 +114,14 @@ impl Properties {
         let link = std::fs::symlink_metadata(&path).ok()?;
         let meta = std::fs::metadata(&path).unwrap_or_else(|_| link.clone());
         let name = path.file_name().map_or_else(|| tilde(&path), |n| n.to_string_lossy().into_owned());
-        let entry = Entry {
-            name: name.clone(),
-            path: path.clone(),
-            is_dir: meta.is_dir(),
-            size: (!meta.is_dir()).then_some(meta.len()),
-            is_symlink: link.file_type().is_symlink(),
-            executable: crate::platform::is_executable(&meta),
-        };
+        let entry = Entry::new(
+            name.clone(),
+            path.clone(),
+            meta.is_dir(),
+            (!meta.is_dir()).then_some(meta.len()),
+            link.file_type().is_symlink(),
+            crate::platform::is_executable(&meta),
+        );
         let backend = FsBackend::Local;
         let info = Info::from(backend.details(&path));
         let location = path.parent().map(tilde);
@@ -234,13 +234,9 @@ impl Properties {
 impl FileExplorer {
     /// What the listing says about `path` (the folder being shown is a folder).
     fn entry_for(&self, path: &Path) -> Entry {
-        self.entries.iter().find(|e| e.path == path).cloned().unwrap_or_else(|| Entry {
-            name: path.file_name().map_or_else(|| self.shown_path(path), |n| n.to_string_lossy().into_owned()),
-            path: path.to_path_buf(),
-            is_dir: true,
-            size: None,
-            is_symlink: false,
-            executable: false,
+        self.entries.iter().find(|e| e.path == path).cloned().unwrap_or_else(|| {
+            let name = path.file_name().map_or_else(|| self.shown_path(path), |n| n.to_string_lossy().into_owned());
+            Entry::new(name, path.to_path_buf(), true, None, false, false)
         })
     }
 
