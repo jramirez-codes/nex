@@ -103,8 +103,8 @@ fn a_connector_lines_pieces_stack_into_one_pixel_column_at_every_depth() {
 
 /// The lines a list draws in an agent's card with pipelines, stages, helpers and sub-agents
 /// mixed: the pipeline the agent ran sits at its level with no connector, its stages hang
-/// off it (the line leaving from under its tile), a stage's sub-agent off the stage, and a
-/// plain helper has none. Each row's own piece and the runs through it, as an outline's text.
+/// off it (the line leaving from under its tile), a stage's sub-agent and the helper it
+/// spawned off the stage. Each row's own piece and the runs through it, as an outline's text.
 #[test]
 fn a_mixed_tree_draws_its_lines_at_every_depth() {
     let stage = |pane, parent| Agent { team: Team { role: Some(format!("s{pane}")), ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
@@ -138,7 +138,56 @@ fn a_mixed_tree_draws_its_lines_at_every_depth() {
     let panes: Vec<PaneId> = g.members.iter().map(|m| m.agent.pane).collect();
     assert_eq!(panes, [2, 3, 4, 5, 6, 7]);
     assert_eq!(g.branches().iter().map(|b| row_level(b, 3)).collect::<Vec<_>>(), [0, 1, 2, 2, 1, 1]);
-    assert_eq!(rows, ["0╷ ", "0├ 1╷ ", "0│ 1└ ", "0│ ", "0└ ", "0└ "]);
+    assert_eq!(rows, ["0╷ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ ", "0└ ", "0└ "]);
+}
+
+/// Each row's connector pieces in `list` (its first `shown` rows), as outline text: per row,
+/// each piece's level and `├`/`└` for its own connector, `│` for a line running through,
+/// `╷` for one leaving from under its tile.
+fn outline(list: Rect, g: &Group, shown: usize) -> Vec<String> {
+    let column = |x: f32| (0..8).find(|&l| (list.left() + 12.0 + row_indent(l) + 13.0 - x).abs() < 0.01).unwrap();
+    let mut rows = vec![String::new(); shown];
+    for (r, last) in branch_slots(list, &g.branches(), shown) {
+        let i = ((r.top() - list.top()) / ROW_H).floor() as usize;
+        let glyph = match (r.width() > 0.0, last, r.top() > list.top() + i as f32 * ROW_H) {
+            (true, true, _) => '└',
+            (true, false, _) => '├',
+            (false, _, true) => '╷',
+            (false, _, false) => '│',
+        };
+        rows[i].push_str(&format!("{}{glyph} ", column(r.left())));
+    }
+    rows
+}
+
+/// The feature pipeline as an agent runs it: its stages hang off its row, and the parts a
+/// build stage started with `nex-host spawn` hang off that stage, each a step further in,
+/// down to a part's own helper's helper.
+#[test]
+fn a_pipelines_stages_and_the_helpers_they_spawned_draw_their_connectors() {
+    let working = |a: Agent| Agent { status: Status::Working, ..a };
+    let agents = vec![
+        agent(1, None),
+        Agent { kind: AgentKind::Pipeline, ..agent(2, Some(1)) },
+        working(agent(3, Some(2))),
+        working(agent(4, Some(2))),
+        agent(5, Some(4)),
+        agent(6, Some(4)),
+        agent(7, Some(6)),
+        agent(8, Some(7)),
+        agent(9, Some(2)),
+    ];
+    let teams = groups(&Agents::new(agents));
+    let g = &teams[0];
+    assert_eq!(g.members.iter().map(|m| m.agent.pane).collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(g.branches().iter().map(|b| row_level(b, 5)).collect::<Vec<_>>(), [0, 1, 1, 2, 2, 3, 4, 1]);
+    let list = Rect::from_min_size(Pos2::new(40.0, 120.0), Vec2::new(700.0, 8.0 * ROW_H));
+    assert_eq!(outline(list, g, 8), ["0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2└ 3╷ ", "0│ 3└ ", "0└ "]);
+    // In a phone-narrow list the deepest rows line up at the cap, hung off one column.
+    let narrow = Rect::from_min_size(Pos2::new(40.0, 120.0), Vec2::new(360.0, 8.0 * ROW_H));
+    assert_eq!(g.branches().iter().map(|b| row_level(b, indent_cap(360.0))).collect::<Vec<_>>(), [0, 1, 1, 2, 2, 3, 3, 1]);
+    let rows = outline(narrow, g, 8);
+    assert_eq!(rows, ["0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2├ ", "0│ 2└ ", "0└ "]);
 }
 
 /// The card's lead's own line, past a pipeline it ran that sits on it: around the
@@ -1370,4 +1419,63 @@ fn a_row_fading_out_keeps_its_level() {
     let row = &pane.view.motion.teams[&1].rows[&3];
     assert!(row.leaving);
     assert_eq!(row.level, 1);
+}
+
+/// An open team, painted whole: every connector piece the layout gives (a stage's ├/└ off
+/// the pipeline row among them) is on screen, in the connectors' color.
+#[test]
+fn an_open_pipeline_paints_its_stages_and_their_helpers_connectors() {
+    let ctx = egui::Context::default();
+    crate::render::fonts::install(&ctx, &crate::config::Config::default());
+    crate::ui::glide::set_animations(&ctx, false);
+    let agents = Agents::new(vec![
+        agent(1, None),
+        Agent { kind: AgentKind::Pipeline, ..agent(2, Some(1)) },
+        agent(3, Some(2)),
+        agent(4, Some(2)),
+        agent(5, Some(4)),
+        agent(6, Some(4)),
+        agent(7, Some(2)),
+    ]);
+    let mut pane = AgentsPane::new();
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let mut time = 0.0;
+    let mut shapes = Vec::new();
+    for i in 0..6 {
+        if i == 1 {
+            pane.expanded.insert(1, false);
+        }
+        time += 0.05;
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), time: Some(time), ..Default::default() };
+        let viewing = Viewing::default();
+        shapes = ctx
+            .run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    let args = PaintArgs { pane: 1, focused: true, c: &theme, agents: &agents, notes: &[], shown_tab: None, viewing: &viewing };
+                    pane.paint(ui, ui.painter(), rect, args);
+                });
+            })
+            .shapes;
+    }
+    let line = white_alpha(22);
+    let stems: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            // (A tile's gloss shares the color; a connector is a thin stem.)
+            egui::Shape::Rect(r) if r.fill == line && r.rect.width() < 3.0 => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    // Per row: the pipeline's ╷; stage ├; stage ├ and its ╷; the pipeline's line on past
+    // the stage's helpers (│) beside their ├ and └; the last stage's └. Two columns, one a
+    // level.
+    assert_eq!(stems.len(), 9, "{stems:?}");
+    let mut columns: Vec<f32> = stems.iter().map(|r| r.left()).collect();
+    columns.sort_by(f32::total_cmp);
+    columns.dedup();
+    assert_eq!(columns.len(), 2, "{stems:?}");
+    let on = |x: f32| stems.iter().filter(|r| r.left() == x).count();
+    assert_eq!((on(columns[0]), on(columns[1])), (6, 3), "{stems:?}");
 }

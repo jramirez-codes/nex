@@ -44,12 +44,14 @@ All notable changes to nex are documented here. The format follows
 
 - An open team card on the Agents pane draws its tree with connectors where they help and
   nowhere else, to keep a phone-narrow card's width for the rows. A pipeline an agent ran
-  sits at that agent's level with no connector of its own, and its stages hang off it one
-  step in; a pipeline a stage ran hangs off that stage. Sub-agents hang off the agent running
-  them at every depth, a stage's own included. Plain helpers have no connector. Connector
-  lines run on past deeper rows (`│`) and go round a tile sitting on them, on whole device
-  pixels. Rows indent up to five levels (three in a phone-narrow card); deeper ones line up
-  with the deepest and keep their connector.
+  sits at that agent's level with no connector of its own, and everything under it hangs off
+  its parent one step further in, at every depth: its stages, the agents a stage started
+  (`nex-host spawn`, like a build stage's parts, or sub-agents), the ones those started, and
+  a pipeline a stage ran. Sub-agents hang off the agent running them at every depth. Plain
+  helpers with no pipeline above them have no connector. Connector lines run on past deeper
+  rows (`│`) and go round a tile sitting on them, on whole device pixels. Rows indent up to
+  five levels (three in a phone-narrow card); deeper ones line up with the deepest and keep
+  their connector.
 
 - Holding a long pane title or an Agents pane card to read it starts scrolling sooner: the
   hold takes after a third of a second (it waited out egui's 0.8 s long press before), and
