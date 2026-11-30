@@ -2,12 +2,13 @@
 
 use crate::Result;
 use crate::model::Node;
-use crate::query::{Budget, Page, Paged, read_indexed};
+use crate::query::{Budget, Page, Paged, read_indexed, take_symbol_row};
 use crate::savings::Tokenizer;
 use crate::store::Store;
 
 /// The symbols of `file` (repository-relative), in source order. `NotFound` when the file is
-/// not in the index.
+/// not in the index. Each row costs the tokens of all its columns in the symbols table; the
+/// first is kept, without its doc, when it alone is over the budget.
 pub fn summary(store: &dyn Store, tokenizer: &dyn Tokenizer, file: &str, page: &Page) -> Result<Paged<Node>> {
     let offset = page.offset()?;
     // Spans and signatures are only as good as the file is unchanged.
@@ -18,8 +19,7 @@ pub fn summary(store: &dyn Store, tokenizer: &dyn Tokenizer, file: &str, page: &
     let mut items = Vec::new();
     let mut truncated = false;
     for mut node in nodes.into_iter().skip(offset).take(page.limit) {
-        let text = format!("{}\n{}", node.signature, node.doc.as_deref().unwrap_or(""));
-        if !budget.take(&text) {
+        if !take_symbol_row(&mut budget, &node) {
             truncated = true;
             if items.is_empty() {
                 node.doc = None;
@@ -38,7 +38,8 @@ pub fn summary(store: &dyn Store, tokenizer: &dyn Tokenizer, file: &str, page: &
 mod tests {
     use super::*;
     use crate::Error;
-    use crate::model::{FileIndex, FileRecord, NodeKind, Span, node_id};
+    use crate::model::NodeKind;
+    use crate::query::test_support::{file_index, node, write_files};
     use crate::savings::tokenizer::CharsDiv4;
     use crate::store::SnapshotStore;
 
@@ -52,43 +53,9 @@ pub fn free() -> u32 { 2 }
 ";
     const B: &str = "pub fn other() {}\n";
 
-    /// The node whose text runs from `start` through the next `end` after it.
-    #[allow(clippy::too_many_arguments)]
-    fn node(file: &str, src: &str, kind: NodeKind, qual: &str, n: usize, start: &str, end: &str, doc: Option<&str>) -> Node {
-        let from = src.find(start).unwrap();
-        let to = from + src[from..].find(end).unwrap() + end.len();
-        let line = |at: usize| src[..at].matches('\n').count() as u32 + 1;
-        Node {
-            id: node_id(file, qual, n),
-            kind,
-            name: qual.rsplit("::").next().unwrap().to_string(),
-            qual_name: qual.to_string(),
-            file: file.to_string(),
-            span: Span { start_line: line(from), end_line: line(to - 1), start_byte: from as u32, end_byte: to as u32 },
-            signature: start.to_string(),
-            doc: doc.map(str::to_string),
-        }
-    }
-
-    fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
-        let record = FileRecord {
-            path: path.into(),
-            lang: "rust".into(),
-            hash: crate::index::extract::content_hash(src.as_bytes()),
-            extractor: String::new(),
-            bytes: src.len() as u64,
-            lines: src.lines().count() as u32,
-        };
-        FileIndex { file: Some(record), nodes, refs: vec![] }
-    }
-
     fn fixture() -> (tempfile::TempDir, SnapshotStore) {
         let dir = tempfile::tempdir().unwrap();
-        for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
-            let full = dir.path().join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, src).unwrap();
-        }
+        write_files(dir.path(), &[("src/a.rs", A), ("lib/b.rs", B)]);
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", 0, "pub struct Thing", "u32 }", Some("A thing.")),
             node("src/a.rs", A, NodeKind::Impl, "Thing", 1, "impl Thing", "\n}", None),
@@ -97,7 +64,7 @@ pub fn free() -> u32 { 2 }
         ];
         let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
         let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
-        store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
+        store.apply(&[file_index("src/a.rs", A, a), file_index("lib/b.rs", B, b)], &[]).unwrap();
         (dir, store)
     }
 

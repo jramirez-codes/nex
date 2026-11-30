@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! query/
-//!   mod.rs            Page, Paged, Budget, Ref, ChainStep, find_symbol, refs_into
+//!   mod.rs            Page, Paged, Budget, Ref, ChainStep, find_symbol, refs_into, freshness
 //!   outline.rs        the repository's files and their top-level symbols
 //!   summary.rs        one file's symbols: signatures and docs, no bodies
 //!   symbol_source.rs  one symbol's source
@@ -12,11 +12,13 @@
 //!   usages.rs         every reference to a symbol
 //!   call_chain.rs     what a symbol calls, transitively
 //!   search.rs         symbols by name
-//!   test_support.rs   (tests) the Rust fixture repo, indexed
+//!   editing.rs        a symbol's neighbours: callers, callees and the types it uses
+//!   test_support.rs   (tests) the Rust fixture repo, indexed, and helpers for hand-built indexes
 //! ```
 
 pub mod call_chain;
 pub mod callers;
+pub mod editing;
 pub mod outline;
 pub mod search;
 pub mod summary;
@@ -66,19 +68,28 @@ pub fn read_indexed(store: &dyn Store, file: &str) -> Result<Vec<u8>> {
 /// reports their spans: one `Error::Stale` naming all that aren't, so the dispatcher refreshes
 /// them in one round.
 pub fn check_fresh<'f>(store: &dyn Store, files: impl IntoIterator<Item = &'f str>) -> Result<()> {
+    read_fresh(store, files).map(drop)
+}
+
+/// [`check_fresh`], keeping what it read: the contents of each of `files` (read once, however
+/// often it is named), by path. Any error but `Stale` is returned at once.
+pub fn read_fresh<'f>(store: &dyn Store, files: impl IntoIterator<Item = &'f str>) -> Result<HashMap<String, Vec<u8>>> {
     let mut seen = std::collections::HashSet::new();
+    let mut contents = HashMap::new();
     let mut stale = Vec::new();
     for file in files {
         if !seen.insert(file) {
             continue;
         }
         match read_indexed(store, file) {
-            Ok(_) => {}
+            Ok(bytes) => {
+                contents.insert(file.to_string(), bytes);
+            }
             Err(Error::Stale { files }) => stale.extend(files),
             Err(e) => return Err(e),
         }
     }
-    if stale.is_empty() { Ok(()) } else { Err(Error::Stale { files: stale }) }
+    if stale.is_empty() { Ok(contents) } else { Err(Error::Stale { files: stale }) }
 }
 
 /// How much a query may return, and where to start.
@@ -181,9 +192,21 @@ impl<'a> Budget<'a> {
         true
     }
 
+    /// [`take`](Self::take) for a table row: its `cells`, every column the tool shows, joined
+    /// with tabs as an NCX1 row is.
+    pub fn take_row(&mut self, cells: &[&str]) -> bool {
+        self.take(&cells.join("\t"))
+    }
+
     pub fn left(&self) -> usize {
         self.left
     }
+}
+
+/// [`Budget::take_row`] for a row of the symbols table (`tools::tables::symbols_table`).
+fn take_symbol_row(budget: &mut Budget, n: &Node) -> bool {
+    let lines = format!("{}-{}", n.span.start_line, n.span.end_line);
+    budget.take_row(&[&n.id, n.kind.as_str(), &n.qual_name, &n.file, &lines, &n.signature, n.doc.as_deref().unwrap_or("")])
 }
 
 /// At most this many edges into or out of one node are read; a node with more is a hub whose
@@ -272,10 +295,12 @@ pub fn ref_line(src: &[u8], from: &Node, name: &str) -> u32 {
 }
 
 /// The references into node `id` (only `kind` edges if given): each edge with the node it
-/// comes from and the line it is on, sorted by confidence (highest first), then file, then
-/// line, then the from-node's id, and paged. Each row costs the tokens of
-/// `"{file}:{line} {signature}"`; the first row is kept even when it alone is over the budget.
-/// `NotFound` when `id` is not a node.
+/// comes from and the line it is on, sorted by confidence (highest first), then the from-node's
+/// file, first line and id, and paged. Only the page's files are read (so only they can be
+/// reported stale) and only its lines found, after sorting: the rows of one file are in the
+/// order of the symbols they sit in. Each row costs the tokens of all its columns in the
+/// references table ([`Budget::take_row`]); the first row is kept even when it alone is over
+/// the budget. `NotFound` when `id` is not a node.
 pub fn refs_into(store: &dyn Store, tokenizer: &dyn Tokenizer, id: &str, kind: Option<EdgeKind>, page: &Page) -> Result<Paged<Ref>> {
     let offset = page.offset()?;
     let target = store.node(id)?.ok_or_else(|| Error::NotFound(format!("no symbol with id {id}")))?;
@@ -289,31 +314,26 @@ pub fn refs_into(store: &dyn Store, tokenizer: &dyn Tokenizer, id: &str, kind: O
             froms.push((edge, node));
         }
     }
-    // Every referencing file changed since indexing is reported at once, so one refresh does.
-    check_fresh(store, froms.iter().map(|(_, n)| n.file.as_str()))?;
-    let mut sources: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut refs = Vec::new();
-    for (edge, node) in froms {
-        if !sources.contains_key(&node.file) {
-            sources.insert(node.file.clone(), read_indexed(store, &node.file)?);
-        }
-        let line = ref_line(&sources[&node.file], &node, &target.name);
-        refs.push(Ref { edge, node, line });
-    }
-    refs.sort_by(|a, b| {
-        b.edge
-            .confidence
-            .total_cmp(&a.edge.confidence)
-            .then_with(|| a.node.file.cmp(&b.node.file))
-            .then_with(|| a.line.cmp(&b.line))
-            .then_with(|| a.node.id.cmp(&b.node.id))
+    froms.sort_by(|(ae, a), (be, b)| {
+        be.confidence
+            .total_cmp(&ae.confidence)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.span.start_line.cmp(&b.span.start_line))
+            .then_with(|| a.id.cmp(&b.id))
     });
-    let total = refs.len();
+    let total = froms.len();
+    let rows: Vec<(Edge, Node)> = froms.into_iter().skip(offset).take(page.limit).collect();
+    // Every file on the page changed since indexing is reported at once, so one refresh does.
+    let sources = read_fresh(store, rows.iter().map(|(_, n)| n.file.as_str()))?;
     let mut budget = Budget::new(tokenizer, page.max_tokens);
     let mut items = Vec::new();
     let mut truncated = false;
-    for r in refs.into_iter().skip(offset).take(page.limit) {
-        if !budget.take(&format!("{}:{} {}", r.node.file, r.line, r.node.signature)) {
+    for (edge, node) in rows {
+        let line = ref_line(&sources[&node.file], &node, &target.name);
+        let fits =
+            budget.take_row(&[&node.file, &line.to_string(), edge.kind.as_str(), &format!("{:.2}", edge.confidence), &node.id, &node.signature]);
+        let r = Ref { edge, node, line };
+        if !fits {
             truncated = true;
             if items.is_empty() {
                 items.push(r);
@@ -330,6 +350,7 @@ pub fn refs_into(store: &dyn Store, tokenizer: &dyn Tokenizer, id: &str, kind: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::savings::Tokenizer;
     use crate::savings::tokenizer::CharsDiv4;
     use serde_json::json;
 
@@ -443,6 +464,46 @@ mod tests {
         store.replace_edges(&edges).unwrap();
         let page = refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page::default()).unwrap();
         assert!(page.truncated, "the edges past MAX_EDGES are not silently dropped");
+    }
+
+    #[test]
+    fn refs_into_reads_only_the_page() {
+        let (dir, store) = test_support::fixture();
+        let path = dir.path().join("src/parser.rs");
+        std::fs::write(&path, format!("// edited\n{}", std::fs::read_to_string(&path).unwrap())).unwrap();
+        let run = |cursor: Option<&str>| {
+            let page = Page { limit: 1, cursor: cursor.map(str::to_string), ..Page::default() };
+            refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &page)
+        };
+        let first = run(None).unwrap();
+        assert_eq!(first.items[0].node.file, "src/lib.rs");
+        match run(first.next_cursor.as_deref()) {
+            Err(Error::Stale { files }) => assert_eq!(files, ["src/parser.rs"]),
+            other => panic!("{:?}", other.map(|p| p.items.len())),
+        }
+    }
+
+    #[test]
+    fn refs_into_charges_every_column() {
+        let (_dir, store) = test_support::fixture();
+        let run = |max_tokens| refs_into(&store, &CharsDiv4, "src/util.rs::helper", None, &Page { max_tokens, ..Page::default() }).unwrap();
+        let all = run(Page::DEFAULT_MAX_TOKENS);
+        // Room for both rows if only their place and signature were charged.
+        let partial = all.items.iter().map(|r| CharsDiv4.count(&format!("{}:{} {}", r.node.file, r.line, r.node.signature))).sum();
+        let cut = run(partial);
+        assert_eq!((cut.items.len(), cut.truncated), (1, true));
+    }
+
+    #[test]
+    fn budget_take_row_charges_every_cell() {
+        let cells = ["1234", "5678", "", "9"];
+        let cost = CharsDiv4.count("1234\t5678\t\t9");
+        let mut short = Budget::new(&CharsDiv4, cost - 1);
+        assert!(!short.take_row(&cells));
+        assert_eq!(short.left(), cost - 1);
+        let mut exact = Budget::new(&CharsDiv4, cost);
+        assert!(exact.take_row(&cells));
+        assert_eq!(exact.left(), 0);
     }
 
     #[test]

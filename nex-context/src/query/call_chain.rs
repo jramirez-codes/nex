@@ -40,8 +40,8 @@ impl Direction {
 /// levels (at most [`MAX_DEPTH`]). Within a node, edges are ordered by confidence (highest
 /// first), then by the far end's id. An edge to a node already reached is a `revisit` step and
 /// isn't followed again, so cycles end. The walk stops at [`MAX_EDGES`] steps (the page is then
-/// `truncated`). Each row costs the tokens of `"{from} {to} {signature}"`; the first row is kept
-/// even when it alone is over the budget. `InvalidArgs` when `depth` is 0, `NotFound` when `id`
+/// `truncated`). Each row costs the tokens of all its columns in the `call_chain` table
+/// ([`Budget::take_row`]); the first row is kept even when it alone is over the budget. `InvalidArgs` when `depth` is 0, `NotFound` when `id`
 /// is not a node.
 pub fn call_chain(
     store: &dyn Store,
@@ -64,7 +64,17 @@ pub fn call_chain(
     let mut items = Vec::new();
     let mut truncated = false;
     for step in steps.into_iter().skip(offset).take(page.limit) {
-        if !budget.take(&format!("{} {} {}", step.edge.from, step.edge.to, step.node.signature)) {
+        let fits = budget.take_row(&[
+            &step.depth.to_string(),
+            &step.edge.from,
+            &step.edge.to,
+            &format!("{:.2}", step.edge.confidence),
+            &step.revisit.to_string(),
+            &step.node.file,
+            &format!("{}-{}", step.node.span.start_line, step.node.span.end_line),
+            &step.node.signature,
+        ]);
+        if !fits {
             truncated = true;
             if items.is_empty() {
                 items.push(step);

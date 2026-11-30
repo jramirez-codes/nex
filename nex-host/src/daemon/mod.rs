@@ -15,8 +15,9 @@
 //!   mail.rs        messages: sending, typing them in, reminders
 //!   retire.rs      handing over to a newer nex-host once nothing runs
 //!   agent.rs       one agent: its program in a pty, and the screen it has drawn
+//!   status.rs      an agent's session as `list` and `watch` report it, from a short-lived cache
 //!   pty.rs         the pty and process an agent runs in, and the writer to its pane
-//!   redraw.rs      an agent's screen as escape sequences, for a pane attaching
+//!   redraw.rs      an agent's screen as escape sequences, for a pane attaching, and as text
 //!   broker.rs      the post office: addresses, mailboxes, `recv` waiting
 //! ```
 
@@ -43,6 +44,7 @@ mod retire;
 mod serve;
 mod sleep;
 mod state;
+mod status;
 #[cfg(test)]
 mod testing;
 

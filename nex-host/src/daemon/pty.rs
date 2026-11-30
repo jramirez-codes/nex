@@ -94,7 +94,7 @@ pub fn spawn_in_pty(
         _ => base_path,
     };
     cmd.current_dir(cwd).stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave).envs(own_env).env("PATH", path);
-    for key in ["SSH_TTY", "TMUX", "TMUX_PANE", "STY"] {
+    for key in ["SSH_TTY", "TMUX", "TMUX_PANE", "STY"].into_iter().chain(PARENT_SESSION_VARS) {
         cmd.env_remove(key);
     }
     unsafe {
@@ -115,6 +115,23 @@ pub fn spawn_in_pty(
     let child = cmd.spawn()?;
     Ok((File::from(master), child))
 }
+
+/// What a Claude Code session sets for the commands it runs, naming that session. An agent
+/// isn't part of it, even when the daemon or a shell that ran `nex-host` was started from one:
+/// passed on, `CLAUDE_CODE_CHILD_SESSION` turns off saving the agent's conversation, so it
+/// couldn't be resumed (or woken from sleep).
+pub const PARENT_SESSION_VARS: [&str; 10] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_PID",
+];
 
 /// Variables that describe the terminal a command was typed in, not the one the agent will
 /// run in: left out of an environment passed along with `run`.
@@ -415,6 +432,36 @@ mod tests {
         while tx.send(Out::Bytes(vec![0; 10])).is_ok() {
             assert!(start.elapsed() < Duration::from_secs(2), "send never failed");
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Everything `argv` prints in a pty, run with `env` (or the daemon's own environment).
+    fn output(argv: &[&str], env: Option<&[(String, String)]>) -> String {
+        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let (mut master, mut child) = spawn_in_pty(&argv, env, std::path::Path::new("/"), 200, 50, HashMap::new()).unwrap();
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        // The pty reads EIO once the program has ended and closed its side.
+        while let Ok(n) = master.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        child.wait().unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn agents_are_not_part_of_the_claude_session_nex_host_was_started_from() {
+        let env: Vec<(String, String)> = [("CLAUDE_CODE_CHILD_SESSION", "1"), ("CLAUDECODE", "1"), ("CLAUDE_PID", "42"), ("KEEP_ME", "yes")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let out = output(&["/usr/bin/env"], Some(&env));
+        assert!(out.contains("KEEP_ME=yes"), "{out}");
+        for key in PARENT_SESSION_VARS {
+            assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");
         }
     }
 }

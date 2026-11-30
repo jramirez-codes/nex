@@ -1,22 +1,14 @@
-//! The commands agents use to work with each other (`skill.rs` is their manual):
+//! The commands agents use to work with each other (`skill.rs` is their manual).
 //!
-//! ```text
-//! nex-host ls                                          who's around, as a tree
-//! nex-host spawn NAME [--kind K] [--role R] [--cwd D] [--worktree] TASK [-- CMD …]
-//! nex-host send TO TEXT [--ask | --task] [--reply-to ID] [--files a,b] [--pr N|URL] [--force]
-//! nex-host done TEXT [--verdict approved|changes|failed] [--files a,b] [--pr N|URL] [--to TO]
-//! nex-host recv [--from WHO] [--reply-to ID] [--kind K] [--timeout 10m] [--json]
-//! nex-host read WHO [--lines N]
-//! nex-host pipe NAME TASK [--bg] | pipe ls
-//! nex-host worktree ls | prune [--all] [--dry-run]
-//! ```
+//! These are `ls`, `spawn`, `send`, `done`, `recv`, `read`, `pipe`, `worktree`; their
+//! synopsis is `HELP` in `main.rs` (`nex-host help`).
 //!
 //! A TEXT or TASK of `-` is read from stdin. Who's sending comes from `$NEX_AGENT_ID`,
 //! which nex-host sets in every agent it starts; without it, it's someone at a shell
 //! (`user`), whose messages are taken with `recv`.
 //!
 //! ```text
-//! agentcli/
+//! commands/
 //!   mod.rs        this file: `spawn`, and what the commands share
 //!   args.rs       the options and words a command was given
 //!   mail.rs       send, done, recv, read
@@ -27,7 +19,7 @@
 
 use std::io::{self, Read};
 
-use nex_host::proto::{Request, Session};
+use nex_host::proto::Request;
 
 use crate::client;
 
@@ -96,7 +88,7 @@ pub fn spawn(args: &[String]) -> io::Result<i32> {
         println!("{}", serde_json::json!({ "id": id, "cwd": cwd }));
         return Ok(0);
     }
-    let name = session(&id).map_or_else(|| name.clone(), |s| s.name);
+    let name = client::session(&id).map_or_else(|| name.clone(), |s| s.name);
     println!("Started {name} ({id}) in {}.", nex_host::paths::tilde(&cwd));
     if me().is_some() {
         println!("Its report will arrive in your input as a <nex-message kind=\"done\">: no need to wait or poll for it.");
@@ -104,8 +96,4 @@ pub fn spawn(args: &[String]) -> io::Result<i32> {
         println!("Wait for its report with: nex-host recv --from {id}   (or watch it: nex-host attach {id})");
     }
     Ok(0)
-}
-
-fn session(id: &str) -> Option<Session> {
-    client::request(&Request::List, false).ok()?.sessions?.into_iter().find(|s| s.id == id)
 }

@@ -18,14 +18,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
-use nex_host::clis::{self, Running};
+use nex_host::clis;
 use nex_host::proto::{self, Session, Status};
 
 use crate::daemon::{log, pty, redraw};
@@ -165,12 +162,12 @@ pub struct Agent {
     /// The environment it runs with (`None`: under the login shell), to wake it in.
     env: Option<Vec<(String, String)>>,
     /// Where its CLI keeps its files, when not where the CLI says (for tests).
-    cli_home: Option<PathBuf>,
+    pub(super) cli_home: Option<PathBuf>,
     pty: PtySlot,
     meta: Arc<Mutex<Meta>>,
-    attached: Arc<AtomicBool>,
-    last_output: AtomicU64,
-    last_input: AtomicU64,
+    pub(super) attached: Arc<AtomicBool>,
+    pub(super) last_output: AtomicU64,
+    pub(super) last_input: AtomicU64,
     /// `kill` was asked for: forget the session once it ends.
     pub killed: AtomicBool,
     /// When it ended (unix ms), for exited sessions to expire.
@@ -193,6 +190,10 @@ pub struct Agent {
     pub idle_since: AtomicU64,
     /// What happens once its program has ended for good (not to sleep).
     on_end: OnEnd,
+    /// Its exit code has been set (see [`Agent::exited`]): read without the `inner` lock.
+    exited: AtomicBool,
+    /// Its last probe, shared by everything that asks for its session (see `status.rs`).
+    pub(super) probe: crate::daemon::status::ProbeCache,
     inner: Mutex<Inner>,
 }
 
@@ -267,6 +268,8 @@ impl Agent {
             rousing: AtomicBool::new(false),
             idle_since: AtomicU64::new(0),
             on_end: Box::new(on_end),
+            exited: AtomicBool::new(false),
+            probe: Mutex::new(None),
             inner: Mutex::new(Inner {
                 screen: Screen { term, parser: Processor::new(), cols, rows },
                 child: Some(child),
@@ -340,7 +343,7 @@ impl Agent {
         self.launched.load(Ordering::Relaxed)
     }
 
-    fn pty(&self) -> Arc<File> {
+    pub(super) fn pty(&self) -> Arc<File> {
         self.pty.locked().clone()
     }
 
@@ -421,6 +424,7 @@ impl Agent {
     fn finish(&self, inner: &mut Inner, code: i32) {
         inner.phase = Phase::Awake;
         inner.exit = Some(code);
+        self.exited.store(true, Ordering::Release);
         if let Some(c) = inner.client.take() {
             let _ = c.tx.send(Out::Close(format!("[{} exited{}]", self.kind, if code == 0 { String::new() } else { format!(" with code {code}") })));
         }
@@ -440,12 +444,24 @@ impl Agent {
     }
 
     pub fn exited(&self) -> bool {
-        self.inner.locked().exit.is_some()
+        self.exited.load(Ordering::Acquire)
     }
 
     /// Whether it's asleep, or on its way there: its program isn't taking anything in.
     pub fn resting(&self) -> bool {
         !matches!(self.inner.locked().phase, Phase::Awake)
+    }
+
+    /// Its exit code, and whether it's asleep or on its way there, as one look.
+    pub(super) fn exit_and_resting(&self) -> (Option<i32>, bool) {
+        let inner = self.inner.locked();
+        (inner.exit, inner.phase != Phase::Awake)
+    }
+
+    /// Its title and whether it rang the bell unattended.
+    pub(super) fn title_and_bell(&self) -> (Option<String>, bool) {
+        let m = self.meta.locked();
+        (m.title.clone(), m.bell)
     }
 
     /// What it would wake with if it slept now, for a CLI that can resume a conversation
@@ -454,6 +470,14 @@ impl Agent {
     pub fn rest(&self, now: u64) -> Option<Rest> {
         let cli = clis::by_kind(&self.kind)?;
         let session_id = self.session(now).claude.and_then(|c| c.session_id);
+        // A conversation that isn't saved (Claude Code started with saving off) can't be
+        // resumed: it would wake to nothing, and end.
+        if let Some(id) = &session_id {
+            let home = self.cli_home.clone().or_else(|| cli.home())?;
+            if !cli.saved(&home, &self.cwd, id) {
+                return None;
+            }
+        }
         let argv = cli.resume_all(&self.argv, session_id.as_deref())?;
         Some(Rest { session_id, argv })
     }
@@ -541,7 +565,7 @@ impl Agent {
             log(&format!("{} ({}) waking: {}", self.name, self.id, rest.argv.join(" ")));
             inner.phase = Phase::Awake;
             // What it showed before, for a report that it couldn't be woken.
-            inner.before_wake = Some(screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
+            inner.before_wake = Some(redraw::screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
             inner.failed_wake = false;
             // A new program: none of the last one's modes (alternate screen, bracketed paste,
             // mouse…), and a clean screen saying so until it draws.
@@ -661,7 +685,7 @@ impl Agent {
     /// Its last `lines` lines (scrollback included) as plain text, wrapped lines joined and
     /// trailing blank lines left off.
     pub fn text(&self, lines: usize) -> String {
-        screen_text(&self.inner.locked().screen.term, lines)
+        redraw::screen_text(&self.inner.locked().screen.term, lines)
     }
 
     /// What its end is reported with: its last `lines` lines, or, when it ended because it
@@ -673,7 +697,7 @@ impl Agent {
                 let all: Vec<&str> = before.lines().collect();
                 all[all.len().saturating_sub(lines)..].join("\n")
             }
-            _ => screen_text(&inner.screen.term, lines),
+            _ => redraw::screen_text(&inner.screen.term, lines),
         }
     }
 
@@ -724,6 +748,7 @@ impl Agent {
             if matches!(inner.phase, Phase::Asleep(_)) && inner.exit.is_none() {
                 inner.phase = Phase::Awake;
                 inner.exit = Some(128 + libc::SIGHUP);
+                self.exited.store(true, Ordering::Release);
                 self.ended_at.store(now_ms(), Ordering::Relaxed);
                 drop(inner);
                 (self.on_end)(self);
@@ -740,102 +765,6 @@ impl Agent {
             }
         });
     }
-
-    /// The session as `list` and `watch` report it.
-    pub fn session(&self, now: u64) -> Session {
-        let (exit, resting) = {
-            let inner = self.inner.locked();
-            (inner.exit, inner.phase != Phase::Awake)
-        };
-        let (title, bell) = {
-            let m = self.meta.locked();
-            (m.title.clone(), m.bell)
-        };
-        // A shell someone typed `claude` or `codex` into is that agent while it runs (the
-        // shim skips shells nex-host already holds, so this is how those show up).
-        let pid = self.pid();
-        let job = (self.kind == proto::SHELL_KIND && exit.is_none()).then(|| pty::foreground(&self.pty(), pid)).flatten();
-        let running = job.as_ref().and_then(|(_, argv)| detect_kind(argv)).map(str::to_string);
-        let agent_pid = match &job {
-            Some((pid, _)) if running.is_some() => *pid,
-            _ => pid,
-        };
-        let kind = running.as_deref().unwrap_or(&self.kind);
-        // Asleep, its program is gone: nothing of it to look up.
-        let cli = clis::by_kind(kind).filter(|_| exit.is_none() && !resting);
-        let home = cli.and_then(|c| self.cli_home.clone().or_else(|| c.home()));
-        let claude = cli.zip(home.as_deref()).and_then(|(c, h)| c.session(h, agent_pid, clis::proc_start(agent_pid).as_deref()));
-        let me = Running { pid: agent_pid, cwd: &self.cwd, session: claude.as_ref() };
-        let subagents = cli.zip(home.as_deref()).map(|(c, h)| c.subagents(h, &me, nex_host::subagents::now_ms())).unwrap_or_default();
-        let mut s = Session {
-            id: self.id.clone(),
-            kind: self.kind.clone(),
-            name: claude.as_ref().and_then(|c| c.name.clone()).unwrap_or_else(|| self.name.clone()),
-            cwd: self.cwd.clone(),
-            argv: self.argv.clone(),
-            pid,
-            started: self.started,
-            title,
-            bell,
-            attached: self.attached.load(Ordering::Relaxed),
-            last_output: self.last_output.load(Ordering::Relaxed),
-            last_input: self.last_input.load(Ordering::Relaxed),
-            exit,
-            claude,
-            running,
-            status: Status::Idle,
-            parent: self.parent.clone(),
-            role: self.role.clone(),
-            last_message: self.last_message.load(Ordering::Relaxed),
-            subagents,
-        };
-        s.status = if resting && exit.is_none() { Status::Sleeping } else { s.compute_status(now) };
-        // Without a session file to say so (before it reaches its prompt, and in versions that
-        // don't write one), a CLI asking the user something may show it only on its screen
-        // (Claude Code: trusting the folder, a new MCP server, a tool's permission). Typing a
-        // message in would answer it (Enter takes the default: "No, exit" when trusting the
-        // folder).
-        let marks = clis::by_kind(s.agent_kind()).map_or(&[][..], |c| c.dialog_marks());
-        if !matches!(s.status, Status::Exited | Status::Sleeping)
-            && !marks.is_empty()
-            && s.claude.is_none()
-            && shows_any(&self.text(DIALOG_LINES), marks)
-        {
-            s.status = Status::NeedsYou;
-        }
-        s
-    }
-}
-
-/// The last `lines` lines of `term` (scrollback included) as plain text, wrapped lines joined
-/// and trailing blank lines left off.
-fn screen_text(term: &Term<Listener>, lines: usize) -> String {
-    let grid = term.grid();
-    let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
-    let mut out: Vec<String> = Vec::new();
-    let mut joining = false;
-    for line in -history..screen {
-        let row = &grid[Line(line)];
-        let mut s = String::new();
-        for c in 0..cols {
-            let cell = &row[Column(c)];
-            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                s.push(cell.c);
-            }
-        }
-        let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let s = if wraps { s } else { s.trim_end().to_string() };
-        match out.last_mut() {
-            Some(last) if joining => last.push_str(&s),
-            _ => out.push(s),
-        }
-        joining = wraps;
-    }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
-    }
-    let from = out.len().saturating_sub(lines);
-    out[from..].join("\n")
 }
 
 /// `argv` (a resumed command line) with the conversation it names swapped for `--continue`
@@ -846,14 +775,6 @@ fn continue_argv(argv: &[String]) -> Option<Vec<String>> {
     out.push("--continue".into());
     out.extend(argv.iter().skip(at + 2).cloned());
     Some(out)
-}
-
-/// How many lines at the bottom of the screen a start-up dialog fits in.
-const DIALOG_LINES: usize = 40;
-
-/// Whether `screen` shows any of a CLI's [`dialog_marks`](nex_host::clis::AgentCli::dialog_marks).
-fn shows_any(screen: &str, marks: &[&str]) -> bool {
-    marks.iter().any(|m| screen.contains(m))
 }
 
 /// The agent CLI's kind (`claude`, `codex`), when `argv` runs one (directly or under node /
@@ -882,18 +803,6 @@ mod tests {
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn sees_claude_start_up_dialogs() {
-        let dialog = |screen: &str| shows_any(screen, clis::CLAUDE.dialog_marks());
-        let trust = " Quick safety check: Is this a project you created or one you trust?\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel";
-        assert!(dialog(trust));
-        assert!(dialog(" New MCP server found in .mcp.json: db\n ❯ Use this server\n Enter to confirm · Esc to cancel"));
-        assert!(dialog(" Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   3. No\n\n Esc to cancel · Tab to amend"));
-        assert!(!dialog("✻ Reading files… (esc to interrupt)"));
-        assert!(!dialog("╭──────╮\n│ > Try \"fix the tests\" │\n╰──────╯\n  ? for shortcuts"));
-        assert!(!shows_any(trust, clis::CODEX.dialog_marks()), "Codex has none");
     }
 
     #[test]

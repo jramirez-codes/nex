@@ -134,6 +134,7 @@ mod tests {
     use super::*;
     use crate::Error;
     use crate::model::{FileIndex, FileRecord, NodeKind, node_id};
+    use crate::query::test_support::{file_index, node, write_files};
     use crate::savings::tokenizer::CharsDiv4;
     use crate::store::SnapshotStore;
 
@@ -147,43 +148,9 @@ pub fn free() -> u32 { 2 }
 ";
     const B: &str = "pub fn other() {}\n";
 
-    /// The node whose text runs from `start` through the next `end` after it.
-    #[allow(clippy::too_many_arguments)]
-    fn node(file: &str, src: &str, kind: NodeKind, qual: &str, n: usize, start: &str, end: &str, doc: Option<&str>) -> Node {
-        let from = src.find(start).unwrap();
-        let to = from + src[from..].find(end).unwrap() + end.len();
-        let line = |at: usize| src[..at].matches('\n').count() as u32 + 1;
-        Node {
-            id: node_id(file, qual, n),
-            kind,
-            name: qual.rsplit("::").next().unwrap().to_string(),
-            qual_name: qual.to_string(),
-            file: file.to_string(),
-            span: Span { start_line: line(from), end_line: line(to - 1), start_byte: from as u32, end_byte: to as u32 },
-            signature: start.to_string(),
-            doc: doc.map(str::to_string),
-        }
-    }
-
-    fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
-        let record = FileRecord {
-            path: path.into(),
-            lang: "rust".into(),
-            hash: crate::index::extract::content_hash(src.as_bytes()),
-            extractor: String::new(),
-            bytes: src.len() as u64,
-            lines: src.lines().count() as u32,
-        };
-        FileIndex { file: Some(record), nodes, refs: vec![] }
-    }
-
     fn fixture() -> (tempfile::TempDir, SnapshotStore) {
         let dir = tempfile::tempdir().unwrap();
-        for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
-            let full = dir.path().join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, src).unwrap();
-        }
+        write_files(dir.path(), &[("src/a.rs", A), ("lib/b.rs", B)]);
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", 0, "pub struct Thing", "u32 }", Some("A thing.")),
             node("src/a.rs", A, NodeKind::Impl, "Thing", 1, "impl Thing", "\n}", None),
@@ -192,7 +159,7 @@ pub fn free() -> u32 { 2 }
         ];
         let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
         let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
-        store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
+        store.apply(&[file_index("src/a.rs", A, a), file_index("lib/b.rs", B, b)], &[]).unwrap();
         (dir, store)
     }
 
@@ -259,7 +226,7 @@ pub fn free() -> u32 { 2 }
         let src = format!("fn long() {{\n{body}}}\n");
         std::fs::write(dir.path().join("src/long.rs"), &src).unwrap();
         let long = node("src/long.rs", &src, NodeKind::Function, "long", 0, "fn long()", "\n}", None);
-        store.apply(&[index("src/long.rs", &src, vec![long])], &[]).unwrap();
+        store.apply(&[file_index("src/long.rs", &src, vec![long])], &[]).unwrap();
         let found = run(&store, &by_name("long", None), Page { max_tokens: 50, ..Page::default() }).unwrap();
         let item = &found.items[0];
         assert!(item.truncated && found.truncated);
@@ -311,6 +278,7 @@ pub fn free() -> u32 { 2 }
             extractor: String::new(),
             bytes: src.len() as u64,
             lines: 2,
+            tokens: 0,
         };
         store.apply(&[FileIndex { file: Some(record), nodes: vec![node], refs: vec![] }], &[]).unwrap();
         let found = run(&store, &by_name("after", None), Page::default()).unwrap();
