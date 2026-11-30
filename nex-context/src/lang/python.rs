@@ -98,9 +98,17 @@ impl Language for Python {
         if path.is_empty() {
             return Vec::new();
         }
-        // By suffix, so a `src/` layout works.
+        // By suffix, so a `src/` layout works, but only under a directory that is a source root
+        // rather than a package itself: `import types` (the standard library's) must not mean
+        // `myapp/types.py` when `myapp/` has an `__init__.py`.
         let mut found = files.with_suffix(&path, &["py", "pyi"]);
         found.extend(files.with_suffix(&format!("{path}/__init__"), &["py", "pyi"]));
+        found.retain(|f| {
+            // How many trailing segments of `f` the module covers; what is left is the root.
+            let depth = path.split('/').count() + usize::from(crate::lang::modules::stem(f) == "__init__");
+            let root = f.rsplitn(depth + 1, '/').nth(depth).unwrap_or("");
+            root.is_empty() || !["py", "pyi"].iter().any(|ext| files.contains(&format!("{root}/__init__.{ext}")))
+        });
         found.sort();
         found.dedup();
         found
@@ -244,6 +252,17 @@ mod tests {
 
     fn imp(local: &str, module: &str, symbol: Option<&str>) -> (String, String, Option<String>) {
         (local.into(), module.into(), symbol.map(String::from))
+    }
+
+    #[test]
+    fn absolute_modules_are_found_under_source_roots_only() {
+        let files = FileSet::new(["myapp/__init__.py", "myapp/types.py", "src/pkg/__init__.py", "src/pkg/util.py", "lib.py"]);
+        let m = |module: &str| Python.module_files("main.py", module, &files);
+        assert!(m("types").is_empty(), "the standard library's types is not a module inside the myapp package");
+        assert_eq!(m("myapp.types"), ["myapp/types.py"]);
+        assert_eq!(m("pkg.util"), ["src/pkg/util.py"]);
+        assert_eq!(m("pkg"), ["src/pkg/__init__.py"]);
+        assert_eq!(m("lib"), ["lib.py"]);
     }
 
     #[test]

@@ -97,6 +97,12 @@ impl Language for Go {
     }
 
     fn module_files(&self, _from: &str, module: &str, files: &FileSet) -> Vec<String> {
+        // The standard library is never in the repository, however its packages are named:
+        // `log` must not mean some `internal/log/`.
+        let first = module.split('/').next().unwrap_or_default();
+        if !first.contains('.') && STD_ROOTS.contains(&first) {
+            return Vec::new();
+        }
         files.dirs_with_longest_suffix(module).iter().flat_map(|dir| files.in_dir(dir, &["go"])).collect()
     }
 
@@ -104,6 +110,61 @@ impl Language for Go {
         true
     }
 }
+
+/// The first segments of the standard library's import paths (`net` for `net/http`), and cgo's
+/// `C`.
+const STD_ROOTS: &[&str] = &[
+    "C",
+    "archive",
+    "bufio",
+    "builtin",
+    "bytes",
+    "cmp",
+    "compress",
+    "container",
+    "context",
+    "crypto",
+    "database",
+    "debug",
+    "embed",
+    "encoding",
+    "errors",
+    "expvar",
+    "flag",
+    "fmt",
+    "go",
+    "hash",
+    "html",
+    "image",
+    "index",
+    "io",
+    "iter",
+    "log",
+    "maps",
+    "math",
+    "mime",
+    "net",
+    "os",
+    "path",
+    "plugin",
+    "reflect",
+    "regexp",
+    "runtime",
+    "slices",
+    "sort",
+    "strconv",
+    "strings",
+    "structs",
+    "sync",
+    "syscall",
+    "testing",
+    "text",
+    "time",
+    "unicode",
+    "unique",
+    "unsafe",
+    "weak",
+];
 
 fn node_text(node: Node<'_>, src: &[u8]) -> String {
     String::from_utf8_lossy(&src[node.byte_range()]).into_owned()
@@ -212,6 +273,11 @@ import (
         assert_eq!(m("example.com/m/parser"), ["parser/p.go"]);
         assert_eq!(m("example.com/m/cmd/util"), ["cmd/util/c.go"]);
         assert!(m("fmt").is_empty());
+        let shadowed = FileSet::new(["internal/log/log.go", "net/http/h.go", "main.go"]);
+        let m = |module: &str| Go.module_files("main.go", module, &shadowed);
+        assert!(m("log").is_empty(), "the standard library's log is not internal/log");
+        assert!(m("net/http").is_empty());
+        assert_eq!(m("example.com/m/internal/log"), ["internal/log/log.go"]);
     }
 
     #[test]

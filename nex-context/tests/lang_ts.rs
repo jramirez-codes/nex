@@ -51,5 +51,6 @@ fn cross_file_calls_resolve_through_imports() {
     assert_eq!(ix.edge(EdgeKind::Calls, run, "src/util.ts::join"), None);
     ix.assert_call("src/legacy.js::shout", "src/util.ts::helper", CONFIDENCE_IMPORT);
     ix.assert_call("src/view.tsx::render", "src/util.ts::helper", CONFIDENCE_IMPORT);
+    ix.assert_call("src/view.tsx::Page", "src/view.tsx::Title", CONFIDENCE_SAME_FILE);
     assert_eq!(ix.edge(EdgeKind::Implements, "src/parser.ts::Parser", "src/parser.ts::Greeter"), Some(CONFIDENCE_SAME_FILE));
 }

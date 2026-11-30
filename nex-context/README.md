@@ -56,8 +56,10 @@ imports first. Every edge has a confidence that says how its target was found: 1
 import (or a path naming the module), 0.95 a qualified name, 0.9 the same file, 0.85 a glob
 import, 0.8 the same module (a Go package), 0.75 a module named by the qualifier, 0.6 the only
 symbol of that name. A name imported from a module outside the repository (`os`, `fmt`,
-`react`) makes no edge. A name still ambiguous across modules is recorded at low confidence:
-an edge to each of up to five candidates, sharing 0.4.
+`react`) makes no edge; one a repository module re-exports from another (a TS barrel, a
+package's `__init__.py`) falls through to the steps after the import. Names never resolve across
+languages (TypeScript, TSX and JavaScript count as one). A name still ambiguous across modules
+is recorded at low confidence: an edge to each of up to five candidates, sharing 0.4.
 
 ## Status
 

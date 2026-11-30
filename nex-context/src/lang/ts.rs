@@ -73,7 +73,8 @@ impl Language for Tsx {
     }
 
     fn tags_query(&self) -> &'static str {
-        include_str!("queries/typescript.scm")
+        // The TypeScript grammar has no JSX nodes, so its query can't name them; TSX's can.
+        concat!(include_str!("queries/typescript.scm"), "\n", include_str!("queries/tsx.scm"))
     }
 
     fn scope_separator(&self) -> &'static str {

@@ -174,6 +174,12 @@ fn captures(tree: &tree_sitter::Tree, src: &[u8], lang: &dyn Language, query: &t
         }
     }
     definitions.sort_by_key(|(range, d)| (range.start, std::cmp::Reverse(range.end), d.name_bytes.start));
+    // A catch-all pattern (`(type_identifier) @name @reference.type`) also matches the name
+    // inside a qualified one (`util.Config`): that name is the qualified reference only, not a
+    // bare `Config` as well, which would resolve to some local `Config`.
+    let qualified: HashSet<(EdgeKind, usize, usize)> =
+        references.iter().filter(|r| r.qualifier.is_some()).map(|r| (r.kind, r.name_bytes.start, r.name_bytes.end)).collect();
+    references.retain(|r| r.qualifier.is_some() || !qualified.contains(&(r.kind, r.name_bytes.start, r.name_bytes.end)));
     ((definitions, name_ranges), references)
 }
 
@@ -422,5 +428,22 @@ mod tests {
         let index = rust("src/a.rs", src);
         assert_eq!(node(&index, "src/a.rs::Foo::into_iter").kind, NodeKind::Method);
         assert_eq!(node(&index, "src/a.rs::Bar::fmt").kind, NodeKind::Method);
+    }
+
+    #[test]
+    fn a_qualified_type_is_not_also_a_bare_one() {
+        let src = "package server\n\ntype Config struct{}\n\nfunc New(c util.Config) {}\n";
+        let index = extract("server.go", src.as_bytes(), &crate::lang::go::Go).unwrap();
+        let config: Vec<_> = index.refs.iter().filter(|r| r.name == "Config").map(|r| r.qualifier.as_deref()).collect();
+        assert_eq!(config, [Some("util")]);
+    }
+
+    #[test]
+    fn a_go_const_in_a_function_body_is_not_a_symbol() {
+        let src = "package main\n\nconst Max = 3\n\nconst (\n\tA = 1\n\tB = 2\n)\n\nfunc Run() {\n\tconst limit = 3\n}\n";
+        let index = extract("main.go", src.as_bytes(), &crate::lang::go::Go).unwrap();
+        let mut ids: Vec<_> = index.nodes.iter().map(|n| n.qual_name.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["A", "B", "Max", "Run"]);
     }
 }

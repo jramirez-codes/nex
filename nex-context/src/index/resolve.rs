@@ -8,7 +8,9 @@
 //!    bare name, the name) are a name the file imports: the target is looked up in the files the
 //!    import's module is (the language's `module_files` hook). An import of a module outside the
 //!    index (`os`, `fmt`, `react`, `std::io`) resolves to nothing, and the reference then makes
-//!    no edge at all: it never falls back to a same-named symbol elsewhere.
+//!    no edge at all: it never falls back to a same-named symbol elsewhere. A module in the index
+//!    that doesn't define the name (it re-exports it: a TS barrel, a package's `__init__.py`)
+//!    passes the reference on to the steps below.
 //! 2. **Through a path** ([`CONFIDENCE_IMPORT`]), for languages whose qualifiers are paths (`::`):
 //!    the qualifier names a module file itself (`util::helper()`, `crate::a::f()`).
 //! 3. **A qualified name** ([`CONFIDENCE_QUALIFIED`]): `Parser::new`, `Parser.create`.
@@ -20,6 +22,9 @@
 //!    ([`CONFIDENCE_GLOB_IMPORT`]); in the same module, for a language whose directory is one
 //!    (a Go package, [`CONFIDENCE_SAME_MODULE`]); the only one in the whole index
 //!    ([`CONFIDENCE_UNIQUE`]).
+//!
+//! Every step looks only at nodes in files of the reference's language family (TypeScript, TSX
+//! and JavaScript are one; every other language is its own).
 //!
 //! A name that is still ambiguous (several candidates, across files or modules) is recorded at
 //! low confidence, not skipped: one edge to each of the first [`MAX_CANDIDATES`] by id, sharing
@@ -145,9 +150,26 @@ impl<'a> Resolver<'a> {
         self.lookup(&self.by_qual_name, r, qual_name).into_iter().filter(|n| files.contains(&n.file)).collect()
     }
 
-    /// The nodes called `key` in `index` that `r` may target.
+    /// The nodes called `key` in `index` that `r` may target: of an allowed kind, and in a
+    /// file of `r`'s language family (a Python call never means a TypeScript function).
     fn lookup(&self, index: &Index<'a>, r: &RawRef, key: &str) -> Vec<&'a NodeKey> {
-        index.get(key).into_iter().flatten().copied().filter(|n| allowed(r.kind, n.kind)).collect()
+        let family = self.family(&r.file);
+        index
+            .get(key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|n| allowed(r.kind, n.kind) && (family.is_none() || self.family(&n.file) == family))
+            .collect()
+    }
+
+    /// Which languages `file`'s can call into without a foreign-function layer: TypeScript, TSX
+    /// and JavaScript are one family, every other language its own. `None` for no language.
+    fn family(&self, file: &str) -> Option<&'static str> {
+        self.lang(file).map(|l| match l.id() {
+            "typescript" | "tsx" | "javascript" => "js",
+            id => id,
+        })
     }
 
     /// The nodes `r` most likely means, each with its confidence.
@@ -163,8 +185,10 @@ impl<'a> Resolver<'a> {
         let segments = split_path(qualifier);
         if let Some(lang) = lang {
             // 1. Through an import.
-            if let Some((import, matched)) = longest_import(imports, &segments) {
-                return self.through_import(r, lang, import, Some(&segments[matched..]));
+            if let Some((import, matched)) = longest_import(imports, &segments)
+                && let Some(found) = self.through_import(r, lang, import, Some(&segments[matched..]))
+            {
+                return found;
             }
             // 2. Through a path naming a module file.
             if sep == "::" {
@@ -198,7 +222,8 @@ impl<'a> Resolver<'a> {
             }
         }
         if segments.len() == 1 && SELF_QUALIFIERS.contains(&last) {
-            return self.by_name(r, lang, imports, false);
+            // `self.parse()` on a `.` language is a method, never an imported function.
+            return self.by_name(r, lang, imports, sep == ".");
         }
 
         // 4. The qualifier names a module.
@@ -216,34 +241,50 @@ impl<'a> Resolver<'a> {
     /// Step 1: `r`, reached through `import` and then the qualifier segments `rest`. With
     /// `rest` `None`, `r` is a bare name and the import's local name is `r`'s own: it means the
     /// imported symbol itself.
-    fn through_import(&self, r: &RawRef, lang: &dyn Language, import: &Import, rest: Option<&[&str]>) -> Vec<(&'a NodeKey, f32)> {
+    ///
+    /// `None` when the module is in the index but nothing in it matches (a name it re-exports
+    /// from another module, `export { x } from './x'` or a package's `__init__.py`): the caller
+    /// goes on to the other steps. An empty list (no edge, nothing else tried) when the module
+    /// is outside the index.
+    fn through_import(&self, r: &RawRef, lang: &dyn Language, import: &Import, rest: Option<&[&str]>) -> Option<Vec<(&'a NodeKey, f32)>> {
         let sep = lang.scope_separator();
         let files = self.module_files(lang, &r.file, &import.module);
+        if files.is_empty() {
+            return Some(Vec::new());
+        }
+        // A JS default import is known by the name it binds: `import helper from './util'`
+        // most often means `export default function helper`.
+        let symbol = import.symbol.as_deref().map(|s| if s == "default" { import.local.as_str() } else { s });
         // The path inside the module, and the name at its end.
-        let (path, name): (Vec<&str>, &str) = match (rest, &import.symbol) {
-            (Some(rest), Some(symbol)) => (std::iter::once(symbol.as_str()).chain(rest.iter().copied()).collect(), &r.name),
+        let (path, name): (Vec<&str>, &str) = match (rest, symbol) {
+            (Some(rest), Some(symbol)) => (std::iter::once(symbol).chain(rest.iter().copied()).collect(), &r.name),
             (Some(rest), None) => (rest.to_vec(), &r.name),
             (None, Some(symbol)) => (Vec::new(), symbol),
             // A module called like a function.
-            (None, None) => return Vec::new(),
+            (None, None) => return Some(Vec::new()),
         };
         let found = self.qualified_in(r, &qualified(&path, name, sep), &files);
         if !found.is_empty() {
-            return spread(found, CONFIDENCE_IMPORT);
+            return Some(spread(found, CONFIDENCE_IMPORT));
         }
-        // The imported symbol is itself a module: `use crate::util;`, `from pkg import util`.
-        if let (Some(symbol), Some(rest)) = (&import.symbol, rest) {
-            let sub = self.module_files(lang, &r.file, &join_module(&import.module, symbol, sep));
+        // The path goes through a submodule: `use crate::util;` or `from pkg import util` and
+        // then `util::f()`, or `import pkg` and then `pkg.util.f()`.
+        if let Some((sub, rest)) = match (symbol, rest) {
+            (Some(symbol), Some(rest)) => Some((symbol, rest)),
+            (None, Some([first, rest @ ..])) => Some((*first, rest)),
+            _ => None,
+        } {
+            let sub = self.module_files(lang, &r.file, &join_module(&import.module, sub, sep));
             let found = self.qualified_in(r, &qualified(rest, &r.name, sep), &sub);
             if !found.is_empty() {
-                return spread(found, CONFIDENCE_IMPORT);
+                return Some(spread(found, CONFIDENCE_IMPORT));
             }
         }
         // The name somewhere else in the module's files (a nested definition).
         let named: Vec<_> = self.lookup(&self.by_name, r, name).into_iter().filter(|n| files.contains(&n.file)).collect();
         match named.as_slice() {
-            [only] => vec![(only, CONFIDENCE_MODULE)],
-            _ => Vec::new(),
+            [only] => Some(vec![(only, CONFIDENCE_MODULE)]),
+            _ => None,
         }
     }
 
@@ -258,14 +299,19 @@ impl<'a> Resolver<'a> {
             _ => return ambiguous(local),
         }
         if let (Some(lang), false) = (lang, methods_only) {
-            if let Some(import) = imports.iter().find(|i| !i.is_glob() && i.local == r.name) {
-                return self.through_import(r, lang, import, None);
+            if let Some(import) = imports.iter().find(|i| !i.is_glob() && i.local == r.name)
+                && let Some(found) = self.through_import(r, lang, import, None)
+            {
+                return found;
             }
             let mut globbed = Vec::new();
             for import in imports.iter().filter(|i| i.is_glob()) {
                 let files = self.module_files(lang, &r.file, &import.module);
                 globbed.extend(self.qualified_in(r, &r.name, &files));
             }
+            // The same module may be glob-imported twice (at the top and in a nested module).
+            globbed.sort_by(|a, b| a.id.cmp(&b.id));
+            globbed.dedup_by(|a, b| a.id == b.id);
             match globbed.as_slice() {
                 [] => {}
                 [only] => return vec![(only, CONFIDENCE_GLOB_IMPORT)],
@@ -397,7 +443,8 @@ mod tests {
         let nodes = [key("b.rs", "Parser::new", NodeKind::Method), key("a.rs", "Config::new", NodeKind::Method)];
         assert_eq!(found(&nodes, call("new", Some("parser::Parser"))), [("b.rs::Parser::new".into(), CONFIDENCE_QUALIFIED)]);
         let dotted = [key("b.py", "Parser.new", NodeKind::Method)];
-        assert_eq!(found(&dotted, call("new", Some("m.Parser"))), [("b.py::Parser.new".into(), CONFIDENCE_QUALIFIED)]);
+        let from_py = call_in("a.py", "main", "new", Some("m.Parser"));
+        assert_eq!(found(&dotted, from_py), [("b.py::Parser.new".into(), CONFIDENCE_QUALIFIED)]);
     }
 
     #[test]
@@ -562,5 +609,53 @@ mod tests {
         ];
         let refs = [call_in("pkg/a.go", "Main", "helper", None)];
         assert_eq!(edges(&nodes, &refs), [("pkg/a.go::Main".to_string(), "pkg/b.go::helper".to_string(), CONFIDENCE_SAME_MODULE)]);
+    }
+
+    #[test]
+    fn names_resolve_only_within_their_language_family() {
+        let nodes = [key("web/util.ts", "open", NodeKind::Function), key("web/legacy.js", "helper", NodeKind::Function)];
+        assert!(found(&nodes, call_in("py/app.py", "main", "open", None)).is_empty(), "a Python builtin is not a TS function");
+        assert_eq!(found(&nodes, call_in("web/main.ts", "main", "helper", None)), [("web/legacy.js::helper".into(), CONFIDENCE_UNIQUE)]);
+    }
+
+    #[test]
+    fn a_default_import_means_the_symbol_it_names() {
+        let nodes = [key("util.ts", "helper", NodeKind::Function), key("other.ts", "helper", NodeKind::Function)];
+        let refs = [import("main.ts", "helper", "./util", Some("default")), call_in("main.ts", "main", "helper", None)];
+        assert_eq!(edges(&nodes, &refs), [("main.ts::main".into(), "util.ts::helper".into(), CONFIDENCE_IMPORT)]);
+    }
+
+    #[test]
+    fn a_name_the_module_re_exports_falls_back_to_the_other_steps() {
+        // pkg/__init__.py does `from .util import helper`; main.py does `from pkg import helper`.
+        let nodes = [key("pkg/__init__.py", "setup", NodeKind::Function), key("pkg/util.py", "helper", NodeKind::Function)];
+        let refs = [import("main.py", "helper", "pkg", Some("helper")), call_in("main.py", "main", "helper", None)];
+        assert_eq!(edges(&nodes, &refs), [("main.py::main".into(), "pkg/util.py::helper".into(), CONFIDENCE_UNIQUE)]);
+    }
+
+    #[test]
+    fn a_whole_module_import_reaches_its_submodules() {
+        let nodes = [
+            key("pkg/__init__.py", "setup", NodeKind::Function),
+            key("pkg/util.py", "helper", NodeKind::Function),
+            key("other/util.py", "helper", NodeKind::Function),
+        ];
+        let refs = [import("main.py", "pkg", "pkg", None), call_in("main.py", "main", "helper", Some("pkg.util"))];
+        assert_eq!(edges(&nodes, &refs), [("main.py::main".into(), "pkg/util.py::helper".into(), CONFIDENCE_IMPORT)]);
+    }
+
+    #[test]
+    fn a_call_on_self_is_a_method_not_an_imported_function() {
+        let nodes = [key("util.py", "parse", NodeKind::Function), key("base.py", "Base.parse", NodeKind::Method)];
+        let refs = [import("child.py", "parse", ".util", Some("parse")), call_in("child.py", "Child.run", "parse", Some("self"))];
+        assert_eq!(edges(&nodes, &refs), [("child.py::Child.run".into(), "base.py::Base.parse".into(), CONFIDENCE_UNIQUE)]);
+    }
+
+    #[test]
+    fn a_module_glob_imported_twice_is_still_one_candidate() {
+        let nodes = [key("src/lib.rs", "run", NodeKind::Function), key("src/net.rs", "connect", NodeKind::Function)];
+        let glob = |line| RawRef { line, ..import("src/a.rs", Import::GLOB, "crate::net", None) };
+        let refs = [glob(1), glob(9), call_in("src/a.rs", "main", "connect", None)];
+        assert_eq!(edges(&nodes, &refs), [("src/a.rs::main".into(), "src/net.rs::connect".into(), CONFIDENCE_GLOB_IMPORT)]);
     }
 }
