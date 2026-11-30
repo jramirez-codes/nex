@@ -1,0 +1,41 @@
+//! [`Ctx`]: what a tool call needs. Built once by `serve` (or a test) and passed explicitly, so
+//! nothing in the crate keeps global state.
+
+use crate::savings::{Ledger, Tokenizer};
+use crate::store::Store;
+
+/// One MCP connection (or one CLI run): the ledger credits each file once per session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub id: String,
+}
+
+impl Session {
+    /// A session id unique to this process and moment.
+    pub fn new() -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        Session { id: format!("{}-{nanos}", std::process::id()) }
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Everything a tool call needs. Tools get `&Ctx`; only the dispatcher's savings hook needs
+/// `&mut` (for the ledger).
+pub struct Ctx {
+    pub store: Box<dyn Store>,
+    pub tokenizer: Box<dyn Tokenizer>,
+    pub ledger: Box<dyn Ledger>,
+    pub session: Session,
+}
+
+impl Ctx {
+    /// A context over `store` with the default tokenizer and ledger.
+    pub fn new(store: Box<dyn Store>) -> Self {
+        Ctx { store, tokenizer: crate::savings::default_tokenizer(), ledger: crate::savings::default_ledger(), session: Session::new() }
+    }
+}

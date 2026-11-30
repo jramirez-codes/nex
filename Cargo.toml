@@ -99,7 +99,7 @@ raw-window-handle = "0.6"
 # closes (see nex-host/README.md). `cargo build` here still builds nex alone.
 # `nex-android` and `nex-ios` build the phone apps around this crate (see their README.md).
 [workspace]
-members = ["nex-host", "nex-android", "nex-ios"]
+members = ["nex-host", "nex-context", "nex-android", "nex-ios"]
 
 [profile.release]
 lto = "thin"
