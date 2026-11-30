@@ -7,11 +7,14 @@
 //!   format.rs    the snapshot file: header, checksum, postcard payload; atomic write; write lock
 //!   mem.rs       MemIndex: a snapshot with its lookup indexes; the pure apply/replace_edges
 //!   snapshot.rs  SnapshotStore: the Store over a snapshot file (or memory), reloading when it changes
+//!   tests.rs     the store on disk: crashes, bad files, concurrent writers and readers
 //! ```
 
 pub mod format;
 pub mod mem;
 pub mod snapshot;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
