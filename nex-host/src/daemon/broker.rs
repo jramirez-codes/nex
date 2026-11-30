@@ -204,8 +204,11 @@ impl Broker {
             if let Some(m) = mail.boxes.get_mut(me).and_then(|b| b.iter().position(|m| filter.matches(m)).map(|i| b.remove(i))) {
                 let kept = mail.taken.entry(me.to_string()).or_default();
                 kept.push_back(m.clone());
-                if kept.len() > TAKEN_KEEP {
-                    kept.pop_front();
+                if kept.len() > TAKEN_KEEP
+                    && let Some(old) = kept.pop_front()
+                    && self.record
+                {
+                    remove_more(&old.id);
                 }
                 break Some(m);
             }
@@ -231,9 +234,7 @@ impl Broker {
         let taken = mail.taken.remove(agent).unwrap_or_default();
         if self.record {
             for m in unread.into_iter().chain(taken) {
-                if let Some(more) = paths::mail_dir().map(|d| d.join(format!("{}.md", m.id))) {
-                    let _ = std::fs::remove_file(more);
-                }
+                remove_more(&m.id);
             }
         }
         mail.tasks.remove(agent);
@@ -242,6 +243,13 @@ impl Broker {
         {
             let _ = std::fs::remove_file(d.join(format!("{agent}.jsonl")));
         }
+    }
+}
+
+/// Delete the whole text of message `id`, saved when it was cut short (if it was).
+fn remove_more(id: &str) {
+    if let Some(more) = paths::mail_dir().map(|d| d.join(format!("{id}.md"))) {
+        let _ = std::fs::remove_file(more);
     }
 }
 

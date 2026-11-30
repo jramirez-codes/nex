@@ -83,8 +83,13 @@ fn on_end(state: &Arc<State>, a: &Arc<Agent>) {
 fn last_lines(screen: &str, n: usize) -> String {
     let mut lines: Vec<&str> = screen.lines().collect();
     let bottom = lines.len().saturating_sub(12);
-    match (bottom..lines.len()).find(|&i| is_rule(lines[i])) {
-        Some(rule) => lines.truncate(rule),
+    // The input box's bottom edge is the last rule; its top, the rule above it whose next
+    // line is the prompt. Without a top, the bottom edge is where the chrome starts.
+    match (bottom..lines.len()).rev().find(|&i| is_rule(lines[i])) {
+        Some(edge) => {
+            let top = (bottom..edge).rev().find(|&i| is_rule(lines[i])).filter(|&i| is_prompt(lines[i + 1]));
+            lines.truncate(top.unwrap_or(edge));
+        }
         None => {
             while lines.last().is_some_and(|l| is_prompt_or_footer(l)) {
                 lines.pop();
@@ -103,12 +108,16 @@ fn is_rule(line: &str) -> bool {
     line.chars().count() >= 8 && line.starts_with(['─', '━', '═', '╭', '╰']) && line.chars().all(|c| "─━═╭╮╰╯│┃ ".contains(c))
 }
 
+/// Whether `line` is an input prompt: `>`, `›` or `❯` first, or inside a box's sides.
+fn is_prompt(line: &str) -> bool {
+    let line = line.trim().trim_start_matches(['│', '┃']).trim_start();
+    line.starts_with(['>', '›', '❯'])
+}
+
 /// Whether `line` is Codex's prompt or footer, or blank space among them.
 fn is_prompt_or_footer(line: &str) -> bool {
-    let line = line.trim();
-    line.is_empty()
-        || line.starts_with(['›', '❯'])
-        || line.starts_with("> ")
+    line.trim().is_empty()
+        || is_prompt(line)
         || ["for shortcuts", "context left", "bypass permissions", "esc to interrupt"].iter().any(|mark| line.contains(mark))
 }
 
@@ -294,6 +303,12 @@ mod tests {
         assert_eq!(last_lines("worked\n\n› Ask Codex\n\n  100% context left", 15), "worked");
         assert_eq!(last_lines("a\nb\nc", 2), "b\nc");
         assert_eq!(last_lines("", 15), "");
+        // A rule in the output above the input box stays.
+        let table = "done:\n──────────\nrow 1\n──────────\nok\n──────────\n>\n──────────\n  ? for shortcuts";
+        assert_eq!(last_lines(table, 15), "done:\n──────────\nrow 1\n──────────\nok");
+        // A boxed prompt, and a bare `>`.
+        assert_eq!(last_lines("out\n╭────────╮\n│ > hi   │\n╰────────╯", 15), "out");
+        assert_eq!(last_lines("out\n>", 15), "out");
     }
 
     #[test]

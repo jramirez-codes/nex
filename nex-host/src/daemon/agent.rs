@@ -360,18 +360,11 @@ impl Agent {
         }
         let Inner { screen, client, .. } = &mut *inner;
         screen.parser.advance(&mut screen.term, bytes);
-        if let Some(c) = client {
-            // Output was dropped: the whole screen (these bytes included) makes up for it.
-            let out = if c.tx.take_stale() {
-                let title = self.meta.locked().title.clone();
-                redraw::screen(&screen.term, title.as_deref())
-            } else {
-                bytes.to_vec()
-            };
-            if c.tx.send(Out::Bytes(out)).is_err() {
-                *client = None;
-                self.attached.store(false, Ordering::Relaxed);
-            }
+        if let Some(c) = client
+            && c.tx.send(Out::Bytes(bytes.to_vec())).is_err()
+        {
+            *client = None;
+            self.attached.store(false, Ordering::Relaxed);
         }
         self.last_output.store(now_ms(), Ordering::Relaxed);
     }
@@ -581,7 +574,7 @@ impl Agent {
     ///
     /// `ack` goes out under the same lock as the takeover, so once a pane has its reply it
     /// is the one attached: a pane attaching after it takes over from it, never the reverse.
-    pub fn attach(&self, tx: &pty::Writer, ack: Vec<u8>, token: u64, cols: u16, rows: u16) -> Option<u64> {
+    pub fn attach(self: &Arc<Self>, tx: &pty::Writer, ack: Vec<u8>, token: u64, cols: u16, rows: u16) -> Option<u64> {
         let mut inner = self.inner.locked();
         if inner.exit.is_some() || inner.phase != Phase::Awake {
             return None;
@@ -594,10 +587,26 @@ impl Agent {
         self.resize_locked(&mut inner, cols, rows);
         let title = self.meta.locked().title.clone();
         let _ = tx.send(Out::Bytes(redraw::screen(&inner.screen.term, title.as_deref())));
+        let me = Arc::downgrade(self);
+        tx.on_resync(move || me.upgrade()?.resync(token));
         inner.client = Some(Client { token, tx: tx.clone() });
         self.attached.store(true, Ordering::Relaxed);
         self.meta.locked().bell = false;
         Some(token)
+    }
+
+    /// What the pane attached with `token` is sent once it has caught up after its output was
+    /// dropped (see [`pty::Writer`]): modes reset (the dropped output may have turned some
+    /// off) and the scroll region, then the whole screen. `None` if it isn't attached any more.
+    fn resync(&self, token: u64) -> Option<Vec<u8>> {
+        let inner = self.inner.locked();
+        let c = inner.client.as_ref().filter(|c| c.token == token)?;
+        // Under the lock, so output queued after this goes out after it.
+        c.tx.caught_up();
+        let title = self.meta.locked().title.clone();
+        let mut out = format!("{}\x1b[r", proto::RESET_MODES).into_bytes();
+        out.extend(redraw::screen(&inner.screen.term, title.as_deref()));
+        Some(out)
     }
 
     /// Let go of the pane attached with `token`, if it still is.

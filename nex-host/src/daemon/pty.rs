@@ -8,8 +8,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 
 use nex_host::proto;
@@ -166,78 +166,96 @@ pub fn set_size(fd: i32, cols: u16, rows: u16) {
 /// How many chunks of output may wait for a pane before more are dropped.
 const WRITER_QUEUE: usize = 256;
 
+/// What a pane that fell behind is sent once it has caught up: its whole screen, from modes
+/// reset (the dropped output may have turned some off), or `None` if it isn't attached any
+/// more. It's built under the agent's lock and calls [`Writer::caught_up`] there, so output
+/// queued after it can't come before it.
+type Resync = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+
 /// The sending end of an attached pane's connection (see [`spawn_writer`]).
 #[derive(Clone)]
 pub struct Writer {
     tx: SyncSender<Out>,
+    /// Output was dropped: more is dropped until the resync goes out.
     stale: Arc<AtomicBool>,
-    /// How many chunks are queued and not yet written.
-    queued: Arc<AtomicUsize>,
     close: Arc<Mutex<Option<String>>>,
+    resync: Arc<Mutex<Option<Resync>>>,
 }
 
 impl Writer {
-    /// Queue `out` without ever blocking. Output that doesn't fit is dropped and the pane
-    /// marked stale (see [`Writer::take_stale`]); a `Close` that doesn't fit is sent once the
-    /// queue drains. Err: the connection is gone.
+    /// Queue `out` without ever blocking. Output that doesn't fit is dropped, and so is all
+    /// that follows until the queue has drained and the pane is sent its whole screen (see
+    /// [`Writer::on_resync`]); a `Close` that doesn't fit is sent once the queue drains.
+    /// Err: the connection is gone.
     pub fn send(&self, out: Out) -> Result<(), mpsc::SendError<Out>> {
-        // Stale: output is dropped until the redraw that replaces it goes out.
         if matches!(out, Out::Bytes(_)) && self.stale.load(Ordering::Relaxed) {
             return Ok(());
         }
-        self.queued.fetch_add(1, Ordering::Relaxed);
-        let sent = self.tx.try_send(out);
-        if sent.is_err() {
-            self.queued.fetch_sub(1, Ordering::Relaxed);
-        }
-        match sent {
+        match self.tx.try_send(out) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(Out::Bytes(_))) => {
-                self.stale.store(true, Ordering::Relaxed);
-                Ok(())
-            }
-            Err(TrySendError::Full(Out::Close(line))) => {
-                *self.close.locked() = Some(line);
+            Err(TrySendError::Full(out)) => {
+                match out {
+                    Out::Bytes(_) => self.stale.store(true, Ordering::Relaxed),
+                    Out::Close(line) => *self.close.locked() = Some(line),
+                }
                 // The queue may have drained since it was full, leaving the thread waiting:
                 // an empty chunk wakes it. If this doesn't fit, it has more to get through.
-                self.queued.fetch_add(1, Ordering::Relaxed);
-                if self.tx.try_send(Out::Bytes(Vec::new())).is_err() {
-                    self.queued.fetch_sub(1, Ordering::Relaxed);
-                }
+                let _ = self.tx.try_send(Out::Bytes(Vec::new()));
                 Ok(())
             }
             Err(TrySendError::Disconnected(o)) => Err(mpsc::SendError(o)),
         }
     }
 
-    /// Whether output was dropped and the queue has drained to half since (and clears it):
-    /// the caller sends a redraw of the whole screen instead of its next output. While the
-    /// pane is still behind, false, and [`Writer::send`] drops output, so no redraw is built
-    /// only to be dropped.
-    pub fn take_stale(&self) -> bool {
-        self.stale.load(Ordering::Relaxed) && self.queued.load(Ordering::Relaxed) <= WRITER_QUEUE / 2 && self.stale.swap(false, Ordering::Relaxed)
+    /// What to send the pane once it has caught up after falling behind (see [`Resync`]).
+    pub fn on_resync(&self, f: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static) {
+        *self.resync.locked() = Some(Arc::new(f));
+    }
+
+    /// The resync is being sent: output flows again.
+    pub fn caught_up(&self) {
+        self.stale.store(false, Ordering::Relaxed);
     }
 }
 
-/// The connection to an attached pane: sends what [`crate::daemon::agent::Agent`] queues for it, in order, so a
-/// slow network never holds up reading the agent's output. At most [`WRITER_QUEUE`] chunks
-/// wait for it: more output is dropped, and once there's room again the whole screen is
-/// redrawn in its place, so a stalled pane doesn't make the daemon buffer without limit.
+/// The connection to an attached pane: sends what [`crate::daemon::agent::Agent`] queues for
+/// it, in order, so a slow network never holds up reading the agent's output. At most
+/// [`WRITER_QUEUE`] chunks wait for it: more output is dropped, and as soon as the queue has
+/// drained the pane is sent its whole screen in place of what was dropped, so a stalled pane
+/// doesn't make the daemon buffer without limit.
 pub fn spawn_writer(mut stream: UnixStream) -> Writer {
     let (tx, rx) = mpsc::sync_channel::<Out>(WRITER_QUEUE);
-    let close = Arc::new(Mutex::new(None::<String>));
-    let pending = close.clone();
-    let queued = Arc::new(AtomicUsize::new(0));
-    let left = queued.clone();
+    let w = Writer { tx, stale: Arc::new(AtomicBool::new(false)), close: Arc::new(Mutex::new(None)), resync: Arc::new(Mutex::new(None)) };
+    let (stale, close, resync) = (w.stale.clone(), w.close.clone(), w.resync.clone());
     std::thread::spawn(move || {
         loop {
-            // With a `Close` waiting, take only what's already queued; otherwise wait for more.
-            let next = if pending.locked().is_some() { rx.try_recv().ok() } else { rx.recv().ok() };
-            // Nothing left (or every sender is gone): the waiting `Close`, if any, is next.
-            if next.is_some() {
-                left.fetch_sub(1, Ordering::Relaxed);
-            }
-            let Some(out) = next.or_else(|| pending.locked().take().map(Out::Close)) else { break };
+            let out = match rx.try_recv() {
+                Ok(out) => out,
+                Err(TryRecvError::Empty) if stale.load(Ordering::Relaxed) => {
+                    // Caught up after falling behind: the whole screen, in place of what was dropped.
+                    let f = resync.locked().clone();
+                    match f.and_then(|f| f()) {
+                        Some(screen) => {
+                            if stream.write_all(&screen).is_err() {
+                                break;
+                            }
+                        }
+                        None => stale.store(false, Ordering::Relaxed),
+                    }
+                    continue;
+                }
+                Err(TryRecvError::Empty) => match close.locked().take() {
+                    Some(line) => Out::Close(line),
+                    None => match rx.recv() {
+                        Ok(out) => out,
+                        Err(_) => break,
+                    },
+                },
+                Err(TryRecvError::Disconnected) => match close.locked().take() {
+                    Some(line) => Out::Close(line),
+                    None => break,
+                },
+            };
             match out {
                 Out::Bytes(b) => {
                     if stream.write_all(&b).is_err() {
@@ -251,10 +269,10 @@ pub fn spawn_writer(mut stream: UnixStream) -> Writer {
             }
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
-        // Nothing waits any more: a stale pane's next send (its redraw) then finds it gone.
-        left.store(0, Ordering::Relaxed);
+        // Gone: the next send finds out, instead of being dropped as stale.
+        stale.store(false, Ordering::Relaxed);
     });
-    Writer { tx, stale: Arc::new(AtomicBool::new(false)), queued, close }
+    w
 }
 
 /// The foreground job on `pty` when it isn't `shell` itself (someone ran a program at the
@@ -326,25 +344,31 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_pane_never_blocks_and_is_redrawn_once_it_catches_up() {
+    fn a_stalled_pane_is_resynced_as_soon_as_it_drains() {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         let tx = spawn_writer(stream);
-        flood(&tx);
-        assert!(!tx.take_stale(), "still behind: no redraw yet");
-        // The pane reads again: once the queue has drained, one redraw is due.
-        peer.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut buf = vec![0; 1 << 20];
-            while peer.read(&mut buf).is_ok_and(|n| n > 0) {}
+        let me = tx.clone();
+        tx.on_resync(move || {
+            me.caught_up();
+            Some(b"SCREEN".to_vec())
         });
-        let start = Instant::now();
-        while !tx.take_stale() {
-            assert!(start.elapsed() < Duration::from_secs(10), "never caught up");
-            std::thread::sleep(Duration::from_millis(5));
+        flood(&tx);
+        // Dropped while it's behind.
+        assert!(tx.send(Out::Bytes(b"lost".to_vec())).is_ok());
+        // The pane reads again; the agent sends nothing more, and still the screen comes.
+        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; 1 << 20];
+        while !got.ends_with(b"SCREEN") {
+            let n = peer.read(&mut buf).expect("the resync");
+            assert!(n > 0, "closed early");
+            got.extend_from_slice(&buf[..n]);
         }
-        assert!(!tx.take_stale(), "one redraw");
-        drop(tx);
-        reader.join().unwrap();
+        assert!(!got.windows(4).any(|w| w == b"lost"));
+        // Output flows again, after it.
+        tx.send(Out::Bytes(b"next".to_vec())).unwrap();
+        let n = peer.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"next");
     }
 
     #[test]
@@ -371,11 +395,10 @@ mod tests {
         flood(&tx);
         drop(peer);
         let start = Instant::now();
-        while !tx.take_stale() {
+        while tx.send(Out::Bytes(vec![0; 10])).is_ok() {
             assert!(start.elapsed() < Duration::from_secs(5), "never noticed");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(tx.send(Out::Bytes(b"redraw".to_vec())).is_err());
     }
 
     #[test]
