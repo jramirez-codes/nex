@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use nex_host::proto;
 
@@ -25,6 +26,9 @@ pub(super) struct State {
     /// A newer nex-host is installed and this one is on its way out (see `retire.rs`): set
     /// under the `agents` lock, after which nothing is started.
     retiring: AtomicBool,
+    /// The session list as `watch` sends it (one JSON line, without the newline), and when it
+    /// was made: every watcher shares it (see [`State::sessions_line`]).
+    snapshot: Mutex<Option<(Instant, Arc<str>)>>,
 }
 
 impl State {
@@ -41,6 +45,7 @@ impl State {
             broker,
             pending: Mutex::new(Vec::new()),
             retiring: AtomicBool::new(false),
+            snapshot: Mutex::new(None),
         }
     }
 
@@ -77,11 +82,29 @@ impl State {
         self.agents.locked().values().map(|a| Peer { id: a.id.clone(), name: a.name.clone(), parent: a.parent.clone(), exited: a.exited() }).collect()
     }
 
+    /// Every agent's session, oldest first. The agents lock is let go before they're built:
+    /// building one reads files and the screen.
     pub(super) fn sessions(&self) -> Vec<proto::Session> {
+        let agents: Vec<Arc<Agent>> = self.agents.locked().values().cloned().collect();
         let now = now_ms();
-        let mut list: Vec<_> = self.agents.locked().values().map(|a| a.session(now)).collect();
+        let mut list: Vec<_> = agents.iter().map(|a| a.session(now)).collect();
         list.sort_by_key(|s| s.started);
         list
+    }
+
+    /// [`State::sessions`] as the line `watch` sends, made at most once per `max_age` however
+    /// many connections watch: one made more recently is shared.
+    pub(super) fn sessions_line(&self, max_age: Duration) -> io::Result<Arc<str>> {
+        // Held while building: watchers arriving meanwhile wait for this one.
+        let mut snapshot = self.snapshot.locked();
+        if let Some((at, line)) = snapshot.as_ref()
+            && at.elapsed() < max_age
+        {
+            return Ok(line.clone());
+        }
+        let line: Arc<str> = serde_json::to_string(&proto::Response::sessions(self.sessions())).map_err(io::Error::other)?.into();
+        *snapshot = Some((Instant::now(), line.clone()));
+        Ok(line)
     }
 
     /// Start an agent as `id` with `start`, unless the daemon is retiring. The agents stay
@@ -176,6 +199,11 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::testing::{kill_all, start, state as shared_state};
+
+    fn line_of(state: &State) -> String {
+        serde_json::to_string(&proto::Response::sessions(state.sessions())).unwrap()
+    }
 
     #[test]
     fn what_could_not_be_typed_in_goes_back_ahead_of_newer() {
@@ -199,6 +227,65 @@ mod tests {
         let e = state.start("a1".into(), || unreachable!("nothing starts once retiring")).unwrap_err();
         assert_eq!(e.to_string(), proto::RESTARTING);
         assert!(!state.has_agents());
+    }
+
+    #[test]
+    fn sessions_come_oldest_first() {
+        let state = shared_state();
+        start(&state, "a1", "one", &["sleep", "30"], None);
+        std::thread::sleep(Duration::from_millis(5));
+        start(&state, "a2", "two", &["sleep", "30"], None);
+        let ids: Vec<_> = state.sessions().into_iter().map(|s| s.id).collect();
+        kill_all(&state);
+        assert_eq!(ids, ["a1", "a2"]);
+    }
+
+    #[test]
+    fn watchers_share_one_line() {
+        let state = State::in_memory();
+        let minute = Duration::from_secs(60);
+        let (a, b) = (state.sessions_line(minute).unwrap(), state.sessions_line(minute).unwrap());
+        assert!(Arc::ptr_eq(&a, &b));
+        let (c, d) = (state.sessions_line(Duration::ZERO).unwrap(), state.sessions_line(Duration::ZERO).unwrap());
+        assert!(!Arc::ptr_eq(&c, &d));
+        assert_eq!(c, d);
+        assert_eq!(*c, *line_of(&state));
+    }
+
+    #[test]
+    fn a_new_agent_shows_once_the_line_is_old() {
+        let state = shared_state();
+        let minute = Duration::from_secs(60);
+        let empty = state.sessions_line(minute).unwrap();
+        start(&state, "a1", "one", &["sleep", "30"], None);
+        let shared = state.sessions_line(minute).unwrap();
+        let fresh = state.sessions_line(Duration::ZERO).unwrap();
+        kill_all(&state);
+        assert_eq!(shared, empty);
+        assert!(!shared.contains("\"a1\""));
+        assert!(fresh.contains("\"a1\""));
+    }
+
+    #[test]
+    fn sessions_dont_hold_the_agents_lock() {
+        let state = shared_state();
+        let a = start(&state, "a1", "one", &["sleep", "30"], None);
+        // Hold its probe, so building its session blocks while `sessions()` runs.
+        let probe = a.probe.locked();
+        let other = state.clone();
+        let lister = std::thread::spawn(move || other.sessions().len());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!lister.is_finished(), "the lister is waiting on the probe");
+        // Meanwhile the agents can be looked at: the lister doesn't hold them.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let looker = state.clone();
+        std::thread::spawn(move || tx.send(looker.get("a1").is_some()));
+        let seen = rx.recv_timeout(Duration::from_secs(2));
+        drop(probe);
+        let listed = lister.join();
+        kill_all(&state);
+        assert_eq!(seen, Ok(true), "the agents were locked while a session was built");
+        assert_eq!(listed.expect("listing finished"), 1);
     }
 
     #[test]
