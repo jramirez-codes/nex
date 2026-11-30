@@ -169,6 +169,16 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
             write_summary(out, &stats)?;
         }
         Command::Serve { root, db } => {
+            // Outside any repository, with no --root, the "repository" would be the whole
+            // current directory (a home directory, say): serve, but refuse every tool call.
+            if root.is_none() && db.is_none() && git_toplevel().is_none() {
+                let cwd = std::fs::canonicalize(".")?;
+                writeln!(err, "nex-context: {} is not in a git repository; tools are off (pass --root DIR)", cwd.display())?;
+                let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(&cwd)?));
+                ctx.call_error = Some(not_a_repository(&cwd));
+                mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout().lock())?;
+                return Ok(ExitCode::SUCCESS);
+            }
             // Answer `initialize` at once: the index is brought up to date on the first tool
             // call, and a failure there is that call's error, not the end of the server.
             let (_, store) = open(root.as_deref(), db)?;
@@ -202,7 +212,12 @@ fn resolve_root(root: Option<&Path>) -> std::io::Result<PathBuf> {
     if let Some(root) = root {
         return std::fs::canonicalize(root);
     }
-    let toplevel = std::process::Command::new("git")
+    std::fs::canonicalize(git_toplevel().unwrap_or_else(|| PathBuf::from(".")))
+}
+
+/// The git work tree the current directory is in, if any.
+fn git_toplevel() -> Option<PathBuf> {
+    std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(std::process::Stdio::null())
         .output()
@@ -210,8 +225,16 @@ fn resolve_root(root: Option<&Path>) -> std::io::Result<PathBuf> {
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|s| s.trim_end_matches(['\n', '\r']).to_string())
-        .filter(|s| !s.is_empty());
-    std::fs::canonicalize(toplevel.as_deref().unwrap_or("."))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// What every tool call answers when `serve` runs outside any repository.
+fn not_a_repository(cwd: &Path) -> String {
+    format!(
+        "nex-context is not serving any repository: {} is not in a git work tree. Read files directly, or start nex-context with --root DIR.",
+        cwd.display()
+    )
 }
 
 /// The repository (see [`resolve_root`]) and its index: at `db`, or the default place under it.

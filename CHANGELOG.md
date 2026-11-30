@@ -14,8 +14,10 @@ All notable changes to nex are documented here. The format follows
   `.gitignore`, in parallel, and incrementally: unchanged files are skipped by content hash) in
   `.nex-context/index.db`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
   `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
-  `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
-  a savings dashboard follow.
+  `limit`, `max_tokens` and `cursor`. Files edited, created or deleted while it serves are
+  brought up to date as soon as a tool reads or lists them, and outside any git repository it
+  indexes nothing. More languages, retrieval tools, a compact wire format and a savings
+  dashboard follow.
 
 - Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
   is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept

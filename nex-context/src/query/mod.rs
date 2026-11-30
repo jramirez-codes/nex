@@ -29,13 +29,21 @@ use crate::savings::Tokenizer;
 use crate::store::Store;
 use crate::{Error, Result};
 
-/// The contents of indexed file `file`, if they are still what was indexed; `Error::Stale` when
-/// the file changed or is gone, `NotFound` when it isn't in the index. Queries that read source
-/// or report spans call this, so they never slice a file at offsets from an older version.
+/// Where repository-relative `file` is on disk.
+pub fn disk_path(store: &dyn Store, file: &str) -> std::path::PathBuf {
+    file.split('/').fold(store.root().to_path_buf(), |p, part| p.join(part))
+}
+
+/// The contents of indexed file `file`, if they are still what was indexed. `Error::Stale` when
+/// the file changed or is gone, or isn't indexed but is on disk (created since); `NotFound` when
+/// it is neither indexed nor on disk. Queries that read source or report spans call this, so
+/// they never slice a file at offsets from an older version.
 pub fn read_indexed(store: &dyn Store, file: &str) -> Result<Vec<u8>> {
-    let record = store.file(file)?.ok_or_else(|| Error::NotFound(format!("file {file} is not indexed")))?;
-    let path = file.split('/').fold(store.root().to_path_buf(), |p, part| p.join(part));
-    let stale = || Error::Stale { file: file.to_string() };
+    let path = disk_path(store, file);
+    let stale = || Error::Stale { files: vec![file.to_string()] };
+    let Some(record) = store.file(file)? else {
+        return Err(if path.is_file() { stale() } else { Error::NotFound(format!("file {file} is not indexed")) });
+    };
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(stale()),

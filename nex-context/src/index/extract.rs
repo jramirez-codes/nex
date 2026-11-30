@@ -50,6 +50,29 @@ pub fn extract(rel: &str, src: &[u8], lang: &dyn Language) -> Result<FileIndex> 
     extract_with_query(rel, src, lang, &query)
 }
 
+/// The name a definition is known by, from its `@name` capture. Usually that is already a bare
+/// identifier; for a type standing in as a name (Rust's `impl … for &'a mut crate::x::Foo<T>`)
+/// it is the type's own name, `Foo`: generics, references, lifetimes, `mut`/`dyn` and the path
+/// are cut.
+pub fn definition_name(text: &str) -> String {
+    let mut s = text.split('<').next().unwrap_or_default().trim();
+    loop {
+        let before = s;
+        s = s.trim_start_matches('&').trim_start();
+        if let Some(rest) = s.strip_prefix('\'') {
+            // A lifetime: `'a `.
+            s = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').trim_start();
+        }
+        for word in ["mut ", "dyn ", "impl "] {
+            s = s.strip_prefix(word).unwrap_or(s).trim_start();
+        }
+        if s == before {
+            break;
+        }
+    }
+    s.rsplit("::").next().unwrap_or(s).trim().to_string()
+}
+
 /// A definition capture, before it is nested into its scopes.
 struct Definition {
     kind: NodeKind,
@@ -120,7 +143,7 @@ fn captures(tree: &tree_sitter::Tree, src: &[u8], lang: &dyn Language, query: &t
             name_ranges.insert(name.byte_range());
             let definition = Definition {
                 kind,
-                name: full.split('<').next().unwrap_or_default().trim().to_string(),
+                name: definition_name(&full),
                 name_bytes: name.byte_range(),
                 span: Span {
                     start_line: node.start_position().row as u32 + 1,
@@ -353,5 +376,31 @@ mod tests {
     fn the_record_carries_the_extractor_fingerprint() {
         let index = rust("src/a.rs", "fn f() {}\n");
         assert_eq!(index.file.unwrap().extractor, extractor_fingerprint(&crate::lang::rust::Rust));
+    }
+
+    #[test]
+    fn a_type_standing_in_as_a_name_is_cut_to_the_type() {
+        for (text, name) in [
+            ("Foo", "Foo"),
+            ("Foo<T>", "Foo"),
+            ("&'a Foo", "Foo"),
+            ("&'a mut Foo<'a, T>", "Foo"),
+            ("&mut Foo", "Foo"),
+            ("crate::x::Foo", "Foo"),
+            ("std::vec::Vec<crate::Bar>", "Vec"),
+            ("dyn Trait", "Trait"),
+            ("Box<dyn Trait>", "Box"),
+        ] {
+            assert_eq!(definition_name(text), name, "{text}");
+        }
+    }
+
+    #[test]
+    fn impls_of_references_and_paths_qualify_methods_by_the_type_name() {
+        let src =
+            "impl<'a> IntoIterator for &'a Foo {\n    fn into_iter(self) {}\n}\nimpl fmt::Display for crate::x::Bar {\n    fn fmt(&self) {}\n}\n";
+        let index = rust("src/a.rs", src);
+        assert_eq!(node(&index, "src/a.rs::Foo::into_iter").kind, NodeKind::Method);
+        assert_eq!(node(&index, "src/a.rs::Bar::fmt").kind, NodeKind::Method);
     }
 }

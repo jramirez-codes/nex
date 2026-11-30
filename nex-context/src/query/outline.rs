@@ -1,10 +1,10 @@
 //! The repository outline: its files, each with its symbol count and top-level symbols.
 
-use crate::Result;
 use crate::model::{FileRecord, Node};
-use crate::query::{Budget, Page, Paged};
+use crate::query::{Budget, Page, Paged, disk_path};
 use crate::savings::Tokenizer;
 use crate::store::Store;
+use crate::{Error, Result};
 
 /// One file in the outline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,17 @@ pub fn outline(store: &dyn Store, tokenizer: &dyn Tokenizer, prefix: Option<&str
     // One more than the page holds, to learn whether anything is left.
     let files = store.files(prefix, offset, page.limit.saturating_add(1))?;
     let total = files.len();
+    // Files gone from disk (or resized) since they were indexed: reported, so the dispatcher
+    // drops or updates them and the outline never lists a file that isn't there.
+    let stale: Vec<String> = files
+        .iter()
+        .take(page.limit)
+        .filter(|f| std::fs::metadata(disk_path(store, &f.path)).map_or(true, |m| !m.is_file() || m.len() != f.bytes))
+        .map(|f| f.path.clone())
+        .collect();
+    if !stale.is_empty() {
+        return Err(Error::Stale { files: stale });
+    }
     let mut budget = Budget::new(tokenizer, page.max_tokens);
     let mut items = Vec::new();
     let mut truncated = false;

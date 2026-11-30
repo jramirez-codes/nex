@@ -67,6 +67,9 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
         Ok(encoder) => encoder,
         Err(message) => return Ok(tool_result(message, true)),
     };
+    if let Some(why) = &ctx.call_error {
+        return Ok(tool_result(why.clone(), true));
+    }
     if ctx.index_pending {
         let root = ctx.store.root().to_path_buf();
         match crate::index::index_repo(&root, ctx.store.as_mut(), &ctx.langs) {
@@ -86,17 +89,30 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
     })
 }
 
-/// Run `tool`. When it finds a file changed since it was indexed, bring that file up to date and
-/// run it once more, so spans always come from the file as it is now.
+/// At most this many refreshes for one call (each one brings every file it reported up to date).
+const MAX_REFRESHES: usize = 8;
+
+/// Run `tool`. While it finds files changed, created or deleted since they were indexed, bring
+/// those files up to date and run it again, so answers always come from the files as they are
+/// now. A file still stale after it was refreshed (one no language indexes, or one being
+/// rewritten as we go) ends the loop with an error naming it.
 fn run_fresh(ctx: &mut Ctx, tool: &dyn Tool, arguments: Value) -> crate::Result<ToolResult> {
-    match tool.run(ctx, arguments.clone()) {
-        Err(crate::Error::Stale { file }) => {
-            let root = ctx.store.root().to_path_buf();
-            crate::index::update_files(&root, ctx.store.as_mut(), &ctx.langs, &[file])?;
-            tool.run(ctx, arguments)
+    let mut refreshed: Vec<String> = Vec::new();
+    for _ in 0..MAX_REFRESHES {
+        match tool.run(ctx, arguments.clone()) {
+            Err(crate::Error::Stale { files }) => {
+                let new: Vec<String> = files.iter().filter(|f| !refreshed.contains(f)).cloned().collect();
+                if new.is_empty() {
+                    return Err(crate::Error::NotFound(format!("{} could not be indexed (not a supported source file?)", files.join(", "))));
+                }
+                let root = ctx.store.root().to_path_buf();
+                crate::index::update_files(&root, ctx.store.as_mut(), &ctx.langs, &new)?;
+                refreshed.extend(new);
+            }
+            other => return other,
         }
-        other => other,
     }
+    Err(crate::Error::NotFound(format!("files kept changing while being indexed: {}", refreshed.join(", "))))
 }
 
 /// The encoder the `format` argument names.
@@ -390,5 +406,79 @@ pub(crate) mod tests {
         let gone = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha"}));
         assert_eq!(gone["isError"], true);
         assert!(text(&gone).contains("no symbol named alpha"), "{gone}");
+    }
+
+    fn indexed(files: &[(&str, &str)]) -> (tempfile::TempDir, Ctx) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, src) in files {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, src).unwrap();
+        }
+        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        crate::index::index_repo(dir.path(), ctx.store.as_mut(), &Languages::all()).unwrap();
+        (dir, ctx)
+    }
+
+    #[test]
+    fn matches_in_several_edited_files_are_all_refreshed() {
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn go() -> u8 {\n    1\n}\n"), ("b.rs", "pub fn go() -> u8 {\n    2\n}\n")]);
+        for (path, n) in [("a.rs", 10), ("b.rs", 20)] {
+            std::fs::write(dir.path().join(path), format!("// moved\npub fn go() -> u8 {{\n    {n}\n}}\n")).unwrap();
+        }
+        let found = call_on(&mut ctx, &Registry::all(), "get_symbol_source", json!({"name": "go"}));
+        assert_eq!(found["isError"], false, "{found}");
+        let body: Value = serde_json::from_str(&text(&found)).unwrap();
+        let texts: Vec<_> = body["blocks"].as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(texts, ["pub fn go() -> u8 {\n    10\n}", "pub fn go() -> u8 {\n    20\n}"]);
+    }
+
+    #[test]
+    fn files_created_or_deleted_mid_session_are_picked_up() {
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn a() {}\n"), ("b.rs", "pub fn b() {}\n")]);
+        let registry = Registry::all();
+        std::fs::write(dir.path().join("new.rs"), "pub fn fresh() {}\n").unwrap();
+        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": "new.rs"}));
+        assert_eq!(summary["isError"], false, "{summary}");
+        assert!(text(&summary).contains("pub fn fresh()"), "{summary}");
+        let source = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "fresh", "file": "new.rs"}));
+        assert_eq!(source["isError"], false, "{source}");
+
+        std::fs::remove_file(dir.path().join("b.rs")).unwrap();
+        let outline = call_on(&mut ctx, &registry, "get_repo_outline", json!({}));
+        assert_eq!(outline["isError"], false, "{outline}");
+        let body: Value = serde_json::from_str(&text(&outline)).unwrap();
+        let paths: Vec<_> = body["blocks"][0]["rows"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(paths, ["a.rs", "new.rs"]);
+    }
+
+    #[test]
+    fn a_file_on_disk_no_language_indexes_ends_with_an_error_not_a_loop() {
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn a() {}\n")]);
+        std::fs::write(dir.path().join("README.md"), "# hi\n").unwrap();
+        let summary = call_on(&mut ctx, &Registry::all(), "get_file_summary", json!({"file": "README.md"}));
+        assert_eq!(summary["isError"], true);
+        assert!(text(&summary).contains("README.md could not be indexed"), "{summary}");
+    }
+
+    #[test]
+    fn absolute_paths_inside_the_repository_are_found() {
+        let (dir, mut ctx) = indexed(&[("src/a.rs", "pub fn a() {}\n"), ("src/b.rs", "pub fn a() {}\n")]);
+        let registry = Registry::all();
+        let abs = dir.path().join("src").join("a.rs").to_str().unwrap().to_string();
+        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": abs}));
+        assert_eq!(summary["isError"], false, "{summary}");
+        let source = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "a", "file": abs}));
+        let body: Value = serde_json::from_str(&text(&source)).unwrap();
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 1, "{source}");
+    }
+
+    #[test]
+    fn a_call_error_refuses_every_tool_call() {
+        let mut ctx = ctx();
+        ctx.call_error = Some("not serving any repository".into());
+        let result = call_on(&mut ctx, &Registry::all(), "get_repo_outline", json!({}));
+        assert_eq!(result["isError"], true);
+        assert_eq!(text(&result), "not serving any repository");
     }
 }
