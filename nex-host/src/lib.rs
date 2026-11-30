@@ -12,6 +12,7 @@
 //!   paths.rs      where nex-host keeps its socket and lock (~/.nex/run)
 //!   util.rs       small helpers for both sides: a lock a panicked thread left poisoned, the
 //!                 clock, shell quoting, durations, a file's first line, the home folder
+//!   testing.rs    what the tests share (lib, daemon and end-to-end): waiting, temp folders, messages
 //!
 //!   main.rs       the `nex-host` program: its subcommands (the modules below are its own)
 //!   daemon/       the background process that owns the agents:
@@ -37,5 +38,7 @@ pub mod clis;
 pub mod paths;
 pub mod proto;
 pub mod subagents;
+#[doc(hidden)]
+pub mod testing;
 pub mod transcript;
 pub mod util;

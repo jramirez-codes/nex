@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use nex_host::proto::{self, Request, Response, Session};
+pub use nex_host::testing::wait_for;
+
+/// How long an end-to-end test waits for something: eight seconds.
+pub const EVENTUALLY: Duration = Duration::from_secs(8);
 
 pub struct Host {
     pub home: PathBuf,
@@ -111,13 +115,5 @@ impl Pane {
 
     pub fn type_keys(&mut self, keys: &str) {
         self.stream.write_all(&proto::frame(proto::FRAME_INPUT, keys.as_bytes())).unwrap();
-    }
-}
-
-pub fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !ok() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(100));
     }
 }

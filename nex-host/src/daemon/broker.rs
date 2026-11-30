@@ -275,6 +275,8 @@ fn record(m: &Message) {
 mod tests {
     use std::sync::Arc;
 
+    use nex_host::testing::msg;
+
     use super::*;
 
     fn peer(id: &str, name: &str, parent: Option<&str>) -> Peer {
@@ -320,22 +322,6 @@ mod tests {
         assert_eq!(lookup(&p, None, "reviewer"), None, "two of them");
         assert_eq!(lookup(&p, None, "bld1"), Some("bld1".into()));
         assert_eq!(lookup(&p, None, "nobody"), None);
-    }
-
-    fn msg(id: &str, from: &str, to: &str, kind: MessageKind) -> Message {
-        Message {
-            id: id.into(),
-            from: from.into(),
-            from_name: from.into(),
-            to: to.into(),
-            to_name: to.into(),
-            kind,
-            payload: nex_host::proto::Payload::default(),
-            re: None,
-            more: None,
-            more_lines: None,
-            sent: 0,
-        }
     }
 
     fn broker() -> Broker {

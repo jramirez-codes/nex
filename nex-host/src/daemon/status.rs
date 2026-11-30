@@ -139,7 +139,7 @@ mod tests {
     use super::*;
     use crate::daemon::agent::Spec;
     use crate::daemon::lifecycle::launch;
-    use crate::daemon::testing::{env, kill_all, start, state, wait_for};
+    use crate::daemon::testing::{WAIT, env, kill_all, start, state, wait_for};
 
     #[test]
     fn sees_claude_start_up_dialogs() {
@@ -194,7 +194,7 @@ mod tests {
         let state = state();
         let a = start(&state, "a1", "x", &["sh", "-c", "sleep 0.2; exit 3"], None);
         a.session(now_ms());
-        wait_for("it to exit", || a.exited());
+        wait_for("it to exit", WAIT, || a.exited());
         let s = a.session(now_ms());
         assert_eq!(s.exit, Some(3));
         assert_eq!(s.status, Status::Exited);
@@ -207,7 +207,7 @@ mod tests {
         let a = start(&state, "a1", "x", &["sleep", "30"], None);
         assert!(!a.exited());
         a.kill();
-        wait_for("it to be killed", || a.exited());
+        wait_for("it to be killed", WAIT, || a.exited());
         assert!(a.session(now_ms()).exit.is_some());
         kill_all(&state);
     }
@@ -234,14 +234,14 @@ mod tests {
             state.get(id).expect("it's on the list")
         };
         let asking = claude("a1", clis::CLAUDE.dialog_marks()[0]);
-        wait_for("its dialog to be seen", || asking.session(now_ms()).status == Status::NeedsYou);
+        wait_for("its dialog to be seen", WAIT, || asking.session(now_ms()).status == Status::NeedsYou);
 
         // Probed while it showed something else, the dialog it draws next is seen at once,
         // however fresh the probe.
         let late = claude("a3", &format!("ready\\n'; sleep 1.5; printf '{}", clis::CLAUDE.dialog_marks()[0]));
-        wait_for("it to be ready", || late.text(DIALOG_LINES).contains("ready"));
+        wait_for("it to be ready", WAIT, || late.text(DIALOG_LINES).contains("ready"));
         assert_ne!(late.session(now_ms()).status, Status::NeedsYou);
-        wait_for("its dialog", || {
+        wait_for("its dialog", WAIT, || {
             late.probe.locked().as_mut().expect("it has been probed").at = Instant::now();
             late.text(DIALOG_LINES).contains(clis::CLAUDE.dialog_marks()[0])
         });
@@ -250,7 +250,7 @@ mod tests {
 
         let started = Instant::now();
         let ready = claude("a2", "ready");
-        wait_for("it to be ready", || {
+        wait_for("it to be ready", WAIT, || {
             assert_ne!(ready.session(now_ms()).status, Status::NeedsYou);
             ready.text(DIALOG_LINES).contains("ready") && started.elapsed() > Duration::from_millis(300)
         });

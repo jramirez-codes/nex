@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use common::{Host, eventually};
+use common::{EVENTUALLY, Host, wait_for};
 use nex_host::proto::{self, Request, Response, Status};
 
 #[test]
@@ -30,11 +30,11 @@ fn an_agent_outlives_its_pane_and_redraws_when_reattached() {
     let mut pane = h.attach(&id);
     pane.type_keys("hello from the pane\r");
     pane.wait_for("hello from the pane");
-    eventually("attached", || h.session(&id).is_some_and(|s| s.attached));
+    wait_for("attached", EVENTUALLY, || h.session(&id).is_some_and(|s| s.attached));
 
     // Close the pane: the agent keeps running.
     drop(pane);
-    eventually("detached", || h.session(&id).is_some_and(|s| !s.attached));
+    wait_for("detached", EVENTUALLY, || h.session(&id).is_some_and(|s| !s.attached));
     assert_eq!(h.session(&id).unwrap().status, Status::Idle);
 
     // Another pane sees what was on the screen.
@@ -59,7 +59,7 @@ fn attaching_elsewhere_lets_the_first_pane_go() {
 fn an_agent_that_ends_is_listed_as_exited_until_forgotten() {
     let h = Host::new();
     let id = h.launch(&["sh", "-c", "printf 'done\\n'; exit 3"]);
-    eventually("exit", || h.session(&id).is_some_and(|s| s.exit == Some(3)));
+    wait_for("exit", EVENTUALLY, || h.session(&id).is_some_and(|s| s.exit == Some(3)));
     assert_eq!(h.session(&id).unwrap().status, Status::Exited);
     h.run(&["forget", &id]);
     assert!(h.session(&id).is_none());
@@ -72,7 +72,7 @@ fn kill_ends_an_agent_and_forgets_it() {
     let mut pane = h.attach(&id);
     h.run(&["kill", &id]);
     pane.wait_for("exited");
-    eventually("forgotten", || h.session(&id).is_none());
+    wait_for("forgotten", EVENTUALLY, || h.session(&id).is_none());
 }
 
 #[test]
