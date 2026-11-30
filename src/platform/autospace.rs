@@ -9,7 +9,6 @@
 
 /// The word the keyboard is composing, and whether it was glided.
 #[derive(Debug, Default)]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct AutoSpace {
     /// What the keyboard has typed of the word so far (after its takebacks).
     word: String,
@@ -20,7 +19,6 @@ pub struct AutoSpace {
     spaced: bool,
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl AutoSpace {
     pub const fn new() -> Self {
         Self { word: String::new(), glided: false, spaced: false }

@@ -45,6 +45,11 @@ use rayon::prelude::*;
 use crate::lang::{FileSet, Language, Languages, go};
 use crate::model::{Edge, EdgeKind, Import, Node, NodeKey, NodeKind, RawRef};
 
+/// Bump when resolution changes (which edges a reference makes, or their confidence): the
+/// snapshot records the version its edges were resolved by, and edges from another version
+/// are all resolved again, since an incremental resolve would keep the old ones it didn't touch.
+pub const RESOLVER_VERSION: u32 = 1;
+
 /// Found through one of the file's imports, or a path naming the module file.
 pub const CONFIDENCE_IMPORT: f32 = 1.0;
 /// The qualifier and name match a node's qualified name exactly (`Parser::new`), nothing

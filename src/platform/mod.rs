@@ -13,8 +13,9 @@
 //!   no_dnd.rs     drag-and-drop stub for OSes where winit already handles it
 //!   no_watch.rs   folder-watching stub (explorers re-read their folder every few seconds)
 //!   winit_app.rs  eframe's winit app on nex's own event loop, noting paste keys
-//!   glide.rs      the space typed after a glided (swiped) word ([`AutoSpace`], Android)
-//!   text_edit.rs  a text field's change as Backspaces and typing ([`edit_between`], iOS)
+//!   bundled.rs    the `nex-host` builds compiled into the phone apps ([`bundled_nex_host`])
+//!   autospace.rs  the space typed after a glided (swiped) word (`AutoSpace`, Android)
+//!   text_edit.rs  a text field's change as Backspaces and typing (`edit_between`, iOS)
 //!   linux/        mod.rs · proc.rs (/proc) · fonts.rs (fontconfig) · dnd/ (Wayland) · watch.rs (inotify)
 //!                 · file_manager/ (D-Bus FileManager1) · apps.rs (Open With, desktop entries)
 //!                 · clipboard.rs · memory.rs (glibc arenas, malloc_trim)
@@ -74,6 +75,7 @@
 //! |---|---|
 //! | `WinitApp` / `vsync(..)` | eframe on nex's own winit event loop (`winit_app.rs`) |
 //! | `paste_key_pressed(..)` / `take_paste_key()` | the paste shortcut, noted by `winit_app.rs` before egui sees it |
+//! | `bundled_nex_host(triple)` | the `nex-host` build compiled into the app (phones; `None` elsewhere), from `bundled.rs` |
 
 use std::path::PathBuf;
 
@@ -90,12 +92,17 @@ mod no_watch;
 mod winit_app;
 pub use winit_app::{WinitApp, vsync};
 
-mod glide;
-#[cfg_attr(not(target_os = "android"), allow(unused_imports))]
-pub use glide::AutoSpace;
+mod bundled;
+pub use bundled::bundled_nex_host;
 
+#[cfg(any(target_os = "android", test))]
+mod autospace;
+#[cfg(target_os = "android")]
+pub use autospace::AutoSpace;
+
+#[cfg(any(target_os = "ios", test))]
 mod text_edit;
-#[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
+#[cfg(target_os = "ios")]
 pub use text_edit::edit_between;
 
 #[cfg(target_os = "linux")]

@@ -13,9 +13,11 @@
 //!              the script started (or run to its end) there that exec, host and mic share
 //!   exec.rs    shell scripts run on the host, for Files and Changes panes opened from an
 //!              ssh pane
-//!   host.rs    nex-host on the host: installing it, watching the agents it keeps running there
-//!   mic.rs     the local microphone shared with the remote host, as its default mic
-//!   audio.rs   recording from this machine's default microphone (cpal), for mic.rs
+//!   host/      nex-host on the host: installing it (install.rs), watching the agents it keeps
+//!              running there (watch.rs)
+//!   mic/       the local microphone shared with the remote host, as its default mic: the
+//!              scripts run there (scripts.rs), and sharing it (share.rs)
+//!   audio.rs   recording from this machine's default microphone (cpal), for mic/
 //!   ssh/       nex's own ssh client, for hosts it connects to itself (the Android app,
 //!              `nex --remote`): no `ssh` program involved
 //! ```

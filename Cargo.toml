@@ -29,9 +29,9 @@ memmap2 = "0.9"
 cpal = "0.18.2"
 # The saved window layout (see src/session.rs) and the Wayland drag-and-drop relay.
 serde_json = { workspace = true }
-# gzipping nex-host on its way to a host (see src/remote/host.rs).
+# gzipping nex-host on its way to a host (see src/remote/host/install.rs).
 flate2 = "1"
-# What nex says to `nex-host`, its helper on ssh hosts (see nex-host/ and src/remote/host.rs):
+# What nex says to `nex-host`, its helper on ssh hosts (see nex-host/ and src/remote/host/):
 # only the protocol, not the program.
 nex-host = { path = "nex-host", default-features = false }
 # Syntax colors in the Changes pane (see src/git_diff/syntax.rs): syntect's parser with bat's
