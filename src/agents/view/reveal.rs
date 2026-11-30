@@ -9,13 +9,13 @@
 //! from `ui::glide`); the painters
 //! (`paint`) draw each line [`offset`] along.
 
-use crate::pane::PaneId;
+use crate::agents::model::AgentKey;
 
 /// What's held: a card (a team's header) or a helper's row in an open team.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Held {
-    Card(PaneId),
-    Row(PaneId),
+    Card(AgentKey),
+    Row(AgentKey),
 }
 
 /// A press and hold under way (see the module docs).

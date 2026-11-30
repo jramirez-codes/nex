@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::agents::model::{Agent, AgentKind, Counts, Status};
+use crate::agents::model::{Agent, AgentKey, AgentKind, Counts, Status};
 use crate::pane::PaneId;
 
 /// What the Agents tab's badge shows.
@@ -71,9 +71,9 @@ pub struct Notifier {
     /// The list's generation last time ([`crate::agents::model::Agents::generation`]).
     generation: Option<u64>,
     /// The agents that needed you last time.
-    needs_you: HashSet<PaneId>,
+    needs_you: HashSet<AgentKey>,
     /// Each pipeline's finishing line last time, if its run had finished.
-    finished: HashMap<PaneId, String>,
+    finished: HashMap<AgentKey, String>,
 }
 
 impl Notifier {
@@ -131,9 +131,9 @@ mod tests {
     use super::*;
     use crate::agents::model::{Source, Team};
 
-    fn agent(pane: PaneId, kind: AgentKind, status: Status, task: Option<&str>) -> Arc<Agent> {
+    fn agent(pane: u64, kind: AgentKind, status: Status, task: Option<&str>) -> Arc<Agent> {
         Arc::new(Agent {
-            pane,
+            pane: AgentKey::Pane(pane),
             tab: Some(0),
             kind,
             name: format!("agent {pane}"),
@@ -148,11 +148,11 @@ mod tests {
         })
     }
 
-    fn claude(pane: PaneId, status: Status) -> Arc<Agent> {
+    fn claude(pane: u64, status: Status) -> Arc<Agent> {
         agent(pane, AgentKind::CLAUDE, status, Some("Fixing tests"))
     }
 
-    fn pipeline(pane: PaneId, title: &str) -> Arc<Agent> {
+    fn pipeline(pane: u64, title: &str) -> Arc<Agent> {
         agent(pane, AgentKind::Pipeline, Status::Working, Some(title))
     }
 

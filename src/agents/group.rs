@@ -18,9 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::pane::PaneId;
-
-use super::model::{Agent, AgentKind, Status};
+use super::model::{Agent, AgentKey, AgentKind, Status};
 
 /// One helper in a team, and how far down the tree it is (1: started by the team's lead).
 #[derive(Clone, Debug)]
@@ -40,7 +38,7 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn key(&self) -> PaneId {
+    pub fn key(&self) -> AgentKey {
         self.lead.pane
     }
 
@@ -60,7 +58,7 @@ impl Group {
 
     /// How many sub-agents the member with card `pane` is running (or just finished): the
     /// badge on its capsule.
-    pub fn subs_of(&self, pane: PaneId) -> usize {
+    pub fn subs_of(&self, pane: AgentKey) -> usize {
         self.members.iter().position(|m| m.agent.pane == pane).map_or(0, |i| self.under(i).filter(|m| m.agent.team.sub).count())
     }
 
@@ -205,7 +203,7 @@ fn step_of(a: &Agent) -> &str {
 /// steps in the order their first agent started, so a builder started after the merge
 /// stage is still among the builders, and each step's agents in the order given.
 fn by_step(mut stages: Vec<&Arc<Agent>>) -> Vec<&Arc<Agent>> {
-    let mut first: HashMap<&str, (u64, PaneId)> = HashMap::new();
+    let mut first: HashMap<&str, (u64, AgentKey)> = HashMap::new();
     for a in &stages {
         let at = (a.team.started, a.pane);
         first.entry(step_of(a)).and_modify(|f| *f = (*f).min(at)).or_insert(at);
@@ -217,9 +215,9 @@ fn by_step(mut stages: Vec<&Arc<Agent>>) -> Vec<&Arc<Agent>> {
 /// `agents` (as the tracker sorted them) as cards: each agent under the one that started
 /// it, when that one is listed too, and teams sorted by their most urgent member.
 pub fn groups(agents: &[Arc<Agent>]) -> Vec<Arc<Group>> {
-    let keys: HashSet<PaneId> = agents.iter().map(|a| a.pane).collect();
+    let keys: HashSet<AgentKey> = agents.iter().map(|a| a.pane).collect();
     let parent = |a: &Agent| a.team.parent.filter(|p| *p != a.pane && keys.contains(p));
-    let mut children: HashMap<PaneId, Vec<&Arc<Agent>>> = HashMap::new();
+    let mut children: HashMap<AgentKey, Vec<&Arc<Agent>>> = HashMap::new();
     for a in agents {
         if let Some(p) = parent(a) {
             children.entry(p).or_default().push(a);
@@ -229,9 +227,9 @@ pub fn groups(agents: &[Arc<Agent>]) -> Vec<Arc<Group>> {
         kids.sort_by_key(|a| (a.status, a.team.started, a.pane));
     }
 
-    let mut placed: HashSet<PaneId> = HashSet::new();
+    let mut placed: HashSet<AgentKey> = HashSet::new();
     let mut out = Vec::new();
-    let team = |lead: &Arc<Agent>, placed: &mut HashSet<PaneId>| {
+    let team = |lead: &Arc<Agent>, placed: &mut HashSet<AgentKey>| {
         placed.insert(lead.pane);
         let mut members = Vec::new();
         // Depth first, so a helper's own helpers come right after it.
@@ -283,11 +281,19 @@ mod tests {
     use super::*;
     use crate::agents::model::{Source, Status, Team};
 
-    type Shape = Vec<(PaneId, Status, Vec<(PaneId, usize)>)>;
+    type Shape = Vec<(u64, Status, Vec<(u64, usize)>)>;
 
-    fn agent(pane: PaneId, status: Status, parent: Option<PaneId>, started: u64) -> Agent {
+    fn key(n: u64) -> AgentKey {
+        AgentKey::Pane(n)
+    }
+
+    fn num(k: AgentKey) -> u64 {
+        k.pane().expect("a pane's key")
+    }
+
+    fn agent(pane: u64, status: Status, parent: Option<u64>, started: u64) -> Agent {
         Agent {
-            pane,
+            pane: key(pane),
             tab: None,
             kind: AgentKind::CLAUDE,
             name: format!("a{pane}"),
@@ -298,7 +304,7 @@ mod tests {
             status,
             since: Instant::now(),
             source: Source::Local,
-            team: Team { parent, role: None, started, sub: false },
+            team: Team { parent: parent.map(key), role: None, started, sub: false },
         }
     }
 
@@ -309,7 +315,7 @@ mod tests {
     }
 
     fn shape(groups: &[Arc<Group>]) -> Shape {
-        groups.iter().map(|g| (g.key(), g.lead.status, g.members.iter().map(|m| (m.agent.pane, m.depth)).collect())).collect()
+        groups.iter().map(|g| (num(g.key()), g.lead.status, g.members.iter().map(|m| (num(m.agent.pane), m.depth)).collect())).collect()
     }
 
     #[test]
@@ -324,7 +330,7 @@ mod tests {
         assert_eq!(shape(&groups(&agents)), vec![(1, Status::Idle, vec![(3, 1), (4, 2), (2, 1)]), (5, Status::Idle, vec![])]);
         let g = &groups(&agents)[0];
         assert!(g.is_team() && !g.is_pipeline());
-        assert_eq!(g.direct().map(|m| m.agent.pane).collect::<Vec<_>>(), vec![3, 2]);
+        assert_eq!(g.direct().map(|m| num(m.agent.pane)).collect::<Vec<_>>(), vec![3, 2]);
     }
 
     #[test]
@@ -342,7 +348,7 @@ mod tests {
                 agent(7, Status::NeedsYou, Some(3), 50),
             ]
         };
-        let order = |agents: &[Agent]| groups(agents)[0].members.iter().map(|m| (m.agent.pane, m.depth)).collect::<Vec<_>>();
+        let order = |agents: &[Agent]| groups(agents)[0].members.iter().map(|m| (num(m.agent.pane), m.depth)).collect::<Vec<_>>();
         assert_eq!(order(&helpers(Status::Working)), [(2, 1), (3, 1), (7, 2), (6, 2), (5, 1), (4, 1)], "working ones in start order, idle last");
         // 3 finishes: above the ones still working, its helpers with it.
         assert_eq!(order(&helpers(Status::Done)), [(3, 1), (7, 2), (6, 2), (2, 1), (5, 1), (4, 1)]);
@@ -369,18 +375,18 @@ mod tests {
             // A builder started after the merge stage is still a builder.
             stage(5, "build", Status::Idle, 40),
         ];
-        let panes = |g: &Group| g.strip().iter().filter_map(|s| s.agent()).map(|a| a.pane).collect::<Vec<_>>();
+        let panes = |g: &Group| g.strip().iter().filter_map(|s| s.agent()).map(|a| num(a.pane)).collect::<Vec<_>>();
         let g = &groups(&agents)[0];
-        assert_eq!(g.members.iter().map(|m| m.agent.pane).collect::<Vec<_>>(), [4, 3, 2, 5], "the list is by status");
+        assert_eq!(g.members.iter().map(|m| num(m.agent.pane)).collect::<Vec<_>>(), [4, 3, 2, 5], "the list is by status");
         assert_eq!(panes(g), [3, 2, 5, 4], "the steps are build then merge, the builders by status");
         assert!(g.strip().iter().all(|s| matches!(s, Step::Stage(_))));
 
         // The same pipeline, asked for by an agent with a helper of its own that needs it.
-        agents[0].team.parent = Some(9);
+        agents[0].team.parent = Some(key(9));
         agents.push(agent(9, Status::Idle, None, 0));
         agents.push(agent(8, Status::NeedsYou, Some(9), 50));
         let g = &groups(&agents)[0];
-        let steps: Vec<String> = g.strip().iter().map(|s| s.agent().map_or("heading".into(), |a| a.pane.to_string())).collect();
+        let steps: Vec<String> = g.strip().iter().map(|s| s.agent().map_or("heading".into(), |a| num(a.pane).to_string())).collect();
         assert_eq!(steps, ["8", "heading", "3", "2", "5", "4"], "helpers by status, the stages in order");
     }
 
@@ -441,7 +447,7 @@ mod tests {
         assert!(same_step(&agents[2], &agents[3]) && !same_step(&agents[3], &agents[4]), "build and build-2 are one step");
     }
 
-    fn sub(pane: PaneId, status: Status, parent: PaneId, started: u64) -> Agent {
+    fn sub(pane: u64, status: Status, parent: u64, started: u64) -> Agent {
         let mut a = agent(pane, status, Some(parent), started);
         a.team.sub = true;
         a.team.role = Some("Explore".into());
@@ -476,23 +482,23 @@ mod tests {
         let g = groups(&agents);
         assert_eq!(shape(&g), vec![(1, Status::Working, vec![(2, 1), (4, 2), (5, 2), (3, 1)])]);
         assert_eq!(g[0].size(), "2 stages");
-        let steps: Vec<PaneId> = g[0].strip().iter().filter_map(|s| s.agent()).map(|a| a.pane).collect();
+        let steps: Vec<u64> = g[0].strip().iter().filter_map(|s| s.agent()).map(|a| num(a.pane)).collect();
         assert_eq!(steps, [2, 3]);
-        assert_eq!((g[0].subs_of(2), g[0].subs_of(3)), (2, 0));
+        assert_eq!((g[0].subs_of(key(2)), g[0].subs_of(key(3))), (2, 0));
 
         // The same pipeline started by an agent: its stages are steps, their sub-agents aren't.
         let mut nested = agents.clone();
-        nested[0].team.parent = Some(9);
+        nested[0].team.parent = Some(key(9));
         nested.push(agent(9, Status::Idle, None, 0));
         let g = groups(&nested);
-        let steps: Vec<String> = g[0].strip().iter().map(|s| s.agent().map_or("heading".into(), |a| a.pane.to_string())).collect();
+        let steps: Vec<String> = g[0].strip().iter().map(|s| s.agent().map_or("heading".into(), |a| num(a.pane).to_string())).collect();
         assert_eq!(steps, ["heading", "2", "3"]);
-        assert_eq!(g[0].subs_of(2), 2);
+        assert_eq!(g[0].subs_of(key(2)), 2);
     }
 
     /// Each member's row as text, with its pane: two spaces a level, then `├`/`└` for its
     /// connector or `·` for none.
-    fn tree(g: &Group) -> Vec<(PaneId, String)> {
+    fn tree(g: &Group) -> Vec<(u64, String)> {
         let glyph = |b: &Branch| {
             if !b.linked {
                 '·'
@@ -502,18 +508,18 @@ mod tests {
                 '├'
             }
         };
-        g.members.iter().zip(g.branches()).map(|(m, b)| (m.agent.pane, format!("{}{}", "  ".repeat(b.level), glyph(&b)))).collect()
+        g.members.iter().zip(g.branches()).map(|(m, b)| (num(m.agent.pane), format!("{}{}", "  ".repeat(b.level), glyph(&b)))).collect()
     }
 
-    fn want(rows: &[(PaneId, &str)]) -> Vec<(PaneId, String)> {
+    fn want(rows: &[(u64, &str)]) -> Vec<(u64, String)> {
         rows.iter().map(|&(p, s)| (p, s.to_string())).collect()
     }
 
-    fn pipe(pane: PaneId, parent: Option<PaneId>, started: u64) -> Agent {
+    fn pipe(pane: u64, parent: Option<u64>, started: u64) -> Agent {
         Agent { kind: AgentKind::Pipeline, ..agent(pane, Status::Working, parent, started) }
     }
 
-    fn stage(pane: PaneId, parent: PaneId, started: u64) -> Agent {
+    fn stage(pane: u64, parent: u64, started: u64) -> Agent {
         let mut a = agent(pane, Status::Idle, Some(parent), started);
         a.team.role = Some(format!("s{pane}"));
         a
@@ -575,7 +581,7 @@ mod tests {
         let rows = [(2, "·"), (3, "  ├"), (4, "  ├"), (5, "    ├"), (7, "      └"), (8, "        └"), (6, "    └"), (9, "  └")];
         assert_eq!(tree(&g[0]), want(&rows));
         let b = g[0].branches();
-        let at = |pane| g[0].members.iter().position(|m| m.agent.pane == pane).unwrap();
+        let at = |pane| g[0].members.iter().position(|m| m.agent.pane == key(pane)).unwrap();
         assert_eq!((b[at(5)].parent, b[at(6)].parent, b[at(8)].parent), (Some(at(4)), Some(at(4)), Some(at(7))));
         // The same on the pipeline's own card.
         let g = groups(&agents[1..]);
@@ -606,7 +612,7 @@ mod tests {
         let agents = vec![agent(2, Status::Idle, Some(77), 0), agent(3, Status::Idle, Some(4), 0), agent(4, Status::Idle, Some(3), 0)];
         let g = groups(&agents);
         assert_eq!(g.len(), 2, "{:?}", shape(&g));
-        assert_eq!(g[0].key(), 2);
+        assert_eq!(g[0].key(), key(2));
         assert!(!g[0].is_team());
         assert_eq!(g[1].members.len(), 1, "the loop is broken once, not dropped");
     }

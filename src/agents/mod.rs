@@ -35,6 +35,7 @@ use std::collections::HashMap;
 
 use egui::{Key, Modifiers, Rect};
 
+use crate::agents::model::AgentKey;
 use crate::pane::PaneId;
 
 /// What the pane asks the app for (it can't move focus itself).
@@ -42,14 +43,14 @@ use crate::pane::PaneId;
 pub enum Request {
     /// Show this agent's pane: switch to its tab and focus it (for an agent on an ssh host
     /// that no pane shows, open one on it; for a sub-agent, its transcript's tab).
-    Focus(PaneId),
+    Focus(AgentKey),
     /// `Delete` on this agent: for one on an ssh host, stop it (after asking).
-    Dismiss(PaneId),
+    Dismiss(AgentKey),
 }
 
 pub struct AgentsPane {
-    /// The highlighted card's pane.
-    pub selected: Option<PaneId>,
+    /// The highlighted card's key.
+    pub selected: Option<AgentKey>,
     /// What the pane asked for while painting, drained by the app.
     pub requests: Vec<Request>,
     /// Where the pane was opened from, for focus to return to when it closes.
@@ -57,11 +58,11 @@ pub struct AgentsPane {
     scroll: f32,
     /// What the arrow keys move through, as drawn last frame in reading order: each card,
     /// and an open team's helpers after it (content coordinates).
-    targets: Vec<(PaneId, Rect)>,
+    targets: Vec<(AgentKey, Rect)>,
     /// The open teams, by lead, and whether each shows all its helpers.
-    expanded: HashMap<PaneId, bool>,
+    expanded: HashMap<AgentKey, bool>,
     /// Each team member's (and lead's) lead, as of last frame.
-    team_of: HashMap<PaneId, PaneId>,
+    team_of: HashMap<AgentKey, AgentKey>,
     view: view::ViewState,
 }
 
@@ -105,7 +106,7 @@ impl AgentsPane {
             Key::ArrowLeft | Key::H => self.move_by(-1),
             Key::Home => self.move_by(isize::MIN),
             Key::End => self.move_by(isize::MAX),
-            Key::Space if selected.is_some_and(|p| self.team_of.contains_key(&p) && !model::is_sub_key(p)) => {
+            Key::Space if selected.is_some_and(|p| self.team_of.contains_key(&p) && !matches!(p, AgentKey::Sub(_))) => {
                 if let Some(lead) = selected.and_then(|p| self.team_of.get(&p).copied()) {
                     self.toggle_team(lead);
                 }
@@ -127,13 +128,13 @@ impl AgentsPane {
 
     /// The card (or helper row) drawn highlighted when the pane has focus: the selected one,
     /// unless it was jumped to since a key last moved the highlight.
-    pub fn highlighted(&self) -> Option<PaneId> {
+    pub fn highlighted(&self) -> Option<AgentKey> {
         self.selected.filter(|_| !self.view.jumped)
     }
 
     /// Highlight `pane` and ask to jump to its agent. The highlight isn't drawn again until a
     /// key moves it: you went to that agent, so its card isn't ringed when you come back.
-    fn jump(&mut self, pane: PaneId) {
+    fn jump(&mut self, pane: AgentKey) {
         self.selected = Some(pane);
         self.view.jumped = true;
         self.requests.push(Request::Focus(pane));
@@ -141,7 +142,7 @@ impl AgentsPane {
 
     /// Open or close the team `lead` leads. Closing it moves the highlight from a helper up
     /// to the team's card.
-    fn toggle_team(&mut self, lead: PaneId) {
+    fn toggle_team(&mut self, lead: AgentKey) {
         if self.expanded.remove(&lead).is_none() {
             self.expanded.insert(lead, false);
         } else if self.selected.is_some_and(|s| self.team_of.get(&s) == Some(&lead)) {
@@ -178,7 +179,7 @@ impl AgentsPane {
         };
         let beyond = |r: &Rect| if down { r.top() >= cur.bottom() - 0.5 } else { r.bottom() <= cur.top() + 0.5 };
         let row_edge = |r: &Rect| if down { r.top() } else { -r.bottom() };
-        let candidates: Vec<&(PaneId, Rect)> = self.targets.iter().filter(|(_, r)| beyond(r)).collect();
+        let candidates: Vec<&(AgentKey, Rect)> = self.targets.iter().filter(|(_, r)| beyond(r)).collect();
         let Some(nearest) = candidates.iter().map(|(_, r)| row_edge(r)).min_by(f32::total_cmp) else { return };
         let best = candidates
             .iter()

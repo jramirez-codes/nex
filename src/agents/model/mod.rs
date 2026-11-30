@@ -37,7 +37,7 @@ use crate::pane::PaneId;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Team {
     /// The card of the agent that started it.
-    pub parent: Option<PaneId>,
+    pub parent: Option<AgentKey>,
     /// Its role (`reviewer`) or pipeline stage (`build`).
     pub role: Option<String>,
     /// When it started (unix ms).
@@ -70,7 +70,7 @@ pub enum Source {
     /// of its own; its tab follows its transcript (`nex_host::transcript`).
     Sub {
         /// The card of the agent running it.
-        lead: PaneId,
+        lead: AgentKey,
         /// Its id within that agent (`nex_host::proto::SubAgent::id`).
         id: String,
         /// The pane showing it (its transcript's tab), if one is.
@@ -78,37 +78,50 @@ pub enum Source {
     },
 }
 
-/// The key a remote agent's card goes by: never a real pane's id (those count up from 1),
-/// and the same for the same agent every poll.
-pub fn remote_key(host: &str, session: &str) -> PaneId {
+/// What an agent's card goes by. The agent in one of this machine's panes goes by that pane; one
+/// on an ssh host, or a sub-agent, by a key of its own (the same every poll), which is never a
+/// pane's.
+///
+/// Ordered panes, then sub-agents, then agents on ssh hosts, as the tagged ids were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AgentKey {
+    /// The agent in this pane.
+    Pane(PaneId),
+    /// A sub-agent (see [`sub_key`]).
+    Sub(u64),
+    /// An agent on an ssh host (see [`remote_key`]).
+    Remote(u64),
+}
+
+impl AgentKey {
+    /// The pane, for an agent in one of this machine's panes.
+    pub fn pane(self) -> Option<PaneId> {
+        match self {
+            AgentKey::Pane(p) => Some(p),
+            AgentKey::Sub(_) | AgentKey::Remote(_) => None,
+        }
+    }
+}
+
+/// The key a remote agent's card goes by, the same for the same agent every poll.
+pub fn remote_key(host: &str, session: &str) -> AgentKey {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (host, session).hash(&mut h);
-    h.finish() | (1 << 63)
+    AgentKey::Remote(h.finish())
 }
 
-/// Whether `key` is a remote agent's (see [`remote_key`]) rather than a pane's.
-pub fn is_remote_key(key: PaneId) -> bool {
-    key & (1 << 63) != 0
-}
-
-/// Whether `key` is a sub-agent's (see [`sub_key`]).
-pub fn is_sub_key(key: PaneId) -> bool {
-    key & (1 << 62) != 0 && !is_remote_key(key)
-}
-
-/// The key sub-agent `id` of the agent with card `lead` goes by: never a pane's or a remote
-/// agent's (see [`remote_key`]), and the same every poll.
-pub fn sub_key(lead: PaneId, id: &str) -> PaneId {
+/// The key sub-agent `id` of the agent with card `lead` goes by, the same every poll.
+pub fn sub_key(lead: AgentKey, id: &str) -> AgentKey {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (lead, id).hash(&mut h);
-    (h.finish() & !(1 << 63)) | (1 << 62)
+    AgentKey::Sub(h.finish())
 }
 
-pub(super) fn shown_pane(key: PaneId, source: &Source) -> Option<PaneId> {
+pub(super) fn shown_pane(key: AgentKey, source: &Source) -> Option<PaneId> {
     match source {
-        Source::Local => Some(key),
+        Source::Local => key.pane(),
         Source::Remote { pane, .. } | Source::Sub { pane, .. } => *pane,
     }
 }
@@ -116,7 +129,8 @@ pub(super) fn shown_pane(key: PaneId, source: &Source) -> Option<PaneId> {
 /// An agent as the Agents pane shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
-    pub pane: PaneId,
+    /// The key its card goes by.
+    pub pane: AgentKey,
     pub tab: Option<usize>,
     pub kind: AgentKind,
     pub name: String,
