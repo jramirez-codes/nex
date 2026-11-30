@@ -28,10 +28,8 @@ pub(crate) fn ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Milliseconds since the Unix epoch (the daemon's clock too: `util` re-exports this).
-pub fn now_ms() -> u64 {
-    ms(SystemTime::now())
-}
+/// The clock: [`crate::util::now_ms`], here too for the callers that know it from here.
+pub use crate::util::now_ms;
 
 /// Read `path` through `map` unless it hasn't changed since last time.
 pub(crate) fn cached<T: Clone>(

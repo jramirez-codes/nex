@@ -6,7 +6,6 @@ use nex_host::proto::{self, MessageKind, Payload, Request};
 
 use crate::agentcli::args::Args;
 use crate::agentcli::{bad, me, text};
-use crate::daemon::deliver;
 use crate::{client, pipeline};
 
 pub fn send(args: &[String]) -> io::Result<i32> {
@@ -86,7 +85,7 @@ pub fn recv(args: &[String]) -> io::Result<i32> {
     if a.flag("--json") {
         println!("{}", serde_json::to_string(&m).map_err(io::Error::other)?);
     } else {
-        println!("{}", deliver::render(&m));
+        println!("{}", proto::render(&m));
     }
     Ok(0)
 }

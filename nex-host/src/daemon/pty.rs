@@ -13,7 +13,6 @@ use std::sync::mpsc::{self, Sender};
 use nex_host::proto;
 
 use crate::daemon::agent::Out;
-use crate::daemon::redraw;
 
 /// The login shell to start programs under, so they get the user's `PATH` (`~/.local/bin`,
 /// nvm, …) even though the daemon was started by a non-interactive ssh command. Shells
@@ -174,7 +173,7 @@ pub fn spawn_writer(mut stream: UnixStream) -> Sender<Out> {
                     }
                 }
                 Out::Close(line) => {
-                    let _ = stream.write_all(format!("{}\r\n{line}\r\n", redraw::RESET_MODES).as_bytes());
+                    let _ = stream.write_all(format!("{}\r\n{line}\r\n", proto::RESET_MODES).as_bytes());
                     break;
                 }
             }

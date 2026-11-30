@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
-use nex_host::proto::{self, Request, Response};
+use nex_host::proto::{self, Request, Response, VIEW_KIND};
 use polling::{Event, PollMode, Poller};
 
 use super::osc7::{AgentSlot, Alert, ScanReader, Slot};
@@ -321,10 +321,6 @@ fn launch(host: &RemoteHost, cwd: Option<String>, command: Option<Vec<String>>, 
         _ => Err(Attach::Gone(format!("couldn't start a shell on {}: {}", host.server, r.error.unwrap_or_default()))),
     }
 }
-
-/// The kind of session a pane runs a command in (a sub-agent's tab): neither a shell to
-/// adopt again nor an agent to list.
-pub const VIEW_KIND: &str = "view";
 
 /// The user's shell, interactive, for a daemon that needs a command.
 const OLD_DAEMON_SHELL: &[&str] = &["sh", "-c", "exec \"${SHELL:-/bin/sh}\" -i"];

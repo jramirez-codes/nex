@@ -1,12 +1,12 @@
 [package]
 name = "nex-host"
-# Kept equal to nex's own version: nex reinstalls the helper on a host when they differ.
-version = "0.17.0"
-edition = "2024"
-rust-version = "1.88"
+# nex's own version (the workspace's): nex reinstalls the helper on a host when they differ.
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "nex's helper on ssh hosts: keeps coding agents running after the pane they were started in closes."
-license = "MIT"
-repository = "https://github.com/jramirez-codes/nex"
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [features]
@@ -15,13 +15,13 @@ default = ["daemon"]
 daemon = ["dep:alacritty_terminal", "dep:toml"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-alacritty_terminal = { version = "0.26.0", default-features = false, optional = true }
+alacritty_terminal = { workspace = true, optional = true }
 # Also for a sub-agent's tab (`transcript`): typing there isn't echoed.
-libc = "0.2"
+libc = { workspace = true }
 # Pipeline files (`nex-host pipe`).
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"], optional = true }
 

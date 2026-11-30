@@ -9,7 +9,6 @@ use std::time::Duration;
 use nex_host::proto::{self, Request};
 
 use crate::client;
-use crate::daemon::redraw;
 use crate::util::Locked;
 
 /// How often the terminal's size is checked (sshd passes the pane's resizes on to it).
@@ -87,7 +86,7 @@ fn leave(code: i32) -> ! {
     if let Some(t) = SAVED.get() {
         unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
     }
-    let _ = io::stdout().write_all(redraw::RESET_MODES.as_bytes());
+    let _ = io::stdout().write_all(proto::RESET_MODES.as_bytes());
     let _ = io::stdout().write_all(proto::agent_tag("").as_bytes());
     let _ = io::stdout().flush();
     std::process::exit(code)

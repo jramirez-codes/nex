@@ -12,8 +12,8 @@
 //! - everything else is done after its answer.
 //!
 //! Agents talk to each other with [`Message`]s: `send` puts one in the recipient's mailbox
-//! and types it into the recipient's terminal (`nex-host/src/daemon/deliver.rs` has the format it
-//! arrives in); `recv` takes one out of the caller's mailbox instead.
+//! and types it into the recipient's terminal (as [`render`] writes it out); `recv` takes one
+//! out of the caller's mailbox instead.
 //!
 //! `nex-host connect` passes one such connection through its stdin and stdout, for clients
 //! that reach the host over an ssh channel rather than a terminal (nex's own ssh client).
@@ -22,8 +22,10 @@
 //! proto/
 //!   mod.rs      versions, the agent tag, and re-exports of everything below
 //!   session.rs  a session and its status: [`Session`], [`Status`], [`Claude`], [`SubAgent`]
+//!   status.rs   the one rule for an agent's status ([`status`]) and its title's [`title_mark`]
 //!   request.rs  a connection's first line and its answer: [`Request`], [`Response`]
-//!   message.rs  what agents send each other: [`Message`], [`MessageKind`], [`Payload`], [`Verdict`]
+//!   message.rs  what agents send each other: [`Message`], [`MessageKind`], [`Payload`], [`Verdict`],
+//!               and the text it arrives as: [`render`], [`clip`], [`paste`]
 //!   frame.rs    the frames an attached client sends: [`frame`], [`resize_frame`]
 //!   tests.rs
 //! ```
@@ -32,13 +34,15 @@ mod frame;
 mod message;
 mod request;
 mod session;
+mod status;
 #[cfg(test)]
 mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
-pub use message::{Message, MessageKind, Payload, USER, Verdict};
-pub use request::{RECV_DEFAULT_MS, Request, Response};
-pub use session::{BUSY_WINDOW_MS, Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, pipeline_title, split_pipeline_title};
+pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
+pub use request::{RECV_DEFAULT_MS, Request, Response, read_response, write_request};
+pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
+pub use status::{BUSY_WINDOW_MS, status, title_mark};
 
 /// Bumped whenever a change here would confuse the other side. (4: `nex-host watch` sends
 /// a blank line every [`KEEPALIVE_MS`] that nothing else is sent, and nex counts a watch
@@ -82,6 +86,10 @@ pub fn older(a: &str, b: &str) -> bool {
 /// `ESC ] 7700 ; nex-agent=<id> BEL`, and the same with no id when it stops. Other
 /// terminals ignore it.
 pub const AGENT_TAG: &str = "7700;nex-agent=";
+
+/// Turn off everything a program may have turned on, for a pane the agent is leaving.
+pub const RESET_MODES: &str =
+    "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l\x1b[<u";
 
 /// The tag sequence for `id` (empty: no agent any more).
 pub fn agent_tag(id: &str) -> String {

@@ -22,7 +22,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 VERSION=${3:-}
 HOST_DIR=${4:-}
 if [ -z "$VERSION" ] && [ -f "$HERE/../../Cargo.toml" ]; then
-  VERSION="$(grep -m1 '^version' "$HERE/../../Cargo.toml" | cut -d '"' -f2)"
+  VERSION="$(grep -m1 '^version = ' "$HERE/../../Cargo.toml" | cut -d '"' -f2)"
 fi
 if [ -z "$VERSION" ]; then
   VERSION="$("$BIN" --version | awk '{print $2}')"

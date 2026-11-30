@@ -76,7 +76,7 @@ jobs:
 
       - name: Check tag matches Cargo.toml version
         run: |
-          version="v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"
+          version="v$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
           if [ "$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
@@ -177,10 +177,10 @@ jobs:
 
       - name: Check tag matches Cargo.toml version
         run: |
-          version="v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"
-          android="v$(grep -m1 '^version' nex-android/Cargo.toml | cut -d '"' -f2)"
-          if [ "$version" != "$GITHUB_REF_NAME" ] || [ "$android" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml ($version) and nex-android ($android)"
+          # The workspace's version ([workspace.package]), which nex-android inherits.
+          version="v$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
 
@@ -254,7 +254,7 @@ jobs:
 
       - name: Check tag matches Cargo.toml version
         run: |
-          version="v$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"
+          version="v$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
           if [ "$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1

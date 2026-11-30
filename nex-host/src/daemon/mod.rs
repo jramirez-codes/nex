@@ -18,7 +18,6 @@
 //!   pty.rs         the pty and process an agent runs in, and the writer to its pane
 //!   redraw.rs      an agent's screen as escape sequences, for a pane attaching
 //!   broker.rs      the post office: addresses, mailboxes, `recv` waiting
-//!   deliver.rs     how a message is written out and typed into an agent
 //! ```
 
 use std::io::{self, Read, Write};
@@ -36,7 +35,6 @@ use crate::util::now_ms;
 
 mod agent;
 mod broker;
-pub(crate) mod deliver;
 mod lifecycle;
 mod mail;
 mod pty;

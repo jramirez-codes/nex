@@ -10,7 +10,6 @@ use nex_host::paths;
 use nex_host::proto::{self, MessageKind, Payload, USER, Verdict};
 
 use crate::daemon::agent::{self, Agent, Spec};
-use crate::daemon::deliver;
 use crate::daemon::mail::{Draft, letter, post};
 use crate::daemon::retire;
 use crate::daemon::state::State;
@@ -140,7 +139,7 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
     let cli = nex_host::clis::by_kind(&kind);
     let on_command_line = cli.is_some_and(|c| c.task_on_command_line()) && agent::detect_kind(&argv) == Some(kind.as_str());
     if on_command_line {
-        argv.push(deliver::render(&message));
+        argv.push(proto::render(&message));
         // So reporting back doesn't stop at a permission prompt: nex-host's own commands
         // only (and only when nex-host chose the command line). After the prompt, since
         // the option takes any number of values.
@@ -166,7 +165,7 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
         cli_home: None,
     };
     // Its task is posted before it starts, so a report it sends at once answers it.
-    let rendered = deliver::render(&message);
+    let rendered = proto::render(&message);
     state.broker().post(message);
     launch(state, id.clone(), spec).map_err(|e| format!("couldn't start it: {e}"))?;
     if !on_command_line {
