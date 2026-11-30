@@ -15,9 +15,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::remote::RemoteError;
 use crate::remote::error::last_line;
 use crate::remote::transport::Process;
-use crate::remote::{RemoteError, posix_quote};
+use nex_host::util::Locked;
 
 pub use crate::remote::transport::Transport;
 
@@ -99,7 +100,7 @@ impl Transport {
         let started = self.start(&wrapped)?;
         let out = started.out.clone();
         let pid = || {
-            let out = out.lock().unwrap_or_else(|e| e.into_inner());
+            let out = out.locked();
             let line = out.split(|&b| b == b'\n').next().filter(|_| out.contains(&b'\n'))?;
             std::str::from_utf8(line).ok()?.trim().parse::<u32>().ok()
         };
@@ -160,7 +161,7 @@ fn follow(process: Process) -> Started {
     let waiter = running.clone();
     std::thread::spawn(move || {
         loop {
-            let polled = waiter.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|r| r.ended(reader.is_finished()));
+            let polled = waiter.locked().as_mut().map(|r| r.ended(reader.is_finished()));
             match polled {
                 Some(Ok(false)) => std::thread::sleep(Duration::from_millis(5)),
                 Some(Ok(true)) | None => break,
@@ -172,7 +173,7 @@ fn follow(process: Process) -> Started {
         }
         let _ = reader.join();
         let stderr = stderr.and_then(|r| r.recv().ok()).unwrap_or_default();
-        let Some(running) = waiter.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let Some(running) = waiter.locked().take() else { return };
         // Let go of the connection (a command on nex's own) once the command is done with it.
         let (code, failure) = running.exit(&stderr);
         let code = code.unwrap_or(255);
@@ -182,7 +183,7 @@ fn follow(process: Process) -> Started {
     // or its channel on nex's own connection closed, which also ends the threads above. Left
     // alone it would run on, holding them for as long as it liked.
     let abort = Box::new(move || {
-        if let Some(r) = running.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(r) = running.locked().as_mut() {
             r.end();
         }
     });
@@ -254,7 +255,7 @@ fn pump(from: &mut dyn Read, to: &Mutex<Vec<u8>>) {
     loop {
         match from.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => to.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&buf[..n]),
+            Ok(n) => to.locked().extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => break,
         }
@@ -277,7 +278,7 @@ fn wait(
         match done.recv_timeout(Duration::from_millis(50)) {
             Ok(result) => {
                 let code = result?;
-                let out = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
+                let out = std::mem::take(&mut *out.locked());
                 return Ok(Output { code, out });
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(RemoteError::from("The connection to the host ended").into()),
@@ -294,7 +295,7 @@ fn wait(
             abort();
             return Err(ExecError::Timeout);
         }
-        let bytes = out.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let bytes = out.locked().clone();
         if bytes.len() != seen {
             seen = bytes.len();
             progress(&bytes);
@@ -336,7 +337,7 @@ fn parse_many(mut bytes: &[u8], n: usize) -> Option<Vec<Output>> {
 
 /// `path` quoted for the host's shell.
 pub fn quote(path: &std::path::Path) -> String {
-    posix_quote(&path.to_string_lossy())
+    nex_host::util::shell_quote(&path.to_string_lossy(), true)
 }
 
 #[cfg(test)]
