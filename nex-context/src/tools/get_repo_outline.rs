@@ -44,7 +44,7 @@ impl Tool for GetRepoOutline {
 mod tests {
     use super::*;
     use crate::model::{FileIndex, FileRecord, Node, NodeKind, Span};
-    use crate::store::{SqliteStore, Store};
+    use crate::store::{SnapshotStore, Store};
     use crate::wire::{Block, Cell};
 
     const A: &str = "pub struct Thing;\npub fn free() -> u32 { 2 }\n";
@@ -67,7 +67,7 @@ mod tests {
 
     fn ctx() -> (tempfile::TempDir, Ctx) {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", "pub struct Thing;"),
             node("src/a.rs", A, NodeKind::Function, "free", "pub fn free() -> u32 { 2 }"),

@@ -1,10 +1,10 @@
 //! The repository outline: its files, each with its symbol count and top-level symbols.
 
-use crate::Result;
 use crate::model::{FileRecord, Node};
-use crate::query::{Budget, Page, Paged};
+use crate::query::{Budget, Page, Paged, read_indexed};
 use crate::savings::Tokenizer;
 use crate::store::Store;
+use crate::{Error, Result};
 
 /// One file in the outline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,19 @@ pub fn outline(store: &dyn Store, tokenizer: &dyn Tokenizer, prefix: Option<&str
     // One more than the page holds, to learn whether anything is left.
     let files = store.files(prefix, offset, page.limit.saturating_add(1))?;
     let total = files.len();
+    // Files changed, gone or unreadable since they were indexed: reported, so the dispatcher
+    // updates or drops them and the outline only lists files as they are.
+    let mut stale = Vec::new();
+    for f in files.iter().take(page.limit) {
+        match read_indexed(store, &f.path) {
+            Ok(_) => {}
+            Err(Error::Stale { files }) => stale.extend(files),
+            Err(e) => return Err(e),
+        }
+    }
+    if !stale.is_empty() {
+        return Err(Error::Stale { files: stale });
+    }
     let mut budget = Budget::new(tokenizer, page.max_tokens);
     let mut items = Vec::new();
     let mut truncated = false;
@@ -62,7 +75,7 @@ mod tests {
     use crate::Error;
     use crate::model::{FileIndex, NodeKind, Span, node_id};
     use crate::savings::tokenizer::CharsDiv4;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     const A: &str = "/// A thing.
 pub struct Thing { n: u32 }
@@ -104,7 +117,7 @@ pub fn free() -> u32 { 2 }
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
 
-    fn fixture() -> (tempfile::TempDir, SqliteStore) {
+    fn fixture() -> (tempfile::TempDir, SnapshotStore) {
         let dir = tempfile::tempdir().unwrap();
         for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
             let full = dir.path().join(path);
@@ -118,12 +131,12 @@ pub fn free() -> u32 { 2 }
             node("src/a.rs", A, NodeKind::Function, "free", 0, "pub fn free() -> u32", "}", None),
         ];
         let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
         (dir, store)
     }
 
-    fn run(store: &SqliteStore, prefix: Option<&str>, page: Page) -> Result<Paged<OutlineEntry>> {
+    fn run(store: &SnapshotStore, prefix: Option<&str>, page: Page) -> Result<Paged<OutlineEntry>> {
         outline(store, &CharsDiv4, prefix, &page)
     }
 

@@ -7,16 +7,10 @@ use crate::ctx::Ctx;
 use crate::query::Page;
 use crate::query::summary::summary;
 use crate::tools::tables::symbols_table;
-use crate::tools::{Args, Tool, req_str, schema};
+use crate::tools::{Args, Tool, repo_path, req_str, schema};
 use crate::wire::{Block, ToolResult};
 
 pub struct GetFileSummary;
-
-/// A `file` argument as the index spells paths: `/`-separated, without a leading `./`.
-pub(crate) fn repo_path(file: &str) -> String {
-    let file = file.replace('\\', "/");
-    file.strip_prefix("./").unwrap_or(&file).to_string()
-}
 
 impl Tool for GetFileSummary {
     fn name(&self) -> &'static str {
@@ -33,7 +27,7 @@ impl Tool for GetFileSummary {
 
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult> {
         let page = Page::from_args(&args)?;
-        let file = repo_path(&req_str(&args, "file")?);
+        let file = repo_path(ctx.store.root(), &req_str(&args, "file")?)?;
         let found = summary(ctx.store.as_ref(), ctx.tokenizer.as_ref(), &file, &page)?;
         Ok(ToolResult {
             blocks: vec![Block::Table(symbols_table(&found.items))],
@@ -48,7 +42,7 @@ impl Tool for GetFileSummary {
 mod tests {
     use super::*;
     use crate::model::{FileIndex, FileRecord, Node, NodeKind, Span};
-    use crate::store::{SqliteStore, Store};
+    use crate::store::{SnapshotStore, Store};
     use crate::wire::{Block, Cell};
 
     const A: &str = "pub struct Thing;\npub fn free() -> u32 { 2 }\n";
@@ -71,7 +65,7 @@ mod tests {
 
     fn ctx() -> (tempfile::TempDir, Ctx) {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", "pub struct Thing;"),
             node("src/a.rs", A, NodeKind::Function, "free", "pub fn free() -> u32 { 2 }"),
