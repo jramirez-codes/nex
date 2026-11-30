@@ -33,6 +33,7 @@ pub(super) fn start_kind(state: &Arc<State>, id: &str, name: &str, argv: &[&str]
         env: env(),
         parent: parent.map(str::to_string),
         role: None,
+        cli_home: None,
     };
     launch(state, id.into(), spec).expect("start a plain program");
     state.get(id).expect("it's on the list")

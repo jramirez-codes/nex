@@ -46,6 +46,45 @@ Agents pane ◄── nex-host watch ◄───────────── 
   (`~/.claude/sessions/<pid>.json`). The format is defined in [`src/proto.rs`](src/proto.rs),
   which nex shares.
 
+## Sleeping
+
+An idle Claude Code process holds about 200 MB, so the daemon puts agents to sleep that
+nobody is using. Every 2 s it checks each agent, and puts one to sleep once it has been all of
+these for `NEX_HOST_SLEEP_AFTER` (default `10m`; also `600`, `30s`, `1h`; `0` turns sleeping
+off), set where the daemon starts:
+
+- **a Claude Code agent.** Codex agents, plain shells and pipelines never sleep: only Claude
+  Code can be resumed into the same conversation.
+- **idle,** as its status says.
+- **detached:** no pane has been attached the whole time.
+- **not running anything.** Claude Code can say it's idle while a background Bash command, a
+  Monitor, a dev server or a watcher keeps running. Any process the agent started that sits in
+  a process group other than the agent's own counts as work: Claude Code starts every Bash tool
+  command in a session of its own, while the helpers it keeps for itself (MCP servers) stay in
+  its group, so those don't count. Its idle time starts over when the last one ends.
+
+To sleep, the daemon notes the agent's conversation id (from Claude Code's session file) and
+the command that resumes it (`claude --resume <id>` and the flags it was started with, not
+its first prompt), then ends the process (SIGTERM, then SIGKILL after 5 s). The agent stays
+listed under the same id, name, parent, role and folder, as `sleeping`: it hasn't exited, so
+`@parent`, `@children`, teams and pipelines still find it, and it still ends when its parent
+does. To clients from before sleeping existed it reads as idle.
+
+It wakes when it's wanted:
+
+- **attaching a pane** (from the Agents pane or `nex-host attach`) restarts it in a new pty with
+  the same environment (`NEX_AGENT_ID` and the rest), showing `waking…` until it draws;
+- **a message for it** wakes it, waits until it's idle and ready, then types the message in as
+  usual.
+
+`nex-host read` shows its last screen without waking it. If resuming fails (the process ends
+within 5 s), it's tried once more with `claude --continue` (the folder's latest conversation);
+if that ends too, the agent has exited, as the daemon's log says. Messages waiting for it stay
+in its mailbox.
+
+A daemon with sleeping agents doesn't retire for a newer nex-host: the agents live in its
+memory only, so a new daemon couldn't wake them (see [Building](#building)).
+
 Agents started with `launch` run under your login shell (`$SHELL -l -c 'exec …'`), so they get
 the `PATH` you'd have after logging in. Agents started with `run` get the environment of the
 shell `run` was typed in.
@@ -245,7 +284,7 @@ restarted: it owns the agents' terminals. So:
   stderr. A newer daemon is never replaced.
 - The daemon checks its own program file when an agent ends and while nothing runs. Once a
   newer version is installed there (or the file is gone) and none of its agents is running
-  (exited ones don't count), it stops listening and exits; a `launch` or `spawn` that reaches
+  (exited ones don't count; sleeping ones do, see [Sleeping](#sleeping)), it stops listening and exits; a `launch` or `spawn` that reaches
   it meanwhile is told `nex-host is restarting`, and the client asks the new daemon instead.
   Exited sessions and their unread mail go with it (the mail stays in `run/mail/`).
 - `watch` against an older daemon adds `"daemon_version"` to each line, and nex's Agents pane

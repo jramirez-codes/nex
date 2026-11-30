@@ -60,6 +60,7 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
                 env,
                 parent: parent.and_then(|p| state.get(&p)).map(|p| p.id.clone()),
                 role: None,
+                cli_home: None,
             };
             match launch(state, id.clone(), spec) {
                 Ok(()) => send(&mut stream, &Response { ok: true, id: Some(id), ..Response::default() }),
@@ -127,6 +128,10 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
             };
             if agent.exited() {
                 return send(&mut stream, &Response::error("it has exited"));
+            }
+            // Asleep: wake it first (its screen says so until its program draws).
+            if let Err(e) = agent.wake() {
+                return send(&mut stream, &Response::error(format!("couldn't wake it: {e}")));
             }
             let token = state.next_token();
             let tx = crate::daemon::pty::spawn_writer(stream.try_clone()?);

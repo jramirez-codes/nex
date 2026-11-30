@@ -11,6 +11,7 @@
 //!   testing.rs     what the tests share: an in-memory state, plain programs as agents
 //!   serve.rs       one connection: its request and the answer
 //!   lifecycle.rs   agents starting (`spawn`), ending, and expiring
+//!   sleep/         idle agents put to sleep (their program ended), and woken when wanted
 //!   mail.rs        messages: sending, typing them in, reminders
 //!   retire.rs      handing over to a newer nex-host once nothing runs
 //!   agent.rs       one agent: its program in a pty, and the screen it has drawn
@@ -42,11 +43,13 @@ mod pty;
 pub(crate) mod redraw;
 mod retire;
 mod serve;
+mod sleep;
 mod state;
 #[cfg(test)]
 mod testing;
 
-/// How often the daemon looks for agents to expire and whether it's time to leave.
+/// How often the daemon looks for agents to expire or put to sleep, and whether it's time
+/// to leave.
 const IDLE_TICK: Duration = Duration::from_secs(2);
 /// How long a new daemon waits for the lock while the one before it, no longer listening,
 /// finishes retiring.
@@ -91,9 +94,11 @@ pub fn run() -> io::Result<()> {
     let idle_sock = sock.clone();
     std::thread::spawn(move || {
         let mut idle_since: Option<Instant> = None;
+        let sleep_after = sleep::after();
         loop {
             std::thread::sleep(IDLE_TICK);
             lifecycle::expire(&idle);
+            sleep::check(&idle, sleep_after);
             retire::check(&idle);
             let busy = idle.has_agents() || idle.clients() > 0;
             if busy {

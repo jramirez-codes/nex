@@ -6,6 +6,19 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- nex-host puts idle Claude Code agents to sleep to save memory (each idle `claude` holds
+  about 200 MB): one that has been idle, with no pane attached and nothing running in the
+  background (a `run_in_background` command, a Monitor, a dev server), for
+  `NEX_HOST_SLEEP_AFTER` (default 10 minutes, `0` turns it off) has its process ended, and
+  is listed as `sleeping` under the same id, name and team. Attaching a pane or sending it a
+  message wakes it in the same conversation (`claude --resume`, else `--continue`); `nex-host
+  read` shows its last screen without waking it. Codex agents and shells never sleep. The
+  Agents pane draws sleeping agents dimmed (`Asleep`), and older versions of nex see them as
+  idle. A daemon with sleeping agents waits to hand over to a newer nex-host, as it does with
+  running ones.
+
 ### Changed
 
 - The example `feature` pipeline's reviewer audits each PR before merging it, instead of

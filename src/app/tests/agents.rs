@@ -142,7 +142,7 @@ fn an_agent_on_an_ssh_host_opens_in_a_new_tab_attached_to_it() {
         pane: key,
         tab: None,
         reported: Some(Status::Working),
-        source: Source::Remote { host: "nex-test.invalid".into(), target: target.clone(), session: "3fa91c0e".into(), pane: None },
+        source: Source::Remote { host: "nex-test.invalid".into(), target: target.clone(), session: "3fa91c0e".into(), pane: None, asleep: false },
         ..probe(0, None, AgentKind::CLAUDE, "")
     };
     app.agent_tracker.update(vec![detached], Instant::now());
@@ -175,7 +175,7 @@ fn delete_on_a_running_agent_on_an_ssh_host_asks_before_stopping_it() {
         pane: key,
         tab: None,
         reported: Some(status),
-        source: Source::Remote { host: "nex-test.invalid".into(), target: target.clone(), session: "3fa91c0e".into(), pane: None },
+        source: Source::Remote { host: "nex-test.invalid".into(), target: target.clone(), session: "3fa91c0e".into(), pane: None, asleep: false },
         title: "Fix the tests".into(),
         ..probe(0, None, AgentKind::CLAUDE, "")
     };
@@ -480,7 +480,13 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
             pane: key,
             tab: None,
             reported: Some(Status::Working),
-            source: Source::Remote { host: "nex-test.invalid".into(), target: target.clone(), session: "3fa91c0e".into(), pane: Some(term) },
+            source: Source::Remote {
+                host: "nex-test.invalid".into(),
+                target: target.clone(),
+                session: "3fa91c0e".into(),
+                pane: Some(term),
+                asleep: false,
+            },
             ..probe(0, None, AgentKind::CLAUDE, "")
         };
         let agents = vec![probe(shell, Some(0), AgentKind::CODEX, "busy"), probe(pinned, Some(0), AgentKind::CLAUDE, "busy"), remote];
@@ -553,14 +559,14 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
     let pipe = Probe {
         pane: remote_key("devbox", "pipe"),
         kind: AgentKind::Pipeline,
-        source: Source::Remote { host: "devbox".into(), target: target.clone(), session: "pipe".into(), pane: None },
+        source: Source::Remote { host: "devbox".into(), target: target.clone(), session: "pipe".into(), pane: None, asleep: false },
         reported: Some(Status::Working),
         ..probe(0, None, AgentKind::Pipeline, "")
     };
     let stage = Probe {
         pane: remote_key("devbox", "build"),
         tab: Some(2),
-        source: Source::Remote { host: "devbox".into(), target, session: "build".into(), pane: Some(stage_pane) },
+        source: Source::Remote { host: "devbox".into(), target, session: "build".into(), pane: Some(stage_pane), asleep: false },
         reported: Some(Status::Working),
         team: Team { parent: Some(pipe.pane), role: Some("build".into()), started: 1, sub: false },
         ..probe(0, Some(2), AgentKind::CLAUDE, "")

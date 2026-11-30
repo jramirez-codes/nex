@@ -259,7 +259,7 @@ fn remote(host: &str, session: &str, status: Status, at: Instant) -> Probe {
         pane: remote_key(host, session),
         tab: None,
         reported: Some(status),
-        source: Source::Remote { host: host.into(), target, session: session.into(), pane: None },
+        source: Source::Remote { host: host.into(), target, session: session.into(), pane: None, asleep: false },
         ..probe(0, 0, AgentKind::CLAUDE, at)
     }
 }
@@ -284,6 +284,7 @@ fn what_nex_host_reports_is_the_status_and_exited_agents_are_not_listed() {
     use nex_host::proto::Status as Host;
     assert_eq!(Status::from_host(Host::Working), Some(Status::Working));
     assert_eq!(Status::from_host(Host::Exited), None);
+    assert_eq!(Status::from_host(Host::Sleeping), Some(Status::Idle), "asleep is idle, drawn dimmed");
 }
 
 fn claude(pane: u64, status: &str, at: Instant) -> Probe {

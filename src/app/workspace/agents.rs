@@ -138,7 +138,13 @@ impl App {
                     attention: shown.is_some_and(|(_, _, attention)| attention),
                     last_output: now,
                     last_input: now,
-                    source: Source::Remote { host: host.clone(), target: target.clone(), session: s.id.clone(), pane: shown.map(|(p, _, _)| p) },
+                    source: Source::Remote {
+                        host: host.clone(),
+                        target: target.clone(),
+                        session: s.id.clone(),
+                        pane: shown.map(|(p, _, _)| p),
+                        asleep: s.status == nex_host::proto::Status::Sleeping,
+                    },
                     reported: Some(status),
                     team: Team { parent: s.parent.as_deref().map(|p| remote_key(&host, p)), role: s.role.clone(), started: s.started, sub: false },
                 };

@@ -1,0 +1,288 @@
+//! Sleeping and waking, with a fake `claude`: a shell script that writes a session file as
+//! Claude Code does (idle, with a conversation id), keeps a helper of its own running in its
+//! process group (as Claude Code keeps MCP servers), can leave a background shell running in
+//! a group of its own (as a `run_in_background` command does), and writes down the command
+//! lines it was run with and the lines typed into it.
+
+use super::*;
+
+#[test]
+fn how_long_before_sleeping_is_read_leniently() {
+    assert_eq!(parse_after("0"), Some(Duration::ZERO));
+    assert_eq!(parse_after("90"), Some(Duration::from_secs(90)));
+    assert_eq!(parse_after("30s"), Some(Duration::from_secs(30)));
+    assert_eq!(parse_after(" 10m "), Some(Duration::from_secs(600)));
+    assert_eq!(parse_after("1h"), Some(Duration::from_secs(3600)));
+    assert_eq!(parse_after("soon"), None);
+    assert_eq!(parse_after(""), None);
+}
+
+#[cfg(target_os = "linux")]
+mod with_a_fake_claude {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use nex_host::proto::{MessageKind, Payload, Session};
+
+    use super::*;
+    use crate::daemon::agent::Spec;
+    use crate::daemon::broker::Filter;
+    use crate::daemon::lifecycle::launch;
+    use crate::daemon::mail::{Draft, post, type_in_waiting};
+    use crate::daemon::testing::{env, kill_all, start, start_kind, state};
+
+    /// How long these agents are idle before they sleep.
+    const AFTER: Duration = Duration::from_millis(300);
+    const SESSION: &str = "0b9c5d1e-1111-2222-3333-444455556666";
+
+    const SCRIPT: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_DIR/argv"
+start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
+mkdir -p "$FAKE_DIR/home/sessions"
+printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$start" "$FAKE_SESSION" > "$FAKE_DIR/home/sessions/$$.json"
+if [ -e "$FAKE_DIR/refuse-resume" ]; then
+  case " $* " in *" --resume "*) exit 1;; esac
+fi
+sleep 600 &
+if [ -n "$FAKE_BACKGROUND" ]; then setsid sleep "$FAKE_BACKGROUND" </dev/null >/dev/null 2>&1 & fi
+echo ready
+while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
+"#;
+
+    /// A folder of its own for one test's fake, with the script in it as `claude`.
+    struct Fake {
+        dir: PathBuf,
+    }
+
+    impl Fake {
+        fn new(test: &str) -> Fake {
+            let dir = std::env::temp_dir().join(format!("nex-sleep-{}-{test}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = dir.join("claude");
+            std::fs::write(&script, SCRIPT).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Fake { dir }
+        }
+
+        /// Start it as agent `id`, its environment `extra` besides what it needs.
+        fn start(&self, state: &Arc<State>, id: &str, parent: Option<&str>, extra: &[(&str, &str)]) -> Arc<Agent> {
+            let mut env = env().unwrap();
+            env.push(("FAKE_DIR".into(), self.dir.to_string_lossy().into_owned()));
+            env.push(("FAKE_SESSION".into(), SESSION.into()));
+            env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let spec = Spec {
+                argv: vec![self.dir.join("claude").to_string_lossy().into_owned(), "do the thing".into()],
+                kind: Some("claude".into()),
+                name: Some(id.into()),
+                cwd: "/".into(),
+                cols: 80,
+                rows: 24,
+                env: Some(env),
+                parent: parent.map(str::to_string),
+                role: None,
+                cli_home: Some(self.dir.join("home")),
+            };
+            launch(state, id.into(), spec).expect("start the fake");
+            let a = state.get(id).unwrap();
+            wait("its session file", || a.session(now_ms()).claude.is_some_and(|c| c.session_id.is_some()));
+            a
+        }
+
+        /// The command lines it has been run with, the arguments after the program.
+        fn runs(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("argv")).unwrap_or_default().lines().map(str::to_string).collect()
+        }
+
+        fn typed(&self) -> String {
+            std::fs::read_to_string(self.dir.join("typed")).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Wait up to fifteen seconds for `done` (waking takes a few).
+    fn wait(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(15), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whether `pid` is gone.
+    fn gone(pid: u32) -> bool {
+        unsafe { libc::kill(pid as libc::pid_t, 0) != 0 }
+    }
+
+    /// Run the idle tick until `a` is asleep: its program ended, and it resting.
+    fn sleep_it(state: &State, a: &Arc<Agent>) {
+        let pid = a.pid();
+        wait("it to sleep", || {
+            check(state, AFTER);
+            a.resting() && gone(pid)
+        });
+    }
+
+    /// Run the idle tick for a while, `a` staying awake.
+    fn stays_awake(state: &State, a: &Agent, for_ms: u64) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(for_ms) {
+            check(state, AFTER);
+            assert!(!a.resting(), "it went to sleep");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn an_idle_agent_sleeps_only_once_detached() {
+        let state = state();
+        let fake = Fake::new("detached");
+        let a = fake.start(&state, "a1", None, &[]);
+        let (tx, _rx) = mpsc::channel();
+        let token = state.next_token();
+        a.attach(&tx, Vec::new(), token, 80, 24).expect("attached");
+        stays_awake(&state, &a, 1000);
+        a.detach(token);
+        sleep_it(&state, &a);
+        let s = a.session(now_ms());
+        assert_eq!((s.status, s.exit), (Status::Sleeping, None));
+        assert!(!a.exited());
+        assert!(a.text(10).contains("ready"), "its last screen is kept");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn attaching_wakes_it_resuming_its_conversation() {
+        let state = state();
+        let fake = Fake::new("attach");
+        let a = fake.start(&state, "a1", None, &[]);
+        sleep_it(&state, &a);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let serving = state.clone();
+        std::thread::spawn(move || crate::daemon::serve::serve(&serving, server));
+        client.write_all(b"{\"op\":\"attach\",\"id\":\"a1\",\"cols\":80,\"rows\":24}\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(client.try_clone().unwrap()).read_line(&mut reply).unwrap();
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        assert!(!a.resting());
+        wait("it to run again", || fake.runs().len() == 2);
+        assert_eq!(fake.runs()[1], format!("--resume {SESSION}"), "the task isn't sent again");
+        wait("it to be attached", || a.session(now_ms()).attached);
+        drop(client);
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_message_wakes_it_and_is_typed_in_once_it_is_ready() {
+        let state = state();
+        let fake = Fake::new("mail");
+        let a = fake.start(&state, "a1", None, &[]);
+        sleep_it(&state, &a);
+        let draft = Draft { from: None, to: "a1".into(), kind: MessageKind::Note, payload: Payload::text("wake up") };
+        let (_, notes) = post(&state, draft, false).unwrap();
+        assert!(notes.iter().any(|n| n.contains("was asleep")), "{notes:?}");
+        wait("it to be typed in", || {
+            type_in_waiting(&state);
+            fake.typed().contains("wake up")
+        });
+        assert_eq!(fake.runs().len(), 2, "woken once");
+        assert!(!a.resting() && !a.exited());
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_resume_that_fails_continues_the_folders_latest() {
+        let state = state();
+        let fake = Fake::new("fallback");
+        let a = fake.start(&state, "a1", None, &[]);
+        sleep_it(&state, &a);
+        std::fs::write(fake.dir.join("refuse-resume"), "").unwrap();
+        a.wake().unwrap();
+        wait("it to try again", || fake.runs().len() == 3);
+        assert_eq!(fake.runs()[1..], [format!("--resume {SESSION}"), "--continue".to_string()]);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!a.exited() && !a.resting(), "it runs, continued");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn zero_never_sleeps() {
+        let state = state();
+        let fake = Fake::new("zero");
+        let a = fake.start(&state, "a1", None, &[]);
+        for _ in 0..10 {
+            check(&state, Duration::ZERO);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!a.resting());
+        assert_eq!(a.idle_since.load(Ordering::Relaxed), 0, "not even counted");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn codex_and_shells_never_sleep() {
+        let state = state();
+        let codex = start_kind(&state, "c1", "codex", &["sleep", "30"], None, "codex");
+        let shell = start_kind(&state, "s1", "sh", &["sleep", "30"], None, proto::SHELL_KIND);
+        let plain = start(&state, "p1", "plain", &["sleep", "30"], None);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1000) {
+            check(&state, AFTER);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for a in [codex, shell, plain] {
+            assert!(!a.resting(), "{} slept", a.kind);
+        }
+        kill_all(&state);
+    }
+
+    #[test]
+    fn work_running_in_the_background_keeps_it_awake_until_it_ends() {
+        let state = state();
+        let fake = Fake::new("background");
+        let a = fake.start(&state, "a1", None, &[("FAKE_BACKGROUND", "2")]);
+        assert!(working(a.pid()), "the background shell counts");
+        stays_awake(&state, &a, 1200);
+        wait("the background shell to end", || !working(a.pid()));
+        assert!(!a.resting());
+        // Its idle time starts over once the work is done, and the helper in its own group
+        // (an MCP server's place) doesn't count.
+        sleep_it(&state, &a);
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_sleeping_agent_is_running_to_its_parent_pipelines_and_retiring() {
+        let state = state();
+        let fake = Fake::new("running");
+        let parent = start(&state, "p1", "boss", &["sleep", "30"], None);
+        let a = fake.start(&state, "c1", Some("p1"), &[]);
+        let task = Draft { from: Some("p1".into()), to: "c1".into(), kind: MessageKind::Task, payload: Payload::text("do it") };
+        post(&state, task, true).unwrap();
+        sleep_it(&state, &a);
+        // Pipelines and `ls` read the session: not exited, and idle to clients that don't
+        // know sleeping.
+        let s = a.session(now_ms());
+        let line = serde_json::to_string(&s).unwrap();
+        assert!(line.contains("\"status\":\"idle\"") && line.contains("\"sleeping\":true") && !line.contains("\"exit\""), "{line}");
+        assert_eq!(serde_json::from_str::<Session>(&line).unwrap().status, Status::Sleeping);
+        let filter = Filter { kind: Some(MessageKind::Done), ..Filter::default() };
+        assert!(state.broker().take("p1", &filter, Duration::from_millis(300)).is_none(), "no report that it ended");
+        assert!(state.peers().iter().any(|p| p.id == "c1" && !p.exited), "@children still finds it");
+        assert!(!state.idle(), "a daemon with it asleep doesn't retire");
+        // It still ends with its parent.
+        parent.kill();
+        wait("it to end with its parent", || state.get("c1").is_none());
+        assert!(a.exited());
+        kill_all(&state);
+    }
+}

@@ -158,6 +158,7 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
         env,
         parent,
         role,
+        cli_home: None,
     };
     // Its task is posted before it starts, so a report it sends at once answers it.
     let rendered = deliver::render(&message);

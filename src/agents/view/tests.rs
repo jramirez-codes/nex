@@ -812,12 +812,16 @@ fn a_card_says_which_folder_its_agent_works_in_not_which_host() {
 
     // On an ssh host: its folder (already shortened with the host's home), not the host.
     let target = crate::remote::SshTarget { opts: vec![], destination: "build-box".into() };
-    a.source = Source::Remote { host: "build-box".into(), target, session: "s1".into(), pane: None };
+    a.source = Source::Remote { host: "build-box".into(), target, session: "s1".into(), pane: None, asleep: false };
     a.tab = None;
     a.cwd = Some("~/Documents/nex".into());
     let detail = card_detail(&a, None);
     assert_eq!(detail, "nex · Detached");
     assert!(!detail.contains("build-box"));
+    let target = crate::remote::SshTarget { opts: vec![], destination: "build-box".into() };
+    let asleep = Agent { source: Source::Remote { host: "build-box".into(), target, session: "s1".into(), pane: None, asleep: true }, ..a.clone() };
+    assert_eq!(card_detail(&asleep, None), "nex · Asleep");
+    assert!(asleep.asleep() && !a.asleep());
     a.cwd = Some("~".into());
     assert_eq!(card_detail(&a, Some("1 helper")), "~ · 1 helper");
 }
