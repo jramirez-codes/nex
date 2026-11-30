@@ -14,8 +14,10 @@ All notable changes to nex are documented here. The format follows
   `.gitignore`, in parallel, and incrementally: unchanged files are skipped by content hash) in
   `.nex-context/index.snap`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
   `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
-  `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
-  a savings dashboard follow.
+  `limit`, `max_tokens` and `cursor`. Files edited or deleted while it serves are brought up to
+  date as soon as a tool reads or lists them, and a new file when a tool asks for it by path;
+  outside any git repository it indexes nothing. More languages, retrieval tools, a compact wire format and a savings
+  dashboard follow.
 
 - nex-context keeps its index in one pure-Rust snapshot file instead of SQLite (rusqlite is
   gone): written atomically under a lock, so several `nex-context index` runs and one

@@ -13,9 +13,13 @@ nex-context symbol NAME [--root ROOT] [--file F]   # one symbol's source
 
 ROOT defaults to the git work tree you are in (else the current directory). The index lives in
 `ROOT/.nex-context/index.snap` (`--db PATH` to put it elsewhere); the directory ignores itself, so
-it never shows in `git status`. Files `.gitignore` hides are not indexed. A file edited while
-`serve` runs is indexed again the moment a tool reads it, so answers always match the file on
-disk; a corrupt index, or one of an older format, is rebuilt.
+it never shows in `git status`. Files `.gitignore` hides are not indexed. A file edited or
+deleted while `serve` runs is brought up to date the moment a tool reads or lists it, so answers
+always match the files on disk. A file created while it runs is indexed when a tool asks for it
+by path; until then it is missing from the outline and from searches by name (the next `serve`
+or `nex-context index` picks it up). A corrupt index, or one of an older format, is rebuilt.
+`serve` started outside any git repository without `--root` indexes nothing and answers every
+tool call with an error saying so. `file` arguments may be repository-relative or absolute.
 
 To use it from Claude Code, add it as an MCP server run in the repository:
 
