@@ -1,10 +1,19 @@
 //! The repository outline: its files, each with its symbol count and top-level symbols.
+//!
+//! The index changes between pages as files are reindexed, so the cursor here is not a bare
+//! offset but `"{offset}:{last_path}"`: the offset of the next file and the path of the last one
+//! returned. When the file before `offset` is no longer `last_path`, the next page starts after
+//! `last_path` in path order, so files added or removed before it are neither skipped over nor
+//! repeated.
 
 use crate::model::{FileRecord, Node};
 use crate::query::{Budget, Page, Paged, read_indexed};
 use crate::savings::Tokenizer;
 use crate::store::Store;
 use crate::{Error, Result};
+
+/// How many files are read at a time when finding a cursor's place in a changed index.
+const SCAN_CHUNK: usize = 1000;
 
 /// One file in the outline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,9 +25,11 @@ pub struct OutlineEntry {
     pub top_level: Vec<String>,
 }
 
-/// Files whose path starts with `prefix` (all when `None`), sorted by path.
+/// Files whose path starts with `prefix` (all when `None`), sorted by path. The page's cursor
+/// is `"{offset}:{last_path}"` (see the module docs), not [`Page::offset`]'s decimal one;
+/// `InvalidArgs` when it is malformed or its path is outside `prefix`.
 pub fn outline(store: &dyn Store, tokenizer: &dyn Tokenizer, prefix: Option<&str>, page: &Page) -> Result<Paged<OutlineEntry>> {
-    let offset = page.offset()?;
+    let offset = resume(store, prefix, page.cursor.as_deref())?;
     // One more than the page holds, to learn whether anything is left.
     let files = store.files(prefix, offset, page.limit.saturating_add(1))?;
     let total = files.len();
@@ -52,8 +63,46 @@ pub fn outline(store: &dyn Store, tokenizer: &dyn Tokenizer, prefix: Option<&str
         }
         items.push(entry);
     }
-    let next_cursor = (total > items.len()).then(|| Page::cursor_at(offset.saturating_add(items.len())));
+    let next_cursor = items.last().filter(|_| total > items.len()).map(|last| encode(offset.saturating_add(items.len()), &last.file.path));
     Ok(Paged { items, next_cursor, truncated })
+}
+
+/// The cursor for the page after the one ending with file `last`, the next file being at
+/// `offset`.
+fn encode(offset: usize, last: &str) -> String {
+    format!("{offset}:{last}")
+}
+
+/// A cursor's offset and last path. It splits at the first `':'`, so the path may hold more.
+fn decode(cursor: &str) -> Result<(usize, String)> {
+    cursor
+        .split_once(':')
+        .and_then(|(offset, last)| Some((offset.parse().ok()?, last.to_string())))
+        .ok_or_else(|| Error::InvalidArgs(format!("bad cursor {cursor:?}")))
+}
+
+/// The offset (among the files under `prefix`) to read the page at `cursor` from: the cursor's
+/// own while the file before it is still its last path, else the number of files now sorting
+/// at or before that path.
+fn resume(store: &dyn Store, prefix: Option<&str>, cursor: Option<&str>) -> Result<usize> {
+    let Some(cursor) = cursor else { return Ok(0) };
+    let (offset, last) = decode(cursor)?;
+    if prefix.is_some_and(|p| !last.starts_with(p)) {
+        return Err(Error::InvalidArgs("cursor is from another prefix".into()));
+    }
+    if offset >= 1 && store.files(prefix, offset - 1, 1)?.first().is_some_and(|f| f.path == last) {
+        return Ok(offset);
+    }
+    let mut before = 0;
+    loop {
+        let files = store.files(prefix, before, SCAN_CHUNK)?;
+        let n = files.iter().take_while(|f| f.path <= last).count();
+        before += n;
+        // Fewer than a chunk: a later path, or the end of the files, was reached.
+        if n < SCAN_CHUNK {
+            return Ok(before);
+        }
+    }
 }
 
 /// The qualified names of the nodes (in source order) not nested in another.
@@ -162,10 +211,32 @@ pub fn free() -> u32 { 2 }
         let (_dir, store) = fixture();
         let first = run(&store, None, Page { limit: 1, ..Page::default() }).unwrap();
         assert_eq!(paths(&first), ["lib/b.rs"]);
-        assert_eq!((first.next_cursor.as_deref(), first.truncated), (Some("1"), false));
+        assert_eq!((first.next_cursor.as_deref(), first.truncated), (Some("1:lib/b.rs"), false));
         let second = run(&store, None, Page { limit: 1, cursor: first.next_cursor, ..Page::default() }).unwrap();
         assert_eq!(paths(&second), ["src/a.rs"]);
         assert_eq!(second.next_cursor, None);
+    }
+
+    /// The paths on the one-file page after the first, with `change` made to the index between.
+    fn second_page_after(change: impl FnOnce(&mut SnapshotStore)) -> Vec<String> {
+        let (_dir, mut store) = fixture();
+        let first = run(&store, None, Page { limit: 1, ..Page::default() }).unwrap();
+        assert_eq!(paths(&first), ["lib/b.rs"]);
+        change(&mut store);
+        let second = run(&store, None, Page { limit: 1, cursor: first.next_cursor, ..Page::default() }).unwrap();
+        paths(&second).into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_removed_file_before_the_cursor_skips_nothing() {
+        let got = second_page_after(|store| store.apply(&[], &["lib/b.rs".into()]).unwrap());
+        assert_eq!(got, ["src/a.rs"]);
+    }
+
+    #[test]
+    fn an_added_file_before_the_cursor_repeats_nothing() {
+        let got = second_page_after(|store| store.apply(&[index("aaa.rs", B, vec![])], &[]).unwrap());
+        assert_eq!(got, ["src/a.rs"]);
     }
 
     #[test]
@@ -176,19 +247,27 @@ pub fn free() -> u32 { 2 }
         assert!(tiny.truncated);
         assert!(tiny.items[0].top_level.is_empty());
         assert_eq!(tiny.items[0].symbols, 1);
-        assert_eq!(tiny.next_cursor.as_deref(), Some("1"));
+        assert_eq!(tiny.next_cursor.as_deref(), Some("1:lib/b.rs"));
         // Room for the first file only: the second is left for the next page.
         let one = CharsDiv4.count("lib/b.rs rust 1 1 other");
         let cut = run(&store, None, Page { max_tokens: one, ..Page::default() }).unwrap();
         assert_eq!(cut.items.len(), 1);
         assert_eq!(cut.items[0].top_level, ["other"]);
-        assert_eq!((cut.next_cursor.as_deref(), cut.truncated), (Some("1"), true));
+        assert_eq!((cut.next_cursor.as_deref(), cut.truncated), (Some("1:lib/b.rs"), true));
     }
 
     #[test]
     fn refuses_a_bad_cursor() {
         let (_dir, store) = fixture();
-        let bad = Page { cursor: Some("x".into()), ..Page::default() };
-        assert!(matches!(run(&store, None, bad), Err(Error::InvalidArgs(_))));
+        let at = |cursor: &str| Page { cursor: Some(cursor.into()), ..Page::default() };
+        for bad in ["x", "1", "q:lib/b.rs"] {
+            assert!(matches!(run(&store, None, at(bad)), Err(Error::InvalidArgs(_))), "{bad}");
+        }
+        assert!(matches!(run(&store, Some("src/"), at("1:lib/b.rs")), Err(Error::InvalidArgs(_))));
+    }
+
+    #[test]
+    fn a_cursor_splits_at_the_first_colon() {
+        assert_eq!(decode(&encode(3, "a:b.rs")).unwrap(), (3, "a:b.rs".to_string()));
     }
 }

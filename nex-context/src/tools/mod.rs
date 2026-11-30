@@ -8,11 +8,11 @@
 //!   get_file_summary.rs     a file's signatures and docs, no bodies
 //!   get_symbol_source.rs    one symbol's source
 //!   get_repo_outline.rs     the files and their top-level symbols
-//!   search_symbols.rs       symbols by name                       (stub)
-//!   find_usages.rs          every reference to a symbol           (stub)
-//!   get_callers.rs          who calls a symbol                    (stub)
-//!   get_call_chain.rs       what a symbol calls, transitively     (stub)
-//!   get_editing_context.rs  what you need to edit a symbol        (stub)
+//!   search_symbols.rs       symbols by name
+//!   find_usages.rs          every reference to a symbol
+//!   get_callers.rs          who calls a symbol
+//!   get_call_chain.rs       what a symbol calls (or what calls it), transitively
+//!   get_editing_context.rs  what you need to edit a symbol
 //! ```
 //!
 //! Every tool takes `limit`, `max_tokens` and `cursor` (see [`Page`](crate::query::Page)) and
@@ -34,6 +34,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::ctx::Ctx;
+use crate::query::symbol_source::SymbolSelector;
 use crate::wire::ToolResult;
 use crate::{Error, Result};
 
@@ -114,6 +115,39 @@ pub fn req_str(args: &Args, key: &str) -> Result<String> {
     opt_str(args, key)?.ok_or_else(|| Error::InvalidArgs(format!("{key} is required")))
 }
 
+/// Integer argument `key`, if present. Anything but a non-negative integer is an
+/// `InvalidArgs` error.
+pub fn opt_usize(args: &Args, key: &str) -> Result<Option<usize>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(|n| Some(n as usize)).ok_or_else(|| Error::InvalidArgs(format!("{key} must be a non-negative integer"))),
+    }
+}
+
+/// The schema properties naming one symbol: `id`, `name` and `file` (see [`selector`]). Merge
+/// them into a tool's own properties.
+pub fn selector_props() -> Map<String, Value> {
+    let props = json!({
+        "id": {"type": "string", "description": "A node id from another tool."},
+        "name": {"type": "string", "description": "A bare or qualified name: new, Parser::new."},
+        "file": {"type": "string", "description": "Only symbols in this repository-relative file."}
+    });
+    match props {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+/// The symbol selector in `args`: `id`, `name` and `file` (as the index spells paths). Resolve
+/// it with [`find_symbol`](crate::query::find_symbol).
+pub fn selector(root: &Path, args: &Args) -> Result<SymbolSelector> {
+    Ok(SymbolSelector {
+        id: opt_str(args, "id")?,
+        name: opt_str(args, "name")?,
+        file: opt_str(args, "file")?.map(|f| repo_path(root, &f)).transpose()?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +168,18 @@ mod tests {
         assert_eq!(opt_str(&args, "b").unwrap(), None);
         assert!(opt_str(&args, "n").is_err());
         assert!(req_str(&args, "b").is_err());
+    }
+
+    #[test]
+    fn integer_and_selector_arguments() {
+        let args = json!({"n": 3, "s": "x", "neg": -1, "id": "a::b", "file": "./src/a.rs"});
+        assert_eq!(opt_usize(&args, "n").unwrap(), Some(3));
+        assert_eq!(opt_usize(&args, "m").unwrap(), None);
+        assert!(opt_usize(&args, "s").is_err());
+        assert!(opt_usize(&args, "neg").is_err());
+        let sel = selector(Path::new("/repo"), &args).unwrap();
+        assert_eq!((sel.id.as_deref(), sel.name, sel.file.as_deref()), (Some("a::b"), None, Some("src/a.rs")));
+        assert_eq!(selector_props().len(), 3);
     }
 
     #[test]
