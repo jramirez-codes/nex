@@ -55,7 +55,8 @@ impl Daemon {
 /// Ask the running daemon (starting one if `start` and none is) its version.
 pub fn daemon(start: bool) -> io::Result<Daemon> {
     let mut s = open(start)?;
-    ask(&mut s, &Request::Version).map(|r| Daemon::judge(&r))
+    proto::write_request(&mut s, &Request::Version)?;
+    read_buffered(&s).map(|r| Daemon::judge(&r))
 }
 
 /// Connect to the daemon. With `start`, start one if none is running and wait for it, and
