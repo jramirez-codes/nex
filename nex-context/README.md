@@ -35,11 +35,30 @@ Every tool takes `limit`, `max_tokens` and `cursor` (pass a response's `next_cur
 next page) and `format`. `search_symbols`, `find_usages`, `get_callers`, `get_call_chain` and
 `get_editing_context` are registered but not listed until they are written.
 
+## Languages
+
+| Language | Files | Symbols | Imports resolved |
+| --- | --- | --- | --- |
+| Rust | `.rs` | functions, methods, structs, enums, unions, traits, impls, type aliases, consts, statics, macros, inline modules | `use` trees (`self`, `super`, `crate`, aliases, globs) and `mod` paths |
+| TypeScript, TSX, JavaScript | `.ts` `.mts` `.cts` `.tsx` `.js` `.mjs` `.cjs` `.jsx` | functions (including arrow functions bound to a name), classes, methods, interfaces, type aliases, enums, module-level consts and variables | `import` (default, named, namespace) and `require`, for relative paths |
+| Python | `.py` `.pyi` | functions, classes, methods, module-level constants, variables and type aliases | `import` and `from … import`, absolute and relative |
+| Go | `.go` | functions, methods (named `Type.Method` by their receiver), structs, interfaces and their methods, type aliases, consts, package-level vars | package imports, by the directory the import path ends in |
+
+Signatures never include bodies; docs are the language's own (Rust `///`, JSDoc, Python
+docstrings, Go doc comments). A file with syntax errors still gives the symbols that parse.
+
+References (calls, types named, implementations) are resolved across files through each file's
+imports first. Every edge has a confidence that says how its target was found: 1.0 through an
+import (or a path naming the module), 0.95 a qualified name, 0.9 the same file, 0.85 a glob
+import, 0.8 the same module (a Go package), 0.75 a module named by the qualifier, 0.6 the only
+symbol of that name. A name imported from a module outside the repository (`os`, `fmt`,
+`react`) makes no edge. A name still ambiguous across modules is recorded at low confidence:
+an edge to each of up to five candidates, sharing 0.4.
+
 ## Status
 
-Rust is indexed fully. TypeScript/JavaScript, Python and Go are registered with their grammars
-but have no tags queries yet, so their files are listed without symbols. The compact wire
-format, tiktoken counting and the savings ledger (`nex-context savings`) are still to come.
+The compact wire format, tiktoken counting and the savings ledger (`nex-context savings`) are
+still to come.
 
 ## Layout
 

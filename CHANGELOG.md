@@ -17,6 +17,12 @@ All notable changes to nex are documented here. The format follows
   `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
   a savings dashboard follow.
 
+- nex-context indexes TypeScript, TSX, JavaScript, Python and Go as well as Rust, with each
+  language's docs (JSDoc, docstrings, Go doc comments) and body-less signatures, and resolves
+  calls across files through each file's imports (Rust `use`, `import`/`require`, Python
+  `import`/`from … import`, Go package imports). Each edge's confidence says how its target was
+  found; a name imported from outside the repository makes no edge.
+
 - Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
   is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
   alongside your own MCP servers, and Codex through `-c mcp_servers.nex-context…` overrides.
