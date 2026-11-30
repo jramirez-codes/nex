@@ -18,7 +18,10 @@ use crate::agents::view::viewing;
 use crate::agents::view::{CARD_H, CARD_RADIUS, DETAIL_Y, Frame, SIDE, TAG_H, TILE, TITLE_Y, status_color, ui_font};
 use crate::ui::notice::{self, Notice};
 use crate::ui::theme::{ACCENT, Theme, white_alpha};
-use crate::ui::{icons, paint};
+use crate::ui::{glide, icons, paint};
+
+/// How fast a working stage's glow and status dot pulse, in cycles a second.
+const WORKING_PULSE_HZ: f32 = 0.55;
 
 /// A group's caption: "NEEDS YOU  1", small and quiet, like a grouped list's section header.
 pub(super) fn section_header(p: &Painter, r: Rect, status: Status, n: usize, c: &Theme) {
@@ -82,7 +85,7 @@ pub(super) fn tile_look(f: &Frame, t: &TileMotion, working: bool) -> TileLook {
     let glow = match (working, f.animate) {
         (false, _) => 0.0,
         (true, false) => 1.0,
-        (true, true) => 0.65 + 0.35 * (0.5 + 0.5 * (f.time as f32 * std::f32::consts::TAU * 0.55).sin()),
+        (true, true) => 0.65 + 0.35 * glide::pulse(f.time, WORKING_PULSE_HZ),
     };
     TileLook { ring: t.ring(f.time), glow, badge: t.badge(f.time), breath: if t.breathing() { breath(f.time) } else { 0.0 }, moving: working }
 }
@@ -377,7 +380,7 @@ pub(super) fn status_dot(f: &Frame, p: &Painter, at: Pos2, status: Status, color
     }
     let t = (f.time * 1.1).fract() as f32;
     p.circle_stroke(at, 3.5 + 5.0 * t, Stroke::new(1.2_f32, color.gamma_multiply(0.55 * (1.0 - t) * (1.0 - t))));
-    let breathe = 0.5 + 0.5 * (f.time as f32 * std::f32::consts::TAU * 0.55).sin();
+    let breathe = glide::pulse(f.time, WORKING_PULSE_HZ);
     p.circle_filled(at, 3.2 + 0.6 * breathe, color.gamma_multiply(0.75 + 0.25 * breathe));
 }
 

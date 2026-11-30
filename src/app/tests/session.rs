@@ -249,7 +249,7 @@ fn a_running_command_is_saved_and_run_again() {
     frames_until(&ctx, &mut app, "sleep in the foreground", |app| {
         let t = app.panes.terminal_mut(id).unwrap();
         t.refresh_process_info();
-        t.running_command().is_some_and(|c| c == argv(&["sleep", "30"]))
+        t.running_command(crate::agents::local::resume_command).is_some_and(|c| c == argv(&["sleep", "30"]))
     });
     let snap = app.snapshot_session().unwrap();
     assert_eq!(snap.tabs[0].root.leaves()[0].command, Some(argv(&["sleep", "30"])));
@@ -259,7 +259,7 @@ fn a_running_command_is_saved_and_run_again() {
     frames_until(&ctx, &mut app, "the prompt", |app| {
         let t = app.panes.terminal_mut(id).unwrap();
         t.refresh_process_info();
-        t.running_command().is_none()
+        t.running_command(crate::agents::local::resume_command).is_none()
     });
     assert_eq!(app.snapshot_session().unwrap().tabs[0].root.leaves()[0].command, None);
     std::fs::remove_dir_all(dir).unwrap();
