@@ -14,7 +14,7 @@ use egui::Pos2;
 use crate::app::input::mouse::MouseState;
 use crate::app::input::swipe::TabSwipe;
 use crate::app::workspace::pane_drag::PaneDrag;
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::terminal::search::{Link, LinkFinder, Search};
 
 /// What the pointer, fingers and search are in the middle of, kept across frames. Kept by

@@ -5,7 +5,7 @@ use egui::{Event, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, T
 use std::path::{Path, PathBuf};
 
 use crate::app::App;
-use crate::layout::{Axis, PaneId};
+use crate::pane::{Axis, PaneId};
 
 struct Sim {
     ctx: egui::Context,
@@ -317,7 +317,7 @@ fn drag_header_onto_bottom_edge_stacks_them() {
     let (from, to) = (s.header(left), Pos2::new(r.center().x, r.bottom() - 15.0));
     s.mouse_drag(from, to);
     assert_eq!(s.order(), vec![right, left]);
-    let Some(crate::layout::Node::Split { axis, .. }) = s.app.cur_tab().map(|t| &t.root) else { panic!("not split") };
+    let Some(crate::app::workspace::layout::Node::Split { axis, .. }) = s.app.cur_tab().map(|t| &t.root) else { panic!("not split") };
     assert_eq!(*axis, Axis::Vertical);
     assert!(s.card(left).top() > s.card(right).bottom());
     assert_eq!(s.app.focused_pane(), Some(left));
@@ -448,7 +448,7 @@ fn touch_drag_header_swaps() {
 fn keyboard_swap_with_neighbor() {
     let (mut s, left, right) = two_terminals();
     let c = s.ctx.clone();
-    s.app.apply(&c, crate::app::actions::Action::Swap(crate::layout::Direction::Right));
+    s.app.apply(&c, crate::app::actions::Action::Swap(crate::pane::Direction::Right));
     s.settle();
     assert_eq!(s.order(), vec![right, left]);
     assert_eq!(s.app.focused_pane(), Some(left));

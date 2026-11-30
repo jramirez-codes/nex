@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use crate::file_explorer::fs::ops::parse_paths;
 use crate::platform::ClipboardFiles;
 use crate::platform::unix::output_within;
+use crate::uri::parse_paths;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 

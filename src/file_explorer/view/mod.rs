@@ -11,18 +11,19 @@ use egui::{
     Align2, Color32, DragAndDrop, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
 use crate::ui::file_icons::paint_glyph;
 use crate::ui::theme::{ACCENT, ERROR, HAIRLINE, Theme, white_alpha};
 use crate::ui::widgets::IconButton;
 use crate::ui::{icons, paint};
 
+use crate::config::View;
+use crate::file_explorer::FileExplorer;
 use crate::file_explorer::fs::ops::count;
 use crate::file_explorer::fs::transfer::{Clip, JobSummary, Op, clipboard};
 use crate::file_explorer::input::{Command, ExplorerDrag, PointerInput};
 use crate::file_explorer::view::items::{ItemState, Layout, Sizes, name_rect, paint_row, paint_tile, sizes};
-use crate::file_explorer::{FileExplorer, View};
 
 /// How long a finished operation's message stays in the action bar.
 pub(super) const STATUS_TIME: Duration = Duration::from_secs(4);

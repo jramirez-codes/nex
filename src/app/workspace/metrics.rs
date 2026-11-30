@@ -3,7 +3,7 @@
 use egui::{FontFamily, FontId, Pos2, Rect};
 
 use crate::config::{FONT_MAX, FONT_MIN};
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::render::{CellMetrics, FONT_REGULAR};
 use crate::terminal::GridSize;
 

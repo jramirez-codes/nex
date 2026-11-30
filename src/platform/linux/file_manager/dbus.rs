@@ -285,7 +285,7 @@ fn connect(address: &str) -> io::Result<UnixStream> {
 
 /// Bus addresses escape bytes as `%xx`.
 fn unescape(s: &str) -> String {
-    crate::file_explorer::fs::ops::percent_decode(s)
+    crate::uri::percent_decode(s)
 }
 
 fn bad(msg: String) -> io::Error {

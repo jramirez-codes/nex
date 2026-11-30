@@ -14,7 +14,7 @@ use crate::agents::group::{Branch, Group, Step};
 use crate::agents::model::{Agent, AgentKind, Status};
 use crate::agents::view::paint::{pipeline_state, team_breathes};
 use crate::agents::view::text::{HeaderText, header_text, member_detail, member_tags, member_word};
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 /// How a pipeline stands from its stages ([`pipeline_state`]): the fraction done, the most
 /// urgent status among them, and whether one is at work.

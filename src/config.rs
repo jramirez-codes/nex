@@ -32,6 +32,14 @@ pub enum TabBar {
     Sidebar,
 }
 
+/// How the file explorer lists a folder (`explorer-view`): rows, or a grid of tiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    List,
+    Grid,
+}
+
 /// How the Agents tab at the start of the tab strip looks (`agents-tab`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentsTab {
@@ -104,7 +112,7 @@ pub struct Config {
     /// How switching tabs animates (when `animations` is on).
     pub tab_animation: TabAnimation,
     /// How new file explorers lay out their folder (`explorer-view = list | grid`).
-    pub explorer_view: crate::file_explorer::View,
+    pub explorer_view: View,
     /// Where the tabs are (`tab-bar = top | sidebar`; the old `mobile = true` means sidebar).
     pub tab_bar: TabBar,
     /// The Agents tab as the dog with a summary, or the dog alone (`agents-tab = full | icon`).
@@ -182,7 +190,7 @@ impl Default for Config {
             pane_headers: true,
             animations: true,
             tab_animation: TabAnimation::Glide,
-            explorer_view: crate::file_explorer::View::List,
+            explorer_view: View::List,
             tab_bar: TabBar::Top,
             agents_tab: if cfg!(any(target_os = "android", target_os = "ios")) { AgentsTab::Icon } else { AgentsTab::Full },
 
@@ -305,8 +313,8 @@ impl Config {
             }
             "explorer-view" => {
                 self.explorer_view = match value {
-                    "list" => crate::file_explorer::View::List,
-                    "grid" => crate::file_explorer::View::Grid,
+                    "list" => View::List,
+                    "grid" => View::Grid,
                     _ => return Err(format!("invalid explorer-view `{value}`")),
                 }
             }
@@ -455,7 +463,6 @@ mod tests {
 
     #[test]
     fn explorer_view_picks_a_layout() {
-        use crate::file_explorer::View;
         let mut cfg = Config::default();
         assert_eq!(cfg.explorer_view, View::List);
         cfg.apply("explorer-view", "grid").unwrap();

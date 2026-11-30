@@ -111,7 +111,7 @@ fn layout_of(h: &Harness) -> (Rect, usize, Vec2) {
 
 #[test]
 fn a_new_phone_explorer_is_sized_for_its_pane_before_any_input() {
-    use crate::file_explorer::View;
+    use crate::config::View;
     use crate::file_explorer::view::items::sizes;
     let dir = fixture("ui-first-size");
     for view in [View::List, View::Grid] {
@@ -320,7 +320,7 @@ fn action_bar_fits_a_narrow_pane() {
 #[test]
 fn drag_shows_the_items_icon_at_its_size() {
     let dir = fixture("drag-ghost");
-    for view in [crate::file_explorer::View::List, crate::file_explorer::View::Grid] {
+    for view in [crate::config::View::List, crate::config::View::Grid] {
         let mut h = Harness::new(dir.clone());
         h.b.view = view;
         h.frame(vec![]);
@@ -328,8 +328,8 @@ fn drag_shows_the_items_icon_at_its_size() {
         let s = crate::file_explorer::view::items::sizes(false, 1.0);
         let item = layout.item_rect(0, 0.0);
         let icon = match view {
-            crate::file_explorer::View::List => crate::file_explorer::view::items::row_icon_rect(item, &s, false),
-            crate::file_explorer::View::Grid => crate::file_explorer::view::items::tile_icon_rect(item, &s, h.b.entries[0].is_dir),
+            crate::config::View::List => crate::file_explorer::view::items::row_icon_rect(item, &s, false),
+            crate::config::View::Grid => crate::file_explorer::view::items::tile_icon_rect(item, &s, h.b.entries[0].is_dir),
         };
         let at = icon.center() + Vec2::new(2.0, 1.0);
         let button = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };

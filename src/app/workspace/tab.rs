@@ -1,6 +1,7 @@
 //! A tab: a split tree of panes plus its header's pane-icon deck.
 
-use crate::layout::{Node, PaneId};
+use crate::app::workspace::layout::Node;
+use crate::pane::PaneId;
 use crate::ui::glide::Glide;
 
 use crate::app::animation::pane_motion::PaneMotion;

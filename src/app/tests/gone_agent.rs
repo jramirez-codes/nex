@@ -39,7 +39,7 @@ fn connected_to_agent(ctx: &egui::Context, agent: &str) -> App {
 }
 
 /// The only pane, and the session it shows (`None`: a new shell, not started yet).
-fn only_pane(app: &App) -> (crate::layout::PaneId, Option<String>, bool) {
+fn only_pane(app: &App) -> (crate::pane::PaneId, Option<String>, bool) {
     let id = app.tabs[0].focused;
     let remote = app.panes.terminal(id).and_then(|t| t.remote.as_ref()).expect("a pane on the host");
     let session = remote.session.lock().unwrap().clone();
@@ -47,7 +47,7 @@ fn only_pane(app: &App) -> (crate::layout::PaneId, Option<String>, bool) {
 }
 
 /// What the pane's pump does when the host says the session isn't there any more.
-fn session_gone(app: &mut App, id: crate::layout::PaneId) {
+fn session_gone(app: &mut App, id: crate::pane::PaneId) {
     app.panes.terminal_mut(id).unwrap().exited = true;
 }
 

@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use egui::{Key, Modifiers, Rect};
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 /// What the pane asks the app for (it can't move focus itself).
 #[derive(Clone, Debug, PartialEq, Eq)]

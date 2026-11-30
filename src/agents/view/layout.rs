@@ -13,7 +13,7 @@ use crate::agents::model::Status;
 use crate::agents::view::{
     CARD_H, GAP, INDENT_STEP, LIST_INSET, MAX_COLUMNS, MIN_CARD_W, MORE_H, MORE_W, ROW_H, ROWS_SHOWN, SECTION_H, SIDE, STRIP_H, TITLE_Y, WIDE_LIST,
 };
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 /// How tall a team's card is, open (`Some(show all)`) or closed.
 pub(super) fn team_height(g: &Group, open: Option<bool>) -> f32 {

@@ -10,7 +10,8 @@ use egui::emath::TSTransform;
 use egui::epaint::Shadow;
 use egui::{Color32, CursorIcon, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::layout::{Axis, Divider, PaneId, PaneKind};
+use crate::app::workspace::layout::Divider;
+use crate::pane::{Axis, PaneId, PaneKind};
 use crate::render::{self, FrameKey, PaintOptions};
 use crate::terminal::GridSize;
 use crate::terminal::search::Search;

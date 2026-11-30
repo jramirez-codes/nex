@@ -9,7 +9,7 @@
 //! `workspace/draw.rs`), and asks for the next frame while a hold lasts. Only one header can
 //! be held at a time, so there is one hold, not one per pane.
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::ui::glide::marquee;
 
 /// The header being held, if one is.

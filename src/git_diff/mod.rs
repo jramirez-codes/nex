@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 
 use crate::jobs::{Job, Sender};
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::remote::exec::Transport;
 
 use crate::git_diff::git::backend::GitBackend;

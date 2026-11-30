@@ -5,7 +5,8 @@ use egui::{Pos2, RawInput, Rect, Vec2};
 
 use crate::app::App;
 use crate::app::actions::Action;
-use crate::layout::{Axis, Node, PaneId, PaneKind};
+use crate::app::workspace::layout::Node;
+use crate::pane::{Axis, PaneId, PaneKind};
 
 struct Sim {
     ctx: egui::Context,

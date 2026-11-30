@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::layout::PaneKind;
+use crate::pane::PaneKind;
 
 use super::{new_app, run};
 

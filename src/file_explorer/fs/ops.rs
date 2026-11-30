@@ -232,7 +232,7 @@ pub(in crate::file_explorer) fn expand_location(text: &str, cwd: &Path) -> PathB
     } else if let Some(rest) = text.strip_prefix("~/") {
         home().join(rest)
     } else if let Some(rest) = text.strip_prefix("file://") {
-        PathBuf::from(percent_decode(rest))
+        PathBuf::from(crate::uri::percent_decode(rest))
     } else {
         cwd.join(text)
     };
@@ -270,37 +270,6 @@ pub(in crate::file_explorer) fn complete_location(text: &str, cwd: &Path) -> Opt
         out.push('/');
     }
     (out != text).then_some(out)
-}
-
-/// Absolute paths (or file:// URIs), one per line, that exist.
-pub fn parse_paths(text: &str) -> Vec<PathBuf> {
-    text.lines()
-        .map(str::trim)
-        .filter_map(|l| {
-            let p = l.strip_prefix("file://").map(percent_decode).unwrap_or_else(|| l.to_string());
-            let p = PathBuf::from(p);
-            (p.is_absolute() && std::fs::symlink_metadata(&p).is_ok()).then_some(p)
-        })
-        .collect()
-}
-
-pub fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// List `dir`: folders first, then files, each sorted case-insensitively by name.
@@ -539,15 +508,6 @@ mod tests {
         let abs = format!("{}/ze", dir.display());
         assert_eq!(complete_location(&abs, &dir), Some(format!("{}/zeta.txt", dir.display())));
         assert_eq!(complete_location("~", &dir).as_deref(), Some("~/"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn parses_paths() {
-        let dir = fixture("parse");
-        let uri = format!("file://{}", dir.join("Apple.md").display()).replace(' ', "%20");
-        assert_eq!(parse_paths(&format!("{uri}\nrelative/path\n/definitely/missing")), [dir.join("Apple.md")]);
-        assert_eq!(percent_decode("/a%20b/c%2"), "/a b/c%2");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

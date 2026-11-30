@@ -12,13 +12,14 @@ mod config;
 mod file_explorer;
 mod git_diff;
 mod jobs;
-mod layout;
+mod pane;
 mod platform;
 mod remote;
 mod render;
 mod session;
 mod terminal;
 mod ui;
+mod uri;
 
 /// The desktop program: `nex [OPTIONS]` (see `cli.rs`).
 pub fn main() -> eframe::Result {

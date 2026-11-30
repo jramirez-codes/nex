@@ -1,10 +1,12 @@
 //! Tabs and panes: opening and closing them and finding the focused one (here), the pane
-//! store (`panes`: every pane as the kind it is), drawing them, their cell metrics, dragging
-//! panes around, and going back to the previous tab (`history`).
+//! store (`panes`: every pane as the kind it is), the split tree each tab arranges them in
+//! (`layout`), drawing them, their cell metrics, dragging panes around, and going back to the
+//! previous tab (`history`).
 
 pub(super) mod agents;
 pub(super) mod draw;
 pub(super) mod history;
+pub(crate) mod layout;
 pub(super) mod metrics;
 pub(super) mod pane_drag;
 pub(super) mod panes;
@@ -17,9 +19,10 @@ use std::sync::Arc;
 
 use egui::{Pos2, Rect};
 
+use crate::app::workspace::layout::Node;
 use crate::file_explorer::FileExplorer;
 use crate::git_diff::GitDiff;
-use crate::layout::{Axis, Direction, Node, PaneId, PaneKind};
+use crate::pane::{Axis, Direction, PaneId, PaneKind};
 use crate::remote::exec::Transport;
 use crate::terminal::Terminal;
 use crate::ui::icons;

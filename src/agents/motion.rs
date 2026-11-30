@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use egui::{Color32, Rect};
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::ui::glide::{Tween, ease_in_out, ease_out};
 
 use super::group::Member;

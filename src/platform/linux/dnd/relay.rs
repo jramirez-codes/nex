@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{Shared, lock, log};
-use crate::file_explorer::fs::ops::parse_paths;
+use crate::uri::parse_paths;
 
 fn socket_path(pid: u32) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
@@ -217,8 +217,8 @@ mod tests {
         apply(&shared, "leave\n");
         assert_eq!(shared.lock().unwrap().hover, None);
         let file = std::env::current_exe().unwrap();
-        apply(&shared, &format!("drop 5 6\n{}\r\n", crate::platform::linux::dnd::file_uri(&file)));
-        apply(&shared, &format!("move 7 8\n{}\r\n", crate::platform::linux::dnd::file_uri(&file)));
+        apply(&shared, &format!("drop 5 6\n{}\r\n", crate::uri::file_uri(&file)));
+        apply(&shared, &format!("move 7 8\n{}\r\n", crate::uri::file_uri(&file)));
         let s = shared.lock().unwrap();
         assert_eq!(s.dropped, vec![(vec![file.clone()], (5.0, 6.0), false), (vec![file], (7.0, 8.0), true)]);
     }

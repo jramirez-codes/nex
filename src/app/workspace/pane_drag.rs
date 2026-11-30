@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use egui::{Event, PointerButton, Pos2, Rect, Vec2};
 
-use crate::layout::{Direction, PaneId};
+use crate::pane::{Direction, PaneId};
 
 use crate::app::actions::Action;
 use crate::app::{App, PANE_GAP};

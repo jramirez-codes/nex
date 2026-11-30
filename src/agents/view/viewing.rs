@@ -13,7 +13,7 @@ use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::agents::group::{Group, Member};
 use crate::agents::model::{Agent, Seen, Viewing};
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::ui::glide::Lerp;
 use crate::ui::icons;
 use crate::ui::paint;
@@ -182,7 +182,7 @@ mod tests {
     use super::*;
     use crate::agents::group::groups;
     use crate::agents::model::{Agent, AgentKind, Agents, Source, Status, Team};
-    use crate::layout::PaneId;
+    use crate::pane::PaneId;
     use std::time::Instant;
 
     fn agent(pane: PaneId, parent: Option<PaneId>) -> Agent {
