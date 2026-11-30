@@ -238,7 +238,7 @@ mod tests {
 
         // Probed while it showed something else, the dialog it draws next is seen at once,
         // however fresh the probe.
-        let late = claude("a3", &format!("ready\\n'; sleep 0.5; printf '{}", clis::CLAUDE.dialog_marks()[0]));
+        let late = claude("a3", &format!("ready\\n'; sleep 1.5; printf '{}", clis::CLAUDE.dialog_marks()[0]));
         wait_for("it to be ready", || late.text(DIALOG_LINES).contains("ready"));
         assert_ne!(late.session(now_ms()).status, Status::NeedsYou);
         wait_for("its dialog", || {
