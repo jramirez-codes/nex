@@ -184,14 +184,8 @@ pub trait AgentCli: Sync {
         &[]
     }
 
-    /// Whether `nex-host spawn` hands it its task as the command line's last argument
-    /// (it starts on it at once), rather than typing it in once it's up.
-    fn task_on_command_line(&self) -> bool {
-        true
-    }
-
-    /// Arguments after the task, when nex-host chose the command line, so it can report
-    /// back without stopping at a permission prompt.
+    /// Arguments added when nex-host chose the command line, so it can report back without
+    /// stopping at a permission prompt.
     fn report_args(&self) -> &'static [&'static str] {
         &[]
     }

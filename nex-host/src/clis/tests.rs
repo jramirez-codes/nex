@@ -117,9 +117,6 @@ fn what_the_screen_says() {
 
 #[test]
 fn spawning_and_restoring() {
-    for cli in ALL {
-        assert!(cli.task_on_command_line(), "{}", cli.kind());
-    }
     assert_eq!(CLAUDE.report_args(), ["--allowedTools", "Bash(nex-host:*)"]);
     assert!(CODEX.report_args().is_empty());
     assert_eq!(CLAUDE.resume(&v(&["claude"]), None), Some(v(&["claude", "--continue"])));
@@ -196,7 +193,6 @@ fn a_new_cli_needs_only_the_required_parts() {
     assert_eq!(g.finish_file(Path::new("/x.jsonl")), None);
     assert_eq!(g.title_status("✳"), None);
     assert!(g.dialog_marks().is_empty() && g.report_args().is_empty());
-    assert!(g.task_on_command_line());
     assert_eq!(g.resume(&v(&["gemini"]), Some("id")), None);
     assert_eq!(g.manual("MANUAL"), None);
     let mut r = crate::transcript::Renderer::new(g);
