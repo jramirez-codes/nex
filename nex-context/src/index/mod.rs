@@ -156,8 +156,8 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Edge;
-    use crate::store::SnapshotStore;
+    use crate::model::{Edge, EdgeKind};
+    use crate::store::{SnapshotStore, default_index_path, format};
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
 
@@ -346,5 +346,72 @@ mod tests {
         assert_eq!(again.reindexed, 0, "no Go file changed");
         assert!(through_import(&store), "the edges follow the new go.mod");
         assert!(!store.go_modules_changed().unwrap());
+    }
+
+    /// Index a copy of the fixture on disk, then rewrite its snapshot with an edge no resolver
+    /// makes, as resolved by `resolver_version`. Returns the repository, the index path and the
+    /// edges before the tampering.
+    fn tampered_index(resolver_version: u32) -> (tempfile::TempDir, std::path::PathBuf, Vec<Edge>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        copy(Path::new(FIXTURE), root);
+        let db = default_index_path(root);
+        let mut store = SnapshotStore::open(root, &db).unwrap();
+        index_repo(root, &mut store, &Languages::all()).unwrap();
+        let want = sorted_edges(&store);
+
+        let mut snap = format::read(&db).unwrap().unwrap().1.unwrap();
+        assert!(!snap.edges_stale);
+        snap.resolver_version = resolver_version;
+        snap.edges.push(bogus_edge());
+        format::write_atomic(&db, &format::encode(&snap).unwrap()).unwrap();
+        (dir, db, want)
+    }
+
+    fn bogus_edge() -> Edge {
+        Edge { kind: EdgeKind::Calls, from: "src/lib.rs::Config::new".into(), to: "nowhere::bogus".into(), confidence: 1.0 }
+    }
+
+    fn sorted_edges(store: &SnapshotStore) -> Vec<Edge> {
+        let mut edges = all_edges(store);
+        edges.sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
+        edges
+    }
+
+    fn stored_resolver_version(db: &Path) -> u32 {
+        format::read(db).unwrap().unwrap().1.unwrap().resolver_version
+    }
+
+    #[test]
+    fn edges_of_an_older_resolver_are_all_resolved_again_on_load() {
+        let (dir, db, want) = tampered_index(resolve::RESOLVER_VERSION - 1);
+        let mut store = SnapshotStore::open(dir.path(), &db).unwrap();
+        assert!(store.edges_stale().unwrap());
+        let again = index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
+        assert_eq!(again.reindexed, 0);
+        assert_eq!(sorted_edges(&store), want);
+        assert_eq!(stored_resolver_version(&db), resolve::RESOLVER_VERSION);
+    }
+
+    #[test]
+    fn an_update_on_an_older_resolvers_snapshot_resolves_everything() {
+        let (dir, db, want) = tampered_index(resolve::RESOLVER_VERSION - 1);
+        // A comment at the end: no symbol or edge changes, and not the bogus edge's file.
+        let util = dir.path().join("src").join("util.rs");
+        std::fs::write(&util, format!("{}\n// edited\n", std::fs::read_to_string(&util).unwrap())).unwrap();
+        let mut store = SnapshotStore::open(dir.path(), &db).unwrap();
+        let again = index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
+        assert_eq!(again.reindexed, 1);
+        assert_eq!(sorted_edges(&store), want);
+        assert_eq!(stored_resolver_version(&db), resolve::RESOLVER_VERSION);
+    }
+
+    #[test]
+    fn edges_of_the_current_resolver_are_kept_incrementally() {
+        let (dir, db, _) = tampered_index(resolve::RESOLVER_VERSION);
+        let mut store = SnapshotStore::open(dir.path(), &db).unwrap();
+        assert!(!store.edges_stale().unwrap());
+        index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
+        assert!(all_edges(&store).contains(&bogus_edge()));
     }
 }
