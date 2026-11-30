@@ -84,7 +84,7 @@ Agents working together (nex-host skill prints the manual for agents):
   nex-host worktree ls | prune [--all] [--dry-run] the worktrees --worktree made; prune removes
                                                    the unused, clean ones whose branch is merged
   nex-host skill [install|remove]                  the manual, or install it for Claude Code and Codex
-  nex-host savings [--json]                        nex-context's token-savings dashboard (`nex-context savings`)
+  nex-host savings [--json]                        symdex's token-savings dashboard (`symdex savings`)
   TO / WHO: an id, a name, @parent, @children, @task or user. TEXT `-`: read from stdin.
 
 Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host.";
@@ -119,7 +119,7 @@ Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host
         PipeRun(&'a [String]),
         Worktree(&'a [String]),
         Skill(&'a [String]),
-        /// `savings ARGS…`: `nex-context savings ARGS…`.
+        /// `savings ARGS…`: `symdex savings ARGS…`.
         Savings(&'a [String]),
         Watch,
         Connect,

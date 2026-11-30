@@ -53,7 +53,7 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
         Request::Launch { mut argv, kind, name, cwd, cols, rows, env, parent } => {
             let id = new_id(state);
             if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), false) {
-                crate::daemon::log(&format!("adding nex-context for {id}: {e}"));
+                crate::daemon::log(&format!("adding symdex for {id}: {e}"));
             }
             let spec = Spec {
                 argv,

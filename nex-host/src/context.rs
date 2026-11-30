@@ -1,7 +1,7 @@
-//! nex-context, the code-intelligence MCP server, when it's installed: agents nex-host
+//! symdex, the code-intelligence MCP server, when it's installed: agents nex-host
 //! starts get it as an MCP server, and `nex-host savings` runs its dashboard. nex-host knows
-//! it only by its command line (`nex-context serve`: MCP over stdio, in the current folder;
-//! `nex-context savings [--json]`), never its code.
+//! it only by its command line (`symdex serve`: MCP over stdio, in the current folder;
+//! `symdex savings [--json]`), never its code.
 //!
 //! Found on the `PATH` the agent will run with ([`path_of`]). Claude Code gets it through
 //! `--mcp-config` and a file nex-host writes in its run folder ([`config_name`]), which adds to
@@ -19,7 +19,7 @@ use nex_host::clis::{self, Cli};
 use nex_host::paths;
 
 /// The program's name, and the MCP server's name in the agents' configs.
-pub const SERVER: &str = "nex-context";
+pub const SERVER: &str = "symdex";
 
 /// Claude Code's subcommands (`claude mcp list`, `claude doctor`, …): they aren't sessions,
 /// and refuse `--mcp-config`.
@@ -40,8 +40,8 @@ const CLAUDE_SUBCOMMANDS: &[&str] = &[
     "agents",
 ];
 
-/// What `nex-host savings` says when nex-context isn't on the `PATH`.
-pub const MISSING: &str = "nex-context isn't installed (no `nex-context` on PATH); install it to see its token savings";
+/// What `nex-host savings` says when symdex isn't on the `PATH`.
+pub const MISSING: &str = "symdex isn't installed (no `symdex` on PATH); install it to see its token savings";
 
 /// The `PATH` an agent started with `env` runs with: its `PATH` when `env` has one, else
 /// this process's.
@@ -60,16 +60,16 @@ pub fn find(path: &OsStr) -> Option<PathBuf> {
         .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
-/// Claude Code's MCP config naming nex-context at `bin`:
-/// `{"mcpServers":{"nex-context":{"type":"stdio","command":"<bin>","args":["serve"]}}}`.
+/// Claude Code's MCP config naming symdex at `bin`:
+/// `{"mcpServers":{"symdex":{"type":"stdio","command":"<bin>","args":["serve"]}}}`.
 pub fn claude_config(bin: &Path) -> serde_json::Value {
     serde_json::json!({
         "mcpServers": {SERVER: {"type": "stdio", "command": bin.to_string_lossy(), "args": ["serve"]}}
     })
 }
 
-/// The name of Claude Code's config file for nex-context at `bin`:
-/// `nex-context-<hash of bin>.mcp.json`. One file per binary, so agents started at once
+/// The name of Claude Code's config file for symdex at `bin`:
+/// `symdex-<hash of bin>.mcp.json`. One file per binary, so agents started at once
 /// (or woken later) never see one written for another.
 pub fn config_name(bin: &Path) -> String {
     // FNV-1a: the same name for the same path from any nex-host build.
@@ -105,7 +105,7 @@ pub fn write_claude_config(file: &Path, bin: &Path) -> io::Result<()> {
 }
 
 /// What Claude Code's command line gets: `--mcp-config <file>`, and when `allow`,
-/// `--allowedTools mcp__nex-context` so its tools don't stop at a permission prompt.
+/// `--allowedTools mcp__symdex` so its tools don't stop at a permission prompt.
 pub fn claude_args(file: &Path, allow: bool) -> Vec<String> {
     let mut args = vec!["--mcp-config".to_string(), file.to_string_lossy().into_owned()];
     if allow {
@@ -114,15 +114,15 @@ pub fn claude_args(file: &Path, allow: bool) -> Vec<String> {
     args
 }
 
-/// What Codex's command line gets: `-c mcp_servers.nex-context.command="<bin>"` and
-/// `-c mcp_servers.nex-context.args=["serve"]` (each `-c` and its value two words; the
+/// What Codex's command line gets: `-c mcp_servers.symdex.command="<bin>"` and
+/// `-c mcp_servers.symdex.args=["serve"]` (each `-c` and its value two words; the
 /// path a TOML string).
 pub fn codex_args(bin: &Path) -> Vec<String> {
     let command = serde_json::to_string(&*bin.to_string_lossy()).unwrap();
     vec!["-c".to_string(), format!("mcp_servers.{SERVER}.command={command}"), "-c".to_string(), format!("mcp_servers.{SERVER}.args=[\"serve\"]")]
 }
 
-/// `argv` (a command line `cli` runs) with nex-context's arguments added, for nex-context at
+/// `argv` (a command line `cli` runs) with symdex's arguments added, for symdex at
 /// `bin` and Claude Code's config `file`: Claude Code's at the end (before a `--`, if any:
 /// its options take any number of values, so never right before a prompt), Codex's right
 /// after the program (before any subcommand). Unchanged when it already has them (a
@@ -146,7 +146,7 @@ pub fn add_args(cli: Cli, argv: &mut Vec<String>, bin: &Path, file: &Path, allow
 }
 
 /// For the daemon starting `argv` with `env`: when it runs Claude Code or Codex
-/// ([`clis::detect`]) and nex-context is on its `PATH`, write Claude Code's config
+/// ([`clis::detect`]) and symdex is on its `PATH`, write Claude Code's config
 /// ([`config_name`]) to nex-host's run folder and [`add_args`]. Anything going wrong leaves
 /// `argv` as it was, and is returned for the log.
 pub fn wire(argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: bool) -> io::Result<()> {
@@ -171,7 +171,7 @@ fn wire_with(dir: Option<PathBuf>, argv: &mut Vec<String>, env: Option<&[(String
     Ok(())
 }
 
-/// `nex-host savings ARGS…`: run `nex-context savings ARGS…` from `path` (a `PATH` value),
+/// `nex-host savings ARGS…`: run `symdex savings ARGS…` from `path` (a `PATH` value),
 /// its output straight to this terminal, and return its exit code. [`MISSING`] as an error
 /// (kind `NotFound`) when it isn't there.
 pub fn savings(args: &[String], path: &OsStr) -> io::Result<i32> {
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_an_executable_nex_context_on_path() {
+    fn finds_an_executable_symdex_on_path() {
         let d = tmp("finds");
         let (a, b) = (d.join("a"), d.join("b"));
         std::fs::create_dir_all(&a).unwrap();
@@ -219,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn no_nex_context_means_none() {
+    fn no_symdex_means_none() {
         assert_eq!(find(OsStr::new("")), None);
 
         let d = tmp("none");
@@ -250,9 +250,9 @@ mod tests {
     #[test]
     fn claude_config_names_the_server() {
         assert_eq!(
-            claude_config(Path::new("/opt/bin/nex-context")),
-            json!({"mcpServers": {"nex-context": {
-                "type": "stdio", "command": "/opt/bin/nex-context", "args": ["serve"]
+            claude_config(Path::new("/opt/bin/symdex")),
+            json!({"mcpServers": {"symdex": {
+                "type": "stdio", "command": "/opt/bin/symdex", "args": ["serve"]
             }}})
         );
     }
@@ -261,7 +261,7 @@ mod tests {
     fn writes_the_claude_config_whole() {
         let dir = tmp("writes").join("sub/dir");
         let file = dir.join("cfg.json");
-        for bin in ["/one/nex-context", "/two/nex-context"] {
+        for bin in ["/one/symdex", "/two/symdex"] {
             let bin = Path::new(bin);
             write_claude_config(&file, bin).unwrap();
             let text = std::fs::read_to_string(&file).unwrap();
@@ -273,24 +273,24 @@ mod tests {
 
     #[test]
     fn claude_args_with_and_without_allow() {
-        let file = Path::new("/s/nex-context-0123.mcp.json");
-        assert_eq!(claude_args(file, false), v(&["--mcp-config", "/s/nex-context-0123.mcp.json"]));
-        assert_eq!(claude_args(file, true), v(&["--mcp-config", "/s/nex-context-0123.mcp.json", "--allowedTools", "mcp__nex-context"]));
+        let file = Path::new("/s/symdex-0123.mcp.json");
+        assert_eq!(claude_args(file, false), v(&["--mcp-config", "/s/symdex-0123.mcp.json"]));
+        assert_eq!(claude_args(file, true), v(&["--mcp-config", "/s/symdex-0123.mcp.json", "--allowedTools", "mcp__symdex"]));
     }
 
     #[test]
     fn codex_args_are_config_overrides() {
         assert_eq!(
-            codex_args(Path::new("/usr/bin/nex-context")),
-            v(&["-c", "mcp_servers.nex-context.command=\"/usr/bin/nex-context\"", "-c", "mcp_servers.nex-context.args=[\"serve\"]",])
+            codex_args(Path::new("/usr/bin/symdex")),
+            v(&["-c", "mcp_servers.symdex.command=\"/usr/bin/symdex\"", "-c", "mcp_servers.symdex.args=[\"serve\"]",])
         );
-        assert_eq!(codex_args(Path::new("/a\"b/nex-context"))[1], "mcp_servers.nex-context.command=\"/a\\\"b/nex-context\"");
+        assert_eq!(codex_args(Path::new("/a\"b/symdex"))[1], "mcp_servers.symdex.command=\"/a\\\"b/symdex\"");
     }
 
     #[test]
     fn claude_gets_its_args_at_the_end_or_before_dashdash() {
-        let bin = Path::new("/b/nex-context");
-        let file = Path::new("/s/nex-context-0123.mcp.json");
+        let bin = Path::new("/b/symdex");
+        let file = Path::new("/s/symdex-0123.mcp.json");
         let add = |words: &[&str], allow| {
             let mut argv = v(words);
             add_args(clis::CLAUDE, &mut argv, bin, file, allow);
@@ -301,34 +301,31 @@ mod tests {
         };
         assert_eq!(
             add(&["claude", "--model", "sonnet", "task text"], false),
-            v(&["claude", "--model", "sonnet", "task text", "--mcp-config", "/s/nex-context-0123.mcp.json"])
+            v(&["claude", "--model", "sonnet", "task text", "--mcp-config", "/s/symdex-0123.mcp.json"])
         );
-        assert_eq!(add(&["claude", "-p", "--", "hi"], false), v(&["claude", "-p", "--mcp-config", "/s/nex-context-0123.mcp.json", "--", "hi"]));
+        assert_eq!(add(&["claude", "-p", "--", "hi"], false), v(&["claude", "-p", "--mcp-config", "/s/symdex-0123.mcp.json", "--", "hi"]));
         assert_eq!(
             add(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi"], false),
-            v(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi", "--mcp-config", "/s/nex-context-0123.mcp.json"])
+            v(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi", "--mcp-config", "/s/symdex-0123.mcp.json"])
         );
         // A restored pane's command line, with a config for another binary.
-        let restored = &["claude", "--mcp-config", "/s/nex-context-ffff.mcp.json", "hi"];
+        let restored = &["claude", "--mcp-config", "/s/symdex-ffff.mcp.json", "hi"];
         assert_eq!(add(restored, false), v(restored));
-        assert_eq!(
-            add(&["claude", "hi"], true),
-            v(&["claude", "hi", "--mcp-config", "/s/nex-context-0123.mcp.json", "--allowedTools", "mcp__nex-context"])
-        );
+        assert_eq!(add(&["claude", "hi"], true), v(&["claude", "hi", "--mcp-config", "/s/symdex-0123.mcp.json", "--allowedTools", "mcp__symdex"]));
     }
 
     #[test]
     fn claude_subcommands_are_left_alone() {
         for words in [&["claude", "mcp", "list"][..], &["claude", "doctor"], &["claude", "update"], &["claude", "config", "get", "x"]] {
             let mut argv = v(words);
-            add_args(clis::CLAUDE, &mut argv, Path::new("/b/nex-context"), Path::new("/s/nex-context-1.mcp.json"), true);
+            add_args(clis::CLAUDE, &mut argv, Path::new("/b/symdex"), Path::new("/s/symdex-1.mcp.json"), true);
             assert_eq!(argv, v(words));
         }
     }
 
     #[test]
     fn config_names_are_per_binary() {
-        let (a, b) = (Path::new("/a/nex-context"), Path::new("/b/nex-context"));
+        let (a, b) = (Path::new("/a/symdex"), Path::new("/b/symdex"));
         assert_eq!(config_name(a), config_name(a));
         assert_ne!(config_name(a), config_name(b));
         assert!(is_config(&format!("/run/{}", config_name(a))));
@@ -338,7 +335,7 @@ mod tests {
     #[test]
     fn writing_the_config_from_many_threads_at_once_works() {
         let file = tmp("threads").join("cfg.json");
-        let bin = Path::new("/b/nex-context");
+        let bin = Path::new("/b/symdex");
         let threads: Vec<_> = (0..16)
             .map(|_| {
                 std::thread::spawn({
@@ -356,7 +353,7 @@ mod tests {
 
     #[test]
     fn codex_gets_its_args_after_the_program() {
-        let bin = Path::new("/b/nex-context");
+        let bin = Path::new("/b/symdex");
         let mut argv = v(&["codex", "exec", "fix it"]);
         add_args(clis::CODEX, &mut argv, bin, Path::new(""), false);
         let mut want = v(&["codex"]);
@@ -371,7 +368,7 @@ mod tests {
     fn other_programs_are_left_alone() {
         for (cli, words) in [(clis::CLAUDE, ["sleep", "30"]), (clis::CODEX, ["claude", "x"])] {
             let mut argv = v(&words);
-            add_args(cli, &mut argv, Path::new("/b/nex-context"), Path::new("/s/cfg.json"), true);
+            add_args(cli, &mut argv, Path::new("/b/symdex"), Path::new("/s/cfg.json"), true);
             assert_eq!(argv, v(&words));
         }
     }
@@ -418,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn savings_runs_nex_context_savings() {
+    fn savings_runs_symdex_savings() {
         let d = tmp("savings");
         fake_bin(&d, "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args\"\nexit 3\n");
         assert_eq!(savings(&["--json".into()], d.as_os_str()).unwrap(), 3);
@@ -426,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn savings_without_nex_context_is_a_clear_error() {
+    fn savings_without_symdex_is_a_clear_error() {
         let d = tmp("missing");
         let err = savings(&[], d.as_os_str()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);

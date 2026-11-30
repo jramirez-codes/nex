@@ -46,7 +46,7 @@ only when `nex-host/` (or `Cargo.toml`/`Cargo.lock`) changed. Pushes to main run
 
 ## Releasing
 
-1. Bump `version` under `[workspace.package]` in `Cargo.toml` (every crate but nex-context
+1. Bump `version` under `[workspace.package]` in `Cargo.toml` (every crate
    inherits it), and move the `Unreleased` notes in [`CHANGELOG.md`](CHANGELOG.md) under the
    new version.
 2. Commit, then tag and push:
