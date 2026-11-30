@@ -8,11 +8,14 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 
 use nex_host::proto;
 
 use crate::daemon::agent::Out;
+use crate::util::Locked;
 
 /// The login shell to start programs under, so they get the user's `PATH` (`~/.local/bin`,
 /// nvm, …) even though the daemon was started by a non-interactive ssh command. Shells
@@ -160,12 +163,60 @@ pub fn set_size(fd: i32, cols: u16, rows: u16) {
     unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &size) };
 }
 
+/// How many chunks of output may wait for a pane before more are dropped.
+const WRITER_QUEUE: usize = 256;
+
+/// The sending end of an attached pane's connection (see [`spawn_writer`]).
+#[derive(Clone)]
+pub struct Writer {
+    tx: SyncSender<Out>,
+    stale: Arc<AtomicBool>,
+    close: Arc<Mutex<Option<String>>>,
+}
+
+impl Writer {
+    /// Queue `out` without ever blocking. Output that doesn't fit is dropped and the pane
+    /// marked stale (see [`Writer::take_stale`]); a `Close` that doesn't fit is sent once the
+    /// queue drains. Err: the connection is gone.
+    pub fn send(&self, out: Out) -> Result<(), mpsc::SendError<Out>> {
+        match self.tx.try_send(out) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(Out::Bytes(_))) => {
+                self.stale.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(TrySendError::Full(Out::Close(line))) => {
+                *self.close.locked() = Some(line);
+                // The queue may have drained since it was full, leaving the thread waiting:
+                // an empty chunk wakes it. If this doesn't fit, it has more to get through.
+                let _ = self.tx.try_send(Out::Bytes(Vec::new()));
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(o)) => Err(mpsc::SendError(o)),
+        }
+    }
+
+    /// Whether output was dropped since last asked (and clears it): the caller sends a
+    /// redraw of the whole screen instead of its next output.
+    pub fn take_stale(&self) -> bool {
+        self.stale.swap(false, Ordering::Relaxed)
+    }
+}
+
 /// The connection to an attached pane: sends what [`crate::daemon::agent::Agent`] queues for it, in order, so a
-/// slow network never holds up reading the agent's output.
-pub fn spawn_writer(mut stream: UnixStream) -> Sender<Out> {
-    let (tx, rx) = mpsc::channel::<Out>();
+/// slow network never holds up reading the agent's output. At most [`WRITER_QUEUE`] chunks
+/// wait for it: more output is dropped, and once there's room again the whole screen is
+/// redrawn in its place, so a stalled pane doesn't make the daemon buffer without limit.
+pub fn spawn_writer(mut stream: UnixStream) -> Writer {
+    let (tx, rx) = mpsc::sync_channel::<Out>(WRITER_QUEUE);
+    let close = Arc::new(Mutex::new(None::<String>));
+    let pending = close.clone();
     std::thread::spawn(move || {
-        for out in rx {
+        loop {
+            // With a `Close` waiting, take only what's already queued; otherwise wait for more.
+            let next = if pending.locked().is_some() { rx.try_recv().ok() } else { rx.recv().ok() };
+            // Nothing left (or every sender is gone): the waiting `Close`, if any, is next.
+            let Some(out) = next.or_else(|| pending.locked().take().map(Out::Close)) else { break };
             match out {
                 Out::Bytes(b) => {
                     if stream.write_all(&b).is_err() {
@@ -180,7 +231,7 @@ pub fn spawn_writer(mut stream: UnixStream) -> Sender<Out> {
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
     });
-    tx
+    Writer { tx, stale: Arc::new(AtomicBool::new(false)), close }
 }
 
 /// The foreground job on `pty` when it isn't `shell` itself (someone ran a program at the
@@ -229,4 +280,63 @@ fn args(pid: u32) -> Option<Vec<String>> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn args(_pid: u32) -> Option<Vec<String>> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Send far more than a pane that isn't reading can hold, failing if that ever blocks.
+    fn flood(tx: &Writer) {
+        let tx = tx.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..WRITER_QUEUE * 4 {
+                assert!(tx.send(Out::Bytes(vec![b'x'; 64 * 1024])).is_ok());
+            }
+            let _ = done.send(());
+        });
+        finished.recv_timeout(Duration::from_secs(5)).expect("sending blocked or failed");
+    }
+
+    #[test]
+    fn a_stalled_pane_never_blocks_and_is_marked_stale() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let tx = spawn_writer(stream);
+        flood(&tx);
+        assert!(tx.take_stale());
+        assert!(!tx.take_stale());
+    }
+
+    #[test]
+    fn a_close_that_doesnt_fit_arrives_after_the_queue_drains() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let tx = spawn_writer(stream);
+        flood(&tx);
+        assert!(tx.send(Out::Close("bye".into())).is_ok());
+        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let got = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            peer.read_to_end(&mut got).map(|_| got)
+        });
+        let got = got.join().unwrap().unwrap();
+        assert!(got.ends_with(b"bye\r\n"));
+        // Everything that was queued came first.
+        assert!(got.len() > WRITER_QUEUE * 64 * 1024);
+    }
+
+    #[test]
+    fn send_fails_once_the_pane_is_gone() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let tx = spawn_writer(stream);
+        drop(peer);
+        let start = Instant::now();
+        while tx.send(Out::Bytes(vec![0; 10])).is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(2), "send never failed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
