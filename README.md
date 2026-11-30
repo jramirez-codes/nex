@@ -346,6 +346,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 | `nex-host pipe NAME "TASK" [--bg]`, `pipe ls`   | Run a pipeline, or list the ones there are                      |
 | `nex-host worktree ls`, `worktree prune [--all] [--dry-run]` | The worktrees agents made; prune removes the unused, clean ones whose branch is merged |
 | `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code and Codex |
+| `nex-host savings [--json]`                     | nex-context's token-savings dashboard (when nex-context is installed, agents get it as an MCP server) |
 
 `TO` and `WHO` are an agent's id or name, `@parent`, `@children`, `@task` or `user`. Messages
 arrive in the agent's input as a `<nex-message>` block that says who sent it and how to reply.

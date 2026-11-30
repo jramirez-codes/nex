@@ -13,6 +13,7 @@
 //! nex-host shim install|remove|status                the `claude` / `codex` shim (see `shim.rs`)
 //! nex-host connect                                   one connection to the daemon, over stdin/stdout
 //! nex-host spawn|send|done|recv|read|pipe|skill      agents working together (see `agentcli/`)
+//! nex-host savings [ARGS …]                          nex-context's token savings (see `context.rs`)
 //! nex-host --version
 //! ```
 
@@ -22,6 +23,8 @@ mod agentcli;
 mod attach;
 #[cfg(unix)]
 mod client;
+#[cfg(unix)]
+mod context;
 #[cfg(unix)]
 mod daemon;
 #[cfg(unix)]
@@ -83,12 +86,13 @@ Agents working together (nex-host skill prints the manual for agents):
   nex-host worktree ls | prune [--all] [--dry-run] the worktrees --worktree made; prune removes
                                                    the unused, clean ones whose branch is merged
   nex-host skill [install|remove]                  the manual, or install it for Claude Code and Codex
+  nex-host savings [--json]                        nex-context's token-savings dashboard (`nex-context savings`)
   TO / WHO: an id, a name, @parent, @children, @task or user. TEXT `-`: read from stdin.
 
 Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host.";
 
 #[cfg(unix)]
-const USAGE: &str = "usage: nex-host run|launch|attach|subagent|list|spawn|send|done|recv|read|pipe|worktree|skill|watch|kill|forget|shim|connect|--version (see nex-host help)";
+const USAGE: &str = "usage: nex-host run|launch|attach|subagent|list|spawn|send|done|recv|read|pipe|worktree|skill|savings|watch|kill|forget|shim|connect|--version (see nex-host help)";
 
 /// A subcommand, with what it was given.
 #[cfg(unix)]
@@ -119,6 +123,8 @@ enum Command<'a> {
     PipeRun(&'a [String]),
     Worktree(&'a [String]),
     Skill(&'a [String]),
+    /// `savings ARGS…`: `nex-context savings ARGS…`.
+    Savings(&'a [String]),
     Watch,
     Connect,
     Shim(Shim),
@@ -162,6 +168,7 @@ impl<'a> Command<'a> {
             "pipe-run" => Command::PipeRun(rest),
             "worktree" | "worktrees" => Command::Worktree(rest),
             "skill" => Command::Skill(rest),
+            "savings" => Command::Savings(rest),
             "watch" => Command::Watch,
             "connect" => Command::Connect,
             "shim" => Command::Shim(match rest.first().map(String::as_str) {
@@ -243,6 +250,7 @@ fn run(args: &[String]) -> std::io::Result<i32> {
         Command::PipeRun(rest) => agentcli::pipe_run(rest),
         Command::Worktree(rest) => agentcli::worktrees(rest),
         Command::Skill(rest) => skill::run(rest),
+        Command::Savings(rest) => context::savings(rest, &context::path_of(None)),
         Command::Watch => watch(),
         Command::Connect => connect(),
         Command::Shim(Shim::Status) => {

@@ -148,6 +148,11 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
             argv.extend(cli.report_args().iter().map(|a| a.to_string()));
         }
     }
+    // nex-context's tools, when it's installed; allowed without asking when nex-host chose
+    // the command line.
+    if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), defaulted) {
+        log(&format!("adding nex-context for {name}: {e}"));
+    }
     let spec = Spec {
         argv,
         kind: Some(kind),

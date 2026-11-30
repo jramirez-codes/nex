@@ -53,6 +53,9 @@ For long or quoted text, pass `-` and pipe it in: `git diff | nex-host send revi
 4. Use `--worktree` when two agents will edit one repository at the same time.
 5. Helpers end when you do. Don't message or stop agents you didn't spawn unless the user asks.
 
+## Reading code
+If you have the nex-context MCP tools (`get_file_summary`, `get_symbol_source`, `search_symbols`, `find_usages`), prefer them to reading whole files: summarize a file before opening it, fetch just the symbol you need, and search or find usages instead of grepping and reading. Read a whole file only when you need most of it. Without those tools, ignore this.
+
 ## Reporting
 When you were given a task, finish with exactly one `nex-host done`. Say what you did and found in a few lines. Add `--verdict` when the task asks for one, and `--files` with what you changed. If you opened a pull request, add `--pr` with its number or URL. Put long material in a file and name it in the report.
 

@@ -106,6 +106,7 @@ nex-host attach 3fa91c0e          # show it here; closing the terminal leaves it
 nex-host subagent 3fa91c0e a1b2   # follow one of its sub-agents (its transcript, read-only)
 nex-host kill 3fa91c0e            # end it
 nex-host forget 3fa91c0e          # drop an exited one from the list
+nex-host savings [--json]         # nex-context's token-savings dashboard
 ```
 
 ## The shim
@@ -270,6 +271,33 @@ task = "Review PR {pr} from {from}: {report}. Merged before it: {merged}. Merge 
 removes the ones no agent is working in, with nothing uncommitted, whose branch is merged
 (or deleted upstream, as `gh pr merge --delete-branch` leaves it), and their branches.
 `--all` skips the merged check; `--dry-run` only says what would go.
+
+## nex-context
+
+`nex-context` is a code-intelligence MCP server, a separate program that nex-host knows only by
+its command line. When an executable `nex-context` is on the `PATH` an agent runs with, every
+Claude Code or Codex agent nex-host starts (`spawn`, `run`, `launch`, the shim, pipelines) gets
+it as an MCP server named `nex-context`. Your own MCP servers stay:
+
+- **Claude Code** gets `--mcp-config ~/.nex/run/nex-context-<hash>.mcp.json`, a file nex-host writes (one per `nex-context` binary).
+  It adds to the servers in `~/.claude.json`, `.mcp.json` and any `--mcp-config` you passed
+  instead of replacing them. When nex-host chose the command line itself (a `spawn` without
+  `-- CMD`), the agent also gets `--allowedTools mcp__nex-context`, so the tools don't stop at a
+  permission prompt.
+- **Codex** gets `-c mcp_servers.nex-context.command="…"` and
+  `-c mcp_servers.nex-context.args=["serve"]`, which merge into the servers in your
+  `config.toml`.
+
+Without `nex-context` on the `PATH`, nothing changes. The agents' manual (`nex-host skill`)
+tells them that when they have its tools, such as `get_file_summary`, `get_symbol_source`,
+`search_symbols` and `find_usages`, to prefer them to reading whole files.
+
+`nex-host savings [--json]` shows its token-savings dashboard (it runs `nex-context savings`).
+Without nex-context installed, it exits with status 1 and prints:
+
+```text
+nex-host: nex-context isn't installed (no `nex-context` on PATH); install it to see its token savings
+```
 
 ## Building
 

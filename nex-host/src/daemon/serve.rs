@@ -50,8 +50,11 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
     }
     match request {
         Request::Version => send(&mut stream, &Response { ok: true, text: Some(own_version()), ..Response::default() }),
-        Request::Launch { argv, kind, name, cwd, cols, rows, env, parent } => {
+        Request::Launch { mut argv, kind, name, cwd, cols, rows, env, parent } => {
             let id = new_id(state);
+            if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), false) {
+                crate::daemon::log(&format!("adding nex-context for {id}: {e}"));
+            }
             let spec = Spec {
                 argv,
                 kind,
