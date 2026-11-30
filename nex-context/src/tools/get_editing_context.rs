@@ -91,8 +91,12 @@ impl Tool for GetEditingContext {
             let whole = Page { limit: 1, max_tokens: page.max_tokens, cursor: None };
             let found = symbol_source(ctx.store.as_ref(), ctx.tokenizer.as_ref(), &by_id, &whole)?;
             if let Some(SymbolSource { source, truncated: cut_short, .. }) = found.items.into_iter().next() {
-                // Source that doesn't fit was already cut by `symbol_source`; nothing is spent.
-                truncated |= !budget.take(&source);
+                // Source cut by `symbol_source` to the budget may still not fit (its note of the
+                // lines left out costs a little): then the budget is spent and no rows follow.
+                if !budget.take(&source) {
+                    truncated = true;
+                    budget = Budget::new(ctx.tokenizer.as_ref(), 0);
+                }
                 truncated |= cut_short;
                 let cut = if cut_short { " (truncated)" } else { "" };
                 blocks.push(Block::Text(TextBlock {
@@ -264,7 +268,9 @@ mod tests {
         let Some(Block::Text(text)) = first.blocks.first() else { panic!("{first:?}") };
         assert!(text.label.ends_with(" (truncated)"), "{}", text.label);
         assert!(first.truncated);
-        assert!(first.next_cursor.is_some());
+        assert_eq!(first.next_cursor.as_deref(), Some("0"));
+        // The source spent the whole budget: no rows ride along past it.
+        assert!(table(&first).rows.is_empty());
         // A cursor page gives at least one row, however small the budget.
         let next = run(&ctx, json!({"id": PARSE, "max_tokens": 1, "cursor": first.next_cursor}));
         assert_eq!(table(&next).rows.len(), 1);
