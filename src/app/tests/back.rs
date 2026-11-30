@@ -2,27 +2,34 @@
 //! the tabs shown, the home (dog) tab among them, skipping closed ones, and closes what's
 //! open first, as Escape does.
 
-use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, Vec2};
+use egui::{Event, Key, Modifiers};
 
-use crate::app::App;
 use crate::app::actions::Action;
+use crate::app::tests::{DESKTOP, TestApp};
 use crate::app::workspace::history::Place;
 
 struct Sim {
-    ctx: egui::Context,
-    app: App,
-    t: f64,
+    s: TestApp,
+}
+
+impl std::ops::Deref for Sim {
+    type Target = TestApp;
+    fn deref(&self) -> &TestApp {
+        &self.s
+    }
+}
+
+impl std::ops::DerefMut for Sim {
+    fn deref_mut(&mut self) -> &mut TestApp {
+        &mut self.s
+    }
 }
 
 impl Sim {
     /// A window with `tabs` terminal tabs, opened one after another, the last one showing.
     fn new(tabs: usize) -> Self {
-        let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let args = crate::cli::Args { no_restore: true, ..Default::default() };
-        let mut app = App::new(&cc, crate::config::Config::default(), args, None, None, None);
-        app.system_back = true;
-        let mut s = Sim { ctx, app, t: 0.0 };
+        let mut s = Sim { s: TestApp::new(crate::config::Config::default(), DESKTOP) };
+        s.app.system_back = true;
         s.frames(3, Vec::new());
         for _ in 1..tabs {
             s.act(Action::NewTab);
@@ -36,19 +43,13 @@ impl Sim {
     fn frames(&mut self, n: usize, mut events: Vec<Event>) -> Vec<Event> {
         let mut left = Vec::new();
         for i in 0..n {
-            self.t += 0.016;
-            let mut input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0))),
-                time: Some(self.t),
-                events: std::mem::take(&mut events),
-                ..Default::default()
-            };
-            eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut input);
+            let s = &mut self.s;
+            let mut input = s.input(std::mem::take(&mut events));
+            eframe::App::raw_input_hook(&mut s.app, &s.ctx, &mut input);
             if i == 0 {
                 left = input.events.clone();
             }
-            let app = &mut self.app;
-            let _ = self.ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut eframe::Frame::_new_kittest()));
+            s.frame_with(input);
         }
         left
     }

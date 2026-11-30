@@ -2,10 +2,17 @@
 
 use std::time::{Duration, Instant};
 
+use egui::Vec2;
+
+use crate::app::tests::{TempDir, TestApp};
 use crate::config::Config;
 use crate::pane::PaneKind;
 
-use super::{new_app, run};
+/// One frame in a window `width` wide and 800 tall.
+fn run(s: &mut TestApp, width: f32) {
+    s.screen = Vec2::new(width, 800.0);
+    s.frame(Vec::new());
+}
 
 /// The names the Files tab's explorer lists.
 fn names(app: &crate::app::App) -> Vec<String> {
@@ -20,39 +27,35 @@ fn poll(app: &mut crate::app::App) {
 
 #[test]
 fn only_explorers_on_screen_are_reread() {
-    let dir = std::env::temp_dir().join(format!("nex-refresh-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("refresh");
     std::fs::write(dir.join("one.txt"), "1").unwrap();
 
-    let ctx = egui::Context::default();
-    let mut app = new_app(&ctx, Config::default());
-    run(&mut app, &ctx, 400.0);
-    app.toggle_explorer(&ctx);
-    let id = app.panes.ids(PaneKind::Explorer).next().unwrap();
-    app.panes.explorer_mut(id).unwrap().navigate(dir.clone());
-    assert_eq!(names(&app), ["one.txt"]);
+    let mut s = TestApp::new(Config::default(), Vec2::new(400.0, 800.0));
+    run(&mut s, 400.0);
+    s.app.toggle_explorer(&s.ctx);
+    let id = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
+    s.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
+    assert_eq!(names(&s.app), ["one.txt"]);
 
     // Back on the terminal tab: files changing don't make the hidden explorer read its folder.
-    app.toggle_explorer(&ctx);
-    assert!(!app.home_active);
+    s.app.toggle_explorer(&s.ctx);
+    assert!(!s.app.home_active);
     std::fs::write(dir.join("two.txt"), "2").unwrap();
     crate::file_explorer::files_changed();
-    poll(&mut app);
+    poll(&mut s.app);
     std::thread::sleep(Duration::from_millis(100));
-    poll(&mut app);
-    assert_eq!(names(&app), ["one.txt"]);
+    poll(&mut s.app);
+    assert_eq!(names(&s.app), ["one.txt"]);
 
     // Shown again, it is re-read: in the background, so not by the time the poll returns.
-    app.toggle_explorer(&ctx);
-    assert!(app.home_active);
-    poll(&mut app);
-    assert_eq!(names(&app), ["one.txt"]);
+    s.app.toggle_explorer(&s.ctx);
+    assert!(s.app.home_active);
+    poll(&mut s.app);
+    assert_eq!(names(&s.app), ["one.txt"]);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while names(&app) != ["one.txt", "two.txt"] {
+    while names(&s.app) != ["one.txt", "two.txt"] {
         assert!(Instant::now() < deadline, "the explorer on screen wasn't re-read");
         std::thread::sleep(Duration::from_millis(5));
-        poll(&mut app);
+        poll(&mut s.app);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
