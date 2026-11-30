@@ -86,11 +86,12 @@ impl Totals {
         self.calls += 1;
         self.returned_tokens = self.returned_tokens.saturating_add(entry.returned_tokens);
         self.baseline_tokens = self.baseline_tokens.saturating_add(entry.baseline_tokens);
-        self.saved_tokens = self.saved_tokens.saturating_add(entry.saved_tokens());
     }
 
-    /// Fill in `percent` and `usd_saved` from the sums.
+    /// Fill in `saved_tokens`, `percent` and `usd_saved` from the sums. Saved is over the sums,
+    /// not each call's: a call that cost more than its files counts against the others.
     fn finish(&mut self, usd_per_mtok: f64) {
+        self.saved_tokens = self.baseline_tokens.saturating_sub(self.returned_tokens);
         self.percent = if self.baseline_tokens == 0 { 0.0 } else { 100.0 * self.saved_tokens as f64 / self.baseline_tokens as f64 };
         self.usd_saved = self.saved_tokens as f64 * usd_per_mtok / 1e6;
     }
@@ -166,7 +167,11 @@ fn reset(json: bool, dir: Option<&Path>, out: &mut dyn Write) -> crate::Result<(
     let dir = dir.ok_or_else(|| Error::InvalidArgs("no ledger directory: set NEX_CONTEXT_LEDGER_DIR".to_string()))?;
     let files = log::session_files(dir);
     for file in &files {
-        std::fs::remove_file(file)?;
+        match std::fs::remove_file(file) {
+            // Another reset (or cleanup) got there first: it is gone either way.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
     }
     if json {
         let done = Reset { reset: true, ledger: dir.display().to_string(), sessions: files.len() };
@@ -301,9 +306,9 @@ mod tests {
     fn totals_maths() {
         let entries = [entry(JUNE_10, "t", 500_000, 1_500_000), entry(JUNE_10, "t", 900, 100)];
         let all = summarize(&entries, JUNE_10, &|_| 0, 4.0, false).pop().unwrap().totals;
-        assert_eq!((all.calls, all.returned_tokens, all.baseline_tokens, all.saved_tokens), (2, 500_900, 1_500_100, 1_000_000));
-        assert_eq!(all.percent, 100.0 * 1_000_000.0 / 1_500_100.0);
-        assert_eq!(all.usd_saved, 4.0);
+        assert_eq!((all.calls, all.returned_tokens, all.baseline_tokens, all.saved_tokens), (2, 500_900, 1_500_100, 999_200));
+        assert_eq!(all.percent, 100.0 * 999_200.0 / 1_500_100.0);
+        assert!((all.usd_saved - 3.9968).abs() < 1e-9);
         let none = summarize(&[], JUNE_10, &|_| 0, 4.0, false).pop().unwrap().totals;
         assert_eq!(none, Totals::default());
     }

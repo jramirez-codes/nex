@@ -97,7 +97,11 @@ fn push_cell(out: &mut String, cell: &Cell) {
         Cell::Null => {}
         Cell::Bool(b) => out.push(if *b { '1' } else { '0' }),
         Cell::Int(n) => out.push_str(&n.to_string()),
-        Cell::Float(f) => out.push_str(&f.to_string()),
+        // The shorter of plain and exponent form (`1e300`, not 301 digits); both read back.
+        Cell::Float(f) => {
+            let (plain, debug) = (f.to_string(), format!("{f:?}"));
+            out.push_str(if debug.len() < plain.len() { &debug } else { &plain });
+        }
         // An empty cell is Null, so the empty string needs a mark of its own.
         Cell::Str(s) if s.is_empty() => out.push_str("\\e"),
         Cell::Str(s) => escape_cell(s, out),
@@ -360,6 +364,16 @@ mod tests {
         let encoded = CompactEncoder.encode(tool, result);
         let expected = ToolResult { files: Vec::new(), ..result.clone() };
         assert_eq!(decode(&encoded), Ok((tool.to_string(), expected)), "encoded:\n{encoded:?}");
+    }
+
+    #[test]
+    fn floats_are_written_short() {
+        let mut out = String::new();
+        push_cell(&mut out, &Cell::Float(1e300));
+        assert_eq!(out, "1e300");
+        out.clear();
+        push_cell(&mut out, &Cell::Float(0.25));
+        assert_eq!(out, "0.25");
     }
 
     #[test]

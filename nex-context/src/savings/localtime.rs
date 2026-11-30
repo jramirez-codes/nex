@@ -38,10 +38,13 @@ fn zone_file() -> Option<PathBuf> {
     if cfg!(not(unix)) {
         return None;
     }
-    let tz = std::env::var_os("TZ").filter(|v| !v.is_empty());
-    let Some(tz) = tz else {
+    let Some(tz) = std::env::var_os("TZ") else {
         return Some(PathBuf::from("/etc/localtime"));
     };
+    // Set but empty is UTC (POSIX, glibc): no file, so the caller falls back to UTC.
+    if tz.is_empty() {
+        return None;
+    }
     let tz = tz.to_str()?;
     let name = tz.strip_prefix(':').unwrap_or(tz);
     if name.starts_with('/') {
@@ -321,6 +324,12 @@ fn rule_offset(rule: &Rule, ts: i64) -> i64 {
 fn zone_offset(zone: &Zone, ts: i64) -> i64 {
     let after = zone.transitions.partition_point(|&t| t <= ts);
     let Some(last) = after.checked_sub(1) else {
+        // No transitions at all: the footer rule covers every instant (RFC 8536).
+        if zone.transitions.is_empty()
+            && let Some(rule) = &zone.footer
+        {
+            return rule_offset(rule, ts);
+        }
         let first = zone.types.iter().find(|(_, isdst)| !isdst).or_else(|| zone.types.first());
         return first.map_or(0, |&(utoff, _)| i64::from(utoff));
     };
@@ -397,6 +406,13 @@ mod tests {
         ] {
             assert_eq!(parse_posix(junk), None, "{junk}");
         }
+    }
+
+    #[test]
+    fn a_zone_without_transitions_follows_its_footer() {
+        let zone = Zone { transitions: vec![], idx: vec![], types: vec![(-18_000, false)], footer: parse_posix(NEW_YORK) };
+        let july = 1_783_000_000; // 2026-07-02
+        assert_eq!(zone_offset(&zone, july), -14_400);
     }
 
     #[test]

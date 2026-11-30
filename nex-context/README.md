@@ -7,7 +7,7 @@ source, a file's signatures, an outline of the repository) instead of whole file
 ```sh
 nex-context index [ROOT]                 # index ROOT; later runs redo only changed files
 nex-context serve [--root ROOT]          # serve MCP on stdin/stdout, indexing on the first call
-nex-context outline [ROOT] [--prefix P]  # the files and their top-level symbols
+nex-context outline [ROOT] [--prefix P]  # the files and their top-level symbols (NCX1; --format json for JSON)
 nex-context symbol NAME [--root ROOT] [--file F]   # one symbol's source
 nex-context savings [--verbose] [--json] [--model M] [--utc] [--reset]   # tokens saved
 ```

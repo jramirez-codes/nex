@@ -39,6 +39,7 @@ usage:
 
 ROOT defaults to the git work tree you are in (else the current directory).
 index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.snap).
+outline and symbol print NCX1 (the compact wire format) unless --format json.
 ";
 
 /// A parsed command line.
