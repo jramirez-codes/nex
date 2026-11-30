@@ -7,32 +7,88 @@
 # one line of PRs). Press Enter in the run to end it.
 #   nex-host pipe feature "add a stats command" --bg
 #
+# Each feature's build is led by one agent (`command`) that plans it, splits it into parts
+# that touch separate files, and hands each part to a builder (`NEX_BUILDER` in `env`) in a
+# worktree of its own, all at once; then it merges their branches, tests the whole, and opens
+# one PR. Set the builders' model in `NEX_BUILDER`.
+#
 # The agents run in full auto (--dangerously-skip-permissions): they never stop to ask
 # you anything, so run it only in repositories you trust them with. Each builder keeps
 # to its own worktree by instruction, not by any sandbox.
 
-timeout = "90m"
+timeout = "2h"
 
 [[stage]]
 name = "build"
 worktree = true
 command = ["claude", "--dangerously-skip-permissions"]
+env = { NEX_BUILDER = "claude --model sonnet --dangerously-skip-permissions" }
 task = """
 Build this in this repository: {task}
 
-You are in a git worktree, on a branch of your own. Other agents may be building other
-features at the same time in theirs. Read the repository's own instructions first
-(CLAUDE.md, CONTRIBUTING.md) and follow them. Keep the change to what was asked, with tests.
+You lead this feature's build. You plan it, split it into parts that can be built at the
+same time, hand each part to a builder agent with instructions exact
+enough to follow without judgment calls, then put their work together, check it, and
+open one PR. You write the plan and the glue. The builders write the rest.
+
+You are in a git worktree, on a branch of your own (`git branch --show-current`). Other
+leads may be building other features at the same time in theirs. Read the repository's own
+instructions first (CLAUDE.md, CONTRIBUTING.md) and follow them. Keep the change to what was
+asked, with tests.
+
+1. PLAN. Read the code the feature touches until you know exactly what changes in which
+   file. Split the work into parts that touch separate files, so builders never edit the
+   same file. Use as many parts as the work really splits into (at most 5). Don't split
+   a small change into pieces just to have more of them: then use one part. Parts that need
+   another part's code go in a later wave.
+
+2. SHARED CODE FIRST. Anything two parts both use (new types, function signatures, config
+   keys, module declarations, a stub that compiles and returns a placeholder) you write
+   yourself, make build, and commit on your branch before spawning anyone. Builders branch
+   from your latest commit, so they build against real code, not a description of it.
+
+3. ONE SPEC PER PART. Write each part's spec to its own file in a folder from `mktemp -d`
+   (outside the repository, so it's never committed). The builder has seen none of your
+   reading, so the spec has to stand on its own. Use these headings:
+   - Goal: one or two sentences.
+   - Files: each file it may create or change, by path, and what changes in it. It touches
+     nothing else.
+   - Interfaces: the exact signatures, types and names it must use or provide, copied from
+     the code, and the existing functions to call (path and name).
+   - Steps: numbered, concrete. Point to an existing piece of code in the repository to
+     copy the style from.
+   - Tests: which tests to add, where, and what each one checks, including failure cases.
+   - Check: the exact commands to run (build, tests, lint), all of which must pass.
+   - Don't: what it must not do (change other files, rename things, add dependencies,
+     refactor, change the shared code from step 2). If the spec looks wrong or the shared
+     code doesn't fit, it reports that and stops, and doesn't work around it.
+   - Finish: commit everything on its branch with a clear message (don't push, don't open a
+     PR), then `nex-host done "<what it did; branch <its branch>; commit <sha>>"`, or
+     `--verdict failed` with what blocked it.
+
+4. SPAWN each part of a wave at once, from your worktree:
+   nex-host spawn part-<n> --worktree --cwd "$PWD" "Your task is in <spec file>. Read it and do exactly what it says." -- $NEX_BUILDER
+   (`$NEX_BUILDER` unquoted, so the shell splits it into the program and its arguments.)
+   Each prints its id and worktree. Don't poll: their reports come to you as messages. While
+   they work you can write the integration tests or docs that no part owns.
+
+5. INTEGRATE. As each report comes in, read its diff (`git log -p HEAD..<its branch>`) and
+   check it against its spec. When it's off, send it back to the same builder with
+   `nex-host send <id> --task "<exactly what to fix>"`. If it fails twice, do that part
+   yourself. When it's right, `git merge --no-edit <its branch>` into your branch. Start the
+   next wave from your merged branch once its wave is in. When all parts are merged, run the
+   repository's full build, tests and lint, and fix what breaks between the parts.
 
 When its build and tests pass: commit, `git push -u origin HEAD`, and open a PR against
 the default branch with `gh pr create --title "<the feature>" --body-file <a file>`, where
 the body starts with "## Request" and under it the request above, word for word (the
-reviewer checks the PR against it), then a short summary of what you built and anything
-you decided yourself. Then finish with
+reviewer checks the PR against it), then a short summary of what you built, how you split
+it, and anything you decided yourself. Then finish with
 nex-host done "<what you built, in a line or two>" --pr <the PR number>
 
-If the review sends it back, fix what it says on the same branch, push, and report again
-the same way.
+If the review sends it back, fix what it says on the same branch (yourself, or through the
+builders the same way: a spec, then merge), push, and report again the same way. Your
+builders stay up while you do, so send them their fixes rather than spawning new ones.
 """
 
 [[stage]]

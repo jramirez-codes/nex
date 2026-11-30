@@ -1,7 +1,7 @@
 //! A pipeline file: its stages and the order they run in, how their tasks are filled in
 //! from earlier reports, and where a run goes after each group of stages.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -41,6 +41,10 @@ pub struct Stage {
     /// The program to run instead of `kind`'s (the task is typed into it once it's up).
     #[serde(default)]
     pub command: Option<Vec<String>>,
+    /// Environment variables for its agent, on top of the runner's (and so for whatever
+    /// that agent spawns, like a lead's builders).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
     /// Last stage only: run once per report from the stages before it, first come first
     /// served, one at a time, by one agent.
     #[serde(default)]
@@ -107,6 +111,9 @@ impl Pipeline {
                 return Err(format!("{}: stage names can't be {}", s.name, RESERVED.join(", ")));
             }
             seen.push(&s.name);
+            if let Some(k) = s.env.keys().find(|k| k.is_empty() || k.contains('=')) {
+                return Err(format!("{}: `{k}` isn't an environment variable name", s.name));
+            }
             if s.each {
                 let last = self.stages.last().is_some_and(|l| std::ptr::eq(s, l));
                 if !last || s.parallel || seen.len() == 1 || s.retry.is_some() {

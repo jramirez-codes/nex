@@ -92,7 +92,7 @@ impl Ctx<'_> {
                 kind: self.kind(s),
                 argv: s.command.clone().unwrap_or_default(),
                 cwd: Some(dir.to_string_lossy().into_owned()),
-                env: Some(self.env.clone()),
+                env: Some(stage_env(&self.env, s)),
                 parent: self.me.clone(),
                 role: Some(s.role.clone().unwrap_or_else(|| s.name.clone())),
                 task: body,
@@ -114,6 +114,13 @@ impl Ctx<'_> {
     fn kind(&self, s: &Stage) -> Option<String> {
         s.kind.clone().or_else(|| self.p.kind.clone())
     }
+}
+
+/// The runner's environment with stage `s`'s `env` on top.
+pub(super) fn stage_env(base: &[(String, String)], s: &Stage) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = base.iter().filter(|(k, _)| !s.env.contains_key(k)).cloned().collect();
+    env.extend(s.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    env
 }
 
 /// Run the pipeline in `file` on `task`, here: what `pipe` starts in a session of its own.
