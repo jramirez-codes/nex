@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::app::ssh::sharing::SharingPrompt;
 use crate::config::AgentShim;
-use crate::remote::host::{self, HostError, Snapshot, State, Watch};
+use crate::remote::host::{self, HostError, Reach, Snapshot, State, Watch};
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::{self, RemoteError, SshTarget};
 use crate::ui::alert::{Alert, AlertChoice, AlertIcon};
@@ -336,10 +336,7 @@ impl App {
                 let host = target.host().to_string();
                 let direct = self.ssh.remote_hosts.direct_host(&target);
                 self.ssh.remote_hosts.spawn(move || {
-                    let result = match direct {
-                        Some(h) => kill_direct(&h, &session),
-                        None => host::kill(&target, &session),
-                    };
+                    let result = host::kill(direct.as_deref().map_or(Reach::Ssh(&target), Reach::Direct), &session);
                     Done::Stop(host, result)
                 });
             }
@@ -447,12 +444,6 @@ pub(in crate::app) fn direct_target(host: &RemoteHost) -> SshTarget {
     let s = &host.server;
     let opts = if s.port == 22 { Vec::new() } else { vec!["-p".into(), s.port.to_string()] };
     SshTarget { opts, destination: format!("{}@{}", s.user, s.host) }
-}
-
-/// Stop session `id` over the window's own connection.
-fn kill_direct(host: &RemoteHost, id: &str) -> Result<(), HostError> {
-    let (r, _) = host.ask(&nex_host::proto::Request::Kill { id: id.into() }).map_err(|e| RemoteError::Other(e.to_string()))?;
-    if r.ok { Ok(()) } else { Err(RemoteError::Other(r.error.unwrap_or_else(|| "nex-host said no".into())).into()) }
 }
 
 fn from_json(text: &str) -> (Vec<SshTarget>, Vec<SshTarget>) {

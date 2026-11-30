@@ -247,9 +247,23 @@ fn run(transport: &Transport, script: &str, stdin: Option<&[u8]>) -> Result<Stri
     Ok(String::from_utf8_lossy(&transport.output(script, stdin)?).into_owned())
 }
 
-/// End an agent on the host. Blocks.
-pub fn kill(target: &SshTarget, id: &str) -> Result<(), HostError> {
-    run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} kill {}", posix_quote(id)), None).map(drop)
+/// How nex reaches a host's `nex-host`: by running `ssh` (a pane's host), or over the
+/// window's own connection (the host it is connected to itself: Android, `--remote`).
+#[derive(Clone, Copy)]
+pub enum Reach<'a> {
+    Ssh(&'a SshTarget),
+    Direct(&'a RemoteHost),
+}
+
+/// End session `id` (an agent or a shell) on the host, however nex reaches it. Blocks.
+pub fn kill(reach: Reach<'_>, id: &str) -> Result<(), HostError> {
+    match reach {
+        Reach::Ssh(target) => run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} kill {}", posix_quote(id)), None).map(drop),
+        Reach::Direct(host) => {
+            let (r, _) = host.ask(&proto::Request::Kill { id: id.into() }).map_err(|e| RemoteError::Other(e.to_string()))?;
+            r.into_result().map(drop).map_err(|e| RemoteError::Other(e.to_string()).into())
+        }
+    }
 }
 
 /// Put the shim in the host's shell config (see `nex-host/src/shim.rs`). Blocks.
@@ -917,7 +931,7 @@ mod tests {
             run(&Transport::Ssh(t.clone()), &format!("{REMOTE_BIN_SH} launch --name demo -- sh -c 'sleep 30'"), None).unwrap().trim().to_string();
         wait("the agent", &|s| s.sessions.iter().any(|a| a.id == id && a.name == "demo"));
         assert_eq!(w.snapshot().home.as_deref(), Some(home.to_str().unwrap()));
-        kill(&t, &id).unwrap();
+        kill(Reach::Ssh(&t), &id).unwrap();
         wait("it to go", &|s| s.sessions.is_empty());
         drop(w);
         let _ = std::fs::remove_dir_all(&root);

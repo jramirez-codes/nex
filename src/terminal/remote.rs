@@ -243,7 +243,7 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
         && let Some(id) = session.lock().unwrap_or_else(|e| e.into_inner()).clone()
         && !runs_agent(&host, &id)
     {
-        let _ = request(&host, &Request::Kill { id });
+        let _ = crate::remote::host::kill(crate::remote::host::Reach::Direct(&host), &id);
     }
     let _ = keys;
 }
