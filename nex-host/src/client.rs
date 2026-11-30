@@ -1,21 +1,27 @@
 //! Talking to the daemon: connecting (starting it first when it isn't running), and one
 //! request with its answer.
 //!
-//! A command that may start the daemon first asks the running one its version. One older
-//! than this program (a newer nex-host has been installed since it started) is replaced
-//! when none of its agents is running; while some are, it's kept, and it hands over by
-//! itself once they finish (see `daemon/retire.rs`).
+//! The first command in a process that may start the daemon asks the running one its
+//! version (once per process: a pipeline run makes many requests). One older than this
+//! program (a newer nex-host has been installed since it started) is replaced when none of
+//! its agents is running; while some are, it's kept, and it hands over by itself once they
+//! finish (see `daemon/retire.rs`).
+//!
+//! It also holds `watch`, `connect` (`connect_stdio`) and `subagent`, the subcommands that
+//! are a connection to the daemon.
 
-use std::io;
+use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nex_host::paths;
+use nex_host::clis::{self, Running};
 use nex_host::proto::{self, RESTARTING, Request, Response, Session};
+use nex_host::{paths, transcript};
 
 /// How long to wait between tries at connecting to a daemon that's starting.
 const START_RETRY: Duration = Duration::from_millis(60);
@@ -23,6 +29,8 @@ const START_RETRY: Duration = Duration::from_millis(60);
 const RETIRE_WAIT: Duration = Duration::from_secs(5);
 /// What stands for the version of a daemon too old to say.
 pub const OLDER: &str = "older";
+/// Whether this process has asked the daemon its version.
+static VERSION_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// The running daemon, next to this program.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,9 +59,13 @@ pub fn daemon(start: bool) -> io::Result<Daemon> {
 }
 
 /// Connect to the daemon. With `start`, start one if none is running and wait for it, and
-/// replace a running one that's older than this program if it has nothing running.
+/// replace a running one that's older than this program if it has nothing running (checked
+/// on this process's first such connection).
 pub fn connect(start: bool) -> io::Result<UnixStream> {
-    if start && let Ok(Daemon::Older(old)) = daemon(true) {
+    if start
+        && !VERSION_CHECKED.swap(true, Ordering::Relaxed)
+        && let Ok(Daemon::Older(old)) = daemon(true)
+    {
         replace(&old);
     }
     open(start)
@@ -157,18 +169,26 @@ fn spawn_daemon() -> io::Result<()> {
     cmd.spawn().map(drop)
 }
 
-/// Send `request` on `stream` and read the answer line (nothing after it is consumed: for
-/// `attach` the terminal stream follows).
+/// Send `request` on `stream` and read the answer line, byte-exact (nothing after it is
+/// consumed), for `attach` and `watch`: more of the stream follows.
 pub fn ask(stream: &mut UnixStream, request: &Request) -> io::Result<Response> {
     proto::write_request(stream, request)?;
     proto::read_response(stream)
 }
 
-/// Connect (starting the daemon if `start`), ask, and fail on an error answer.
+/// The answer line, read through a buffer. Only for a stream nothing else follows on: what
+/// the buffer took past the line is dropped.
+fn read_buffered(stream: &UnixStream) -> io::Result<Response> {
+    proto::read_response(&mut io::BufReader::new(stream))
+}
+
+/// Connect (starting the daemon if `start`), ask, and fail on an error answer. The answer is
+/// read buffered: nothing follows a plain request's.
 pub fn request(request: &Request, start: bool) -> io::Result<Response> {
     let r = retrying(request, || {
         let mut stream = connect(start)?;
-        ask(&mut stream, request)
+        proto::write_request(&mut stream, request)?;
+        read_buffered(&stream)
     })?;
     r.into_result()
 }
@@ -199,6 +219,117 @@ pub fn mark_older(line: &str, old: &str) -> String {
         }
         _ => line.to_string(),
     }
+}
+
+/// `watch`: the session list as JSON lines, forever. It doesn't start the daemon (that would
+/// keep one running for nothing): while none runs it reports no sessions and looks again
+/// every couple of seconds, and when the daemon exits it goes back to that. Each line from a
+/// daemon older than this program carries its version in `daemon_version`. Whenever
+/// `proto::KEEPALIVE_MS` pass with nothing to print, it prints a blank line, so nex hears
+/// a lost connection within seconds (and this exits, its stdout gone, as soon as it does).
+pub fn watch() -> io::Result<i32> {
+    let keepalive = Duration::from_millis(proto::KEEPALIVE_MS);
+    let mut out = io::stdout().lock();
+    let mut idle_sent: Option<Instant> = None;
+    loop {
+        match connect(false) {
+            Ok(mut stream) => {
+                idle_sent = None;
+                // An older daemon still running agents: every line says so (see
+                // `Response::daemon_version`). It ends the stream when it hands over.
+                let old = match daemon(false) {
+                    Ok(Daemon::Older(v)) => Some(v),
+                    _ => None,
+                };
+                let mark = |line: &str| match &old {
+                    Some(v) => mark_older(line, v),
+                    None => line.to_string(),
+                };
+                let first = ask(&mut stream, &Request::Watch)?;
+                writeln!(out, "{}", mark(&serde_json::to_string(&first).map_err(io::Error::other)?))?;
+                out.flush()?;
+                // A read that waits no longer than the keepalive: when it gives up, that's
+                // the blank line's turn.
+                stream.set_read_timeout(Some(keepalive))?;
+                // Line by line, so each one reaches nex as soon as it's sent. As bytes: a
+                // read that timed out keeps what it had of a line, the rest joins it.
+                let mut lines = io::BufReader::new(stream);
+                let mut line = Vec::new();
+                loop {
+                    match lines.read_until(b'\n', &mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            writeln!(out, "{}", mark(String::from_utf8_lossy(&line).trim_end()))?;
+                            line.clear();
+                        }
+                        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => writeln!(out)?,
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                    out.flush()?;
+                }
+            }
+            Err(_) => {
+                if idle_sent.is_none_or(|t| t.elapsed() >= Duration::from_secs(proto::HEARTBEAT_SECS)) {
+                    writeln!(out, "{}", serde_json::to_string(&Response::sessions(Vec::new())).map_err(io::Error::other)?)?;
+                    idle_sent = Some(Instant::now());
+                } else {
+                    writeln!(out)?;
+                }
+                out.flush()?;
+                std::thread::sleep(keepalive);
+            }
+        }
+    }
+}
+
+/// `connect`: one connection to the daemon (started if it isn't running), carried over stdin
+/// and stdout, for a client on an ssh channel without a terminal. It speaks the protocol
+/// itself (see `proto`); this ends when either side hangs up.
+pub fn connect_stdio() -> io::Result<i32> {
+    let stream = connect(true)?;
+    let mut to_daemon = stream.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut to_daemon);
+        // The client is done sending; the daemon may still have output for it.
+        let _ = to_daemon.shutdown(std::net::Shutdown::Write);
+    });
+    let mut from_daemon = stream;
+    let mut out = io::stdout().lock();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match from_daemon.read(&mut buf) {
+            Ok(0) => return Ok(0),
+            Ok(n) => {
+                // Each chunk goes out at once: it's a terminal's output.
+                out.write_all(&buf[..n])?;
+                out.flush()?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// `subagent`: the tab nex opens on a sub-agent of an agent here. Its transcript, followed
+/// until it finishes and then kept on screen; a line saying why when it can't be found.
+pub fn subagent(id: &str, sub: &str) -> io::Result<i32> {
+    let sessions = request(&Request::List, false).map(|r| r.sessions.unwrap_or_default());
+    let path = match &sessions {
+        Ok(all) => match all.iter().find(|s| s.id == id).or_else(|| all.iter().find(|s| s.name == id)) {
+            Some(s) => clis::by_kind(s.agent_kind()).and_then(|cli| {
+                let agent = Running { pid: s.pid, cwd: &s.cwd, session: s.claude.as_ref() };
+                cli.subagent_transcript(&cli.home()?, &agent, sub)
+            }),
+            None => None,
+        },
+        Err(_) => None,
+    };
+    let why = match &sessions {
+        Err(e) => format!("Can't reach nex-host's daemon here ({e}), so this sub-agent can't be shown."),
+        Ok(_) => format!("No transcript for sub-agent {sub} of {id} here: it may have finished a while ago, or its agent has ended."),
+    };
+    transcript::run(path.as_deref(), &why)
 }
 
 #[cfg(test)]
@@ -248,6 +379,18 @@ mod tests {
             Ok(Response::error(RESTARTING))
         });
         assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn request_reads_a_buffered_answer() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.write_all(b"{\"ok\":true,\"id\":\"a1\"}\n{\"ok\":true,\"id\":\"a1\"}\n").unwrap();
+        assert_eq!(read_buffered(&a).unwrap().id.as_deref(), Some("a1"));
+
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.write_all(b"{\"ok\":true").unwrap();
+        drop(b);
+        assert_eq!(read_buffered(&a).unwrap_err().kind(), ErrorKind::UnexpectedEof);
     }
 
     #[test]

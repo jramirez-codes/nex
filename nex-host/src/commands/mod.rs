@@ -1,15 +1,7 @@
-//! The commands agents use to work with each other (`skill.rs` is their manual):
+//! The commands agents use to work with each other (`skill.rs` is their manual).
 //!
-//! ```text
-//! nex-host ls                                          who's around, as a tree
-//! nex-host spawn NAME [--kind K] [--role R] [--cwd D] [--worktree] TASK [-- CMD …]
-//! nex-host send TO TEXT [--ask | --task] [--reply-to ID] [--files a,b] [--pr N|URL] [--force]
-//! nex-host done TEXT [--verdict approved|changes|failed] [--files a,b] [--pr N|URL] [--to TO]
-//! nex-host recv [--from WHO] [--reply-to ID] [--kind K] [--timeout 10m] [--json]
-//! nex-host read WHO [--lines N]
-//! nex-host pipe NAME TASK [--bg] | pipe ls
-//! nex-host worktree ls | prune [--all] [--dry-run]
-//! ```
+//! These are `ls`, `spawn`, `send`, `done`, `recv`, `read`, `pipe`, `worktree`; their
+//! synopsis is `HELP` in `main.rs` (`nex-host help`).
 //!
 //! A TEXT or TASK of `-` is read from stdin. Who's sending comes from `$NEX_AGENT_ID`,
 //! which nex-host sets in every agent it starts; without it, it's someone at a shell
