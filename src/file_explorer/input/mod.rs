@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use egui::{DragAndDrop, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 
+use crate::config::View;
 use crate::file_explorer::fs::transfer::set_clipboard;
 use crate::file_explorer::input::line_edit::EditKey;
 use crate::file_explorer::view::items::{self, Layout};
-use crate::file_explorer::{Entry, FileExplorer, Request, View};
+use crate::file_explorer::{Entry, FileExplorer, Request};
 
 /// Holding a touch this long (without moving) starts selecting.
 pub(super) const LONG_PRESS: f64 = 0.45;

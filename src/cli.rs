@@ -149,7 +149,7 @@ fn folder_arg(arg: &str) -> PathBuf {
 /// A path or `file://` URI (with or without a `localhost` host) as a path.
 fn local_path(arg: &str) -> PathBuf {
     match arg.strip_prefix("file://") {
-        Some(rest) => PathBuf::from(crate::file_explorer::fs::ops::percent_decode(rest.strip_prefix("localhost").unwrap_or(rest))),
+        Some(rest) => PathBuf::from(crate::uri::percent_decode(rest.strip_prefix("localhost").unwrap_or(rest))),
         None => PathBuf::from(arg),
     }
 }

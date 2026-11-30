@@ -29,9 +29,9 @@ use std::time::Duration;
 
 use egui::{Event, Modifiers, RawInput};
 
-use crate::file_explorer::fs::ops::parse_paths;
 use crate::platform::ClipboardFiles;
 use crate::platform::linux::dnd::{IMAGE_TIMEOUT, PASTE_TIMEOUT, log, read_until_closed};
+use crate::uri::parse_paths;
 
 /// The clipboard's contents on their way from the app holding it, one pipe per type asked for.
 #[derive(Default)]

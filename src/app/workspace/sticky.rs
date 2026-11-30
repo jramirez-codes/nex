@@ -5,7 +5,8 @@
 //! to whichever tab shows it. On a tab switch each glides to its new card rather than
 //! leaving with the old tab (see `animation/sticky_glide.rs`).
 
-use crate::layout::{self, Direction, PaneId};
+use crate::app::workspace::layout;
+use crate::pane::{Direction, PaneId};
 
 use crate::app::workspace::tab::Tab;
 use crate::app::{App, PANE_GAP};

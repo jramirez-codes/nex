@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::agents::model::{Agent, AgentKind, Counts, Status};
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 /// What the Agents tab's badge shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

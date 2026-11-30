@@ -3,7 +3,7 @@
 
 use egui::Pos2;
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 use crate::app::App;
 use crate::app::workspace::panes::Pane;

@@ -10,7 +10,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use egui::{CursorIcon, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::render;
 use crate::terminal::input::{self, MouseAction, MouseButton};
 use crate::terminal::search::Link;

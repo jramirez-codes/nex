@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::layout::Axis;
+use crate::pane::Axis;
 
 /// Format version written to and required in the file.
 pub const VERSION: u32 = 1;
@@ -65,7 +65,7 @@ pub struct PaneState {
     pub sticky: Option<u32>,
 }
 
-pub use crate::layout::PaneKind;
+pub use crate::pane::PaneKind;
 
 impl Session {
     /// The session as JSON, including `"version"`.

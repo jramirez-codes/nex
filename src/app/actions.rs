@@ -4,7 +4,8 @@
 use alacritty_terminal::grid::Scroll;
 use egui::ViewportCommand;
 
-use crate::layout::{self, Axis, Direction, PaneId};
+use crate::app::workspace::layout;
+use crate::pane::{Axis, Direction, PaneId};
 use crate::terminal::search::Search;
 
 use crate::app::App;

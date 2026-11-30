@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use egui::Pos2;
 
-use crate::file_explorer::fs::ops::{count, human_size, parse_paths};
+use crate::file_explorer::fs::ops::{count, human_size};
 use crate::file_explorer::{After, FileExplorer};
+use crate::uri::parse_paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {

@@ -41,7 +41,7 @@ fn ctrl_g_toggles_a_changes_pane_that_draws_and_restores() {
     let mut app = new_app(&ctx, Config::default());
     run(&mut app, &ctx, 1400.0);
     let shell = app.focused_pane().unwrap();
-    app.split_diff(&ctx, shell, crate::layout::Axis::Horizontal);
+    app.split_diff(&ctx, shell, crate::pane::Axis::Horizontal);
     let id = app.panes.ids(PaneKind::Diff).next().unwrap();
     assert_eq!(app.focused_pane(), Some(id));
     // Point it at the repository (the shell's own cwd is wherever the tests run).
@@ -91,7 +91,7 @@ fn a_changes_pane_zooms_within_the_font_limits() {
     let mut app = new_app(&ctx, Config::default());
     run(&mut app, &ctx, 1400.0);
     let shell = app.focused_pane().unwrap();
-    app.split_diff(&ctx, shell, crate::layout::Axis::Horizontal);
+    app.split_diff(&ctx, shell, crate::pane::Axis::Horizontal);
     let id = app.focused_pane().unwrap();
     assert!(app.panes.diff(id).is_some());
     let base = app.cfg.font_size;

@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 
 use super::model::{Agent, AgentKind, Status};
 

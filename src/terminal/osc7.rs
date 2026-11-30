@@ -16,6 +16,8 @@ use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::uri::percent_decode;
+
 /// A directory reported with OSC 7.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -187,25 +189,6 @@ fn parse(uri: &str) -> Option<Report> {
     let slash = rest.find('/')?;
     let (host, path) = rest.split_at(slash);
     Some(Report { host: host.to_string(), path: percent_decode(path) })
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[i] == b'%'
-            && let (Some(h), Some(l)) = (bytes.get(i + 1).and_then(|&b| hex(b)), bytes.get(i + 2).and_then(|&b| hex(b)))
-        {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A reader that passes everything through, stores each OSC 7 report in `slot` and raises

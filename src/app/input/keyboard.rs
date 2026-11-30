@@ -3,7 +3,7 @@
 use egui::{Event, Key, Modifiers};
 
 use crate::file_explorer::FileExplorer;
-use crate::layout::PaneKind;
+use crate::pane::PaneKind;
 use crate::platform;
 use crate::terminal::Terminal;
 use crate::terminal::input;
@@ -152,7 +152,7 @@ impl App {
 
     /// If pane `id` runs `ssh` and the clipboard holds copied files or an image, upload them
     /// to the remote host (their remote paths are typed once there). Returns whether it did.
-    fn upload_pasted_files(&mut self, ctx: &egui::Context, id: crate::layout::PaneId) -> bool {
+    fn upload_pasted_files(&mut self, ctx: &egui::Context, id: crate::pane::PaneId) -> bool {
         let Some(target) = self.ssh_target(id) else { return false };
         let files = match &mut self.dnd {
             Some(dnd) => dnd.clipboard_files(),

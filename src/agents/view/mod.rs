@@ -76,7 +76,7 @@ use crate::agents::view::paint::{
 };
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::text::{header_text, member_detail};
-use crate::layout::PaneId;
+use crate::pane::PaneId;
 use crate::ui;
 use crate::ui::glide::animations;
 use crate::ui::notice::{Notice, Notices};

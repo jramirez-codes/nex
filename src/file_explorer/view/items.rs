@@ -7,9 +7,10 @@ use crate::ui::theme::ACCENT;
 use crate::ui::theme::Theme;
 use crate::ui::{icons, paint};
 
+use crate::config::View;
+use crate::file_explorer::Entry;
 use crate::file_explorer::fs::ops::human_size;
 use crate::file_explorer::input::{ExplorerDrag, Ghost};
-use crate::file_explorer::{Entry, View};
 
 /// Sizes of the explorer's parts; touch screens get larger hit targets.
 pub(in crate::file_explorer) struct Sizes {

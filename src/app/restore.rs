@@ -6,7 +6,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::layout::{Node, PaneId, PaneKind};
+use crate::app::workspace::layout::Node;
+use crate::pane::{PaneId, PaneKind};
 use crate::session::{self, PaneNode, PaneState, Session, TabState};
 
 use crate::app::workspace::Location;
@@ -282,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_failed_leaf_hands_its_split_to_its_sibling() {
-        use crate::layout::Axis;
+        use crate::pane::Axis;
         let leaf = || PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: None, font_size: None, command: None, sticky: None });
         let split = |a, b| PaneNode::Split { axis: Axis::Horizontal, ratio: 0.3, a: Box::new(a), b: Box::new(b) };
         let tree = split(leaf(), split(leaf(), leaf()));
