@@ -2,14 +2,19 @@
 //! machine's panes and on the ssh hosts they connect to, opening and closing Agents panes
 //! and the Agents tab, and jumping to an agent (or opening a pane on one). A sub-agent has
 //! no terminal: its tab runs a follower of its transcript (`nex_host::transcript`), here for
-//! an agent in a local pane, over ssh (`nex-host subagent`) for one on a host.
+//! an agent in a local pane, over ssh (`nex-host subagent`) for one on a host. The files of
+//! agents in local panes are read on a background job ([`LocalReads`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use nex_host::clis::Cli;
+use nex_host::proto::{Claude, SubAgent};
+
 use crate::agents::model::{AgentKind, Probe, Source, Status, Team, Viewing, is_remote_key, remote_key, sub_key};
 use crate::agents::{AgentsPane, local};
+use crate::jobs::Job;
 use crate::pane::{Axis, PaneId, PaneKind};
 use crate::remote::SshTarget;
 use crate::ui::icons;
@@ -27,28 +32,102 @@ struct LocalScan {
     hosts: HashSet<SshTarget>,
     /// The `nex-host` session each ssh pane shows: the pane, its tab, and whether it rang.
     showing: HashMap<String, (PaneId, Option<usize>, bool)>,
+    /// Each local agent found, as [`LocalReads::request`] wants it: pid, CLI and folder.
+    wanted: Vec<(u32, Cli, Option<PathBuf>)>,
+}
+
+/// What the files of the agents running in this machine's panes say (their session file,
+/// their sub-agents), read on a background job each process poll; the scan uses the last
+/// answer, so the UI thread never reads them.
+pub(in crate::app) struct LocalReads {
+    job: Job<HashMap<(u32, Cli), LocalRead>>,
+    last: HashMap<(u32, Cli), LocalRead>,
+    wake: egui::Context,
+}
+
+/// What one local agent's files say.
+#[derive(Clone, Default)]
+struct LocalRead {
+    session: Option<Claude>,
+    subagents: Vec<SubAgent>,
+}
+
+impl LocalReads {
+    pub(in crate::app) fn new(wake: egui::Context) -> Self {
+        LocalReads { job: Job::new(), last: HashMap::new(), wake }
+    }
+
+    /// Take the job's answer if one came in: true when it did (the agents are worth
+    /// tracking again now rather than at the next poll).
+    pub(in crate::app) fn take_answer(&mut self) -> bool {
+        let Some(answer) = self.job.poll() else { return false };
+        self.last = answer;
+        true
+    }
+
+    /// Ask again for `wanted` (each local agent: its pid, CLI and folder), unless a job is
+    /// already on its way.
+    fn request(&mut self, wanted: Vec<(u32, Cli, Option<PathBuf>)>) {
+        if self.job.running() {
+            return;
+        }
+        if wanted.is_empty() {
+            self.last.clear();
+            return;
+        }
+        self.job.start("nex-agent-files", self.wake.clone(), move || {
+            wanted
+                .into_iter()
+                .map(|(pid, cli, cwd)| {
+                    let session = local::session(cli, pid);
+                    let subagents = local::subagents(cli, pid, cwd.as_deref(), session.as_ref());
+                    ((pid, cli), LocalRead { session, subagents })
+                })
+                .collect()
+        });
+    }
+
+    fn get(&self, pid: u32, cli: Cli) -> Option<&LocalRead> {
+        self.last.get(&(pid, cli))
+    }
 }
 
 impl App {
     /// Re-read what every agent is doing: those running in panes here, and those `nex-host`
     /// keeps on the ssh hosts panes connect to (see `ssh/hosts.rs`). Run with the process
     /// poll, and only while something shows it (an Agents pane, or the title bar's label) or
-    /// `system-notifications` wants to hear about it.
+    /// `system-notifications` wants to hear about it. The files of agents in local panes are
+    /// read on a background job, asked for again here.
     pub(in crate::app) fn track_agents(&mut self) {
+        let wanted = self.update_agents();
+        self.local_reads.request(wanted);
+    }
+
+    /// Track the agents again with the local files' answer that just came in, without asking
+    /// for them again (that waits for the next process poll).
+    pub(in crate::app) fn retrack_agents(&mut self) {
+        self.update_agents();
+    }
+
+    /// Update what every agent is doing from the local files' last answer, and return the
+    /// local agents whose files to read (none while nothing shows or wants them).
+    fn update_agents(&mut self) -> Vec<(u32, Cli, Option<PathBuf>)> {
+        self.local_reads.take_answer();
         if !self.panes.has(PaneKind::Agents) && !self.shows_agents_label() && !self.cfg.system_notifications {
-            return;
+            return Vec::new();
         }
         let now = Instant::now();
         // A sub-agent's tab that was closed shows nothing any more.
         let panes = &self.panes;
         self.sub_views.retain(|_, p| panes.is_terminal(*p));
-        let LocalScan { mut probes, hosts, showing } = self.scan_panes();
+        let LocalScan { mut probes, hosts, showing, wanted } = self.scan_panes();
         self.ssh.remote_hosts.sync(&hosts, self.connect.host.as_ref(), self.cfg.ssh_agents);
         self.offer_shim(&hosts);
         self.offer_sharing(&hosts);
         self.ssh.agent_notes = self.host_notes();
         probes.extend(self.remote_probes(&showing, now));
         self.agent_tracker.update(probes, now);
+        wanted
     }
 
     /// Every pane once, in tab order (the sticky pane is in every tab: its first one): the
@@ -81,9 +160,10 @@ impl App {
                 let Some((pid, argv)) = t.foreground_job() else { continue };
                 let Some(kind) = AgentKind::detect(&t.process, argv) else { continue };
                 let Some(cli) = kind.cli() else { continue };
-                let session = local::session(cli, pid);
-                let subagents = local::subagents(cli, pid, t.cwd.as_deref(), session.as_ref());
-                let session = session.unwrap_or_default();
+                scan.wanted.push((pid, cli, t.cwd.clone()));
+                let read = self.local_reads.get(pid, cli);
+                let session = read.and_then(|r| r.session.clone()).unwrap_or_default();
+                let subagents = read.map_or(&[][..], |r| &r.subagents);
                 let title = t.title();
                 let (mark, rest) = icons::title_mark(&t.process, title);
                 let lead = Probe {
@@ -102,7 +182,7 @@ impl App {
                     reported: None,
                     team: Team::default(),
                 };
-                scan.probes.extend(self.sub_probes(&lead, &subagents));
+                scan.probes.extend(self.sub_probes(&lead, subagents));
                 scan.probes.push(lead);
             }
         }
@@ -437,7 +517,87 @@ fn home_relative(dir: &str, home: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::home_relative;
+    use std::time::{Duration, Instant};
+
+    use super::{LocalReads, home_relative};
+    use crate::agents::local;
+
+    fn claude() -> nex_host::clis::Cli {
+        nex_host::clis::detect(&["claude".to_string()]).unwrap()
+    }
+
+    /// Poll for an answer, as frames would.
+    fn wait(reads: &mut LocalReads) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reads.take_answer() {
+            assert!(Instant::now() < deadline, "the job never finished");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn local_reads_deliver_on_the_job() {
+        let cli = claude();
+        let mut reads = LocalReads::new(egui::Context::default());
+        reads.request(Vec::new());
+        assert!(!reads.job.running());
+        assert!(reads.get(u32::MAX, cli).is_none());
+        reads.request(vec![(u32::MAX, cli, None)]);
+        wait(&mut reads);
+        let read = reads.get(u32::MAX, cli).unwrap();
+        assert!(read.session.is_none());
+        assert!(read.subagents.is_empty());
+        reads.request(Vec::new());
+        assert!(reads.get(u32::MAX, cli).is_none(), "no agents left: the last answer goes");
+    }
+
+    #[test]
+    fn a_second_request_waits_for_the_first() {
+        let cli = claude();
+        let mut reads = LocalReads::new(egui::Context::default());
+        reads.request(vec![(u32::MAX, cli, None)]);
+        reads.request(vec![(u32::MAX - 1, cli, None)]);
+        wait(&mut reads);
+        assert!(reads.get(u32::MAX, cli).is_some());
+        assert!(reads.get(u32::MAX - 1, cli).is_none());
+        let deadline = Instant::now() + Duration::from_millis(50);
+        while Instant::now() < deadline {
+            assert!(!reads.take_answer(), "only the first request was made");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Measures what a process poll costs the UI thread, reading on it against asking the job:
+    /// `cargo test --release local_reads_measure -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn local_reads_measure() {
+        const POLLS: u32 = 20;
+        let (cli, pid) = (claude(), std::process::id());
+        let cwd = std::env::current_dir().ok();
+        let t = Instant::now();
+        for _ in 0..POLLS {
+            let session = local::session(cli, pid);
+            std::hint::black_box(local::subagents(cli, pid, cwd.as_deref(), session.as_ref()));
+        }
+        let old = t.elapsed();
+        let mut reads = LocalReads::new(egui::Context::default());
+        let mut new = Duration::ZERO;
+        for _ in 0..POLLS {
+            let wanted = vec![(pid, cli, cwd.clone())];
+            let t = Instant::now();
+            reads.request(wanted);
+            std::hint::black_box(reads.take_answer());
+            new += t.elapsed();
+            // The next poll comes long after the job is done.
+            while reads.job.running() {
+                reads.take_answer();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let us = |d: Duration| d.as_secs_f64() * 1e6 / f64::from(POLLS);
+        eprintln!("per poll on the UI thread: reading {:.1} \u{b5}s, asking the job {:.1} \u{b5}s", us(old), us(new));
+    }
 
     #[test]
     fn remote_folders_read_from_the_remote_home() {
