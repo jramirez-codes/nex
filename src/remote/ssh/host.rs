@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use nex_host::proto::{self, Request, Response};
+use nex_host::util::Locked;
 use russh::keys::PrivateKey;
 
 use super::device::{self, Profile};
@@ -17,7 +18,7 @@ use crate::remote::host as nex_host_install;
 
 /// What runs `nex-host connect` on the host (the remote shell expands `~`). A program and
 /// its argument, which any login shell runs: no `sh` in between.
-const CONNECT_COMMAND: &str = "~/.nex/bin/nex-host connect";
+pub(crate) const CONNECT_COMMAND: &str = "~/.nex/bin/nex-host connect";
 
 /// Why logging in didn't work.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +66,7 @@ impl RemoteHost {
     /// The connection, logging in again with the device key if it dropped. Blocks while it
     /// does; panes waiting on it queue behind the lock, so only one of them logs in.
     pub fn client(&self) -> Result<Arc<Client>, ConnectError> {
-        let mut slot = self.client.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.client.locked();
         if let Some(c) = slot.as_ref().filter(|c| !c.is_closed()) {
             return Ok(c.clone());
         }
@@ -85,12 +86,11 @@ impl RemoteHost {
     /// Send `request` to the host's daemon on a new connection and read its answer. The
     /// connection comes back too: for `attach`, the session's terminal stream follows.
     pub fn ask(&self, request: &Request) -> std::io::Result<(Response, Exec)> {
-        use std::io::{BufRead, Write};
+        use std::io::BufRead;
         let mut exec = self.connect_daemon()?;
-        let mut line = serde_json::to_string(request).map_err(std::io::Error::other)?;
-        line.push('\n');
-        exec.writer.write_all(line.as_bytes())?;
+        nex_host::proto::write_request(&mut exec.writer, request)?;
         let mut answer = Vec::new();
+        // Not `proto::read_response`: the error below shows the raw text of a non-JSON answer.
         // One byte at a time: nothing after the answer's line may be taken from `exec`.
         std::io::BufReader::with_capacity(1, &mut exec.reader).read_until(b'\n', &mut answer)?;
         if answer.is_empty() {

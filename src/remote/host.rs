@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use nex_host::proto::{self, Response, Session};
+use nex_host::util::Locked;
 
 use crate::remote::error::last_line;
 use crate::remote::ssh::host::RemoteHost;
@@ -247,9 +248,23 @@ fn run(transport: &Transport, script: &str, stdin: Option<&[u8]>) -> Result<Stri
     Ok(String::from_utf8_lossy(&transport.output(script, stdin)?).into_owned())
 }
 
-/// End an agent on the host. Blocks.
-pub fn kill(target: &SshTarget, id: &str) -> Result<(), HostError> {
-    run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} kill {}", posix_quote(id)), None).map(drop)
+/// How nex reaches a host's `nex-host`: by running `ssh` (a pane's host), or over the
+/// window's own connection (the host it is connected to itself: Android, `--remote`).
+#[derive(Clone, Copy)]
+pub enum Reach<'a> {
+    Ssh(&'a SshTarget),
+    Direct(&'a RemoteHost),
+}
+
+/// End session `id` (an agent or a shell) on the host, however nex reaches it. Blocks.
+pub fn kill(reach: Reach<'_>, id: &str) -> Result<(), HostError> {
+    match reach {
+        Reach::Ssh(target) => run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} kill {}", posix_quote(id)), None).map(drop),
+        Reach::Direct(host) => {
+            let (r, _) = host.ask(&proto::Request::Kill { id: id.into() }).map_err(|e| RemoteError::Other(e.to_string()))?;
+            r.into_result().map(drop).map_err(|e| RemoteError::Other(e.to_string()).into())
+        }
+    }
 }
 
 /// Put the shim in the host's shell config (see `nex-host/src/shim.rs`). Blocks.
@@ -407,7 +422,7 @@ impl Drop for Watch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         // The watch's thread is reading the script's output: ending it ends that read.
-        if let Some(r) = self.running.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(r) = self.running.locked().as_mut() {
             r.end();
         }
     }
@@ -513,7 +528,7 @@ fn read(
     quiet: [Duration; 2],
 ) -> Run {
     {
-        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = slot.locked();
         *s = Some(running);
         // Dropped before the script was there to end: end it here.
         if stop.load(Ordering::Relaxed)
@@ -543,7 +558,7 @@ fn read(
                 // The connection is gone without saying so: end the script, which ends the
                 // read on the other thread.
                 silent = true;
-                if let Some(r) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                if let Some(r) = slot.locked().as_mut() {
                     r.end();
                 }
                 break;
@@ -570,7 +585,7 @@ fn read(
         apply_response(snapshot, r);
         wake();
     }
-    Run { lines, check, running: slot.lock().unwrap_or_else(|e| e.into_inner()).take(), silent }
+    Run { lines, check, running: slot.locked().take(), silent }
 }
 
 /// The watch, on a host the window is connected to itself. An `sh` script (`exec`, `$HOME`):
@@ -647,6 +662,31 @@ mod tests {
         let (dir, file) = path.rsplit_once('/').unwrap();
         assert!(INSTALL_SCRIPT.starts_with(&format!("d=\"$HOME/{dir}\"")));
         assert!(INSTALL_SCRIPT.contains(&format!("\"$d/{file}\"")));
+    }
+
+    #[test]
+    fn every_install_path_is_install_path() {
+        let path = nex_host::paths::INSTALL_PATH;
+        let (dir, _) = path.rsplit_once('/').unwrap();
+        let folder = format!("{dir}\"");
+        let watch = watch_script();
+        for (name, text) in [
+            ("REMOTE_BIN", REMOTE_BIN),
+            ("REMOTE_BIN_SH", REMOTE_BIN_SH),
+            ("CHECK_SCRIPT", CHECK_SCRIPT),
+            ("watch_script()", &watch),
+            ("INSTALL_SCRIPT", INSTALL_SCRIPT),
+            ("CONNECT_CHECK", CONNECT_CHECK),
+            ("DIRECT_WATCH", DIRECT_WATCH),
+            ("CONNECT_COMMAND", crate::remote::ssh::host::CONNECT_COMMAND),
+        ] {
+            let mut found = text.match_indices(".nex/").peekable();
+            assert!(found.peek().is_some(), "{name} no longer names the install path: {text}");
+            for (at, _) in found {
+                let rest = &text[at..];
+                assert!(rest.starts_with(path) || rest.starts_with(&folder), "{name} doesn't use {path}: {text}");
+            }
+        }
     }
 
     fn session(id: &str) -> Session {
@@ -917,7 +957,7 @@ mod tests {
             run(&Transport::Ssh(t.clone()), &format!("{REMOTE_BIN_SH} launch --name demo -- sh -c 'sleep 30'"), None).unwrap().trim().to_string();
         wait("the agent", &|s| s.sessions.iter().any(|a| a.id == id && a.name == "demo"));
         assert_eq!(w.snapshot().home.as_deref(), Some(home.to_str().unwrap()));
-        kill(&t, &id).unwrap();
+        kill(Reach::Ssh(&t), &id).unwrap();
         wait("it to go", &|s| s.sessions.is_empty());
         drop(w);
         let _ = std::fs::remove_dir_all(&root);

@@ -163,14 +163,13 @@ pub const VERSION_COMMAND: &str = "ssh -V 2>&1; true";
 /// so it keeps its owner, mode and SELinux label. It's `sh`, so it runs with `Client::run_sh`:
 /// the login shell (fish, csh) wouldn't read it.
 pub fn install_script(line: &str, comment: &str) -> String {
-    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
     format!(
         "umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && \
          t=$(mktemp ~/.ssh/.nex-keys.XXXXXX) && \
          {{ grep -v -- {pattern} ~/.ssh/authorized_keys || true; }} > \"$t\" && \
          printf '%s\\n' {line} >> \"$t\" && cat \"$t\" > ~/.ssh/authorized_keys && rm -f \"$t\"",
-        pattern = q(&format!(" {comment}$")),
-        line = q(line),
+        pattern = nex_host::util::shell_quote(&format!(" {comment}$"), false),
+        line = nex_host::util::shell_quote(line, false),
     )
 }
 

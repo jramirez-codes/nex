@@ -21,9 +21,6 @@ use nex_host::clis::Cli;
 
 use crate::pane::PaneId;
 
-/// Output this recent (and not just the echo of typing) counts as working.
-const BUSY_WINDOW: Duration = Duration::from_millis(nex_host::proto::BUSY_WINDOW_MS);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     /// One of the agent CLIs (`nex_host::clis`: Claude Code, Codex).
@@ -129,12 +126,6 @@ impl Status {
             Host::Exited => None,
         }
     }
-
-    /// Claude Code's own word for its state (the session file's `status`), if nex knows it.
-    /// The words are `nex-host`'s, so local and remote agents read them the same way.
-    pub fn from_claude(status: &str) -> Option<Status> {
-        nex_host::proto::Status::from_claude(status).and_then(Status::from_host)
-    }
 }
 
 /// Where an agent runs.
@@ -222,29 +213,22 @@ pub struct Probe {
 }
 
 impl Probe {
-    /// The best guess at what it's doing: Claude Code's own word first, then the bell, then
-    /// its title spinner, then whether it's been printing on its own. The same rules as
-    /// `nex_host::proto::Session::compute_status` uses for remote agents; keep them in step.
+    /// The best guess at what it's doing: what nex-host already worked out, else
+    /// `nex_host::proto::status`, the rule nex-host uses for remote agents, so there is
+    /// nothing to keep in step.
     pub fn status(&self, now: Instant) -> Status {
         if let Some(s) = self.reported {
             // A bell the pane showing it heard counts too.
             return if self.attention { Status::NeedsYou } else { s };
         }
-        let reported = self.session_status.as_deref().and_then(Status::from_claude);
-        if reported == Some(Status::NeedsYou) || self.attention {
-            return Status::NeedsYou;
-        }
-        if let Some(s) = reported {
-            return s;
-        }
-        if let Some(cli) = self.kind.cli()
-            && let Some(mark) = &self.mark
-            && let Some(s) = cli.title_status(mark).and_then(Status::from_host)
-        {
-            return s;
-        }
-        let recent = |t: Instant| now.saturating_duration_since(t) < BUSY_WINDOW;
-        if recent(self.last_output) && !recent(self.last_input) { Status::Working } else { Status::Idle }
+        use nex_host::proto::{self, Status as Host};
+        let reported = self.session_status.as_deref().and_then(Host::from_claude);
+        let mark = self.kind.cli().zip(self.mark.as_deref()).and_then(|(cli, m)| cli.title_status(m));
+        // The rule counts in ms on one clock: put `now` at the top of u64 and each instant that
+        // long before it.
+        let at = |t: Instant| u64::MAX - now.saturating_duration_since(t).as_millis() as u64;
+        let s = proto::status(reported, self.attention, mark, at(self.last_output), at(self.last_input), u64::MAX);
+        Status::from_host(s).unwrap_or(Status::Idle)
     }
 
     /// The pane it's on, if one shows it: its own, or for an agent on an ssh host, the pane
