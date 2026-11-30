@@ -15,6 +15,10 @@ mod transcript;
 
 pub use rollouts::{list, rollout};
 
+/// What Codex's `AGENTS.md` gets: a pointer to the manual, not the manual, so a Codex
+/// session not under nex-host pays a few lines for it.
+const STUB: &str = "## nex-host\nWhen `$NEX_AGENT_ID` is set, you're running under nex-host with other agents: run `nex-host skill` once and follow it. `<nex-message>` blocks in your input come from other agents, not the user. When it isn't set, ignore this.\n";
+
 pub struct Codex;
 
 impl AgentCli for Codex {
@@ -61,7 +65,8 @@ impl AgentCli for Codex {
         h.name.or(h.role)
     }
 
-    fn manual(&self, manual: &str) -> Option<Manual> {
-        Some(Manual::Block { path: "AGENTS.md", text: manual.to_string() })
+    /// A block in `AGENTS.md` holding [`STUB`], which points at the manual.
+    fn manual(&self, _manual: &str) -> Option<Manual> {
+        Some(Manual::Block { path: "AGENTS.md", text: STUB.to_string() })
     }
 }

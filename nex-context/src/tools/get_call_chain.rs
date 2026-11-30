@@ -103,7 +103,6 @@ mod tests {
         );
         assert!(!table.rows.is_empty());
         assert_eq!(result.files[0], "src/lib.rs");
-        assert!(GetCallChain.available());
     }
 
     #[test]

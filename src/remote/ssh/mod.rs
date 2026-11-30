@@ -40,6 +40,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use nex_host::util::Locked;
 use russh::ChannelMsg;
 use russh::client::{self, Handle};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
@@ -135,7 +136,7 @@ fn wakes() -> &'static Wakes {
 pub fn woke() {
     let (lock, cv) = wakes();
     {
-        let mut w = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = lock.locked();
         if w.1.is_some_and(|t| t.elapsed() < WAKE_DEBOUNCE) {
             return;
         }
@@ -143,7 +144,7 @@ pub fn woke() {
         cv.notify_all();
     }
     let clients: Vec<Arc<Live>> = {
-        let mut live = live().lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = live().locked();
         live.retain(|c| c.strong_count() > 0);
         live.iter().filter_map(Weak::upgrade).collect()
     };
@@ -164,14 +165,14 @@ pub fn woke() {
 // Remote panes (their only user) open on unix only.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub fn wake_count() -> u64 {
-    wakes().0.lock().unwrap_or_else(|e| e.into_inner()).0
+    wakes().0.locked().0
 }
 
 /// The app woke (see [`woke`]) within `within`.
 // Remote panes (their only user) open on unix only.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub fn woke_within(within: Duration) -> bool {
-    wakes().0.lock().unwrap_or_else(|e| e.into_inner()).1.is_some_and(|t| t.elapsed() < within)
+    wakes().0.locked().1.is_some_and(|t| t.elapsed() < within)
 }
 
 /// Sleep for `d`, or until the app wakes after `seen` (a [`wake_count`]). True if it woke.
@@ -179,7 +180,7 @@ pub fn woke_within(within: Duration) -> bool {
 #[cfg_attr(not(unix), allow(dead_code))]
 pub fn wait_for_wake(seen: u64, d: Duration) -> bool {
     let (lock, cv) = wakes();
-    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock.locked();
     let (guard, _) = cv.wait_timeout_while(guard, d, |w| w.0 == seen).unwrap_or_else(|e| e.into_inner());
     guard.0 != seen
 }
@@ -200,11 +201,11 @@ async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         Ok(addrs) => {
             let addrs: Vec<SocketAddr> = addrs.collect();
             if !addrs.is_empty() {
-                known_addrs().lock().unwrap_or_else(|e| e.into_inner()).insert(key, addrs.clone());
+                known_addrs().locked().insert(key, addrs.clone());
             }
             Ok(addrs)
         }
-        Err(e) => match known_addrs().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        Err(e) => match known_addrs().locked().get(&key) {
             Some(addrs) => Ok(addrs.clone()),
             None => Err(e),
         },
@@ -250,12 +251,12 @@ impl client::Handler for Checker {
 
     async fn check_server_key(&mut self, key: &russh::keys::PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } = key else {
-            *self.found.lock().unwrap_or_else(|e| e.into_inner()) = KeyCheck::Failed("it offered a certificate, which nex doesn't check yet".into());
+            *self.found.locked() = KeyCheck::Failed("it offered a certificate, which nex doesn't check yet".into());
             return Ok(false);
         };
         let verdict = check_key(&self.server, key, self.trust.as_deref());
         let ok = matches!(verdict, KeyCheck::Known);
-        *self.found.lock().unwrap_or_else(|e| e.into_inner()) = verdict;
+        *self.found.locked() = verdict;
         Ok(ok)
     }
 }
@@ -336,7 +337,7 @@ impl Client {
             };
             tokio::time::timeout(CONNECT_TIMEOUT, connecting).await
         });
-        let key_check = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
+        let key_check = std::mem::take(&mut *found.locked());
         match (result, key_check) {
             (_, KeyCheck::Unknown(fingerprint)) => Err(ConnectError::UnknownHost { fingerprint }),
             (_, KeyCheck::Changed(fingerprint)) => Err(ConnectError::HostKeyChanged { fingerprint }),
@@ -346,7 +347,7 @@ impl Client {
             (Ok(Ok((_, false))), _) => Err(ConnectError::Denied),
             (Ok(Ok((handle, true))), _) => {
                 let conn = Arc::new(Live { handle, dead: AtomicBool::new(false), killed: tokio::sync::watch::Sender::new(false) });
-                let mut all = live().lock().unwrap_or_else(|e| e.into_inner());
+                let mut all = live().locked();
                 all.retain(|c| c.strong_count() > 0);
                 all.push(Arc::downgrade(&conn));
                 Ok(Client { live: conn })
@@ -392,7 +393,7 @@ impl Client {
         drop(exec.writer);
         let mut out = Vec::new();
         exec.reader.read_to_end(&mut out)?;
-        let status = exec.status.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(255);
+        let status = exec.status.locked().unwrap_or(255);
         Ok((status, out))
     }
 }
@@ -469,7 +470,7 @@ impl Exec {
                             let _ = out_tx.send(data.to_vec());
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
-                            *exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(exit_status);
+                            *exit.locked() = Some(exit_status);
                         }
                         Some(ChannelMsg::Close) | None => break,
                         Some(_) => {}

@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use crate::lang::{FileSet, Language, Languages};
+use crate::lang::{FileSet, Language, Languages, go};
 use crate::model::{Edge, EdgeKind, Import, NodeKey, NodeKind, RawRef};
 
 /// Found through one of the file's imports, or a path naming the module file.
@@ -67,7 +67,16 @@ const SELF_QUALIFIERS: [&str; 6] = ["Self", "self", "this", "cls", "crate", "sup
 /// Resolve `refs` (with the imports among them) against every node in the index. `langs` says
 /// each file's language, for its imports' modules and its scope separator.
 pub fn resolve(nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
-    let resolver = Resolver::new(nodes, refs, langs);
+    edges(Resolver::new(nodes, refs, langs, None), refs)
+}
+
+/// [`resolve`] for the repository at `root`: Go imports also resolve through its go.mod files.
+pub fn resolve_at(root: &Path, nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
+    edges(Resolver::new(nodes, refs, langs, Some(root)), refs)
+}
+
+/// The edges `resolver` makes of `refs`.
+fn edges(resolver: Resolver<'_>, refs: &[RawRef]) -> Vec<Edge> {
     // One edge per (from, to, kind), in that order, with its highest confidence.
     let mut edges: BTreeMap<(&str, &str, &str), (EdgeKind, f32)> = BTreeMap::new();
     for r in refs.iter().filter(|r| r.kind != EdgeKind::Imports) {
@@ -110,7 +119,7 @@ struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn new(nodes: &'a [NodeKey], refs: &'a [RawRef], langs: &'a Languages) -> Self {
+    fn new(nodes: &'a [NodeKey], refs: &'a [RawRef], langs: &'a Languages, root: Option<&Path>) -> Self {
         let mut by_name: Index<'a> = HashMap::new();
         let mut by_qual_name: Index<'a> = HashMap::new();
         for node in nodes {
@@ -126,7 +135,11 @@ impl<'a> Resolver<'a> {
                 imports.entry(&r.file).or_default().push(import);
             }
         }
-        let files = FileSet::new(nodes.iter().map(|n| n.file.as_str()).chain(refs.iter().map(|r| r.file.as_str())));
+        let mut files = FileSet::new(nodes.iter().map(|n| n.file.as_str()).chain(refs.iter().map(|r| r.file.as_str())));
+        if let Some(root) = root {
+            let modules = go::read_go_modules(root, &files);
+            files = files.with_go_modules(modules);
+        }
         Resolver { langs, files, by_name, by_qual_name, imports, modules: RefCell::new(HashMap::new()) }
     }
 

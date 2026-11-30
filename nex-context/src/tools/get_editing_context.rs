@@ -278,9 +278,4 @@ mod tests {
         assert_eq!(table(&next).rows.len(), 1);
         assert!(next.truncated);
     }
-
-    #[test]
-    fn is_available() {
-        assert!(GetEditingContext.available());
-    }
 }

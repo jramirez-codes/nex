@@ -93,13 +93,6 @@ impl Default for Scan {
 /// How long a restored command waits for its shell to be ready before it's typed anyway.
 const PENDING_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One argument as a POSIX (and fish) shell word: bare if plain, else single-quoted. Unlike
-/// `platform::shell_quote`, `~` is quoted too: in a saved argv it was already literal.
-fn quote_arg(a: &str) -> String {
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_./-+:,@%=".contains(c);
-    if !a.is_empty() && a.chars().all(safe) { a.to_string() } else { format!("'{}'", a.replace('\'', r"'\''")) }
-}
-
 pub struct Terminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
     notifier: Notifier,
@@ -587,7 +580,7 @@ impl Terminal {
         if argv.is_empty() {
             return;
         }
-        let line = argv.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ");
+        let line = argv.iter().map(|a| nex_host::util::shell_quote(a, false)).collect::<Vec<_>>().join(" ");
         self.pending_command = Some((line, Instant::now()));
     }
 
@@ -765,7 +758,7 @@ fn reattach_command(argv: &[String], tagged: Option<String>) -> Option<Vec<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{compose_title, quote_arg, reattach_command};
+    use super::{compose_title, reattach_command};
 
     #[test]
     fn a_title_is_the_programs_own_or_its_name_and_directory() {
@@ -864,7 +857,7 @@ mod tests {
 
     #[test]
     fn quotes_only_what_needs_it() {
-        let line = |argv: &[&str]| argv.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ");
+        let line = |argv: &[&str]| argv.iter().map(|a| nex_host::util::shell_quote(a, false)).collect::<Vec<_>>().join(" ");
         assert_eq!(line(&["npm", "run", "dev"]), "npm run dev");
         assert_eq!(line(&["python3", "-m", "http.server", "--bind=127.0.0.1"]), "python3 -m http.server --bind=127.0.0.1");
         assert_eq!(line(&["echo", "a b", "it's", ""]), r"echo 'a b' 'it'\''s' ''");

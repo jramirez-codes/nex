@@ -24,7 +24,6 @@ mod with_a_fake_claude {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
-    use std::sync::mpsc;
     use std::time::Instant;
 
     use nex_host::proto::{MessageKind, Payload, Session};
@@ -167,7 +166,8 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let state = state();
         let fake = Fake::new("detached");
         let a = fake.start(&state, "a1", None, &[]);
-        let (tx, _rx) = mpsc::channel();
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let tx = crate::daemon::pty::spawn_writer(stream);
         let token = state.next_token();
         a.attach(&tx, Vec::new(), token, 80, 24).expect("attached");
         stays_awake(&state, &a, 1000);

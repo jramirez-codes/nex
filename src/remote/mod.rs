@@ -144,10 +144,9 @@ fn sharing_addition(existing: &str) -> String {
     format!("{sep}{SHARING_BLOCK}")
 }
 
-/// Quote for a POSIX shell (only when needed).
+/// Quote for a POSIX shell (only when needed) (see `nex_host::util::shell_quote`).
 pub(crate) fn posix_quote(s: &str) -> String {
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_./-+:,@%=~".contains(c);
-    if !s.is_empty() && s.chars().all(safe) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
+    nex_host::util::shell_quote(s, true)
 }
 
 #[cfg(test)]
