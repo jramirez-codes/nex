@@ -4,7 +4,6 @@
 //! rewrote, reaches the terminal as the Backspaces and typing that make the same change.
 
 /// The edit that turns `old` into `new`: `(delete, text)`, keeping what they start with alike.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn edit_between(old: &str, new: &str) -> (usize, String) {
     let same = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
     let delete = old.chars().count() - same;
