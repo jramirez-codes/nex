@@ -47,8 +47,9 @@ const WAKE_GRACE: Duration = Duration::from_secs(5);
 /// What a pane that fell behind is reset with, after [`proto::RESET_MODES`], before its
 /// screen is drawn again: the scroll region, insert mode off, wrap on, origin mode off, and
 /// the G0/G1 character sets back to ASCII with G0 in use (the dropped output may have left
-/// it in DEC line drawing, which would draw letters as box pieces). `redraw::screen` only
-/// ever turns these the other way, and `RESET_MODES` leaves them.
+/// it in DEC line drawing, which would draw letters as box pieces). The redraw that follows
+/// doesn't restore them: a program that had its own scroll region, insert mode or origin
+/// mode on finds them reset, and `RESET_MODES` doesn't touch them.
 const RESYNC_MODES: &str = "\x1b[r\x1b[4l\x1b[?7h\x1b[?6l\x1b(B\x1b)B\x0f";
 
 /// What a woken agent's screen says until its program draws.
@@ -786,6 +787,7 @@ pub fn detect_kind(argv: &[String]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::index::{Column, Line};
 
     #[test]
     fn a_resync_leaves_line_drawing_and_insert_mode() {
