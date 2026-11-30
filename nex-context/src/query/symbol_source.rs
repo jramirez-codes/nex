@@ -1,10 +1,10 @@
 //! A symbol's source code, read from the file on disk at the indexed span.
 
-use crate::Result;
-use crate::model::Node;
-use crate::query::{Page, Paged};
+use crate::model::{Node, Span};
+use crate::query::{Budget, Page, Paged};
 use crate::savings::Tokenizer;
 use crate::store::Store;
+use crate::{Error, Result};
 
 /// Which symbol(s) to fetch: by `id`, or by `name` (a bare or qualified name), optionally only
 /// in `file`. At least one of `id` and `name` is set.
@@ -25,8 +25,235 @@ pub struct SymbolSource {
 }
 
 /// The source of every symbol `selector` matches.
-///
-/// STUB: returns nothing until the query change fills it in.
-pub fn symbol_source(_store: &dyn Store, _tokenizer: &dyn Tokenizer, _selector: &SymbolSelector, _page: &Page) -> Result<Paged<SymbolSource>> {
-    Ok(Paged::empty())
+pub fn symbol_source(store: &dyn Store, tokenizer: &dyn Tokenizer, selector: &SymbolSelector, page: &Page) -> Result<Paged<SymbolSource>> {
+    let offset = page.offset()?;
+    let candidates = candidates(store, selector)?;
+    let total = candidates.len();
+    let mut budget = Budget::new(tokenizer, page.max_tokens);
+    let mut items = Vec::new();
+    let mut truncated = false;
+    for node in candidates.into_iter().skip(offset).take(page.limit) {
+        let bytes = std::fs::read(store.root().join(&node.file))?;
+        let source = slice(&String::from_utf8_lossy(&bytes), &node.span);
+        if !budget.take(&source) {
+            truncated = true;
+            if items.is_empty() {
+                let source = cut(tokenizer, &source, budget.left());
+                items.push(SymbolSource { node, source, truncated: true });
+            }
+            break;
+        }
+        items.push(SymbolSource { node, source, truncated: false });
+    }
+    let end = offset.saturating_add(items.len());
+    let next_cursor = (end < total).then(|| Page::cursor_at(end));
+    Ok(Paged { items, next_cursor, truncated })
+}
+
+/// The nodes `selector` matches; never empty.
+fn candidates(store: &dyn Store, selector: &SymbolSelector) -> Result<Vec<Node>> {
+    if let Some(id) = &selector.id {
+        let node = store.node(id)?.ok_or_else(|| Error::NotFound(format!("no symbol with id {id}")))?;
+        return Ok(vec![node]);
+    }
+    let Some(name) = &selector.name else {
+        return Err(Error::InvalidArgs("give id or name".into()));
+    };
+    let mut nodes = store.nodes_named(name, 1000)?;
+    if let Some(file) = &selector.file {
+        nodes.retain(|n| &n.file == file);
+    }
+    if nodes.is_empty() {
+        let place = selector.file.as_ref().map(|f| format!(" in {f}")).unwrap_or_default();
+        return Err(Error::NotFound(format!("no symbol named {name}{place}")));
+    }
+    Ok(nodes)
+}
+
+/// `span`'s bytes of `text`, or its lines when the bytes don't fit (the file changed since it
+/// was indexed).
+fn slice(text: &str, span: &Span) -> String {
+    if let Some(source) = text.get(span.start_byte as usize..span.end_byte as usize) {
+        return source.to_string();
+    }
+    let first = span.start_line.max(1);
+    let count = (span.end_line + 1).saturating_sub(first) as usize;
+    text.lines().skip(first as usize - 1).take(count).collect::<Vec<_>>().join("\n")
+}
+
+/// As many whole lines of `source` as fit in `left` tokens (less 10 for the note), then a note
+/// of how many were left out.
+fn cut(tokenizer: &dyn Tokenizer, source: &str, left: usize) -> String {
+    let room = left.saturating_sub(10);
+    let lines: Vec<&str> = source.lines().collect();
+    let mut kept = String::new();
+    let mut count = 0;
+    for line in &lines {
+        let end = kept.len();
+        if count > 0 {
+            kept.push('\n');
+        }
+        kept.push_str(line);
+        if tokenizer.count(&kept) > room {
+            kept.truncate(end);
+            break;
+        }
+        count += 1;
+    }
+    format!("{kept}\n… ({} more lines)", lines.len() - count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Error;
+    use crate::model::{FileIndex, FileRecord, NodeKind, node_id};
+    use crate::savings::tokenizer::CharsDiv4;
+    use crate::store::SqliteStore;
+
+    const A: &str = "/// A thing.
+pub struct Thing { n: u32 }
+impl Thing {
+    /// Make one.
+    pub fn new() -> Self { Thing { n: 1 } }
+}
+pub fn free() -> u32 { 2 }
+";
+    const B: &str = "pub fn other() {}\n";
+
+    /// The node whose text runs from `start` through the next `end` after it.
+    #[allow(clippy::too_many_arguments)]
+    fn node(file: &str, src: &str, kind: NodeKind, qual: &str, n: usize, start: &str, end: &str, doc: Option<&str>) -> Node {
+        let from = src.find(start).unwrap();
+        let to = from + src[from..].find(end).unwrap() + end.len();
+        let line = |at: usize| src[..at].matches('\n').count() as u32 + 1;
+        Node {
+            id: node_id(file, qual, n),
+            kind,
+            name: qual.rsplit("::").next().unwrap().to_string(),
+            qual_name: qual.to_string(),
+            file: file.to_string(),
+            span: Span { start_line: line(from), end_line: line(to - 1), start_byte: from as u32, end_byte: to as u32 },
+            signature: start.to_string(),
+            doc: doc.map(str::to_string),
+        }
+    }
+
+    fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
+        let record =
+            FileRecord { path: path.into(), lang: "rust".into(), hash: "h".into(), bytes: src.len() as u64, lines: src.lines().count() as u32 };
+        FileIndex { file: Some(record), nodes, refs: vec![] }
+    }
+
+    fn fixture() -> (tempfile::TempDir, SqliteStore) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, src).unwrap();
+        }
+        let a = vec![
+            node("src/a.rs", A, NodeKind::Struct, "Thing", 0, "pub struct Thing", "u32 }", Some("A thing.")),
+            node("src/a.rs", A, NodeKind::Impl, "Thing", 1, "impl Thing", "\n}", None),
+            node("src/a.rs", A, NodeKind::Method, "Thing::new", 0, "pub fn new() -> Self", "} }", Some("Make one.")),
+            node("src/a.rs", A, NodeKind::Function, "free", 0, "pub fn free() -> u32", "}", None),
+        ];
+        let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
+        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
+        (dir, store)
+    }
+
+    const NEW: &str = "pub fn new() -> Self { Thing { n: 1 } }";
+
+    fn by_name(name: &str, file: Option<&str>) -> SymbolSelector {
+        SymbolSelector { id: None, name: Some(name.into()), file: file.map(str::to_string) }
+    }
+
+    fn by_id(id: &str) -> SymbolSelector {
+        SymbolSelector { id: Some(id.into()), ..SymbolSelector::default() }
+    }
+
+    fn run(store: &SqliteStore, selector: &SymbolSelector, page: Page) -> Result<Paged<SymbolSource>> {
+        symbol_source(store, &CharsDiv4, selector, &page)
+    }
+
+    #[test]
+    fn finds_by_id_and_by_either_name() {
+        let (_dir, store) = fixture();
+        for selector in [by_id("src/a.rs::Thing::new"), by_name("new", None), by_name("Thing::new", Some("src/a.rs"))] {
+            let found = run(&store, &selector, Page::default()).unwrap();
+            assert_eq!(found.items.len(), 1, "{selector:?}");
+            assert_eq!(found.items[0].source, NEW);
+            assert!(!found.items[0].truncated && !found.truncated);
+            assert_eq!(found.next_cursor, None);
+        }
+    }
+
+    #[test]
+    fn pages_over_the_matches() {
+        let (_dir, store) = fixture();
+        let first = run(&store, &by_name("Thing", None), Page { limit: 1, ..Page::default() }).unwrap();
+        assert_eq!(first.items[0].source, "pub struct Thing { n: u32 }");
+        assert_eq!(first.next_cursor.as_deref(), Some("1"));
+        let second = run(&store, &by_name("Thing", None), Page { cursor: first.next_cursor, ..Page::default() }).unwrap();
+        assert!(second.items[0].source.starts_with("impl Thing {"));
+        assert_eq!(second.next_cursor, None);
+        // A later match that doesn't fit is left for the next page, not cut.
+        let max_tokens = CharsDiv4.count("pub struct Thing { n: u32 }");
+        let cut = run(&store, &by_name("Thing", None), Page { max_tokens, ..Page::default() }).unwrap();
+        assert_eq!(cut.items.len(), 1);
+        assert!(!cut.items[0].truncated && cut.truncated);
+        assert_eq!(cut.next_cursor.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn reports_what_it_cannot_find() {
+        let (_dir, store) = fixture();
+        let not_found = |s: SymbolSelector| match run(&store, &s, Page::default()) {
+            Err(Error::NotFound(msg)) => msg,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(not_found(by_name("new", Some("lib/b.rs"))), "no symbol named new in lib/b.rs");
+        assert_eq!(not_found(by_name("nope", None)), "no symbol named nope");
+        assert_eq!(not_found(by_id("nope")), "no symbol with id nope");
+        assert!(matches!(run(&store, &SymbolSelector::default(), Page::default()), Err(Error::InvalidArgs(_))));
+    }
+
+    #[test]
+    fn cuts_a_long_symbol_to_whole_lines() {
+        let (dir, mut store) = fixture();
+        let body: String = (0..100).map(|i| format!("    let value_{i} = {i};\n")).collect();
+        let src = format!("fn long() {{\n{body}}}\n");
+        std::fs::write(dir.path().join("src/long.rs"), &src).unwrap();
+        let long = node("src/long.rs", &src, NodeKind::Function, "long", 0, "fn long()", "\n}", None);
+        store.apply(&[index("src/long.rs", &src, vec![long])], &[]).unwrap();
+        let found = run(&store, &by_name("long", None), Page { max_tokens: 50, ..Page::default() }).unwrap();
+        let item = &found.items[0];
+        assert!(item.truncated && found.truncated);
+        assert!(item.source.ends_with("more lines)"), "{}", item.source);
+        let (kept, note) = item.source.rsplit_once("\n… (").unwrap();
+        assert!(CharsDiv4.count(kept) <= 40);
+        assert!(src.starts_with(&format!("{kept}\n")));
+        assert_eq!(note, format!("{} more lines)", 102 - kept.lines().count()));
+    }
+
+    #[test]
+    fn stale_spans_fall_back_to_lines() {
+        let (dir, store) = fixture();
+        // Shorter than `new`'s byte span, but still five lines long.
+        std::fs::write(dir.path().join("src/a.rs"), "1\n2\n3\n4\nfive\n").unwrap();
+        let found = run(&store, &by_name("new", None), Page::default()).unwrap();
+        assert_eq!(found.items[0].source, "five");
+        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        assert_eq!(run(&store, &by_name("new", None), Page::default()).unwrap().items[0].source, "");
+        std::fs::remove_file(dir.path().join("src/a.rs")).unwrap();
+        assert!(matches!(run(&store, &by_name("new", None), Page::default()), Err(Error::Io(_))));
+    }
+
+    #[test]
+    fn a_span_inside_a_character_falls_back_to_lines() {
+        let span = Span { start_line: 2, end_line: 2, start_byte: 1, end_byte: 3 };
+        assert_eq!(slice("é\nsecond\n", &span), "second");
+    }
 }
