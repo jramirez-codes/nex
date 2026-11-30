@@ -17,6 +17,16 @@ All notable changes to nex are documented here. The format follows
   `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
   a savings dashboard follow.
 
+- nex-context counts and books the tokens it saves. Responses are sent in NCX1, a compact
+  tab-separated format (a header line per table, raw text blocks; spec in
+  `nex-context/docs/wire-format.md`) that costs fewer tokens than JSON; `format: "json"` opts
+  out. Tokens are counted with tiktoken's cl100k_base. Each call is credited with the whole
+  files it stands in for, each file once per session and at most 8 per call, in an append-only
+  ledger under the user data dir (`~/.local/share/nex-context/ledger`), and
+  `nex-context savings [--verbose] [--json] [--model M] [--utc] [--reset]` shows what was saved
+  today, in the last 7 days and in all, in tokens and USD. `bench/context/run.sh` measures it on
+  this repository.
+
 - Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
   is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
   alongside your own MCP servers, and Codex through `-c mcp_servers.nex-context…` overrides.
