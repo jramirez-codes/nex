@@ -190,12 +190,13 @@ fn pump(agent: &Agent, token: u64, stream: &mut impl Read) -> io::Result<()> {
 }
 
 /// Send the session list now, again whenever it changes, and every heartbeat regardless.
+/// Watchers share one list per tick.
 fn watch(state: &State, stream: &mut UnixStream) -> io::Result<()> {
-    let mut last = String::new();
+    let mut last: Arc<str> = Arc::from("");
     let mut sent = Instant::now();
     loop {
-        let line = serde_json::to_string(&Response::sessions(state.sessions())).map_err(io::Error::other)?;
-        if line != last || sent.elapsed() >= Duration::from_secs(proto::HEARTBEAT_SECS) {
+        let line = state.sessions_line(WATCH_TICK / 2)?;
+        if *line != *last || sent.elapsed() >= Duration::from_secs(proto::HEARTBEAT_SECS) {
             stream.write_all(line.as_bytes())?;
             stream.write_all(b"\n")?;
             last = line;
