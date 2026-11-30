@@ -62,14 +62,13 @@ use std::time::{Duration, Instant};
 use egui::{Color32, FontId, Id, Painter, Rect, Sense, Ui, Vec2};
 
 use crate::agents::AgentsPane;
-use crate::agents::model::{Agent, Agents, Status, Viewing};
+use crate::agents::model::{Agent, AgentKey, Agents, Status, Viewing};
 use crate::agents::motion::Motion;
 use crate::agents::view::card::{Card, Cards, Header};
 use crate::agents::view::layout::{Layout, layout, row_rect, shown_members};
 use crate::agents::view::paint::{Look, agent_header, border_for, card_body, empty_state, host_notes, section_header, tile_look};
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::text::header_text;
-use crate::pane::PaneId;
 use crate::ui::glide::animations;
 use crate::ui::notice::{Notice, Notices};
 use crate::ui::theme::Theme;
@@ -135,7 +134,7 @@ pub(super) struct ViewState {
     /// tab); `None` before the first frame.
     shown_tab: Option<Option<usize>>,
     /// Each card as last laid out, kept while it fades away.
-    cards: HashMap<PaneId, Arc<Card>>,
+    cards: HashMap<AgentKey, Arc<Card>>,
     /// The agents as cards, made again only when the list's generation changes.
     grouped: Option<Cards>,
     /// Where the cards go: kept until the cards, the width or the open teams change.
@@ -143,7 +142,7 @@ pub(super) struct ViewState {
     /// What was on screen last frame: a helper newly in view opens its team.
     viewing: Viewing,
     /// The order the cards are drawn in this frame (kept to reuse its room).
-    draw_order: Vec<(PaneId, f32)>,
+    draw_order: Vec<(AgentKey, f32)>,
     /// A card or helper row pressed and held, its cut-off lines scrolling.
     reveal: Option<Reveal>,
     /// The host notices above the cards, kept while they fade out.
@@ -183,7 +182,7 @@ impl ViewState {
 
     /// Where `cards` go `width` wide with `expanded` open: last frame's layout while none of
     /// them changed, else a new one. Says whether it's new.
-    fn laid_out(&mut self, cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<PaneId, bool>) -> (Arc<LaidOut>, bool) {
+    fn laid_out(&mut self, cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<AgentKey, bool>) -> (Arc<LaidOut>, bool) {
         if let Some(laid) = self.laid.as_ref().filter(|l| l.fits(cards, width, expanded)) {
             return (Arc::clone(laid), false);
         }
@@ -197,21 +196,21 @@ impl ViewState {
 struct LaidOut {
     cards: Arc<[Arc<Card>]>,
     width: f32,
-    expanded: HashMap<PaneId, bool>,
+    expanded: HashMap<AgentKey, bool>,
     layout: Layout<Card>,
     /// Each laid card's lead, where it goes: what `Motion` heads for.
     leads: Vec<(Arc<Agent>, Rect)>,
 }
 
 impl LaidOut {
-    fn new(cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<PaneId, bool>) -> LaidOut {
+    fn new(cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<AgentKey, bool>) -> LaidOut {
         let layout = layout(cards, width, expanded);
         let leads = layout.cards.iter().map(|(c, r)| (Arc::clone(&c.group.lead), *r)).collect();
         LaidOut { cards: Arc::clone(cards), width, expanded: expanded.clone(), layout, leads }
     }
 
     /// Whether it is the layout of `cards`, `width` wide with `expanded` open.
-    fn fits(&self, cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<PaneId, bool>) -> bool {
+    fn fits(&self, cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<AgentKey, bool>) -> bool {
         Arc::ptr_eq(&self.cards, cards) && self.width == width && self.expanded == *expanded
     }
 }

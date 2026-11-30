@@ -9,11 +9,10 @@ use std::sync::Arc;
 use egui::{Pos2, Rect, Vec2};
 
 use crate::agents::group::{Branch, Group, Member, Step, same_step};
-use crate::agents::model::Status;
+use crate::agents::model::{AgentKey, Status};
 use crate::agents::view::{
     CARD_H, GAP, INDENT_STEP, LIST_INSET, MAX_COLUMNS, MIN_CARD_W, MORE_H, MORE_W, ROW_H, ROWS_SHOWN, SECTION_H, SIDE, STRIP_H, TITLE_Y, WIDE_LIST,
 };
-use crate::pane::PaneId;
 
 /// How tall a team's card is, open (`Some(show all)`) or closed.
 pub(super) fn team_height(g: &Group, open: Option<bool>) -> f32 {
@@ -57,7 +56,7 @@ pub(super) struct Layout<T> {
 /// fit. A closed team is a cell of the grid like any card, only taller, so teams fill rows
 /// of their own first and the single cards follow (no row mixes heights); an open team
 /// spans the row, as tall as its list.
-pub(super) fn layout<T: AsRef<Group>>(teams: &[Arc<T>], width: f32, expanded: &HashMap<PaneId, bool>) -> Layout<T> {
+pub(super) fn layout<T: AsRef<Group>>(teams: &[Arc<T>], width: f32, expanded: &HashMap<AgentKey, bool>) -> Layout<T> {
     let columns = (((width + GAP) / (MIN_CARD_W + GAP)).floor() as usize).clamp(1, MAX_COLUMNS);
     let card_w = (width - GAP * (columns as f32 - 1.0)) / columns as f32;
     let mut sections: Vec<(Status, usize, Rect)> = Vec::new();

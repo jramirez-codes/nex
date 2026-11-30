@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::agents::model::{Agent, AgentKind, Agents, Probe, Status, next_generation};
+use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Probe, Status, next_generation};
 use crate::pane::PaneId;
 
 /// How many agents are in each state.
@@ -91,12 +91,12 @@ pub struct Tracker {
     tally: Tally,
     /// Each pipeline's status as its card shows it (see [`Tracker::pipeline_status`]), as of
     /// the last change.
-    pipelines: HashMap<PaneId, Status>,
-    since: HashMap<PaneId, (Status, Instant)>,
+    pipelines: HashMap<AgentKey, Status>,
+    since: HashMap<AgentKey, (Status, Instant)>,
     /// The pane being looked at (the shown tab's focused pane, window focused).
     seen: Option<PaneId>,
     /// Agents that became done or started needing you since their pane was last looked at.
-    unseen: HashSet<PaneId>,
+    unseen: HashSet<AgentKey>,
     /// An agent joined `unseen` since [`Tracker::take_alerted`] was last called.
     alerted: bool,
 }
@@ -213,13 +213,13 @@ impl Tracker {
         &self.agents
     }
 
-    /// The status of the pipeline with key `pane`, as its card in the Agents pane shows it: a
+    /// The status of the pipeline with key `key`, as its card in the Agents pane shows it: a
     /// pipeline with stages is as far along as they are (its runner printing doesn't count;
     /// see [`groups`]), one inside a team its own. `None` if it isn't a pipeline.
     ///
     /// [`groups`]: crate::agents::group::groups
-    pub fn pipeline_status(&self, pane: PaneId) -> Option<Status> {
-        self.pipelines.get(&pane).copied()
+    pub fn pipeline_status(&self, key: AgentKey) -> Option<Status> {
+        self.pipelines.get(&key).copied()
     }
 
     /// How many agents are in each state (a pipeline isn't one: its stages are; nor is a
@@ -241,15 +241,15 @@ impl Tracker {
 
 /// Each pipeline's status as the Agents pane shows it: a team's lead by its stages, any
 /// other by its own.
-fn pipeline_statuses(agents: &[Arc<Agent>]) -> HashMap<PaneId, Status> {
+fn pipeline_statuses(agents: &[Arc<Agent>]) -> HashMap<AgentKey, Status> {
     if !agents.iter().any(|a| a.kind == AgentKind::Pipeline) {
         return HashMap::new();
     }
-    let leads: HashMap<PaneId, Status> = crate::agents::group::groups(agents).iter().map(|g| (g.key(), g.lead.status)).collect();
+    let leads: HashMap<AgentKey, Status> = crate::agents::group::groups(agents).iter().map(|g| (g.key(), g.lead.status)).collect();
     agents.iter().filter(|a| a.kind == AgentKind::Pipeline).map(|a| (a.pane, leads.get(&a.pane).copied().unwrap_or(a.status))).collect()
 }
 
 /// The order the list is in: by status, then tab, then pane.
-fn order(a: &Agent) -> (Status, usize, PaneId) {
+fn order(a: &Agent) -> (Status, usize, AgentKey) {
     (a.status, a.tab.unwrap_or(usize::MAX), a.pane)
 }

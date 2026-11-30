@@ -7,7 +7,7 @@ use egui::{Align2, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::agents::AgentsPane;
 use crate::agents::group::Member;
-use crate::agents::model::{Agent, Status};
+use crate::agents::model::{Agent, AgentKey, Status};
 use crate::agents::motion::TeamMotion;
 use crate::agents::view::card::Card;
 use crate::agents::view::layout::{capsule_layout, chevron_hit, indent_cap, list_rect, row_level, row_text_x, shown_members, team_height};
@@ -15,7 +15,6 @@ use crate::agents::view::paint::{Look, TileLook, agent_header, branch_lines, car
 use crate::agents::view::reveal::Held;
 use crate::agents::view::text::member_detail;
 use crate::agents::view::{ASLEEP_OPACITY, CAPSULE_H, CARD_H, Frame, MORE_H, MORE_W, ROW_H, ROWS_SHOWN, STRIP_H, status_color, viewing};
-use crate::pane::PaneId;
 use crate::ui;
 use crate::ui::theme::{ACCENT, lighten, white_alpha};
 
@@ -154,7 +153,7 @@ impl AgentsPane {
             m.seen.set(now, seen, f.animate);
         }
         // A pipeline among the helpers: its tile's ring and badge, from its own stages.
-        let mut tiles: Vec<(PaneId, TileLook)> = Vec::new();
+        let mut tiles: Vec<(AgentKey, TileLook)> = Vec::new();
         for n in &card.nested {
             let member = &g.members[n.member];
             let Some(row) = inside.rows.get_mut(&member.agent.pane) else { continue };
@@ -180,7 +179,7 @@ impl AgentsPane {
         // Settled rows first, then the ones making room, then the ones whose helper changed
         // state (the latest on top), each on a backing so it reads as it passes over.
         // Each row's place in that order worked out once, not at every comparison.
-        let mut order: Vec<((bool, bool), f64, PaneId)> = inside
+        let mut order: Vec<((bool, bool), f64, AgentKey)> = inside
             .rows
             .iter()
             .map(|(id, m)| {
@@ -257,7 +256,7 @@ impl AgentsPane {
 /// [`capsule_layout`]). A capsule is drawn where `inside` has it on the way to its place
 /// (`slide`: gliding there when the order changes); one going into the `+N` fades.
 /// Returns where the sub-agents' capsules are, which take clicks of their own.
-fn capsules(f: &Frame, p: &Painter, strip: Rect, card: &Card, inside: &mut TeamMotion, slide: bool) -> Vec<(PaneId, Rect)> {
+fn capsules(f: &Frame, p: &Painter, strip: Rect, card: &Card, inside: &mut TeamMotion, slide: bool) -> Vec<(AgentKey, Rect)> {
     let c = f.c;
     let now = f.time;
     let steps = &card.strip;
@@ -280,7 +279,7 @@ fn capsules(f: &Frame, p: &Painter, strip: Rect, card: &Card, inside: &mut TeamM
         p.rect_filled(more, 12, white_alpha(9));
         p.text(more.center(), Align2::CENTER_CENTER, format!("+{n}"), font, c.text_dim);
     }
-    let mut placed: Vec<(PaneId, f32)> = Vec::new();
+    let mut placed: Vec<(AgentKey, f32)> = Vec::new();
     for (i, &x) in laid.xs.iter().enumerate() {
         match steps[i].agent() {
             Some(a) => placed.push((a.pane, x)),

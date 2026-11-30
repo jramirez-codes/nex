@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::agents::model::{AgentKind, Source, Status, Team, shown_pane};
+use crate::agents::model::{AgentKey, AgentKind, Source, Status, Team, shown_pane};
 use crate::pane::PaneId;
 
 /// What the app knows about one agent pane at a poll.
 #[derive(Clone, Debug)]
 pub struct Probe {
-    pub pane: PaneId,
+    /// The key its card goes by.
+    pub pane: AgentKey,
     /// Position of its tab in the tab strip (0-based); `None` in the Agents / Files tab.
     pub tab: Option<usize>,
     pub kind: AgentKind,
