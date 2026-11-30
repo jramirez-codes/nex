@@ -10,6 +10,35 @@ use crate::lang::Language;
 use crate::model::{EdgeKind, FileIndex, FileRecord, Node, NodeKind, RawRef, Span, node_id};
 use crate::{Error, Result};
 
+/// Bump when extraction changes (this file, the shared hooks in `lang/common.rs`): every file
+/// is then extracted again, even unchanged ones.
+pub const EXTRACTOR_VERSION: u32 = 1;
+
+/// What extracts a file of `lang`: [`EXTRACTOR_VERSION`] and the language's tags query, hashed.
+/// Stored with each file, so a file is extracted again when its language's query changes.
+pub fn extractor_fingerprint(lang: &dyn Language) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&EXTRACTOR_VERSION.to_le_bytes());
+    h.update(lang.id().as_bytes());
+    h.update(&[0]);
+    h.update(lang.tags_query().as_bytes());
+    h.finalize().to_hex()[..16].to_string()
+}
+
+/// The record of a file of `lang` with contents `src`, as extraction stores it.
+pub fn file_record(rel: &str, src: &[u8], lang: &dyn Language) -> FileRecord {
+    let newlines = src.iter().filter(|&&b| b == b'\n').count();
+    let unterminated = src.last().is_some_and(|&b| b != b'\n');
+    FileRecord {
+        path: rel.to_string(),
+        lang: lang.id().to_string(),
+        hash: content_hash(src),
+        extractor: extractor_fingerprint(lang),
+        bytes: src.len() as u64,
+        lines: (newlines + usize::from(unterminated)) as u32,
+    }
+}
+
 /// blake3 of `src`, hex.
 pub fn content_hash(src: &[u8]) -> String {
     blake3::hash(src).to_hex().to_string()
@@ -44,15 +73,7 @@ struct Reference {
 
 /// [`extract`] with `lang`'s tags query already compiled, for runs over many files.
 pub fn extract_with_query(rel: &str, src: &[u8], lang: &dyn Language, query: &tree_sitter::Query) -> Result<FileIndex> {
-    let newlines = src.iter().filter(|&&b| b == b'\n').count();
-    let unterminated = src.last().is_some_and(|&b| b != b'\n');
-    let file = FileRecord {
-        path: rel.to_string(),
-        lang: lang.id().to_string(),
-        hash: content_hash(src),
-        bytes: src.len() as u64,
-        lines: (newlines + usize::from(unterminated)) as u32,
-    };
+    let file = file_record(rel, src, lang);
 
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&lang.grammar()).map_err(|e| Error::Query { lang: lang.id(), msg: e.to_string() })?;
@@ -147,7 +168,7 @@ fn nest(rel: &str, definitions: Vec<(Range<usize>, Definition)>, separator: &str
             None => d.name.clone(),
         };
         let kind = match parent {
-            Some(p) if d.kind == NodeKind::Function && p.kind.is_container() => NodeKind::Method,
+            Some(p) if d.kind == NodeKind::Function && p.kind.is_container() && p.kind != NodeKind::Module => NodeKind::Method,
             _ => d.kind,
         };
         let n = seen.entry(qual_name.clone()).or_insert(0);
@@ -319,5 +340,18 @@ mod tests {
         let index = rust("a.rs", "");
         assert_eq!(index.file.unwrap().lines, 0);
         assert!(index.nodes.is_empty() && index.refs.is_empty());
+    }
+
+    #[test]
+    fn functions_in_an_inline_module_are_functions_not_methods() {
+        let index = rust("src/a.rs", "mod tests {\n    fn check() {}\n}\nimpl S {\n    fn m(&self) {}\n}\n");
+        assert_eq!(node(&index, "src/a.rs::tests::check").kind, NodeKind::Function);
+        assert_eq!(node(&index, "src/a.rs::S::m").kind, NodeKind::Method);
+    }
+
+    #[test]
+    fn the_record_carries_the_extractor_fingerprint() {
+        let index = rust("src/a.rs", "fn f() {}\n");
+        assert_eq!(index.file.unwrap().extractor, extractor_fingerprint(&crate::lang::rust::Rust));
     }
 }

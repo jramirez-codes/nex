@@ -19,7 +19,8 @@ use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKin
 /// The directory under a repository's root the index goes in by default.
 pub const DEFAULT_DIR: &str = ".nex-context";
 
-/// The index file for the repository at `root`: `<root>/.nex-context/index.db`.
+/// The index file for the repository at `root`: `<root>/.nex-context/index.db`. The directory
+/// gets a `.gitignore` of `*` when the store creates it, so it never shows up in `git status`.
 pub fn default_db_path(root: &Path) -> PathBuf {
     root.join(DEFAULT_DIR).join("index.db")
 }
@@ -37,16 +38,21 @@ pub trait Store: Send {
     /// The repository's root: file paths in the index are relative to it.
     fn root(&self) -> &Path;
 
-    /// Every indexed file's path and content hash.
-    fn file_hashes(&self) -> Result<HashMap<String, String>>;
+    /// Every indexed file's record, by path.
+    fn file_records(&self) -> Result<HashMap<String, FileRecord>>;
 
     /// In one transaction: replace everything stored for each of `upserts`' files with what
-    /// they hold (file record, nodes, raw references), and drop `removals` (paths) entirely.
-    /// Edges are left alone: call [`Store::replace_edges`] after.
+    /// they hold (file record, nodes, raw references), drop `removals` (paths) entirely, and
+    /// mark the edges stale ([`Store::edges_stale`]). Edges are left alone: call
+    /// [`Store::replace_edges`] after.
     fn apply(&mut self, upserts: &[FileIndex], removals: &[String]) -> Result<()>;
 
-    /// Replace every edge in the index with `edges`.
+    /// Replace every edge in the index with `edges`, and mark them current.
     fn replace_edges(&mut self, edges: &[Edge]) -> Result<()>;
+
+    /// Whether files changed since the edges were last resolved (an [`Store::apply`] without
+    /// the [`Store::replace_edges`] after it, say because the process was killed in between).
+    fn edges_stale(&self) -> Result<bool>;
 
     /// The resolver's view of every node.
     fn node_keys(&self) -> Result<Vec<NodeKey>>;
@@ -67,8 +73,9 @@ pub trait Store: Send {
 
     fn node(&self, id: &str) -> Result<Option<Node>>;
 
-    /// Nodes whose name or qualified name is exactly `name`, at most `limit`, sorted by id.
-    fn nodes_named(&self, name: &str, limit: usize) -> Result<Vec<Node>>;
+    /// Nodes whose name or qualified name is exactly `name`, only in `file` if given, at most
+    /// `limit`, sorted by id.
+    fn nodes_named(&self, name: &str, file: Option<&str>, limit: usize) -> Result<Vec<Node>>;
 
     /// Nodes whose name contains `pattern` (case-insensitive), of `kind` if given, sorted by
     /// name then id, skipping `offset`, at most `limit`.

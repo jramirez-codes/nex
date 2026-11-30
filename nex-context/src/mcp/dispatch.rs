@@ -6,8 +6,9 @@ use crate::ctx::Ctx;
 use crate::mcp::PROTOCOL_VERSION;
 use crate::mcp::protocol::{INVALID_PARAMS, METHOD_NOT_FOUND, Request, SUPPORTED_VERSIONS, error_response, response};
 use crate::savings::hook;
+use crate::tools::Tool;
 use crate::tools::registry::Registry;
-use crate::wire::{self, DEFAULT_FORMAT, Encoder};
+use crate::wire::{self, DEFAULT_FORMAT, Encoder, ToolResult};
 
 /// What `initialize` tells the agent about using this server.
 const INSTRUCTIONS: &str = "nex-context serves this repository's code by symbol. Start with get_repo_outline to find files, \
@@ -66,7 +67,15 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
         Ok(encoder) => encoder,
         Err(message) => return Ok(tool_result(message, true)),
     };
-    Ok(match tool.run(ctx, arguments) {
+    if ctx.index_pending {
+        let root = ctx.store.root().to_path_buf();
+        match crate::index::index_repo(&root, ctx.store.as_mut(), &ctx.langs) {
+            Ok(_) => ctx.index_pending = false,
+            // Tried again on the next call; the server keeps running.
+            Err(e) => return Ok(tool_result(format!("indexing {} failed: {e}", root.display()), true)),
+        }
+    }
+    Ok(match run_fresh(ctx, tool, arguments) {
         Ok(result) => {
             let encoded = encoder.encode(&result);
             // Savings are bookkeeping: they must never fail a call.
@@ -75,6 +84,19 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
         }
         Err(e) => tool_result(e.to_string(), true),
     })
+}
+
+/// Run `tool`. When it finds a file changed since it was indexed, bring that file up to date and
+/// run it once more, so spans always come from the file as it is now.
+fn run_fresh(ctx: &mut Ctx, tool: &dyn Tool, arguments: Value) -> crate::Result<ToolResult> {
+    match tool.run(ctx, arguments.clone()) {
+        Err(crate::Error::Stale { file }) => {
+            let root = ctx.store.root().to_path_buf();
+            crate::index::update_files(&root, ctx.store.as_mut(), &ctx.langs, &[file])?;
+            tool.run(ctx, arguments)
+        }
+        other => other,
+    }
 }
 
 /// The encoder the `format` argument names.
@@ -93,6 +115,7 @@ fn tool_result(text: String, is_error: bool) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::lang::Languages;
     use crate::savings::{CallRecord, Credit, Ledger};
     use crate::store::SqliteStore;
     use crate::tools::{Args, Tool, schema};
@@ -315,5 +338,57 @@ pub(crate) mod tests {
     fn unknown_methods() {
         let resp = send("resources/list", Value::Null);
         assert_eq!(resp["error"], json!({"code": METHOD_NOT_FOUND, "message": "unknown method resources/list"}));
+    }
+
+    fn call_on(ctx: &mut Ctx, registry: &Registry, name: &str, arguments: Value) -> Value {
+        let req = Request { id: Some(json!(1)), method: "tools/call".into(), params: json!({"name": name, "arguments": arguments}) };
+        handle(ctx, registry, req).unwrap()["result"].clone()
+    }
+
+    fn text(result: &Value) -> String {
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_pending_index_runs_before_the_first_tool_call_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "pub fn alpha() {}\n").unwrap();
+        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        ctx.index_pending = true;
+        let registry = Registry::all();
+        let init = handle(&mut ctx, &registry, Request { id: Some(json!(0)), method: "initialize".into(), params: json!({}) });
+        assert!(init.is_some());
+        assert!(ctx.index_pending, "initialize doesn't wait for the index");
+        let found = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha"}));
+        assert_eq!(found["isError"], false, "{found}");
+        assert!(!ctx.index_pending);
+        assert!(text(&found).contains("pub fn alpha() {}"));
+    }
+
+    #[test]
+    fn a_file_edited_since_indexing_is_reindexed_and_the_call_answered_from_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.rs");
+        std::fs::write(&a, "/// Slows everything down.\npub fn alpha() -> u32 {\n    1\n}\n").unwrap();
+        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        crate::index::index_repo(dir.path(), ctx.store.as_mut(), &Languages::all()).unwrap();
+        let registry = Registry::all();
+        // One line added above: the indexed offsets now point into the wrong text.
+        std::fs::write(&a, "// A new first line.\n/// Slows everything down.\npub fn alpha() -> u32 {\n    2\n}\n").unwrap();
+        let found = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha"}));
+        assert_eq!(found["isError"], false, "{found}");
+        let body: Value = serde_json::from_str(&text(&found)).unwrap();
+        assert_eq!(body["blocks"][0]["text"], "pub fn alpha() -> u32 {\n    2\n}");
+        assert_eq!(body["blocks"][0]["label"], "a.rs:3-5 alpha");
+
+        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": "a.rs"}));
+        let body: Value = serde_json::from_str(&text(&summary)).unwrap();
+        assert_eq!(body["blocks"][0]["rows"][0]["lines"], "3-5");
+
+        // Gone from disk: the index drops it and the call says so.
+        std::fs::remove_file(&a).unwrap();
+        let gone = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha"}));
+        assert_eq!(gone["isError"], true);
+        assert!(text(&gone).contains("no symbol named alpha"), "{gone}");
     }
 }

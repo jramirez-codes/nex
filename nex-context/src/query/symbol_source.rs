@@ -1,7 +1,7 @@
 //! A symbol's source code, read from the file on disk at the indexed span.
 
 use crate::model::{Node, Span};
-use crate::query::{Budget, Page, Paged};
+use crate::query::{Budget, Page, Paged, read_indexed};
 use crate::savings::Tokenizer;
 use crate::store::Store;
 use crate::{Error, Result};
@@ -14,6 +14,9 @@ pub struct SymbolSelector {
     pub name: Option<String>,
     pub file: Option<String>,
 }
+
+/// At most this many symbols of one name are considered.
+const MAX_CANDIDATES: usize = 1000;
 
 /// A symbol and its source.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,8 +36,8 @@ pub fn symbol_source(store: &dyn Store, tokenizer: &dyn Tokenizer, selector: &Sy
     let mut items = Vec::new();
     let mut truncated = false;
     for node in candidates.into_iter().skip(offset).take(page.limit) {
-        let bytes = std::fs::read(store.root().join(&node.file))?;
-        let source = slice(&String::from_utf8_lossy(&bytes), &node.span);
+        let bytes = read_indexed(store, &node.file)?;
+        let source = slice(&bytes, &node.span);
         if !budget.take(&source) {
             truncated = true;
             if items.is_empty() {
@@ -59,10 +62,7 @@ fn candidates(store: &dyn Store, selector: &SymbolSelector) -> Result<Vec<Node>>
     let Some(name) = &selector.name else {
         return Err(Error::InvalidArgs("give id or name".into()));
     };
-    let mut nodes = store.nodes_named(name, 1000)?;
-    if let Some(file) = &selector.file {
-        nodes.retain(|n| &n.file == file);
-    }
+    let nodes = store.nodes_named(name, selector.file.as_deref(), MAX_CANDIDATES)?;
     if nodes.is_empty() {
         let place = selector.file.as_ref().map(|f| format!(" in {f}")).unwrap_or_default();
         return Err(Error::NotFound(format!("no symbol named {name}{place}")));
@@ -70,15 +70,11 @@ fn candidates(store: &dyn Store, selector: &SymbolSelector) -> Result<Vec<Node>>
     Ok(nodes)
 }
 
-/// `span`'s bytes of `text`, or its lines when the bytes don't fit (the file changed since it
-/// was indexed).
-fn slice(text: &str, span: &Span) -> String {
-    if let Some(source) = text.get(span.start_byte as usize..span.end_byte as usize) {
-        return source.to_string();
-    }
-    let first = span.start_line.max(1);
-    let count = (span.end_line + 1).saturating_sub(first) as usize;
-    text.lines().skip(first as usize - 1).take(count).collect::<Vec<_>>().join("\n")
+/// `span`'s bytes of `src` (the file as indexed, see `read_indexed`), as text. The bytes are cut
+/// before decoding, so an invalid byte earlier in the file can't shift the span.
+fn slice(src: &[u8], span: &Span) -> String {
+    let bytes = src.get(span.start_byte as usize..span.end_byte as usize).unwrap_or_default();
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// As many whole lines of `source` as fit in `left` tokens (less 10 for the note), then a note
@@ -140,8 +136,14 @@ pub fn free() -> u32 { 2 }
     }
 
     fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
-        let record =
-            FileRecord { path: path.into(), lang: "rust".into(), hash: "h".into(), bytes: src.len() as u64, lines: src.lines().count() as u32 };
+        let record = FileRecord {
+            path: path.into(),
+            lang: "rust".into(),
+            hash: crate::index::extract::content_hash(src.as_bytes()),
+            extractor: String::new(),
+            bytes: src.len() as u64,
+            lines: src.lines().count() as u32,
+        };
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
 
@@ -239,21 +241,50 @@ pub fn free() -> u32 { 2 }
     }
 
     #[test]
-    fn stale_spans_fall_back_to_lines() {
+    fn a_file_changed_since_indexing_is_stale_not_sliced() {
         let (dir, store) = fixture();
-        // Shorter than `new`'s byte span, but still five lines long.
-        std::fs::write(dir.path().join("src/a.rs"), "1\n2\n3\n4\nfive\n").unwrap();
-        let found = run(&store, &by_name("new", None), Page::default()).unwrap();
-        assert_eq!(found.items[0].source, "five");
-        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
-        assert_eq!(run(&store, &by_name("new", None), Page::default()).unwrap().items[0].source, "");
-        std::fs::remove_file(dir.path().join("src/a.rs")).unwrap();
-        assert!(matches!(run(&store, &by_name("new", None), Page::default()), Err(Error::Io(_))));
+        let a = dir.path().join("src/a.rs");
+        let stale =
+            |store: &SqliteStore| matches!(run(store, &by_name("new", None), Page::default()), Err(Error::Stale { file }) if file == "src/a.rs");
+        // One line added above: the old offsets would cut the wrong text.
+        std::fs::write(&a, format!("// moved everything down\n{A}")).unwrap();
+        assert!(stale(&store));
+        // Same length, different bytes.
+        std::fs::write(&a, A.replace("Thing", "Thong")).unwrap();
+        assert!(stale(&store));
+        std::fs::remove_file(&a).unwrap();
+        assert!(stale(&store));
     }
 
     #[test]
-    fn a_span_inside_a_character_falls_back_to_lines() {
-        let span = Span { start_line: 2, end_line: 2, start_byte: 1, end_byte: 3 };
-        assert_eq!(slice("é\nsecond\n", &span), "second");
+    fn invalid_utf8_before_a_symbol_does_not_shift_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = b"// caf\xe9\n".to_vec();
+        let at = src.len();
+        src.extend_from_slice(b"fn after() {}\n");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/c.rs"), &src).unwrap();
+        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let node = Node {
+            id: node_id("src/c.rs", "after", 0),
+            kind: NodeKind::Function,
+            name: "after".into(),
+            qual_name: "after".into(),
+            file: "src/c.rs".into(),
+            span: Span { start_line: 2, end_line: 2, start_byte: at as u32, end_byte: (src.len() - 1) as u32 },
+            signature: "fn after()".into(),
+            doc: None,
+        };
+        let record = FileRecord {
+            path: "src/c.rs".into(),
+            lang: "rust".into(),
+            hash: crate::index::extract::content_hash(&src),
+            extractor: String::new(),
+            bytes: src.len() as u64,
+            lines: 2,
+        };
+        store.apply(&[FileIndex { file: Some(record), nodes: vec![node], refs: vec![] }], &[]).unwrap();
+        let found = run(&store, &by_name("after", None), Page::default()).unwrap();
+        assert_eq!(found.items[0].source, "fn after() {}");
     }
 }

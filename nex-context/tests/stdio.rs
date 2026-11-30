@@ -121,6 +121,37 @@ fn mcp_handshake_over_stdio() {
     .unwrap();
     assert_eq!(bad["result"]["isError"], true);
 
+    // An edit while serving: one line added above `helper`. The answer comes from the file as it
+    // is now, not from the indexed offsets.
+    let util = dir.path().join("src").join("util.rs");
+    std::fs::write(&util, format!("// One more line on top.\n{}", std::fs::read_to_string(&util).unwrap())).unwrap();
+    let edited = call(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+        "name": "get_symbol_source", "arguments": {"name": "helper"}}}))
+    .unwrap();
+    assert_eq!(edited["result"]["isError"], false, "{edited}");
+    let body: Value = serde_json::from_str(edited["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let text = body["blocks"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("pub fn helper() -> usize {"), "{text}");
+    assert!(text.trim_end().ends_with('}'), "{text}");
+
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn the_default_root_is_the_git_work_tree_and_the_index_stays_out_of_git() {
+    let dir = fixture();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(dir.path()).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    let out = Command::new(BIN).arg("index").current_dir(dir.path().join("src")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.starts_with("indexed 3 files"), "{stdout}");
+    assert!(dir.path().join(".nex-context/index.db").exists());
+    let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+    assert!(!status.contains(".nex-context"), "{status}");
 }

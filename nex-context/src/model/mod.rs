@@ -89,7 +89,8 @@ impl NodeKind {
         NodeKind::parse(capture.strip_prefix("definition.")?)
     }
 
-    /// Kinds that hold other definitions (a function inside one is a method).
+    /// Kinds that hold other definitions (a function inside one, other than a module, is a
+    /// method).
     pub fn is_container(self) -> bool {
         matches!(
             self,
@@ -204,6 +205,9 @@ pub struct FileRecord {
     pub lang: String,
     /// blake3 of its contents, hex.
     pub hash: String,
+    /// What extracted it (see `index::extract::extractor_fingerprint`): a file is extracted
+    /// again when this changes, even if its contents didn't.
+    pub extractor: String,
     pub bytes: u64,
     pub lines: u32,
 }

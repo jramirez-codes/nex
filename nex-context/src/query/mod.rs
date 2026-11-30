@@ -26,7 +26,26 @@ use serde_json::Value;
 
 use crate::model::{Edge, Node};
 use crate::savings::Tokenizer;
+use crate::store::Store;
 use crate::{Error, Result};
+
+/// The contents of indexed file `file`, if they are still what was indexed; `Error::Stale` when
+/// the file changed or is gone, `NotFound` when it isn't in the index. Queries that read source
+/// or report spans call this, so they never slice a file at offsets from an older version.
+pub fn read_indexed(store: &dyn Store, file: &str) -> Result<Vec<u8>> {
+    let record = store.file(file)?.ok_or_else(|| Error::NotFound(format!("file {file} is not indexed")))?;
+    let path = file.split('/').fold(store.root().to_path_buf(), |p, part| p.join(part));
+    let stale = || Error::Stale { file: file.to_string() };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(stale()),
+        Err(e) => return Err(e.into()),
+    };
+    if bytes.len() as u64 != record.bytes || crate::index::extract::content_hash(&bytes) != record.hash {
+        return Err(stale());
+    }
+    Ok(bytes)
+}
 
 /// How much a query may return, and where to start.
 #[derive(Debug, Clone, PartialEq, Eq)]

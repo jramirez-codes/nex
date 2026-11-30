@@ -4,4 +4,3 @@ site/dist
 site/tsconfig.tsbuildinfo
 __pycache__/
 site/dist-ssr
-/.nex-context/

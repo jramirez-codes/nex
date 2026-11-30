@@ -27,6 +27,19 @@ pub fn walk(root: &Path, langs: &Languages) -> Result<Vec<SourceFile>> {
     Ok(files)
 }
 
+/// The file at `rel` (repository-relative, `/`-separated) as a file to index, if it is one: it
+/// exists, a language claims it and it isn't too large. (Ignore files aren't consulted: this is
+/// for a file already in the index.)
+pub fn source_file_at(root: &Path, rel: &str, langs: &Languages) -> Option<SourceFile> {
+    let abs = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+    let meta = std::fs::metadata(&abs).ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let lang = langs.for_path(&abs)?.id();
+    Some(SourceFile { rel: rel.to_string(), abs, lang })
+}
+
 /// `entry` as a file to index, if it is one.
 fn source_file(root: &Path, entry: &ignore::DirEntry, langs: &Languages) -> Option<SourceFile> {
     if !entry.file_type()?.is_file() {

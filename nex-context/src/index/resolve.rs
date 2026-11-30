@@ -7,6 +7,9 @@ use crate::model::{Edge, EdgeKind, NodeKey, NodeKind, RawRef};
 
 /// The qualifier and name match a node's qualified name exactly (`Parser::new`).
 pub const CONFIDENCE_QUALIFIED: f32 = 1.0;
+/// The qualifier names the module (file) a node of that name is in: `util::helper()` and
+/// `src/util.rs`'s `helper`.
+pub const CONFIDENCE_MODULE: f32 = 0.8;
 /// One node of that name in the same file.
 pub const CONFIDENCE_SAME_FILE: f32 = 0.9;
 /// One node of that name in the whole index.
@@ -78,6 +81,17 @@ fn targets<'a>(r: &RawRef, by_name: &Index<'a>, by_qual_name: &Index<'a>) -> Vec
                 };
             }
         }
+        // `Self::new`, `crate::f`, `super::f`: the qualifier says nothing more than the bare
+        // name does. Any other qualifier that matched no qualified name must at least name the
+        // module the node is in; `String::new` never resolves to some unrelated `new`.
+        if !matches!(last, "Self" | "self" | "crate" | "super") {
+            let candidates: Vec<_> = lookup(by_name, &r.name).into_iter().filter(|n| module_of(&n.file) == Some(last)).collect();
+            return match candidates.as_slice() {
+                [] => Vec::new(),
+                [only] => vec![(only, CONFIDENCE_MODULE)],
+                _ => ambiguous(candidates),
+            };
+        }
     }
 
     let candidates = lookup(by_name, &r.name);
@@ -89,6 +103,15 @@ fn targets<'a>(r: &RawRef, by_name: &Index<'a>, by_qual_name: &Index<'a>) -> Vec
         ([], _) => ambiguous(candidates),
         _ => ambiguous(local),
     }
+}
+
+/// The module a file is: its stem, or its directory's name for `mod.rs`, `__init__.py`,
+/// `index.ts` and the like.
+fn module_of(file: &str) -> Option<&str> {
+    let mut parts = file.rsplit('/');
+    let name = parts.next()?;
+    let stem = name.split('.').next()?;
+    if matches!(stem, "mod" | "__init__" | "index") { parts.next() } else { Some(stem) }
 }
 
 /// The first [`MAX_CANDIDATES`] of `candidates` by id, sharing [`CONFIDENCE_AMBIGUOUS`].
@@ -142,8 +165,7 @@ mod tests {
     fn same_file_beats_other_files_and_unique_elsewhere_is_found() {
         let nodes = [key("a.rs", "helper", NodeKind::Function), key("b.rs", "helper", NodeKind::Function)];
         assert_eq!(found(&nodes, call("helper", None)), [("a.rs::helper".into(), CONFIDENCE_SAME_FILE)]);
-        // An unknown qualifier falls back to the bare name.
-        assert_eq!(found(&nodes[1..], call("helper", Some("util"))), [("b.rs::helper".into(), CONFIDENCE_UNIQUE)]);
+        assert_eq!(found(&nodes[1..], call("helper", None)), [("b.rs::helper".into(), CONFIDENCE_UNIQUE)]);
     }
 
     #[test]
@@ -182,5 +204,34 @@ mod tests {
         let edges = resolve(&nodes, &[call("new", None), call("new", Some("P")), call("new", None), call("a", None)]);
         let got: Vec<_> = edges.iter().map(|e| (e.to.as_str(), e.confidence)).collect();
         assert_eq!(got, [("b.rs::P::new", CONFIDENCE_QUALIFIED), ("b.rs::a", CONFIDENCE_UNIQUE)]);
+    }
+
+    #[test]
+    fn an_unmatched_qualifier_never_falls_back_to_any_same_named_symbol() {
+        // `String::new()` inside a.rs must not become a call to a.rs's own `Config::new`.
+        let nodes = [key("a.rs", "Config::new", NodeKind::Method), key("b.rs", "new", NodeKind::Function)];
+        assert!(found(&nodes, call("new", Some("String"))).is_empty());
+        assert!(found(&nodes, call("new", Some("std::string::String"))).is_empty());
+    }
+
+    #[test]
+    fn a_qualifier_naming_the_module_resolves_into_that_file() {
+        let nodes = [
+            key("src/util.rs", "helper", NodeKind::Function),
+            key("src/other.rs", "helper", NodeKind::Function),
+            key("src/net/mod.rs", "connect", NodeKind::Function),
+        ];
+        assert_eq!(found(&nodes, call("helper", Some("util"))), [("src/util.rs::helper".to_string(), CONFIDENCE_MODULE)]);
+        assert_eq!(found(&nodes, call("helper", Some("crate::util"))), [("src/util.rs::helper".to_string(), CONFIDENCE_MODULE)]);
+        assert_eq!(found(&nodes, call("connect", Some("net"))), [("src/net/mod.rs::connect".to_string(), CONFIDENCE_MODULE)]);
+        assert!(found(&nodes, call("helper", Some("nope"))).is_empty());
+    }
+
+    #[test]
+    fn self_crate_and_super_qualifiers_resolve_like_a_bare_name() {
+        let nodes = [key("a.rs", "Config::new", NodeKind::Method), key("b.rs", "helper", NodeKind::Function)];
+        assert_eq!(found(&nodes, call("new", Some("Self"))), [("a.rs::Config::new".to_string(), CONFIDENCE_SAME_FILE)]);
+        assert_eq!(found(&nodes, call("helper", Some("crate"))), [("b.rs::helper".to_string(), CONFIDENCE_UNIQUE)]);
+        assert_eq!(found(&nodes, call("helper", Some("super"))), [("b.rs::helper".to_string(), CONFIDENCE_UNIQUE)]);
     }
 }

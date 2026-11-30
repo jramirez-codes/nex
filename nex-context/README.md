@@ -5,14 +5,17 @@ and the references between them, and serves exactly the code an agent asks for (
 source, a file's signatures, an outline of the repository) instead of whole files.
 
 ```sh
-nex-context index [ROOT]                 # index ROOT (default .); later runs redo only changed files
-nex-context serve [--root ROOT]          # update the index, then serve MCP on stdin/stdout
+nex-context index [ROOT]                 # index ROOT; later runs redo only changed files
+nex-context serve [--root ROOT]          # serve MCP on stdin/stdout, indexing on the first call
 nex-context outline [ROOT] [--prefix P]  # the files and their top-level symbols
 nex-context symbol NAME [--root ROOT] [--file F]   # one symbol's source
 ```
 
-The index lives in `ROOT/.nex-context/index.db` (`--db PATH` to put it elsewhere); add
-`.nex-context/` to the repository's `.gitignore`. Files `.gitignore` hides are not indexed.
+ROOT defaults to the git work tree you are in (else the current directory). The index lives in
+`ROOT/.nex-context/index.db` (`--db PATH` to put it elsewhere); the directory ignores itself, so
+it never shows in `git status`. Files `.gitignore` hides are not indexed. A file edited while
+`serve` runs is indexed again the moment a tool reads it, so answers always match the file on
+disk; an index of an older schema is rebuilt.
 
 To use it from Claude Code, add it as an MCP server run in the repository:
 

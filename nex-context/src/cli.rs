@@ -2,13 +2,14 @@
 //!
 //! ```text
 //! nex-context index [ROOT]                         index (or update the index of) a repository
-//! nex-context serve [--root ROOT]                  update the index, then serve MCP on stdio
+//! nex-context serve [--root ROOT]                  serve MCP on stdio (indexing on the first call)
 //! nex-context outline [ROOT] [--prefix P] [--format F]   print the repository outline
 //! nex-context symbol NAME [--root ROOT] [--file F] [--format F]   print a symbol's source
 //! nex-context savings [--json]                     the token-savings dashboard (not yet)
 //! nex-context --version | --help
 //! ```
 //!
+//! ROOT defaults to the git work tree the current directory is in (else the current directory).
 //! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.db`). This is the only
 //! place errors become text and exit codes.
 
@@ -29,12 +30,13 @@ use crate::{Error, mcp, wire};
 const USAGE: &str = "\
 usage:
   nex-context index [ROOT]                         index (or update the index of) a repository
-  nex-context serve [--root ROOT]                  update the index, then serve MCP on stdio
+  nex-context serve [--root ROOT]                  serve MCP on stdio (indexing on the first call)
   nex-context outline [ROOT] [--prefix P] [--format F]   print the repository outline
   nex-context symbol NAME [--root ROOT] [--file F] [--format F]   print a symbol's source
   nex-context savings [--json]                     the token-savings dashboard (not yet)
   nex-context --version | --help
 
+ROOT defaults to the git work tree you are in (else the current directory).
 index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.db).
 ";
 
@@ -43,10 +45,10 @@ index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/
 pub enum Command {
     Help,
     Version,
-    Index { root: PathBuf, db: Option<PathBuf> },
-    Serve { root: PathBuf, db: Option<PathBuf> },
-    Outline { root: PathBuf, db: Option<PathBuf>, prefix: Option<String>, format: String },
-    Symbol { root: PathBuf, db: Option<PathBuf>, name: String, file: Option<String>, format: String },
+    Index { root: Option<PathBuf>, db: Option<PathBuf> },
+    Serve { root: Option<PathBuf>, db: Option<PathBuf> },
+    Outline { root: Option<PathBuf>, db: Option<PathBuf>, prefix: Option<String>, format: String },
+    Symbol { root: Option<PathBuf>, db: Option<PathBuf>, name: String, file: Option<String>, format: String },
     Savings { json: bool },
 }
 
@@ -97,11 +99,6 @@ impl Rest {
     }
 }
 
-/// `root`, or the current directory.
-fn or_here(root: Option<PathBuf>) -> PathBuf {
-    root.unwrap_or_else(|| PathBuf::from("."))
-}
-
 /// `format`, or the default one.
 fn or_default_format(format: Option<String>) -> String {
     format.unwrap_or_else(|| wire::DEFAULT_FORMAT.to_string())
@@ -118,22 +115,22 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
         "-V" | "--version" => Ok(Command::Version),
         "index" => {
             let rest = Rest::read(command, args, &["--db"], 1)?;
-            let root = or_here(rest.positionals.first().map(PathBuf::from));
+            let root = rest.positionals.first().map(PathBuf::from);
             Ok(Command::Index { root, db: rest.db })
         }
         "serve" => {
             let rest = Rest::read(command, args, &["--root", "--db"], 0)?;
-            Ok(Command::Serve { root: or_here(rest.root), db: rest.db })
+            Ok(Command::Serve { root: rest.root, db: rest.db })
         }
         "outline" => {
             let rest = Rest::read(command, args, &["--db", "--prefix", "--format"], 1)?;
-            let root = or_here(rest.positionals.first().map(PathBuf::from));
+            let root = rest.positionals.first().map(PathBuf::from);
             Ok(Command::Outline { root, db: rest.db, prefix: rest.prefix, format: or_default_format(rest.format) })
         }
         "symbol" => {
             let rest = Rest::read(command, args, &["--root", "--db", "--file", "--format"], 1)?;
             let name = rest.positionals.into_iter().next().ok_or("symbol needs a NAME")?;
-            Ok(Command::Symbol { root: or_here(rest.root), db: rest.db, name, file: rest.file, format: or_default_format(rest.format) })
+            Ok(Command::Symbol { root: rest.root, db: rest.db, name, file: rest.file, format: or_default_format(rest.format) })
         }
         "savings" => {
             let rest = Rest::read(command, args, &["--json"], 0)?;
@@ -167,24 +164,27 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
         Command::Help => out.write_all(USAGE.as_bytes())?,
         Command::Version => writeln!(out, "nex-context {}", env!("CARGO_PKG_VERSION"))?,
         Command::Index { root, db } => {
-            let (root, mut store) = open(&root, db)?;
+            let (root, mut store) = open(root.as_deref(), db)?;
             let stats = update(&root, &mut store)?;
             write_summary(out, &stats)?;
         }
         Command::Serve { root, db } => {
-            let (root, mut store) = open(&root, db)?;
-            let stats = update(&root, &mut store)?;
-            // stdout carries the MCP stream, so the summary goes to stderr.
-            write_summary(err, &stats)?;
-            mcp::serve(Ctx::new(Box::new(store)), std::io::stdin().lock(), std::io::stdout().lock())?;
+            // Answer `initialize` at once: the index is brought up to date on the first tool
+            // call, and a failure there is that call's error, not the end of the server.
+            let (_, store) = open(root.as_deref(), db)?;
+            // stdout carries the MCP stream, so this goes to stderr.
+            writeln!(err, "nex-context: serving {}", store.root().display())?;
+            let mut ctx = Ctx::new(Box::new(store));
+            ctx.index_pending = true;
+            mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Command::Outline { root, db, prefix, format } => {
-            let ctx = updated_ctx(&root, db)?;
+            let ctx = updated_ctx(root.as_deref(), db)?;
             let text = call_tool(&ctx, "get_repo_outline", args_object([("prefix", prefix)]), &format)?;
             writeln!(out, "{text}")?;
         }
         Command::Symbol { root, db, name, file, format } => {
-            let ctx = updated_ctx(&root, db)?;
+            let ctx = updated_ctx(root.as_deref(), db)?;
             let text = call_tool(&ctx, "get_symbol_source", args_object([("name", Some(name)), ("file", file)]), &format)?;
             writeln!(out, "{text}")?;
         }
@@ -196,9 +196,27 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
     Ok(ExitCode::SUCCESS)
 }
 
-/// The canonical `root` and its index: at `db`, or the default place under the root.
-fn open(root: &Path, db: Option<PathBuf>) -> crate::Result<(PathBuf, SqliteStore)> {
-    let root = std::fs::canonicalize(root)?;
+/// The repository to work on: `root` when given, else the git work tree the current directory
+/// is in, else the current directory. Canonical.
+fn resolve_root(root: Option<&Path>) -> std::io::Result<PathBuf> {
+    if let Some(root) = root {
+        return std::fs::canonicalize(root);
+    }
+    let toplevel = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|s| s.trim_end_matches(['\n', '\r']).to_string())
+        .filter(|s| !s.is_empty());
+    std::fs::canonicalize(toplevel.as_deref().unwrap_or("."))
+}
+
+/// The repository (see [`resolve_root`]) and its index: at `db`, or the default place under it.
+fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SqliteStore)> {
+    let root = resolve_root(root)?;
     let db = db.unwrap_or_else(|| default_db_path(&root));
     let store = SqliteStore::open(&root, &db)?;
     Ok((root, store))
@@ -210,7 +228,7 @@ fn update(root: &Path, store: &mut dyn Store) -> crate::Result<IndexStats> {
 }
 
 /// A context over the index of `root`, brought up to date.
-fn updated_ctx(root: &Path, db: Option<PathBuf>) -> crate::Result<Ctx> {
+fn updated_ctx(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<Ctx> {
     let (root, mut store) = open(root, db)?;
     update(&root, &mut store)?;
     Ok(Ctx::new(Box::new(store)))
@@ -252,8 +270,8 @@ mod tests {
         parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>())
     }
 
-    fn here() -> PathBuf {
-        PathBuf::from(".")
+    fn here() -> Option<PathBuf> {
+        None
     }
 
     fn assert_code(code: ExitCode, want: ExitCode) {
@@ -290,15 +308,21 @@ mod tests {
     #[test]
     fn every_flag() {
         let db = || Some(PathBuf::from("i.db"));
-        assert_eq!(parsed("index repo --db i.db"), Ok(Command::Index { root: "repo".into(), db: db() }));
-        assert_eq!(parsed("serve --root repo --db i.db"), Ok(Command::Serve { root: "repo".into(), db: db() }));
+        assert_eq!(parsed("index repo --db i.db"), Ok(Command::Index { root: Some("repo".into()), db: db() }));
+        assert_eq!(parsed("serve --root repo --db i.db"), Ok(Command::Serve { root: Some("repo".into()), db: db() }));
         assert_eq!(
             parsed("outline --prefix src/ repo --format compact --db i.db"),
-            Ok(Command::Outline { root: "repo".into(), db: db(), prefix: Some("src/".into()), format: "compact".into() })
+            Ok(Command::Outline { root: Some("repo".into()), db: db(), prefix: Some("src/".into()), format: "compact".into() })
         );
         assert_eq!(
             parsed("symbol --root repo --file a.rs Parser::new --format compact --db i.db"),
-            Ok(Command::Symbol { root: "repo".into(), db: db(), name: "Parser::new".into(), file: Some("a.rs".into()), format: "compact".into() })
+            Ok(Command::Symbol {
+                root: Some("repo".into()),
+                db: db(),
+                name: "Parser::new".into(),
+                file: Some("a.rs".into()),
+                format: "compact".into()
+            })
         );
         assert_eq!(parsed("savings --json"), Ok(Command::Savings { json: true }));
     }
@@ -365,7 +389,7 @@ mod tests {
     #[test]
     fn execute_index_on_a_missing_root_is_an_io_error() {
         let dir = tempfile::tempdir().unwrap();
-        let (result, out, _) = executed(Command::Index { root: dir.path().join("missing"), db: None });
+        let (result, out, _) = executed(Command::Index { root: Some(dir.path().join("missing")), db: None });
         assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
         assert_eq!(out, "");
     }

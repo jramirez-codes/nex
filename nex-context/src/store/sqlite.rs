@@ -1,5 +1,6 @@
 //! [`SqliteStore`]: the index in one SQLite file (rusqlite, bundled), in WAL mode, with indexes
-//! on the columns lookups use. `PRAGMA user_version` holds [`SCHEMA_VERSION`].
+//! on the columns lookups use. `PRAGMA user_version` holds [`SCHEMA_VERSION`]; an index of
+//! another version is a cache of the repository, so it is deleted and built again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,14 +11,22 @@ use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKin
 use crate::store::{Store, StoreCounts};
 use crate::{Error, Result};
 
-/// Bump when the tables change: an index of another version is refused, not misread.
-pub const SCHEMA_VERSION: i64 = 1;
+/// Bump when the tables change: an index of another version is rebuilt, not misread.
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// The `meta` key set while the edges are older than the files (see `Store::edges_stale`).
+const EDGES_STALE: &str = "edges_stale";
 
 const SCHEMA: &str = "
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE files (
     path TEXT PRIMARY KEY,
     lang TEXT NOT NULL,
     hash TEXT NOT NULL,
+    extractor TEXT NOT NULL,
     bytes INTEGER NOT NULL,
     lines INTEGER NOT NULL
 );
@@ -56,6 +65,8 @@ CREATE INDEX edges_from ON edges(from_id);
 CREATE INDEX edges_to ON edges(to_id);
 ";
 
+const FILE_COLUMNS: &str = "path, lang, hash, extractor, bytes, lines";
+
 const NODE_COLUMNS: &str = "id, kind, name, qual_name, file, start_line, end_line, start_byte, end_byte, signature, doc";
 
 /// The index in SQLite.
@@ -66,11 +77,33 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     /// Open (creating it and its directory if needed) the index at `db` for the repository at
-    /// `root`.
+    /// `root`. An index of another schema version is deleted and created afresh. A directory
+    /// named [`DEFAULT_DIR`](crate::store::DEFAULT_DIR) gets a `.gitignore` of `*`.
     pub fn open(root: &Path, db: &Path) -> Result<Self> {
         if let Some(dir) = db.parent() {
             std::fs::create_dir_all(dir)?;
+            let ignore = dir.join(".gitignore");
+            if dir.file_name().is_some_and(|n| n == crate::store::DEFAULT_DIR) && !ignore.exists() {
+                std::fs::write(ignore, "*\n")?;
+            }
         }
+        match Self::open_file(root, db) {
+            Err(Error::SchemaVersion { .. }) => {
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut path = db.as_os_str().to_owned();
+                    path.push(suffix);
+                    match std::fs::remove_file(&path) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                        _ => {}
+                    }
+                }
+                Self::open_file(root, db)
+            }
+            other => other,
+        }
+    }
+
+    fn open_file(root: &Path, db: &Path) -> Result<Self> {
         let conn = Connection::open(db)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -139,7 +172,7 @@ fn node_from_row(r: &Row<'_>) -> rusqlite::Result<Node> {
 }
 
 fn file_from_row(r: &Row<'_>) -> rusqlite::Result<FileRecord> {
-    Ok(FileRecord { path: r.get(0)?, lang: r.get(1)?, hash: r.get(2)?, bytes: r.get::<_, i64>(3)? as u64, lines: r.get(4)? })
+    Ok(FileRecord { path: r.get(0)?, lang: r.get(1)?, hash: r.get(2)?, extractor: r.get(3)?, bytes: r.get::<_, i64>(4)? as u64, lines: r.get(5)? })
 }
 
 /// `s` with LIKE's wildcards escaped (with `\`).
@@ -159,9 +192,9 @@ impl Store for SqliteStore {
         &self.root
     }
 
-    fn file_hashes(&self) -> Result<HashMap<String, String>> {
-        let mut stmt = self.conn.prepare_cached("SELECT path, hash FROM files")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    fn file_records(&self) -> Result<HashMap<String, FileRecord>> {
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT {FILE_COLUMNS} FROM files"))?;
+        let rows = stmt.query_map([], |r| file_from_row(r).map(|f| (f.path.clone(), f)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -177,7 +210,7 @@ impl Store for SqliteStore {
                 del_nodes.execute([path])?;
                 del_refs.execute([path])?;
             }
-            let mut ins_file = tx.prepare_cached("INSERT INTO files (path, lang, hash, bytes, lines) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            let mut ins_file = tx.prepare_cached(&format!("INSERT INTO files ({FILE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"))?;
             let mut ins_node = tx.prepare_cached(&format!(
                 "INSERT OR REPLACE INTO nodes ({NODE_COLUMNS})
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
@@ -188,7 +221,7 @@ impl Store for SqliteStore {
             )?;
             for f in upserts {
                 if let Some(r) = &f.file {
-                    ins_file.execute(params![r.path, r.lang, r.hash, r.bytes as i64, r.lines])?;
+                    ins_file.execute(params![r.path, r.lang, r.hash, r.extractor, r.bytes as i64, r.lines])?;
                 }
                 for n in &f.nodes {
                     ins_node.execute(params![
@@ -210,6 +243,7 @@ impl Store for SqliteStore {
                 }
             }
         }
+        tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')", [EDGES_STALE])?;
         tx.commit()?;
         Ok(())
     }
@@ -223,8 +257,14 @@ impl Store for SqliteStore {
                 ins.execute(params![e.kind.as_str(), e.from, e.to, f64::from(e.confidence)])?;
             }
         }
+        tx.execute("DELETE FROM meta WHERE key = ?1", [EDGES_STALE])?;
         tx.commit()?;
         Ok(())
+    }
+
+    fn edges_stale(&self) -> Result<bool> {
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM meta WHERE key = ?1", [EDGES_STALE], |r| r.get(0))?;
+        Ok(n > 0)
     }
 
     fn node_keys(&self) -> Result<Vec<NodeKey>> {
@@ -260,16 +300,16 @@ impl Store for SqliteStore {
 
     fn files(&self, prefix: Option<&str>, offset: usize, limit: usize) -> Result<Vec<FileRecord>> {
         let pattern = format!("{}%", like_escape(prefix.unwrap_or("")));
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT path, lang, hash, bytes, lines FROM files WHERE path LIKE ?1 ESCAPE '\\'
-             ORDER BY path LIMIT ?2 OFFSET ?3",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {FILE_COLUMNS} FROM files WHERE path LIKE ?1 ESCAPE '\\'
+                 ORDER BY path LIMIT ?2 OFFSET ?3"
+        ))?;
         let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], file_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn file(&self, path: &str) -> Result<Option<FileRecord>> {
-        let mut stmt = self.conn.prepare_cached("SELECT path, lang, hash, bytes, lines FROM files WHERE path = ?1")?;
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT {FILE_COLUMNS} FROM files WHERE path = ?1"))?;
         Ok(stmt.query_row([path], file_from_row).optional()?)
     }
 
@@ -281,13 +321,13 @@ impl Store for SqliteStore {
         Ok(self.query_nodes(&format!("SELECT {NODE_COLUMNS} FROM nodes WHERE id = ?1"), [id])?.pop())
     }
 
-    fn nodes_named(&self, name: &str, limit: usize) -> Result<Vec<Node>> {
+    fn nodes_named(&self, name: &str, file: Option<&str>, limit: usize) -> Result<Vec<Node>> {
         self.query_nodes(
             &format!(
-                "SELECT {NODE_COLUMNS} FROM nodes WHERE name = ?1 OR qual_name = ?1
-                 ORDER BY id LIMIT ?2"
+                "SELECT {NODE_COLUMNS} FROM nodes WHERE (name = ?1 OR qual_name = ?1) AND (?2 IS NULL OR file = ?2)
+                 ORDER BY id LIMIT ?3"
             ),
-            params![name, limit as i64],
+            params![name, file, limit as i64],
         )
     }
 
@@ -333,7 +373,7 @@ mod tests {
 
     fn file(path: &str, hash: &str, nodes: Vec<Node>) -> FileIndex {
         FileIndex {
-            file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), bytes: 100, lines: 10 }),
+            file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 100, lines: 10 }),
             nodes,
             refs: vec![RawRef {
                 kind: EdgeKind::Calls,
@@ -366,9 +406,10 @@ mod tests {
             &["src/b.rs".to_string()],
         )
         .unwrap();
-        let hashes = s.file_hashes().unwrap();
-        assert_eq!(hashes.len(), 1);
-        assert_eq!(hashes["src/a.rs"], "h3");
+        let records = s.file_records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records["src/a.rs"].hash, "h3");
+        assert_eq!(records["src/a.rs"].extractor, "x1");
         assert_eq!(s.counts().unwrap().nodes, 2);
         assert_eq!(s.raw_refs().unwrap().len(), 1);
         let names: Vec<_> = s.nodes_in_file("src/a.rs").unwrap().into_iter().map(|n| n.qual_name).collect();
@@ -396,8 +437,8 @@ mod tests {
         assert_eq!(n.span.start_line, 5);
         assert_eq!(n.doc.as_deref(), Some("Docs."));
         assert!(s.node("nope").unwrap().is_none());
-        assert_eq!(s.nodes_named("new", 10).unwrap().len(), 1);
-        assert_eq!(s.nodes_named("Foo::new", 10).unwrap().len(), 1);
+        assert_eq!(s.nodes_named("new", None, 10).unwrap().len(), 1);
+        assert_eq!(s.nodes_named("Foo::new", None, 10).unwrap().len(), 1);
         assert_eq!(s.search_nodes("FOO", None, 0, 10).unwrap().len(), 2);
         assert_eq!(s.search_nodes("foo", Some(NodeKind::Struct), 0, 10).unwrap().len(), 1);
         assert_eq!(s.search_nodes("100%", None, 0, 10).unwrap().len(), 1);
@@ -422,19 +463,57 @@ mod tests {
     }
 
     #[test]
-    fn a_file_index_survives_reopening_and_other_versions_are_refused() {
+    fn a_file_index_survives_reopening_and_other_versions_are_rebuilt() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join(".nex-context/index.db");
         {
             let mut s = SqliteStore::open(dir.path(), &db).unwrap();
             s.apply(&[file("src/a.rs", "h", vec![])], &[]).unwrap();
         }
+        // The index directory keeps itself out of git.
+        assert_eq!(std::fs::read_to_string(dir.path().join(".nex-context/.gitignore")).unwrap(), "*\n");
         let s = SqliteStore::open(dir.path(), &db).unwrap();
         assert_eq!(s.counts().unwrap().files, 1);
         drop(s);
         let conn = Connection::open(&db).unwrap();
         conn.pragma_update(None, "user_version", 99).unwrap();
         drop(conn);
-        assert!(matches!(SqliteStore::open(dir.path(), &db), Err(Error::SchemaVersion { found: 99, .. })));
+        let s = SqliteStore::open(dir.path(), &db).unwrap();
+        assert_eq!(s.counts().unwrap().files, 0, "an index of another version starts over");
+        let version: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_db_outside_the_default_dir_gets_no_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        SqliteStore::open(dir.path(), &dir.path().join("elsewhere/i.db")).unwrap();
+        assert!(!dir.path().join("elsewhere/.gitignore").exists());
+    }
+
+    #[test]
+    fn edges_are_stale_from_apply_until_replace_edges() {
+        let mut s = SqliteStore::open_in_memory(Path::new("/repo")).unwrap();
+        assert!(!s.edges_stale().unwrap());
+        s.apply(&[file("src/a.rs", "h", vec![])], &[]).unwrap();
+        assert!(s.edges_stale().unwrap());
+        s.replace_edges(&[]).unwrap();
+        assert!(!s.edges_stale().unwrap());
+    }
+
+    #[test]
+    fn nodes_named_filters_by_file_before_the_limit() {
+        let mut s = SqliteStore::open_in_memory(Path::new("/repo")).unwrap();
+        s.apply(
+            &[
+                file("src/a.rs", "h", vec![node("src/a.rs", "new", NodeKind::Function, 1)]),
+                file("src/b.rs", "h", vec![node("src/b.rs", "new", NodeKind::Function, 1)]),
+            ],
+            &[],
+        )
+        .unwrap();
+        let found = s.nodes_named("new", Some("src/b.rs"), 1).unwrap();
+        assert_eq!(found.iter().map(|n| n.file.as_str()).collect::<Vec<_>>(), ["src/b.rs"]);
+        assert_eq!(s.nodes_named("new", None, 10).unwrap().len(), 2);
     }
 }

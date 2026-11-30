@@ -93,8 +93,14 @@ pub fn free() -> u32 { 2 }
     }
 
     fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
-        let record =
-            FileRecord { path: path.into(), lang: "rust".into(), hash: "h".into(), bytes: src.len() as u64, lines: src.lines().count() as u32 };
+        let record = FileRecord {
+            path: path.into(),
+            lang: "rust".into(),
+            hash: crate::index::extract::content_hash(src.as_bytes()),
+            extractor: String::new(),
+            bytes: src.len() as u64,
+            lines: src.lines().count() as u32,
+        };
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
 

@@ -81,8 +81,14 @@ mod tests {
             let full = dir.path().join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(full, src).unwrap();
-            let record =
-                FileRecord { path: path.into(), lang: "rust".into(), hash: "h".into(), bytes: src.len() as u64, lines: src.lines().count() as u32 };
+            let record = FileRecord {
+                path: path.into(),
+                lang: "rust".into(),
+                hash: crate::index::extract::content_hash(src.as_bytes()),
+                extractor: String::new(),
+                bytes: src.len() as u64,
+                lines: src.lines().count() as u32,
+            };
             store.apply(&[FileIndex { file: Some(record), nodes, refs: vec![] }], &[]).unwrap();
         }
         (dir, Ctx::new(Box::new(store)))

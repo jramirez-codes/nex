@@ -1,18 +1,17 @@
 //! A file's summary: its symbols' signatures and docs, no bodies.
 
+use crate::Result;
 use crate::model::Node;
-use crate::query::{Budget, Page, Paged};
+use crate::query::{Budget, Page, Paged, read_indexed};
 use crate::savings::Tokenizer;
 use crate::store::Store;
-use crate::{Error, Result};
 
 /// The symbols of `file` (repository-relative), in source order. `NotFound` when the file is
 /// not in the index.
 pub fn summary(store: &dyn Store, tokenizer: &dyn Tokenizer, file: &str, page: &Page) -> Result<Paged<Node>> {
     let offset = page.offset()?;
-    if store.file(file)?.is_none() {
-        return Err(Error::NotFound(format!("file {file} is not indexed")));
-    }
+    // Spans and signatures are only as good as the file is unchanged.
+    read_indexed(store, file)?;
     let nodes = store.nodes_in_file(file)?;
     let total = nodes.len();
     let mut budget = Budget::new(tokenizer, page.max_tokens);
@@ -38,6 +37,7 @@ pub fn summary(store: &dyn Store, tokenizer: &dyn Tokenizer, file: &str, page: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
     use crate::model::{FileIndex, FileRecord, NodeKind, Span, node_id};
     use crate::savings::tokenizer::CharsDiv4;
     use crate::store::SqliteStore;
@@ -71,8 +71,14 @@ pub fn free() -> u32 { 2 }
     }
 
     fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
-        let record =
-            FileRecord { path: path.into(), lang: "rust".into(), hash: "h".into(), bytes: src.len() as u64, lines: src.lines().count() as u32 };
+        let record = FileRecord {
+            path: path.into(),
+            lang: "rust".into(),
+            hash: crate::index::extract::content_hash(src.as_bytes()),
+            extractor: String::new(),
+            bytes: src.len() as u64,
+            lines: src.lines().count() as u32,
+        };
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
 

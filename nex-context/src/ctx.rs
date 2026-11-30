@@ -1,6 +1,7 @@
 //! [`Ctx`]: what a tool call needs. Built once by `serve` (or a test) and passed explicitly, so
 //! nothing in the crate keeps global state.
 
+use crate::lang::Languages;
 use crate::savings::{Ledger, Tokenizer};
 use crate::store::Store;
 
@@ -28,6 +29,11 @@ impl Default for Session {
 /// `&mut` (for the ledger).
 pub struct Ctx {
     pub store: Box<dyn Store>,
+    /// The languages the store is indexed with, for bringing files up to date.
+    pub langs: Languages,
+    /// Index the repository before the next tool call (`serve` sets it, so `initialize` is
+    /// answered at once). Cleared once an index run succeeds.
+    pub index_pending: bool,
     pub tokenizer: Box<dyn Tokenizer>,
     pub ledger: Box<dyn Ledger>,
     pub session: Session,
@@ -36,6 +42,13 @@ pub struct Ctx {
 impl Ctx {
     /// A context over `store` with the default tokenizer and ledger.
     pub fn new(store: Box<dyn Store>) -> Self {
-        Ctx { store, tokenizer: crate::savings::default_tokenizer(), ledger: crate::savings::default_ledger(), session: Session::new() }
+        Ctx {
+            store,
+            langs: Languages::all(),
+            index_pending: false,
+            tokenizer: crate::savings::default_tokenizer(),
+            ledger: crate::savings::default_ledger(),
+            session: Session::new(),
+        }
     }
 }
