@@ -1,68 +1,18 @@
 //! `get_editing_context`: what you need to edit a symbol, in one call: its source, plus the
 //! signatures (never the bodies) of its callers, its callees and the types it uses.
 
-use std::collections::HashSet;
-
 use serde_json::Value;
 
 use crate::Result;
 use crate::ctx::Ctx;
-use crate::model::{Edge, EdgeKind, Node, NodeKind};
+use crate::query::editing::{Neighbour, neighbours};
 use crate::query::symbol_source::{SymbolSelector, SymbolSource, symbol_source};
-use crate::query::{Budget, MAX_EDGES, Page, find_symbol};
-use crate::store::Store;
+use crate::query::{Budget, Page, find_symbol};
 use crate::tools::tables::{lines, unique_files};
 use crate::tools::{Args, Tool, schema, selector, selector_props};
 use crate::wire::{Block, ColType, Table, TextBlock, ToolResult};
 
 pub struct GetEditingContext;
-
-/// One row of the context table: how the node relates to the symbol, how sure the index is of
-/// that, and the node.
-type Neighbour = (&'static str, f32, Node);
-
-/// Add one `relation` group to `out`: the node at the `end` of each edge that passes `keep`,
-/// each node once, by confidence (highest first) and then id. Edges to missing nodes are skipped.
-fn add_group(
-    store: &dyn Store,
-    out: &mut Vec<Neighbour>,
-    relation: &'static str,
-    mut edges: Vec<Edge>,
-    end: fn(&Edge) -> &str,
-    keep: fn(&Node) -> bool,
-) -> Result<()> {
-    edges.sort_by(|a, b| b.confidence.total_cmp(&a.confidence).then_with(|| end(a).cmp(end(b))));
-    let mut seen = HashSet::new();
-    for edge in &edges {
-        if !seen.insert(end(edge)) {
-            continue;
-        }
-        let Some(node) = store.node(end(edge))? else { continue };
-        if keep(&node) {
-            out.push((relation, edge.confidence, node));
-        }
-    }
-    Ok(())
-}
-
-/// The callers of `node`, then its callees, then the types it references or implements.
-fn neighbours(store: &dyn Store, node: &Node) -> Result<Vec<Neighbour>> {
-    let mut out = Vec::new();
-    let callers = store.edges_to(&node.id, Some(EdgeKind::Calls), MAX_EDGES)?;
-    add_group(store, &mut out, "caller", callers, |e| &e.from, |_| true)?;
-    let callees = store.edges_from(&node.id, Some(EdgeKind::Calls), MAX_EDGES)?;
-    add_group(store, &mut out, "callee", callees, |e| &e.to, |_| true)?;
-    let mut uses = store.edges_from(&node.id, None, MAX_EDGES)?;
-    uses.retain(|e| matches!(e.kind, EdgeKind::References | EdgeKind::Implements));
-    add_group(store, &mut out, "type", uses, |e| &e.to, is_type)?;
-    Ok(out)
-}
-
-/// Whether `node` declares a type.
-fn is_type(node: &Node) -> bool {
-    use NodeKind::{Class, Enum, Interface, Struct, Trait, TypeAlias, Union};
-    matches!(node.kind, Struct | Enum | Union | Trait | Interface | Class | TypeAlias)
-}
 
 impl Tool for GetEditingContext {
     fn name(&self) -> &'static str {
@@ -110,8 +60,9 @@ impl Tool for GetEditingContext {
         }
         let mut rows: Vec<&Neighbour> = Vec::new();
         for neighbour in neighbours.iter().skip(offset).take(page.limit) {
-            let (relation, _, n) = neighbour;
-            if !budget.take(&format!("{relation} {} {}", n.id, n.signature)) {
+            let (relation, confidence, n) = neighbour;
+            let fits = budget.take_row(&[relation, &n.id, n.kind.as_str(), &n.file, &lines(&n.span), &n.signature, &format!("{confidence:.2}")]);
+            if !fits {
                 truncated = true;
                 // Every cursor page makes progress.
                 if page.cursor.is_some() && rows.is_empty() {
