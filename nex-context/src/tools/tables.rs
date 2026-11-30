@@ -11,7 +11,8 @@ pub fn lines(span: &Span) -> String {
 
 /// The symbols table every symbol-returning tool uses: columns
 /// id (Str), kind (Str), lines (Str), signature (Str), doc (Str, Null when none). The file and qualified
-/// name have no columns of their own: the id is `<file>::<qual_name>`.
+/// name have no columns of their own: the id is `<file>::<qual_name>`, with `#2`, `#3`, … after
+/// it for a second, third, … symbol of the same name in one file.
 pub fn symbols_table(nodes: &[Node]) -> Table {
     let mut table = Table::new(
         "symbols",

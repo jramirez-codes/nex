@@ -170,6 +170,8 @@ pub fn run(opts: &Options, dir: Option<&Path>, now: i64, out: &mut dyn Write) ->
 fn reset(json: bool, dir: Option<&Path>, out: &mut dyn Write) -> crate::Result<()> {
     let dir = dir.ok_or_else(|| Error::InvalidArgs("no ledger directory: set NEX_CONTEXT_LEDGER_DIR".to_string()))?;
     let files = log::session_files(dir);
+    // compacted.jsonl goes too, but it is not a session.
+    let sessions = files.iter().filter(|f| f.file_name().is_some_and(|n| n != log::COMPACTED)).count();
     for file in &files {
         match std::fs::remove_file(file) {
             // Another reset (or cleanup) got there first: it is gone either way.
@@ -178,10 +180,10 @@ fn reset(json: bool, dir: Option<&Path>, out: &mut dyn Write) -> crate::Result<(
         }
     }
     if json {
-        let done = Reset { reset: true, ledger: dir.display().to_string(), sessions: files.len() };
+        let done = Reset { reset: true, ledger: dir.display().to_string(), sessions };
         writeln!(out, "{}", serde_json::to_string(&done)?)?;
     } else {
-        writeln!(out, "savings: cleared {} session(s) from {}", files.len(), dir.display())?;
+        writeln!(out, "savings: cleared {sessions} session(s) from {}", dir.display())?;
     }
     Ok(())
 }
@@ -407,6 +409,8 @@ mod tests {
     fn reset_deletes_the_ledger() {
         let reset = Options { reset: true, ..Options::default() };
         let dir = ledger();
+        // The compacted file is cleared too, but it is not a session.
+        log::append(&dir.path().join(log::COMPACTED), &entry(JUNE_10 - 30 * DAY, "outline", 1, 2)).unwrap();
         let text = run_text(&reset, Some(dir.path()));
         assert_eq!(text, format!("savings: cleared 2 session(s) from {}\n", dir.path().display()));
         assert!(log::session_files(dir.path()).is_empty());
