@@ -61,6 +61,8 @@ pub(super) struct ViewState {
     diff_pan: TouchPan,
     /// Longest line of the diff on screen, in chars, keyed by the diff's address.
     widest: Option<(usize, usize)>,
+    /// The diff's lines as drawn, kept between frames (see `diff::LineCache`).
+    lines: diff::LineCache,
 }
 
 impl ViewState {
@@ -79,6 +81,7 @@ impl ViewState {
             list_pan: TouchPan::default(),
             diff_pan: TouchPan::default(),
             widest: None,
+            lines: diff::LineCache::default(),
         }
     }
 

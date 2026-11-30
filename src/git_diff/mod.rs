@@ -142,6 +142,9 @@ pub struct GitDiff {
     selected: Option<Sel>,
     /// The diff on screen and the file it belongs to.
     diff: Option<(Sel, Arc<Result<FileDiff, String>>)>,
+    /// Bumped each time a new diff is stored, not when its colors come in; what the Changes
+    /// pane's line cache is keyed on.
+    diff_gen: u64,
     diff_job: Job<DiffResult>,
     /// The topmost hunk on screen, written by the view each frame: the diff job colors from
     /// there down first.
@@ -180,6 +183,7 @@ impl GitDiff {
             last_status: None,
             selected: None,
             diff: None,
+            diff_gen: 0,
             diff_job: Job::new(),
             color_focus: Arc::new(AtomicUsize::new(0)),
             filter: Filter::All,
@@ -345,6 +349,7 @@ impl GitDiff {
             let unchanged = self.diff.as_ref().is_some_and(|(s, d)| *s == sel && **d == diff);
             if !unchanged {
                 self.diff = Some((sel, Arc::new(diff)));
+                self.diff_gen += 1;
             }
         }
     }
