@@ -43,7 +43,7 @@ fn a_second_index_run_reindexes_nothing() {
     assert!(first.starts_with("indexed 3 files (3 changed, 0 removed)"), "{first}");
     let second = run(&["index", root]);
     assert!(second.starts_with("indexed 3 files (0 changed, 0 removed)"), "{second}");
-    assert!(dir.path().join(".nex-context/index.db").exists());
+    assert!(dir.path().join(".nex-context/index.snap").exists());
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn the_default_root_is_the_git_work_tree_and_the_index_stays_out_of_git() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.starts_with("indexed 3 files"), "{stdout}");
-    assert!(dir.path().join(".nex-context/index.db").exists());
+    assert!(dir.path().join(".nex-context/index.snap").exists());
     let status = git(&["status", "--porcelain", "--untracked-files=all"]);
     assert!(!status.contains(".nex-context"), "{status}");
 }

@@ -12,14 +12,14 @@ nex-context symbol NAME [--root ROOT] [--file F]   # one symbol's source
 ```
 
 ROOT defaults to the git work tree you are in (else the current directory). The index lives in
-`ROOT/.nex-context/index.db` (`--db PATH` to put it elsewhere); the directory ignores itself, so
+`ROOT/.nex-context/index.snap` (`--db PATH` to put it elsewhere); the directory ignores itself, so
 it never shows in `git status`. Files `.gitignore` hides are not indexed. A file edited or
 deleted while `serve` runs is brought up to date the moment a tool reads or lists it, so answers
 always match the files on disk. A file created while it runs is indexed when a tool asks for it
 by path; until then it is missing from the outline and from searches by name (the next `serve`
-or `nex-context index` picks it up). An index of an older schema is rebuilt. `serve` started
-outside any git repository without `--root` indexes nothing and answers every tool call with an
-error saying so. `file` arguments may be repository-relative or absolute.
+or `nex-context index` picks it up). A corrupt index, or one of an older format, is rebuilt.
+`serve` started outside any git repository without `--root` indexes nothing and answers every
+tool call with an error saying so. `file` arguments may be repository-relative or absolute.
 
 To use it from Claude Code, add it as an MCP server run in the repository:
 
@@ -44,6 +44,29 @@ next page) and `format`. `search_symbols`, `find_usages`, `get_callers`, `get_ca
 Rust is indexed fully. TypeScript/JavaScript, Python and Go are registered with their grammars
 but have no tags queries yet, so their files are listed without symbols. The compact wire
 format, tiktoken counting and the savings ledger (`nex-context savings`) are still to come.
+
+## The index
+
+The index is one snapshot file: a header (magic, format version, payload length, blake3 of the
+payload) and the whole index, postcard-encoded: every file's record with its content hash, the
+symbols, the raw references and the resolved edges. A reader loads it and builds hash maps
+(by id, name, qualified name, file) and edge lists both ways; lookups don't touch the disk.
+
+- **Atomic writes.** A write goes to a temporary file in the same directory, is fsynced, then
+  renamed over the snapshot, so a reader sees the old index or the new one, never part of one.
+  A run killed between storing files and resolving edges leaves the edges marked stale, and the
+  next run resolves them.
+- **Many processes.** Writers (`nex-context index`, or a `serve` updating a file) take a lock on
+  `index.snap.lock` and start from the latest snapshot on disk, so concurrent runs never lose
+  each other's changes. Readers never lock: each `serve` (one per agent) checks the file's
+  length, mtime and inode before every call and loads it again when another process replaced it.
+- **Bad files.** A snapshot that fails any check (magic, version, length, checksum, payload)
+  reads as an empty index, so the next run indexes everything again and replaces it.
+
+On this repository (361 files, 6,273 symbols, 28,283 edges, release build on Linux): indexing
+takes 0.27 s, a run with nothing changed 19 ms; the snapshot is 8 MiB and loads in 45 ms
+into about 24 MiB. Measure it with
+`cargo test -p nex-context --release --lib -- --ignored --nocapture bench_index_this_repo`.
 
 ## Layout
 

@@ -10,7 +10,7 @@
 //! ```
 //!
 //! ROOT defaults to the git work tree the current directory is in (else the current directory).
-//! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.db`). This is the only
+//! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.snap`). This is the only
 //! place errors become text and exit codes.
 
 use std::io::Write;
@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use crate::ctx::Ctx;
 use crate::index::{IndexStats, index_repo};
 use crate::lang::Languages;
-use crate::store::{SqliteStore, Store, default_db_path};
+use crate::store::{SnapshotStore, Store, default_index_path};
 use crate::tools::registry::Registry;
 use crate::{Error, mcp, wire};
 
@@ -37,7 +37,7 @@ usage:
   nex-context --version | --help
 
 ROOT defaults to the git work tree you are in (else the current directory).
-index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.db).
+index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.snap).
 ";
 
 /// A parsed command line.
@@ -174,7 +174,7 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
             if root.is_none() && git_toplevel().is_none() {
                 let cwd = std::fs::canonicalize(".")?;
                 writeln!(err, "nex-context: {} is not in a git repository; tools are off (pass --root DIR)", cwd.display())?;
-                let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(&cwd)?));
+                let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(&cwd)?));
                 ctx.call_error = Some(not_a_repository(&cwd));
                 mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout().lock())?;
                 return Ok(ExitCode::SUCCESS);
@@ -238,10 +238,10 @@ fn not_a_repository(cwd: &Path) -> String {
 }
 
 /// The repository (see [`resolve_root`]) and its index: at `db`, or the default place under it.
-fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SqliteStore)> {
+fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SnapshotStore)> {
     let root = resolve_root(root)?;
-    let db = db.unwrap_or_else(|| default_db_path(&root));
-    let store = SqliteStore::open(&root, &db)?;
+    let db = db.unwrap_or_else(|| default_index_path(&root));
+    let store = SnapshotStore::open(&root, &db)?;
     Ok((root, store))
 }
 

@@ -135,7 +135,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::lang::Languages;
     use crate::savings::{CallRecord, Credit, Ledger};
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
     use crate::tools::{Args, Tool, schema};
     use crate::wire::{ColType, Table, ToolResult};
     use crate::{Error, Session};
@@ -209,7 +209,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn ctx() -> Ctx {
-        Ctx::new(Box::new(SqliteStore::open_in_memory(Path::new(".")).unwrap()))
+        Ctx::new(Box::new(SnapshotStore::open_in_memory(Path::new(".")).unwrap()))
     }
 
     fn registry() -> Registry {
@@ -371,7 +371,7 @@ pub(crate) mod tests {
     fn a_pending_index_runs_before_the_first_tool_call_only() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.rs"), "pub fn alpha() {}\n").unwrap();
-        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(dir.path()).unwrap()));
         ctx.index_pending = true;
         let registry = Registry::all();
         let init = handle(&mut ctx, &registry, Request { id: Some(json!(0)), method: "initialize".into(), params: json!({}) });
@@ -388,7 +388,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.rs");
         std::fs::write(&a, "/// Slows everything down.\npub fn alpha() -> u32 {\n    1\n}\n").unwrap();
-        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(dir.path()).unwrap()));
         crate::index::index_repo(dir.path(), ctx.store.as_mut(), &Languages::all()).unwrap();
         let registry = Registry::all();
         // One line added above: the indexed offsets now point into the wrong text.
@@ -417,7 +417,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(full, src).unwrap();
         }
-        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(dir.path()).unwrap()));
         crate::index::index_repo(dir.path(), ctx.store.as_mut(), &Languages::all()).unwrap();
         (dir, ctx)
     }
@@ -492,7 +492,7 @@ pub(crate) mod tests {
         let root = outer.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
-        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(&root).unwrap()));
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(&root).unwrap()));
         crate::index::index_repo(&root, ctx.store.as_mut(), &Languages::all()).unwrap();
         let registry = Registry::all();
         for (tool, args) in [
