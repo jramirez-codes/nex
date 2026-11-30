@@ -122,6 +122,9 @@ struct Mail {
     boxes: HashMap<String, Vec<Message>>,
     /// The last [`TAKEN_KEEP`] each mailbox's `recv`s took.
     taken: HashMap<String, VecDeque<Message>>,
+    /// The ids of messages trimmed from `taken` whose whole text was saved (`more`): the
+    /// files stay, since a recipient may still open them, until the mailbox is forgotten.
+    trimmed: HashMap<String, Vec<String>>,
     /// The `recv`s waiting: whose mailbox, and for what.
     waiting: Vec<(u64, String, Filter)>,
     next_wait: u64,
@@ -206,9 +209,9 @@ impl Broker {
                 kept.push_back(m.clone());
                 if kept.len() > TAKEN_KEEP
                     && let Some(old) = kept.pop_front()
-                    && self.record
+                    && old.more.is_some()
                 {
-                    remove_more(&old.id);
+                    mail.trimmed.entry(me.to_string()).or_default().push(old.id);
                 }
                 break Some(m);
             }
@@ -232,12 +235,14 @@ impl Broker {
         let mut mail = self.mail.locked();
         let unread = mail.boxes.remove(agent).unwrap_or_default();
         let taken = mail.taken.remove(agent).unwrap_or_default();
+        let trimmed = mail.trimmed.remove(agent).unwrap_or_default();
+        mail.tasks.remove(agent);
+        drop(mail);
         if self.record {
-            for m in unread.into_iter().chain(taken) {
-                remove_more(&m.id);
+            for id in unread.into_iter().chain(taken).map(|m| m.id).chain(trimmed) {
+                remove_more(&id);
             }
         }
-        mail.tasks.remove(agent);
         if self.record
             && let Some(d) = paths::mail_dir()
         {
@@ -377,6 +382,20 @@ mod tests {
         assert!(b.find("m40").is_some());
         assert_eq!(b.find("m1"), None);
         assert_eq!(b.take("me", &Filter::default(), Duration::ZERO), None);
+    }
+
+    #[test]
+    fn trimmed_messages_with_saved_text_are_remembered_for_forget() {
+        let b = broker();
+        for i in 1..=TAKEN_KEEP + 2 {
+            let mut m = msg(&format!("m{i}"), "x", "me", MessageKind::Note);
+            m.more = (i == 1).then(|| "~/.nex/run/mail/m1.md".into());
+            b.post(m);
+            assert!(b.take("me", &Filter::default(), Duration::ZERO).is_some());
+        }
+        assert_eq!(b.mail.locked().trimmed["me"], ["m1"], "only the one with a file");
+        b.forget("me");
+        assert!(!b.mail.locked().trimmed.contains_key("me"));
     }
 
     #[test]

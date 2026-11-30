@@ -604,7 +604,9 @@ impl Agent {
         // Under the lock, so output queued after this goes out after it.
         c.tx.caught_up();
         let title = self.meta.locked().title.clone();
-        let mut out = format!("{}\x1b[r", proto::RESET_MODES).into_bytes();
+        // Insert mode off, wrap on, origin mode off: `redraw::screen` only ever turns them the
+        // other way, and `RESET_MODES` leaves them.
+        let mut out = format!("{}\x1b[r\x1b[4l\x1b[?7h\x1b[?6l", proto::RESET_MODES).into_bytes();
         out.extend(redraw::screen(&inner.screen.term, title.as_deref()));
         Some(out)
     }

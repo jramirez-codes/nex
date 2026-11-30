@@ -270,6 +270,7 @@ pub fn spawn_writer(mut stream: UnixStream) -> Writer {
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
         // Gone: the next send finds out, instead of being dropped as stale.
+        drop(rx);
         stale.store(false, Ordering::Relaxed);
     });
     w
@@ -347,9 +348,10 @@ mod tests {
     fn a_stalled_pane_is_resynced_as_soon_as_it_drains() {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         let tx = spawn_writer(stream);
-        let me = tx.clone();
+        // Not a clone of `tx`: that would keep the writer's thread up for good.
+        let stale = tx.stale.clone();
         tx.on_resync(move || {
-            me.caught_up();
+            stale.store(false, Ordering::Relaxed);
             Some(b"SCREEN".to_vec())
         });
         flood(&tx);
@@ -369,6 +371,9 @@ mod tests {
         tx.send(Out::Bytes(b"next".to_vec())).unwrap();
         let n = peer.read(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"next");
+        // Let go of it, and its thread ends.
+        drop(tx);
+        assert_eq!(peer.read(&mut buf).unwrap(), 0);
     }
 
     #[test]

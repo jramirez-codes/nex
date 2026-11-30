@@ -87,7 +87,8 @@ fn last_lines(screen: &str, n: usize) -> String {
     // line is the prompt. Without a top, the bottom edge is where the chrome starts.
     match (bottom..lines.len()).rev().find(|&i| is_rule(lines[i])) {
         Some(edge) => {
-            let top = (bottom..edge).rev().find(|&i| is_rule(lines[i])).filter(|&i| is_prompt(lines[i + 1]));
+            // A tall box (several lines typed in) can start above the window.
+            let top = (0..edge).rev().find(|&i| is_rule(lines[i])).filter(|&i| is_prompt(lines[i + 1]));
             lines.truncate(top.unwrap_or(edge));
         }
         None => {
@@ -108,10 +109,11 @@ fn is_rule(line: &str) -> bool {
     line.chars().count() >= 8 && line.starts_with(['─', '━', '═', '╭', '╰']) && line.chars().all(|c| "─━═╭╮╰╯│┃ ".contains(c))
 }
 
-/// Whether `line` is an input prompt: `>`, `›` or `❯` first, or inside a box's sides.
+/// Whether `line` is an input prompt: `>` alone or `> `, `›` or `❯` first, or inside a
+/// box's sides.
 fn is_prompt(line: &str) -> bool {
     let line = line.trim().trim_start_matches(['│', '┃']).trim_start();
-    line.starts_with(['>', '›', '❯'])
+    line == ">" || line.starts_with("> ") || line.starts_with(['›', '❯'])
 }
 
 /// Whether `line` is Codex's prompt or footer, or blank space among them.
