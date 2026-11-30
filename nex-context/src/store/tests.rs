@@ -202,6 +202,63 @@ fn a_running_store_keeps_its_index_when_the_file_goes_bad() {
     assert_eq!(fresh.file("a.rs").unwrap().unwrap().hash, "h2");
 }
 
+/// Make `dir` read-only (so a write's temporary file can't be created) or writable again.
+/// `false` when that can't stop this process (root ignores permissions).
+#[cfg(unix)]
+fn set_read_only(dir: &Path, read_only: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if read_only { 0o555 } else { 0o755 })).unwrap();
+    // SAFETY: geteuid has no preconditions and can't fail.
+    !read_only || unsafe { libc::geteuid() } != 0
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_over_a_bad_file_keeps_the_last_good_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    s.apply(&[file("a.rs", "a", "h"), file("b.rs", "b", "h")], &[]).unwrap();
+    let mut bytes = std::fs::read(&db).unwrap();
+    bytes[8..12].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+    std::fs::write(&db, bytes).unwrap();
+    s.sync().unwrap();
+    let index_dir = db.parent().unwrap();
+    if !set_read_only(index_dir, true) {
+        set_read_only(index_dir, false);
+        return;
+    }
+    let failed = s.apply(&[file("c.rs", "c", "h")], &[]);
+    set_read_only(index_dir, false);
+    assert!(failed.is_err());
+    assert_eq!(s.counts().unwrap().files, 2, "the last good snapshot survives the failed write");
+    // The next write still starts from it, not from an empty index.
+    s.apply(&[file("c.rs", "c", "h")], &[]).unwrap();
+    let fresh = SnapshotStore::open(dir.path(), &db).unwrap();
+    assert_eq!(fresh.counts().unwrap().files, 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_over_a_good_file_reloads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    s.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    let index_dir = db.parent().unwrap();
+    if !set_read_only(index_dir, true) {
+        set_read_only(index_dir, false);
+        return;
+    }
+    let failed = s.apply(&[file("b.rs", "b", "h")], &[]);
+    set_read_only(index_dir, false);
+    assert!(failed.is_err());
+    assert_eq!(s.counts().unwrap().files, 1, "back to what the file holds");
+    assert!(s.file("a.rs").unwrap().is_some());
+    s.apply(&[file("b.rs", "b", "h")], &[]).unwrap();
+    assert_eq!(SnapshotStore::open(dir.path(), &db).unwrap().counts().unwrap().files, 2);
+}
+
 #[test]
 fn the_sqlite_index_of_earlier_versions_is_removed() {
     let dir = tempfile::tempdir().unwrap();

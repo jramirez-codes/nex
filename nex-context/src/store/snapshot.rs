@@ -46,6 +46,9 @@ struct Loaded {
     index: MemIndex,
     /// `None` when there was no file (or the store is in memory).
     id: Option<FileId>,
+    /// The file at `id` didn't decode: `index` is the last good snapshot this store had (or
+    /// empty), not that file's contents.
+    bad: bool,
 }
 
 impl SnapshotStore {
@@ -108,10 +111,19 @@ impl SnapshotStore {
         let _lock = format::lock(path)?;
         format::remove_stale_temps(path);
         let now = format::file_id(path)?;
+        // Whether this store's index was taken apart to build the new one: only when it is the
+        // file's own contents, so a failed write can load them back from the file.
+        let mut taken = false;
         let mut snap = if now.is_some() && now == state.id {
-            // The file is the one this store holds (or the bad one it kept its last good
-            // snapshot over): no need to read it.
-            std::mem::take(&mut state.index).into_snapshot()
+            // The file is the one this store holds: no need to read it.
+            if state.bad {
+                // A bad file this store kept its last good snapshot over: that snapshot exists
+                // only here, so it is copied, never taken.
+                state.index.snapshot().clone()
+            } else {
+                taken = true;
+                std::mem::take(&mut state.index).into_snapshot()
+            }
         } else {
             match format::read(path)? {
                 Some((_, Ok(snap))) => snap,
@@ -125,12 +137,17 @@ impl SnapshotStore {
         };
         change(&mut snap, seen);
         match format::encode(&snap).and_then(|bytes| format::write_atomic(path, &bytes)) {
-            Ok(id) => *state = Loaded { index: MemIndex::new(snap), id: Some(id) },
+            Ok(id) => *state = Loaded { index: MemIndex::new(snap), id: Some(id), bad: false },
             Err(e) => {
-                // The change isn't stored, and the old index may have been taken apart to build it.
-                *state = load(path).unwrap_or_default();
-                // What it reloaded may be another generation than the reads before saw.
-                self.mixed.set(true);
+                // The change isn't stored. If the index was taken apart to build it, load it back
+                // from the file it came from (unchanged: the lock is held); otherwise it is intact.
+                if taken {
+                    let before = seen;
+                    *state = load(path).unwrap_or_default();
+                    if before != Some(state.index.snapshot().generation) {
+                        self.mixed.set(true);
+                    }
+                }
                 return Err(e);
             }
         }
@@ -143,8 +160,8 @@ impl SnapshotStore {
 fn load(path: &Path) -> Result<Loaded> {
     Ok(match format::read(path)? {
         None => Loaded::default(),
-        Some((id, Ok(snap))) => Loaded { index: MemIndex::new(snap), id: Some(id) },
-        Some((id, Err(_))) => Loaded { index: MemIndex::default(), id: Some(id) },
+        Some((id, Ok(snap))) => Loaded { index: MemIndex::new(snap), id: Some(id), bad: false },
+        Some((id, Err(_))) => Loaded { index: MemIndex::default(), id: Some(id), bad: true },
     })
 }
 
@@ -160,11 +177,15 @@ impl Store for SnapshotStore {
             let before = self.state.borrow().index.snapshot().generation;
             match format::read(path)? {
                 None => *self.state.borrow_mut() = Loaded::default(),
-                Some((id, Ok(snap))) => *self.state.borrow_mut() = Loaded { index: MemIndex::new(snap), id: Some(id) },
+                Some((id, Ok(snap))) => *self.state.borrow_mut() = Loaded { index: MemIndex::new(snap), id: Some(id), bad: false },
                 // Another process wrote a file this one can't read (corrupt, or another
                 // version's): keep answering from the last good snapshot rather than an empty
                 // one; files changed since still show as stale by their hashes.
-                Some((id, Err(_))) => self.state.borrow_mut().id = Some(id),
+                Some((id, Err(_))) => {
+                    let mut state = self.state.borrow_mut();
+                    state.id = Some(id);
+                    state.bad = true;
+                }
             }
             if self.state.borrow().index.snapshot().generation != before {
                 self.mixed.set(true);
