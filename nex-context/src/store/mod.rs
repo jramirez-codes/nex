@@ -81,7 +81,8 @@ pub trait Store: Send {
     fn replace_edges(&mut self, edges: &[Edge]) -> Result<()>;
 
     /// Whether files changed since the edges were last resolved (an [`Store::apply`] without
-    /// the [`Store::replace_edges`] after it, say because the process was killed in between).
+    /// the [`Store::replace_edges`] after it, say because the process was killed in between), or
+    /// by another version of the resolver.
     fn edges_stale(&self) -> Result<bool>;
 
     /// Whether the repository's Go modules (its go.mod files) changed since the edges were

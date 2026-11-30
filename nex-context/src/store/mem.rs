@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use crate::index::resolve::{self, Changes};
+use crate::index::resolve::{self, Changes, RESOLVER_VERSION};
 use crate::lang::Languages;
 use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node};
 use crate::store::format::Snapshot;
@@ -92,7 +92,7 @@ impl MemIndex {
     }
 
     pub fn edges_stale(&self) -> bool {
-        self.snap.edges_stale
+        self.snap.edges_stale || resolver_outdated(&self.snap)
     }
 
     /// Whether the Go modules of the repository at `root` differ from those the edges were
@@ -208,8 +208,8 @@ pub fn apply_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String])
 }
 
 /// `Store::apply_and_resolve` on a snapshot of the repository at `root`: [`apply_to`], then the
-/// edges resolved again (only those the change can affect, unless they were stale or the Go
-/// modules changed) and marked current.
+/// edges resolved again (only those the change can affect, unless they were stale, the Go
+/// modules changed, or another resolver version made them) and marked current.
 pub fn apply_and_resolve_to(snap: &mut Snapshot, root: &Path, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
     let mut changes = changes_of(snap, upserts, removals);
     apply_to(snap, upserts, removals);
@@ -221,6 +221,14 @@ pub fn apply_and_resolve_to(snap: &mut Snapshot, root: &Path, upserts: &[FileInd
     let old = std::mem::take(&mut snap.edges);
     snap.edges = resolve::resolve_changed(&snap.nodes, &snap.refs, old, &changes, langs);
     snap.edges_stale = false;
+    snap.resolver_version = RESOLVER_VERSION;
+}
+
+/// Whether another version of the resolver than the running code's made `snap`'s edges. An
+/// index with nothing to resolve (no references, no edges) isn't outdated, so an empty or new
+/// store isn't written to for nothing.
+fn resolver_outdated(snap: &Snapshot) -> bool {
+    snap.resolver_version != RESOLVER_VERSION && !(snap.refs.is_empty() && snap.edges.is_empty())
 }
 
 /// What applying `upserts` and `removals` to `snap` changes, for the resolver.
@@ -246,7 +254,7 @@ fn changes_of(snap: &Snapshot, upserts: &[FileIndex], removals: &[String]) -> Ch
         after.extend(upsert.nodes.iter().map(|n| n.file.as_str()));
         after.extend(upsert.refs.iter().map(|r| r.file.as_str()));
     }
-    let full = snap.edges_stale || before != after;
+    let full = snap.edges_stale || resolver_outdated(snap) || before != after;
     Changes { full, files, names, go_modules: Vec::new() }
 }
 
@@ -261,6 +269,7 @@ pub fn go_modules_of(snap: &Snapshot, root: &Path) -> Vec<(String, String)> {
 pub fn replace_edges_in(snap: &mut Snapshot, edges: &[Edge]) {
     snap.edges = edges.to_vec();
     snap.edges_stale = false;
+    snap.resolver_version = RESOLVER_VERSION;
 }
 
 #[cfg(test)]
@@ -472,6 +481,16 @@ mod tests {
         assert_eq!(s.edges_to("b", None, 1), [edge("d", "b", 0.9)]);
         assert_eq!(s.edges_to("b", Some(EdgeKind::Implements), 10), [implements]);
         assert_eq!(s.edges_to("b", Some(EdgeKind::Calls), 1), [edge("d", "b", 0.9)]);
+    }
+
+    #[test]
+    fn an_index_with_nothing_to_resolve_is_not_stale() {
+        let mut snap = Snapshot::default();
+        assert_ne!(snap.resolver_version, RESOLVER_VERSION);
+        assert!(!index(&snap).edges_stale());
+        // Once there are edges, those of no known resolver are.
+        snap.edges = vec![edge("a", "b", 1.0)];
+        assert!(index(&snap).edges_stale());
     }
 
     #[test]

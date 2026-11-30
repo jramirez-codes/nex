@@ -32,7 +32,7 @@ pub const MAGIC: [u8; 8] = *b"NEXCTXS\0";
 
 /// Bump when [`Snapshot`] (or anything in it) changes shape: a file of another version is
 /// rebuilt, not misread.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The bytes before the payload: magic, version, payload length, payload hash.
 pub const HEADER_LEN: usize = 8 + 4 + 8 + 32;
@@ -56,6 +56,9 @@ pub struct Snapshot {
     /// The Go modules (directory, module path from its go.mod) the edges were resolved with
     /// (`index::resolve::go_modules`): when they change, every edge is resolved again.
     pub go_modules: Vec<(String, String)>,
+    /// The [`RESOLVER_VERSION`](crate::index::resolve::RESOLVER_VERSION) the edges were resolved
+    /// by: when it isn't the running code's, every edge is resolved again.
+    pub resolver_version: u32,
 }
 
 /// Why a file isn't a readable snapshot.
@@ -303,6 +306,7 @@ mod tests {
             }],
             edges: vec![Edge { kind: EdgeKind::Calls, from: "src/a.rs::a".into(), to: "src/a.rs::b".into(), confidence: 0.9 }],
             go_modules: vec![(String::new(), "example.com/m".into())],
+            resolver_version: 5,
         }
     }
 
@@ -312,12 +316,12 @@ mod tests {
 
     /// `encode(&sample())`, in hex.
     const GOLDEN: &str = concat!(
-        "4e4558435458530002000000bd00000000000000ad74d6e79c4c9dbf4e2fc55d11a5b12a9001a5e871a3a6d843856ac8",
-        "c56b3311070101087372632f612e7273047275737406616263313233027631500614020b7372632f612e72733a3a6108",
+        "4e4558435458530003000000be00000000000000b2140ab83fc70f087e3593448aaa42cfa191d325f5fa990fcb11a33b",
+        "c0c3cd25070101087372632f612e7273047275737406616263313233027631500614020b7372632f612e72733a3a6108",
         "01610161087372632f612e72730103002806666e20612829010843616c6c7320622e0b7372632f612e72733a3a620801",
         "620162087372632f612e72730103002806666e206228290001000b7372632f612e72733a3a61016200087372632f612e",
         "72730201000b7372632f612e72733a3a610b7372632f612e72733a3a626666663f01000d6578616d706c652e636f6d2f",
-        "6d",
+        "6d05",
     );
 
     #[test]
