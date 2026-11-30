@@ -167,6 +167,53 @@ fn bad_file_means_a_full_reindex(spoil: impl FnOnce(&mut Vec<u8>)) {
 }
 
 #[test]
+fn edges_resolved_from_reads_of_two_snapshots_stay_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut a = SnapshotStore::open(dir.path(), &db).unwrap();
+    let mut b = SnapshotStore::open(dir.path(), &db).unwrap();
+    a.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    let _keys = a.node_keys().unwrap();
+    // Another process applies between this run's two reads: the refs come from a newer snapshot
+    // than the nodes did, so what this run resolves matches neither.
+    b.apply(&[file("b.rs", "b", "h")], &[]).unwrap();
+    let _refs = a.raw_refs().unwrap();
+    a.replace_edges(&[]).unwrap();
+    assert!(SnapshotStore::open(dir.path(), &db).unwrap().edges_stale().unwrap());
+}
+
+#[test]
+fn a_running_store_keeps_its_index_when_the_file_goes_bad() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    s.apply(&[file("a.rs", "a", "h"), file("b.rs", "b", "h")], &[]).unwrap();
+    // Another version's binary (or a disk fault) leaves a file this one can't read.
+    let mut bytes = std::fs::read(&db).unwrap();
+    bytes[8..12].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+    std::fs::write(&db, bytes).unwrap();
+    assert_eq!(s.counts().unwrap().files, 2, "still answers from the last good snapshot");
+    // Refreshing one file writes the whole index back, not an index of just that file.
+    s.apply(&[file("a.rs", "a", "h2")], &[]).unwrap();
+    let fresh = SnapshotStore::open(dir.path(), &db).unwrap();
+    assert_eq!(fresh.counts().unwrap().files, 2);
+    assert_eq!(fresh.file("a.rs").unwrap().unwrap().hash, "h2");
+}
+
+#[test]
+fn the_sqlite_index_of_earlier_versions_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let old = db.parent().unwrap();
+    std::fs::create_dir_all(old).unwrap();
+    for f in ["index.db", "index.db-wal", "index.db-shm"] {
+        std::fs::write(old.join(f), "x").unwrap();
+    }
+    SnapshotStore::open(dir.path(), &db).unwrap();
+    assert!(!old.join("index.db").exists() && !old.join("index.db-wal").exists() && !old.join("index.db-shm").exists());
+}
+
+#[test]
 fn a_corrupt_file_means_a_full_reindex() {
     bad_file_means_a_full_reindex(|b| {
         let last = b.len() - 1;

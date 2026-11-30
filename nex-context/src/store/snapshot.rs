@@ -1,7 +1,7 @@
 //! [`SnapshotStore`]: the [`Store`] over one snapshot file (see [`format`]), or over memory.
 //!
 //! Reads go to a [`MemIndex`] built from the last snapshot loaded. Before each read the store
-//! compares the file's [`FileId`] (length, mtime, inode) with the one it loaded, and loads the
+//! compares the file's [`FileId`] (length, mtime, inode, payload hash) with the one it loaded, and loads the
 //! file again if another process replaced it, so a long-running `serve` sees every `index` run.
 //!
 //! A write (`apply`, `replace_edges`) takes the write lock, reads the latest snapshot from disk
@@ -12,7 +12,7 @@
 //! A missing, corrupt or other-version file reads as an empty index: every file is indexed
 //! again, and the next write replaces the bad file.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +30,10 @@ pub struct SnapshotStore {
     /// What reads see. Behind a `RefCell` because reads (`&self`) reload it when the file
     /// changes.
     state: RefCell<Loaded>,
+    /// Set when a read loaded a snapshot of another generation than the one before it, cleared
+    /// by every write: while set, the reads since this store last wrote may have come from
+    /// different snapshots, so edges resolved from them can't be trusted as current.
+    mixed: Cell<bool>,
 }
 
 /// A loaded snapshot and the file it came from.
@@ -43,22 +47,28 @@ struct Loaded {
 impl SnapshotStore {
     /// Open the index at `path` for the repository at `root`, creating its directory if needed
     /// (the file itself is written by the first write). A directory named [`DEFAULT_DIR`] gets a
-    /// `.gitignore` of `*`.
+    /// `.gitignore` of `*`, and loses the `index.db` files of the SQLite store that came before.
     pub fn open(root: &Path, path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
             let ignore = dir.join(".gitignore");
-            if dir.file_name().is_some_and(|n| n == DEFAULT_DIR) && !ignore.exists() {
-                std::fs::write(ignore, "*\n")?;
+            if dir.file_name().is_some_and(|n| n == DEFAULT_DIR) {
+                if !ignore.exists() {
+                    std::fs::write(ignore, "*\n")?;
+                }
+                // What the SQLite store of earlier versions left: nothing reads it any more.
+                for old in ["index.db", "index.db-wal", "index.db-shm"] {
+                    let _ = std::fs::remove_file(dir.join(old));
+                }
             }
         }
         let state = load(path)?;
-        Ok(SnapshotStore { root: root.to_path_buf(), path: Some(path.to_path_buf()), state: RefCell::new(state) })
+        Ok(SnapshotStore { root: root.to_path_buf(), path: Some(path.to_path_buf()), state: RefCell::new(state), mixed: Cell::new(false) })
     }
 
     /// A throwaway index in memory (for tests).
     pub fn open_in_memory(root: &Path) -> Result<Self> {
-        Ok(SnapshotStore { root: root.to_path_buf(), path: None, state: RefCell::new(Loaded::default()) })
+        Ok(SnapshotStore { root: root.to_path_buf(), path: None, state: RefCell::new(Loaded::default()), mixed: Cell::new(false) })
     }
 
     /// The snapshot file, `None` in memory.
@@ -71,7 +81,18 @@ impl SnapshotStore {
         if let Some(path) = &self.path {
             let now = format::file_id(path)?;
             if now != self.state.borrow().id {
-                *self.state.borrow_mut() = load(path)?;
+                let before = self.state.borrow().index.snapshot().generation;
+                match format::read(path)? {
+                    None => *self.state.borrow_mut() = Loaded::default(),
+                    Some((id, Ok(snap))) => *self.state.borrow_mut() = Loaded { index: MemIndex::new(snap), id: Some(id) },
+                    // Another process wrote a file this one can't read (corrupt, or another
+                    // version's): keep answering from the last good snapshot rather than an empty
+                    // one; files changed since still show as stale by their hashes.
+                    Some((id, Err(_))) => self.state.borrow_mut().id = Some(id),
+                }
+                if self.state.borrow().index.snapshot().generation != before {
+                    self.mixed.set(true);
+                }
             }
         }
         Ok(f(&self.state.borrow().index))
@@ -79,9 +100,11 @@ impl SnapshotStore {
 
     /// Change the snapshot with `change(snapshot, generation this store last saw)` and store
     /// it: on disk, under the write lock, starting from the latest file.
-    fn write(&mut self, change: impl FnOnce(&mut Snapshot, u64)) -> Result<()> {
+    /// `generation this store last saw` is `None` when the reads since its last write came from
+    /// more than one snapshot.
+    fn write(&mut self, change: impl FnOnce(&mut Snapshot, Option<u64>)) -> Result<()> {
         let state = self.state.get_mut();
-        let seen = state.index.snapshot().generation;
+        let seen = Some(state.index.snapshot().generation).filter(|_| !self.mixed.get());
         let Some(path) = &self.path else {
             let mut snap = std::mem::take(&mut state.index).into_snapshot();
             change(&mut snap, seen);
@@ -91,12 +114,17 @@ impl SnapshotStore {
         let _lock = format::lock(path)?;
         let mut snap = match format::read(path)? {
             Some((_, Ok(snap))) => snap,
-            // No file yet, or a bad one: start over.
-            _ => Snapshot::default(),
+            // No file yet: start over.
+            None => Snapshot::default(),
+            // A bad one: start from the last good snapshot this store has (empty for a store
+            // opened on the bad file, so a full `index_repo` rebuilds everything), so a write of
+            // a few files never leaves an index of just those files.
+            Some((_, Err(_))) => state.index.snapshot().clone(),
         };
         change(&mut snap, seen);
         let id = format::write_atomic(path, &format::encode(&snap)?)?;
         *state = Loaded { index: MemIndex::new(snap), id: Some(id) };
+        self.mixed.set(false);
         Ok(())
     }
 }
@@ -126,8 +154,9 @@ impl Store for SnapshotStore {
     fn replace_edges(&mut self, edges: &[Edge]) -> Result<()> {
         self.write(|snap, seen| {
             // Another writer applied changes after this store read the nodes the edges were
-            // resolved from: store them, but leave them stale for the next run to redo.
-            let current = snap.generation == seen;
+            // resolved from, or between its reads: store them, but leave them stale for the next
+            // run to redo.
+            let current = seen == Some(snap.generation);
             mem::replace_edges_in(snap, edges);
             if !current {
                 snap.edges_stale = true;

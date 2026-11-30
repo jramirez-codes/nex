@@ -78,15 +78,21 @@ pub struct FileId {
     pub modified: Option<SystemTime>,
     /// The inode on Unix; 0 elsewhere.
     pub inode: u64,
+    /// The payload hash from the header (zeros if the file is too short to have one). Length,
+    /// mtime and inode can all repeat (a freed inode reused within one mtime tick by a snapshot
+    /// of the same size); the hash of a different payload doesn't.
+    pub hash: [u8; 32],
 }
 
 impl FileId {
-    pub fn of(meta: &std::fs::Metadata) -> FileId {
+    /// The id of a file with metadata `meta` whose first bytes are `head`.
+    pub fn of(meta: &std::fs::Metadata, head: &[u8]) -> FileId {
         #[cfg(unix)]
         let inode = std::os::unix::fs::MetadataExt::ino(meta);
         #[cfg(not(unix))]
         let inode = 0;
-        FileId { len: meta.len(), modified: meta.modified().ok(), inode }
+        let hash = head.get(HEADER_LEN - 32..HEADER_LEN).and_then(|h| h.try_into().ok()).unwrap_or_default();
+        FileId { len: meta.len(), modified: meta.modified().ok(), inode, hash }
     }
 }
 
@@ -122,13 +128,17 @@ pub fn decode(bytes: &[u8]) -> std::result::Result<Snapshot, DecodeError> {
     postcard::from_bytes(payload).map_err(|e| DecodeError::Payload(e.to_string()))
 }
 
-/// The id of the file at `path` now, `None` when there is none.
+/// The id of the file at `path` now, `None` when there is none. Reads only its header.
 pub fn file_id(path: &Path) -> Result<Option<FileId>> {
-    match std::fs::metadata(path) {
-        Ok(meta) => Ok(Some(FileId::of(&meta))),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let meta = file.metadata()?;
+    let mut head = Vec::with_capacity(HEADER_LEN);
+    file.take(HEADER_LEN as u64).read_to_end(&mut head)?;
+    Ok(Some(FileId::of(&meta, &head)))
 }
 
 /// Read the snapshot at `path`: `None` when there is no file, else the id of the file read and
@@ -140,9 +150,10 @@ pub fn read(path: &Path) -> Result<Option<(FileId, std::result::Result<Snapshot,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let id = FileId::of(&file.metadata()?);
+    let meta = file.metadata()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    let id = FileId::of(&meta, &bytes);
     Ok(Some((id, decode(&bytes))))
 }
 
@@ -178,7 +189,7 @@ fn replace_via(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<FileId> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(tmp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    let id = FileId::of(&file.metadata()?);
+    let id = FileId::of(&file.metadata()?, bytes);
     drop(file);
     std::fs::rename(tmp, path)?;
     Ok(id)
@@ -231,6 +242,24 @@ mod tests {
             signature: format!("fn {name}()"),
             doc: doc.map(Into::into),
         }
+    }
+
+    #[test]
+    fn a_rewrite_of_the_same_size_and_mtime_has_another_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.snap");
+        let mut a = sample();
+        std::fs::write(&path, encode(&a).unwrap()).unwrap();
+        let when = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = file_id(&path).unwrap().unwrap();
+        a.generation += 1;
+        // Same length, same inode (written in place), mtime put back: only the hash differs.
+        std::fs::write(&path, encode(&a).unwrap()).unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(when).unwrap();
+        let after = file_id(&path).unwrap().unwrap();
+        assert_eq!((before.len, before.modified, before.inode), (after.len, after.modified, after.inode));
+        assert_ne!(before, after);
+        assert_eq!(read(&path).unwrap().unwrap().0, after, "read and file_id agree");
     }
 
     fn sample() -> Snapshot {
