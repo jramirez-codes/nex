@@ -77,7 +77,7 @@ pub fn spawn_in_pty(
             cmd
         }
         None => {
-            let script = format!("exec {}", argv.iter().map(|a| crate::daemon::agent::quote(a)).collect::<Vec<_>>().join(" "));
+            let script = format!("exec {}", argv.iter().map(|a| crate::util::shell_quote(a, false)).collect::<Vec<_>>().join(" "));
             let mut cmd = Command::new(login_shell());
             cmd.args(["-l", "-c", &script]);
             cmd

@@ -34,7 +34,7 @@ mod tests;
 
 pub use files::{find, joins, list};
 pub use run::{Ran, run};
-pub use spec::{Pipeline, parse_duration};
+pub use spec::Pipeline;
 
 /// What a stage reported: its `done`'s whole text and fields.
 type Outcome = Payload;

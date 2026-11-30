@@ -839,14 +839,6 @@ pub fn detect_kind(argv: &[String]) -> Option<&'static str> {
     clis::detect(argv).map(|c| c.kind())
 }
 
-/// `argv` as one word for a shell: `'it'\''s'`.
-pub fn quote(word: &str) -> String {
-    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
-        return word.to_string();
-    }
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,13 +873,5 @@ mod tests {
     fn a_resume_that_fails_continues_instead() {
         assert_eq!(continue_argv(&v(&["claude", "--resume", "abc", "--model", "opus"])), Some(v(&["claude", "--continue", "--model", "opus"])));
         assert_eq!(continue_argv(&v(&["claude", "--continue"])), None, "nothing else to try");
-    }
-
-    #[test]
-    fn quotes_for_any_shell() {
-        assert_eq!(quote("claude"), "claude");
-        assert_eq!(quote("--model=opus"), "--model=opus");
-        assert_eq!(quote("fix it's tests"), r"'fix it'\''s tests'");
-        assert_eq!(quote(""), "''");
     }
 }

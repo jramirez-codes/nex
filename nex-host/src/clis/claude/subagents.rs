@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::proto::{Claude, SubAgent};
 use crate::subagents::{CACHE_MAX, Cached, DONE_FOR_MS, STALE_MS, cached, clean, ms, valid_sub_id};
+use crate::util::Locked;
 
 #[derive(Default)]
 struct Cache {
@@ -19,7 +20,7 @@ struct Cache {
 
 fn cache() -> MutexGuard<'static, Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let mut c = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = CACHE.get_or_init(Default::default).locked();
     if c.meta.len() > CACHE_MAX {
         *c = Cache::default();
     }

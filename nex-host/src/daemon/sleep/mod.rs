@@ -40,24 +40,12 @@ const SLEEP_AFTER: Duration = Duration::from_secs(10 * 60);
 /// [`SLEEP_AFTER`], or `$NEX_HOST_SLEEP_AFTER` (`0`: never).
 pub(super) fn after() -> Duration {
     match std::env::var("NEX_HOST_SLEEP_AFTER") {
-        Ok(s) => parse_after(&s).unwrap_or_else(|| {
+        Ok(s) => crate::util::parse_duration(&s).unwrap_or_else(|| {
             log(&format!("NEX_HOST_SLEEP_AFTER={s}? (seconds, or 30s, 10m, 1h): sleeping after {}m", SLEEP_AFTER.as_secs() / 60));
             SLEEP_AFTER
         }),
         Err(_) => SLEEP_AFTER,
     }
-}
-
-/// `600`, `600s`, `10m` or `1h`.
-fn parse_after(s: &str) -> Option<Duration> {
-    let s = s.trim();
-    let (n, unit) = match s.char_indices().last()? {
-        (i, 's') => (&s[..i], 1),
-        (i, 'm') => (&s[..i], 60),
-        (i, 'h') => (&s[..i], 3600),
-        _ => (s, 1),
-    };
-    n.trim().parse::<u64>().ok()?.checked_mul(unit).map(Duration::from_secs)
 }
 
 /// Whether `a` is ever put to sleep: it runs a CLI that can resume its conversation with

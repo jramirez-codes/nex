@@ -4,7 +4,6 @@
 //! - rollouts.rs    its threads' rollout files: the sub-agents a thread spawned
 //! - transcript.rs  a rollout, for a sub-agent's tab
 
-use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
 use crate::clis::{AgentCli, Manual, Running};
@@ -57,7 +56,7 @@ impl AgentCli for Codex {
 
     /// The thread's name, else its role, from the rollout's first line.
     fn transcript_title(&self, path: &Path) -> Option<String> {
-        let head = std::fs::File::open(path).ok().and_then(|f| io::BufReader::new(f).lines().next()?.ok())?;
+        let head = crate::util::read_first_line(path, 256 * 1024)?;
         let h = rollouts::parse_head(&head)?;
         h.name.or(h.role)
     }

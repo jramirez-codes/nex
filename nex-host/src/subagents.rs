@@ -59,15 +59,6 @@ pub(crate) fn valid_sub_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The first line of the file at `path` (reading at most 256 KiB).
-pub(crate) fn first_line(path: &Path) -> Option<String> {
-    use std::io::{BufRead, Read};
-    let f = std::fs::File::open(path).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(f.take(256 * 1024)).read_line(&mut line).ok()?;
-    Some(line)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use nex_host::clis::{self, AgentCli, Manual};
 
 use crate::shim::{with_marked, without_marked};
+use crate::util::home;
 
 /// The manual. Short on purpose: it's read into an agent's context.
 pub const MANUAL: &str = r#"# nex-host: working with other agents
@@ -64,10 +65,6 @@ If spawn or send times out, check `nex-host ls` before trying again: it may have
 
 const BEGIN: &str = "<!-- >>> nex-host >>> -->";
 const END: &str = "<!-- <<< nex-host <<< -->";
-
-fn home() -> io::Result<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("$HOME is unset"))
-}
 
 /// The CLI's home folder for its manual: its variable when set at all (unlike
 /// [`AgentCli::home`], a relative one counts too), else its folder in `$HOME`.

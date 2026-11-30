@@ -96,7 +96,7 @@ impl Pipeline {
         if self.stages[0].parallel {
             return Err(format!("{}: the first stage has nothing to run alongside", self.stages[0].name));
         }
-        if self.timeout.as_deref().is_some_and(|t| parse_duration(t).is_none()) {
+        if self.timeout.as_deref().is_some_and(|t| crate::util::parse_duration(t).is_none()) {
             return Err("timeout: like 90m, 2h or 600s".into());
         }
         let mut seen: Vec<&str> = Vec::new();
@@ -156,7 +156,7 @@ impl Pipeline {
     }
 
     pub(super) fn stage_timeout(&self) -> Duration {
-        self.timeout.as_deref().and_then(parse_duration).unwrap_or(STAGE_TIMEOUT)
+        self.timeout.as_deref().and_then(crate::util::parse_duration).unwrap_or(STAGE_TIMEOUT)
     }
 }
 
@@ -231,21 +231,6 @@ pub(super) fn after(p: &Pipeline, g: usize, results: &HashMap<String, Outcome>, 
         }
     }
     if g + 1 < groups.len() { Next::Run(g + 1, None) } else { Next::Finished }
-}
-
-/// `90m`, `2h`, `30s`, `500ms`, or seconds.
-pub fn parse_duration(s: &str) -> Option<Duration> {
-    let s = s.trim();
-    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let (n, unit) = s.split_at(split);
-    let n: u64 = n.parse().ok()?;
-    Some(match unit.trim() {
-        "" | "s" => Duration::from_secs(n),
-        "ms" => Duration::from_millis(n),
-        "m" => Duration::from_secs(n * 60),
-        "h" => Duration::from_secs(n * 3600),
-        _ => return None,
-    })
 }
 
 /// An `each` stage's task with `{from}`, `{report}`, `{pr}`, `{files}` and `{merged}` filled in.

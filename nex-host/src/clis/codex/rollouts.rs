@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::proto::SubAgent;
-use crate::subagents::{CACHE_MAX, Cached, DONE_FOR_MS, STALE_MS, cached, clean, first_line, ms, valid_sub_id};
+use crate::subagents::{CACHE_MAX, Cached, DONE_FOR_MS, STALE_MS, cached, clean, ms, valid_sub_id};
+use crate::util::{Locked, read_first_line};
 
 #[derive(Default)]
 struct Cache {
@@ -16,7 +17,7 @@ struct Cache {
 
 fn cache() -> MutexGuard<'static, Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let mut c = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = CACHE.get_or_init(Default::default).locked();
     if c.heads.len() > CACHE_MAX {
         *c = Cache::default();
     }
@@ -37,7 +38,7 @@ pub fn rollout(home: &Path, id: &str) -> Option<PathBuf> {
     rollouts.sort();
     rollouts.reverse();
     let named = rollouts.iter().find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&format!("-{id}.jsonl"))));
-    named.cloned().or_else(|| rollouts.into_iter().find(|p| first_line(p).and_then(|l| parse_head(&l)).is_some_and(|h| h.id == id)))
+    named.cloned().or_else(|| rollouts.into_iter().find(|p| read_first_line(p, 256 * 1024).and_then(|l| parse_head(&l)).is_some_and(|h| h.id == id)))
 }
 
 /// What a rollout's first line (`session_meta`) says.
@@ -123,7 +124,7 @@ pub fn list(home: &Path, pid: u32, cwd: &str, now: u64) -> Vec<SubAgent> {
             // The first line never changes once written: read it once.
             let head = match cache.heads.get(&p) {
                 Some(c) if c.value.is_some() => c.value.clone(),
-                _ => cached(&mut cache.heads, &p, mtime, |p| parse_head(&first_line(p)?)),
+                _ => cached(&mut cache.heads, &p, mtime, |p| parse_head(&read_first_line(p, 256 * 1024)?)),
             };
             if let Some(h) = head {
                 recent.push((p, mtime, h));
@@ -133,7 +134,7 @@ pub fn list(home: &Path, pid: u32, cwd: &str, now: u64) -> Vec<SubAgent> {
     let open = open_rollout(pid);
     let me = match open.as_ref().and_then(|o| recent.iter().find(|(p, _, _)| p == o)) {
         Some((_, _, h)) => h.id.clone(),
-        None if open.is_some() => match open.as_deref().and_then(first_line).and_then(|l| parse_head(&l)) {
+        None if open.is_some() => match open.as_deref().and_then(|p| read_first_line(p, 256 * 1024)).and_then(|l| parse_head(&l)) {
             Some(h) => h.id,
             None => return Vec::new(),
         },
