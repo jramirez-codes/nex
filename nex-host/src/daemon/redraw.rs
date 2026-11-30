@@ -7,7 +7,7 @@
 //! what an agent's end is reported with.
 
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
@@ -188,32 +188,60 @@ fn blank(cell: &Cell) -> bool {
 /// The last `lines` lines of `term` (scrollback included) as plain text, wrapped lines joined
 /// and trailing blank lines left off.
 pub fn screen_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
+    if lines == 0 {
+        return String::new();
+    }
     let grid = term.grid();
     let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
+    // Bottom-up, so a long scrollback costs nothing beyond the lines asked for.
     let mut out: Vec<String> = Vec::new();
-    let mut joining = false;
-    for line in -history..screen {
-        let row = &grid[Line(line)];
-        let mut s = String::new();
-        for c in 0..cols {
-            let cell = &row[Column(c)];
-            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                s.push(cell.c);
+    // The rows of the logical line being gathered, last row first.
+    let mut rows: Vec<String> = Vec::new();
+    for line in (-history..screen).rev() {
+        let (s, wraps) = row_text(&grid[Line(line)], cols);
+        // A row that doesn't wrap ends its own logical line, so the one below is complete.
+        if !wraps && !rows.is_empty() {
+            take_line(&mut rows, &mut out);
+            if out.len() == lines {
+                break;
             }
         }
-        let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let s = if wraps { s } else { s.trim_end().to_string() };
-        match out.last_mut() {
-            Some(last) if joining => last.push_str(&s),
-            _ => out.push(s),
+        rows.push(s);
+    }
+    // The top row of history starts a line even if it continued one that has scrolled out.
+    if out.len() < lines && !rows.is_empty() {
+        take_line(&mut rows, &mut out);
+    }
+    out.reverse();
+    out.join("\n")
+}
+
+/// A row as text, and whether it wraps into the next; only a row that doesn't loses its
+/// trailing spaces.
+fn row_text(row: &Row<Cell>, cols: usize) -> (String, bool) {
+    let mut s = String::new();
+    for c in 0..cols {
+        let cell = &row[Column(c)];
+        if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            s.push(cell.c);
         }
-        joining = wraps;
     }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
+    let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    if !wraps {
+        s.truncate(s.trim_end().len());
     }
-    let from = out.len().saturating_sub(lines);
-    out[from..].join("\n")
+    (s, wraps)
+}
+
+/// Join `rows` (last row first) into a line and add it to `out` (last line first), unless it
+/// is part of the blank end of the text.
+fn take_line(rows: &mut Vec<String>, out: &mut Vec<String>) {
+    rows.reverse();
+    let line = rows.concat();
+    rows.clear();
+    if !out.is_empty() || !line.trim().is_empty() {
+        out.push(line);
+    }
 }
 
 #[cfg(test)]
@@ -274,5 +302,128 @@ mod tests {
         let (_, b) = replay(20, 4, "shell\r\n\x1b[?1049h\x1b[2;3Hmenu");
         assert!(b.mode().contains(TermMode::ALT_SCREEN));
         assert_eq!(b.grid()[Line(1)][Column(2)].c, 'm');
+    }
+
+    fn term_with_history(cols: usize, rows: usize, history: usize, input: &str) -> Term<VoidListener> {
+        let config = term::Config { scrolling_history: history, ..Default::default() };
+        let mut t = Term::new(config, &TermSize::new(cols, rows), VoidListener);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, input.as_bytes());
+        t
+    }
+
+    /// The top-down `screen_text` that built the whole scrollback: what the output must equal.
+    fn screen_text_reference<T: EventListener>(term: &Term<T>, lines: usize) -> String {
+        let grid = term.grid();
+        let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
+        let mut out: Vec<String> = Vec::new();
+        let mut joining = false;
+        for line in -history..screen {
+            let row = &grid[Line(line)];
+            let mut s = String::new();
+            for c in 0..cols {
+                let cell = &row[Column(c)];
+                if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    s.push(cell.c);
+                }
+            }
+            let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            let s = if wraps { s } else { s.trim_end().to_string() };
+            match out.last_mut() {
+                Some(last) if joining => last.push_str(&s),
+                _ => out.push(s),
+            }
+            joining = wraps;
+        }
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+        let from = out.len().saturating_sub(lines);
+        out[from..].join("\n")
+    }
+
+    fn assert_same_text(t: &Term<VoidListener>) {
+        let all = t.grid().history_size() + t.grid().screen_lines();
+        for lines in (0..=all + 2).chain([usize::MAX]) {
+            assert_eq!(screen_text(t, lines), screen_text_reference(t, lines), "lines = {lines}");
+        }
+    }
+
+    fn wraps(t: &Term<VoidListener>, line: i32) -> bool {
+        t.grid()[Line(line)][Column(t.grid().columns() - 1)].flags.contains(Flags::WRAPLINE)
+    }
+
+    #[test]
+    fn screen_text_matches_the_reference() {
+        let long = "abcdefghijklmnopqrstuvwxy";
+        let inputs = [
+            String::new(),
+            "one".into(),
+            "one\r\ntwo\r\nthree".into(),
+            "one\r\ntwo\r\n\r\n\r\n".into(),
+            "\r\n\r\none\r\n\r\n\r\ntwo\r\n   \r\nthree".into(),
+            "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n".into(),
+            // Over two rows and over three.
+            "abcdefghijklmno\r\nshort".into(),
+            format!("{long}\r\nshort\r\n{long}"),
+            // Spaces at the wrap point stay.
+            "abc       def\r\nx".into(),
+            // A wrapped line whose later rows are blank, and a wholly blank wrapped one.
+            format!("a{}\r\n", " ".repeat(25)),
+            format!("top\r\n{}", " ".repeat(25)),
+            "日本語日本語日本語\r\nx日本語日本語".into(),
+        ];
+        for input in &inputs {
+            for cols in [5, 10, 80] {
+                assert_same_text(&term(cols, 4, input));
+                for history in [0, 1, 3] {
+                    assert_same_text(&term_with_history(cols, 4, history, input));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_text_skips_the_spacer_before_a_wrapped_wide_character() {
+        let t = term(5, 4, "日本語");
+        assert!(t.grid()[Line(0)][Column(4)].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+        assert_eq!(screen_text(&t, 1), "日本語");
+        assert_same_text(&t);
+    }
+
+    #[test]
+    fn screen_text_joins_a_line_across_history_and_screen() {
+        let t = term(10, 4, &format!("{}\r\nb\r\nc\r\nd", "a".repeat(15)));
+        assert!(t.grid().history_size() > 0 && wraps(&t, -1));
+        assert_eq!(screen_text(&t, 4), format!("{}\nb\nc\nd", "a".repeat(15)));
+        assert_same_text(&t);
+    }
+
+    #[test]
+    fn screen_text_with_scrollback_longer_than_the_screen() {
+        let input: String = (0..200).map(|i| format!("line {i}\r\n")).collect();
+        let t = term(20, 10, &input);
+        assert!(t.grid().history_size() > 10);
+        assert_eq!(screen_text(&t, 3), "line 197\nline 198\nline 199");
+        assert_same_text(&t);
+    }
+
+    #[test]
+    fn screen_text_when_full_history_starts_mid_line() {
+        let input = format!("{}\r\nb\r\nc\r\nd", "a".repeat(35));
+        let t = term_with_history(10, 4, 2, &input);
+        // The line's first rows have scrolled out: the top row kept is a continuation.
+        assert!(t.grid().history_size() == 2 && wraps(&t, -2));
+        assert_eq!(screen_text(&t, 100), format!("{}\nb\nc\nd", "a".repeat(25)));
+        assert_same_text(&t);
+    }
+
+    #[test]
+    fn screen_text_takes_the_end_of_a_long_scrollback() {
+        let input: String = (0..10_100).map(|i| format!("line {i}\r\n")).collect();
+        let t = term(120, 40, &input);
+        assert_eq!(t.grid().history_size(), 10_000);
+        let want: Vec<String> = (10_060..10_100).map(|i| format!("line {i}")).collect();
+        assert_eq!(screen_text(&t, 40), want.join("\n"));
     }
 }
