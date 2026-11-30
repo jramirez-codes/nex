@@ -299,12 +299,13 @@ impl Store for SqliteStore {
     }
 
     fn files(&self, prefix: Option<&str>, offset: usize, limit: usize) -> Result<Vec<FileRecord>> {
-        let pattern = format!("{}%", like_escape(prefix.unwrap_or("")));
+        // Not LIKE: that is case-insensitive, and paths are not.
+        let prefix = prefix.unwrap_or("");
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {FILE_COLUMNS} FROM files WHERE path LIKE ?1 ESCAPE '\\'
+            "SELECT {FILE_COLUMNS} FROM files WHERE substr(path, 1, length(?1)) = ?1
                  ORDER BY path LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], file_from_row)?;
+        let rows = stmt.query_map(params![prefix, limit as i64, offset as i64], file_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -446,6 +447,8 @@ mod tests {
         assert_eq!(s.search_nodes("foo", None, 1, 1).unwrap().len(), 1);
         assert_eq!(s.files(Some("src/"), 0, 10).unwrap().len(), 1);
         assert_eq!(s.files(Some("lib/"), 0, 10).unwrap().len(), 0);
+        assert_eq!(s.files(Some("SRC/"), 0, 10).unwrap().len(), 0, "prefixes are case-sensitive");
+        assert_eq!(s.files(Some("src/a"), 0, 10).unwrap().len(), 1);
         assert_eq!(s.file("src/a.rs").unwrap().unwrap().hash, "h");
     }
 

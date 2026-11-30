@@ -155,3 +155,41 @@ fn the_default_root_is_the_git_work_tree_and_the_index_stays_out_of_git() {
     let status = git(&["status", "--porcelain", "--untracked-files=all"]);
     assert!(!status.contains(".nex-context"), "{status}");
 }
+
+#[test]
+fn serve_outside_any_repository_answers_but_refuses_tool_calls() {
+    let dir = fixture();
+    let db = dir.path().join("elsewhere.db");
+    // With or without --db: only --root (or a git work tree) says what the repository is.
+    for extra in [vec![], vec!["--db", db.to_str().unwrap()]] {
+        let mut child = Command::new(BIN)
+            .arg("serve")
+            .args(&extra)
+            .current_dir(dir.path())
+            // Outside any work tree even if the temporary directory sits inside one.
+            .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut call = |msg: Value| -> Value {
+            writeln!(stdin, "{msg}").unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        let init = call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+        assert_eq!(init["result"]["serverInfo"]["name"], "nex-context");
+        let refused = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "get_repo_outline", "arguments": {}}}));
+        assert_eq!(refused["result"]["isError"], true, "{extra:?}: {refused}");
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("not in a git work tree"), "{refused}");
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
+    assert!(!dir.path().join(".nex-context").exists(), "nothing is written outside a repository");
+    assert!(!db.exists(), "nor at --db");
+}

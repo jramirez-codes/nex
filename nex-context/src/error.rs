@@ -18,10 +18,10 @@ pub enum Error {
     /// Bad tool or CLI arguments.
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
-    /// A file changed (or went) since it was indexed, so its spans can't be trusted. The MCP
-    /// dispatcher updates the file and runs the call again.
-    #[error("{file} changed since it was indexed")]
-    Stale { file: String },
+    /// Files that changed, went, or appeared since they were indexed, so what the index says
+    /// about them can't be trusted. The MCP dispatcher updates them and runs the call again.
+    #[error("changed since indexed: {}", files.join(", "))]
+    Stale { files: Vec<String> },
     #[error("not found: {0}")]
     NotFound(String),
     /// The index was written by a different schema version.
