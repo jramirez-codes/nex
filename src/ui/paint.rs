@@ -1,9 +1,11 @@
 //! Painting primitives for the macOS / iOS-style chrome: the segmented tab track, glass
 //! pills, pane cards, bold UI font and text that fades out instead of clipping.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use egui::epaint::Shadow;
-use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 pub const UI_BOLD: &str = "ui-bold";
 
@@ -75,36 +77,276 @@ pub fn card_edge(p: &Painter, r: Rect, radius: u8, focus: f32, accent: Option<Co
 /// A one-line caption centered in `r` (under a sidebar icon). Too long to fit, it starts at
 /// the left edge and fades out at the right, like [`faded_text`].
 pub fn caption(p: &Painter, r: Rect, text: &str, font: FontId, color: Color32) {
-    let w = p.layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
-    let left = if w <= r.width() { r.center().x - w / 2.0 } else { r.left() };
-    faded_text(p, Pos2::new(left, r.center().y), text, font, color, r.width(), 14.0);
+    let galley = p.layout_no_wrap(text.to_owned(), font, color);
+    let size = galley.size();
+    let left = if size.x <= r.width() { r.center().x - size.x / 2.0 } else { r.left() };
+    paint_faded(p, Pos2::new(left, r.center().y - size.y / 2.0), galley, color, r.width(), 14.0);
 }
 
 /// Draw single-line text vertically centered at `left_center`, fading the characters out over
 /// the last `fade` points before `max_width` instead of hard-clipping them.
 pub fn faded_text(p: &Painter, left_center: Pos2, text: &str, font: FontId, color: Color32, max_width: f32, fade: f32) {
-    let galley = p.layout_no_wrap(text.to_owned(), font.clone(), color);
-    let h = galley.size().y;
-    let pos = left_center - Vec2::new(0.0, h / 2.0);
+    let galley = p.layout_no_wrap(text.to_owned(), font, color);
+    let pos = left_center - Vec2::new(0.0, galley.size().y / 2.0);
+    paint_faded(p, pos, galley, color, max_width, fade);
+}
+
+/// Paint a laid-out single-line galley with its top left at `pos`. If it is wider than
+/// `max_width`, a copy is painted whose glyphs fade out by their vertex colors over the last
+/// `fade` points; glyphs centered past the edge become fully transparent.
+fn paint_faded(p: &Painter, pos: Pos2, galley: Arc<Galley>, color: Color32, max_width: f32, fade: f32) {
     if galley.size().x <= max_width {
         p.galley(pos, galley, color);
         return;
     }
-    let mut job = LayoutJob::default();
-    if let Some(row) = galley.rows.first() {
-        for g in &row.row.glyphs {
-            let center = g.pos.x + g.advance_width / 2.0;
-            if center > max_width {
-                break;
-            }
+    let cache = fade_cache(p.ctx());
+    let pass = p.ctx().cumulative_pass_nr();
+    let faded = cache.lock().unwrap_or_else(|e| e.into_inner()).get(galley, max_width, fade, pass);
+    p.galley(pos, faded, color);
+}
+
+/// The context's [`FadeCache`].
+fn fade_cache(ctx: &egui::Context) -> Arc<Mutex<FadeCache>> {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<FadeCache>>>(egui::Id::new("paint::faded_text")).clone())
+}
+
+/// What a faded galley depends on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FadeKey {
+    /// The address of the laid-out galley. egui's galley cache returns the same one while the
+    /// text, font and color stay and the fonts don't change.
+    source: usize,
+    /// The bits of the width.
+    max_width: u32,
+    /// The bits of the fade length.
+    fade: u32,
+}
+
+/// Faded galleys kept across frames, so painting the same text again costs a lookup.
+#[derive(Default)]
+struct FadeCache {
+    /// The source galley (kept so its address can't be reused), the faded galley and the pass
+    /// number that last used it.
+    entries: HashMap<FadeKey, (Arc<Galley>, Arc<Galley>, u64)>,
+    /// The pass number of the latest lookup.
+    pass: u64,
+}
+
+impl FadeCache {
+    /// The faded copy of `source` for pass number `now`. The first lookup of a pass drops the
+    /// entries that the previous pass didn't use, like egui's own galley cache.
+    fn get(&mut self, source: Arc<Galley>, max_width: f32, fade: f32, now: u64) -> Arc<Galley> {
+        if self.pass != now {
+            self.entries.retain(|_, (_, _, last)| *last + 1 >= now);
+            self.pass = now;
+        }
+        let key = FadeKey { source: Arc::as_ptr(&source) as usize, max_width: max_width.to_bits(), fade: fade.to_bits() };
+        let (_, faded, last) = self.entries.entry(key).or_insert_with(|| {
+            let faded = Arc::new(fade_galley(&source, max_width, fade));
+            (source, faded, now)
+        });
+        *last = now;
+        faded.clone()
+    }
+}
+
+/// A copy of `galley` with each glyph's alpha set by where the center of its advance falls.
+fn fade_galley(galley: &Galley, max_width: f32, fade: f32) -> Galley {
+    let mut faded = galley.clone();
+    for placed in &mut faded.rows {
+        let row_x = placed.pos.x;
+        let row = Arc::make_mut(&mut placed.row);
+        let range = row.visuals.glyph_vertex_range.clone();
+        // Each glyph with ink has four consecutive vertices, in glyph order.
+        let inked = row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing());
+        for (g, quad) in inked.zip(row.visuals.mesh.vertices[range].chunks_exact_mut(4)) {
+            let center = row_x + g.pos.x + g.advance_width / 2.0;
             let alpha = ((max_width - center) / fade).clamp(0.0, 1.0);
-            job.append(
-                &g.chr.to_string(),
-                0.0,
-                TextFormat { font_id: font.clone(), color: color.gamma_multiply(alpha * alpha), ..Default::default() },
-            );
+            for v in quad {
+                v.color = v.color.gamma_multiply(alpha * alpha);
+            }
         }
     }
-    let faded = p.layout_job(job);
-    p.galley(pos, faded, color);
+    faded
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use egui::text::{LayoutJob, TextFormat};
+    use egui::{Context, LayerId, Shape};
+
+    use super::*;
+
+    const LONG: &str = "a rather long tab title that cannot possibly fit";
+
+    /// Run `paint` in a headless frame and return the galleys of the shapes it painted.
+    fn painted(paint: impl Fn(&Painter)) -> Vec<Arc<Galley>> {
+        let ctx = Context::default();
+        let mut galleys = Vec::new();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let layer = LayerId::background();
+            paint(&ctx.layer_painter(layer));
+            let shapes: Vec<_> = ctx.graphics_mut(|g| std::mem::take(g.entry(layer))).all_entries().cloned().collect();
+            galleys = shapes
+                .into_iter()
+                .map(|s| match s.shape {
+                    Shape::Text(text) => text.galley,
+                    other => panic!("not a text shape: {other:?}"),
+                })
+                .collect();
+        });
+        galleys
+    }
+
+    fn paint_one(text: &str, max_width: f32, fade: f32) -> Arc<Galley> {
+        let mut galleys = painted(|p| faded_text(p, Pos2::new(0.0, 10.0), text, FontId::proportional(13.0), Color32::WHITE, max_width, fade));
+        assert_eq!(galleys.len(), 1);
+        galleys.remove(0)
+    }
+
+    /// The center x and alpha of every glyph quad, left to right.
+    fn quads(galley: &Galley) -> Vec<(f32, u8)> {
+        let mut out = Vec::new();
+        for placed in &galley.rows {
+            let visuals = &placed.row.visuals;
+            for quad in visuals.mesh.vertices[visuals.glyph_vertex_range.clone()].chunks_exact(4) {
+                assert!(quad.iter().all(|v| v.color == quad[0].color));
+                let min = quad.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+                let max = quad.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+                out.push((placed.pos.x + (min + max) / 2.0, quad[0].color.a()));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn short_text_is_drawn_as_is() {
+        let galley = paint_one("short", 500.0, 20.0);
+        let vertices: Vec<_> = galley.rows.iter().flat_map(|r| &r.row.visuals.mesh.vertices).collect();
+        assert!(!vertices.is_empty());
+        assert!(vertices.iter().all(|v| v.color == Color32::WHITE));
+    }
+
+    #[test]
+    fn long_text_fades_toward_the_edge() {
+        let quads = quads(&paint_one(LONG, 60.0, 20.0));
+        assert!(quads.windows(2).all(|w| w[0].1 >= w[1].1), "{quads:?}");
+        assert_eq!(quads[0].1, 255);
+        assert!(quads.iter().any(|q| q.0 > 60.0));
+        assert!(quads.iter().filter(|q| q.0 > 60.0).all(|q| q.1 == 0), "{quads:?}");
+        assert!(quads.iter().any(|q| q.1 > 0 && q.1 < 255), "{quads:?}");
+    }
+
+    #[test]
+    fn fade_matches_the_old_per_glyph_curve() {
+        let (max_width, fade) = (120.0, 40.0);
+        let galley = paint_one(LONG, max_width, fade);
+        // Whitespace has no quad, so pair the quads with the glyphs that have one.
+        let glyphs = galley.rows[0].row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing());
+        let quads = quads(&galley);
+        assert_eq!(quads.len(), glyphs.clone().count());
+        for (g, (_, got)) in glyphs.zip(quads) {
+            let alpha = ((max_width - (g.pos.x + g.advance_width / 2.0)) / fade).clamp(0.0, 1.0);
+            let want = Color32::WHITE.gamma_multiply(alpha * alpha).a();
+            assert!(got.abs_diff(want) <= 1, "{:?}: got {got}, want {want}", g.chr);
+        }
+    }
+
+    /// Run one pass of `ctx` that paints `text`, faded, and return the painted galley.
+    fn paint_pass(ctx: &Context, text: &str) -> Arc<Galley> {
+        let mut galley = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            let layer = LayerId::background();
+            faded_text(&ctx.layer_painter(layer), Pos2::ZERO, text, FontId::proportional(13.0), Color32::WHITE, 60.0, 20.0);
+            galley = ctx.graphics_mut(|g| std::mem::take(g.entry(layer))).all_entries().find_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.clone()),
+                _ => None,
+            });
+        });
+        galley.expect("a text shape")
+    }
+
+    #[test]
+    fn faded_galley_is_reused_across_frames() {
+        let ctx = Context::default();
+        let first = paint_pass(&ctx, LONG);
+        let second = paint_pass(&ctx, LONG);
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn fade_cache_forgets_unused_text() {
+        let ctx = Context::default();
+        paint_pass(&ctx, LONG);
+        paint_pass(&ctx, "another title that is also too long to fit");
+        let b = paint_pass(&ctx, "another title that is also too long to fit");
+        let cache = fade_cache(&ctx);
+        let cache = cache.lock().unwrap();
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.values().all(|(_, faded, _)| Arc::ptr_eq(faded, &b)));
+    }
+
+    /// `faded_text` as it was: a second layout job with one section per glyph.
+    fn faded_text_old(p: &Painter, left_center: Pos2, text: &str, font: FontId, color: Color32, max_width: f32, fade: f32) {
+        let galley = p.layout_no_wrap(text.to_owned(), font.clone(), color);
+        let h = galley.size().y;
+        let pos = left_center - Vec2::new(0.0, h / 2.0);
+        if galley.size().x <= max_width {
+            p.galley(pos, galley, color);
+            return;
+        }
+        let mut job = LayoutJob::default();
+        if let Some(row) = galley.rows.first() {
+            for g in &row.row.glyphs {
+                let center = g.pos.x + g.advance_width / 2.0;
+                if center > max_width {
+                    break;
+                }
+                let alpha = ((max_width - center) / fade).clamp(0.0, 1.0);
+                job.append(
+                    &g.chr.to_string(),
+                    0.0,
+                    TextFormat { font_id: font.clone(), color: color.gamma_multiply(alpha * alpha), ..Default::default() },
+                );
+            }
+        }
+        let faded = p.layout_job(job);
+        p.galley(pos, faded, color);
+    }
+
+    /// Times a faded label, old against new: the same width every call, and a width that
+    /// changes every call.
+    /// Run with `cargo test --release -p nex faded_text_measure -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn faded_text_measure() {
+        const PASSES: u32 = 200;
+        const CALLS: u32 = 50;
+        let title = "nex — ~/Documents/projects/terminal: cargo test --workspace";
+        let title = format!("{title:<60.60}");
+        let same: fn(u32) -> f32 = |_| 120.0;
+        let changing: fn(u32) -> f32 = |i| 120.0 + (i % 64) as f32 * 0.5;
+        for (case, width) in [("same width", same), ("changing width", changing)] {
+            for (name, paint) in [("old", faded_text_old as fn(&_, _, &_, _, _, _, _)), ("new", faded_text)] {
+                let ctx = Context::default();
+                let mut spent = Duration::ZERO;
+                // The first pass warms up the fonts and is not timed.
+                for pass in 0..=PASSES {
+                    let _ = ctx.run(Default::default(), |ctx| {
+                        let p = ctx.layer_painter(LayerId::background());
+                        let start = Instant::now();
+                        for i in 0..CALLS {
+                            paint(&p, Pos2::ZERO, &title, FontId::proportional(13.0), Color32::WHITE, width(pass * CALLS + i), 20.0);
+                        }
+                        if pass > 0 {
+                            spent += start.elapsed();
+                        }
+                    });
+                }
+                println!("{case}, {name}: {:.2} µs per call", spent.as_secs_f64() * 1e6 / f64::from(PASSES * CALLS));
+            }
+        }
+    }
 }

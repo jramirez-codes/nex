@@ -104,6 +104,8 @@ pub struct App {
     /// Every agent running in a pane and what it's doing, as of the last process poll; what
     /// Agents panes and the title bar's Agents label show.
     agent_tracker: agents::model::Tracker,
+    /// The files of agents in this machine's panes, read off the UI thread (see `track_agents`).
+    local_reads: workspace::agents::LocalReads,
     /// Which agent changes get a system notification (`system-notifications`).
     agent_notifier: agents::notify::Notifier,
     /// The home tab, outside `tabs`: the Files tab (the title-bar directory label is its
@@ -207,6 +209,7 @@ impl App {
             glyphs: GlyphCache::default(),
             switch: TabSwitch::default(),
             agent_tracker: agents::model::Tracker::default(),
+            local_reads: workspace::agents::LocalReads::new(ctx.clone()),
             agent_notifier: agents::notify::Notifier::default(),
             home_tab: None,
             home_active: false,
@@ -538,6 +541,12 @@ impl App {
             self.agent_notifier = agents::notify::Notifier::default();
             return;
         }
+        // What's so the first time it sees the list isn't news: wait until the agents' files
+        // have been read, or an agent already asking you something would read as idle first
+        // and then seem to start asking.
+        if !self.agent_notifier.started() && !self.local_reads.caught_up() {
+            return;
+        }
         let looking = agents::notify::Looking { focused, agents_tab: self.home_active && !self.home_is_files(), pane };
         let list = self.agent_tracker.agents();
         for note in self.agent_notifier.update(list, list.generation(), looking) {
@@ -597,11 +606,14 @@ impl App {
     /// Every so often: refresh process names / cwds, re-read stale file listings, and reload
     /// the config if its file changed. Agents on ssh hosts are caught up with as soon as their
     /// watch hears something: that wakes the window, and waiting for the next poll would add
-    /// up to a second.
+    /// up to a second; the same goes for the local agents' files once their job answers.
     fn poll_background(&mut self) {
         if self.timers.last_proc_poll.elapsed() <= PROCESS_POLL_INTERVAL {
+            let answered = self.local_reads.take_answer();
             if self.ssh.remote_hosts.take_heard() {
                 self.track_agents();
+            } else if answered {
+                self.retrack_agents();
             }
             return;
         }

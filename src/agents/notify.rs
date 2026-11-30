@@ -77,6 +77,11 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// Whether it has seen the list yet: what's so the first time isn't news.
+    pub fn started(&self) -> bool {
+        self.generation.is_some()
+    }
+
     /// The notifications for `agents` (the list with `generation`) since the last call.
     /// Cheap when the list hasn't changed.
     pub fn update(&mut self, agents: &[Arc<Agent>], generation: u64, looking: Looking) -> Vec<Note> {

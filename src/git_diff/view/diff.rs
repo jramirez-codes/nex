@@ -1,6 +1,7 @@
 //! The Changes pane's diff column: the selected file's header and its hunks, syntax
 //! colored.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use egui::epaint::CornerRadius;
@@ -36,7 +37,7 @@ impl GitDiff {
         if let Some(arc) = &diff
             && let Ok(d) = arc.as_ref()
         {
-            self.diff_body(f, p, view, d, Arc::as_ptr(arc) as usize);
+            self.diff_body(f, p, view, d, Arc::as_ptr(arc) as usize, self.diff_gen);
         } else {
             self.view.hunk_tops.clear();
             match diff.as_deref() {
@@ -120,8 +121,8 @@ impl GitDiff {
     }
 
     /// Hunk cards, only the visible lines laid out.
-    /// `key` identifies the diff, to remember its widest line.
-    fn diff_body(&mut self, f: &Frame, p: &Painter, view: Rect, d: &FileDiff, key: usize) {
+    /// `key` identifies the diff, to remember its widest line; `diff_gen` to keep its lines.
+    fn diff_body(&mut self, f: &Frame, p: &Painter, view: Rect, d: &FileDiff, key: usize, diff_gen: u64) {
         let c = f.c;
         let ui = f.ui;
         let fade = self.view.fade.value(ui.ctx(), 1.0);
@@ -136,16 +137,17 @@ impl GitDiff {
             message(&p, view, c, Glyph::File, "No Content Changes", "Only the file's mode or name changed.");
             return;
         }
+        self.view.lines.sync(diff_gen, d, f.code, c);
 
         let l = self.diff_layout(f, &p, view, d, key);
-        for (h, &top) in d.hunks.iter().zip(&l.tops) {
+        for (h_index, (h, &top)) in d.hunks.iter().zip(&l.tops).enumerate() {
             let card_top = l.origin + top;
             let card = Rect::from_min_max(Pos2::new(l.card_x0, card_top), Pos2::new(l.card_x1, card_top + l.card_height(h)));
             if card.bottom() < view.top() || card.top() > view.bottom() {
                 continue;
             }
             hunk_card(&p, card, h, c);
-            hunk_lines(&p, view, card, h, &l, c);
+            hunk_lines(&p, view, card, h, h_index, &mut self.view.lines, &l, c);
         }
         if d.truncated {
             let y = l.origin + l.content_h - 30.0;
@@ -281,8 +283,70 @@ impl DiffLayout {
     }
 }
 
-/// The lines of `h` that show in `view`, drawn in its `card`: tint, numbers, mark and code.
-fn hunk_lines(p: &Painter, view: Rect, card: Rect, h: &Hunk, l: &DiffLayout, c: &Theme) {
+/// The color an added or removed line is tinted with.
+fn line_tint(kind: LineKind, c: &Theme) -> Option<Color32> {
+    match kind {
+        LineKind::Added => Some(c.green),
+        LineKind::Removed => Some(c.red),
+        LineKind::Context => None,
+    }
+}
+
+/// Each diff line's code job and line-number strings, kept between frames: laid out from
+/// them every frame, rebuilt only for a new diff, code size or theme, or once a line's
+/// syntax colors come in or change.
+#[derive(Default)]
+pub(super) struct LineCache {
+    /// The generation of the diff the lines are of (`GitDiff::diff_gen`).
+    diff: u64,
+    size: f32,
+    /// The theme colors the jobs use.
+    colors: [Color32; 8],
+    /// Per hunk, per line; filled as lines come on screen.
+    hunks: Vec<Vec<Option<CachedLine>>>,
+}
+
+struct CachedLine {
+    /// `line.syntax` when built.
+    syntax: Vec<(Range<usize>, Token)>,
+    job: LayoutJob,
+    old_no: Option<String>,
+    new_no: Option<String>,
+}
+
+impl LineCache {
+    /// Forget everything unless it is for `diff` (of generation `diff_gen`), `size` and
+    /// `c`'s colors.
+    fn sync(&mut self, diff_gen: u64, diff: &FileDiff, size: f32, c: &Theme) {
+        let colors = [c.text, c.text_dim, c.green, c.red, c.yellow, c.blue, c.magenta, c.cyan];
+        if self.diff == diff_gen && self.size == size && self.colors == colors && self.hunks.len() == diff.hunks.len() {
+            return;
+        }
+        self.diff = diff_gen;
+        self.size = size;
+        self.colors = colors;
+        self.hunks = diff.hunks.iter().map(|h| std::iter::repeat_with(|| None).take(h.lines.len()).collect()).collect();
+    }
+
+    /// Line `k` of hunk `h` (`line`), built if missing or its colors changed since.
+    fn line(&mut self, h: usize, k: usize, line: &Line, font: &FontId, c: &Theme) -> &CachedLine {
+        let slot = &mut self.hunks[h][k];
+        if slot.as_ref().is_some_and(|l| l.syntax != line.syntax) {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| CachedLine {
+            syntax: line.syntax.clone(),
+            job: code_job(line, font, c, line_tint(line.kind, c), line.kind == LineKind::Removed),
+            old_no: line.old_no.map(|n| n.to_string()),
+            new_no: line.new_no.map(|n| n.to_string()),
+        })
+    }
+}
+
+/// The lines of `h` (hunk `h_index`) that show in `view`, drawn in its `card`: tint,
+/// numbers, mark and code.
+#[allow(clippy::too_many_arguments)]
+fn hunk_lines(p: &Painter, view: Rect, card: Rect, h: &Hunk, h_index: usize, cache: &mut LineCache, l: &DiffLayout, c: &Theme) {
     let inner = p.with_clip_rect(card.shrink(1.0).intersect(view));
     let lines_top = card.top() + HUNK_CAPTION_H;
     let first = (((view.top() - lines_top) / l.line_h).floor().max(0.0)) as usize;
@@ -294,10 +358,11 @@ fn hunk_lines(p: &Painter, view: Rect, card: Rect, h: &Hunk, l: &DiffLayout, c: 
     for (k, line) in h.lines.iter().enumerate().take(last).skip(first) {
         let ly = lines_top + k as f32 * l.line_h;
         let row = Rect::from_min_size(Pos2::new(card.left(), ly), Vec2::new(card.width(), l.line_h));
-        let (tint, mark) = match line.kind {
-            LineKind::Added => (Some(c.green), "+"),
-            LineKind::Removed => (Some(c.red), "−"),
-            LineKind::Context => (None, ""),
+        let tint = line_tint(line.kind, c);
+        let mark = match line.kind {
+            LineKind::Added => "+",
+            LineKind::Removed => "−",
+            LineKind::Context => "",
         };
         if let Some(t) = tint {
             inner.rect_filled(row, 0, t.gamma_multiply(0.11));
@@ -307,17 +372,18 @@ fn hunk_lines(p: &Painter, view: Rect, card: Rect, h: &Hunk, l: &DiffLayout, c: 
         }
         let cy = row.center().y;
         let num_color = tint.map_or(plain_numbers, |t| t.gamma_multiply(0.75));
-        for (n, col) in [(line.old_no, 0.0), (line.new_no, 1.0)] {
+        let cached = cache.line(h_index, k, line, &l.code, c);
+        for (n, col) in [(&cached.old_no, 0.0), (&cached.new_no, 1.0)] {
             if let Some(n) = n {
                 let right = card.left() + 6.0 + l.col_w * (col + 1.0) - 6.0;
                 // `text` makes the string itself: handing it one would only be copied again.
-                inner.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n, l.small.clone(), num_color);
+                inner.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n.as_str(), l.small.clone(), num_color);
             }
         }
         if let Some(t) = tint {
             inner.text(Pos2::new(l.code_x - 9.0, cy), Align2::CENTER_CENTER, mark, l.small.clone(), t.gamma_multiply(0.9));
         }
-        let galley = code_clip.layout_job(code_job(line, &l.code, c, tint, line.kind == LineKind::Removed));
+        let galley = code_clip.layout_job(cached.job.clone());
         let gy = cy - galley.size().y / 2.0;
         let end_x = l.code_x - l.sx + galley.size().x;
         code_clip.galley(Pos2::new(l.code_x - l.sx, gy), galley, c.text);
@@ -399,7 +465,6 @@ fn brighten(color: Color32) -> Color32 {
 /// One line of code in its syntax colors, with its changed words on a stronger tint.
 /// `dim` softens the colors (removed lines, so the new code reads first).
 fn code_job(line: &Line, font: &FontId, c: &Theme, tint: Option<Color32>, dim: bool) -> LayoutJob {
-    use std::ops::Range;
     let text = line.text.as_str();
     let ok = |r: &Range<usize>| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end);
     let emphasis: Vec<&Range<usize>> = line.emphasis.iter().filter(|r| ok(r)).collect();
@@ -491,5 +556,177 @@ mod tests {
                 (";", c.text, false),
             ]
         );
+    }
+
+    fn plain_line(text: &str) -> Line {
+        Line {
+            kind: LineKind::Context,
+            old_no: Some(1),
+            new_no: Some(1),
+            text: text.to_string(),
+            emphasis: Vec::new(),
+            syntax: Vec::new(),
+            no_newline: false,
+        }
+    }
+
+    fn one_hunk(lines: Vec<Line>) -> FileDiff {
+        let n = lines.len() as u32;
+        let hunk = Hunk { old_start: 1, old_len: n, new_start: 1, new_len: n, context: String::new(), lines, colored: false };
+        FileDiff { hunks: vec![hunk], ..Default::default() }
+    }
+
+    fn first_color(l: &CachedLine) -> Color32 {
+        l.job.sections[0].format.color
+    }
+
+    #[test]
+    fn line_cache_keeps_jobs_until_colors_arrive() {
+        let d = one_hunk(vec![plain_line("let a = 1;"), plain_line("let b = 2;")]);
+        let (c, font) = (theme(), mono(12.0));
+        let mut cache = LineCache::default();
+        cache.sync(1, &d, 12.0, &c);
+        assert_eq!(first_color(cache.line(0, 0, &d.hunks[0].lines[0], &font, &c)), c.text);
+
+        let mut colored = d.hunks[0].lines[0].clone();
+        colored.syntax = vec![(0..3, Token::Keyword)];
+        let built = cache.line(0, 0, &colored, &font, &c);
+        assert_eq!(first_color(built), c.magenta);
+        let sections = built.job.sections.clone();
+        assert_eq!(cache.line(0, 0, &colored, &font, &c).job.sections, sections);
+
+        // As many tokens, but another one: rebuilt too.
+        colored.syntax = vec![(0..3, Token::String)];
+        assert_eq!(first_color(cache.line(0, 0, &colored, &font, &c)), c.green);
+    }
+
+    #[test]
+    fn line_cache_resets_for_another_diff_size_or_theme() {
+        let d = one_hunk(vec![Line { kind: LineKind::Added, ..plain_line("let a = 1;") }]);
+        let (c, font) = (theme(), mono(12.0));
+        let line = &d.hunks[0].lines[0];
+        let mut cache = LineCache::default();
+        let fill = |cache: &mut LineCache| {
+            cache.sync(1, &d, 12.0, &c);
+            cache.line(0, 0, line, &font, &c);
+        };
+
+        fill(&mut cache);
+        cache.sync(1, &d, 12.0, &theme());
+        assert!(cache.hunks[0][0].is_some());
+
+        cache.sync(2, &d, 12.0, &c);
+        assert!(cache.hunks[0][0].is_none());
+
+        fill(&mut cache);
+        cache.sync(1, &d, 14.0, &c);
+        assert!(cache.hunks[0][0].is_none());
+        assert_eq!(cache.line(0, 0, line, &mono(14.0), &c).job.sections[0].format.font_id, mono(14.0));
+
+        fill(&mut cache);
+        let other = Theme { green: Color32::from_rgb(9, 9, 9), ..theme() };
+        let before = cache.line(0, 0, line, &font, &c).job.sections[0].format.clone();
+        cache.sync(1, &d, 12.0, &other);
+        assert!(cache.hunks[0][0].is_none());
+        let mut with_emphasis = line.clone();
+        with_emphasis.emphasis = std::iter::once(0..3).collect();
+        let background = cache.line(0, 0, &with_emphasis, &font, &other).job.sections[0].format.background;
+        assert_eq!(background, other.green.gamma_multiply(0.32));
+        assert_eq!(before.color, c.text);
+
+        // As a guard, another number of hunks resets it too.
+        fill(&mut cache);
+        cache.sync(1, &FileDiff::default(), 12.0, &c);
+        assert!(cache.hunks.is_empty());
+    }
+
+    #[test]
+    fn line_numbers_are_kept_as_strings() {
+        let d = one_hunk(vec![Line { old_no: Some(12), new_no: None, ..plain_line("x") }]);
+        let c = theme();
+        let mut cache = LineCache::default();
+        cache.sync(1, &d, 12.0, &c);
+        let l = cache.line(0, 0, &d.hunks[0].lines[0], &mono(12.0), &c);
+        assert_eq!((l.old_no.as_deref(), l.new_no.as_deref()), (Some("12"), None));
+    }
+
+    /// A frame's work for 60 lines on screen, built anew against kept in the cache:
+    /// `cargo test --release diff_lines_measure -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn diff_lines_measure() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let lines: Vec<Line> = (0..60u32)
+            .map(|i| {
+                let text = format!("    let total_{i:02} = items.iter().map(|item| item.size).sum::<usize>() + {i:02};");
+                let at = |part: &str| {
+                    let a = text.find(part).unwrap();
+                    a..a + part.len()
+                };
+                let syntax = vec![
+                    (at("let"), Token::Keyword),
+                    (at("iter"), Token::Function),
+                    (at("map"), Token::Function),
+                    (at("sum"), Token::Function),
+                    (at("usize"), Token::Type),
+                ];
+                let emphasis = std::iter::once(at("item.size")).collect();
+                Line { kind: LineKind::Added, old_no: Some(1000 + i), new_no: Some(1000 + i), syntax, emphasis, ..plain_line(&text) }
+            })
+            .collect();
+        let d = one_hunk(lines);
+        let lines = &d.hunks[0].lines;
+        // egui's own font: the app's aren't installed in a bare context.
+        let (c, font) = (theme(), FontId::monospace(13.0));
+        let mut cache = LineCache::default();
+        cache.sync(1, &d, 13.0, &c);
+
+        // What every frame did for each line before the cache.
+        let old = |line: &Line| {
+            black_box((line.old_no.map(|n| n.to_string()), line.new_no.map(|n| n.to_string())));
+            code_job(line, &font, &c, Some(c.green), false)
+        };
+        let mut new = |k: usize| {
+            let cached = cache.line(0, k, &lines[k], &font, &c);
+            black_box((&cached.old_no, &cached.new_no));
+            cached.job.clone()
+        };
+        for (k, line) in lines.iter().enumerate() {
+            assert_eq!(new(k), old(line));
+        }
+
+        const FRAMES: u32 = 2000;
+        let time = |frame: &mut dyn FnMut()| {
+            let start = Instant::now();
+            for _ in 0..FRAMES {
+                frame();
+            }
+            start.elapsed().as_secs_f64() * 1e6 / f64::from(FRAMES)
+        };
+        let old_us = time(&mut || lines.iter().for_each(|line| drop(black_box(old(line)))));
+        let new_us = time(&mut || (0..lines.len()).for_each(|k| drop(black_box(new(k)))));
+        println!("jobs and numbers, per frame of 60 lines: old {old_us:.1} µs, new {new_us:.1} µs");
+
+        // With egui's layout of each job (cached by egui after the first frame).
+        let ctx = egui::Context::default();
+        let full = |job: &mut dyn FnMut(usize) -> LayoutJob| {
+            let mut total = 0.0;
+            for _ in 0..FRAMES {
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    let start = Instant::now();
+                    for k in 0..lines.len() {
+                        let job = job(k);
+                        black_box(ctx.fonts_mut(|f| f.layout_job(job)));
+                    }
+                    total += start.elapsed().as_secs_f64() * 1e6;
+                });
+            }
+            total / f64::from(FRAMES)
+        };
+        let old_us = full(&mut |k| old(&lines[k]));
+        let new_us = full(&mut |k| new(k));
+        println!("with layout_job, per frame of 60 lines: old {old_us:.1} µs, new {new_us:.1} µs");
     }
 }

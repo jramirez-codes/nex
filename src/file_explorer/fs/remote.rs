@@ -84,15 +84,9 @@ pub(in crate::file_explorer) fn parse_listing(out: &[u8]) -> Option<Listing> {
             let is_dir = kind == "d";
             let file = kind == "f";
             let mode = u32::from_str_radix(mode, 8).unwrap_or(0);
-            Some(Entry {
-                name: name.to_string(),
-                path: dir.join(name),
-                is_dir,
-                // What a broken link would point to has no size.
-                size: (!is_dir).then(|| if file { size.parse().unwrap_or(0) } else { 0 }),
-                is_symlink: link == "l",
-                executable: file && mode & 0o111 != 0,
-            })
+            // What a broken link would point to has no size.
+            let size = (!is_dir).then(|| if file { size.parse().unwrap_or(0) } else { 0 });
+            Some(Entry::new(name.to_string(), dir.join(name), is_dir, size, link == "l", file && mode & 0o111 != 0))
         })
         .collect();
     sort_entries(&mut entries);

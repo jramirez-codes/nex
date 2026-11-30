@@ -288,7 +288,7 @@ pub(in crate::file_explorer) fn read_entries(dir: &Path, show_hidden: bool) -> s
             let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
             let executable = meta.as_ref().is_some_and(crate::platform::is_executable);
             let size = meta.filter(|m| !m.is_dir()).map(|m| m.len());
-            Some(Entry { name, path, is_dir, size, is_symlink, executable })
+            Some(Entry::new(name, path, is_dir, size, is_symlink, executable))
         })
         .collect();
     sort_entries(&mut entries);
@@ -344,14 +344,7 @@ mod tests {
     /// names whatever their case, ties as they came).
     #[test]
     fn sort_entries_orders_folders_first_then_by_name_ignoring_case() {
-        let entry = |name: &str, is_dir: bool| Entry {
-            name: name.into(),
-            path: PathBuf::from(name),
-            is_dir,
-            size: None,
-            is_symlink: false,
-            executable: false,
-        };
+        let entry = |name: &str, is_dir: bool| Entry::new(name.into(), PathBuf::from(name), is_dir, None, false, false);
         let listing: Vec<Entry> = [
             ("zeta", false),
             ("Beta", true),
@@ -383,7 +376,7 @@ mod tests {
         let listing: Vec<Entry> = (0..20_000u32)
             .map(|i| {
                 let name = format!("Some-Longer-File-Name-{:08x}.txt", i.wrapping_mul(2_654_435_761));
-                Entry { path: PathBuf::from(&name), name, is_dir: i % 7 == 0, size: None, is_symlink: false, executable: false }
+                Entry::new(name.clone(), PathBuf::from(&name), i % 7 == 0, None, false, false)
             })
             .collect();
         let time = |sort: &dyn Fn(&mut Vec<Entry>)| {
