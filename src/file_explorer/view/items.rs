@@ -9,7 +9,6 @@ use crate::ui::{icons, paint};
 
 use crate::config::View;
 use crate::file_explorer::Entry;
-use crate::file_explorer::fs::ops::human_size;
 use crate::file_explorer::input::{ExplorerDrag, Ghost};
 
 /// Sizes of the explorer's parts; touch screens get larger hit targets.
@@ -144,14 +143,13 @@ pub(in crate::file_explorer) struct ItemState {
 /// known kind of file, or a plain page. `large` (grid tiles) draws glyphs on a page and
 /// prints unknown files' extensions; symlinks get a small link badge either way.
 pub(in crate::file_explorer) fn paint_icon(p: &Painter, r: Rect, e: &Entry, fade: f32, c: &Theme, large: bool, in_home: bool) {
-    let glyph = (!e.is_dir).then(|| file_icons::file_glyph(&e.name, e.executable)).flatten();
     if e.is_dir {
         icons::icon_folder(p, r, ACCENT.gamma_multiply(fade));
         if let Some(mark) = file_icons::folder_mark(&e.name, in_home).filter(|_| r.height() >= 20.0) {
             let body = Pos2::new(r.center().x, r.top() + r.height() * 0.6);
             file_icons::paint_glyph(p, body, r.height() * 0.42, mark, Color32::from_black_alpha(150).gamma_multiply(fade));
         }
-    } else if let Some((ch, color)) = glyph {
+    } else if let Some((ch, color)) = e.glyph() {
         if large {
             icons::icon_file(p, r, c.text_dim.gamma_multiply(0.6 * fade));
             file_icons::paint_glyph(p, r.center() + Vec2::new(0.0, r.height() * 0.08), r.height() * 0.5, ch, color.gamma_multiply(fade));
@@ -161,8 +159,7 @@ pub(in crate::file_explorer) fn paint_icon(p: &Painter, r: Rect, e: &Entry, fade
     } else {
         icons::icon_file(p, r, c.text_dim.gamma_multiply(fade));
         // The extension, printed on the page.
-        let ext = e.path.extension().map(|x| x.to_string_lossy().to_uppercase()).filter(|x| x.chars().count() <= 4);
-        if let (true, Some(ext)) = (large, ext) {
+        if let (true, Some(ext)) = (large, e.ext_label()) {
             let at = r.center() + Vec2::new(0.0, r.height() * 0.18);
             p.text(at, Align2::CENTER_CENTER, ext, paint::bold(r.height() * 0.22), c.text_dim.gamma_multiply(fade));
         }
@@ -233,8 +230,7 @@ pub(in crate::file_explorer) fn paint_row(p: &Painter, row: Rect, e: &Entry, st:
     let fade = if st.dimmed { 0.45 } else { 1.0 };
     let glyph = row_icon_rect(row, s, st.selecting);
     paint_icon(p, glyph, e, fade, c, false, st.in_home);
-    let size = e.size.map(human_size).unwrap_or_default();
-    let size_galley = p.layout_no_wrap(size, FontId::proportional(s.font - 1.5), c.text_dim);
+    let size_galley = p.layout_no_wrap(e.size_label().to_owned(), FontId::proportional(s.font - 1.5), c.text_dim);
     let size_x = row.right() - 10.0 * k - size_galley.size().x;
     let name_left = glyph.right() + 10.0 * k;
     let name_color = if st.marked || st.cursor { c.text_bright } else { c.text };
@@ -274,4 +270,86 @@ pub(in crate::file_explorer) fn paint_tile(p: &Painter, cell: Rect, e: &Entry, s
     let w = p.layout_no_wrap(e.name.clone(), font.clone(), name_color).size().x;
     let left = if w <= max_w { tile.center().x - w / 2.0 } else { tile.left() + 5.0 * k };
     paint::faded_text(p, Pos2::new(left, y), &e.name, font, name_color, max_w, 16.0 * k);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hint::black_box;
+    use std::path::PathBuf;
+
+    use crate::file_explorer::Entry;
+    use crate::file_explorer::fs::ops::human_size;
+    use crate::ui::file_icons::file_glyph;
+
+    fn entry(name: &str, is_dir: bool, size: Option<u64>, executable: bool) -> Entry {
+        Entry::new(name.to_string(), PathBuf::from("/tmp").join(name), is_dir, size, false, executable)
+    }
+
+    #[test]
+    fn entry_works_out_its_labels_once() {
+        let known = entry("main.rs", false, Some(2048), false);
+        assert!(known.glyph().is_some());
+        assert_eq!(known.glyph(), file_glyph("main.rs", false));
+        assert_eq!(known.size_label(), human_size(2048));
+        assert_eq!(known.ext_label(), None);
+
+        let unknown = entry("notes.abcd", false, Some(1), false);
+        assert_eq!(unknown.glyph(), None);
+        assert_eq!(unknown.ext_label(), Some("ABCD"));
+        assert_eq!(entry("x.toolong", false, Some(1), false).ext_label(), None);
+        assert_eq!(entry("plain", false, Some(1), false).ext_label(), None);
+
+        let folder = entry("src", true, None, false);
+        assert_eq!(folder.glyph(), None);
+        assert_eq!(folder.size_label(), "");
+        assert_eq!(folder.ext_label(), None);
+
+        let program = entry("run", false, Some(1), true);
+        assert!(program.glyph().is_some());
+        assert_eq!(program.glyph(), file_glyph("run", true));
+    }
+
+    /// Measures a frame's row labels against working them out while painting:
+    /// `cargo test --release row_labels_measure -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn row_labels_measure() {
+        let listing: Vec<Entry> = (0..2_000u64)
+            .map(|i| {
+                let (suffix, is_dir) = match i % 5 {
+                    0 => (".rs", false),
+                    1 => (".txt", false),
+                    2 => (".abcd", false),
+                    3 => ("", false),
+                    _ => ("", true),
+                };
+                entry(&format!("Some-File-Name-{i:05}{suffix}"), is_dir, (!is_dir).then_some(i * 7919), false)
+            })
+            .collect();
+        // The best of many frames, in µs.
+        let time = |frame: &dyn Fn()| {
+            (0..200)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    frame();
+                    t.elapsed().as_secs_f64() * 1e6
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let old = time(&|| {
+            for e in black_box(&listing) {
+                black_box((!e.is_dir).then(|| file_glyph(&e.name, e.executable)).flatten());
+                black_box(e.size.map(human_size).unwrap_or_default());
+                black_box(e.path.extension().map(|x| x.to_string_lossy().to_uppercase()).filter(|x| x.chars().count() <= 4));
+            }
+        });
+        let new = time(&|| {
+            for e in black_box(&listing) {
+                black_box(e.glyph());
+                black_box(e.ext_label());
+                black_box(e.size_label().to_owned());
+            }
+        });
+        eprintln!("2,000 rows: worked out each frame {old:.1} µs, from Entry {new:.1} µs");
+    }
 }
