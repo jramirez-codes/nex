@@ -1,11 +1,11 @@
 //! The Properties dialog: a file's or folder's name (which can be edited), kind, location,
 //! size, dates, permissions and owner. A folder's contents are added up on a background
-//! thread, and the dialog shows the running total until that finishes. On the phone, a
+//! job, and the dialog shows the running total until that finishes. On the phone, a
 //! file on the ssh host has a Download button (see `fs/download.rs`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use egui::{Color32, Id, Key, RichText, Sense, Vec2};
@@ -19,6 +19,7 @@ use crate::file_explorer::fs::ops::{human_size, thousands};
 use crate::file_explorer::fs::remote::Details;
 use crate::file_explorer::view::items::{paint_icon, sizes};
 use crate::file_explorer::{Entry, FileExplorer};
+use crate::jobs::Job;
 
 pub(in crate::file_explorer) struct Properties {
     path: PathBuf,
@@ -28,8 +29,11 @@ pub(in crate::file_explorer) struct Properties {
     /// The folder it's in, for people.
     location: Option<String>,
     info: Info,
-    slow: Arc<Mutex<Slow>>,
-    /// Tells the folder-size thread to stop (the dialog closed).
+    /// What takes a moment, as far as it has come in.
+    slow: Slow,
+    /// Reading it: a stream of updates (see `SlowMsg`).
+    job: Job<SlowMsg>,
+    /// Tells a folder walk to stop (the dialog closed).
     stop: Arc<AtomicBool>,
 }
 
@@ -59,6 +63,16 @@ struct Slow {
     /// The details, for a file on an ssh host.
     info: Option<Info>,
     done: bool,
+}
+
+/// One update from the job reading what takes a moment.
+enum SlowMsg {
+    Mime(Option<String>),
+    /// The details, for a file on an ssh host (its MIME type comes with them).
+    Details(Option<String>, Info),
+    /// `(bytes, items)` so far, or at the end (`None`: couldn't be read).
+    Contents(Option<(u64, usize)>),
+    Done,
 }
 
 impl From<Details> for Info {
@@ -125,71 +139,71 @@ impl Properties {
         let backend = FsBackend::Local;
         let info = Info::from(backend.details(&path));
         let location = path.parent().map(tilde);
-        let slow = Arc::new(Mutex::new(Slow::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (s, st, p, ctx, is_dir) = (slow.clone(), stop.clone(), path.clone(), ctx.clone(), entry.is_dir);
-        std::thread::spawn(move || {
+        let mut job = Job::new();
+        let (st, p, is_dir) = (stop.clone(), path.clone(), entry.is_dir);
+        job.stream("nex-properties", ctx.clone(), move |tx| {
             let mime = if is_dir { None } else { crate::platform::mime_type(&p) };
-            if let Ok(mut s) = s.lock() {
-                s.mime = mime;
-            }
-            ctx.request_repaint();
+            tx.send(SlowMsg::Mime(mime));
             if is_dir {
                 let contents = backend.tree_summary(&p, &st, &mut |bytes, items| {
-                    if let Ok(mut s) = s.lock() {
-                        s.contents = Some((bytes, items));
+                    if !tx.send(SlowMsg::Contents(Some((bytes, items)))) {
+                        st.store(true, Ordering::Relaxed);
                     }
-                    ctx.request_repaint();
                 });
-                if let Ok(mut s) = s.lock() {
-                    s.contents = contents;
-                }
+                tx.send(SlowMsg::Contents(contents));
             }
-            if let Ok(mut s) = s.lock() {
-                s.done = true;
-            }
-            ctx.request_repaint();
+            tx.send(SlowMsg::Done);
         });
-        Some(Self { path, name, entry, location, info, slow, stop })
+        Some(Self { path, name, entry, location, info, slow: Slow::default(), job, stop })
     }
 
     /// Properties of `entry`, on the machine `backend` works on (an ssh host): everything
     /// comes from there, in the background.
     fn open_in_background(ctx: &egui::Context, backend: FsBackend, entry: Entry, location: Option<String>) -> Self {
-        let slow = Arc::new(Mutex::new(Slow::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (s, st, p, ctx, is_dir) = (slow.clone(), stop.clone(), entry.path.clone(), ctx.clone(), entry.is_dir);
-        std::thread::spawn(move || {
+        let mut job = Job::new();
+        let (st, p, is_dir) = (stop.clone(), entry.path.clone(), entry.is_dir);
+        job.stream("nex-properties", ctx.clone(), move |tx| {
             let mut details = backend.details(&p);
-            if let Ok(mut s) = s.lock() {
-                s.mime = details.mime.take().filter(|_| !is_dir);
-                s.info = Some(Info::from(details));
+            let mime = details.mime.take().filter(|_| !is_dir);
+            if !tx.send(SlowMsg::Details(mime, Info::from(details))) {
+                st.store(true, Ordering::Relaxed);
             }
-            ctx.request_repaint();
             if is_dir && !st.load(Ordering::Relaxed) {
                 let contents = backend.tree_summary(&p, &st, &mut |_, _| {});
-                if let Ok(mut s) = s.lock() {
-                    s.contents = contents;
-                }
+                tx.send(SlowMsg::Contents(contents));
             }
-            if let Ok(mut s) = s.lock() {
-                s.done = true;
-            }
-            ctx.request_repaint();
+            tx.send(SlowMsg::Done);
         });
-        Self { path: entry.path.clone(), name: entry.name.clone(), entry, location, info: Info::default(), slow, stop }
+        let (path, name) = (entry.path.clone(), entry.name.clone());
+        Self { path, name, entry, location, info: Info::default(), slow: Slow::default(), job, stop }
+    }
+
+    /// Take in what the job has sent since the last frame.
+    fn poll(&mut self) {
+        while let Some(msg) = self.job.poll() {
+            match msg {
+                SlowMsg::Mime(mime) => self.slow.mime = mime,
+                SlowMsg::Details(mime, info) => {
+                    self.slow.mime = mime;
+                    self.slow.info = Some(info);
+                }
+                SlowMsg::Contents(contents) => self.slow.contents = contents,
+                SlowMsg::Done => self.slow.done = true,
+            }
+        }
     }
 
     /// `(label, value)` rows for the dialog.
     fn rows(&self) -> Vec<(&'static str, String)> {
-        let slow = self.slow.lock();
-        let slow = slow.as_deref().ok();
-        let done = slow.is_some_and(|s| s.done);
-        let info = slow.and_then(|s| s.info.as_ref()).unwrap_or(&self.info);
+        let slow = &self.slow;
+        let done = slow.done;
+        let info = slow.info.as_ref().unwrap_or(&self.info);
         let e = &self.entry;
         let mut rows = Vec::new();
         let ext = e.path.extension().map(|x| x.to_string_lossy().into_owned());
-        let kind = match (e.is_dir, slow.and_then(|s| s.mime.as_deref())) {
+        let kind = match (e.is_dir, slow.mime.as_deref()) {
             (true, _) => "Folder".to_string(),
             (false, Some(mime)) => kind(mime, ext.as_deref()),
             (false, None) if done => ext.map_or_else(|| "File".into(), |x| format!("{} file", x.to_uppercase())),
@@ -205,8 +219,7 @@ impl Properties {
         if let Some(size) = e.size {
             rows.push(("Size", format!("{} ({} bytes)", human_size(size), thousands(size))));
         } else {
-            let contents = slow.and_then(|s| s.contents);
-            let text = match contents {
+            let text = match slow.contents {
                 Some((bytes, items)) => {
                     let items = if items == 1 { "1 item".into() } else { format!("{} items", thousands(items as u64)) };
                     format!("{items}, {}{}", human_size(bytes), if done { "" } else { " …" })
@@ -266,6 +279,7 @@ impl FileExplorer {
             };
         }
         let Some(mut props) = self.properties.take() else { return };
+        props.poll();
         let s = sizes(self.touch, 1.0);
         // The folder being shown can't be renamed from inside itself.
         let editable = props.path != self.dir;
@@ -355,6 +369,55 @@ impl FileExplorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_explorer::tests::fixture;
+    use std::time::{Duration, Instant};
+
+    /// Poll as frames would until the job is done.
+    fn settle(props: &mut Properties) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !props.slow.done {
+            assert!(Instant::now() < deadline, "the job never finished");
+            std::thread::sleep(Duration::from_millis(1));
+            props.poll();
+        }
+    }
+
+    fn row(props: &Properties, label: &str) -> String {
+        props.rows().into_iter().find(|(l, _)| *l == label).unwrap_or_else(|| panic!("no {label} row")).1
+    }
+
+    #[test]
+    fn a_folder_s_size_comes_in_through_the_job() {
+        let dir = fixture("properties-folder");
+        let sized = dir.join("beta");
+        std::fs::write(sized.join("one"), [0u8; 3]).unwrap();
+        std::fs::write(sized.join("two"), [0u8; 4]).unwrap();
+        let mut props = Properties::open(&egui::Context::default(), sized).unwrap();
+        settle(&mut props);
+        assert_eq!(props.slow.contents, Some((7, 2)));
+        let contents = row(&props, "Contents");
+        assert!(contents.starts_with("2 items, ") && !contents.ends_with(" …"), "{contents}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_s_kind_comes_in_through_the_job() {
+        let dir = fixture("properties-file");
+        let mut props = Properties::open(&egui::Context::default(), dir.join("zeta.txt")).unwrap();
+        settle(&mut props);
+        assert_ne!(row(&props, "Kind"), "…");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closing_stops_the_walk() {
+        let dir = fixture("properties-close");
+        let props = Properties::open(&egui::Context::default(), dir.clone()).unwrap();
+        let stop = props.stop.clone();
+        drop(props);
+        assert!(stop.load(Ordering::Relaxed));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn permission_bits() {

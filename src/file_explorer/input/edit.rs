@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::platform::AppChoice;
@@ -12,6 +11,7 @@ use crate::file_explorer::fs::ops::{complete_location, expand_location, invalid_
 use crate::file_explorer::fs::transfer::{FS_GENERATION, clipboard, set_clipboard};
 use crate::file_explorer::input::line_edit::LineEdit;
 use crate::file_explorer::{After, FileExplorer};
+use crate::jobs::Job;
 
 /// Type-to-find forgets what was typed after this long without a key.
 pub(in crate::file_explorer) const FIND_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -32,7 +32,17 @@ pub(in crate::file_explorer) struct Find {
 /// The apps that can open one file; `apps` is `None` while they're still being looked up.
 pub(in crate::file_explorer) struct OpenWith {
     pub(in crate::file_explorer) path: PathBuf,
-    pub(in crate::file_explorer) apps: Arc<Mutex<Option<Vec<AppChoice>>>>,
+    pub(in crate::file_explorer) apps: Option<Vec<AppChoice>>,
+    /// Looking them up (reading desktop entries takes a moment).
+    job: Job<Vec<AppChoice>>,
+}
+
+impl OpenWith {
+    /// `path`'s apps, already known (tests).
+    #[cfg(test)]
+    pub(in crate::file_explorer) fn known(path: PathBuf, apps: Vec<AppChoice>) -> Self {
+        Self { path, apps: Some(apps), job: Job::new() }
+    }
 }
 
 /// The part of `name` a rename selects first: everything before the extension.
@@ -279,27 +289,31 @@ impl FileExplorer {
         }
     }
 
-    /// Look up the apps for `path` on a thread (reading desktop entries takes a moment).
+    /// Look up the apps for `path` on a background job (reading desktop entries takes a
+    /// moment); [`poll_open_with`](Self::poll_open_with) takes the answer.
     pub(in crate::file_explorer) fn load_open_with(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.open_with.as_ref().is_some_and(|o| o.path == path) {
             return;
         }
-        let apps = Arc::new(Mutex::new(None));
-        let (slot, p, ctx) = (apps.clone(), path.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let found = crate::platform::apps_for(&p);
-            if let Ok(mut s) = slot.lock() {
-                *s = Some(found);
-            }
-            ctx.request_repaint();
-        });
-        self.open_with = Some(OpenWith { path, apps });
+        let mut job = Job::new();
+        let p = path.clone();
+        job.start("nex-open-with", ctx.clone(), move || crate::platform::apps_for(&p));
+        self.open_with = Some(OpenWith { path, apps: None, job });
+    }
+
+    /// Take the "Open With" lookup's answer if it came in.
+    pub(in crate::file_explorer) fn poll_open_with(&mut self) {
+        if let Some(o) = &mut self.open_with
+            && let Some(found) = o.job.poll()
+        {
+            o.apps = Some(found);
+        }
     }
 
     /// Open the right-clicked file with the `k`th app of its "Open With" list.
     pub(in crate::file_explorer) fn open_with_app(&mut self, k: usize) {
         let Some(o) = &self.open_with else { return };
-        let app = o.apps.lock().ok().and_then(|a| a.as_ref().and_then(|a| a.get(k).cloned()));
+        let app = o.apps.as_ref().and_then(|a| a.get(k).cloned());
         if let Some(app) = app {
             crate::platform::open_with(&app, &o.path);
             self.set_status(format!("Opening with {}…", app.name), false);
@@ -372,6 +386,25 @@ mod tests {
         assert_eq!(find_match(&names, "car", 2, -1), Some(3));
         assert_eq!(find_match(&names, "arg", 0, 0), Some(2));
         assert_eq!(find_match(&names, "zzz", 0, 0), None);
+    }
+
+    #[test]
+    fn open_with_answer_arrives_through_the_job() {
+        let dir = fixture("open-with-job");
+        let mut b = FileExplorer::new(dir.clone());
+        let file = dir.join("zeta.txt");
+        b.load_open_with(&egui::Context::default(), file.clone());
+        assert!(b.open_with.as_ref().is_some_and(|o| o.apps.is_none() && o.job.running()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while b.open_with.as_ref().is_some_and(|o| o.apps.is_none()) {
+            assert!(Instant::now() < deadline, "the lookup never finished");
+            std::thread::sleep(Duration::from_millis(1));
+            b.poll_open_with();
+        }
+        // Asking about the same file again keeps the answer.
+        b.load_open_with(&egui::Context::default(), file);
+        assert!(b.open_with.as_ref().is_some_and(|o| o.apps.is_some() && !o.job.running()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

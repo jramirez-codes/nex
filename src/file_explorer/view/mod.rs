@@ -575,7 +575,7 @@ impl FileExplorer {
 
     /// The right-click menu: what can be done with the clicked items, or (on empty space)
     /// in this folder.
-    fn context_menu(&self, resp: &Response, has_clip: bool, commands: &mut Vec<Command>) {
+    fn context_menu(&mut self, resp: &Response, has_clip: bool, commands: &mut Vec<Command>) {
         let on_item = self.menu_on_item || !self.marked.is_empty();
         let targets = if on_item { self.targets() } else { Vec::new() };
         let index = |p: &PathBuf| self.entries.iter().position(|e| &e.path == p);
@@ -585,6 +585,7 @@ impl FileExplorer {
         };
         let folder = single.as_ref().filter(|(_, dir, _)| *dir).map(|(i, _, _)| *i);
         let download = single.as_ref().map(|(i, _, _)| *i).filter(|&i| self.can_download(i));
+        self.poll_open_with();
         let file_apps = single
             .as_ref()
             .filter(|(_, dir, _)| !dir)
@@ -607,7 +608,7 @@ impl FileExplorer {
                 if let Some(apps) = &file_apps {
                     ui.menu_button("Open With", |ui| {
                         ui.set_min_width(180.0);
-                        match apps.lock().ok().as_deref().and_then(Option::as_ref) {
+                        match apps.as_ref() {
                             None => {
                                 ui.weak("Looking for apps…");
                             }
