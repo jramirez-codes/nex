@@ -1,17 +1,28 @@
 //! Sticky panes: pinned into every tab (each keeping its own size for it), surviving the
 //! tabs they outlive, and closing out of all of them at once. Several can be pinned.
 
-use egui::{Pos2, RawInput, Rect, Vec2};
+use egui::Rect;
 
-use crate::app::App;
 use crate::app::actions::Action;
+use crate::app::tests::{DESKTOP, TestApp};
 use crate::app::workspace::layout::Node;
 use crate::pane::{Axis, PaneId, PaneKind};
 
 struct Sim {
-    ctx: egui::Context,
-    app: App,
-    t: f64,
+    s: TestApp,
+}
+
+impl std::ops::Deref for Sim {
+    type Target = TestApp;
+    fn deref(&self) -> &TestApp {
+        &self.s
+    }
+}
+
+impl std::ops::DerefMut for Sim {
+    fn deref_mut(&mut self) -> &mut TestApp {
+        &mut self.s
+    }
 }
 
 impl Sim {
@@ -20,23 +31,9 @@ impl Sim {
     }
 
     fn with(cfg: crate::config::Config) -> Self {
-        let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let args = crate::cli::Args { no_restore: true, ..Default::default() };
-        let app = App::new(&cc, cfg, args, None, None, None);
-        let mut s = Sim { ctx, app, t: 0.0 };
+        let mut s = Sim { s: TestApp::new(cfg, DESKTOP) };
         s.frames(3);
         s
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            self.t += 0.016;
-            let input =
-                RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0))), time: Some(self.t), ..Default::default() };
-            let app = &mut self.app;
-            let _ = self.ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut eframe::Frame::_new_kittest()));
-        }
     }
 
     fn act(&mut self, a: Action) {
@@ -171,11 +168,7 @@ fn it_survives_a_restart_as_one_pane() {
     let (mut s, _, sticky) = Sim::pinned();
     s.act(Action::NewTab);
     let snap = s.app.snapshot_session().unwrap();
-    let ctx = egui::Context::default();
-    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-    let args = crate::cli::Args { no_restore: true, ..Default::default() };
-    let app = App::new(&cc, crate::config::Config::default(), args, None, Some(snap), None);
-    let mut r = Sim { ctx, app, t: 0.0 };
+    let mut r = Sim { s: TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP) };
     r.frames(3);
     let [pinned] = r.app.sticky[..] else { panic!("one pinned pane, not {:?}", r.app.sticky) };
     assert_eq!(r.app.tabs.len(), 2);
@@ -188,11 +181,7 @@ fn it_survives_a_restart_as_one_pane() {
 impl Sim {
     /// `snap` opened in a fresh window.
     fn restored(snap: crate::session::Session) -> Self {
-        let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let args = crate::cli::Args { no_restore: true, ..Default::default() };
-        let app = App::new(&cc, crate::config::Config::default(), args, None, Some(snap), None);
-        let mut r = Sim { ctx, app, t: 0.0 };
+        let mut r = Sim { s: TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP) };
         r.frames(3);
         r
     }
@@ -348,18 +337,14 @@ fn an_old_session_with_one_sticky_pane_loads_as_before() {
 /// The header glyph `ch` that `cfg` draws in the focused pane's header, with Shift held or
 /// not: its font and where its ink is.
 fn header_glyph(cfg: crate::config::Config, shift: bool, ch: char) -> (egui::FontId, Rect) {
-    let ctx = egui::Context::default();
-    let mut app = super::new_app(&ctx, cfg);
+    let mut s = TestApp::new(cfg, DESKTOP);
     let mut shapes = Vec::new();
     let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
     for i in 0..3 {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0))),
-            time: Some(i as f64 * 0.016),
-            modifiers,
-            ..Default::default()
-        };
-        shapes = ctx.run(input, |ctx| eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest())).shapes;
+        let mut input = s.input(Vec::new());
+        input.time = Some(i as f64 * 0.016);
+        input.modifiers = modifiers;
+        shapes = s.frame_with(input).shapes;
     }
     shapes
         .into_iter()

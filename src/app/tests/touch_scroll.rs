@@ -3,22 +3,31 @@
 //! armed on the keyboard button a tap on a link opens it. Replayed through egui as egui-winit sends touches.
 
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
-use egui::{Event, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
+use egui::{Event, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
-use crate::app::App;
+use crate::app::tests::{DESKTOP, TempDir, TestApp};
 use crate::pane::{PaneId, PaneKind};
 
 pub(super) struct Sim {
-    pub(super) ctx: egui::Context,
-    pub(super) app: App,
-    pub(super) t: f64,
+    s: TestApp,
+}
+
+impl std::ops::Deref for Sim {
+    type Target = TestApp;
+    fn deref(&self) -> &TestApp {
+        &self.s
+    }
+}
+
+impl std::ops::DerefMut for Sim {
+    fn deref_mut(&mut self) -> &mut TestApp {
+        &mut self.s
+    }
 }
 
 impl Sim {
     pub(super) fn new(tabs: usize) -> Self {
-        let ctx = egui::Context::default();
-        let app = super::new_app(&ctx, crate::config::Config::default());
-        let mut s = Sim { ctx, app, t: 0.0 };
+        let mut s = Sim { s: TestApp::new(crate::config::Config::default(), DESKTOP) };
         s.settle();
         let c = s.ctx.clone();
         for _ in 1..tabs {
@@ -26,20 +35,6 @@ impl Sim {
         }
         s.settle();
         s
-    }
-    pub(super) fn frame(&mut self, events: Vec<Event>) {
-        self.t += 0.016;
-        let input = RawInput {
-            events,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0))),
-            time: Some(self.t),
-            ..Default::default()
-        };
-        let app = &mut self.app;
-        let _ = self.ctx.run(input, |ctx| {
-            let mut frame = eframe::Frame::_new_kittest();
-            eframe::App::update(app, ctx, &mut frame);
-        });
     }
     pub(super) fn settle(&mut self) {
         for _ in 0..40 {
@@ -302,34 +297,24 @@ fn second_finger_turns_a_swipe_into_a_pinch() {
     assert!(!s.selected(id));
 }
 
-/// A throwaway folder for the Files pane to show, removed when dropped. Files must never
-/// show the working directory in these tests: a long press and drag there moves real files
-/// (it once moved the repository's `build.rs` into `site/`).
-struct TempDir(std::path::PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 impl Sim {
-    /// Open the Files tab on a throwaway folder of a few files and a subfolder.
+    /// Open the Files tab on a throwaway folder of a few files and a subfolder. Files must
+    /// never show the working directory in these tests: a long press and drag there moves
+    /// real files (it once moved the repository's `build.rs` into `site/`).
     fn open_files(&mut self) -> TempDir {
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("nex-touch-{}-{n}", std::process::id()));
+        let dir = TempDir::new("touch");
         std::fs::create_dir_all(dir.join("inner")).unwrap();
         for f in ["alpha.txt", "beta.txt", "gamma.txt"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
-        self.app.toggle_explorer(&self.ctx);
+        let s = &mut self.s;
+        s.app.toggle_explorer(&s.ctx);
         for id in self.app.panes.ids(PaneKind::Explorer).collect::<Vec<_>>() {
-            self.app.panes.explorer_mut(id).unwrap().navigate(dir.clone());
+            self.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
         }
         self.settle();
         assert!(self.app.home_active, "the Files tab didn't open");
-        TempDir(dir)
+        dir
     }
 
     /// The body of the first pane shown that isn't a terminal.
