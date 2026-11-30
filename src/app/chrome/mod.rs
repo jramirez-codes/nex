@@ -21,7 +21,7 @@ use crate::ui::toast::Toast;
 /// What the window draws around the panes, kept across frames: the tab strip, the keyboard
 /// button, toasts, and the window title. Kept by `App` as `chrome`.
 pub(in crate::app) struct Chrome {
-    /// Where the tabs were drawn and how they are animating (see `chrome/titlebar.rs`).
+    /// Where the tabs were drawn and how they are animating (see `chrome/tabs.rs`).
     pub(in crate::app) strip: TabStrip,
     /// The floating button that shows or hides the on-screen keyboard.
     pub(in crate::app) keyboard_button: KeyboardButton,
