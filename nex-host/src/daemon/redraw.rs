@@ -2,6 +2,9 @@
 //! screen with their colors, the cursor, the title, and the terminal modes the program
 //! turned on (bracketed paste, mouse reporting, the kitty keyboard, …). The pane has just
 //! been resized to the screen's size, so line for line it ends up showing the same thing.
+//!
+//! Also its last lines as plain text ([`screen_text`]), for `read`, the dialog check and
+//! what an agent's end is reported with.
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
@@ -180,6 +183,37 @@ fn blank(cell: &Cell) -> bool {
         && cell.bg == Color::Named(NamedColor::Background)
         && !cell.flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
         && cell.zerowidth().is_none()
+}
+
+/// The last `lines` lines of `term` (scrollback included) as plain text, wrapped lines joined
+/// and trailing blank lines left off.
+pub fn screen_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
+    let grid = term.grid();
+    let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
+    let mut out: Vec<String> = Vec::new();
+    let mut joining = false;
+    for line in -history..screen {
+        let row = &grid[Line(line)];
+        let mut s = String::new();
+        for c in 0..cols {
+            let cell = &row[Column(c)];
+            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                s.push(cell.c);
+            }
+        }
+        let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let s = if wraps { s } else { s.trim_end().to_string() };
+        match out.last_mut() {
+            Some(last) if joining => last.push_str(&s),
+            _ => out.push(s),
+        }
+        joining = wraps;
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let from = out.len().saturating_sub(lines);
+    out[from..].join("\n")
 }
 
 #[cfg(test)]

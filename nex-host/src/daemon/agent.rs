@@ -18,9 +18,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
@@ -541,7 +538,7 @@ impl Agent {
             log(&format!("{} ({}) waking: {}", self.name, self.id, rest.argv.join(" ")));
             inner.phase = Phase::Awake;
             // What it showed before, for a report that it couldn't be woken.
-            inner.before_wake = Some(screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
+            inner.before_wake = Some(redraw::screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
             inner.failed_wake = false;
             // A new program: none of the last one's modes (alternate screen, bracketed paste,
             // mouse…), and a clean screen saying so until it draws.
@@ -645,7 +642,7 @@ impl Agent {
     /// Its last `lines` lines (scrollback included) as plain text, wrapped lines joined and
     /// trailing blank lines left off.
     pub fn text(&self, lines: usize) -> String {
-        screen_text(&self.inner.locked().screen.term, lines)
+        redraw::screen_text(&self.inner.locked().screen.term, lines)
     }
 
     /// What its end is reported with: its last `lines` lines, or, when it ended because it
@@ -657,7 +654,7 @@ impl Agent {
                 let all: Vec<&str> = before.lines().collect();
                 all[all.len().saturating_sub(lines)..].join("\n")
             }
-            _ => screen_text(&inner.screen.term, lines),
+            _ => redraw::screen_text(&inner.screen.term, lines),
         }
     }
 
@@ -789,37 +786,6 @@ impl Agent {
         }
         s
     }
-}
-
-/// The last `lines` lines of `term` (scrollback included) as plain text, wrapped lines joined
-/// and trailing blank lines left off.
-fn screen_text(term: &Term<Listener>, lines: usize) -> String {
-    let grid = term.grid();
-    let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
-    let mut out: Vec<String> = Vec::new();
-    let mut joining = false;
-    for line in -history..screen {
-        let row = &grid[Line(line)];
-        let mut s = String::new();
-        for c in 0..cols {
-            let cell = &row[Column(c)];
-            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                s.push(cell.c);
-            }
-        }
-        let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let s = if wraps { s } else { s.trim_end().to_string() };
-        match out.last_mut() {
-            Some(last) if joining => last.push_str(&s),
-            _ => out.push(s),
-        }
-        joining = wraps;
-    }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
-    }
-    let from = out.len().saturating_sub(lines);
-    out[from..].join("\n")
 }
 
 /// `argv` (a resumed command line) with the conversation it names swapped for `--continue`
