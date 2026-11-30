@@ -1,7 +1,7 @@
 //! `nex-context savings`: what the ledger adds up to, by Today, Last 7 days and All time.
 //!
-//! [`summarize`] is the pure sum over the ledger's entries; [`run`] reads them (or deletes
-//! them, with `--reset`) and writes the sum as text or JSON.
+//! [`summarize`] is the pure sum over the ledger's entries; [`run`] compacts and reads them (or
+//! deletes them, with `--reset`) and writes the sum as text or JSON.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -83,7 +83,7 @@ struct Reset {
 impl Totals {
     /// Count `entry` in.
     fn add(&mut self, entry: &Entry) {
-        self.calls += 1;
+        self.calls = self.calls.saturating_add(entry.calls);
         self.returned_tokens = self.returned_tokens.saturating_add(entry.returned_tokens);
         self.baseline_tokens = self.baseline_tokens.saturating_add(entry.baseline_tokens);
     }
@@ -144,6 +144,10 @@ pub fn run(opts: &Options, dir: Option<&Path>, now: i64, out: &mut dyn Write) ->
     }
     let model = opts.model.as_deref().unwrap_or(pricing::DEFAULT_MODEL);
     let usd_per_mtok = pricing::price(model, std::env::var(pricing::PRICE_ENV).ok().as_deref()).map_err(Error::InvalidArgs)?;
+    if let Some(dir) = dir {
+        // Best effort: the ledger reads the same whether or not this works.
+        let _ = log::compact(dir, now);
+    }
     let entries = dir.map(log::read_dir).unwrap_or_default();
     let offset: fn(i64) -> i64 = if opts.utc { |_| 0 } else { localtime::local_offset };
     let summary = Summary {
@@ -244,7 +248,7 @@ mod tests {
     const DAY: i64 = 24 * HOUR;
 
     fn entry(ts: i64, tool: &str, returned: usize, baseline: usize) -> Entry {
-        Entry { ts, session: "s".into(), tool: tool.into(), returned_tokens: returned, baseline_tokens: baseline, files: vec![] }
+        Entry { ts, session: "s".into(), tool: tool.into(), returned_tokens: returned, baseline_tokens: baseline, files: vec![], calls: 1 }
     }
 
     fn calls(buckets: &[Bucket]) -> Vec<usize> {
@@ -311,6 +315,14 @@ mod tests {
         assert!((all.usd_saved - 3.9968).abs() < 1e-9);
         let none = summarize(&[], JUNE_10, &|_| 0, 4.0, false).pop().unwrap().totals;
         assert_eq!(none, Totals::default());
+    }
+
+    #[test]
+    fn a_compacted_entry_counts_all_its_calls() {
+        let compacted = Entry { calls: 3, ..entry(JUNE_10, "t", 1, 10) };
+        let buckets = summarize(&[compacted], JUNE_10, &|_| 0, 4.0, true);
+        assert_eq!(calls(&buckets), [3, 3, 3]);
+        assert_eq!(buckets[0].tools.as_ref().unwrap()[0].totals.calls, 3);
     }
 
     #[test]

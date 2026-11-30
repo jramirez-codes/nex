@@ -42,7 +42,7 @@ use std::sync::{PoisonError, RwLock};
 
 use rayon::prelude::*;
 
-use crate::lang::{FileSet, Language, Languages};
+use crate::lang::{FileSet, Language, Languages, go};
 use crate::model::{Edge, EdgeKind, Import, Node, NodeKey, NodeKind, RawRef};
 
 /// Found through one of the file's imports, or a path naming the module file.
@@ -84,13 +84,19 @@ struct Key<'a> {
 /// each file's language, for its imports' modules and its scope separator.
 pub fn resolve(nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
     let keys: Vec<Key> = nodes.iter().map(|n| Key { id: &n.id, kind: n.kind, name: &n.name, qual_name: &n.qual_name, file: &n.file }).collect();
-    resolve_all(&keys, refs, langs)
+    resolve_all(&keys, refs, langs, None)
+}
+
+/// [`resolve`] for the repository at `root`: Go imports also resolve through its go.mod files.
+pub fn resolve_at(root: &Path, nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
+    let keys: Vec<Key> = nodes.iter().map(|n| Key { id: &n.id, kind: n.kind, name: &n.name, qual_name: &n.qual_name, file: &n.file }).collect();
+    resolve_all(&keys, refs, langs, Some(root))
 }
 
 /// [`resolve`] over borrowed nodes: every reference but the imports.
-fn resolve_all(keys: &[Key], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
+fn resolve_all(keys: &[Key], refs: &[RawRef], langs: &Languages, root: Option<&Path>) -> Vec<Edge> {
     let selected: Vec<&RawRef> = refs.iter().filter(|r| r.kind != EdgeKind::Imports).collect();
-    Resolver::new(keys, refs, langs).edges(&selected)
+    Resolver::new(keys, refs, langs, root).edges(&selected)
 }
 
 /// Where an edge goes in the output: by `from`, `to`, then kind name.
@@ -113,7 +119,8 @@ pub struct Changes {
 /// The edges for the index `nodes` and `refs` after a change described by `changes`, given
 /// `old`, the edges resolved before it. With `changes.full`, the same as [`resolve`]; otherwise
 /// only the references the change can affect are resolved again and the rest of `old` is kept.
-/// Either way the result equals what [`resolve`] would give, in the same order.
+/// Either way the result equals what [`resolve`] (or, with a `root`, [`resolve_at`]) would give,
+/// in the same order.
 ///
 /// Edges are kept or redone a `from` node at a time (its references are all in one file, and
 /// their edges are merged by `(from, to, kind)`, so one of them can't be redone alone). A `from`
@@ -129,11 +136,11 @@ pub struct Changes {
 ///
 /// Everything else resolution depends on is paths: which files there are decides what a module
 /// resolves to, and a change to that set sets `changes.full`. An old edge whose `from` has no
-/// reference left is dropped.
-pub fn resolve_changed(nodes: &[Node], refs: &[RawRef], old: Vec<Edge>, changes: &Changes, langs: &Languages) -> Vec<Edge> {
+/// reference left is dropped. With a `root`, Go imports also resolve through its go.mod files.
+pub fn resolve_changed(root: Option<&Path>, nodes: &[Node], refs: &[RawRef], old: Vec<Edge>, changes: &Changes, langs: &Languages) -> Vec<Edge> {
     let keys: Vec<Key> = nodes.iter().map(|n| Key { id: &n.id, kind: n.kind, name: &n.name, qual_name: &n.qual_name, file: &n.file }).collect();
     if changes.full {
-        return resolve_all(&keys, refs, langs);
+        return resolve_all(&keys, refs, langs, root);
     }
 
     // The files that import a changed name.
@@ -157,7 +164,7 @@ pub fn resolve_changed(nodes: &[Node], refs: &[RawRef], old: Vec<Edge>, changes:
     );
 
     let selected: Vec<&RawRef> = references().filter(|r| dirty.contains(r.from.as_str())).collect();
-    let mut edges = if selected.is_empty() { Vec::new() } else { Resolver::new(&keys, refs, langs).edges(&selected) };
+    let mut edges = if selected.is_empty() { Vec::new() } else { Resolver::new(&keys, refs, langs, root).edges(&selected) };
     // The kept and the new edges have disjoint `from`s, so they never collide.
     edges.extend(old.into_iter().filter(|e| !dirty.contains(e.from.as_str()) && current_froms.contains(e.from.as_str())));
     edges.sort_by(|a, b| order(a).cmp(&order(b)));
@@ -247,7 +254,7 @@ struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn new(nodes: &'a [Key<'a>], refs: &'a [RawRef], langs: &'a Languages) -> Self {
+    fn new(nodes: &'a [Key<'a>], refs: &'a [RawRef], langs: &'a Languages, root: Option<&Path>) -> Self {
         let mut file_langs: HashMap<&'a str, (Option<&'a dyn Language>, Family)> = HashMap::new();
         for file in nodes.iter().map(|n| n.file).chain(refs.iter().map(|r| r.file.as_str())) {
             file_langs.entry(file).or_insert_with(|| {
@@ -272,7 +279,11 @@ impl<'a> Resolver<'a> {
                 imports.entry(&r.file).or_default().push(import.into());
             }
         }
-        let files = FileSet::new(nodes.iter().map(|n| n.file).chain(refs.iter().map(|r| r.file.as_str())));
+        let mut files = FileSet::new(nodes.iter().map(|n| n.file).chain(refs.iter().map(|r| r.file.as_str())));
+        if let Some(root) = root {
+            let modules = go::read_go_modules(root, &files);
+            files = files.with_go_modules(modules);
+        }
         Resolver { langs, files, file_langs, by_name, by_qual_name, imports, modules: RwLock::default() }
     }
 
@@ -864,13 +875,13 @@ mod tests {
     fn incremental(before: &Repo, file: &str, nodes: Vec<Node>, refs: Vec<RawRef>) -> Vec<(String, String, f32)> {
         let langs = Languages::all();
         let all = Changes { full: true, ..Changes::default() };
-        let old = resolve_changed(&before.nodes, &before.refs, Vec::new(), &all, &langs);
+        let old = resolve_changed(None, &before.nodes, &before.refs, Vec::new(), &all, &langs);
         assert_eq!(old, before.full());
         let after = before.with_file(file, nodes, refs);
         assert_eq!(before.files(), after.files(), "a changed file set would be a full resolve");
         let names = before.nodes.iter().chain(&after.nodes).filter(|n| n.file == file).map(|n| n.name.clone()).collect();
         let changes = Changes { full: false, files: HashSet::from([file.to_string()]), names };
-        let got = resolve_changed(&after.nodes, &after.refs, old, &changes, &langs);
+        let got = resolve_changed(None, &after.nodes, &after.refs, old, &changes, &langs);
         assert_eq!(got, after.full());
         got.into_iter().map(|e| (e.from, e.to, e.confidence)).collect()
     }

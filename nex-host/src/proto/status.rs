@@ -1,7 +1,7 @@
 //! The one rule for what an agent is doing ([`status`]), and the icon leading its terminal
 //! title ([`title_mark`]), which the rule reads through its CLI. nex-host applies it to the
 //! agents it holds ([`Session::compute_status`]); nex's `agents::model::Probe::status`
-//! applies the same rules to its own panes: keep the two in step.
+//! calls it for its own panes.
 
 #[cfg(doc)]
 use crate::proto::Session;

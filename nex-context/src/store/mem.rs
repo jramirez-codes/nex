@@ -3,6 +3,7 @@
 //! snapshot ([`apply_to`], [`replace_edges_in`]). No I/O.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use crate::index::resolve::{self, Changes};
@@ -202,11 +203,11 @@ pub fn apply_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String])
 
 /// `Store::apply_and_resolve` on a snapshot: [`apply_to`], then the edges resolved again (only
 /// those the change can affect, unless they were stale) and marked current.
-pub fn apply_and_resolve_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
+pub fn apply_and_resolve_to(root: &Path, snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
     let changes = changes_of(snap, upserts, removals);
     apply_to(snap, upserts, removals);
     let old = std::mem::take(&mut snap.edges);
-    snap.edges = resolve::resolve_changed(&snap.nodes, &snap.refs, old, &changes, langs);
+    snap.edges = resolve::resolve_changed(Some(root), &snap.nodes, &snap.refs, old, &changes, langs);
     snap.edges_stale = false;
 }
 

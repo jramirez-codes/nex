@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-/// The indexed files, by path, by file name stem and by directory.
+/// The indexed files, by path, by file name stem and by directory, and the Go modules they are
+/// in.
 #[derive(Debug, Clone, Default)]
 pub struct FileSet {
     files: BTreeSet<String>,
@@ -14,6 +15,8 @@ pub struct FileSet {
     by_dir: HashMap<String, Vec<String>>,
     /// Last segment of a directory (`util` for `pkg/util`) → directories holding files.
     dirs_by_name: HashMap<String, BTreeSet<String>>,
+    /// (directory holding a `go.mod`, its module path), deepest directory first.
+    go_modules: Vec<(String, String)>,
 }
 
 impl FileSet {
@@ -40,6 +43,23 @@ impl FileSet {
             list.sort();
         }
         set
+    }
+
+    /// Add the Go modules: (directory of a go.mod, its `module` path).
+    pub fn with_go_modules(mut self, modules: Vec<(String, String)>) -> Self {
+        self.go_modules.extend(modules);
+        self.go_modules.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
+        self
+    }
+
+    /// The Go modules this set knows, deepest directory first.
+    pub fn go_modules(&self) -> &[(String, String)] {
+        &self.go_modules
+    }
+
+    /// The directories with files directly in them (`""` for the root), in no particular order.
+    pub fn dirs(&self) -> impl Iterator<Item = &str> {
+        self.by_dir.keys().map(String::as_str)
     }
 
     pub fn contains(&self, path: &str) -> bool {

@@ -2,8 +2,11 @@
 
 mod common;
 
+use nex_context::index::index_repo;
 use nex_context::index::resolve::{CONFIDENCE_IMPORT, CONFIDENCE_SAME_FILE, CONFIDENCE_SAME_MODULE, CONFIDENCE_UNIQUE};
+use nex_context::lang::Languages;
 use nex_context::model::{EdgeKind, NodeKind};
+use nex_context::store::{SnapshotStore, Store};
 
 #[test]
 fn symbols_have_kinds_signatures_and_docs() {
@@ -48,4 +51,37 @@ fn cross_file_calls_resolve_through_packages_and_imports() {
     ix.assert_call("main.go::Run", parse, CONFIDENCE_UNIQUE);
     ix.assert_call("main.go::main", "main.go::Run", CONFIDENCE_SAME_FILE);
     ix.assert_call("parser/parser.go::Default", "parser/parser.go::New", CONFIDENCE_SAME_FILE);
+}
+
+#[test]
+fn go_mod_keeps_third_party_imports_out_of_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("log")).unwrap();
+    for (path, contents) in [
+        ("go.mod", "module example.com/app\n"),
+        ("log/log.go", "package log\n\nfunc Printf() {}\n"),
+        (
+            "main.go",
+            r#"package main
+
+import (
+    "github.com/other/log"
+    applog "example.com/app/log"
+)
+
+func external() { log.Printf() }
+
+func internal() { applog.Printf() }
+"#,
+        ),
+    ] {
+        std::fs::write(root.join(path), contents).unwrap();
+    }
+    // Through the indexer, which resolves with the repository's go.mod.
+    let mut store = SnapshotStore::open_in_memory(root).unwrap();
+    index_repo(root, &mut store, &Languages::all()).unwrap();
+    let calls = |from: &str| -> Vec<(String, f32)> { store.edges_from(from, None, 100).unwrap().into_iter().map(|e| (e.to, e.confidence)).collect() };
+    assert_eq!(calls("main.go::internal"), [("log/log.go::Printf".to_string(), CONFIDENCE_IMPORT)]);
+    assert!(calls("main.go::external").iter().all(|(_, confidence)| *confidence != CONFIDENCE_IMPORT));
 }

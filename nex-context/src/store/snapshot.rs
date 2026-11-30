@@ -182,7 +182,8 @@ impl Store for SnapshotStore {
     }
 
     fn apply_and_resolve(&mut self, upserts: &[FileIndex], removals: &[String], langs: &Languages) -> Result<()> {
-        self.write(|snap, _| mem::apply_and_resolve_to(snap, upserts, removals, langs))
+        let root = self.root.clone();
+        self.write(|snap, _| mem::apply_and_resolve_to(&root, snap, upserts, removals, langs))
     }
 
     fn replace_edges(&mut self, edges: &[Edge]) -> Result<()> {

@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::proto::{Claude, SubAgent};
-use crate::subagents::{CACHE_MAX, Cached, DONE_FOR_MS, STALE_MS, cached, clean, ms, valid_sub_id};
+use crate::subagents::{CACHE_MAX, Cached, DONE_FOR_MS, STALE_MS, clean, ms, valid_sub_id};
 use crate::util::Locked;
 
 #[derive(Default)]
@@ -16,12 +17,24 @@ struct Cache {
     meta: HashMap<PathBuf, Cached<Meta>>,
     /// Where each conversation's folder is, once found.
     dirs: HashMap<(PathBuf, String), PathBuf>,
+    /// The conversations whose folder wasn't there when last looked for.
+    misses: HashMap<(PathBuf, String), Miss>,
 }
+
+/// A look through the projects folder that didn't find a conversation's folder.
+struct Miss {
+    projects_mtime: SystemTime,
+    at: Instant,
+}
+
+/// A miss is trusted while the projects folder's mtime is unchanged, for at most this long
+/// (a conversation folder created inside an existing project folder doesn't change it).
+const MISS_FOR: Duration = Duration::from_secs(10);
 
 fn cache() -> MutexGuard<'static, Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let mut c = CACHE.get_or_init(Default::default).locked();
-    if c.meta.len() > CACHE_MAX {
+    if c.meta.len() + c.dirs.len() + c.misses.len() > CACHE_MAX {
         *c = Cache::default();
     }
     c
@@ -46,19 +59,36 @@ fn project(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// The folder of the conversation `claude` describes, under `config`.
-fn conversation_dir(cache: &mut Cache, config: &Path, claude: &Claude) -> Option<PathBuf> {
+/// The folder of the conversation `claude` describes, under `config`. The cache is locked
+/// only to read or write it, never while looking at files.
+fn conversation_dir(config: &Path, claude: &Claude) -> Option<PathBuf> {
     let id = claude.session_id.as_deref().filter(|id| super::session::valid_id(id))?;
     let projects = config.join("projects");
     let key = (projects.clone(), id.to_string());
-    match cache.dirs.get(&key) {
-        Some(d) if d.is_dir() => Some(d.clone()),
-        _ => {
-            let guess = claude.cwd.as_deref().map(|c| projects.join(project(c)).join(id)).filter(|d| d.is_dir());
-            // Started in another folder than the one it's in now: look for it.
-            let found = guess.or_else(|| std::fs::read_dir(&projects).ok()?.flatten().map(|e| e.path().join(id)).find(|d| d.is_dir()))?;
-            cache.dirs.insert(key, found.clone());
-            Some(found)
+    let known = cache().dirs.get(&key).cloned();
+    if let Some(d) = known.filter(|d| d.is_dir()) {
+        return Some(d);
+    }
+    let found = |key: (PathBuf, String), dir: PathBuf| {
+        let mut c = cache();
+        c.misses.remove(&key);
+        c.dirs.insert(key, dir.clone());
+        Some(dir)
+    };
+    if let Some(guess) = claude.cwd.as_deref().map(|c| projects.join(project(c)).join(id)).filter(|d| d.is_dir()) {
+        return found(key, guess);
+    }
+    // Read before the scan, so a folder added during it makes the miss stale.
+    let projects_mtime = std::fs::metadata(&projects).and_then(|m| m.modified()).ok()?;
+    if cache().misses.get(&key).is_some_and(|m| m.projects_mtime == projects_mtime && m.at.elapsed() < MISS_FOR) {
+        return None;
+    }
+    // Started in another folder than the one it's in now: look for it.
+    match std::fs::read_dir(&projects).ok()?.flatten().map(|e| e.path().join(id)).find(|d| d.is_dir()) {
+        Some(dir) => found(key, dir),
+        None => {
+            cache().misses.insert(key, Miss { projects_mtime, at: Instant::now() });
+            None
         }
     }
 }
@@ -69,18 +99,28 @@ pub fn transcript(config: &Path, claude: &Claude, id: &str) -> Option<PathBuf> {
     if !valid_sub_id(id) {
         return None;
     }
-    let mut cache = cache();
-    let dir = conversation_dir(&mut cache, config, claude)?.join("subagents");
+    let dir = conversation_dir(config, claude)?.join("subagents");
     let meta = dir.join(format!("agent-{id}.meta.json"));
     let transcript = dir.join(format!("agent-{id}.jsonl"));
     (meta.is_file() || transcript.is_file()).then_some(transcript)
 }
 
+/// What the meta file at `path` says, read again only if its mtime isn't `mtime` any more.
+/// The cache isn't locked while it's read.
+fn read_meta(path: &Path, mtime: SystemTime) -> Option<Meta> {
+    let known = cache().meta.get(path).filter(|c| c.mtime == mtime).map(|c| c.value.clone());
+    if let Some(value) = known {
+        return value;
+    }
+    let value = std::fs::read_to_string(path).ok().and_then(|t| parse_meta(&t));
+    cache().meta.insert(path.to_path_buf(), Cached { mtime, value: value.clone() });
+    value
+}
+
 /// The sub-agents of the conversation the session file `claude` describes, with Claude
 /// Code's config folder at `config`.
 pub fn list(config: &Path, claude: &Claude, now: u64) -> Vec<SubAgent> {
-    let mut cache = cache();
-    let Some(dir) = conversation_dir(&mut cache, config, claude) else { return Vec::new() };
+    let Some(dir) = conversation_dir(config, claude) else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(dir.join("subagents")) else { return Vec::new() };
     let mut out = Vec::new();
     for e in entries.flatten() {
@@ -95,7 +135,7 @@ pub fn list(config: &Path, claude: &Claude, now: u64) -> Vec<SubAgent> {
         if now.saturating_sub(ms(last)) > STALE_MS {
             continue;
         }
-        let Some(meta) = cached(&mut cache.meta, &meta_path, meta_mtime, |p| parse_meta(&std::fs::read_to_string(p).ok()?)) else { continue };
+        let Some(meta) = read_meta(&meta_path, meta_mtime) else { continue };
         if meta.finished && now.saturating_sub(ms(meta_mtime)) > DONE_FOR_MS {
             continue;
         }
@@ -176,6 +216,69 @@ mod tests {
         let config = tmp("claude-none");
         std::fs::create_dir_all(config.join("projects/-a").join(ID)).unwrap();
         assert!(list(&config, &session("/a"), now_ms()).is_empty());
+        std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    /// Put a folder's mtime where a test wants it.
+    fn set_mtime(dir: &Path, t: SystemTime) {
+        std::fs::File::open(dir).unwrap().set_modified(t).unwrap();
+    }
+
+    /// Give the conversation folder `dir` one sub-agent.
+    fn add_subagent(dir: &Path) {
+        std::fs::create_dir_all(dir.join("subagents")).unwrap();
+        std::fs::write(dir.join("subagents/agent-x.meta.json"), meta("Look around", false)).unwrap();
+    }
+
+    #[test]
+    fn a_missing_conversation_is_found_once_it_appears() {
+        const ID: &str = "a1111111-1111-4111-8111-111111111111";
+        let config = tmp("claude-appears");
+        let projects = config.join("projects");
+        std::fs::create_dir_all(projects.join("-a")).unwrap();
+        let claude = Claude { session_id: Some(ID.into()), ..session("/elsewhere") };
+        assert!(list(&config, &claude, now_ms()).is_empty());
+        add_subagent(&projects.join("-b").join(ID));
+        set_mtime(&projects, SystemTime::now() + Duration::from_secs(5));
+        assert_eq!(list(&config, &claude, now_ms()).len(), 1);
+        std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn a_cached_miss_skips_the_scan() {
+        const ID: &str = "b2222222-2222-4222-8222-222222222222";
+        let config = tmp("claude-miss");
+        let projects = config.join("projects");
+        std::fs::create_dir_all(projects.join("-a")).unwrap();
+        let claude = Claude { session_id: Some(ID.into()), ..session("/elsewhere") };
+        let before = std::fs::metadata(&projects).unwrap().modified().unwrap();
+        assert!(list(&config, &claude, now_ms()).is_empty());
+        add_subagent(&projects.join("-a").join(ID));
+        set_mtime(&projects, before);
+        assert!(list(&config, &claude, now_ms()).is_empty());
+
+        // An old miss is looked into again.
+        let old = Instant::now().checked_sub(MISS_FOR + Duration::from_secs(1)).unwrap();
+        cache().misses.get_mut(&(projects.clone(), ID.to_string())).unwrap().at = old;
+        assert_eq!(list(&config, &claude, now_ms()).len(), 1);
+        std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    #[ignore = "a benchmark: run with --release --ignored --nocapture"]
+    fn bench_missing_conversation() {
+        let config = tmp("claude-bench");
+        for i in 0..2000 {
+            std::fs::create_dir_all(config.join(format!("projects/-p{i}"))).unwrap();
+        }
+        let claude = Claude { session_id: Some("be4c4000-0000-4000-8000-000000000000".into()), cwd: Some("/elsewhere".into()), ..Claude::default() };
+        let (calls, now) = (2000, now_ms());
+        let start = std::time::Instant::now();
+        for _ in 0..calls {
+            assert!(list(&config, &claude, now).is_empty());
+        }
+        let total = start.elapsed();
+        eprintln!("{calls} calls: total {total:?}, per call {:?}", total / calls);
         std::fs::remove_dir_all(&config).unwrap();
     }
 

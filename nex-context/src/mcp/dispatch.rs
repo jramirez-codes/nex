@@ -93,9 +93,6 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<(Valu
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err(invalid("arguments must be an object".to_string())),
     };
-    if !tool.available() {
-        return failed(format!("not implemented yet: {name}"));
-    }
     let encoder = match encoder_for(&arguments) {
         Ok(encoder) => encoder,
         Err(message) => return failed(message),
@@ -218,36 +215,12 @@ pub(crate) mod tests {
         }
     }
 
-    struct Unavailable;
-
-    impl Tool for Unavailable {
-        fn name(&self) -> &'static str {
-            "unavailable"
-        }
-
-        fn description(&self) -> &'static str {
-            "Not there yet."
-        }
-
-        fn schema(&self) -> Value {
-            schema(json!({}), &[])
-        }
-
-        fn run(&self, _ctx: &Ctx, _args: Args) -> crate::Result<ToolResult> {
-            Ok(ToolResult::default())
-        }
-
-        fn available(&self) -> bool {
-            false
-        }
-    }
-
     pub(crate) fn ctx() -> Ctx {
         Ctx::new(Box::new(SnapshotStore::open_in_memory(Path::new(".")).unwrap()))
     }
 
     fn registry() -> Registry {
-        Registry::from_vec(vec![Box::new(Echo), Box::new(Failing), Box::new(Unavailable)])
+        Registry::from_vec(vec![Box::new(Echo), Box::new(Failing)])
     }
 
     fn send_to(ctx: &mut Ctx, registry: &Registry, method: &str, params: Value) -> Value {
@@ -387,7 +360,6 @@ pub(crate) mod tests {
         };
         for (method, params) in [
             ("tools/call", json!({"name": "failing"})),
-            ("tools/call", json!({"name": "unavailable"})),
             ("tools/call", json!({"name": "nope"})),
             ("initialize", json!({})),
             ("ping", Value::Null),
@@ -428,7 +400,6 @@ pub(crate) mod tests {
     #[test]
     fn tool_failures_are_tool_results() {
         assert_eq!(call(json!({"name": "failing"})), ("invalid arguments: bad".to_string(), true));
-        assert_eq!(call(json!({"name": "unavailable"})), ("not implemented yet: unavailable".to_string(), true));
         assert_eq!(call(json!({"name": "echo", "arguments": {"format": "nope"}})), ("unknown format nope".to_string(), true));
         assert_eq!(call(json!({"name": "echo", "arguments": {"format": 1}})), ("format must be a string".to_string(), true));
     }

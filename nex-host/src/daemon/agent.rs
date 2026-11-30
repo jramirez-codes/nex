@@ -60,7 +60,7 @@ pub enum Out {
 /// The pane attached to an agent.
 struct Client {
     token: u64,
-    tx: Sender<Out>,
+    tx: pty::Writer,
 }
 
 /// Title and bell, as the screen reports them while it parses output.
@@ -360,11 +360,18 @@ impl Agent {
         }
         let Inner { screen, client, .. } = &mut *inner;
         screen.parser.advance(&mut screen.term, bytes);
-        if let Some(c) = client
-            && c.tx.send(Out::Bytes(bytes.to_vec())).is_err()
-        {
-            *client = None;
-            self.attached.store(false, Ordering::Relaxed);
+        if let Some(c) = client {
+            // Output was dropped: the whole screen (these bytes included) makes up for it.
+            let out = if c.tx.take_stale() {
+                let title = self.meta.locked().title.clone();
+                redraw::screen(&screen.term, title.as_deref())
+            } else {
+                bytes.to_vec()
+            };
+            if c.tx.send(Out::Bytes(out)).is_err() {
+                *client = None;
+                self.attached.store(false, Ordering::Relaxed);
+            }
         }
         self.last_output.store(now_ms(), Ordering::Relaxed);
     }
@@ -574,7 +581,7 @@ impl Agent {
     ///
     /// `ack` goes out under the same lock as the takeover, so once a pane has its reply it
     /// is the one attached: a pane attaching after it takes over from it, never the reverse.
-    pub fn attach(&self, tx: &Sender<Out>, ack: Vec<u8>, token: u64, cols: u16, rows: u16) -> Option<u64> {
+    pub fn attach(&self, tx: &pty::Writer, ack: Vec<u8>, token: u64, cols: u16, rows: u16) -> Option<u64> {
         let mut inner = self.inner.locked();
         if inner.exit.is_some() || inner.phase != Phase::Awake {
             return None;

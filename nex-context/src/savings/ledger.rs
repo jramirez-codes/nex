@@ -55,6 +55,7 @@ impl Ledger for FileLedger {
             returned_tokens: call.returned_tokens,
             baseline_tokens: tokens.iter().sum(),
             files,
+            calls: 1,
         };
         log::append(&file, &entry)?;
         let credit = Credit { returned_tokens: entry.returned_tokens, baseline_tokens: entry.baseline_tokens };
@@ -191,6 +192,7 @@ mod tests {
             returned_tokens: 7,
             baseline_tokens: 200,
             files: files(&["a.rs", "b.rs"]),
+            calls: 1,
         };
         assert_eq!(entries[0], expected);
 

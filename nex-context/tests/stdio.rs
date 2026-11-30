@@ -123,7 +123,7 @@ fn mcp_handshake_over_stdio() {
     let text = summary["result"]["content"][0]["text"].as_str().unwrap();
     let body: Value = serde_json::from_str(text).unwrap();
     let rows = body["blocks"][0]["rows"].as_array().unwrap();
-    let new = rows.iter().find(|r| r["qual_name"] == "Parser::new").unwrap();
+    let new = rows.iter().find(|r| r["id"] == "src/parser.rs::Parser::new").unwrap();
     assert_eq!(new["signature"], "pub fn new(src: &str) -> Self");
     assert_eq!(new["doc"], "Make a parser over src.");
 

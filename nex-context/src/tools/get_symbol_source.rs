@@ -1,13 +1,13 @@
 //! `get_symbol_source`: The source code of one symbol (function, type, method), by id or name. Read this instead of the whole file.
 
-use serde_json::json;
+use serde_json::Value;
 
 use crate::Result;
 use crate::ctx::Ctx;
 use crate::query::Page;
-use crate::query::symbol_source::{SymbolSelector, SymbolSource, symbol_source};
+use crate::query::symbol_source::{SymbolSource, symbol_source};
 use crate::tools::tables::lines;
-use crate::tools::{Args, Tool, opt_str, repo_path, schema};
+use crate::tools::{Args, Tool, schema, selector, selector_props};
 use crate::wire::{Block, TextBlock, ToolResult};
 
 pub struct GetSymbolSource;
@@ -22,23 +22,12 @@ impl Tool for GetSymbolSource {
     }
 
     fn schema(&self) -> serde_json::Value {
-        schema(
-            json!({
-                "id": {"type": "string", "description": "A node id from another tool."},
-                "name": {"type": "string", "description": "A bare or qualified name: new, Parser::new."},
-                "file": {"type": "string", "description": "Only symbols in this repository-relative file."}
-            }),
-            &[],
-        )
+        schema(Value::Object(selector_props()), &[])
     }
 
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult> {
         let page = Page::from_args(&args)?;
-        let selector = SymbolSelector {
-            id: opt_str(&args, "id")?,
-            name: opt_str(&args, "name")?,
-            file: opt_str(&args, "file")?.map(|f| repo_path(ctx.store.root(), &f)).transpose()?,
-        };
+        let selector = selector(ctx.store.root(), &args)?;
         let found = symbol_source(ctx.store.as_ref(), ctx.tokenizer.as_ref(), &selector, &page)?;
         let mut blocks = Vec::new();
         let mut files: Vec<String> = Vec::new();
@@ -60,6 +49,8 @@ impl Tool for GetSymbolSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
     use crate::model::{FileIndex, FileRecord, Node, NodeKind, Span};
     use crate::store::{SnapshotStore, Store};
     use crate::wire::Block;

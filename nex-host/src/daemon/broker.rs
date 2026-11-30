@@ -8,7 +8,7 @@
 //! (`daemon/` does that, `proto::render` writes it out), unless a `recv` is waiting for it: then
 //! the `recv` gets it instead, so an agent never sees one message twice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -112,16 +112,16 @@ pub struct Task {
     pub reported: bool,
 }
 
-struct Entry {
-    msg: Message,
-    /// A `recv` has had it.
-    taken: bool,
-}
+/// Taken messages kept so a reply to one can still quote it.
+const TAKEN_KEEP: usize = 32;
 
 #[derive(Default)]
 struct Mail {
     next_id: u64,
-    boxes: HashMap<String, Vec<Entry>>,
+    /// The messages no `recv` has had.
+    boxes: HashMap<String, Vec<Message>>,
+    /// The last [`TAKEN_KEEP`] each mailbox's `recv`s took.
+    taken: HashMap<String, VecDeque<Message>>,
     /// The `recv`s waiting: whose mailbox, and for what.
     waiting: Vec<(u64, String, Filter)>,
     next_wait: u64,
@@ -159,7 +159,8 @@ impl Broker {
 
     /// The message with this id, in anyone's mailbox.
     pub fn find(&self, id: &str) -> Option<Message> {
-        self.mail.locked().boxes.values().flatten().find(|e| e.msg.id == id).map(|e| e.msg.clone())
+        let mail = self.mail.locked();
+        mail.boxes.values().flatten().chain(mail.taken.values().flatten()).find(|m| m.id == id).cloned()
     }
 
     pub fn task(&self, agent: &str) -> Option<Task> {
@@ -185,7 +186,7 @@ impl Broker {
             record(&m);
         }
         let waited = mail.waiting.iter().any(|(_, me, f)| *me == m.to && f.matches(&m));
-        mail.boxes.entry(m.to.clone()).or_default().push(Entry { msg: m, taken: false });
+        mail.boxes.entry(m.to.clone()).or_default().push(m);
         drop(mail);
         self.arrived.notify_all();
         if waited { Posted::Taken } else { Posted::Type }
@@ -200,9 +201,13 @@ impl Broker {
         let ticket = mail.next_wait;
         mail.waiting.push((ticket, me.to_string(), filter.clone()));
         let found = loop {
-            if let Some(e) = mail.boxes.get_mut(me).and_then(|b| b.iter_mut().find(|e| !e.taken && filter.matches(&e.msg))) {
-                e.taken = true;
-                break Some(e.msg.clone());
+            if let Some(m) = mail.boxes.get_mut(me).and_then(|b| b.iter().position(|m| filter.matches(m)).map(|i| b.remove(i))) {
+                let kept = mail.taken.entry(me.to_string()).or_default();
+                kept.push_back(m.clone());
+                if kept.len() > TAKEN_KEEP {
+                    kept.pop_front();
+                }
+                break Some(m);
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -222,11 +227,11 @@ impl Broker {
     /// Forget an agent that's gone for good: its mailbox, its task, its record on disk.
     pub fn forget(&self, agent: &str) {
         let mut mail = self.mail.locked();
-        if let Some(entries) = mail.boxes.remove(agent)
-            && self.record
-        {
-            for e in entries {
-                if let Some(more) = paths::mail_dir().map(|d| d.join(format!("{}.md", e.msg.id))) {
+        let unread = mail.boxes.remove(agent).unwrap_or_default();
+        let taken = mail.taken.remove(agent).unwrap_or_default();
+        if self.record {
+            for m in unread.into_iter().chain(taken) {
+                if let Some(more) = paths::mail_dir().map(|d| d.join(format!("{}.md", m.id))) {
                     let _ = std::fs::remove_file(more);
                 }
             }
@@ -345,6 +350,34 @@ mod tests {
         assert_eq!(b.take("me", &from_b, Duration::ZERO), None, "already taken");
         assert_eq!(b.take("me", &Filter::default(), Duration::ZERO).map(|m| m.id), Some("m1".into()));
         assert_eq!(b.take("other", &Filter::default(), Duration::ZERO), None);
+    }
+
+    #[test]
+    fn taken_messages_are_trimmed_but_still_found() {
+        let b = broker();
+        for i in 1..=40 {
+            b.post(msg(&format!("m{i}"), "x", "me", MessageKind::Note));
+        }
+        for i in 1..=40 {
+            assert_eq!(b.take("me", &Filter::default(), Duration::ZERO).map(|m| m.id), Some(format!("m{i}")));
+        }
+        {
+            let mail = b.mail.locked();
+            assert!(mail.boxes.get("me").is_none_or(Vec::is_empty));
+            assert_eq!(mail.taken["me"].len(), TAKEN_KEEP);
+        }
+        assert!(b.find("m40").is_some());
+        assert_eq!(b.find("m1"), None);
+        assert_eq!(b.take("me", &Filter::default(), Duration::ZERO), None);
+    }
+
+    #[test]
+    fn forget_drops_taken_ones_too() {
+        let b = broker();
+        b.post(msg("m1", "x", "me", MessageKind::Note));
+        assert!(b.take("me", &Filter::default(), Duration::ZERO).is_some());
+        b.forget("me");
+        assert_eq!(b.find("m1"), None);
     }
 
     #[test]
