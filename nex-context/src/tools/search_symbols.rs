@@ -6,7 +6,6 @@ use crate::ctx::Ctx;
 use crate::model::NodeKind;
 use crate::query::Page;
 use crate::query::search::search;
-use crate::tools::get_file_summary::repo_path;
 use crate::tools::tables::{symbols_table, unique_files};
 use crate::tools::{Args, Tool, opt_str, req_str, schema};
 use crate::wire::{Block, ToolResult};
@@ -39,7 +38,11 @@ impl Tool for SearchSymbols {
         let page = Page::from_args(&args)?;
         let pattern = req_str(&args, "pattern")?;
         let kind = opt_str(&args, "kind")?.map(|k| NodeKind::parse(&k).ok_or_else(|| Error::InvalidArgs(format!("unknown kind {k}")))).transpose()?;
-        let path = opt_str(&args, "path")?.map(|p| repo_path(&p));
+        // A path prefix, not a file: `src/` or `src/qu`, so only spelled the way the index does.
+        let path = opt_str(&args, "path")?.map(|p| {
+            let p = p.replace('\\', "/");
+            p.strip_prefix("./").unwrap_or(&p).to_string()
+        });
         let found = search(ctx.store.as_ref(), ctx.tokenizer.as_ref(), &pattern, kind, path.as_deref(), &page)?;
         let files = unique_files(found.items.iter().map(|n| n.file.as_str()));
         Ok(ToolResult { blocks: vec![Block::Table(symbols_table(&found.items))], next_cursor: found.next_cursor, truncated: found.truncated, files })

@@ -12,10 +12,24 @@ All notable changes to nex are documented here. The format follows
   by serving exactly the code they ask for instead of whole files. `nex-context index` indexes a
   repository's Rust into symbols and references (tree-sitter tags queries, respecting
   `.gitignore`, in parallel, and incrementally: unchanged files are skipped by content hash) in
-  `.nex-context/index.db`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
+  `.nex-context/index.snap`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
   `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
-  `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
-  a savings dashboard follow.
+  `limit`, `max_tokens` and `cursor`. Files edited or deleted while it serves are brought up to
+  date as soon as a tool reads or lists them, and a new file when a tool asks for it by path;
+  outside any git repository it indexes nothing. More languages, retrieval tools, a compact wire format and a savings
+  dashboard follow.
+
+- nex-context keeps its index in one pure-Rust snapshot file instead of SQLite (rusqlite is
+  gone): written atomically under a lock, so several `nex-context index` runs and one
+  `nex-context serve` per agent share it safely, and each `serve` reloads it when it changes.
+  A corrupt index, or one of an older format, is rebuilt.
+
+- nex-context indexes TypeScript, TSX, JavaScript, Python and Go as well as Rust, with each
+  language's docs (JSDoc, docstrings, Go doc comments) and body-less signatures, and resolves
+  calls across files through each file's imports (Rust `use`, `import`/`require`, Python
+  `import`/`from … import`, Go package imports). Each edge's confidence says how its target was
+  found; a name imported from outside the repository makes no edge.
+
 - nex-context's retrieval tools, each a small exact answer in place of a grep-then-read sweep:
   `search_symbols` (ranked name search: exact, prefix, substring and camelCase/snake_case
   subwords, filtered by kind and path), `find_usages` and `get_callers` (file, line and the

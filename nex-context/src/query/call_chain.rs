@@ -122,7 +122,7 @@ mod tests {
     use super::*;
     use crate::query::test_support::{fixture, repo};
     use crate::savings::tokenizer::CharsDiv4;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     const RUN: &str = "src/lib.rs::run";
     const HELPER: &str = "src/util.rs::helper";
@@ -130,7 +130,7 @@ mod tests {
     const PARSE: &str = "src/parser.rs::Parser::parse";
     const NEXT: &str = "src/parser.rs::Parser::next_token";
 
-    fn chain(store: &SqliteStore, id: &str, direction: Direction, depth: usize) -> Paged<ChainStep> {
+    fn chain(store: &SnapshotStore, id: &str, direction: Direction, depth: usize) -> Paged<ChainStep> {
         call_chain(store, &CharsDiv4, id, direction, depth, &Page::default()).unwrap()
     }
 

@@ -27,7 +27,7 @@ impl Tool for GetCallers {
 
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult> {
         let page = Page::from_args(&args)?;
-        let target = find_symbol(ctx.store.as_ref(), &selector(&args)?)?;
+        let target = find_symbol(ctx.store.as_ref(), &selector(ctx.store.root(), &args)?)?;
         let found = callers(ctx.store.as_ref(), ctx.tokenizer.as_ref(), &target.id, &page)?;
         let files = unique_files(found.items.iter().map(|r| r.node.file.as_str()));
         Ok(ToolResult {

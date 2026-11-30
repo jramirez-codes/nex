@@ -81,7 +81,7 @@ impl Tool for GetEditingContext {
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult> {
         let page = Page::from_args(&args)?;
         let offset = page.offset()?;
-        let node = find_symbol(ctx.store.as_ref(), &selector(&args)?)?;
+        let node = find_symbol(ctx.store.as_ref(), &selector(ctx.store.root(), &args)?)?;
         let neighbours = neighbours(ctx.store.as_ref(), &node)?;
         let mut budget = Budget::new(ctx.tokenizer.as_ref(), page.max_tokens);
         let mut blocks = Vec::new();

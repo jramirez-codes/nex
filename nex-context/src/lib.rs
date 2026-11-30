@@ -9,7 +9,7 @@
 //!             one file per language; the registry of them
 //!   index/    walk the repo (respecting .gitignore) → extract in parallel → resolve references;
 //!             incremental by blake3 content hash
-//!   store/    trait Store and SqliteStore, where the index lives
+//!   store/    trait Store and SnapshotStore, where the index lives
 //!   query/    pure functions over a Store: outline, summary, symbol_source, callers, …
 //!   tools/    trait Tool, one file per MCP tool, and their registry
 //!   wire/     ToolResult (typed tables + text blocks) and the encoders that render it

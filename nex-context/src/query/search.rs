@@ -113,13 +113,13 @@ mod tests {
     use super::*;
     use crate::query::test_support::fixture;
     use crate::savings::tokenizer::CharsDiv4;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
-    fn run(store: &SqliteStore, pattern: &str, page: Page) -> Result<Paged<Node>> {
+    fn run(store: &SnapshotStore, pattern: &str, page: Page) -> Result<Paged<Node>> {
         search(store, &CharsDiv4, pattern, None, None, &page)
     }
 
-    fn all(store: &SqliteStore, pattern: &str) -> Paged<Node> {
+    fn all(store: &SnapshotStore, pattern: &str) -> Paged<Node> {
         run(store, pattern, Page::default()).unwrap()
     }
 

@@ -29,11 +29,12 @@ pub mod registry;
 pub mod search_symbols;
 pub mod tables;
 
+use std::path::Path;
+
 use serde_json::{Map, Value, json};
 
 use crate::ctx::Ctx;
 use crate::query::symbol_source::SymbolSelector;
-use crate::tools::get_file_summary::repo_path;
 use crate::wire::ToolResult;
 use crate::{Error, Result};
 
@@ -68,6 +69,36 @@ pub fn schema(properties: Value, required: &[&str]) -> Value {
     props.insert("cursor".into(), json!({"type": "string", "description": "next_cursor from the previous page."}));
     props.insert("format".into(), json!({"type": "string", "enum": ["json", "compact"], "description": "Response encoding."}));
     json!({"type": "object", "properties": props, "required": required})
+}
+
+/// A `file` argument as the index spells paths: repository-relative, `/`-separated, without
+/// `.` parts. An absolute path inside the repository at `root` is made relative to it (also when
+/// one of them goes through a symlink). A path outside the repository, or with a `..` part, is an
+/// `InvalidArgs` error: tools never read or index anything outside the repository.
+pub fn repo_path(root: &Path, file: &str) -> Result<String> {
+    let outside = || Error::InvalidArgs(format!("{file} is outside the repository {}", root.display()));
+    let path = Path::new(file);
+    if !path.is_absolute() {
+        let file = file.replace('\\', "/");
+        let parts: Vec<&str> = file.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+        // `..` anywhere, or a drive or root prefix (`C:` on Windows), leaves the repository.
+        if parts.is_empty() || parts.contains(&"..") || file.starts_with('/') || parts[0].contains(':') {
+            return Err(outside());
+        }
+        return Ok(parts.join("/"));
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(outside());
+    }
+    let relative = path.strip_prefix(root).ok().map(Path::to_path_buf).or_else(|| {
+        let canonical_root = std::fs::canonicalize(root).ok()?;
+        // The file may be gone; its directory is what has to resolve.
+        let (dir, name) = (path.parent()?, path.file_name()?);
+        let canonical = std::fs::canonicalize(dir).ok()?.join(name);
+        canonical.strip_prefix(&canonical_root).ok().map(Path::to_path_buf)
+    });
+    let relative = relative.ok_or_else(outside)?;
+    Ok(relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
 /// String argument `key`, if present. A non-string value is an `InvalidArgs` error.
@@ -109,8 +140,12 @@ pub fn selector_props() -> Map<String, Value> {
 
 /// The symbol selector in `args`: `id`, `name` and `file` (as the index spells paths). Resolve
 /// it with [`find_symbol`](crate::query::find_symbol).
-pub fn selector(args: &Args) -> Result<SymbolSelector> {
-    Ok(SymbolSelector { id: opt_str(args, "id")?, name: opt_str(args, "name")?, file: opt_str(args, "file")?.map(|f| repo_path(&f)) })
+pub fn selector(root: &Path, args: &Args) -> Result<SymbolSelector> {
+    Ok(SymbolSelector {
+        id: opt_str(args, "id")?,
+        name: opt_str(args, "name")?,
+        file: opt_str(args, "file")?.map(|f| repo_path(root, &f)).transpose()?,
+    })
 }
 
 #[cfg(test)]
@@ -142,8 +177,32 @@ mod tests {
         assert_eq!(opt_usize(&args, "m").unwrap(), None);
         assert!(opt_usize(&args, "s").is_err());
         assert!(opt_usize(&args, "neg").is_err());
-        let sel = selector(&args).unwrap();
+        let sel = selector(Path::new("/repo"), &args).unwrap();
         assert_eq!((sel.id.as_deref(), sel.name, sel.file.as_deref()), (Some("a::b"), None, Some("src/a.rs")));
         assert_eq!(selector_props().len(), 3);
+    }
+
+    #[test]
+    fn file_arguments_become_repository_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        let root = dir.path();
+        assert_eq!(repo_path(root, "src/a.rs").unwrap(), "src/a.rs");
+        assert_eq!(repo_path(root, "./src/a.rs").unwrap(), "src/a.rs");
+        assert_eq!(repo_path(root, "src\\a.rs").unwrap(), "src/a.rs");
+        assert_eq!(repo_path(root, "src/./a.rs").unwrap(), "src/a.rs");
+        for escape in ["../secret/keys.rs", "src/../../x.rs", "src\\..\\..\\x.rs", "..", ".", ""] {
+            assert!(matches!(repo_path(root, escape), Err(Error::InvalidArgs(_))), "{escape:?}");
+        }
+        let dotted = format!("{}/src/../../x.rs", root.display());
+        assert!(matches!(repo_path(root, &dotted), Err(Error::InvalidArgs(_))), "{dotted}");
+        let abs = root.join("src").join("a.rs");
+        assert_eq!(repo_path(root, abs.to_str().unwrap()).unwrap(), "src/a.rs");
+        // The root as given and the file's canonical path still match.
+        let canonical = std::fs::canonicalize(root).unwrap().join("src").join("a.rs");
+        assert_eq!(repo_path(root, canonical.to_str().unwrap()).unwrap(), "src/a.rs");
+        let outside = tempfile::tempdir().unwrap();
+        let other = outside.path().join("b.rs");
+        assert!(matches!(repo_path(root, other.to_str().unwrap()), Err(Error::InvalidArgs(_))));
     }
 }

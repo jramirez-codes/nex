@@ -33,7 +33,7 @@ impl Tool for GetCallChain {
 
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult> {
         let page = Page::from_args(&args)?;
-        let start = find_symbol(ctx.store.as_ref(), &selector(&args)?)?;
+        let start = find_symbol(ctx.store.as_ref(), &selector(ctx.store.root(), &args)?)?;
         let direction = match opt_str(&args, "direction")? {
             None => Direction::Callees,
             Some(d) => Direction::parse(&d).ok_or_else(|| Error::InvalidArgs(format!("direction must be callees or callers, not {d:?}")))?,

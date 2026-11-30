@@ -50,11 +50,11 @@ pub fn index_repo(root: &Path, store: &mut dyn Store, langs: &Languages) -> Resu
     let start = Instant::now();
     let files = walk::walk(root, langs)?;
     let stored = store.file_records()?;
-    let upserts = extract_changed(&files, &stored, langs)?;
-    let present: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    let (upserts, unreadable) = extract_changed(&files, &stored, langs)?;
+    let present: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).filter(|f| !unreadable.iter().any(|u| u == f)).collect();
     let mut removals: Vec<String> = stored.keys().filter(|path| !present.contains(path.as_str())).cloned().collect();
     removals.sort();
-    finish(store, &upserts, &removals, files.len(), start)
+    finish(store, langs, &upserts, &removals, files.len(), start)
 }
 
 /// Bring only the files at `paths` (repository-relative, `/`-separated) up to date: extract the
@@ -72,12 +72,22 @@ pub fn update_files(root: &Path, store: &mut dyn Store, langs: &Languages, paths
             None => {}
         }
     }
-    let upserts = extract_changed(&files, &stored, langs)?;
-    finish(store, &upserts, &removals, files.len(), start)
+    let (upserts, unreadable) = extract_changed(&files, &stored, langs)?;
+    removals.extend(unreadable.into_iter().filter(|f| stored.contains_key(f)));
+    finish(store, langs, &upserts, &removals, files.len(), start)
+}
+
+/// What extracting one file came to.
+enum Extracted {
+    Unchanged,
+    Changed(FileIndex),
+    /// It couldn't be read (permissions, or gone mid-run): dropped from the index if it was in.
+    Unreadable(String),
 }
 
 /// Extract, in parallel, those of `files` whose contents or extractor differ from `stored`.
-fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, langs: &Languages) -> Result<Vec<FileIndex>> {
+/// Returns them, and the paths of the files that couldn't be read.
+fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, langs: &Languages) -> Result<(Vec<FileIndex>, Vec<String>)> {
     // Each language's query compiled once, and its extractor fingerprint.
     let mut parsers: HashMap<&'static str, (&dyn Language, tree_sitter::Query, String)> = HashMap::new();
     for file in files {
@@ -90,40 +100,57 @@ fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, l
         }
     }
 
-    let changed: Vec<Option<FileIndex>> = files
+    let results: Vec<Extracted> = files
         .par_iter()
         .map(|f| {
             let Some((lang, query, fingerprint)) = parsers.get(f.lang) else {
-                return Ok(None);
+                return Ok(Extracted::Unchanged);
             };
-            // A file that can't be read is skipped.
             let Ok(bytes) = std::fs::read(&f.abs) else {
-                return Ok(None);
+                return Ok(Extracted::Unreadable(f.rel.clone()));
             };
             let hash = extract::content_hash(&bytes);
             if stored.get(&f.rel).is_some_and(|r| r.hash == hash && &r.extractor == fingerprint) {
-                return Ok(None);
+                return Ok(Extracted::Unchanged);
             }
             match extract::extract_with_query(&f.rel, &bytes, *lang, query) {
-                Ok(index) => Ok(Some(index)),
+                Ok(index) => Ok(Extracted::Changed(index)),
                 // Still listed, without symbols, and not parsed again until it changes.
-                Err(Error::Parse { .. }) => Ok(Some(FileIndex { file: Some(extract::file_record(&f.rel, &bytes, *lang)), ..FileIndex::default() })),
+                Err(Error::Parse { .. }) => {
+                    Ok(Extracted::Changed(FileIndex { file: Some(extract::file_record(&f.rel, &bytes, *lang)), ..FileIndex::default() }))
+                }
                 Err(e) => Err(e),
             }
         })
         .collect::<Result<_>>()?;
     // `files` is sorted by path and the parallel map keeps its order.
-    Ok(changed.into_iter().flatten().collect())
+    let mut changed = Vec::new();
+    let mut unreadable = Vec::new();
+    for result in results {
+        match result {
+            Extracted::Unchanged => {}
+            Extracted::Changed(index) => changed.push(index),
+            Extracted::Unreadable(path) => unreadable.push(path),
+        }
+    }
+    Ok((changed, unreadable))
 }
 
 /// Store `upserts` and `removals`, then resolve the edges again if anything changed since they
 /// last were (this run, or an earlier one stopped between the two steps).
-fn finish(store: &mut dyn Store, upserts: &[FileIndex], removals: &[String], scanned: usize, start: Instant) -> Result<IndexStats> {
+fn finish(
+    store: &mut dyn Store,
+    langs: &Languages,
+    upserts: &[FileIndex],
+    removals: &[String],
+    scanned: usize,
+    start: Instant,
+) -> Result<IndexStats> {
     if !upserts.is_empty() || !removals.is_empty() {
         store.apply(upserts, removals)?;
     }
     if store.edges_stale()? {
-        let edges = resolve::resolve(&store.node_keys()?, &store.raw_refs()?);
+        let edges = resolve::resolve(&store.node_keys()?, &store.raw_refs()?, langs);
         store.replace_edges(&edges)?;
     }
     let counts = store.counts()?;
@@ -133,7 +160,7 @@ fn finish(store: &mut dyn Store, upserts: &[FileIndex], removals: &[String], sca
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
 
@@ -150,7 +177,7 @@ mod tests {
         }
     }
 
-    fn calls_helper(store: &SqliteStore) -> bool {
+    fn calls_helper(store: &SnapshotStore) -> bool {
         let edges = store.edges_from("src/lib.rs::Config::new", None, 100).unwrap();
         edges.iter().any(|e| e.to == "src/util.rs::helper")
     }
@@ -160,7 +187,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         copy(Path::new(FIXTURE), root);
-        let mut store = SqliteStore::open_in_memory(root).unwrap();
+        let mut store = SnapshotStore::open_in_memory(root).unwrap();
         let langs = Languages::all();
 
         let first = index_repo(root, &mut store, &langs).unwrap();
@@ -210,7 +237,7 @@ mod tests {
     fn a_changed_query_extracts_unchanged_files_again() {
         let dir = tempfile::tempdir().unwrap();
         copy(Path::new(FIXTURE), dir.path());
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
         let edited = Languages::from_vec(vec![Box::new(EditedRust)]);
         let again = index_repo(dir.path(), &mut store, &edited).unwrap();
@@ -223,7 +250,7 @@ mod tests {
     fn edges_left_stale_by_an_interrupted_run_are_resolved_by_the_next() {
         let dir = tempfile::tempdir().unwrap();
         copy(Path::new(FIXTURE), dir.path());
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let langs = Languages::all();
         let first = index_repo(dir.path(), &mut store, &langs).unwrap();
         // As if a run stored files and was killed before resolving: no edges, marked stale.
@@ -240,7 +267,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         copy(Path::new(FIXTURE), root);
-        let mut store = SqliteStore::open_in_memory(root).unwrap();
+        let mut store = SnapshotStore::open_in_memory(root).unwrap();
         let langs = Languages::all();
         index_repo(root, &mut store, &langs).unwrap();
 

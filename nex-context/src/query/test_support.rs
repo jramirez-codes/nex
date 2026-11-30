@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::ctx::Ctx;
 use crate::index::index_repo;
 use crate::lang::Languages;
-use crate::store::SqliteStore;
+use crate::store::SnapshotStore;
 
 /// The Rust fixture repo (`tests/fixtures/rust`): `src/lib.rs`, `src/parser.rs`, `src/util.rs`.
 pub const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
@@ -24,14 +24,14 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn indexed(dir: tempfile::TempDir) -> (tempfile::TempDir, SqliteStore) {
-    let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+fn indexed(dir: tempfile::TempDir) -> (tempfile::TempDir, SnapshotStore) {
+    let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
     index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
     (dir, store)
 }
 
 /// A copy of the Rust fixture repo, indexed. Keep the `TempDir` alive while using the store.
-pub fn fixture() -> (tempfile::TempDir, SqliteStore) {
+pub fn fixture() -> (tempfile::TempDir, SnapshotStore) {
     let dir = tempfile::tempdir().unwrap();
     copy(Path::new(FIXTURE), dir.path());
     indexed(dir)
@@ -39,7 +39,7 @@ pub fn fixture() -> (tempfile::TempDir, SqliteStore) {
 
 /// A repository of the given `(path, source)` files, indexed. For shapes the fixture lacks,
 /// such as recursion and call cycles.
-pub fn repo(files: &[(&str, &str)]) -> (tempfile::TempDir, SqliteStore) {
+pub fn repo(files: &[(&str, &str)]) -> (tempfile::TempDir, SnapshotStore) {
     let dir = tempfile::tempdir().unwrap();
     for (path, src) in files {
         let full = dir.path().join(path);

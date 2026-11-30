@@ -1,5 +1,7 @@
 //! A symbol's source code, read from the file on disk at the indexed span.
 
+use std::collections::HashMap;
+
 use crate::model::{Node, Span};
 use crate::query::{Budget, Page, Paged, read_indexed};
 use crate::savings::Tokenizer;
@@ -32,12 +34,33 @@ pub fn symbol_source(store: &dyn Store, tokenizer: &dyn Tokenizer, selector: &Sy
     let offset = page.offset()?;
     let candidates = candidates(store, selector)?;
     let total = candidates.len();
+    let page_nodes: Vec<Node> = candidates.into_iter().skip(offset).take(page.limit).collect();
+
+    // Every file on the page, read once; all the stale ones reported together, so one refresh
+    // brings them all up to date.
+    let mut contents: HashMap<&str, Vec<u8>> = HashMap::new();
+    let mut stale = Vec::new();
+    for node in &page_nodes {
+        if contents.contains_key(node.file.as_str()) || stale.contains(&node.file) {
+            continue;
+        }
+        match read_indexed(store, &node.file) {
+            Ok(bytes) => {
+                contents.insert(&node.file, bytes);
+            }
+            Err(Error::Stale { files }) => stale.extend(files),
+            Err(e) => return Err(e),
+        }
+    }
+    if !stale.is_empty() {
+        return Err(Error::Stale { files: stale });
+    }
+
     let mut budget = Budget::new(tokenizer, page.max_tokens);
     let mut items = Vec::new();
     let mut truncated = false;
-    for node in candidates.into_iter().skip(offset).take(page.limit) {
-        let bytes = read_indexed(store, &node.file)?;
-        let source = slice(&bytes, &node.span);
+    for node in page_nodes.iter().cloned() {
+        let source = slice(&contents[node.file.as_str()], &node.span);
         if !budget.take(&source) {
             truncated = true;
             if items.is_empty() {
@@ -64,6 +87,13 @@ fn candidates(store: &dyn Store, selector: &SymbolSelector) -> Result<Vec<Node>>
     };
     let nodes = store.nodes_named(name, selector.file.as_deref(), MAX_CANDIDATES)?;
     if nodes.is_empty() {
+        // A file asked for by name that isn't indexed but is on disk was created since.
+        if let Some(file) = &selector.file
+            && store.file(file)?.is_none()
+            && crate::query::disk_path(store, file).is_file()
+        {
+            return Err(Error::Stale { files: vec![file.clone()] });
+        }
         let place = selector.file.as_ref().map(|f| format!(" in {f}")).unwrap_or_default();
         return Err(Error::NotFound(format!("no symbol named {name}{place}")));
     }
@@ -105,7 +135,7 @@ mod tests {
     use crate::Error;
     use crate::model::{FileIndex, FileRecord, NodeKind, node_id};
     use crate::savings::tokenizer::CharsDiv4;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     const A: &str = "/// A thing.
 pub struct Thing { n: u32 }
@@ -147,7 +177,7 @@ pub fn free() -> u32 { 2 }
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
 
-    fn fixture() -> (tempfile::TempDir, SqliteStore) {
+    fn fixture() -> (tempfile::TempDir, SnapshotStore) {
         let dir = tempfile::tempdir().unwrap();
         for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
             let full = dir.path().join(path);
@@ -161,7 +191,7 @@ pub fn free() -> u32 { 2 }
             node("src/a.rs", A, NodeKind::Function, "free", 0, "pub fn free() -> u32", "}", None),
         ];
         let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
         (dir, store)
     }
@@ -176,7 +206,7 @@ pub fn free() -> u32 { 2 }
         SymbolSelector { id: Some(id.into()), ..SymbolSelector::default() }
     }
 
-    fn run(store: &SqliteStore, selector: &SymbolSelector, page: Page) -> Result<Paged<SymbolSource>> {
+    fn run(store: &SnapshotStore, selector: &SymbolSelector, page: Page) -> Result<Paged<SymbolSource>> {
         symbol_source(store, &CharsDiv4, selector, &page)
     }
 
@@ -244,8 +274,7 @@ pub fn free() -> u32 { 2 }
     fn a_file_changed_since_indexing_is_stale_not_sliced() {
         let (dir, store) = fixture();
         let a = dir.path().join("src/a.rs");
-        let stale =
-            |store: &SqliteStore| matches!(run(store, &by_name("new", None), Page::default()), Err(Error::Stale { file }) if file == "src/a.rs");
+        let stale = |store: &SnapshotStore| matches!(run(store, &by_name("new", None), Page::default()), Err(Error::Stale { files }) if files == ["src/a.rs"]);
         // One line added above: the old offsets would cut the wrong text.
         std::fs::write(&a, format!("// moved everything down\n{A}")).unwrap();
         assert!(stale(&store));
@@ -264,7 +293,7 @@ pub fn free() -> u32 { 2 }
         src.extend_from_slice(b"fn after() {}\n");
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/c.rs"), &src).unwrap();
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let node = Node {
             id: node_id("src/c.rs", "after", 0),
             kind: NodeKind::Function,
