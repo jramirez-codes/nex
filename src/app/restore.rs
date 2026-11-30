@@ -107,7 +107,7 @@ impl App {
                 kind: self.pane_kind(*id).unwrap_or(PaneKind::Terminal),
                 cwd: self.pane_cwd(*id),
                 font_size: self.pane_fonts.get(id).copied(),
-                command: self.panes.terminal(*id).and_then(|t| t.running_command()),
+                command: self.panes.terminal(*id).and_then(|t| t.running_command(crate::agents::local::resume_command)),
                 sticky: self.sticky.iter().position(|p| p == id).map(|i| i as u32),
             }),
             Node::Split { axis, ratio, a, b } => {

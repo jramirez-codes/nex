@@ -1,0 +1,183 @@
+//! What a terminal is running and where: the foreground process and its directory, the command
+//! to run again on restore, and the ssh host and nex-host agent a pane shows.
+
+use crate::platform;
+use crate::terminal::Terminal;
+
+impl Terminal {
+    /// Update `process` and `cwd` from the shell's foreground process, so running `node`
+    /// shows "node" rather than "bash".
+    pub fn refresh_process_info(&mut self) {
+        if self.remote.is_some() {
+            // Nothing runs here to look at.
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.proc_polls += 1;
+        }
+        let info = platform::proc_info(self.pid);
+        let mut changed = false;
+        if let Some(name) = info.name {
+            changed = name != self.process;
+            self.process = name;
+            self.process_argv = info.argv;
+        }
+        self.job = info.job;
+        if let Some(cwd) = info.cwd
+            && self.cwd.as_ref() != Some(&cwd)
+        {
+            self.cwd = Some(cwd);
+            changed = true;
+        }
+        if changed {
+            self.rebuild_title();
+        }
+    }
+
+    /// [`refresh_process_info`](Self::refresh_process_info) for a title that just arrived,
+    /// to know which process set it. A program redrawing its title (Claude Code's spinner,
+    /// several times a second) is the one already seen, so the OS is asked for everything
+    /// again only when the foreground job is another one, or for the first title, which can
+    /// arrive before a poll has seen what the pty's child became.
+    pub(super) fn refresh_process_info_for_title(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
+        if self.osc_title_owner.is_empty() || platform::foreground_job(self.pid) != self.job {
+            self.refresh_process_info();
+        }
+    }
+
+    /// The foreground job's pid and command line, as of the last process poll (`None` at the
+    /// prompt).
+    pub fn foreground_job(&self) -> Option<(u32, &[String])> {
+        Some((self.job?, &self.process_argv))
+    }
+
+    /// What the shell is running, as of the last process poll, to run again when the session
+    /// is restored: the foreground job's command line, or `None` at the prompt. An agent CLI
+    /// that can (Claude Code) is rewritten to resume the same conversation, and an `ssh`
+    /// showing an agent `nex-host` keeps (typed in the pane, or a tab the Agents pane opened,
+    /// which runs `ssh` itself with no shell) to attach to it again.
+    /// `resume` rewrites an agent CLI's command line (`argv`, the job's pid) to resume its
+    /// conversation, `None` when it can't (the app passes
+    /// `crate::agents::local::resume_command`).
+    pub fn running_command(&self, resume: impl FnOnce(&[String], u32) -> Option<Vec<String>>) -> Option<Vec<String>> {
+        if self.process == "ssh"
+            && let Some(cmd) = reattach_command(&self.process_argv, self.agent_session())
+        {
+            return Some(cmd);
+        }
+        let job = self.job?;
+        let argv = &self.process_argv;
+        if argv.first().is_none_or(String::is_empty) {
+            return None;
+        }
+        if let Some(resume) = resume(argv, job) {
+            return Some(resume);
+        }
+        Some(argv.clone())
+    }
+
+    /// The shell runs on a host nex connects to itself (see `remote.rs`), not on this machine.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// The host this pane's foreground `ssh` is connected to, if that is what it's running.
+    /// Refreshes the process info first, so an `ssh` started a moment ago counts.
+    pub fn ssh_target(&mut self) -> Option<crate::remote::SshTarget> {
+        self.refresh_process_info();
+        if self.process != "ssh" {
+            return None;
+        }
+        crate::remote::SshTarget::from_argv(&self.process_argv)
+    }
+
+    /// Like [`ssh_target`](Self::ssh_target), but from the last process poll, without asking
+    /// the OS again: cheap enough to call every frame.
+    pub fn last_ssh_target(&self) -> Option<crate::remote::SshTarget> {
+        if self.process != "ssh" {
+            return None;
+        }
+        crate::remote::SshTarget::from_argv(&self.process_argv)
+    }
+
+    /// The directory this pane's `ssh` session is in on the remote host, as far as nex can
+    /// tell: what the remote shell last reported with OSC 7, else the directory the last
+    /// `user@host: dir` title from this session named (even if a program running there has
+    /// set another title since). `None` when the remote side said neither.
+    pub fn remote_cwd(&self) -> Option<String> {
+        let report = self.osc7.lock().ok().and_then(|r| r.clone());
+        // A pane whose shell is on a host nex connects to itself: every report is from there
+        // (that host may well be this one).
+        let remote = self.remote.is_some();
+        if let Some(r) = report.filter(|r| remote || !is_local_host(&r.host)) {
+            return Some(r.path);
+        }
+        // Only from this same session: not one that has ended, or an earlier `ssh`.
+        let (pid, dir) = self.title_dir.as_ref()?;
+        (self.in_remote_session() && *pid == self.foreground_pid()).then(|| dir.clone())
+    }
+
+    /// The shell in the foreground is on another host: this pane's own shell is there, or
+    /// it's running `ssh` (as of the last process poll).
+    pub(super) fn in_remote_session(&self) -> bool {
+        self.remote.is_some() || self.process == "ssh"
+    }
+
+    /// The foreground process's pid (the shell's, at the prompt), as of the last poll.
+    pub(super) fn foreground_pid(&self) -> u32 {
+        self.job.unwrap_or(self.pid)
+    }
+
+    /// The `nex-host` session this pane shows (it's running `ssh` to a host where
+    /// `nex-host attach` said so), from the last process poll.
+    pub fn agent_session(&self) -> Option<String> {
+        if self.process != "ssh" {
+            return None;
+        }
+        self.agent_tag.lock().ok().and_then(|t| t.clone())
+    }
+
+    /// The `nex-host` session this pane shows: the one `nex-host attach` reported (see
+    /// [`agent_session`](Self::agent_session)), else the one its `ssh` command line attaches to.
+    pub fn remote_agent(&self) -> Option<String> {
+        self.agent_session().or_else(|| self.foreground_job().and_then(|(_, argv)| crate::remote::SshTarget::attach_id(argv)))
+    }
+}
+
+/// Whether an OSC 7 host names this machine (an empty host means the shell left it out,
+/// which only a local shell would do).
+fn is_local_host(host: &str) -> bool {
+    let short = |h: &str| h.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    host.is_empty() || host == "localhost" || short(host) == short(&platform::hostname())
+}
+
+/// The command line that attaches to the `nex-host` agent an `ssh` running `argv` shows
+/// again: the one `nex-host attach` reported (`tagged`), else the one its command line names.
+fn reattach_command(argv: &[String], tagged: Option<String>) -> Option<Vec<String>> {
+    let target = crate::remote::SshTarget::from_argv(argv)?;
+    let session = tagged.or_else(|| crate::remote::SshTarget::attach_id(argv))?;
+    Some(target.normalized().attach_command(&session))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reattach_command;
+
+    #[test]
+    fn an_ssh_showing_an_agent_reattaches_to_it() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let attach = argv(&["ssh", "-t", "-o", "RemoteCommand=none", "--", "me@devbox", "~/.nex/bin/nex-host attach 3fa91c0e"]);
+        // A tab the Agents pane opened: its own command line names the agent.
+        assert_eq!(reattach_command(&attach, None), Some(attach.clone()));
+        // `claude` typed in a plain ssh pane, started through the shim.
+        let plain = argv(&["ssh", "-p", "2222", "me@devbox"]);
+        let expect = argv(&["ssh", "-t", "-o", "RemoteCommand=none", "-p", "2222", "--", "me@devbox", "~/.nex/bin/nex-host attach 3fa91c0e"]);
+        assert_eq!(reattach_command(&plain, Some("3fa91c0e".into())), Some(expect));
+        // A plain ssh session with no agent is left to run as it is.
+        assert_eq!(reattach_command(&plain, None), None);
+    }
+}

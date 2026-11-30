@@ -225,7 +225,7 @@ fn a_running_command_is_saved_and_run_again() {
     frames_until(&mut win, "sleep in the foreground", |app| {
         let t = app.panes.terminal_mut(id).unwrap();
         t.refresh_process_info();
-        t.running_command().is_some_and(|c| c == argv(&["sleep", "30"]))
+        t.running_command(crate::agents::local::resume_command).is_some_and(|c| c == argv(&["sleep", "30"]))
     });
     let snap = win.app.snapshot_session().unwrap();
     assert_eq!(snap.tabs[0].root.leaves()[0].command, Some(argv(&["sleep", "30"])));
@@ -235,7 +235,7 @@ fn a_running_command_is_saved_and_run_again() {
     frames_until(&mut win, "the prompt", |app| {
         let t = app.panes.terminal_mut(id).unwrap();
         t.refresh_process_info();
-        t.running_command().is_none()
+        t.running_command(crate::agents::local::resume_command).is_none()
     });
     assert_eq!(win.app.snapshot_session().unwrap().tabs[0].root.leaves()[0].command, None);
 }

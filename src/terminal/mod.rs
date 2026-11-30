@@ -2,27 +2,28 @@
 //! bookkeeping (title, cwd, foreground process) shown in pane headers and tabs: the label is
 //! stored and rebuilt only when one of those changes, not asked for anew each frame. A remote
 //! pane's "PTY" is a `nex-host` session on a host nex connects to itself (see `remote.rs`).
+//! Starting one is in `spawn.rs`; what it runs (process, ssh host, agent) in `process.rs`.
 
 pub mod input;
 pub mod osc7;
+mod process;
 #[cfg(unix)]
 pub mod remote;
 pub mod search;
 pub mod snapshot;
+mod spawn;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
+use alacritty_terminal::event_loop::{Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, Term};
-use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle as AnsiCursorStyle, Rgb};
 
 use crate::config::{Config, CursorStyle};
@@ -71,22 +72,6 @@ impl Dimensions for GridSize {
     }
     fn columns(&self) -> usize {
         self.cols
-    }
-}
-
-/// Where a terminal's output scanner reports what it found (see `osc7.rs`), and the window
-/// context it repaints.
-struct Scan {
-    osc7: osc7::Slot,
-    alert: osc7::Alert,
-    agent_tag: osc7::AgentSlot,
-    repaint: Arc<OnceLock<egui::Context>>,
-}
-
-impl Default for Scan {
-    fn default() -> Self {
-        let repaint = Arc::new(OnceLock::new());
-        Scan { osc7: osc7::Slot::default(), alert: osc7::Alert::new(repaint.clone()), agent_tag: osc7::AgentSlot::default(), repaint }
     }
 }
 
@@ -180,172 +165,6 @@ pub struct RemotePane {
 }
 
 impl Terminal {
-    pub fn spawn(
-        id: u64,
-        cfg: &Config,
-        command: Option<Vec<String>>,
-        cwd: Option<PathBuf>,
-        size: GridSize,
-        cell_px: (u16, u16),
-        ctx: &egui::Context,
-    ) -> std::io::Result<Self> {
-        let t = Self::spawn_detached(id, cfg, command, cwd, size, cell_px)?;
-        t.attach(ctx);
-        Ok(t)
-    }
-
-    /// Start the first shell before the window exists, so the shell's own startup (rc files,
-    /// prompt) runs while the window, GPU context and fonts are set up. The size is a guess
-    /// (the first frame resizes it to fit); [`Terminal::attach`] connects it to the window.
-    pub fn spawn_early(cfg: &Config, command: Option<Vec<String>>, cwd: Option<PathBuf>) -> std::io::Result<Self> {
-        // Roughly the default window with the default font: JetBrains Mono's advance is about
-        // 0.6 em and egui's row height about 1.32 em. Only a starting point.
-        let (w, h) = (cfg.font_size * 0.6, cfg.font_size * 1.32 * (1.0 + cfg.cell_height_adjust));
-        let size = GridSize { cols: ((1060.0 / w) as usize).max(2), lines: ((600.0 / h) as usize).max(1) };
-        Self::spawn_detached(1, cfg, command, cwd, size, (w as u16, h as u16))
-    }
-
-    /// Hand the terminal the window's egui context, so its output repaints the window.
-    pub fn attach(&self, ctx: &egui::Context) {
-        if self.repaint.set(ctx.clone()).is_ok() {
-            // Output may already be waiting from before the window existed.
-            ctx.request_repaint();
-        }
-    }
-
-    fn spawn_detached(
-        id: u64,
-        cfg: &Config,
-        command: Option<Vec<String>>,
-        cwd: Option<PathBuf>,
-        size: GridSize,
-        cell_px: (u16, u16),
-    ) -> std::io::Result<Self> {
-        // `-e` (a program and its arguments), else `command` from the config, else the shell.
-        let command = command.or_else(|| cfg.command.as_ref().map(|cmd| cmd.split_whitespace().map(str::to_string).collect()));
-        let shell = command.filter(|p| !p.is_empty()).map(|mut parts| {
-            let program = parts.remove(0);
-            tty::Shell::new(program, parts)
-        });
-        let mut env = HashMap::from([
-            ("TERM".to_string(), "xterm-256color".to_string()),
-            ("COLORTERM".to_string(), "truecolor".to_string()),
-            ("TERM_PROGRAM".to_string(), "nex".to_string()),
-            ("TERM_PROGRAM_VERSION".to_string(), env!("CARGO_PKG_VERSION").to_string()),
-            // What ssh passes on (as LC_*, which most servers accept), so a program on the
-            // other end can tell it's in nex: nex-host's shim does (see nex-host/src/shim.rs).
-            ("LC_TERMINAL".to_string(), "nex".to_string()),
-            ("LC_TERMINAL_VERSION".to_string(), env!("CARGO_PKG_VERSION").to_string()),
-        ]);
-        env.extend(platform::shell_env());
-        let options = platform::pty_options(shell, cwd.clone().filter(|p| p.is_dir()), env);
-
-        let window_size = window_size(size, cell_px);
-        let pty = tty::new(&options, window_size, id)?;
-        let pid = platform::pty_pid(&pty);
-        let scan = Scan::default();
-        #[cfg(unix)]
-        let pty = osc7::ScanPty::new(pty, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone())?;
-        let mut t = Self::start(cfg, pty, scan, pid, size, cell_px, cwd, None)?;
-        t.refresh_process_info();
-        Ok(t)
-    }
-
-    /// A pane whose shell is a `nex-host` session on `remote`'s host: the one in its
-    /// `session` slot, or a new shell there (in `cwd` on the host, else home).
-    #[cfg(unix)]
-    pub fn spawn_remote(
-        cfg: &Config,
-        remote: RemotePane,
-        cwd: Option<String>,
-        size: GridSize,
-        cell_px: (u16, u16),
-        ctx: &egui::Context,
-    ) -> std::io::Result<Self> {
-        let scan = Scan::default();
-        let start = remote::Start {
-            host: remote.host.clone(),
-            session: remote.session.clone(),
-            keep: remote.keep,
-            command: remote.command.clone(),
-            cwd,
-            cols: size.cols as u16,
-            rows: size.lines as u16,
-        };
-        let pty = remote::open(start, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone())?;
-        let mut t = Self::start(cfg, pty, scan, 0, size, cell_px, None, Some(remote))?;
-        t.process = "shell".into();
-        t.rebuild_title();
-        t.attach(ctx);
-        Ok(t)
-    }
-
-    /// The terminal around `pty`, reading it on a thread of its own from now on.
-    #[allow(clippy::too_many_arguments)]
-    fn start<P>(
-        cfg: &Config,
-        pty: P,
-        scan: Scan,
-        pid: u32,
-        size: GridSize,
-        cell_px: (u16, u16),
-        cwd: Option<PathBuf>,
-        remote: Option<RemotePane>,
-    ) -> std::io::Result<Self>
-    where
-        P: tty::EventedPty + OnResize + Send + 'static,
-    {
-        let Scan { osc7, alert, agent_tag, repaint } = scan;
-        let (tx, events) = mpsc::channel();
-        let visible = Arc::new(AtomicBool::new(true));
-        let proxy = EventProxy { tx, ctx: repaint.clone(), visible: visible.clone() };
-        let term = Arc::new(FairMutex::new(Term::new(term_config(cfg), &size, proxy.clone())));
-
-        let event_loop = EventLoop::new(term.clone(), proxy, pty, true, false)?;
-        let notifier = Notifier(event_loop.channel());
-        event_loop.spawn();
-
-        let t = Self {
-            term,
-            notifier,
-            #[cfg(test)]
-            written: Default::default(),
-            events,
-            pid,
-            size,
-            cell_px,
-            title: String::new(),
-            #[cfg(test)]
-            title_builds: 0,
-            #[cfg(test)]
-            proc_polls: 0,
-            osc_title: None,
-            osc_title_owner: String::new(),
-            title_dir: None,
-            process: String::new(),
-            process_argv: Vec::new(),
-            job: None,
-            pending_command: None,
-            cwd,
-            osc7,
-            alert,
-            agent_tag,
-            exited: false,
-            bell_at: None,
-            attention: false,
-            last_input: Instant::now(),
-            scroll_accum: 0.0,
-            generation: 0,
-            last_output: Instant::now(),
-            visible,
-            repaint,
-            snapshot: None,
-            frame: None,
-            remote,
-        };
-        Ok(t)
-    }
-
     /// Apply a reloaded config to this running terminal (scrollback and cursor). Colors may
     /// have changed too, so the next frame is drawn from scratch.
     pub fn apply_config(&mut self, cfg: &Config) {
@@ -492,50 +311,6 @@ impl Terminal {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
 
-    /// Update `process` and `cwd` from the shell's foreground process, so running `node`
-    /// shows "node" rather than "bash".
-    pub fn refresh_process_info(&mut self) {
-        if self.remote.is_some() {
-            // Nothing runs here to look at.
-            return;
-        }
-        #[cfg(test)]
-        {
-            self.proc_polls += 1;
-        }
-        let info = platform::proc_info(self.pid);
-        let mut changed = false;
-        if let Some(name) = info.name {
-            changed = name != self.process;
-            self.process = name;
-            self.process_argv = info.argv;
-        }
-        self.job = info.job;
-        if let Some(cwd) = info.cwd
-            && self.cwd.as_ref() != Some(&cwd)
-        {
-            self.cwd = Some(cwd);
-            changed = true;
-        }
-        if changed {
-            self.rebuild_title();
-        }
-    }
-
-    /// [`refresh_process_info`](Self::refresh_process_info) for a title that just arrived,
-    /// to know which process set it. A program redrawing its title (Claude Code's spinner,
-    /// several times a second) is the one already seen, so the OS is asked for everything
-    /// again only when the foreground job is another one, or for the first title, which can
-    /// arrive before a poll has seen what the pty's child became.
-    fn refresh_process_info_for_title(&mut self) {
-        if self.remote.is_some() {
-            return;
-        }
-        if self.osc_title_owner.is_empty() || platform::foreground_job(self.pid) != self.job {
-            self.refresh_process_info();
-        }
-    }
-
     /// Build the label again, after a change to something it is made of.
     fn rebuild_title(&mut self) {
         #[cfg(test)]
@@ -543,34 +318,6 @@ impl Terminal {
             self.title_builds += 1;
         }
         self.title = compose_title(self.osc_title.as_deref(), &self.osc_title_owner, &self.process, self.cwd.as_deref());
-    }
-
-    /// The foreground job's pid and command line, as of the last process poll (`None` at the
-    /// prompt).
-    pub fn foreground_job(&self) -> Option<(u32, &[String])> {
-        Some((self.job?, &self.process_argv))
-    }
-
-    /// What the shell is running, as of the last process poll, to run again when the session
-    /// is restored: the foreground job's command line, or `None` at the prompt. An agent CLI
-    /// that can (Claude Code) is rewritten to resume the same conversation, and an `ssh`
-    /// showing an agent `nex-host` keeps (typed in the pane, or a tab the Agents pane opened,
-    /// which runs `ssh` itself with no shell) to attach to it again.
-    pub fn running_command(&self) -> Option<Vec<String>> {
-        if self.process == "ssh"
-            && let Some(cmd) = reattach_command(&self.process_argv, self.agent_session())
-        {
-            return Some(cmd);
-        }
-        let job = self.job?;
-        let argv = &self.process_argv;
-        if argv.first().is_none_or(String::is_empty) {
-            return None;
-        }
-        if let Some(resume) = crate::agents::local::resume_command(argv, job) {
-            return Some(resume);
-        }
-        Some(argv.clone())
     }
 
     /// Type `argv` into the shell once it is ready: it has drawn something (its prompt) and
@@ -606,73 +353,6 @@ impl Terminal {
         {
             self.write(format!("{line}\r").into_bytes());
         }
-    }
-
-    /// The shell runs on a host nex connects to itself (see `remote.rs`), not on this machine.
-    pub fn is_remote(&self) -> bool {
-        self.remote.is_some()
-    }
-
-    /// The host this pane's foreground `ssh` is connected to, if that is what it's running.
-    /// Refreshes the process info first, so an `ssh` started a moment ago counts.
-    pub fn ssh_target(&mut self) -> Option<crate::remote::SshTarget> {
-        self.refresh_process_info();
-        if self.process != "ssh" {
-            return None;
-        }
-        crate::remote::SshTarget::from_argv(&self.process_argv)
-    }
-
-    /// Like [`ssh_target`](Self::ssh_target), but from the last process poll, without asking
-    /// the OS again: cheap enough to call every frame.
-    pub fn last_ssh_target(&self) -> Option<crate::remote::SshTarget> {
-        if self.process != "ssh" {
-            return None;
-        }
-        crate::remote::SshTarget::from_argv(&self.process_argv)
-    }
-
-    /// The directory this pane's `ssh` session is in on the remote host, as far as nex can
-    /// tell: what the remote shell last reported with OSC 7, else the directory the last
-    /// `user@host: dir` title from this session named (even if a program running there has
-    /// set another title since). `None` when the remote side said neither.
-    pub fn remote_cwd(&self) -> Option<String> {
-        let report = self.osc7.lock().ok().and_then(|r| r.clone());
-        // A pane whose shell is on a host nex connects to itself: every report is from there
-        // (that host may well be this one).
-        let remote = self.remote.is_some();
-        if let Some(r) = report.filter(|r| remote || !is_local_host(&r.host)) {
-            return Some(r.path);
-        }
-        // Only from this same session: not one that has ended, or an earlier `ssh`.
-        let (pid, dir) = self.title_dir.as_ref()?;
-        (self.in_remote_session() && *pid == self.foreground_pid()).then(|| dir.clone())
-    }
-
-    /// The shell in the foreground is on another host: this pane's own shell is there, or
-    /// it's running `ssh` (as of the last process poll).
-    fn in_remote_session(&self) -> bool {
-        self.remote.is_some() || self.process == "ssh"
-    }
-
-    /// The foreground process's pid (the shell's, at the prompt), as of the last poll.
-    fn foreground_pid(&self) -> u32 {
-        self.job.unwrap_or(self.pid)
-    }
-
-    /// The `nex-host` session this pane shows (it's running `ssh` to a host where
-    /// `nex-host attach` said so), from the last process poll.
-    pub fn agent_session(&self) -> Option<String> {
-        if self.process != "ssh" {
-            return None;
-        }
-        self.agent_tag.lock().ok().and_then(|t| t.clone())
-    }
-
-    /// The `nex-host` session this pane shows: the one `nex-host attach` reported (see
-    /// [`agent_session`](Self::agent_session)), else the one its `ssh` command line attaches to.
-    pub fn remote_agent(&self) -> Option<String> {
-        self.agent_session().or_else(|| self.foreground_job().and_then(|(_, argv)| crate::remote::SshTarget::attach_id(argv)))
     }
 
     /// The label shown in pane headers, e.g. "Node ~/Sites/rex-snake": the title the
@@ -741,24 +421,9 @@ fn term_config(cfg: &Config) -> term::Config {
     }
 }
 
-/// Whether an OSC 7 host names this machine (an empty host means the shell left it out,
-/// which only a local shell would do).
-fn is_local_host(host: &str) -> bool {
-    let short = |h: &str| h.split('.').next().unwrap_or_default().to_ascii_lowercase();
-    host.is_empty() || host == "localhost" || short(host) == short(&platform::hostname())
-}
-
-/// The command line that attaches to the `nex-host` agent an `ssh` running `argv` shows
-/// again: the one `nex-host attach` reported (`tagged`), else the one its command line names.
-fn reattach_command(argv: &[String], tagged: Option<String>) -> Option<Vec<String>> {
-    let target = crate::remote::SshTarget::from_argv(argv)?;
-    let session = tagged.or_else(|| crate::remote::SshTarget::attach_id(argv))?;
-    Some(target.normalized().attach_command(&session))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{compose_title, reattach_command};
+    use super::compose_title;
 
     #[test]
     fn a_title_is_the_programs_own_or_its_name_and_directory() {
@@ -839,20 +504,6 @@ mod tests {
         assert_eq!(t.title(), format!("Spinner {}", super::tilde(t.cwd.as_deref().unwrap())));
         drop(t);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn an_ssh_showing_an_agent_reattaches_to_it() {
-        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let attach = argv(&["ssh", "-t", "-o", "RemoteCommand=none", "--", "me@devbox", "~/.nex/bin/nex-host attach 3fa91c0e"]);
-        // A tab the Agents pane opened: its own command line names the agent.
-        assert_eq!(reattach_command(&attach, None), Some(attach.clone()));
-        // `claude` typed in a plain ssh pane, started through the shim.
-        let plain = argv(&["ssh", "-p", "2222", "me@devbox"]);
-        let expect = argv(&["ssh", "-t", "-o", "RemoteCommand=none", "-p", "2222", "--", "me@devbox", "~/.nex/bin/nex-host attach 3fa91c0e"]);
-        assert_eq!(reattach_command(&plain, Some("3fa91c0e".into())), Some(expect));
-        // A plain ssh session with no agent is left to run as it is.
-        assert_eq!(reattach_command(&plain, None), None);
     }
 
     #[test]
