@@ -1,34 +1,41 @@
 //! Touch drag from the explorer onto a terminal, replayed through egui as egui-winit sends it.
 
-use egui::{Event, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
+use egui::{Event, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::app::App;
+use crate::app::tests::{DESKTOP, TempDir, TestApp};
 use crate::pane::{Axis, PaneId};
 
 struct Sim {
-    ctx: egui::Context,
-    app: App,
-    t: f64,
+    s: TestApp,
     /// Where the (hidden) mouse cursor sits: sway moves the pointer back there when a finger
     /// lifts, in the same frame as the release.
     mouse: Option<Pos2>,
 }
 
+impl std::ops::Deref for Sim {
+    type Target = TestApp;
+    fn deref(&self) -> &TestApp {
+        &self.s
+    }
+}
+
+impl std::ops::DerefMut for Sim {
+    fn deref_mut(&mut self) -> &mut TestApp {
+        &mut self.s
+    }
+}
+
 impl Sim {
     fn frame(&mut self, events: Vec<Event>) {
-        self.frame_with(RawInput { events, ..Default::default() });
+        self.s.frame(events);
     }
     fn frame_with(&mut self, mut input: RawInput) {
-        self.t += 0.016;
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0)));
-        input.time = Some(self.t);
-        let app = &mut self.app;
-        let _ = self.ctx.run(input, |ctx| {
-            let mut frame = eframe::Frame::_new_kittest();
-            eframe::App::update(app, ctx, &mut frame);
-        });
+        let next = self.s.input(Vec::new());
+        input.screen_rect = next.screen_rect;
+        input.time = next.time;
+        self.s.frame_with(input);
     }
     fn touch(&mut self, phase: TouchPhase, pos: Pos2) {
         let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: None }];
@@ -50,35 +57,15 @@ impl Sim {
     }
 }
 
-/// A temporary folder with two files, removed when dropped.
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-impl std::ops::Deref for TempDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
+/// A window after its first frame, and a temporary folder with two files.
 fn setup() -> (Sim, TempDir) {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("nex-drop-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("drop");
     for f in ["alpha.txt", "beta.txt"] {
         std::fs::write(dir.join(f), "x").unwrap();
     }
-    let ctx = egui::Context::default();
-    let app = super::new_app(&ctx, crate::config::Config::default());
-    let mut s = Sim { ctx, app, t: 0.0, mouse: None };
+    let mut s = Sim { s: TestApp::new(crate::config::Config::default(), DESKTOP), mouse: None };
     s.frame(vec![]);
-    (s, TempDir(dir))
+    (s, dir)
 }
 
 impl Sim {
@@ -131,7 +118,7 @@ impl Sim {
 #[test]
 fn touch_drop_files_tab_side_by_side() {
     let (mut s, dir) = setup();
-    s.app.toggle_explorer(&s.ctx);
+    s.s.app.toggle_explorer(&s.s.ctx);
     s.settle();
     let ex = s.explorer();
     let c = s.ctx.clone();
@@ -144,7 +131,7 @@ fn touch_drop_files_tab_side_by_side() {
 #[test]
 fn touch_drop_files_tab_stacked() {
     let (mut s, dir) = setup();
-    s.app.toggle_explorer(&s.ctx);
+    s.s.app.toggle_explorer(&s.s.ctx);
     s.settle();
     let ex = s.explorer();
     let c = s.ctx.clone();
@@ -176,7 +163,7 @@ fn touch_drop_explorer_split_in_terminal_tab() {
 #[test]
 fn touch_drop_ignores_parked_mouse_cursor() {
     let (mut s, dir) = setup();
-    s.app.toggle_explorer(&s.ctx);
+    s.s.app.toggle_explorer(&s.s.ctx);
     s.settle();
     let ex = s.explorer();
     let c = s.ctx.clone();
@@ -192,13 +179,14 @@ fn touch_drop_ignores_parked_mouse_cursor() {
 #[test]
 fn drop_outside_every_pane_does_nothing() {
     let (mut s, dir) = setup();
-    s.app.toggle_explorer(&s.ctx);
+    s.s.app.toggle_explorer(&s.s.ctx);
     s.settle();
     let ex = s.explorer();
     s.app.panes.explorer_mut(ex).unwrap().navigate(dir.to_path_buf());
     s.settle();
     assert_eq!(s.app.focused_pane(), Some(ex));
-    let elsewhere = std::env::temp_dir().join(format!("nex-drop-src-{}", std::process::id()));
+    let source = TempDir::new("drop-src");
+    let elsewhere = source.join("elsewhere");
     std::fs::write(&elsewhere, "x").unwrap();
     s.frame_with(RawInput {
         events: vec![Event::PointerMoved(Pos2::new(600.0, 10.0))],
@@ -207,7 +195,6 @@ fn drop_outside_every_pane_does_nothing() {
     });
     std::thread::sleep(std::time::Duration::from_millis(300));
     s.settle();
-    let _ = std::fs::remove_file(&elsewhere);
     let names: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names.len(), 2, "the drop was copied in: {names:?}");
 }
