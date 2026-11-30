@@ -38,7 +38,7 @@ fn fixture_repo() -> (tempfile::TempDir, std::path::PathBuf) {
 /// One file `path` holding one function `name`, which calls `helper`.
 fn file(path: &str, name: &str, hash: &str) -> FileIndex {
     FileIndex {
-        file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 10, lines: 1 }),
+        file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 10, lines: 1, tokens: 3 }),
         nodes: vec![Node {
             id: node_id(path, name, 0),
             kind: NodeKind::Function,
@@ -173,10 +173,11 @@ fn edges_resolved_from_reads_of_two_snapshots_stay_stale() {
     let mut a = SnapshotStore::open(dir.path(), &db).unwrap();
     let mut b = SnapshotStore::open(dir.path(), &db).unwrap();
     a.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
-    let _keys = a.node_keys().unwrap();
+    let _counts = a.counts().unwrap();
     // Another process applies between this run's two reads: the refs come from a newer snapshot
     // than the nodes did, so what this run resolves matches neither.
     b.apply(&[file("b.rs", "b", "h")], &[]).unwrap();
+    a.sync().unwrap();
     let _refs = a.raw_refs().unwrap();
     a.replace_edges(&[]).unwrap();
     assert!(SnapshotStore::open(dir.path(), &db).unwrap().edges_stale().unwrap());
@@ -192,12 +193,70 @@ fn a_running_store_keeps_its_index_when_the_file_goes_bad() {
     let mut bytes = std::fs::read(&db).unwrap();
     bytes[8..12].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
     std::fs::write(&db, bytes).unwrap();
+    s.sync().unwrap();
     assert_eq!(s.counts().unwrap().files, 2, "still answers from the last good snapshot");
     // Refreshing one file writes the whole index back, not an index of just that file.
     s.apply(&[file("a.rs", "a", "h2")], &[]).unwrap();
     let fresh = SnapshotStore::open(dir.path(), &db).unwrap();
     assert_eq!(fresh.counts().unwrap().files, 2);
     assert_eq!(fresh.file("a.rs").unwrap().unwrap().hash, "h2");
+}
+
+/// Make `dir` read-only (so a write's temporary file can't be created) or writable again.
+/// `false` when that can't stop this process (root ignores permissions).
+#[cfg(unix)]
+fn set_read_only(dir: &Path, read_only: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if read_only { 0o555 } else { 0o755 })).unwrap();
+    // SAFETY: geteuid has no preconditions and can't fail.
+    !read_only || unsafe { libc::geteuid() } != 0
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_over_a_bad_file_keeps_the_last_good_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    s.apply(&[file("a.rs", "a", "h"), file("b.rs", "b", "h")], &[]).unwrap();
+    let mut bytes = std::fs::read(&db).unwrap();
+    bytes[8..12].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+    std::fs::write(&db, bytes).unwrap();
+    s.sync().unwrap();
+    let index_dir = db.parent().unwrap();
+    if !set_read_only(index_dir, true) {
+        set_read_only(index_dir, false);
+        return;
+    }
+    let failed = s.apply(&[file("c.rs", "c", "h")], &[]);
+    set_read_only(index_dir, false);
+    assert!(failed.is_err());
+    assert_eq!(s.counts().unwrap().files, 2, "the last good snapshot survives the failed write");
+    // The next write still starts from it, not from an empty index.
+    s.apply(&[file("c.rs", "c", "h")], &[]).unwrap();
+    let fresh = SnapshotStore::open(dir.path(), &db).unwrap();
+    assert_eq!(fresh.counts().unwrap().files, 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_over_a_good_file_reloads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    s.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    let index_dir = db.parent().unwrap();
+    if !set_read_only(index_dir, true) {
+        set_read_only(index_dir, false);
+        return;
+    }
+    let failed = s.apply(&[file("b.rs", "b", "h")], &[]);
+    set_read_only(index_dir, false);
+    assert!(failed.is_err());
+    assert_eq!(s.counts().unwrap().files, 1, "back to what the file holds");
+    assert!(s.file("a.rs").unwrap().is_some());
+    s.apply(&[file("b.rs", "b", "h")], &[]).unwrap();
+    assert_eq!(SnapshotStore::open(dir.path(), &db).unwrap().counts().unwrap().files, 2);
 }
 
 #[test]
@@ -300,6 +359,7 @@ fn a_reader_sees_whole_snapshots_and_picks_up_new_ones() {
             let mut last = 0;
             let mut reads = 0;
             while !done.load(Ordering::Acquire) || reads == 0 {
+                reader.sync().unwrap();
                 let c = reader.counts().unwrap();
                 assert_eq!(c.files, c.nodes, "a partial snapshot: {c:?}");
                 assert!(c.files >= last, "went back from {last} to {}", c.files);
@@ -319,8 +379,76 @@ fn a_reader_sees_whole_snapshots_and_picks_up_new_ones() {
     done.store(true, Ordering::Release);
     let seen = watcher.join().unwrap();
     assert!(seen >= 1);
-    // A store opened before the writes (as `serve` is) sees the latest snapshot on its next call.
+    // A store opened before the writes (as `serve` is) sees the latest snapshot once synced.
+    reader.sync().unwrap();
     assert_eq!(reader.counts().unwrap().files, 50);
+}
+
+#[test]
+fn reads_see_another_writers_change_only_after_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let a = SnapshotStore::open(dir.path(), &db).unwrap();
+    let mut b = SnapshotStore::open(dir.path(), &db).unwrap();
+    b.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    assert!(a.file("a.rs").unwrap().is_none());
+    a.sync().unwrap();
+    assert!(a.file("a.rs").unwrap().is_some());
+}
+
+#[test]
+fn a_write_after_another_writer_keeps_both_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut a = SnapshotStore::open(dir.path(), &db).unwrap();
+    let mut b = SnapshotStore::open(dir.path(), &db).unwrap();
+    a.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    b.apply(&[file("b.rs", "b", "h")], &[]).unwrap();
+    // And again from `a`, whose own snapshot is now the older one.
+    a.apply(&[file("c.rs", "c", "h")], &[]).unwrap();
+    let fresh = SnapshotStore::open(dir.path(), &db).unwrap();
+    assert_eq!(fresh.counts().unwrap(), StoreCounts { files: 3, nodes: 3, edges: 0 });
+}
+
+#[test]
+fn a_write_from_the_latest_snapshot_skips_the_reread() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    s.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    s.apply(&[file("b.rs", "b", "h")], &[]).unwrap();
+    assert_eq!(s.counts().unwrap(), StoreCounts { files: 2, nodes: 2, edges: 0 });
+    assert!(matches!(format::read(&db).unwrap(), Some((_, Ok(snap))) if snap.files.len() == 2 && snap.generation == 2));
+}
+
+#[test]
+fn apply_and_resolve_leaves_current_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    // `a.rs`'s function calls `helper`, which `b.rs` defines.
+    s.apply_and_resolve(&[file("a.rs", "a", "h"), file("b.rs", "helper", "h")], &[], &Languages::all()).unwrap();
+    let fresh = SnapshotStore::open(dir.path(), &db).unwrap();
+    for store in [&s, &fresh] {
+        assert!(!store.edges_stale().unwrap());
+        let edges = store.edges_from("a.rs::a", Some(EdgeKind::Calls), 10).unwrap();
+        assert_eq!(edges.iter().map(|e| e.to.as_str()).collect::<Vec<_>>(), ["b.rs::helper"]);
+    }
+}
+
+#[test]
+fn a_killed_writers_temp_file_is_swept_by_the_next_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = default_index_path(dir.path());
+    let mut s = SnapshotStore::open(dir.path(), &db).unwrap();
+    let stale = db.with_file_name(".index.snap.tmp-1-1");
+    let other = db.with_file_name("other.tmp-1");
+    std::fs::write(&stale, "half a snapshot").unwrap();
+    std::fs::write(&other, "x").unwrap();
+    s.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
+    assert!(!stale.exists());
+    assert!(other.exists());
+    assert_eq!(SnapshotStore::open(dir.path(), &db).unwrap().counts().unwrap().files, 1);
 }
 
 /// Resident memory of this process in KiB (Linux), for the bench.

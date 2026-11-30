@@ -44,11 +44,11 @@ fn recognizes_agents() {
 
 #[test]
 fn reads_claude_codes_own_word() {
-    assert_eq!(Status::from_claude("idle"), Some(Status::Idle));
-    assert_eq!(Status::from_claude("busy"), Some(Status::Working));
-    assert_eq!(Status::from_claude("waiting_for_permission"), Some(Status::NeedsYou));
-    assert_eq!(Status::from_claude("Awaiting input"), Some(Status::NeedsYou));
-    assert_eq!(Status::from_claude("something-new"), None);
+    assert_eq!(nex_host::proto::Status::from_claude("idle").and_then(Status::from_host), Some(Status::Idle));
+    assert_eq!(nex_host::proto::Status::from_claude("busy").and_then(Status::from_host), Some(Status::Working));
+    assert_eq!(nex_host::proto::Status::from_claude("waiting_for_permission").and_then(Status::from_host), Some(Status::NeedsYou));
+    assert_eq!(nex_host::proto::Status::from_claude("Awaiting input").and_then(Status::from_host), Some(Status::NeedsYou));
+    assert_eq!(nex_host::proto::Status::from_claude("something-new").and_then(Status::from_host), None);
 }
 
 #[test]
@@ -80,6 +80,29 @@ fn status_falls_back_through_bell_title_and_output() {
     assert_eq!(c.status(now), Status::Working);
     c.last_input = now - Duration::from_millis(300);
     assert_eq!(c.status(now), Status::Idle);
+}
+
+#[test]
+fn status_follows_the_busy_window_edges() {
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    let mut p = probe(1, 0, AgentKind::CLAUDE, now);
+    p.last_output = now - ms(1499);
+    assert_eq!(p.status(now), Status::Working);
+    p.last_output = now - ms(1500);
+    assert_eq!(p.status(now), Status::Idle);
+    p.last_output = now - ms(100);
+    p.last_input = now - ms(100);
+    assert_eq!(p.status(now), Status::Idle);
+    // Output stamped after `now` (clock skew) is recent.
+    p.last_output = now + Duration::from_secs(1);
+    p.last_input = now - Duration::from_secs(60);
+    assert_eq!(p.status(now), Status::Working);
+    p.session_status = Some("waiting for permission".into());
+    assert_eq!(p.status(now), Status::NeedsYou);
+    p.session_status = Some("running".into());
+    p.attention = true;
+    assert_eq!(p.status(now), Status::NeedsYou);
 }
 
 #[test]

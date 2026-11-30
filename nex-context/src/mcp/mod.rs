@@ -1,5 +1,5 @@
 //! The MCP server: newline-delimited JSON-RPC 2.0 over stdin/stdout, synchronous (serde_json
-//! only, no async runtime). Each `tools/call` goes dispatch → tool → encoder → savings hook.
+//! only, no async runtime). Each `tools/call` goes dispatch → tool → encoder → reply → savings hook.
 //!
 //! ```text
 //! mcp/
@@ -32,15 +32,18 @@ pub fn serve_with(mut ctx: Ctx, registry: &Registry, input: impl BufRead, mut ou
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match protocol::parse(&line) {
-            Ok(req) => dispatch::handle(&mut ctx, registry, req),
-            Err(error) => Some(error),
+        let (reply, booking) = match protocol::parse(&line) {
+            Ok(req) => dispatch::handle_deferred(&mut ctx, registry, req),
+            Err(error) => (Some(error), None),
         };
         if let Some(reply) = reply {
             let mut message = serde_json::to_string(&reply)?;
             message.push('\n');
             output.write_all(message.as_bytes())?;
             output.flush()?;
+        }
+        if let Some(booking) = booking {
+            dispatch::book(&mut ctx, booking);
         }
     }
     Ok(())
@@ -49,10 +52,12 @@ pub fn serve_with(mut ctx: Ctx, registry: &Registry, input: impl BufRead, mut ou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Error;
     use crate::mcp::dispatch::tests::{Echo, ctx};
+    use crate::savings::{CallRecord, Credit, FileTokens, Ledger};
+    use crate::{Error, Session};
     use serde_json::{Value, json};
     use std::io::Cursor;
+    use std::sync::{Arc, Mutex};
 
     fn echo_registry() -> Registry {
         Registry::from_vec(vec![Box::new(Echo)])
@@ -81,6 +86,47 @@ mod tests {
         assert_eq!(replies[1]["result"]["tools"][0]["name"], "echo");
         assert_eq!(replies[2]["error"]["code"], protocol::PARSE_ERROR);
         assert_eq!(replies[3]["result"]["isError"], false);
+    }
+
+    /// Output that stays visible while the server holds it.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Notes how much had been written each time a call was booked.
+    struct WrittenAtBooking {
+        output: Shared,
+        lengths: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl Ledger for WrittenAtBooking {
+        fn record(&mut self, _session: &Session, _call: &CallRecord<'_>, _file_tokens: &FileTokens<'_>) -> Result<Credit> {
+            self.lengths.lock().unwrap().push(self.output.0.lock().unwrap().len());
+            Ok(Credit::default())
+        }
+    }
+
+    #[test]
+    fn the_reply_is_written_before_the_savings_are_booked() {
+        let output = Shared::default();
+        let lengths = Arc::new(Mutex::new(Vec::new()));
+        let mut ctx = ctx();
+        ctx.ledger = Box::new(WrittenAtBooking { output: output.clone(), lengths: lengths.clone() });
+        let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#;
+        serve_with(ctx, &echo_registry(), Cursor::new(input), output.clone()).unwrap();
+        let written = output.0.lock().unwrap().len();
+        assert!(written > 0);
+        assert_eq!(*lengths.lock().unwrap(), [written]);
     }
 
     #[test]

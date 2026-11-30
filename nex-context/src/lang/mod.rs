@@ -5,10 +5,11 @@
 //! ```text
 //! lang/
 //!   mod.rs      trait Language and the registry (Languages)
-//!   common.rs   the default signature and doc-comment extraction the trait's hooks use
-//!   modules.rs  FileSet and path helpers, for the module_files hook
+//!   common.rs   the default signature and doc-comment extraction the trait's hooks use, and
+//!               the node and test helpers the language files share
+//!   modules.rs  FileSet (with the Go modules) and path helpers, for the module_files hook
 //!   rust.rs     Rust
-//!   ts.rs       TypeScript, TSX, JavaScript
+//!   ts.rs       TypeScript, TSX, JavaScript (one type, JsLike)
 //!   python.rs   Python
 //!   go.rs       Go
 //!   queries/    the tags queries, one per language

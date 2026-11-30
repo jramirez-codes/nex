@@ -210,6 +210,12 @@ pub trait AgentCli: Sync {
         None
     }
 
+    /// Whether conversation `session_id`, run in `cwd`, is saved under `home`, so resuming it
+    /// would find it. `true` (the default) for a CLI that doesn't say.
+    fn saved(&self, _home: &Path, _cwd: &str, _session_id: &str) -> bool {
+        true
+    }
+
     /// Where `nex-host skill install` puts the agents' `manual` for it, if anywhere.
     fn manual(&self, _manual: &str) -> Option<Manual> {
         None

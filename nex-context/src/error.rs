@@ -25,9 +25,6 @@ pub enum Error {
     Stale { files: Vec<String> },
     #[error("not found: {0}")]
     NotFound(String),
-    /// A declared stub a later change fills in.
-    #[error("not implemented yet: {0}")]
-    NotImplemented(&'static str),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

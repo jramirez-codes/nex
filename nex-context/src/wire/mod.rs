@@ -73,9 +73,10 @@ impl From<usize> for Cell {
     }
 }
 
+/// f32 values (confidences) are rounded to 2 decimals: widened as is, 0.9 would print as 0.8999999761581055.
 impl From<f32> for Cell {
     fn from(n: f32) -> Self {
-        Cell::Float(f64::from(n))
+        Cell::Float((f64::from(n) * 100.0).round() / 100.0)
     }
 }
 
@@ -154,4 +155,21 @@ pub fn encoders() -> Vec<Box<dyn Encoder>> {
 /// The encoder for `format`, if there is one.
 pub fn encoder(format: &str) -> Option<Box<dyn Encoder>> {
     encoders().into_iter().find(|e| e.name() == format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f32_cells_are_rounded_to_two_decimals() {
+        assert_eq!(Cell::from(0.9f32), Cell::Float(0.9));
+        assert_eq!(Cell::from(0.4f32 / 3.0), Cell::Float(0.13));
+        assert_eq!(Cell::from(1.0f32), Cell::Float(1.0));
+        let mut table = Table::new("t", &[("confidence", ColType::Float)]);
+        table.push(vec![0.9f32.into()]);
+        let result = ToolResult { blocks: vec![Block::Table(table)], ..ToolResult::default() };
+        let text = compact::CompactEncoder.encode("t", &result);
+        assert!(text.contains("0.9") && !text.contains("0.89999"), "{text}");
+    }
 }

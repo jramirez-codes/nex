@@ -127,7 +127,8 @@ fn can_take(a: &Agent) -> bool {
     let s = a.session(now);
     // A CLI's first screen may be a dialog (Claude Code's, see `Agent::session`): wait until
     // it has drawn one and stopped, so a slow start can't have the message answer it unseen.
-    let dialogs = nex_host::clis::by_kind(&s.kind).is_some_and(|c| !c.dialog_marks().is_empty());
+    // `agent_kind`: a shell someone typed `claude` into gets the same wait.
+    let dialogs = nex_host::clis::by_kind(s.agent_kind()).is_some_and(|c| !c.dialog_marks().is_empty());
     let settled = !dialogs || (s.last_output != 0 && now.saturating_sub(s.last_output) >= SETTLE_MS);
     now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(&s, now)
 }

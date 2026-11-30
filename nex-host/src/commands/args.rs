@@ -4,7 +4,7 @@ use std::io;
 
 use nex_host::proto::Verdict;
 
-use crate::agentcli::bad;
+use crate::commands::bad;
 
 /// Options, and the words that aren't (all words after `--` go in `rest`).
 #[derive(Default)]

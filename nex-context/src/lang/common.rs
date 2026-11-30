@@ -1,9 +1,34 @@
-//! The extraction the [`Language`](crate::lang::Language) hooks use by default.
+//! The extraction the [`Language`](crate::lang::Language) hooks use by default, and the node
+//! helpers the language files share.
 
 use tree_sitter::Node;
 
 /// The longest signature kept, in characters (before the `…` that marks a cut).
 const MAX_SIGNATURE_CHARS: usize = 200;
+
+/// The source text of `node` (lossy UTF-8).
+pub fn node_text(node: Node<'_>, src: &[u8]) -> String {
+    String::from_utf8_lossy(&src[node.byte_range()]).into_owned()
+}
+
+/// `node`'s named children.
+pub fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+/// The 1-based line `node` starts on.
+pub fn line(node: Node<'_>) -> u32 {
+    node.start_position().row as u32 + 1
+}
+
+/// Cut `sig` to [`MAX_SIGNATURE_CHARS`] characters, marking a cut with `…`.
+pub fn cap_signature(sig: &mut String) {
+    if let Some((cut, _)) = sig.char_indices().nth(MAX_SIGNATURE_CHARS) {
+        sig.truncate(cut);
+        sig.push('…');
+    }
+}
 
 /// The declaration of `def` without its body: the source from `def`'s start to the start of its
 /// `body` field child, trimmed, with runs of whitespace collapsed to one space.
@@ -14,10 +39,7 @@ pub fn signature(def: Node<'_>, src: &[u8]) -> String {
     if let Some(stripped) = sig.strip_suffix('{') {
         sig = stripped.trim_end().to_string();
     }
-    if let Some((cut, _)) = sig.char_indices().nth(MAX_SIGNATURE_CHARS) {
-        sig.truncate(cut);
-        sig.push('…');
-    }
+    cap_signature(&mut sig);
     sig
 }
 
@@ -80,29 +102,60 @@ pub fn strip_comment_markers(text: &str) -> String {
     lines.join("\n").trim_matches('\n').to_string()
 }
 
+/// Test helpers shared by the language files.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod test_support {
+    use tree_sitter::Node;
 
-    fn parse(src: &str) -> tree_sitter::Tree {
+    /// `src` parsed with `lang`'s grammar.
+    pub fn parse(lang: &dyn crate::lang::Language, src: &str) -> tree_sitter::Tree {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::LANGUAGE.into()).unwrap();
+        parser.set_language(&lang.grammar()).unwrap();
         parser.parse(src, None).unwrap()
     }
 
-    /// The first top-level item of kind `kind`.
-    fn item<'t>(tree: &'t tree_sitter::Tree, kind: &str) -> Node<'t> {
-        let root = tree.root_node();
-        let mut cursor = root.walk();
-        root.children(&mut cursor).find(|n| n.kind() == kind).unwrap()
+    /// The first node of kind `kind` under `node`, in source order (depth first).
+    pub fn find<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
+        if node.kind() == kind {
+            return Some(node);
+        }
+        super::named_children(node).into_iter().find_map(|child| find(child, kind))
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{find, parse};
+    use super::*;
+    use crate::lang::rust::Rust;
 
     fn sig(src: &str, kind: &str) -> String {
-        signature(item(&parse(src), kind), src.as_bytes())
+        signature(find(parse(&Rust, src).root_node(), kind).unwrap(), src.as_bytes())
     }
 
     fn doc(src: &str, kind: &str) -> Option<String> {
-        doc_comment(item(&parse(src), kind), src.as_bytes())
+        doc_comment(find(parse(&Rust, src).root_node(), kind).unwrap(), src.as_bytes())
+    }
+
+    #[test]
+    fn node_helpers_read_text_children_and_lines() {
+        let src = "// é\nfn f(a: u8, b: u8) {}";
+        let tree = parse(&Rust, src);
+        let parameters = find(tree.root_node(), "parameters").unwrap();
+        assert_eq!(node_text(parameters, src.as_bytes()), "(a: u8, b: u8)");
+        let children: Vec<_> = named_children(parameters).into_iter().map(|n| node_text(n, src.as_bytes())).collect();
+        assert_eq!(children, ["a: u8", "b: u8"]);
+        assert_eq!((line(tree.root_node()), line(parameters)), (1, 2));
+    }
+
+    #[test]
+    fn cap_signature_cuts_only_what_is_too_long() {
+        let mut short = "é".repeat(MAX_SIGNATURE_CHARS);
+        cap_signature(&mut short);
+        assert_eq!(short, "é".repeat(MAX_SIGNATURE_CHARS));
+        let mut long = "é".repeat(MAX_SIGNATURE_CHARS + 1);
+        cap_signature(&mut long);
+        assert_eq!(long, format!("{short}…"));
     }
 
     #[test]

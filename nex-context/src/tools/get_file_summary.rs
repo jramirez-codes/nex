@@ -82,6 +82,7 @@ mod tests {
                 extractor: String::new(),
                 bytes: src.len() as u64,
                 lines: src.lines().count() as u32,
+                tokens: 0,
             };
             store.apply(&[FileIndex { file: Some(record), nodes, refs: vec![] }], &[]).unwrap();
         }
@@ -94,9 +95,9 @@ mod tests {
         let result = GetFileSummary.run(&ctx, json!({"file": ".\\src\\a.rs"})).unwrap();
         let [Block::Table(table)] = result.blocks.as_slice() else { panic!("{result:?}") };
         assert_eq!(table.name, "symbols");
-        assert_eq!(table.columns.len(), 7);
-        let names: Vec<_> = table.rows.iter().map(|r| r[2].clone()).collect();
-        assert_eq!(names, [Cell::from("Thing"), Cell::from("free")]);
+        assert_eq!(table.columns.len(), 5);
+        let ids: Vec<_> = table.rows.iter().map(|r| r[0].clone()).collect();
+        assert_eq!(ids, [Cell::from("src/a.rs::Thing"), Cell::from("src/a.rs::free")]);
         assert_eq!(result.files, ["src/a.rs"]);
         assert_eq!((result.next_cursor, result.truncated), (None, false));
         let first = GetFileSummary.run(&ctx, json!({"file": "./src/a.rs", "limit": 1})).unwrap();

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::ssh::{Client, Exec, ExecCloser};
 use crate::remote::{RemoteError, SshTarget};
+use nex_host::util::Locked;
 
 /// How a pane reaches its host.
 pub enum Transport {
@@ -217,7 +218,7 @@ impl Running {
             }
             Running::Nex { closer, status, .. } => {
                 closer.close();
-                let code = *status.lock().unwrap_or_else(|e| e.into_inner());
+                let code = *status.locked();
                 (code.map(|c| c as i32), None)
             }
         }

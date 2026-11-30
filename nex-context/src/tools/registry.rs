@@ -1,15 +1,13 @@
 //! Every tool, by name. A new tool is a new file in `tools/` plus one line here.
 
-use crate::tools::{
-    Tool, find_usages, get_call_chain, get_callers, get_editing_context, get_file_summary, get_repo_outline, get_symbol_source, search_symbols,
-};
+use crate::tools::{Tool, get_call_chain, get_editing_context, get_file_summary, get_repo_outline, get_symbol_source, refs, search_symbols};
 
 pub struct Registry {
     tools: Vec<Box<dyn Tool>>,
 }
 
 impl Registry {
-    /// Every tool, implemented or not.
+    /// Every tool.
     pub fn all() -> Self {
         Registry {
             tools: vec![
@@ -17,8 +15,8 @@ impl Registry {
                 Box::new(get_file_summary::GetFileSummary),
                 Box::new(get_symbol_source::GetSymbolSource),
                 Box::new(search_symbols::SearchSymbols),
-                Box::new(find_usages::FindUsages),
-                Box::new(get_callers::GetCallers),
+                Box::new(refs::FIND_USAGES),
+                Box::new(refs::GET_CALLERS),
                 Box::new(get_call_chain::GetCallChain),
                 Box::new(get_editing_context::GetEditingContext),
             ],
@@ -30,14 +28,14 @@ impl Registry {
         Registry { tools }
     }
 
-    /// The tool called `name`, available or not.
+    /// The tool called `name`.
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.tools.iter().map(|t| t.as_ref()).find(|t| t.name() == name)
     }
 
-    /// The tools `tools/list` shows: the available ones, in registry order.
+    /// The tools `tools/list` shows, in registry order.
     pub fn listed(&self) -> impl Iterator<Item = &dyn Tool> {
-        self.tools.iter().map(|t| t.as_ref()).filter(|t| t.available())
+        self.tools.iter().map(|t| t.as_ref())
     }
 }
 
@@ -56,5 +54,21 @@ mod tests {
             assert_eq!(t.schema()["type"], "object", "{}", t.name());
         }
         assert!(r.get("nope").is_none());
+    }
+
+    #[test]
+    fn lists_every_tool() {
+        let names: Vec<_> = Registry::all().listed().map(|t| t.name()).collect();
+        let all = [
+            "get_repo_outline",
+            "get_file_summary",
+            "get_symbol_source",
+            "search_symbols",
+            "find_usages",
+            "get_callers",
+            "get_call_chain",
+            "get_editing_context",
+        ];
+        assert_eq!(names, all);
     }
 }

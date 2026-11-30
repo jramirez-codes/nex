@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use nex_host::proto::{self, MessageKind, Payload, Request};
 
-use crate::agentcli::args::Args;
-use crate::agentcli::{bad, me, text};
+use crate::commands::args::Args;
+use crate::commands::{bad, me, text};
 use crate::{client, pipeline};
 
 /// `pipe NAME TASK`: run a pipeline in a session of its own and show it here (`--bg`: just
@@ -58,7 +58,7 @@ pub fn pipe(args: &[String]) -> io::Result<i32> {
             }
             let exe = std::env::current_exe()?.to_string_lossy().into_owned();
             let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
-            let (cols, rows) = crate::terminal_size().unwrap_or((120, 40));
+            let (cols, rows) = crate::unix::terminal_size().unwrap_or((120, 40));
             let r = client::request(
                 &Request::Launch {
                     argv: vec![exe, "pipe-run".into(), file.to_string_lossy().into_owned(), task],

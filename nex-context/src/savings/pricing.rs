@@ -7,6 +7,8 @@ pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 pub const PRICE_ENV: &str = "NEX_CONTEXT_USD_PER_MTOK";
 
 /// Anthropic first-party API prices; set NEX_CONTEXT_USD_PER_MTOK when yours differ.
+/// Checked 2026-11-30. claude-haiku-5-5 is $0.10 for prompts up to 100K tokens, $0.50 beyond;
+/// the dashboard uses the lower rate.
 pub const MODELS: &[(&str, f64)] = &[
     ("claude-fable-5-2", 8.0),
     ("claude-fable-5-1", 10.0),

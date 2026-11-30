@@ -20,20 +20,49 @@ whole files. Every tool takes limit, max_tokens and cursor; pass next_cursor bac
 /// Why a request gets an error response: a JSON-RPC code and message.
 type Failure = (i64, String);
 
-/// The response to `req`, or None for a notification (a request without an id).
+/// A successful tool call's savings, to book once its reply is on its way.
+pub struct Booking {
+    tool: String,
+    files: Vec<String>,
+    encoded: String,
+}
+
+/// The response to `req`, or None for a notification (a request without an id). A successful
+/// tool call's savings are booked before it returns.
 pub fn handle(ctx: &mut Ctx, registry: &Registry, req: Request) -> Option<Value> {
-    let id = req.id?;
+    let (reply, booking) = handle_deferred(ctx, registry, req);
+    if let Some(booking) = booking {
+        book(ctx, booking);
+    }
+    reply
+}
+
+/// [`handle`], leaving the savings of a successful tool call to [`book`].
+pub fn handle_deferred(ctx: &mut Ctx, registry: &Registry, req: Request) -> (Option<Value>, Option<Booking>) {
+    let Some(id) = req.id else {
+        return (None, None);
+    };
+    let mut booking = None;
     let outcome = match req.method.as_str() {
         "initialize" => Ok(initialize(&req.params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(list_tools(registry)),
-        "tools/call" => call_tool(ctx, registry, &req.params),
+        "tools/call" => call_tool(ctx, registry, &req.params).map(|(result, savings)| {
+            booking = savings;
+            result
+        }),
         method => Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
     };
-    Some(match outcome {
+    let reply = match outcome {
         Ok(result) => response(id, result),
         Err((code, message)) => error_response(id, code, &message),
-    })
+    };
+    (Some(reply), booking)
+}
+
+/// Book a call's savings. Bookkeeping never fails a call: errors are ignored.
+pub fn book(ctx: &mut Ctx, booking: Booking) {
+    let _ = hook::after_call(ctx, &booking.tool, &booking.files, &booking.encoded);
 }
 
 fn initialize(params: &Value) -> Value {
@@ -52,8 +81,10 @@ fn list_tools(registry: &Registry) -> Value {
 }
 
 /// A protocol error for a malformed call; otherwise a tool result, which reports the tool's own
-/// failures with `isError`.
-fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value, Failure> {
+/// failures with `isError`. A successful result comes with its savings, to be booked.
+fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<(Value, Option<Booking>), Failure> {
+    // A result that books no savings: the tool failed or never ran.
+    let failed = |message: String| Ok((tool_result(message, true), None));
     let invalid = |message: String| (INVALID_PARAMS, message);
     let name = params.get("name").and_then(Value::as_str).ok_or_else(|| invalid("tools/call needs a name".to_string()))?;
     let tool = registry.get(name).ok_or_else(|| invalid(format!("unknown tool {name}")))?;
@@ -62,33 +93,33 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err(invalid("arguments must be an object".to_string())),
     };
-    if !tool.available() {
-        return Ok(tool_result(format!("not implemented yet: {name}"), true));
-    }
     let encoder = match encoder_for(&arguments) {
         Ok(encoder) => encoder,
-        Err(message) => return Ok(tool_result(message, true)),
+        Err(message) => return failed(message),
     };
     if let Some(why) = &ctx.call_error {
-        return Ok(tool_result(why.clone(), true));
+        return failed(why.clone());
+    }
+    // Once per call: pick up what other processes wrote to the index since the last one.
+    if let Err(e) = ctx.store.sync() {
+        return failed(format!("reading the index failed: {e}"));
     }
     if ctx.index_pending {
         let root = ctx.store.root().to_path_buf();
         match crate::index::index_repo(&root, ctx.store.as_mut(), &ctx.langs) {
             Ok(_) => ctx.index_pending = false,
             // Tried again on the next call; the server keeps running.
-            Err(e) => return Ok(tool_result(format!("indexing {} failed: {e}", root.display()), true)),
+            Err(e) => return failed(format!("indexing {} failed: {e}", root.display())),
         }
     }
-    Ok(match run_fresh(ctx, tool, arguments) {
+    match run_fresh(ctx, tool, arguments) {
         Ok(result) => {
             let encoded = encoder.encode(name, &result);
-            // Savings are bookkeeping: they must never fail a call.
-            let _ = hook::after_call(ctx, name, &result, &encoded);
-            tool_result(encoded, false)
+            let booking = Booking { tool: name.to_string(), files: result.files, encoded: encoded.clone() };
+            Ok((tool_result(encoded, false), Some(booking)))
         }
-        Err(e) => tool_result(e.to_string(), true),
-    })
+        Err(e) => failed(e.to_string()),
+    }
 }
 
 /// Run `tool`. While it finds files changed, created or deleted since they were indexed, bring
@@ -135,7 +166,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::lang::Languages;
     use crate::savings::{CallRecord, Credit, FileTokens, Ledger};
-    use crate::store::SnapshotStore;
+    use crate::store::{SnapshotStore, Store, default_index_path};
     use crate::tools::{Args, Tool, schema};
     use crate::wire::{ColType, Table, ToolResult};
     use crate::{Error, Session};
@@ -184,36 +215,12 @@ pub(crate) mod tests {
         }
     }
 
-    struct Unavailable;
-
-    impl Tool for Unavailable {
-        fn name(&self) -> &'static str {
-            "unavailable"
-        }
-
-        fn description(&self) -> &'static str {
-            "Not there yet."
-        }
-
-        fn schema(&self) -> Value {
-            schema(json!({}), &[])
-        }
-
-        fn run(&self, _ctx: &Ctx, _args: Args) -> crate::Result<ToolResult> {
-            Ok(ToolResult::default())
-        }
-
-        fn available(&self) -> bool {
-            false
-        }
-    }
-
     pub(crate) fn ctx() -> Ctx {
         Ctx::new(Box::new(SnapshotStore::open_in_memory(Path::new(".")).unwrap()))
     }
 
     fn registry() -> Registry {
-        Registry::from_vec(vec![Box::new(Echo), Box::new(Failing), Box::new(Unavailable)])
+        Registry::from_vec(vec![Box::new(Echo), Box::new(Failing)])
     }
 
     fn send_to(ctx: &mut Ctx, registry: &Registry, method: &str, params: Value) -> Value {
@@ -342,9 +349,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_deferred_call_is_booked_only_when_asked() {
+        let calls = Calls::default();
+        let mut ctx = ctx();
+        ctx.ledger = Box::new(Spy { calls: calls.clone(), fail: false });
+        let registry = registry();
+        let mut defer = |method: &str, params: Value| {
+            let req = Request { id: Some(json!(1)), method: method.into(), params };
+            handle_deferred(&mut ctx, &registry, req)
+        };
+        for (method, params) in [
+            ("tools/call", json!({"name": "failing"})),
+            ("tools/call", json!({"name": "unavailable"})),
+            ("tools/call", json!({"name": "nope"})),
+            ("initialize", json!({})),
+            ("ping", Value::Null),
+            ("tools/list", Value::Null),
+            ("resources/list", Value::Null),
+        ] {
+            let (reply, booking) = defer(method, params.clone());
+            assert!(reply.is_some(), "{method} {params}");
+            assert!(booking.is_none(), "{method} {params}");
+        }
+        let (reply, booking) = defer("tools/call", json!({"name": "echo"}));
+        let reply = reply.unwrap();
+        let sent = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let booking = booking.unwrap();
+        assert_eq!((booking.tool.as_str(), booking.encoded.as_str()), ("echo", sent));
+        assert_eq!(booking.files, ["src/a.rs"]);
+        assert!(calls.lock().unwrap().is_empty(), "nothing is booked before `book`");
+        book(&mut ctx, booking);
+        assert_eq!(*calls.lock().unwrap(), [("echo".to_string(), ctx.tokenizer.count(sent), vec!["src/a.rs".to_string()])]);
+    }
+
+    #[test]
+    fn a_call_sees_what_another_process_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = default_index_path(dir.path());
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open(dir.path(), &db).unwrap()));
+        let mut other = SnapshotStore::open(dir.path(), &db).unwrap();
+        let src = "pub fn fresh() {}\n";
+        std::fs::write(dir.path().join("a.rs"), src).unwrap();
+        let lang = Languages::all();
+        let index = crate::index::extract::extract("a.rs", src.as_bytes(), lang.get("rust").unwrap()).unwrap();
+        other.apply(&[index], &[]).unwrap();
+        let found = call_on(&mut ctx, &Registry::all(), "search_symbols", json!({"pattern": "fresh"}));
+        assert_eq!(found["isError"], false, "{found}");
+        assert!(text(&found).contains("fresh") && text(&found).contains("a.rs"), "{found}");
+    }
+
+    #[test]
     fn tool_failures_are_tool_results() {
         assert_eq!(call(json!({"name": "failing"})), ("invalid arguments: bad".to_string(), true));
-        assert_eq!(call(json!({"name": "unavailable"})), ("not implemented yet: unavailable".to_string(), true));
         assert_eq!(call(json!({"name": "echo", "arguments": {"format": "nope"}})), ("unknown format nope".to_string(), true));
         assert_eq!(call(json!({"name": "echo", "arguments": {"format": 1}})), ("format must be a string".to_string(), true));
     }

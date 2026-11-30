@@ -79,19 +79,6 @@ fn tile_color(process: &str) -> Color32 {
     }
 }
 
-/// Whether `c` reads as an icon rather than text: any non-ASCII symbol (Nerd Font and other
-/// private-use glyphs, emoji, dingbats like Claude Code's ✳ spinner, braille spinners), or the
-/// ASCII `*` some agents use as a spinner frame. Letters of any script are text.
-fn is_icon(c: char) -> bool {
-    c == '*' || (!c.is_ascii() && !c.is_alphanumeric() && !c.is_whitespace())
-}
-
-/// Code points that extend the icon before them: variation selectors, zero-width joiners,
-/// skin tones and other combining marks (so `⚡️` or `👩‍💻` stay one icon).
-fn extends_icon(c: char) -> bool {
-    matches!(c, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{20d0}'..='\u{20ff}' | '\u{e0020}'..='\u{e007f}')
-}
-
 /// The icon leading a pane's title (Claude Code's `✳ Claude Code` or the spinner frame it
 /// cycles through while working, a Nerd Font glyph, an emoji), and the title without it. The
 /// icon takes the place of the tile's own glyph, animating as the program rewrites its title;
@@ -100,24 +87,7 @@ pub fn title_mark<'a>(process: &str, title: &'a str) -> (Option<&'a str>, &'a st
     if matches!(kind(process), Kind::Folder | Kind::Diff | Kind::Agents | Kind::Pipeline) {
         return (None, title);
     }
-    let mut it = title.char_indices();
-    let Some((_, first)) = it.next().filter(|&(_, c)| is_icon(c)) else { return (None, title) };
-    let mut end = first.len_utf8();
-    let mut after_joiner = false;
-    for (i, c) in it {
-        if extends_icon(c) || (after_joiner && is_icon(c)) {
-            after_joiner = c == '\u{200d}';
-            end = i + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let rest = &title[end..];
-    // An icon is set apart from the title by a space; `*bold*` or `★★★` are just text.
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return (None, title);
-    }
-    (Some(&title[..end]), rest.trim_start())
+    nex_host::proto::title_mark(title)
 }
 
 fn is_light(c: Color32) -> bool {

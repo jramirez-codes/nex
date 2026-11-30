@@ -104,6 +104,14 @@ impl NodeKind {
                 | NodeKind::Impl
         )
     }
+
+    /// Kinds that declare a type.
+    pub fn is_type(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Struct | NodeKind::Enum | NodeKind::Union | NodeKind::Trait | NodeKind::Interface | NodeKind::Class | NodeKind::TypeAlias
+        )
+    }
 }
 
 /// Where a node sits in its file. Lines are 1-based and inclusive; bytes are a half-open range.
@@ -278,6 +286,9 @@ pub struct FileRecord {
     pub extractor: String,
     pub bytes: u64,
     pub lines: u32,
+    /// Its contents' tokens (cl100k), counted when it was indexed: what reading the whole file
+    /// would cost, for the savings ledger.
+    pub tokens: u64,
 }
 
 /// What extracting one file yields: everything the store keeps for it.

@@ -2,7 +2,7 @@
 
 use nex_host::proto::Session;
 
-use crate::agentcli::me;
+use crate::commands::me;
 
 /// The sessions as a tree: each agent under the one that spawned it.
 pub fn tree(sessions: &[Session]) -> Vec<String> {

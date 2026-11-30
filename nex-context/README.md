@@ -33,10 +33,10 @@ To use it from Claude Code, add it as an MCP server run in the repository:
 | Tool | Returns |
 | --- | --- |
 | `get_repo_outline` | the indexed files: language, lines, symbol count, top-level symbols |
-| `get_file_summary` | one file's symbols: kind, qualified name, lines, signature, doc; no bodies |
+| `get_file_summary` | one file's symbols: id (`<file>::<qualified name>`, plus `#n` for a repeated name), kind, lines, signature, doc; no bodies |
 | `get_symbol_source` | one symbol's source, by id or (qualified) name |
 | `search_symbols` | symbols by name, best match first: exact, prefix, substring, camelCase/snake_case subwords; filter by `kind` and `path` |
-| `find_usages` | every reference to a symbol: file, line and the enclosing symbol's signature, most certain first |
+| `find_usages` | every reference to a symbol: line, the enclosing symbol (its id starts with the file) and its signature, most certain first |
 | `get_callers` | the call sites of a function or method, the same way |
 | `get_call_chain` | what a symbol calls (or, `direction: callers`, what calls it) transitively, to `depth` 3 (max 6), as an edge table with cycles marked |
 | `get_editing_context` | what you need to edit a symbol in one call: its source plus the signatures of its callers, callees and the types it uses |
@@ -73,7 +73,7 @@ is recorded at low confidence: an edge to each of up to five candidates, sharing
 ## Saving tokens
 
 **Wire format.** Responses are sent as NCX1: each table a header line
-(`NCX1 tool=get_file_summary table=symbols rows=28 fields=id,kind,qual_name,file,lines,…`) followed by
+(`NCX1 tool=get_file_summary table=symbols rows=28 fields=id,kind,lines,signature,doc`) followed by
 tab-separated rows, each text block a header and its raw text. It is modeled on gortex's GCX1
 and round-trips exactly; the spec is [`docs/wire-format.md`](docs/wire-format.md).
 
