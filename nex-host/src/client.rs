@@ -29,7 +29,7 @@ const START_RETRY: Duration = Duration::from_millis(60);
 const RETIRE_WAIT: Duration = Duration::from_secs(5);
 /// What stands for the version of a daemon too old to say.
 pub const OLDER: &str = "older";
-/// Whether this process has asked the daemon its version.
+/// Whether this process has had the daemon's answer to its version.
 static VERSION_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// The running daemon, next to this program.
@@ -61,13 +61,17 @@ pub fn daemon(start: bool) -> io::Result<Daemon> {
 
 /// Connect to the daemon. With `start`, start one if none is running and wait for it, and
 /// replace a running one that's older than this program if it has nothing running (checked
-/// on this process's first such connection).
+/// on this process's first such connection that gets an answer).
 pub fn connect(start: bool) -> io::Result<UnixStream> {
+    // Marked only once a check got its answer: one that failed is tried again next time.
     if start
-        && !VERSION_CHECKED.swap(true, Ordering::Relaxed)
-        && let Ok(Daemon::Older(old)) = daemon(true)
+        && !VERSION_CHECKED.load(Ordering::Relaxed)
+        && let Ok(d) = daemon(true)
     {
-        replace(&old);
+        VERSION_CHECKED.store(true, Ordering::Relaxed);
+        if let Daemon::Older(old) = d {
+            replace(&old);
+        }
     }
     open(start)
 }

@@ -10,17 +10,20 @@ use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nex_host::proto::{MessageKind, Payload, RECV_DEFAULT_MS, Request, Verdict};
+use nex_host::proto::{Message, MessageKind, Payload, Request, Verdict};
 
 use crate::client;
 use crate::pipeline::Outcome;
 use crate::pipeline::each;
 use crate::pipeline::spec::{Next, Pipeline, Stage, after, fill, fill_each};
+use crate::util::Locked;
 
 /// How long the `each` loop waits for a message before it looks at Enter and at what's
-/// overdue again (both are local: no daemon request).
+/// overdue again (Enter is local; what's overdue asks the daemon only about agents that
+/// are past their time).
 const TICK: Duration = Duration::from_secs(1);
 
 /// How a run went: its exit code, and whether Enter already ended it (an `each` run
@@ -251,20 +254,14 @@ fn run_each(
     }
     let alive_fn: &dyn Fn(&str) -> bool = &alive;
     let mut said_idle = false;
-    let inbox = inbox(me.clone());
+    let inbox = Inbox::start(me.clone());
     loop {
         title.set(q.title());
         if enter.try_recv().is_ok() {
             break;
         }
         let mut actions = q.overdue(alive_fn, Instant::now());
-        let message = match inbox.recv_timeout(TICK) {
-            Ok(Ok(m)) => Some(m),
-            Ok(Err(e)) => return Err(e),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("lost the daemon")),
-        };
-        match message {
+        match inbox.next(TICK)? {
             Some(m) if m.kind == MessageKind::Task && p.joinable() => {
                 let body = message_body(&m.more, m.payload.body);
                 let joined = body.trim().to_string();
@@ -349,31 +346,86 @@ fn message_body(more: &Option<String>, body: String) -> String {
     }
 }
 
-/// The run's messages as they come, taken by a thread that waits in the daemon (`recv`),
-/// so the loop doesn't ask every second; a message taken after the run ends is dropped
-/// with it (the run's agents end then too).
-fn inbox(me: Option<String>) -> Receiver<io::Result<nex_host::proto::Message>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        loop {
-            let request = Request::Recv { me: me.clone(), from: None, reply_to: None, kind: None, timeout_ms: Some(RECV_DEFAULT_MS) };
-            match client::request(&request, true) {
-                Ok(r) => {
-                    for m in r.messages.into_iter().flatten() {
-                        if tx.send(Ok(m)).is_err() {
-                            return;
+/// How long the inbox's one `recv` waits in the daemon before it asks again: also how long
+/// its thread can outlive the run.
+const INBOX_WAIT: Duration = Duration::from_secs(30);
+
+/// The run's messages as they come, taken by a thread that waits in the daemon (`recv`), so
+/// the loop doesn't ask every second. When the run stops listening (the inbox is dropped,
+/// on Enter or an error) nothing it took is lost: what's still queued, and whatever the
+/// thread's last `recv` takes after that, goes back to the run's mailbox (see [`repost`]).
+struct Inbox {
+    rx: Receiver<io::Result<Message>>,
+    /// Set when the run stops listening; checked under the lock before each hand-over, so
+    /// after it's set nothing more reaches `rx`.
+    stopped: Arc<Mutex<bool>>,
+    me: Option<String>,
+}
+
+impl Inbox {
+    fn start(me: Option<String>) -> Inbox {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stopped = Arc::new(Mutex::new(false));
+        let (who, stop) = (me.clone(), stopped.clone());
+        std::thread::spawn(move || {
+            loop {
+                let timeout_ms = Some(INBOX_WAIT.as_millis() as u64);
+                let r = client::request(&Request::Recv { me: who.clone(), from: None, reply_to: None, kind: None, timeout_ms }, true);
+                let stopped = stop.locked();
+                match r {
+                    Ok(r) => {
+                        for m in r.messages.into_iter().flatten() {
+                            if *stopped {
+                                repost(who.as_deref(), m);
+                            } else {
+                                let _ = tx.send(Ok(m));
+                            }
                         }
                     }
+                    Err(e) if e.to_string().starts_with("timed out") => {}
+                    Err(e) => {
+                        if !*stopped {
+                            let _ = tx.send(Err(e));
+                        }
+                        return;
+                    }
                 }
-                Err(e) if e.to_string().starts_with("timed out") => {}
-                Err(e) => {
-                    let _ = tx.send(Err(e));
+                if *stopped {
                     return;
                 }
             }
+        });
+        Inbox { rx, stopped, me }
+    }
+
+    /// The next message, if one comes within `wait`.
+    fn next(&self, wait: Duration) -> io::Result<Option<Message>> {
+        match self.rx.recv_timeout(wait) {
+            Ok(Ok(m)) => Ok(Some(m)),
+            Ok(Err(e)) => Err(e),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("lost the daemon")),
         }
-    });
-    rx
+    }
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        *self.stopped.locked() = true;
+        for m in self.rx.try_iter().filter_map(Result::ok) {
+            repost(self.me.as_deref(), m);
+        }
+    }
+}
+
+/// Put `m`, taken by the inbox but never handled, back in the run's mailbox, from its
+/// sender, as it was (whole body, its `reply_to`). A pipeline's mail isn't typed in, so it
+/// waits there for the next `recv`.
+fn repost(me: Option<&str>, m: Message) {
+    let body = message_body(&m.more, m.payload.body.clone());
+    let to = me.unwrap_or(nex_host::proto::USER).to_string();
+    let payload = Payload { body, ..m.payload };
+    let _ = client::request(&Request::Send { from: Some(m.from), to, kind: m.kind, payload, force: false }, true);
 }
 
 /// The name agent `id` goes by.
