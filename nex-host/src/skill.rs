@@ -1,7 +1,7 @@
 //! The manual for agents: `nex-host skill` prints it, `skill install` makes each agent CLI
 //! find it on its own where its [`AgentCli::manual`] says (Claude Code: a skill in
-//! `~/.claude/skills/nex/SKILL.md`; Codex: a marked block in `~/.codex/AGENTS.md`), `skill
-//! remove` takes them out again.
+//! `~/.claude/skills/nex/SKILL.md`; Codex: a short marked block in `~/.codex/AGENTS.md`
+//! pointing at `nex-host skill`), `skill remove` takes them out again.
 //!
 //! Agents a nex-host `spawn` starts don't need it: their task says how to report. It's for
 //! the agent doing the delegating.
@@ -55,7 +55,7 @@ For long or quoted text, pass `-` and pipe it in: `git diff | nex-host send revi
 5. Helpers end when you do. Don't message or stop agents you didn't spawn unless the user asks.
 
 ## Reading code
-If you have the nex-context MCP tools (`get_file_summary`, `get_symbol_source`, `search_symbols`, `find_usages`), prefer them to reading whole files: summarize a file before opening it, fetch just the symbol you need, and search or find usages instead of grepping and reading. Read a whole file only when you need most of it. Without those tools, ignore this.
+If you have the nex-context MCP tools, prefer them to reading whole files: get_repo_outline to find files, get_file_summary for a file's signatures, get_symbol_source for just the code you need, search_symbols and find_usages instead of grep, get_callers and get_call_chain for who calls what, get_editing_context before changing a symbol. Pass next_cursor back for more. Without those tools, ignore this.
 
 ## Reporting
 When you were given a task, finish with exactly one `nex-host done`. Say what you did and found in a few lines. Add `--verdict` when the task asks for one, and `--files` with what you changed. If you opened a pull request, add `--pr` with its number or URL. Put long material in a file and name it in the report.
@@ -175,9 +175,25 @@ mod tests {
         let mine = "# My rules\nBe nice.\n";
         let codex = block(&text(clis::CODEX));
         let added = with_marked(mine, BEGIN, END, &codex);
-        assert!(added.starts_with(mine) && added.contains("nex-host done"));
+        assert!(added.starts_with(mine) && added.contains("nex-host skill"));
         assert_eq!(with_marked(&added, BEGIN, END, &codex), added);
         assert_eq!(without_marked(&added, BEGIN, END), mine);
+    }
+
+    #[test]
+    fn the_codex_stub_is_short() {
+        let stub = text(clis::CODEX);
+        assert!(stub.len() < 400, "{} bytes", stub.len());
+        assert!(stub.contains("NEX_AGENT_ID") && stub.contains("nex-host skill"));
+        println!("MANUAL {} bytes, STUB {} bytes", MANUAL.len(), stub.len());
+    }
+
+    #[test]
+    fn the_manual_names_every_nex_context_tool() {
+        let tools = "get_repo_outline get_file_summary get_symbol_source search_symbols find_usages get_callers get_call_chain get_editing_context";
+        for tool in tools.split(' ') {
+            assert!(MANUAL.contains(tool), "{tool}");
+        }
     }
 
     #[test]
