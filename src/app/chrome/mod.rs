@@ -4,8 +4,10 @@
 
 pub(super) mod keyboard_button;
 pub(super) mod sidebar;
+pub(super) mod tabs;
 pub(super) mod titlebar;
 pub(super) mod window;
+pub(super) mod workspace_label;
 
 use std::borrow::Cow;
 use std::collections::HashMap;

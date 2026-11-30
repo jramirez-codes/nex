@@ -28,6 +28,9 @@
 //! are plain functions ([`lift`], [`hold_turns_to_talk`], [`Talk::tick`]), and so are telling
 //! a spin ([`Spin::turn`]), a settled finger ([`Settle`]) and a nudge ([`nudge`]), tested below.
 
+mod gesture;
+mod paint;
+
 use std::f32::consts::{PI, TAU};
 
 use egui::epaint::{PathShape, PathStroke, Shadow};

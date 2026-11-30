@@ -5,6 +5,7 @@
 
 pub(super) mod agents;
 pub(super) mod draw;
+pub(super) mod header;
 pub(super) mod history;
 pub(crate) mod layout;
 pub(super) mod metrics;
