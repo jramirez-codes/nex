@@ -143,8 +143,8 @@ pub trait Encoder: Send + Sync {
     fn encode(&self, tool: &str, result: &ToolResult) -> String;
 }
 
-/// The format used when a call names none.
-pub const DEFAULT_FORMAT: &str = "json";
+/// The format used when a call names none; `format: "json"` opts out.
+pub const DEFAULT_FORMAT: &str = "compact";
 
 /// Every encoder.
 pub fn encoders() -> Vec<Box<dyn Encoder>> {
