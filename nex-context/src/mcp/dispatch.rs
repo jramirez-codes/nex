@@ -1,5 +1,7 @@
 //! One JSON-RPC request → its response.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value, json};
 
 use crate::ctx::Ctx;
@@ -67,6 +69,9 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
         Ok(encoder) => encoder,
         Err(message) => return Ok(tool_result(message, true)),
     };
+    if let Some(why) = &ctx.call_error {
+        return Ok(tool_result(why.clone(), true));
+    }
     if ctx.index_pending {
         let root = ctx.store.root().to_path_buf();
         match crate::index::index_repo(&root, ctx.store.as_mut(), &ctx.langs) {
@@ -86,16 +91,29 @@ fn call_tool(ctx: &mut Ctx, registry: &Registry, params: &Value) -> Result<Value
     })
 }
 
-/// Run `tool`. When it finds a file changed since it was indexed, bring that file up to date and
-/// run it once more, so spans always come from the file as it is now.
-fn run_fresh(ctx: &mut Ctx, tool: &dyn Tool, arguments: Value) -> crate::Result<ToolResult> {
-    match tool.run(ctx, arguments.clone()) {
-        Err(crate::Error::Stale { file }) => {
-            let root = ctx.store.root().to_path_buf();
-            crate::index::update_files(&root, ctx.store.as_mut(), &ctx.langs, &[file])?;
-            tool.run(ctx, arguments)
+/// Run `tool`. While it finds files changed, created or deleted since they were indexed, bring
+/// those files up to date and run it again, so answers always come from the files as they are
+/// now. Every round must refresh a file not refreshed yet, so the loop ends (after big deletions
+/// it takes as many rounds as the outline has pages of them). A file still stale after its
+/// refresh (one the index leaves out, or one being rewritten as we go) ends it with an error.
+pub(crate) fn run_fresh(ctx: &mut Ctx, tool: &dyn Tool, arguments: Value) -> crate::Result<ToolResult> {
+    let mut refreshed: HashSet<String> = HashSet::new();
+    loop {
+        match tool.run(ctx, arguments.clone()) {
+            Err(crate::Error::Stale { files }) => {
+                let new: Vec<String> = files.iter().filter(|f| !refreshed.contains(*f)).cloned().collect();
+                if new.is_empty() {
+                    return Err(crate::Error::NotFound(format!(
+                        "{} is not indexed: it is ignored, hidden, too large, unreadable or not a language nex-context reads",
+                        files.join(", ")
+                    )));
+                }
+                let root = ctx.store.root().to_path_buf();
+                crate::index::update_files(&root, ctx.store.as_mut(), &ctx.langs, &new)?;
+                refreshed.extend(new);
+            }
+            other => return other,
         }
-        other => other,
     }
 }
 
@@ -117,7 +135,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::lang::Languages;
     use crate::savings::{CallRecord, Credit, FileTokens, Ledger};
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
     use crate::tools::{Args, Tool, schema};
     use crate::wire::{ColType, Table, ToolResult};
     use crate::{Error, Session};
@@ -191,7 +209,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn ctx() -> Ctx {
-        Ctx::new(Box::new(SqliteStore::open_in_memory(Path::new(".")).unwrap()))
+        Ctx::new(Box::new(SnapshotStore::open_in_memory(Path::new(".")).unwrap()))
     }
 
     fn registry() -> Registry {
@@ -262,10 +280,18 @@ pub(crate) mod tests {
     fn lists_the_real_tools() {
         let resp = send_to(&mut ctx(), &Registry::all(), "tools/list", Value::Null);
         let names = listed_names(&resp);
-        for name in ["get_repo_outline", "get_file_summary", "get_symbol_source"] {
+        for name in [
+            "get_repo_outline",
+            "get_file_summary",
+            "get_symbol_source",
+            "search_symbols",
+            "find_usages",
+            "get_callers",
+            "get_call_chain",
+            "get_editing_context",
+        ] {
             assert!(names.contains(&name), "{name}");
         }
-        assert!(!names.contains(&"get_callers"));
     }
 
     #[test]
@@ -345,7 +371,11 @@ pub(crate) mod tests {
         assert_eq!(resp["error"], json!({"code": METHOD_NOT_FOUND, "message": "unknown method resources/list"}));
     }
 
-    fn call_on(ctx: &mut Ctx, registry: &Registry, name: &str, arguments: Value) -> Value {
+    /// Call tool `name`, in JSON (which these tests parse) unless `arguments` says otherwise.
+    fn call_on(ctx: &mut Ctx, registry: &Registry, name: &str, mut arguments: Value) -> Value {
+        if let Some(args) = arguments.as_object_mut() {
+            args.entry("format").or_insert_with(|| json!("json"));
+        }
         let req = Request { id: Some(json!(1)), method: "tools/call".into(), params: json!({"name": name, "arguments": arguments}) };
         handle(ctx, registry, req).unwrap()["result"].clone()
     }
@@ -358,7 +388,7 @@ pub(crate) mod tests {
     fn a_pending_index_runs_before_the_first_tool_call_only() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.rs"), "pub fn alpha() {}\n").unwrap();
-        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(dir.path()).unwrap()));
         ctx.index_pending = true;
         let registry = Registry::all();
         let init = handle(&mut ctx, &registry, Request { id: Some(json!(0)), method: "initialize".into(), params: json!({}) });
@@ -375,7 +405,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.rs");
         std::fs::write(&a, "/// Slows everything down.\npub fn alpha() -> u32 {\n    1\n}\n").unwrap();
-        let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(dir.path()).unwrap()));
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(dir.path()).unwrap()));
         crate::index::index_repo(dir.path(), ctx.store.as_mut(), &Languages::all()).unwrap();
         let registry = Registry::all();
         // One line added above: the indexed offsets now point into the wrong text.
@@ -395,5 +425,156 @@ pub(crate) mod tests {
         let gone = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha", "format": "json"}));
         assert_eq!(gone["isError"], true);
         assert!(text(&gone).contains("no symbol named alpha"), "{gone}");
+    }
+
+    fn indexed(files: &[(&str, &str)]) -> (tempfile::TempDir, Ctx) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, src) in files {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, src).unwrap();
+        }
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(dir.path()).unwrap()));
+        crate::index::index_repo(dir.path(), ctx.store.as_mut(), &Languages::all()).unwrap();
+        (dir, ctx)
+    }
+
+    #[test]
+    fn matches_in_several_edited_files_are_all_refreshed() {
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn go() -> u8 {\n    1\n}\n"), ("b.rs", "pub fn go() -> u8 {\n    2\n}\n")]);
+        for (path, n) in [("a.rs", 10), ("b.rs", 20)] {
+            std::fs::write(dir.path().join(path), format!("// moved\npub fn go() -> u8 {{\n    {n}\n}}\n")).unwrap();
+        }
+        let found = call_on(&mut ctx, &Registry::all(), "get_symbol_source", json!({"name": "go"}));
+        assert_eq!(found["isError"], false, "{found}");
+        let body: Value = serde_json::from_str(&text(&found)).unwrap();
+        let texts: Vec<_> = body["blocks"].as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(texts, ["pub fn go() -> u8 {\n    10\n}", "pub fn go() -> u8 {\n    20\n}"]);
+    }
+
+    #[test]
+    fn files_created_or_deleted_mid_session_are_picked_up() {
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn a() {}\n"), ("b.rs", "pub fn b() {}\n")]);
+        let registry = Registry::all();
+        std::fs::write(dir.path().join("new.rs"), "pub fn fresh() {}\n").unwrap();
+        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": "new.rs"}));
+        assert_eq!(summary["isError"], false, "{summary}");
+        assert!(text(&summary).contains("pub fn fresh()"), "{summary}");
+        let source = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "fresh", "file": "new.rs"}));
+        assert_eq!(source["isError"], false, "{source}");
+
+        std::fs::remove_file(dir.path().join("b.rs")).unwrap();
+        let outline = call_on(&mut ctx, &registry, "get_repo_outline", json!({}));
+        assert_eq!(outline["isError"], false, "{outline}");
+        let body: Value = serde_json::from_str(&text(&outline)).unwrap();
+        let paths: Vec<_> = body["blocks"][0]["rows"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(paths, ["a.rs", "new.rs"]);
+    }
+
+    #[test]
+    fn a_file_on_disk_no_language_indexes_ends_with_an_error_not_a_loop() {
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn a() {}\n")]);
+        std::fs::write(dir.path().join("README.md"), "# hi\n").unwrap();
+        let summary = call_on(&mut ctx, &Registry::all(), "get_file_summary", json!({"file": "README.md"}));
+        assert_eq!(summary["isError"], true);
+        assert!(text(&summary).contains("README.md is not indexed"), "{summary}");
+    }
+
+    #[test]
+    fn absolute_paths_inside_the_repository_are_found() {
+        let (dir, mut ctx) = indexed(&[("src/a.rs", "pub fn a() {}\n"), ("src/b.rs", "pub fn a() {}\n")]);
+        let registry = Registry::all();
+        let abs = dir.path().join("src").join("a.rs").to_str().unwrap().to_string();
+        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": abs}));
+        assert_eq!(summary["isError"], false, "{summary}");
+        let source = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "a", "file": abs}));
+        let body: Value = serde_json::from_str(&text(&source)).unwrap();
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 1, "{source}");
+    }
+
+    #[test]
+    fn a_call_error_refuses_every_tool_call() {
+        let mut ctx = ctx();
+        ctx.call_error = Some("not serving any repository".into());
+        let result = call_on(&mut ctx, &Registry::all(), "get_repo_outline", json!({}));
+        assert_eq!(result["isError"], true);
+        assert_eq!(text(&result), "not serving any repository");
+    }
+
+    #[test]
+    fn nothing_outside_the_repository_is_read_or_indexed() {
+        let outer = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outer.path().join("secret")).unwrap();
+        std::fs::write(outer.path().join("secret/keys.rs"), "pub fn key() -> u64 { 42 }\n").unwrap();
+        let root = outer.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(&root).unwrap()));
+        crate::index::index_repo(&root, ctx.store.as_mut(), &Languages::all()).unwrap();
+        let registry = Registry::all();
+        for (tool, args) in [
+            ("get_symbol_source", json!({"name": "key", "file": "../secret/keys.rs"})),
+            ("get_file_summary", json!({"file": "../secret/keys.rs"})),
+            ("get_file_summary", json!({"file": outer.path().join("secret/keys.rs").to_str().unwrap()})),
+        ] {
+            let result = call_on(&mut ctx, &registry, tool, args);
+            assert_eq!(result["isError"], true, "{tool}: {result}");
+            assert!(text(&result).contains("outside the repository"), "{result}");
+        }
+        assert_eq!(ctx.store.counts().unwrap().files, 1);
+        assert!(!text(&call_on(&mut ctx, &registry, "get_repo_outline", json!({}))).contains("keys"));
+    }
+
+    #[test]
+    fn ignored_and_hidden_files_are_not_indexed_on_demand() {
+        let (dir, mut ctx) = indexed(&[(".gitignore", "ignored/\n"), ("a.rs", "pub fn a() {}\n")]);
+        for path in ["ignored/gen.rs", ".hidden/h.rs"] {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, "pub fn generated() {}\n").unwrap();
+        }
+        let registry = Registry::all();
+        for path in ["ignored/gen.rs", ".hidden/h.rs"] {
+            let result = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": path}));
+            assert_eq!(result["isError"], true, "{result}");
+            assert!(text(&result).contains("is not indexed: it is ignored"), "{result}");
+            let source = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "generated", "file": path}));
+            assert_eq!(source["isError"], true, "{source}");
+            assert!(ctx.store.file(path).unwrap().is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_outline_survives_deleting_most_of_the_repository() {
+        let files: Vec<(String, String)> = (0..30).map(|i| (format!("f{i:02}.rs"), format!("pub fn f{i}() {{}}\n"))).collect();
+        let refs: Vec<(&str, &str)> = files.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let (dir, mut ctx) = indexed(&refs);
+        // The first 25 go, so the first page needs a dozen refreshes (limit 2) to reach a file.
+        for (path, _) in files.iter().take(25) {
+            std::fs::remove_file(dir.path().join(path)).unwrap();
+        }
+        let outline = call_on(&mut ctx, &Registry::all(), "get_repo_outline", json!({"limit": 2}));
+        assert_eq!(outline["isError"], false, "{outline}");
+        let body: Value = serde_json::from_str(&text(&outline)).unwrap();
+        let paths: Vec<_> = body["blocks"][0]["rows"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(paths, ["f25.rs", "f26.rs"]);
+        assert_eq!(ctx.store.counts().unwrap().files, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_dropped_not_fatal() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, mut ctx) = indexed(&[("a.rs", "pub fn a() {}\n"), ("b.rs", "pub fn b() {}\n")]);
+        let b = dir.path().join("b.rs");
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&b).is_ok() {
+            return; // Running as root: nothing is unreadable.
+        }
+        let outline = call_on(&mut ctx, &Registry::all(), "get_repo_outline", json!({}));
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(outline["isError"], false, "{outline}");
+        let body: Value = serde_json::from_str(&text(&outline)).unwrap();
+        assert_eq!(body["blocks"][0]["rows"].as_array().unwrap().len(), 1, "{outline}");
     }
 }

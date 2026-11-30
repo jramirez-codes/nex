@@ -1,4 +1,4 @@
-//! `get_repo_outline`: The repository's indexed files: language, lines, symbol count and top-level symbols. Start here to find where things are.
+//! `get_repo_outline`: The repository's indexed files: language, lines, symbol count and top-level symbols, paged. Start here to find where things are instead of listing and opening files.
 
 use serde_json::json;
 
@@ -17,7 +17,7 @@ impl Tool for GetRepoOutline {
     }
 
     fn description(&self) -> &'static str {
-        "The repository's indexed files: language, lines, symbol count and top-level symbols. Start here to find where things are."
+        "The repository's indexed files: language, lines, symbol count and top-level symbols, paged. Start here to find where things are instead of listing and opening files."
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -44,7 +44,7 @@ impl Tool for GetRepoOutline {
 mod tests {
     use super::*;
     use crate::model::{FileIndex, FileRecord, Node, NodeKind, Span};
-    use crate::store::{SqliteStore, Store};
+    use crate::store::{SnapshotStore, Store};
     use crate::wire::{Block, Cell};
 
     const A: &str = "pub struct Thing;\npub fn free() -> u32 { 2 }\n";
@@ -67,7 +67,7 @@ mod tests {
 
     fn ctx() -> (tempfile::TempDir, Ctx) {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", "pub struct Thing;"),
             node("src/a.rs", A, NodeKind::Function, "free", "pub fn free() -> u32 { 2 }"),
@@ -109,12 +109,31 @@ mod tests {
     fn takes_a_prefix_and_pages() {
         let (_dir, ctx) = ctx();
         let result = GetRepoOutline.run(&ctx, json!({"limit": 1})).unwrap();
-        assert_eq!(result.next_cursor.as_deref(), Some("1"));
+        assert_eq!(result.next_cursor.as_deref(), Some("1:lib/b.rs"));
         let result = GetRepoOutline.run(&ctx, json!({"prefix": "src/"})).unwrap();
         let [Block::Table(table)] = result.blocks.as_slice() else { panic!("{result:?}") };
         assert_eq!(table.rows.len(), 1);
         assert_eq!(table.rows[0][0], Cell::from("src/a.rs"));
         assert!(GetRepoOutline.run(&ctx, json!({"max_tokens": 1})).unwrap().truncated);
         assert!(matches!(GetRepoOutline.run(&ctx, json!({"prefix": 1})), Err(crate::Error::InvalidArgs(_))));
+    }
+
+    #[test]
+    fn cursor_round_trip() {
+        let (_dir, ctx) = ctx();
+        let call = |args| {
+            let result = GetRepoOutline.run(&ctx, args).unwrap();
+            let [Block::Table(table)] = result.blocks.as_slice() else { panic!("{result:?}") };
+            (table.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), result.next_cursor)
+        };
+        let (all, _) = call(json!({}));
+        let (mut paged, mut cursor) = call(json!({"limit": 1}));
+        while let Some(at) = cursor {
+            assert!(paged.len() < all.len(), "the cursor does not advance: {at}");
+            let (rows, next) = call(json!({"limit": 1, "cursor": at}));
+            paged.extend(rows);
+            cursor = next;
+        }
+        assert_eq!(paged, all);
     }
 }

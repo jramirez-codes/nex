@@ -6,9 +6,8 @@ use crate::Result;
 use crate::ctx::Ctx;
 use crate::query::Page;
 use crate::query::symbol_source::{SymbolSelector, SymbolSource, symbol_source};
-use crate::tools::get_file_summary::repo_path;
 use crate::tools::tables::lines;
-use crate::tools::{Args, Tool, opt_str, schema};
+use crate::tools::{Args, Tool, opt_str, repo_path, schema};
 use crate::wire::{Block, TextBlock, ToolResult};
 
 pub struct GetSymbolSource;
@@ -35,8 +34,11 @@ impl Tool for GetSymbolSource {
 
     fn run(&self, ctx: &Ctx, args: Args) -> Result<ToolResult> {
         let page = Page::from_args(&args)?;
-        let selector =
-            SymbolSelector { id: opt_str(&args, "id")?, name: opt_str(&args, "name")?, file: opt_str(&args, "file")?.map(|f| repo_path(&f)) };
+        let selector = SymbolSelector {
+            id: opt_str(&args, "id")?,
+            name: opt_str(&args, "name")?,
+            file: opt_str(&args, "file")?.map(|f| repo_path(ctx.store.root(), &f)).transpose()?,
+        };
         let found = symbol_source(ctx.store.as_ref(), ctx.tokenizer.as_ref(), &selector, &page)?;
         let mut blocks = Vec::new();
         let mut files: Vec<String> = Vec::new();
@@ -59,7 +61,7 @@ impl Tool for GetSymbolSource {
 mod tests {
     use super::*;
     use crate::model::{FileIndex, FileRecord, Node, NodeKind, Span};
-    use crate::store::{SqliteStore, Store};
+    use crate::store::{SnapshotStore, Store};
     use crate::wire::Block;
 
     const A: &str = "pub struct Thing;\npub fn free() -> u32 { 2 }\n";
@@ -82,7 +84,7 @@ mod tests {
 
     fn ctx() -> (tempfile::TempDir, Ctx) {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", "pub struct Thing;"),
             node("src/a.rs", A, NodeKind::Function, "free", "pub fn free() -> u32 { 2 }"),

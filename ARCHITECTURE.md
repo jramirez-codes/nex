@@ -113,7 +113,9 @@ nex-host/             the helper on ssh hosts (see nex-host/README.md); nex itse
                       its protocol and the agent CLIs (`proto`, `clis`, `subagents`, `transcript`,
                       `paths`), built without the `daemon` feature
 nex-context/          a code-intelligence MCP server agents use to read code by symbol instead
-                      of whole files (see nex-context/README.md); nex doesn't link it
+                      of whole files (see nex-context/README.md); nex doesn't link it. Its index
+                      is one snapshot file, replaced atomically under a writers' lock, which every
+                      `nex-context serve` (one per agent) loads and reloads when it changes
 ```
 
 Outside the Rust code:

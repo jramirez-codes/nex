@@ -34,6 +34,9 @@ pub struct Ctx {
     /// Index the repository before the next tool call (`serve` sets it, so `initialize` is
     /// answered at once). Cleared once an index run succeeds.
     pub index_pending: bool,
+    /// When set, every tool call fails with this message (`serve` started outside any
+    /// repository, where indexing would walk a whole home directory).
+    pub call_error: Option<String>,
     pub tokenizer: Box<dyn Tokenizer>,
     pub ledger: Box<dyn Ledger>,
     pub session: Session,
@@ -46,6 +49,7 @@ impl Ctx {
             store,
             langs: Languages::all(),
             index_pending: false,
+            call_error: None,
             tokenizer: crate::savings::default_tokenizer(),
             ledger: crate::savings::default_ledger(),
             session: Session::new(),

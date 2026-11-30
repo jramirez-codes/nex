@@ -6,6 +6,7 @@
 //! lang/
 //!   mod.rs      trait Language and the registry (Languages)
 //!   common.rs   the default signature and doc-comment extraction the trait's hooks use
+//!   modules.rs  FileSet and path helpers, for the module_files hook
 //!   rust.rs     Rust
 //!   ts.rs       TypeScript, TSX, JavaScript
 //!   python.rs   Python
@@ -17,14 +18,27 @@
 //! name such as `function` or `type_alias`) with their name captured as `@name`, and references
 //! `@reference.<kind>` (`call`, `type`, `implementation`) with the referenced name as `@name`
 //! and, optionally, its qualifier as `@qualifier`.
+//!
+//! A qualifier is what the reference is reached through, as written: a path (`util` in
+//! `util::helper()`, `parser::Parser` in `parser::Parser::new()`), an imported module (`os.path`
+//! in `os.path.join()`), a receiver (`self`, `this`, `p` in `p.parse()`) or a type
+//! (`Parser.create()`). The resolver looks it up in the file's imports first (see
+//! `index::resolve`).
+//!
+//! Imports are not in the tags query: the [`Language::imports`] hook reads them from the syntax
+//! tree, and [`Language::module_files`] says which files an import's module is.
 
 pub mod common;
 pub mod go;
+pub mod modules;
 pub mod python;
 pub mod rust;
 pub mod ts;
 
 use std::path::Path;
+
+use crate::model::Import;
+pub use modules::FileSet;
 
 /// One programming language the indexer understands.
 pub trait Language: Send + Sync {
@@ -50,6 +64,34 @@ pub trait Language: Send + Sync {
     /// The doc comment of definition node `def`, comment markers stripped.
     fn doc(&self, def: tree_sitter::Node<'_>, src: &[u8]) -> Option<String> {
         common::doc_comment(def, src)
+    }
+
+    /// The type definition node `def` is declared on when it is not nested inside it, which
+    /// goes before its name in its qualified name: `Parser` for Go's
+    /// `func (p *Parser) Parse()`, so it is `Parser.Parse`, a method. Default: none.
+    fn receiver(&self, _def: tree_sitter::Node<'_>, _src: &[u8]) -> Option<String> {
+        None
+    }
+
+    /// Every import in the file whose syntax tree is `root` (see [`Import`] for what each field
+    /// holds), in source order. Default: none.
+    fn imports(&self, _root: tree_sitter::Node<'_>, _src: &[u8]) -> Vec<Import> {
+        Vec::new()
+    }
+
+    /// The files, among `files`, that module `module` names when file `from` writes it: an
+    /// [`Import::module`], or a qualifier's leading segments (`util` of `util::helper()`), joined
+    /// with [`Language::scope_separator`]. `from` and the results are repository-relative and
+    /// `/`-separated. Empty when it names nothing in the index (a standard-library or
+    /// third-party module). Default: none.
+    fn module_files(&self, _from: &str, _module: &str, _files: &FileSet) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether the files in one directory share one scope, so they call each other's
+    /// definitions without importing them (a Go package). Default: no.
+    fn directory_is_module(&self) -> bool {
+        false
     }
 }
 

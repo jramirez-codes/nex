@@ -1,17 +1,25 @@
-//! Where the index lives: trait [`Store`] and its SQLite implementation.
+//! Where the index lives: trait [`Store`] and its implementation, [`SnapshotStore`]: one
+//! snapshot file, written whole and atomically, loaded into in-memory indexes.
 //!
 //! ```text
 //! store/
-//!   mod.rs     trait Store, StoreCounts, where the index goes by default
-//!   sqlite.rs  SqliteStore: rusqlite (bundled), WAL, a schema version
+//!   mod.rs       trait Store, StoreCounts, where the index goes by default
+//!   format.rs    the snapshot file: header, checksum, postcard payload; atomic write; write lock
+//!   mem.rs       MemIndex: a snapshot with its lookup indexes; the pure apply/replace_edges
+//!   snapshot.rs  SnapshotStore: the Store over a snapshot file (or memory), reloading when it changes
+//!   tests.rs     the store on disk: crashes, bad files, concurrent writers and readers
 //! ```
 
-pub mod sqlite;
+pub mod format;
+pub mod mem;
+pub mod snapshot;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub use sqlite::SqliteStore;
+pub use snapshot::SnapshotStore;
 
 use crate::Result;
 use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKind, RawRef};
@@ -19,10 +27,10 @@ use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKin
 /// The directory under a repository's root the index goes in by default.
 pub const DEFAULT_DIR: &str = ".nex-context";
 
-/// The index file for the repository at `root`: `<root>/.nex-context/index.db`. The directory
+/// The index file for the repository at `root`: `<root>/.nex-context/index.snap`. The directory
 /// gets a `.gitignore` of `*` when the store creates it, so it never shows up in `git status`.
-pub fn default_db_path(root: &Path) -> PathBuf {
-    root.join(DEFAULT_DIR).join("index.db")
+pub fn default_index_path(root: &Path) -> PathBuf {
+    root.join(DEFAULT_DIR).join("index.snap")
 }
 
 /// How much is in a store.
@@ -41,7 +49,7 @@ pub trait Store: Send {
     /// Every indexed file's record, by path.
     fn file_records(&self) -> Result<HashMap<String, FileRecord>>;
 
-    /// In one transaction: replace everything stored for each of `upserts`' files with what
+    /// Atomically (all of it or none, for every reader): replace everything stored for each of `upserts`' files with what
     /// they hold (file record, nodes, raw references), drop `removals` (paths) entirely, and
     /// mark the edges stale ([`Store::edges_stale`]). Edges are left alone: call
     /// [`Store::replace_edges`] after.

@@ -10,7 +10,7 @@
 //! ```
 //!
 //! ROOT defaults to the git work tree the current directory is in (else the current directory).
-//! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.db`). This is the only
+//! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.snap`). This is the only
 //! place errors become text and exit codes.
 
 use std::io::Write;
@@ -23,7 +23,7 @@ use crate::ctx::Ctx;
 use crate::index::{IndexStats, index_repo};
 use crate::lang::Languages;
 use crate::savings::{self, dashboard};
-use crate::store::{SqliteStore, Store, default_db_path};
+use crate::store::{SnapshotStore, Store, default_index_path};
 use crate::tools::registry::Registry;
 use crate::{Error, mcp, wire};
 
@@ -38,7 +38,7 @@ usage:
   nex-context --version | --help
 
 ROOT defaults to the git work tree you are in (else the current directory).
-index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.db).
+index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.snap).
 ";
 
 /// A parsed command line.
@@ -182,6 +182,16 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
             write_summary(out, &stats)?;
         }
         Command::Serve { root, db } => {
+            // Outside any repository, with no --root, the "repository" would be the whole
+            // current directory (a home directory, say): serve, but refuse every tool call.
+            if root.is_none() && git_toplevel().is_none() {
+                let cwd = std::fs::canonicalize(".")?;
+                writeln!(err, "nex-context: {} is not in a git repository; tools are off (pass --root DIR)", cwd.display())?;
+                let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(&cwd)?));
+                ctx.call_error = Some(not_a_repository(&cwd));
+                mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout().lock())?;
+                return Ok(ExitCode::SUCCESS);
+            }
             // Answer `initialize` at once: the index is brought up to date on the first tool
             // call, and a failure there is that call's error, not the end of the server.
             let (_, store) = open(root.as_deref(), db)?;
@@ -192,13 +202,13 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
             mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Command::Outline { root, db, prefix, format } => {
-            let ctx = updated_ctx(root.as_deref(), db)?;
-            let text = call_tool(&ctx, "get_repo_outline", args_object([("prefix", prefix)]), &format)?;
+            let mut ctx = updated_ctx(root.as_deref(), db)?;
+            let text = call_tool(&mut ctx, "get_repo_outline", args_object([("prefix", prefix)]), &format)?;
             writeln!(out, "{text}")?;
         }
         Command::Symbol { root, db, name, file, format } => {
-            let ctx = updated_ctx(root.as_deref(), db)?;
-            let text = call_tool(&ctx, "get_symbol_source", args_object([("name", Some(name)), ("file", file)]), &format)?;
+            let mut ctx = updated_ctx(root.as_deref(), db)?;
+            let text = call_tool(&mut ctx, "get_symbol_source", args_object([("name", Some(name)), ("file", file)]), &format)?;
             writeln!(out, "{text}")?;
         }
         Command::Savings(opts) => {
@@ -215,7 +225,12 @@ fn resolve_root(root: Option<&Path>) -> std::io::Result<PathBuf> {
     if let Some(root) = root {
         return std::fs::canonicalize(root);
     }
-    let toplevel = std::process::Command::new("git")
+    std::fs::canonicalize(git_toplevel().unwrap_or_else(|| PathBuf::from(".")))
+}
+
+/// The git work tree the current directory is in, if any.
+fn git_toplevel() -> Option<PathBuf> {
+    std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(std::process::Stdio::null())
         .output()
@@ -223,15 +238,23 @@ fn resolve_root(root: Option<&Path>) -> std::io::Result<PathBuf> {
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|s| s.trim_end_matches(['\n', '\r']).to_string())
-        .filter(|s| !s.is_empty());
-    std::fs::canonicalize(toplevel.as_deref().unwrap_or("."))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// What every tool call answers when `serve` runs outside any repository.
+fn not_a_repository(cwd: &Path) -> String {
+    format!(
+        "nex-context is not serving any repository: {} is not in a git work tree. Read files directly, or start nex-context with --root DIR.",
+        cwd.display()
+    )
 }
 
 /// The repository (see [`resolve_root`]) and its index: at `db`, or the default place under it.
-fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SqliteStore)> {
+fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SnapshotStore)> {
     let root = resolve_root(root)?;
-    let db = db.unwrap_or_else(|| default_db_path(&root));
-    let store = SqliteStore::open(&root, &db)?;
+    let db = db.unwrap_or_else(|| default_index_path(&root));
+    let store = SnapshotStore::open(&root, &db)?;
     Ok((root, store))
 }
 
@@ -267,11 +290,12 @@ fn args_object<const N: usize>(pairs: [(&str, Option<String>); N]) -> Value {
 }
 
 /// Run the tool called `name` and encode its result as `format`.
-fn call_tool(ctx: &Ctx, name: &str, args: Value, format: &str) -> crate::Result<String> {
+fn call_tool(ctx: &mut Ctx, name: &str, args: Value, format: &str) -> crate::Result<String> {
     let encoder = wire::encoder(format).ok_or_else(|| Error::InvalidArgs(format!("unknown format {format}")))?;
     let registry = Registry::all();
     let tool = registry.get(name).ok_or_else(|| Error::NotFound(format!("tool {name}")))?;
-    let result = tool.run(ctx, args)?;
+    // As over MCP: a file the call finds changed, created or deleted is brought up to date.
+    let result = crate::mcp::dispatch::run_fresh(ctx, tool, args)?;
     Ok(encoder.encode(name, &result))
 }
 

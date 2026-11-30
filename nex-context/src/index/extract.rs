@@ -1,5 +1,6 @@
 //! One file → [`FileIndex`]: parse it with its language's grammar, run its tags query, and turn
-//! the captures into nodes (nested into qualified names by their byte ranges) and raw references.
+//! the captures into nodes (nested into qualified names by their byte ranges) and raw references,
+//! plus the file's imports (the language's `imports` hook) as raw references of kind `imports`.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -10,9 +11,10 @@ use crate::lang::Language;
 use crate::model::{EdgeKind, FileIndex, FileRecord, Node, NodeKind, RawRef, Span, node_id};
 use crate::{Error, Result};
 
-/// Bump when extraction changes (this file, the shared hooks in `lang/common.rs`): every file
-/// is then extracted again, even unchanged ones.
-pub const EXTRACTOR_VERSION: u32 = 1;
+/// Bump when extraction changes (this file, the shared hooks in `lang/common.rs`, a language's
+/// `signature`, `doc` or `imports` hook): every file is then extracted again, even unchanged
+/// ones.
+pub const EXTRACTOR_VERSION: u32 = 3;
 
 /// What extracts a file of `lang`: [`EXTRACTOR_VERSION`] and the language's tags query, hashed.
 /// Stored with each file, so a file is extracted again when its language's query changes.
@@ -50,6 +52,29 @@ pub fn extract(rel: &str, src: &[u8], lang: &dyn Language) -> Result<FileIndex> 
     extract_with_query(rel, src, lang, &query)
 }
 
+/// The name a definition is known by, from its `@name` capture. Usually that is already a bare
+/// identifier; for a type standing in as a name (Rust's `impl … for &'a mut crate::x::Foo<T>`)
+/// it is the type's own name, `Foo`: generics, references, lifetimes, `mut`/`dyn` and the path
+/// are cut.
+pub fn definition_name(text: &str) -> String {
+    let mut s = text.split('<').next().unwrap_or_default().trim();
+    loop {
+        let before = s;
+        s = s.trim_start_matches('&').trim_start();
+        if let Some(rest) = s.strip_prefix('\'') {
+            // A lifetime: `'a `.
+            s = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').trim_start();
+        }
+        for word in ["mut ", "dyn ", "impl "] {
+            s = s.strip_prefix(word).unwrap_or(s).trim_start();
+        }
+        if s == before {
+            break;
+        }
+    }
+    s.rsplit("::").next().unwrap_or(s).trim().to_string()
+}
+
 /// A definition capture, before it is nested into its scopes.
 struct Definition {
     kind: NodeKind,
@@ -58,6 +83,8 @@ struct Definition {
     span: Span,
     signature: String,
     doc: Option<String>,
+    /// The type it is declared on, when not nested inside it (see `Language::receiver`).
+    receiver: Option<String>,
 }
 
 /// A reference capture, before it is attributed to the definition around it.
@@ -81,7 +108,9 @@ pub fn extract_with_query(rel: &str, src: &[u8], lang: &dyn Language, query: &tr
 
     let (definitions, references) = captures(&tree, src, lang, query);
     let (nodes, ranges) = nest(rel, definitions.0, lang.scope_separator());
-    let refs = attribute(rel, references, &definitions.1, &nodes, &ranges);
+    let mut refs = attribute(rel, references, &definitions.1, &nodes, &ranges);
+    refs.extend(lang.imports(tree.root_node(), src).iter().map(|import| import.to_raw_ref(rel)));
+    refs.sort_by_key(|r| r.line);
     Ok(FileIndex { file: Some(file), nodes, refs })
 }
 
@@ -120,7 +149,7 @@ fn captures(tree: &tree_sitter::Tree, src: &[u8], lang: &dyn Language, query: &t
             name_ranges.insert(name.byte_range());
             let definition = Definition {
                 kind,
-                name: full.split('<').next().unwrap_or_default().trim().to_string(),
+                name: definition_name(&full),
                 name_bytes: name.byte_range(),
                 span: Span {
                     start_line: node.start_position().row as u32 + 1,
@@ -130,6 +159,7 @@ fn captures(tree: &tree_sitter::Tree, src: &[u8], lang: &dyn Language, query: &t
                 },
                 signature: lang.signature(node, src),
                 doc: lang.doc(node, src),
+                receiver: lang.receiver(node, src),
             };
             definitions.push((node.byte_range(), definition));
         } else if let Some(kind) = EdgeKind::from_capture(tag) {
@@ -144,6 +174,12 @@ fn captures(tree: &tree_sitter::Tree, src: &[u8], lang: &dyn Language, query: &t
         }
     }
     definitions.sort_by_key(|(range, d)| (range.start, std::cmp::Reverse(range.end), d.name_bytes.start));
+    // A catch-all pattern (`(type_identifier) @name @reference.type`) also matches the name
+    // inside a qualified one (`util.Config`): that name is the qualified reference only, not a
+    // bare `Config` as well, which would resolve to some local `Config`.
+    let qualified: HashSet<(EdgeKind, usize, usize)> =
+        references.iter().filter(|r| r.qualifier.is_some()).map(|r| (r.kind, r.name_bytes.start, r.name_bytes.end)).collect();
+    references.retain(|r| r.qualifier.is_some() || !qualified.contains(&(r.kind, r.name_bytes.start, r.name_bytes.end)));
     ((definitions, name_ranges), references)
 }
 
@@ -163,12 +199,14 @@ fn nest(rel: &str, definitions: Vec<(Range<usize>, Definition)>, separator: &str
             stack.pop();
         }
         let parent = stack.last().map(|&i| &nodes[i]);
-        let qual_name = match parent {
-            Some(p) => format!("{}{separator}{}", p.qual_name, d.name),
-            None => d.name.clone(),
+        let qual_name = match (parent, &d.receiver) {
+            (Some(p), _) => format!("{}{separator}{}", p.qual_name, d.name),
+            (None, Some(receiver)) => format!("{receiver}{separator}{}", d.name),
+            (None, None) => d.name.clone(),
         };
         let kind = match parent {
             Some(p) if d.kind == NodeKind::Function && p.kind.is_container() && p.kind != NodeKind::Module => NodeKind::Method,
+            None if d.kind == NodeKind::Function && d.receiver.is_some() => NodeKind::Method,
             _ => d.kind,
         };
         let n = seen.entry(qual_name.clone()).or_insert(0);
@@ -227,6 +265,7 @@ fn attribute(
 mod tests {
     use super::*;
     use crate::lang::rust::Rust;
+    use crate::model::Import;
 
     const PARSER: &str = include_str!("../../tests/fixtures/rust/src/parser.rs");
     const LIB: &str = include_str!("../../tests/fixtures/rust/src/lib.rs");
@@ -300,6 +339,16 @@ mod tests {
     }
 
     #[test]
+    fn imports_are_raw_references_of_the_file() {
+        let index = rust("src/parser.rs", include_str!("../../tests/fixtures/rust/src/parser.rs"));
+        let imports: Vec<_> = index.refs.iter().filter_map(Import::from_raw_ref).collect();
+        let import =
+            |local: &str, module: &str, symbol: &str, line| Import { local: local.into(), module: module.into(), symbol: Some(symbol.into()), line };
+        assert_eq!(imports, [import("Greeter", "crate", "Greeter", 1), import("helper", "crate::util", "helper", 2)]);
+        assert!(index.refs.iter().filter(|r| r.kind == EdgeKind::Imports).all(|r| r.from == "src/parser.rs"));
+    }
+
+    #[test]
     fn a_definitions_own_name_is_not_a_reference() {
         let index = rust("a.rs", "struct A;\ntrait T {}\nimpl T for A {}\n");
         let refs: Vec<_> = index.refs.iter().map(|r| (r.kind, r.from.as_str(), r.name.as_str())).collect();
@@ -353,5 +402,48 @@ mod tests {
     fn the_record_carries_the_extractor_fingerprint() {
         let index = rust("src/a.rs", "fn f() {}\n");
         assert_eq!(index.file.unwrap().extractor, extractor_fingerprint(&crate::lang::rust::Rust));
+    }
+
+    #[test]
+    fn a_type_standing_in_as_a_name_is_cut_to_the_type() {
+        for (text, name) in [
+            ("Foo", "Foo"),
+            ("Foo<T>", "Foo"),
+            ("&'a Foo", "Foo"),
+            ("&'a mut Foo<'a, T>", "Foo"),
+            ("&mut Foo", "Foo"),
+            ("crate::x::Foo", "Foo"),
+            ("std::vec::Vec<crate::Bar>", "Vec"),
+            ("dyn Trait", "Trait"),
+            ("Box<dyn Trait>", "Box"),
+        ] {
+            assert_eq!(definition_name(text), name, "{text}");
+        }
+    }
+
+    #[test]
+    fn impls_of_references_and_paths_qualify_methods_by_the_type_name() {
+        let src =
+            "impl<'a> IntoIterator for &'a Foo {\n    fn into_iter(self) {}\n}\nimpl fmt::Display for crate::x::Bar {\n    fn fmt(&self) {}\n}\n";
+        let index = rust("src/a.rs", src);
+        assert_eq!(node(&index, "src/a.rs::Foo::into_iter").kind, NodeKind::Method);
+        assert_eq!(node(&index, "src/a.rs::Bar::fmt").kind, NodeKind::Method);
+    }
+
+    #[test]
+    fn a_qualified_type_is_not_also_a_bare_one() {
+        let src = "package server\n\ntype Config struct{}\n\nfunc New(c util.Config) {}\n";
+        let index = extract("server.go", src.as_bytes(), &crate::lang::go::Go).unwrap();
+        let config: Vec<_> = index.refs.iter().filter(|r| r.name == "Config").map(|r| r.qualifier.as_deref()).collect();
+        assert_eq!(config, [Some("util")]);
+    }
+
+    #[test]
+    fn a_go_const_in_a_function_body_is_not_a_symbol() {
+        let src = "package main\n\nconst Max = 3\n\nconst (\n\tA = 1\n\tB = 2\n)\n\nfunc Run() {\n\tconst limit = 3\n}\n";
+        let index = extract("main.go", src.as_bytes(), &crate::lang::go::Go).unwrap();
+        let mut ids: Vec<_> = index.nodes.iter().map(|n| n.qual_name.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["A", "B", "Max", "Run"]);
     }
 }

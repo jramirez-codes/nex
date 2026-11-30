@@ -17,7 +17,7 @@ use nex_context::lang::Languages;
 use nex_context::model::NodeKind;
 use nex_context::savings::Tokenizer;
 use nex_context::savings::tokenizer::Cl100k;
-use nex_context::store::SqliteStore;
+use nex_context::store::SnapshotStore;
 use nex_context::tools::registry::Registry;
 use nex_context::wire::Encoder;
 use nex_context::wire::compact::CompactEncoder;
@@ -53,7 +53,7 @@ fn pct(part: usize, whole: usize) -> f64 {
 #[ignore = "benchmark: run bench/context/run.sh"]
 fn token_benchmark() {
     let root = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap();
-    let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(&root).unwrap()));
+    let mut ctx = Ctx::new(Box::new(SnapshotStore::open_in_memory(&root).unwrap()));
     let started = std::time::Instant::now();
     let stats = index_repo(&root, ctx.store.as_mut(), &Languages::all()).unwrap();
     let tok = Cl100k;

@@ -21,23 +21,34 @@ pub struct SourceFile {
 
 /// Every indexable file under `root`, sorted by `rel`.
 pub fn walk(root: &Path, langs: &Languages) -> Result<Vec<SourceFile>> {
-    let entries = WalkBuilder::new(root).hidden(true).git_ignore(true).git_exclude(true).ignore(true).parents(true).require_git(false).build();
+    let entries = walker(root).build();
     let mut files: Vec<SourceFile> = entries.filter_map(|entry| source_file(root, &entry.ok()?, langs)).collect();
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(files)
 }
 
-/// The file at `rel` (repository-relative, `/`-separated) as a file to index, if it is one: it
-/// exists, a language claims it and it isn't too large. (Ignore files aren't consulted: this is
-/// for a file already in the index.)
+/// The walker [`walk`] uses, from `root`: one place for the rules on what is indexed.
+fn walker(root: &Path) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder.hidden(true).git_ignore(true).git_exclude(true).ignore(true).parents(true).require_git(false);
+    builder
+}
+
+/// The file at `rel` (repository-relative, `/`-separated) as a file to index, if [`walk`] would
+/// index it: a plain path inside `root` (no `..`, `.` or empty parts), not hidden or ignored, that
+/// a language claims and that isn't too large. It walks only the directories on the way to it.
 pub fn source_file_at(root: &Path, rel: &str, langs: &Languages) -> Option<SourceFile> {
-    let abs = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
-    let meta = std::fs::metadata(&abs).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+    if rel.split('/').any(|part| matches!(part, "" | "." | "..") || part.contains('\\')) {
         return None;
     }
-    let lang = langs.for_path(&abs)?.id();
-    Some(SourceFile { rel: rel.to_string(), abs, lang })
+    let target = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+    let on_the_way = target.clone();
+    let found = walker(root)
+        .filter_entry(move |entry| on_the_way.starts_with(entry.path()))
+        .build()
+        .filter_map(|entry| entry.ok())
+        .find(|entry| entry.path() == target)?;
+    source_file(root, &found, langs)
 }
 
 /// `entry` as a file to index, if it is one.
@@ -87,5 +98,21 @@ mod tests {
         write(dir.path(), "at.rs", &vec![b' '; MAX_FILE_BYTES as usize]);
         write(dir.path(), "over.rs", &vec![b' '; MAX_FILE_BYTES as usize + 1]);
         assert_eq!(rels(dir.path()), ["at.rs"]);
+    }
+
+    #[test]
+    fn a_single_file_follows_the_same_rules_as_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (path, text) in [(".gitignore", "ignored/\n"), ("ignored/x.rs", ""), (".hidden/y.rs", ""), ("a/b.rs", ""), ("README.md", "")] {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+        let langs = Languages::all();
+        assert_eq!(source_file_at(root, "a/b.rs", &langs).map(|f| f.rel), Some("a/b.rs".into()));
+        for path in ["ignored/x.rs", ".hidden/y.rs", "README.md", "a/missing.rs", "a/../a/b.rs", "./a/b.rs", "a//b.rs"] {
+            assert!(source_file_at(root, path, &langs).is_none(), "{path}");
+        }
     }
 }

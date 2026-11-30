@@ -1,0 +1,422 @@
+//! [`MemIndex`]: a [`Snapshot`] with the lookup indexes the `Store` queries need (by path, id,
+//! name, qualified name and file; edge adjacency both ways), and the pure functions that change a
+//! snapshot ([`apply_to`], [`replace_edges_in`]). No I/O.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKind, RawRef};
+use crate::store::StoreCounts;
+use crate::store::format::Snapshot;
+
+/// A snapshot and its lookup indexes. Immutable: a change builds a new one.
+#[derive(Debug, Default)]
+pub struct MemIndex {
+    snap: Snapshot,
+    /// File path to its position in `snap.files`.
+    by_path: HashMap<String, usize>,
+    /// Node id to its position in `snap.nodes`.
+    by_id: HashMap<String, usize>,
+    /// Node name to positions in `snap.nodes`.
+    by_name: HashMap<String, Vec<usize>>,
+    /// Qualified name to positions in `snap.nodes`.
+    by_qual: HashMap<String, Vec<usize>>,
+    /// File path to positions in `snap.nodes`, in source order.
+    by_file: HashMap<String, Vec<usize>>,
+    /// Edge `from` to positions in `snap.edges`, highest confidence first.
+    out_edges: HashMap<String, Vec<usize>>,
+    /// Edge `to` to positions in `snap.edges`, highest confidence first.
+    in_edges: HashMap<String, Vec<usize>>,
+}
+
+impl MemIndex {
+    /// Build the indexes over `snap`.
+    pub fn new(snap: Snapshot) -> MemIndex {
+        let by_path = snap.files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+        let mut by_id = HashMap::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_qual: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, n) in snap.nodes.iter().enumerate() {
+            by_id.insert(n.id.clone(), i);
+            by_name.entry(n.name.clone()).or_default().push(i);
+            by_qual.entry(n.qual_name.clone()).or_default().push(i);
+            by_file.entry(n.file.clone()).or_default().push(i);
+        }
+        for list in by_file.values_mut() {
+            list.sort_by_key(|&i| (snap.nodes[i].span.start_byte, &snap.nodes[i].id));
+        }
+        let mut out_edges: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut in_edges: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, e) in snap.edges.iter().enumerate() {
+            out_edges.entry(e.from.clone()).or_default().push(i);
+            in_edges.entry(e.to.clone()).or_default().push(i);
+        }
+        for list in out_edges.values_mut().chain(in_edges.values_mut()) {
+            list.sort_by(|&a, &b| {
+                let (a, b) = (&snap.edges[a], &snap.edges[b]);
+                b.confidence.total_cmp(&a.confidence).then_with(|| (&a.from, &a.to).cmp(&(&b.from, &b.to)))
+            });
+        }
+        MemIndex { snap, by_path, by_id, by_name, by_qual, by_file, out_edges, in_edges }
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snap
+    }
+
+    pub fn into_snapshot(self) -> Snapshot {
+        self.snap
+    }
+
+    pub fn edges_stale(&self) -> bool {
+        self.snap.edges_stale
+    }
+
+    pub fn file_records(&self) -> HashMap<String, FileRecord> {
+        self.snap.files.iter().map(|f| (f.path.clone(), f.clone())).collect()
+    }
+
+    pub fn node_keys(&self) -> Vec<NodeKey> {
+        let mut keys: Vec<NodeKey> = self
+            .snap
+            .nodes
+            .iter()
+            .map(|n| NodeKey { id: n.id.clone(), kind: n.kind, name: n.name.clone(), qual_name: n.qual_name.clone(), file: n.file.clone() })
+            .collect();
+        keys.sort_by(|a, b| a.id.cmp(&b.id));
+        keys
+    }
+
+    pub fn raw_refs(&self) -> Vec<RawRef> {
+        self.snap.refs.clone()
+    }
+
+    pub fn counts(&self) -> StoreCounts {
+        StoreCounts { files: self.snap.files.len(), nodes: self.snap.nodes.len(), edges: self.snap.edges.len() }
+    }
+
+    pub fn files(&self, prefix: Option<&str>, offset: usize, limit: usize) -> Vec<FileRecord> {
+        let prefix = prefix.unwrap_or("");
+        self.snap.files.iter().filter(|f| f.path.starts_with(prefix)).skip(offset).take(limit).cloned().collect()
+    }
+
+    pub fn file(&self, path: &str) -> Option<FileRecord> {
+        self.by_path.get(path).map(|&i| self.snap.files[i].clone())
+    }
+
+    pub fn nodes_in_file(&self, path: &str) -> Vec<Node> {
+        self.by_file.get(path).into_iter().flatten().map(|&i| self.snap.nodes[i].clone()).collect()
+    }
+
+    pub fn node(&self, id: &str) -> Option<Node> {
+        self.by_id.get(id).map(|&i| self.snap.nodes[i].clone())
+    }
+
+    pub fn nodes_named(&self, name: &str, file: Option<&str>, limit: usize) -> Vec<Node> {
+        let mut found: Vec<&Node> = [&self.by_name, &self.by_qual]
+            .into_iter()
+            .filter_map(|index| index.get(name))
+            .flatten()
+            .map(|&i| &self.snap.nodes[i])
+            .filter(|n| file.is_none_or(|f| n.file == f))
+            .collect();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        // A node whose name and qualified name are both `name` is in both lists.
+        found.dedup_by(|a, b| a.id == b.id);
+        found.into_iter().take(limit).cloned().collect()
+    }
+
+    pub fn search_nodes(&self, pattern: &str, kind: Option<NodeKind>, offset: usize, limit: usize) -> Vec<Node> {
+        let pattern = pattern.to_lowercase();
+        let mut found: Vec<&Node> =
+            self.snap.nodes.iter().filter(|n| kind.is_none_or(|k| n.kind == k) && n.name.to_lowercase().contains(&pattern)).collect();
+        found.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        found.into_iter().skip(offset).take(limit).cloned().collect()
+    }
+
+    pub fn edges_to(&self, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
+        self.adjacent(&self.in_edges, id, kind, limit)
+    }
+
+    pub fn edges_from(&self, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
+        self.adjacent(&self.out_edges, id, kind, limit)
+    }
+
+    /// The edges `index` lists for `id`, of `kind` if given, at most `limit`.
+    fn adjacent(&self, index: &HashMap<String, Vec<usize>>, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
+        index.get(id).into_iter().flatten().map(|&i| &self.snap.edges[i]).filter(|e| kind.is_none_or(|k| e.kind == k)).take(limit).cloned().collect()
+    }
+}
+
+/// `Store::apply` on a snapshot: replace what is stored for each of `upserts`' files, drop
+/// `removals`, set `edges_stale` and bump `generation`. Edges are left alone.
+pub fn apply_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String]) {
+    let gone: HashSet<&str> =
+        upserts.iter().filter_map(|u| u.file.as_ref().map(|f| f.path.as_str())).chain(removals.iter().map(String::as_str)).collect();
+    snap.files.retain(|f| !gone.contains(f.path.as_str()));
+    snap.nodes.retain(|n| !gone.contains(n.file.as_str()));
+    snap.refs.retain(|r| !gone.contains(r.file.as_str()));
+
+    let mut positions: HashMap<String, usize> = snap.nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
+    for upsert in upserts {
+        snap.files.extend(upsert.file.clone());
+        for node in &upsert.nodes {
+            match positions.get(&node.id) {
+                Some(&i) => snap.nodes[i] = node.clone(),
+                None => {
+                    positions.insert(node.id.clone(), snap.nodes.len());
+                    snap.nodes.push(node.clone());
+                }
+            }
+        }
+        snap.refs.extend_from_slice(&upsert.refs);
+    }
+
+    // Stable, so the last record pushed for a path ends its run; that one is kept.
+    snap.files.sort_by(|a, b| a.path.cmp(&b.path));
+    snap.files.dedup_by(|later, kept| {
+        let same = later.path == kept.path;
+        if same {
+            std::mem::swap(later, kept);
+        }
+        same
+    });
+
+    snap.edges_stale = true;
+    snap.generation += 1;
+}
+
+/// `Store::replace_edges` on a snapshot: replace every edge with `edges` and clear
+/// `edges_stale`.
+pub fn replace_edges_in(snap: &mut Snapshot, edges: &[Edge]) {
+    snap.edges = edges.to_vec();
+    snap.edges_stale = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Span, node_id};
+
+    fn node(file: &str, qual: &str, kind: NodeKind, start: u32) -> Node {
+        let name = qual.rsplit("::").next().unwrap().to_string();
+        Node {
+            id: node_id(file, qual, 0),
+            kind,
+            name,
+            qual_name: qual.to_string(),
+            file: file.to_string(),
+            span: Span { start_line: start, end_line: start + 2, start_byte: start * 10, end_byte: start * 10 + 20 },
+            signature: format!("fn {qual}()"),
+            doc: Some("Docs.".into()),
+        }
+    }
+
+    fn file(path: &str, hash: &str, nodes: Vec<Node>) -> FileIndex {
+        FileIndex {
+            file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 100, lines: 10 }),
+            nodes,
+            refs: vec![RawRef {
+                kind: EdgeKind::Calls,
+                from: node_id(path, "main", 0),
+                name: "helper".into(),
+                qualifier: None,
+                file: path.into(),
+                line: 2,
+            }],
+        }
+    }
+
+    fn edge(from: &str, to: &str, confidence: f32) -> Edge {
+        Edge { kind: EdgeKind::Calls, from: from.into(), to: to.into(), confidence }
+    }
+
+    fn index(snap: &Snapshot) -> MemIndex {
+        MemIndex::new(snap.clone())
+    }
+
+    #[test]
+    fn apply_replaces_a_files_rows_and_removes_others() {
+        let mut snap = Snapshot::default();
+        apply_to(
+            &mut snap,
+            &[
+                file("src/a.rs", "h1", vec![node("src/a.rs", "main", NodeKind::Function, 1)]),
+                file("src/b.rs", "h2", vec![node("src/b.rs", "helper", NodeKind::Function, 1)]),
+            ],
+            &[],
+        );
+        let s = index(&snap);
+        assert_eq!(s.counts(), StoreCounts { files: 2, nodes: 2, edges: 0 });
+        assert_eq!(s.raw_refs().len(), 2);
+
+        // Reindexing a.rs replaces its rows; removing b.rs drops all of its.
+        apply_to(
+            &mut snap,
+            &[file("src/a.rs", "h3", vec![node("src/a.rs", "main", NodeKind::Function, 1), node("src/a.rs", "Foo::new", NodeKind::Method, 5)])],
+            &["src/b.rs".to_string()],
+        );
+        let s = index(&snap);
+        let records = s.file_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records["src/a.rs"].hash, "h3");
+        assert_eq!(records["src/a.rs"].extractor, "x1");
+        assert_eq!(s.counts().nodes, 2);
+        assert_eq!(s.raw_refs().len(), 1);
+        let names: Vec<_> = s.nodes_in_file("src/a.rs").into_iter().map(|n| n.qual_name).collect();
+        assert_eq!(names, ["main", "Foo::new"]);
+    }
+
+    #[test]
+    fn lookups() {
+        let mut snap = Snapshot::default();
+        apply_to(
+            &mut snap,
+            &[file(
+                "src/a.rs",
+                "h",
+                vec![
+                    node("src/a.rs", "Foo", NodeKind::Struct, 1),
+                    node("src/a.rs", "Foo::new", NodeKind::Method, 5),
+                    node("src/a.rs", "foo_100%", NodeKind::Function, 9),
+                ],
+            )],
+            &[],
+        );
+        let s = index(&snap);
+        let n = s.node("src/a.rs::Foo::new").unwrap();
+        assert_eq!(n.kind, NodeKind::Method);
+        assert_eq!(n.span.start_line, 5);
+        assert_eq!(n.doc.as_deref(), Some("Docs."));
+        assert!(s.node("nope").is_none());
+        assert_eq!(s.nodes_named("new", None, 10).len(), 1);
+        assert_eq!(s.nodes_named("Foo::new", None, 10).len(), 1);
+        // Name and qualified name both match, yet it is listed once.
+        assert_eq!(s.nodes_named("Foo", None, 10).len(), 1);
+        assert_eq!(s.search_nodes("FOO", None, 0, 10).len(), 2);
+        assert_eq!(s.search_nodes("foo", Some(NodeKind::Struct), 0, 10).len(), 1);
+        assert_eq!(s.search_nodes("100%", None, 0, 10).len(), 1);
+        assert_eq!(s.search_nodes("_", None, 0, 10).len(), 1);
+        assert_eq!(s.search_nodes("foo", None, 1, 1).len(), 1);
+        assert_eq!(s.files(Some("src/"), 0, 10).len(), 1);
+        assert_eq!(s.files(Some("lib/"), 0, 10).len(), 0);
+        assert_eq!(s.file("src/a.rs").unwrap().hash, "h");
+    }
+
+    #[test]
+    fn edges_are_replaced_and_found_both_ways() {
+        let mut snap = Snapshot::default();
+        replace_edges_in(&mut snap, &[edge("a", "b", 0.5), edge("c", "b", 0.9), edge("a", "d", 1.0)]);
+        let s = index(&snap);
+        let to_b = s.edges_to("b", None, 10);
+        assert_eq!(to_b.iter().map(|e| e.from.as_str()).collect::<Vec<_>>(), ["c", "a"]);
+        assert_eq!(s.edges_from("a", Some(EdgeKind::Calls), 10).len(), 2);
+        assert_eq!(s.edges_from("a", Some(EdgeKind::Implements), 10).len(), 0);
+        replace_edges_in(&mut snap, &[edge("x", "y", 1.0)]);
+        assert_eq!(index(&snap).counts().edges, 1);
+    }
+
+    #[test]
+    fn edges_are_stale_from_apply_until_replace_edges() {
+        let mut snap = Snapshot::default();
+        assert!(!index(&snap).edges_stale());
+        apply_to(&mut snap, &[file("src/a.rs", "h", vec![])], &[]);
+        assert!(index(&snap).edges_stale());
+        replace_edges_in(&mut snap, &[]);
+        assert!(!index(&snap).edges_stale());
+    }
+
+    #[test]
+    fn nodes_named_filters_by_file_before_the_limit() {
+        let mut snap = Snapshot::default();
+        apply_to(
+            &mut snap,
+            &[
+                file("src/a.rs", "h", vec![node("src/a.rs", "new", NodeKind::Function, 1)]),
+                file("src/b.rs", "h", vec![node("src/b.rs", "new", NodeKind::Function, 1)]),
+            ],
+            &[],
+        );
+        let s = index(&snap);
+        let found = s.nodes_named("new", Some("src/b.rs"), 1);
+        assert_eq!(found.iter().map(|n| n.file.as_str()).collect::<Vec<_>>(), ["src/b.rs"]);
+        assert_eq!(s.nodes_named("new", None, 10).len(), 2);
+    }
+
+    #[test]
+    fn apply_bumps_the_generation() {
+        let mut snap = Snapshot::default();
+        assert_eq!(snap.generation, 0);
+        apply_to(&mut snap, &[file("a.rs", "h", vec![])], &[]);
+        assert_eq!(snap.generation, 1);
+        apply_to(&mut snap, &[], &["a.rs".to_string()]);
+        assert_eq!(snap.generation, 2);
+        replace_edges_in(&mut snap, &[]);
+        assert_eq!(snap.generation, 2);
+    }
+
+    #[test]
+    fn apply_keeps_edges() {
+        let mut snap = Snapshot::default();
+        replace_edges_in(&mut snap, &[edge("a", "b", 1.0)]);
+        apply_to(&mut snap, &[file("a.rs", "h", vec![])], &[]);
+        assert_eq!(snap.edges, [edge("a", "b", 1.0)]);
+    }
+
+    #[test]
+    fn files_are_sorted_and_unique() {
+        let mut snap = Snapshot::default();
+        for (path, hash) in [("b.rs", "h1"), ("a.rs", "h2"), ("b.rs", "h3")] {
+            apply_to(&mut snap, &[file(path, hash, vec![])], &[]);
+        }
+        let found: Vec<_> = index(&snap).files(None, 0, 10).into_iter().map(|f| (f.path, f.hash)).collect();
+        assert_eq!(found, [("a.rs".to_string(), "h2".to_string()), ("b.rs".to_string(), "h3".to_string())]);
+    }
+
+    #[test]
+    fn node_keys_are_sorted_by_id() {
+        let mut snap = Snapshot::default();
+        let nodes = ["c", "a", "b"].map(|q| node("a.rs", q, NodeKind::Function, 1));
+        apply_to(&mut snap, &[file("a.rs", "h", nodes.to_vec())], &[]);
+        let ids: Vec<_> = index(&snap).node_keys().into_iter().map(|k| k.id).collect();
+        assert_eq!(ids, ["a.rs::a", "a.rs::b", "a.rs::c"]);
+    }
+
+    #[test]
+    fn nodes_in_file_is_in_source_order() {
+        let mut snap = Snapshot::default();
+        let nodes = [("a", 9), ("b", 1), ("c", 5)].map(|(q, start)| node("a.rs", q, NodeKind::Function, start));
+        apply_to(&mut snap, &[file("a.rs", "h", nodes.to_vec())], &[]);
+        let names: Vec<_> = index(&snap).nodes_in_file("a.rs").into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn edges_filter_by_kind_and_limit() {
+        let mut snap = Snapshot::default();
+        let implements = Edge { kind: EdgeKind::Implements, ..edge("c", "b", 0.7) };
+        replace_edges_in(&mut snap, &[edge("a", "b", 0.5), implements.clone(), edge("d", "b", 0.9)]);
+        let s = index(&snap);
+        assert_eq!(s.edges_to("b", None, 1), [edge("d", "b", 0.9)]);
+        assert_eq!(s.edges_to("b", Some(EdgeKind::Implements), 10), [implements]);
+        assert_eq!(s.edges_to("b", Some(EdgeKind::Calls), 1), [edge("d", "b", 0.9)]);
+    }
+
+    #[test]
+    fn default_index_is_empty() {
+        let s = MemIndex::default();
+        assert_eq!(s.counts(), StoreCounts::default());
+        assert!(!s.edges_stale());
+        assert!(s.file_records().is_empty());
+        assert!(s.node_keys().is_empty());
+        assert!(s.raw_refs().is_empty());
+        assert!(s.files(None, 0, 10).is_empty());
+        assert!(s.file("a.rs").is_none());
+        assert!(s.nodes_in_file("a.rs").is_empty());
+        assert!(s.node("a").is_none());
+        assert!(s.nodes_named("a", None, 10).is_empty());
+        assert!(s.search_nodes("", None, 0, 10).is_empty());
+        assert!(s.edges_to("a", None, 10).is_empty());
+        assert!(s.edges_from("a", None, 10).is_empty());
+    }
+}
