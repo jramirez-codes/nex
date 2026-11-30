@@ -1,5 +1,6 @@
 //! Running a pipeline: starting each group of stages, taking their reports, and for an
-//! `each` stage, feeding its queue (`each.rs`) until Enter ends the run.
+//! `each` stage, feeding its queue (`each.rs`) until Enter ends the run; its messages
+//! arrive through one waiting `recv`.
 //!
 //! The run keeps its terminal's title saying how it stands and what happened last
 //! ([`Title`]): the daemon reports a session's title, and nex's Agents pane shows it on the
@@ -8,15 +9,19 @@
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use nex_host::proto::{MessageKind, Payload, Request, Verdict};
+use nex_host::proto::{MessageKind, Payload, RECV_DEFAULT_MS, Request, Verdict};
 
 use crate::client;
 use crate::pipeline::Outcome;
 use crate::pipeline::each;
 use crate::pipeline::spec::{Next, Pipeline, Stage, after, fill, fill_each};
+
+/// How long the `each` loop waits for a message before it looks at Enter and at what's
+/// overdue again (both are local: no daemon request).
+const TICK: Duration = Duration::from_secs(1);
 
 /// How a run went: its exit code, and whether Enter already ended it (an `each` run
 /// listens for more until then).
@@ -246,13 +251,20 @@ fn run_each(
     }
     let alive_fn: &dyn Fn(&str) -> bool = &alive;
     let mut said_idle = false;
+    let inbox = inbox(me.clone());
     loop {
         title.set(q.title());
         if enter.try_recv().is_ok() {
             break;
         }
         let mut actions = q.overdue(alive_fn, Instant::now());
-        match recv_any(me.as_deref())? {
+        let message = match inbox.recv_timeout(TICK) {
+            Ok(Ok(m)) => Some(m),
+            Ok(Err(e)) => return Err(e),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("lost the daemon")),
+        };
+        match message {
             Some(m) if m.kind == MessageKind::Task && p.joinable() => {
                 let body = message_body(&m.more, m.payload.body);
                 let joined = body.trim().to_string();
@@ -337,23 +349,40 @@ fn message_body(more: &Option<String>, body: String) -> String {
     }
 }
 
-/// The next message for the run, if one comes within a second.
-fn recv_any(me: Option<&str>) -> io::Result<Option<nex_host::proto::Message>> {
-    let r = client::request(&Request::Recv { me: me.map(Into::into), from: None, reply_to: None, kind: None, timeout_ms: Some(1000) }, true);
-    match r {
-        Ok(r) => Ok(r.messages.and_then(|m| m.into_iter().next())),
-        Err(e) if e.to_string().starts_with("timed out") => Ok(None),
-        Err(e) => Err(e),
-    }
+/// The run's messages as they come, taken by a thread that waits in the daemon (`recv`),
+/// so the loop doesn't ask every second; a message taken after the run ends is dropped
+/// with it (the run's agents end then too).
+fn inbox(me: Option<String>) -> Receiver<io::Result<nex_host::proto::Message>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            let request = Request::Recv { me: me.clone(), from: None, reply_to: None, kind: None, timeout_ms: Some(RECV_DEFAULT_MS) };
+            match client::request(&request, true) {
+                Ok(r) => {
+                    for m in r.messages.into_iter().flatten() {
+                        if tx.send(Ok(m)).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(e) if e.to_string().starts_with("timed out") => {}
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+        }
+    });
+    rx
 }
 
 /// The name agent `id` goes by.
 fn name_of(id: &str) -> Option<String> {
-    client::request(&Request::List, false).ok().and_then(|r| r.sessions)?.into_iter().find(|s| s.id == id).map(|s| s.name)
+    client::session(id).map(|s| s.name)
 }
 
 fn alive(id: &str) -> bool {
-    client::request(&Request::List, false).ok().and_then(|r| r.sessions).is_some_and(|s| s.iter().any(|s| s.id == id && s.exit.is_none()))
+    client::session(id).is_some_and(|s| s.exit.is_none())
 }
 
 /// The next `done` from `id`, waiting up to `timeout` (in turns, as one `recv` waits an
