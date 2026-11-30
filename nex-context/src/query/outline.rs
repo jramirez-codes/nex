@@ -52,8 +52,14 @@ pub fn outline(store: &dyn Store, tokenizer: &dyn Tokenizer, prefix: Option<&str
     for file in files.into_iter().take(page.limit) {
         let nodes = store.nodes_in_file(&file.path)?;
         let mut entry = OutlineEntry { file, symbols: nodes.len(), top_level: top_level(nodes) };
-        let text = format!("{} {} {} {} {}", entry.file.path, entry.file.lang, entry.file.lines, entry.symbols, entry.top_level.join(", "));
-        if !budget.take(&text) {
+        let fits = budget.take_row(&[
+            &entry.file.path,
+            &entry.file.lang,
+            &entry.file.lines.to_string(),
+            &entry.symbols.to_string(),
+            &entry.top_level.join(", "),
+        ]);
+        if !fits {
             truncated = true;
             if items.is_empty() {
                 entry.top_level.clear();
@@ -122,7 +128,8 @@ fn top_level(nodes: Vec<Node>) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::Error;
-    use crate::model::{FileIndex, NodeKind, Span, node_id};
+    use crate::model::NodeKind;
+    use crate::query::test_support::{file_index, node, write_files};
     use crate::savings::tokenizer::CharsDiv4;
     use crate::store::SnapshotStore;
 
@@ -136,44 +143,9 @@ pub fn free() -> u32 { 2 }
 ";
     const B: &str = "pub fn other() {}\n";
 
-    /// The node whose text runs from `start` through the next `end` after it.
-    #[allow(clippy::too_many_arguments)]
-    fn node(file: &str, src: &str, kind: NodeKind, qual: &str, n: usize, start: &str, end: &str, doc: Option<&str>) -> Node {
-        let from = src.find(start).unwrap();
-        let to = from + src[from..].find(end).unwrap() + end.len();
-        let line = |at: usize| src[..at].matches('\n').count() as u32 + 1;
-        Node {
-            id: node_id(file, qual, n),
-            kind,
-            name: qual.rsplit("::").next().unwrap().to_string(),
-            qual_name: qual.to_string(),
-            file: file.to_string(),
-            span: Span { start_line: line(from), end_line: line(to - 1), start_byte: from as u32, end_byte: to as u32 },
-            signature: start.to_string(),
-            doc: doc.map(str::to_string),
-        }
-    }
-
-    fn index(path: &str, src: &str, nodes: Vec<Node>) -> FileIndex {
-        let record = FileRecord {
-            path: path.into(),
-            lang: "rust".into(),
-            hash: crate::index::extract::content_hash(src.as_bytes()),
-            extractor: String::new(),
-            bytes: src.len() as u64,
-            lines: src.lines().count() as u32,
-            tokens: 0,
-        };
-        FileIndex { file: Some(record), nodes, refs: vec![] }
-    }
-
     fn fixture() -> (tempfile::TempDir, SnapshotStore) {
         let dir = tempfile::tempdir().unwrap();
-        for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
-            let full = dir.path().join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, src).unwrap();
-        }
+        write_files(dir.path(), &[("src/a.rs", A), ("lib/b.rs", B)]);
         let a = vec![
             node("src/a.rs", A, NodeKind::Struct, "Thing", 0, "pub struct Thing", "u32 }", Some("A thing.")),
             node("src/a.rs", A, NodeKind::Impl, "Thing", 1, "impl Thing", "\n}", None),
@@ -182,7 +154,7 @@ pub fn free() -> u32 { 2 }
         ];
         let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
         let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
-        store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
+        store.apply(&[file_index("src/a.rs", A, a), file_index("lib/b.rs", B, b)], &[]).unwrap();
         (dir, store)
     }
 
@@ -236,7 +208,7 @@ pub fn free() -> u32 { 2 }
 
     #[test]
     fn an_added_file_before_the_cursor_repeats_nothing() {
-        let got = second_page_after(|store| store.apply(&[index("aaa.rs", B, vec![])], &[]).unwrap());
+        let got = second_page_after(|store| store.apply(&[file_index("aaa.rs", B, vec![])], &[]).unwrap());
         assert_eq!(got, ["src/a.rs"]);
     }
 
@@ -250,7 +222,7 @@ pub fn free() -> u32 { 2 }
         assert_eq!(tiny.items[0].symbols, 1);
         assert_eq!(tiny.next_cursor.as_deref(), Some("1:lib/b.rs"));
         // Room for the first file only: the second is left for the next page.
-        let one = CharsDiv4.count("lib/b.rs rust 1 1 other");
+        let one = CharsDiv4.count("lib/b.rs\trust\t1\t1\tother");
         let cut = run(&store, None, Page { max_tokens: one, ..Page::default() }).unwrap();
         assert_eq!(cut.items.len(), 1);
         assert_eq!(cut.items[0].top_level, ["other"]);
