@@ -8,21 +8,15 @@ use crate::config::View;
 use crate::config::{Config, TabBar};
 use crate::pane::{Axis, PaneKind};
 
-/// One frame in a window `width` wide and 800 tall.
-fn run(s: &mut TestApp, width: f32) {
-    s.screen = Vec2::new(width, 800.0);
-    s.frame(Vec::new());
-}
-
 /// Open the Files tab and split another explorer off it; the layouts of both.
 fn explorer_views(tab_bar: TabBar, view: View) -> Vec<View> {
     let cfg = Config { tab_bar, explorer_view: view, ..Default::default() };
     let mut s = TestApp::new(cfg, Vec2::new(400.0, 800.0));
-    run(&mut s, 400.0);
+    s.frames(1);
     s.app.toggle_explorer(&s.ctx);
     let first = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
     s.app.split_explorer(&s.ctx, first, Axis::Vertical);
-    run(&mut s, 400.0);
+    s.frames(1);
     assert_eq!(s.app.panes.ids(PaneKind::Explorer).count(), 2);
     s.app.panes.explorers().map(|b| b.view).collect()
 }
@@ -41,7 +35,7 @@ fn the_sidebar_keeps_the_configured_explorer_view() {
 fn phone_explorers_start_touch_sized() {
     for (tab_bar, touch) in [(TabBar::Top, false), (TabBar::Sidebar, true)] {
         let mut s = TestApp::new(Config { tab_bar, ..Default::default() }, Vec2::new(400.0, 800.0));
-        run(&mut s, 400.0);
+        s.frames(1);
         s.app.toggle_explorer(&s.ctx);
         let first = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
         s.app.split_explorer(&s.ctx, first, Axis::Vertical);

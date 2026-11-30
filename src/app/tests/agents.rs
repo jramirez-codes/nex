@@ -33,46 +33,44 @@ fn probe(pane: u64, tab: Option<usize>, kind: AgentKind, status: &str) -> Probe 
     }
 }
 
-/// One frame in a window `width` wide and 800 tall.
-fn run(h: &mut TestApp, width: f32) {
-    h.screen = Vec2::new(width, 800.0);
-    h.frame(Vec::new());
-}
-
 #[test]
 fn ctrl_shift_a_toggles_an_agents_pane_that_draws_jumps_and_restores() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let shell = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::NewTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let other = h.app.focused_pane().unwrap();
     assert_ne!(shell, other);
 
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let id = h.app.panes.ids(PaneKind::Agents).next().unwrap();
     assert_eq!(h.app.focused_pane(), Some(id));
     assert_eq!(h.app.pane_label(id).0, "Agents");
     // Empty, then with agents (pretend both shells run one), wide to narrow.
     for width in [1400.0, 500.0] {
-        run(&mut h, width);
+        h.screen.x = width;
+        h.frames(1);
     }
+    h.screen.x = 1400.0;
     // Hold off the process poll, which would find no agents in these shells.
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
     let agents = vec![probe(shell, Some(0), AgentKind::CLAUDE, "busy"), probe(other, Some(1), AgentKind::CODEX, "waiting")];
     h.app.agent_tracker.update(agents, Instant::now());
     for width in [1400.0, 900.0, 700.0, 420.0, 260.0] {
         for _ in 0..2 {
-            run(&mut h, width);
+            h.screen.x = width;
+            h.frames(1);
         }
     }
+    h.screen.x = 1400.0;
     // The one that needs you comes first; Enter jumps to it, in this tab.
     assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(other));
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::ArrowDown, egui::Modifiers::NONE);
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
-    run(&mut h, 1400.0);
-    run(&mut h, 1400.0);
+    h.frames(1);
+    h.frames(1);
     assert_eq!(h.app.focused_pane(), Some(shell), "jumped to the first tab's agent");
     assert_eq!(h.app.active, 0);
 
@@ -87,7 +85,7 @@ fn ctrl_shift_a_toggles_an_agents_pane_that_draws_jumps_and_restores() {
         t.focused = id;
     }
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(!h.app.panes.has(PaneKind::Agents));
     assert_eq!(h.app.focused_pane(), Some(other));
 }
@@ -95,20 +93,22 @@ fn ctrl_shift_a_toggles_an_agents_pane_that_draws_jumps_and_restores() {
 #[test]
 fn the_title_bar_label_opens_the_agents_tab() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1200.0, 800.0));
-    run(&mut h, 1200.0);
+    h.frames(1);
     assert!(h.app.shows_agents_label());
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1200.0);
+    h.frames(1);
     assert!(h.app.home_active);
     let id = h.app.focused_pane().unwrap();
     assert!(h.app.panes.agents(id).is_some(), "the Agents tab holds an Agents pane");
     assert!(!h.app.panes.has(PaneKind::Explorer));
     for width in [1200.0, 600.0] {
-        run(&mut h, width);
+        h.screen.x = width;
+        h.frames(1);
     }
+    h.screen.x = 1200.0;
     // Clicking it again goes back to the terminal.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1200.0);
+    h.frames(1);
     assert!(!h.app.home_active);
     assert!(h.app.panes.is_terminal(h.app.focused_pane().unwrap()));
     // An Agents tab on its own doesn't keep the window open.
@@ -118,9 +118,9 @@ fn the_title_bar_label_opens_the_agents_tab() {
 #[test]
 fn explorer_mode_still_opens_files() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1200.0, 800.0));
-    run(&mut h, 1200.0);
+    h.frames(1);
     h.app.toggle_explorer(&h.ctx);
-    run(&mut h, 1200.0);
+    h.frames(1);
     let id = h.app.focused_pane().unwrap();
     assert!(h.app.panes.explorer(id).is_some());
     assert!(h.app.home_is_files() && !h.app.shows_agents_label());
@@ -130,9 +130,9 @@ fn explorer_mode_still_opens_files() {
 #[test]
 fn an_agent_on_an_ssh_host_opens_in_a_new_tab_attached_to_it() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let id = h.app.panes.ids(PaneKind::Agents).next().unwrap();
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
 
@@ -150,17 +150,19 @@ fn an_agent_on_an_ssh_host_opens_in_a_new_tab_attached_to_it() {
     };
     h.app.agent_tracker.update(vec![detached], Instant::now());
     for width in [1400.0, 420.0] {
-        run(&mut h, width);
+        h.screen.x = width;
+        h.frames(1);
     }
+    h.screen.x = 1400.0;
     assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(key));
 
     let tabs = h.app.tabs.len();
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
-    run(&mut h, 1400.0);
-    run(&mut h, 1400.0);
+    h.frames(1);
+    h.frames(1);
     assert_eq!(h.app.tabs.len(), tabs + 1, "opened a tab on it");
     for _ in 0..3 {
-        run(&mut h, 1400.0);
+        h.frames(1);
     }
     assert_eq!(h.app.active, tabs, "and shows it");
     assert!(!h.app.home_active);
@@ -169,7 +171,7 @@ fn an_agent_on_an_ssh_host_opens_in_a_new_tab_attached_to_it() {
 #[test]
 fn delete_on_a_running_agent_on_an_ssh_host_asks_before_stopping_it() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
     let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
     let key = remote_key("nex-test.invalid", "3fa91c0e");
@@ -192,37 +194,37 @@ fn delete_on_a_running_agent_on_an_ssh_host_asks_before_stopping_it() {
         other => panic!("expected the stop alert, got {other:?}"),
     }
     assert!(h.app.ssh_modal_open(), "the alert takes the keyboard");
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.ssh.agent_prompt.is_some(), "and stays up until answered");
 }
 
 #[test]
 fn a_tab_keeps_its_terminals_name_while_its_agents_pane_has_focus() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let shell = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::NewTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.show_tab(0);
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let id = h.app.panes.ids(PaneKind::Agents).next().unwrap();
     assert_eq!(h.app.focused_pane(), Some(id));
     assert_eq!(h.app.tab_header_pane(&h.app.tabs[0]), shell, "the header still names the shell");
 
     // Away and back, the Agents pane still focused: still the shell.
     h.app.show_tab(1);
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.show_tab(0);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert_eq!(h.app.focused_pane(), Some(id));
     assert_eq!(h.app.tab_header_pane(&h.app.tabs[0]), shell);
 
     // With the shell gone, the tab is named after its Agents pane.
     h.app.close_pane(&h.ctx, shell);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert_eq!(h.app.tab_header_pane(&h.app.tabs[0]), id);
     assert_eq!(h.app.pane_label(id).0, "Agents");
 }
@@ -232,14 +234,14 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
     use crate::agents::model::{Seen, Viewing};
     use crate::pane::Axis;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let left = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::Split(Axis::Horizontal));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let right = h.app.focused_pane().unwrap();
     assert_ne!(left, right);
     h.app.pending.push(Action::NewTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let other = h.app.focused_pane().unwrap();
 
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
@@ -257,18 +259,18 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
     // On the Agents tab, no terminal tab is on screen: nothing is viewed.
     h.app.show_tab(0);
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let id = h.app.focused_pane().unwrap();
     assert!(h.app.panes.agents(id).is_some());
     pretend(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let v = h.app.viewing(id);
     assert_eq!(v, Viewing::default());
     assert_eq!((seen(&h.app, &v, left), seen(&h.app, &v, right), seen(&h.app, &v, other)), (None, None, None));
 
     // Back in the first tab, its split: both its agents, the focused one first.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(!h.app.home_active);
     let v = h.app.viewing(id);
     assert_eq!(seen(&h.app, &v, right), Some(Seen::Primary));
@@ -278,11 +280,11 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
     // A card jumps to the second tab's agent: in that tab, it's the one viewed; back on the
     // Agents tab, nothing is.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.panes.agents_mut(id).unwrap().selected = Some(other);
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
-    run(&mut h, 1400.0);
-    run(&mut h, 1400.0);
+    h.frames(1);
+    h.frames(1);
     assert_eq!(h.app.focused_pane(), Some(other));
     assert!(!h.app.home_active);
     pretend(&mut h.app);
@@ -290,13 +292,15 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
     assert_eq!(seen(&h.app, &v, other), Some(Seen::Primary));
     assert_eq!((seen(&h.app, &v, left), seen(&h.app, &v, right)), (None, None));
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.home_active);
     pretend(&mut h.app);
     assert_eq!(h.app.viewing(id), Viewing::default());
     for width in [1400.0, 420.0] {
-        run(&mut h, width);
+        h.screen.x = width;
+        h.frames(1);
     }
+    h.screen.x = 1400.0;
 }
 
 #[test]
@@ -304,13 +308,13 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
     use crate::agents::model::{Seen, Viewing};
     use crate::pane::Axis;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let left = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::Split(Axis::Horizontal));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let pinned = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::ToggleSticky(pinned));
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
     let pretend = |app: &mut crate::app::App| {
@@ -321,19 +325,19 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
 
     // In the terminal tab, the pinned pane is one of its panes like any other.
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let split = h.app.panes.ids(PaneKind::Agents).next().unwrap();
     pretend(&mut h.app);
     let v = h.app.viewing(split);
     assert_eq!(seen(&h.app, &v, pinned), Some(Seen::Primary));
     assert_eq!(seen(&h.app, &v, left), Some(Seen::Shared));
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     // The Agents tab holds the pinned pane too: neither its card nor the other agent's is
     // ringed there.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.home_active);
     assert!(h.app.home_tab.as_ref().unwrap().contains(pinned));
     let id = h.app.home_tab.as_ref().unwrap().root.iter().find(|p| h.app.panes.agents(*p).is_some()).unwrap();
@@ -341,11 +345,11 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
     let v = h.app.viewing(id);
     assert_eq!(seen(&h.app, &v, pinned), None);
     assert_eq!(seen(&h.app, &v, left), None);
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     // Back in the terminal tab, it's marked again.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(!h.app.home_active);
     let v = h.app.viewing(id);
     assert_eq!(seen(&h.app, &v, pinned), Some(Seen::Primary));
@@ -356,10 +360,10 @@ fn switching_to_the_agents_tab_clears_every_viewing_mark() {
     use crate::agents::model::{Seen, Viewing};
     use crate::pane::Axis;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let left = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::Split(Axis::Horizontal));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let right = h.app.focused_pane().unwrap();
 
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
@@ -371,7 +375,7 @@ fn switching_to_the_agents_tab_clears_every_viewing_mark() {
 
     // An Agents pane split beside the terminals marks both of them.
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let split = h.app.panes.ids(PaneKind::Agents).next().unwrap();
     pretend(&mut h.app);
     let v = h.app.viewing(split);
@@ -380,10 +384,10 @@ fn switching_to_the_agents_tab_clears_every_viewing_mark() {
 
     // On the Agents tab, no Agents pane marks anything.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.home_active);
     pretend(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
     for id in h.app.panes.ids(PaneKind::Agents).collect::<Vec<_>>() {
         let v = h.app.viewing(id);
         assert_eq!(v, Viewing::default());
@@ -395,13 +399,13 @@ fn switching_to_the_agents_tab_clears_every_viewing_mark() {
 fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
     use crate::agents::model::Viewing;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let first = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::NewTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let second = h.app.focused_pane().unwrap();
     h.app.show_tab(0);
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
     let pretend = |app: &mut crate::app::App| {
@@ -411,27 +415,27 @@ fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
 
     // On the Agents tab, the keyboard's highlight is on a card.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let id = h.app.home_tab.as_ref().unwrap().root.iter().find(|p| h.app.panes.agents(*p).is_some()).unwrap();
     pretend(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.panes.agents(id).unwrap().highlighted().is_some());
 
     // Enter on the second tab's card swaps to that tab.
     h.app.panes.agents_mut(id).unwrap().selected = Some(second);
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
-    run(&mut h, 1400.0);
-    run(&mut h, 1400.0);
+    h.frames(1);
+    h.frames(1);
     assert!(!h.app.home_active);
     assert_eq!(h.app.focused_pane(), Some(second));
     assert_eq!(h.app.panes.agents(id).unwrap().highlighted(), None, "the card it jumped from isn't left ringed");
 
     // Back on the Agents tab, no card is ringed, neither as viewed nor as the highlight.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.home_active);
     pretend(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert_eq!(h.app.viewing(id), Viewing::default());
     assert_eq!(h.app.panes.agents(id).unwrap().highlighted(), None);
     assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(second), "Enter still goes where it went");
@@ -446,22 +450,22 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
     use crate::agents::model::{Seen, Viewing};
     use crate::pane::Axis;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let shell = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::Split(Axis::Horizontal));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let pinned = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::ToggleSticky(pinned));
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     // On the Agents tab, open a terminal beside its Agents pane.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.home_active);
     let id = h.app.focused_pane().unwrap();
     assert!(h.app.panes.agents(id).is_some());
     h.app.pending.push(Action::Split(Axis::Horizontal));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let term = h.app.focused_pane().unwrap();
     assert!(h.app.panes.is_terminal(term), "a terminal");
     assert!(h.app.home_tab.as_ref().unwrap().contains(term));
@@ -491,22 +495,24 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
     let seen = |app: &crate::app::App, v: &Viewing, key| v.of(app.agent_tracker.agents().iter().find(|a| a.pane == key).unwrap());
     let marks = |app: &crate::app::App, v: &Viewing| (seen(app, v, key), seen(app, v, shell), seen(app, v, pinned));
     pretend(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     // The terminal has focus: its agent is the one viewed, and the only one.
     assert_eq!(marks(&h.app, &h.app.viewing(id)), (Some(Seen::Primary), None, None));
 
     // Focus back on the Agents pane: still that terminal's agent, the one beside it.
     h.app.home_tab.as_mut().unwrap().focused = id;
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert_eq!(marks(&h.app, &h.app.viewing(id)), (Some(Seen::Primary), None, None));
     for width in [1400.0, 420.0] {
-        run(&mut h, width);
+        h.screen.x = width;
+        h.frames(1);
     }
+    h.screen.x = 1400.0;
 
     // Back in the terminal tab, its own panes are viewed, and the Agents tab's terminal isn't.
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(!h.app.home_active);
     pretend(&mut h.app);
     let v = h.app.viewing(id);
@@ -518,16 +524,16 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
 fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
     use crate::agents::model::{Team, sub_key};
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     let claude = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::NewTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let codex = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::NewTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let stage_pane = h.app.focused_pane().unwrap();
     h.app.pending.push(Action::ToggleAgentsTab);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let id = h.app.home_tab.as_ref().unwrap().root.iter().find(|p| h.app.panes.agents(*p).is_some()).unwrap();
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
 
@@ -574,13 +580,13 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
         app.agent_tracker.update(agents, Instant::now());
     };
     poll(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
 
     let key = |app: &mut crate::app::App, k| app.panes.agents_mut(id).unwrap().key(k, egui::Modifiers::NONE);
     let to_agents = |h: &mut TestApp| {
         if !h.app.home_active {
             h.app.pending.push(Action::ToggleAgentsTab);
-            run(h, 1400.0);
+            h.frames(1);
         }
         assert!(h.app.home_active);
     };
@@ -591,7 +597,7 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
         // time) or Space (the second).
         h.app.panes.agents_mut(id).unwrap().selected = Some(*card);
         key(&mut h.app, egui::Key::Space);
-        run(&mut h, 1400.0);
+        h.frames(1);
         for _ in 0..3 {
             if h.app.panes.agents(id).unwrap().selected != Some(sub_card) {
                 key(&mut h.app, egui::Key::ArrowDown);
@@ -600,8 +606,8 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
         assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(sub_card));
         let tabs = h.app.tabs.len();
         key(&mut h.app, egui::Key::Enter);
-        run(&mut h, 1400.0);
-        run(&mut h, 1400.0);
+        h.frames(1);
+        h.frames(1);
         assert_eq!(h.app.tabs.len(), tabs + 1, "sub-agent {n} opened a tab of its own");
         assert!(!h.app.home_active);
         let view = h.app.focused_pane().unwrap();
@@ -616,43 +622,43 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
         to_agents(&mut h);
         h.app.panes.agents_mut(id).unwrap().selected = Some(sub_card);
         key(&mut h.app, egui::Key::Space);
-        run(&mut h, 1400.0);
-        run(&mut h, 1400.0);
+        h.frames(1);
+        h.frames(1);
         assert_eq!((h.app.tabs.len(), h.app.focused_pane()), (tabs + 1, Some(view)), "sub-agent {n}'s tab, focused");
     }
 
     // Its agent's pane on screen beside the Agents pane makes no difference.
     h.app.show_tab(0);
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.split_agents(&h.ctx, claude, crate::pane::Axis::Horizontal);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let side = h.app.tabs[0].root.iter().find(|p| h.app.panes.agents(*p).is_some()).unwrap();
     // (Tracking for real finds no agents in these shells: the poll stands in for it.)
     poll(&mut h.app);
-    run(&mut h, 1400.0);
+    h.frames(1);
     let c1 = sub_key(claude, "c1");
     let tabs = h.app.tabs.len();
     h.app.panes.agents_mut(side).unwrap().selected = Some(claude);
     h.app.panes.agents_mut(side).unwrap().key(egui::Key::Space, egui::Modifiers::NONE);
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.panes.agents_mut(side).unwrap().selected = Some(c1);
     h.app.panes.agents_mut(side).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
-    run(&mut h, 1400.0);
-    run(&mut h, 1400.0);
+    h.frames(1);
+    h.frames(1);
     assert_eq!(h.app.tabs.len(), tabs);
     assert_eq!(h.app.focused_pane(), h.app.sub_views.get(&c1).copied(), "its tab, not the agent's pane already on screen");
 
     // Closing the tab closes only the view: the next click opens a new one.
     let view = h.app.sub_views[&c1];
     h.app.close_pane(&h.ctx, view);
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.track_agents();
     assert!(!h.app.sub_views.contains_key(&c1));
     assert!(h.app.panes.is_terminal(claude), "its agent's pane is untouched");
     poll(&mut h.app);
     let tabs = h.app.tabs.len();
     h.app.focus_agent(&h.ctx, c1);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert_eq!(h.app.tabs.len(), tabs + 1);
 }
 
@@ -662,18 +668,18 @@ fn a_sub_agent_opens_in_a_tab_of_its_own_and_a_second_click_focuses_it() {
 fn a_host_that_stops_answering_shows_in_the_frame_its_watch_wakes() {
     use crate::remote::host::{HostError, Snapshot, State};
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
-    run(&mut h, 1400.0);
+    h.frames(1);
     h.app.pending.push(Action::ToggleAgents);
-    run(&mut h, 1400.0);
+    h.frames(1);
     // The poll isn't due for an hour: only the watch waking can bring the note in.
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
     let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
     let lost = Snapshot { state: State::Failed(HostError::Remote("the host stopped answering".into())), ..Default::default() };
     let wake = h.app.ssh.remote_hosts.watch_fake(target, lost);
-    run(&mut h, 1400.0);
+    h.frames(1);
     assert!(h.app.ssh.agent_notes.is_empty(), "nothing heard yet: {:?}", h.app.ssh.agent_notes);
     wake();
-    run(&mut h, 1400.0);
+    h.frames(1);
     let notes: Vec<_> = h.app.ssh.agent_notes.iter().map(|n| (n.title.as_str(), n.detail.as_str())).collect();
     assert_eq!(notes, vec![("Not connected", "nex-test.invalid \u{00b7} trying again \u{00b7} the host stopped answering")]);
 }

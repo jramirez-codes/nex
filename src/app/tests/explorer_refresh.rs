@@ -8,12 +8,6 @@ use crate::app::tests::{TempDir, TestApp};
 use crate::config::Config;
 use crate::pane::PaneKind;
 
-/// One frame in a window `width` wide and 800 tall.
-fn run(s: &mut TestApp, width: f32) {
-    s.screen = Vec2::new(width, 800.0);
-    s.frame(Vec::new());
-}
-
 /// The names the Files tab's explorer lists.
 fn names(app: &crate::app::App) -> Vec<String> {
     app.panes.explorers().next().unwrap().entries.iter().map(|e| e.name.clone()).collect()
@@ -31,7 +25,7 @@ fn only_explorers_on_screen_are_reread() {
     std::fs::write(dir.join("one.txt"), "1").unwrap();
 
     let mut s = TestApp::new(Config::default(), Vec2::new(400.0, 800.0));
-    run(&mut s, 400.0);
+    s.frames(1);
     s.app.toggle_explorer(&s.ctx);
     let id = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
     s.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
