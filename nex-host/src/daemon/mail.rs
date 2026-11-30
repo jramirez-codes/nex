@@ -96,19 +96,21 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
         if agent.kind == proto::PIPELINE_KIND {
             continue;
         }
-        // Asleep: it's woken, and gets it once it's ready.
-        if agent.resting() {
-            notes.push(format!("{to_name} was asleep: it's waking, and gets this once it's ready."));
-            state.queue(&agent.id, rendered);
-            rouse(&agent);
-            continue;
-        }
         let typed = if force || can_take(&agent) { agent.type_in(rendered) } else { Err(rendered) };
-        if let Err(rendered) = typed {
-            notes.push(format!(
-                "{to_name} is waiting for the user to answer something: it gets this as soon as it's free (--force to type it in now)."
-            ));
-            state.queue(&agent.id, rendered);
+        match typed {
+            Ok(()) => {}
+            // Asleep (or it went to sleep just now): it's woken, and gets it once it's ready.
+            Err(rendered) if agent.resting() => {
+                notes.push(format!("{to_name} was asleep: it's waking, and gets this once it's ready."));
+                state.queue(&agent.id, rendered);
+                rouse(&agent);
+            }
+            Err(rendered) => {
+                notes.push(format!(
+                    "{to_name} is waiting for the user to answer something: it gets this as soon as it's free (--force to type it in now)."
+                ));
+                state.queue(&agent.id, rendered);
+            }
         }
     }
     Ok((ids, notes))

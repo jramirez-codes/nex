@@ -37,10 +37,12 @@ const HISTORY: usize = 10_000;
 const KILL_GRACE: Duration = Duration::from_secs(3);
 /// How long going to sleep waits after SIGTERM before SIGKILL.
 const SLEEP_GRACE: Duration = Duration::from_secs(5);
+/// How long after SIGKILL a program that went to sleep is looked for once more.
+const DOZE_REAP: Duration = Duration::from_secs(1);
 /// A woken program that ends sooner than this didn't resume (no such conversation, …).
 const WAKE_GRACE: Duration = Duration::from_secs(5);
 /// What a woken agent's screen says until its program draws.
-const WAKING: &[u8] = "\x1bc\r\n  waking\u{2026}\r\n".as_bytes();
+const WAKING: &[u8] = "\x1b[2J\x1b[H\r\n  waking\u{2026}\r\n".as_bytes();
 
 /// What a pane's connection is sent.
 pub enum Out {
@@ -106,6 +108,9 @@ struct Inner {
     client: Option<Client>,
     exit: Option<i32>,
     phase: Phase,
+    /// Which of its programs runs now, counted from 0: the thread reading an earlier one's
+    /// pty (one whose terminal something outside it still holds open) is ignored.
+    run: u64,
     /// Set when it wakes, for as long as [`WAKE_GRACE`]: the command to try next if this
     /// one ends at once (`None`: nothing else to try).
     wake: Option<(Instant, Option<Vec<String>>)>,
@@ -251,6 +256,7 @@ impl Agent {
                 client: None,
                 exit: None,
                 phase: Phase::Awake,
+                run: 0,
                 wake: None,
             }),
         });
@@ -278,12 +284,13 @@ impl Agent {
             }
         })?;
 
-        agent.read_output()?;
+        agent.read_output(0)?;
         Ok(agent)
     }
 
-    /// A thread reading its program's output for as long as it runs, then seeing to its end.
-    fn read_output(self: &Arc<Self>) -> io::Result<()> {
+    /// A thread reading the output of its program `run` (see [`Inner::run`]) for as long as
+    /// it runs, then seeing to its end.
+    fn read_output(self: &Arc<Self>, run: u64) -> io::Result<()> {
         let reader = self.clone();
         let mut out = self.pty().try_clone()?;
         std::thread::Builder::new().name(format!("agent-{}", self.id)).spawn(move || {
@@ -291,13 +298,13 @@ impl Agent {
             loop {
                 match out.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(n) => reader.output(&buf[..n]),
+                    Ok(n) => reader.output(run, &buf[..n]),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     // EIO: every process holding the pty's other side has closed it.
                     Err(_) => break,
                 }
             }
-            if reader.end() {
+            if reader.end(run) {
                 (reader.on_end)(&reader);
             }
         })?;
@@ -327,11 +334,15 @@ impl Agent {
         self.last_output.store(now_ms(), Ordering::Relaxed);
         *self.pty.locked() = Arc::new(master);
         inner.child = Some(child);
-        self.read_output()
+        inner.run += 1;
+        self.read_output(inner.run)
     }
 
-    fn output(&self, bytes: &[u8]) {
+    fn output(&self, run: u64, bytes: &[u8]) {
         let mut inner = self.inner.locked();
+        if inner.run != run {
+            return;
+        }
         let Inner { screen, client, .. } = &mut *inner;
         screen.parser.advance(&mut screen.term, bytes);
         if let Some(c) = client
@@ -345,20 +356,17 @@ impl Agent {
 
     /// Its output has ended: wait for the program, then (unless it was going to sleep, or
     /// a wake can try again) tell the attached pane. Whether it has ended for good.
-    fn end(self: &Arc<Self>) -> bool {
+    fn end(self: &Arc<Self>, run: u64) -> bool {
         let mut inner = self.inner.locked();
+        // An earlier program's: it was seen to already.
+        if inner.run != run {
+            return false;
+        }
         let code = inner.child.take().and_then(|mut c| c.wait().ok()).map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)));
         let code = code.unwrap_or(-1);
         let killed = self.killed.load(Ordering::Relaxed);
-        if let Phase::Dozing(rest) = &inner.phase
-            && !killed
-        {
-            inner.phase = Phase::Asleep(rest.clone());
-            if let Some(c) = inner.client.take() {
-                let _ = c.tx.send(Out::Close(format!("[{} is asleep]", self.kind)));
-            }
-            self.attached.store(false, Ordering::Relaxed);
-            log(&format!("{} ({}) is asleep", self.name, self.id));
+        if matches!(inner.phase, Phase::Dozing(_)) && !killed {
+            self.fall_asleep(&mut inner, "");
             return false;
         }
         inner.phase = Phase::Awake;
@@ -390,6 +398,17 @@ impl Agent {
         true
     }
 
+    /// Its program, asked to end so it can sleep, has: it's asleep.
+    fn fall_asleep(&self, inner: &mut Inner, how: &str) {
+        let Phase::Dozing(rest) = &inner.phase else { return };
+        inner.phase = Phase::Asleep(rest.clone());
+        if let Some(c) = inner.client.take() {
+            let _ = c.tx.send(Out::Close(format!("[{} is asleep]", self.kind)));
+        }
+        self.attached.store(false, Ordering::Relaxed);
+        log(&format!("{} ({}) is asleep{how}", self.name, self.id));
+    }
+
     pub fn exited(&self) -> bool {
         self.inner.locked().exit.is_some()
     }
@@ -399,17 +418,13 @@ impl Agent {
         !matches!(self.inner.locked().phase, Phase::Awake)
     }
 
-    /// What it would wake with if it slept now, for a CLI that can resume a conversation:
-    /// the conversation its session file names, and its command line rewritten to resume it.
+    /// What it would wake with if it slept now, for a CLI that can resume a conversation
+    /// with every setting it was started with: the conversation its session file names, and
+    /// its command line rewritten to resume it.
     pub fn rest(&self, now: u64) -> Option<Rest> {
         let cli = clis::by_kind(&self.kind)?;
         let session_id = self.session(now).claude.and_then(|c| c.session_id);
-        let mut argv = cli.resume(&self.argv, session_id.as_deref())?;
-        // Started by `spawn` to report back without asking: so it still can.
-        let report: Vec<String> = cli.report_args().iter().map(|a| a.to_string()).collect();
-        if !report.is_empty() && self.argv.ends_with(&report) && !argv.ends_with(&report) {
-            argv.extend(report);
-        }
+        let argv = cli.resume_all(&self.argv, session_id.as_deref())?;
         Some(Rest { session_id, argv })
     }
 
@@ -428,14 +443,26 @@ impl Agent {
         log(&format!("{} ({}) going to sleep; it wakes with {}", self.name, self.id, rest.argv.join(" ")));
         inner.phase = Phase::Dozing(rest);
         let pgid = self.pid() as i32;
+        let run = inner.run;
         drop(inner);
         unsafe { libc::kill(-pgid, libc::SIGTERM) };
         let me = self.clone();
         std::thread::spawn(move || {
+            let dozing = |inner: &Inner| matches!(inner.phase, Phase::Dozing(_)) && inner.run == run && inner.child.is_some();
             std::thread::sleep(SLEEP_GRACE);
-            let inner = me.inner.locked();
-            if matches!(inner.phase, Phase::Dozing(_)) && inner.child.is_some() && me.pid() as i32 == pgid {
-                unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            if !dozing(&me.inner.locked()) {
+                return;
+            }
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            // Its pty's other side may stay open (a process outside its group holds it), so
+            // its output never ends: once the program itself has, it's asleep regardless.
+            std::thread::sleep(DOZE_REAP);
+            let mut inner = me.inner.locked();
+            if dozing(&inner) && inner.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_)))) {
+                inner.child = None;
+                // The thread still reading that pty is ignored from now on.
+                inner.run += 1;
+                me.fall_asleep(&mut inner, " (its terminal is still held open)");
             }
         });
         true

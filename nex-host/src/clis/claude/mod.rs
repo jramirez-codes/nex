@@ -4,7 +4,7 @@
 //! - session.rs     its session file, `sessions/<pid>.json`: conversation, name, status
 //! - subagents.rs   its Task tool's sub-agents, under `projects/<folder>/<session id>/`
 //! - transcript.rs  a sub-agent's transcript, for its tab
-//! - resume.rs      its command line rewritten to resume the conversation (restoring a pane)
+//! - resume.rs      its command line rewritten to resume the conversation (restoring a pane, waking one)
 //!
 //! Its terminal title leads with [`IDLE_MARK`] at its prompt and a spinner frame while it
 //! works, and before it has a session file, asking the user something (trusting the folder,
@@ -21,7 +21,7 @@ mod session;
 mod subagents;
 mod transcript;
 
-pub use resume::resume_argv;
+pub use resume::{resume_all, resume_argv};
 pub use session::{parse, read_in, valid_id};
 
 /// Claude Code's title glyph while it waits at its prompt; spinner frames replace it while
@@ -98,6 +98,10 @@ impl AgentCli for ClaudeCode {
 
     fn resume(&self, argv: &[String], session_id: Option<&str>) -> Option<Vec<String>> {
         Some(resume_argv(argv, session_id))
+    }
+
+    fn resume_all(&self, argv: &[String], session_id: Option<&str>) -> Option<Vec<String>> {
+        resume_all(argv, session_id)
     }
 
     fn manual(&self, manual: &str) -> Option<Manual> {

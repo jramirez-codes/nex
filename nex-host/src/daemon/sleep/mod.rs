@@ -3,8 +3,10 @@
 //!
 //! On every idle tick (`check`), an agent goes to sleep once it has been, for
 //! `$NEX_HOST_SLEEP_AFTER` (default 10 minutes, `0` never), all of:
-//! - **of a CLI that can resume a conversation** (`AgentCli::resume`: Claude Code); never a
-//!   plain shell or a pipeline;
+//! - **of a CLI that can resume a conversation** (`AgentCli::resume_all`: Claude Code), with
+//!   every setting on its command line (one with a flag resuming would drop, such as one
+//!   added since, never sleeps, so it can't wake with fewer restrictions); never a plain
+//!   shell or a pipeline;
 //! - **idle**, as its status says;
 //! - **detached**: no pane on it;
 //! - **without work running**: no process it started outside its own process group (see
@@ -55,12 +57,16 @@ fn parse_after(s: &str) -> Option<Duration> {
         (i, 'h') => (&s[..i], 3600),
         _ => (s, 1),
     };
-    n.trim().parse::<u64>().ok().map(|n| Duration::from_secs(n * unit))
+    n.trim().parse::<u64>().ok()?.checked_mul(unit).map(Duration::from_secs)
 }
 
-/// Whether `a` is ever put to sleep: it runs a CLI that can resume its conversation.
+/// Whether `a` is ever put to sleep: it runs a CLI that can resume its conversation with
+/// every setting it was started with (`AgentCli::resume_all`). Its command line must be the
+/// CLI's own (not a wrapper of that kind), with no flag resuming would drop.
 fn may_sleep(a: &Agent) -> bool {
-    a.kind != proto::SHELL_KIND && a.kind != proto::PIPELINE_KIND && clis::by_kind(&a.kind).is_some_and(|c| c.resume(&a.argv, None).is_some())
+    a.kind != proto::SHELL_KIND
+        && a.kind != proto::PIPELINE_KIND
+        && clis::by_kind(&a.kind).is_some_and(|c| c.program_len(&a.argv).is_some() && c.resume_all(&a.argv, None).is_some())
 }
 
 /// Put to sleep the agents that have been quiet for `after` (zero: none). Runs on the
@@ -80,7 +86,7 @@ pub(super) fn check(state: &State, after: Duration) {
         let since = a.idle_since.load(Ordering::Relaxed);
         if since == 0 {
             a.idle_since.store(now, Ordering::Relaxed);
-        } else if now.saturating_sub(since) >= after.as_millis() as u64
+        } else if now.saturating_sub(since) >= u64::try_from(after.as_millis()).unwrap_or(u64::MAX)
             && let Some(rest) = a.rest(now)
         {
             a.doze(rest);

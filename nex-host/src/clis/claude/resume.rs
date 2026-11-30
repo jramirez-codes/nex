@@ -6,23 +6,46 @@
 use super::session::valid_id;
 
 /// Flags carried over to the resumed command, each followed by a value.
-const VALUE_FLAGS: &[&str] = &["--model", "--permission-mode", "--add-dir", "--settings", "--mcp-config", "--agent"];
+const VALUE_FLAGS: &[&str] = &[
+    "--model",
+    "--fallback-model",
+    "--permission-mode",
+    "--settings",
+    "--setting-sources",
+    "--agent",
+    "--system-prompt",
+    "--system-prompt-file",
+    "--append-system-prompt",
+    "--append-system-prompt-file",
+];
+/// Flags carried over, each followed by any number of values (up to the next flag).
+const LIST_FLAGS: &[&str] = &["--add-dir", "--mcp-config", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools"];
 /// Flags carried over that take no value.
-const BOOL_FLAGS: &[&str] = &["--dangerously-skip-permissions", "--verbose", "--ide", "--chrome"];
+const BOOL_FLAGS: &[&str] = &["--dangerously-skip-permissions", "--verbose", "--ide", "--chrome", "--strict-mcp-config"];
 /// Flags naming a conversation, each followed by its id.
 const ID_FLAGS: &[&str] = &["--resume", "-r", "--session-id"];
+/// Flags left out without a value: print mode makes a one-off of it, and the resumed
+/// conversation takes `--continue`'s place.
+const DROPPED_FLAGS: &[&str] = &["-p", "--print", "-c", "--continue"];
 
-/// `argv` rewritten to resume conversation `id` (from the running process), else the id the
-/// command line already named, else the folder's latest one. The prompt and `-p` are
-/// dropped so restoring doesn't send the first message again; a few settings carry over.
-/// `argv` must be Claude Code's.
-pub fn resume_argv(argv: &[String], id: Option<&str>) -> Vec<String> {
-    let n = crate::clis::CLAUDE.program_len(argv).unwrap_or(1).min(argv.len());
-    let mut out: Vec<String> = argv[..n].to_vec();
-    let mut kept = Vec::new();
-    let mut named = None;
-    let mut args = argv[n..].iter();
+/// A command line's arguments after the program, taken apart.
+struct Args {
+    /// The settings that carry over.
+    kept: Vec<String>,
+    /// The conversation it names.
+    named: Option<String>,
+    /// It has a flag none of the lists above knows: resuming would drop it.
+    unknown: bool,
+}
+
+fn parse(args: &[String]) -> Args {
+    let mut out = Args { kept: Vec::new(), named: None, unknown: false };
+    let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
+        // After `--`, everything is the prompt.
+        if arg == "--" {
+            break;
+        }
         let (flag, inline) = match arg.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
             _ => (arg.as_str(), None),
@@ -30,23 +53,56 @@ pub fn resume_argv(argv: &[String], id: Option<&str>) -> Vec<String> {
         if ID_FLAGS.contains(&flag) {
             let value = inline.or_else(|| args.next().cloned());
             if let Some(v) = value.filter(|v| valid_id(v)) {
-                named = Some(v);
+                out.named = Some(v);
             }
         } else if VALUE_FLAGS.contains(&flag) {
             if let Some(v) = inline.or_else(|| args.next().cloned()) {
-                kept.push(flag.to_string());
-                kept.push(v);
+                out.kept.push(flag.to_string());
+                out.kept.push(v);
+            }
+        } else if LIST_FLAGS.contains(&flag) {
+            out.kept.push(flag.to_string());
+            out.kept.extend(inline);
+            while let Some(v) = args.next_if(|a| !a.starts_with('-')) {
+                out.kept.push(v.clone());
             }
         } else if BOOL_FLAGS.contains(&flag) {
-            kept.push(flag.to_string());
+            out.kept.push(flag.to_string());
+        } else if flag.starts_with('-') && !DROPPED_FLAGS.contains(&flag) {
+            out.unknown = true;
         }
+        // Anything else is the prompt: dropped.
     }
-    match id.filter(|i| valid_id(i)).map(str::to_string).or(named) {
+    out
+}
+
+/// `argv` rewritten to resume conversation `id` (from the running process), else the id the
+/// command line already named, else the folder's latest one. The prompt and `-p` are
+/// dropped so restoring doesn't send the first message again; its settings carry over (a
+/// flag this doesn't know is dropped too: see [`resume_all`]). `argv` must be Claude Code's.
+pub fn resume_argv(argv: &[String], id: Option<&str>) -> Vec<String> {
+    resumed(argv, id).0
+}
+
+/// [`resume_argv`], but only when every setting carries over: `None` if `argv` has a flag
+/// it doesn't know (it would be dropped: a `--disallowedTools` it doesn't know of, say), or
+/// isn't Claude Code's.
+pub fn resume_all(argv: &[String], id: Option<&str>) -> Option<Vec<String>> {
+    crate::clis::CLAUDE.program_len(argv)?;
+    let (out, unknown) = resumed(argv, id);
+    (!unknown).then_some(out)
+}
+
+fn resumed(argv: &[String], id: Option<&str>) -> (Vec<String>, bool) {
+    let n = crate::clis::CLAUDE.program_len(argv).unwrap_or(1).min(argv.len());
+    let mut out: Vec<String> = argv[..n].to_vec();
+    let args = parse(&argv[n..]);
+    match id.filter(|i| valid_id(i)).map(str::to_string).or(args.named) {
         Some(id) => out.extend(["--resume".to_string(), id]),
         None => out.push("--continue".to_string()),
     }
-    out.extend(kept);
-    out
+    out.extend(args.kept);
+    (out, args.unknown)
 }
 
 #[cfg(test)]
@@ -90,5 +146,47 @@ mod tests {
         assert_eq!(resume_argv(&v(&["node", "/x/claude", "hi"]), Some(ID)), v(&["node", "/x/claude", "--resume", ID]));
         // Garbage ids are ignored.
         assert_eq!(resume_argv(&v(&["claude"]), Some("$(rm -rf ~)")), v(&["claude", "--continue"]));
+    }
+
+    #[test]
+    fn every_setting_carries_over() {
+        // As `nex-host spawn` starts one with the user's own settings: those, the task, then
+        // what lets it report back.
+        let spawned = v(&[
+            "claude",
+            "--append-system-prompt",
+            "be brief",
+            "--disallowedTools",
+            "Bash(rm:*)",
+            "WebFetch",
+            "--strict-mcp-config",
+            "<nex-message>do it</nex-message>",
+            "--allowedTools",
+            "Bash(nex-host:*)",
+        ]);
+        let want = v(&[
+            "claude",
+            "--resume",
+            ID,
+            "--append-system-prompt",
+            "be brief",
+            "--disallowedTools",
+            "Bash(rm:*)",
+            "WebFetch",
+            "--strict-mcp-config",
+            "--allowedTools",
+            "Bash(nex-host:*)",
+        ]);
+        assert_eq!(resume_all(&spawned, Some(ID)), Some(want));
+        assert_eq!(resume_all(&v(&["claude", "--disallowedTools=Bash"]), None), Some(v(&["claude", "--continue", "--disallowedTools", "Bash"])));
+        assert_eq!(resume_all(&v(&["claude", "-p", "--continue", "hi"]), None), Some(v(&["claude", "--continue"])));
+    }
+
+    #[test]
+    fn a_setting_it_would_drop_means_no_resume_at_all() {
+        assert_eq!(resume_all(&v(&["claude", "--brand-new-flag", "x"]), Some(ID)), None);
+        assert_eq!(resume_argv(&v(&["claude", "--brand-new-flag", "x"]), Some(ID)), v(&["claude", "--resume", ID]), "restoring a pane still does");
+        assert_eq!(resume_all(&v(&["my-claude-wrapper", "--model", "opus"]), Some(ID)), None, "not Claude Code's command line");
+        assert_eq!(resume_all(&v(&["claude", "--", "--not-a-flag"]), None), Some(v(&["claude", "--continue"])));
     }
 }

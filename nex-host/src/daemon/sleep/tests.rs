@@ -14,6 +14,7 @@ fn how_long_before_sleeping_is_read_leniently() {
     assert_eq!(parse_after(" 10m "), Some(Duration::from_secs(600)));
     assert_eq!(parse_after("1h"), Some(Duration::from_secs(3600)));
     assert_eq!(parse_after("soon"), None);
+    assert_eq!(parse_after(&format!("{}h", u64::MAX)), None, "too long to count");
     assert_eq!(parse_after(""), None);
 }
 
@@ -49,6 +50,7 @@ if [ -e "$FAKE_DIR/refuse-resume" ]; then
 fi
 sleep 600 &
 if [ -n "$FAKE_BACKGROUND" ]; then setsid sleep "$FAKE_BACKGROUND" </dev/null >/dev/null 2>&1 & fi
+if [ -n "$FAKE_ORPHAN" ] && [ ! -e "$FAKE_DIR/orphan" ]; then setsid sh -c 'sleep 60 & echo $! > "$FAKE_DIR/orphan"'; fi
 echo ready
 while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
 "#;
@@ -71,12 +73,22 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
 
         /// Start it as agent `id`, its environment `extra` besides what it needs.
         fn start(&self, state: &Arc<State>, id: &str, parent: Option<&str>, extra: &[(&str, &str)]) -> Arc<Agent> {
+            self.start_with(state, id, parent, extra, &[])
+        }
+
+        /// [`Fake::start`], with `flags` on its command line.
+        fn start_with(&self, state: &Arc<State>, id: &str, parent: Option<&str>, extra: &[(&str, &str)], flags: &[&str]) -> Arc<Agent> {
             let mut env = env().unwrap();
             env.push(("FAKE_DIR".into(), self.dir.to_string_lossy().into_owned()));
             env.push(("FAKE_SESSION".into(), SESSION.into()));
             env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
             let spec = Spec {
-                argv: vec![self.dir.join("claude").to_string_lossy().into_owned(), "do the thing".into()],
+                argv: [
+                    vec![self.dir.join("claude").to_string_lossy().into_owned()],
+                    flags.iter().map(|f| f.to_string()).collect(),
+                    vec!["do the thing".into()],
+                ]
+                .concat(),
                 kind: Some("claude".into()),
                 name: Some(id.into()),
                 cwd: "/".into(),
@@ -242,6 +254,42 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         for a in [codex, shell, plain] {
             assert!(!a.resting(), "{} slept", a.kind);
         }
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_command_line_resuming_would_cut_short_never_sleeps() {
+        let state = state();
+        let fake = Fake::new("flags");
+        let kept = fake.start_with(&state, "a1", None, &[], &["--disallowedTools", "Bash(rm:*)", "--verbose"]);
+        let unknown = fake.start_with(&state, "a2", None, &[], &["--brand-new-flag"]);
+        let wrapper = start_kind(&state, "a3", "wrapped", &["sleep", "30"], None, "claude");
+        assert!(may_sleep(&kept), "a denylist carries over");
+        assert!(!may_sleep(&unknown), "a flag it would drop");
+        assert!(!may_sleep(&wrapper), "not Claude Code's command line");
+        sleep_it(&state, &kept);
+        kept.wake().unwrap();
+        wait("it to run again", || fake.runs().len() == 3);
+        assert_eq!(fake.runs()[2], format!("--resume {SESSION} --disallowedTools Bash(rm:*) --verbose"));
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_terminal_held_open_from_outside_doesnt_keep_it_from_sleeping_or_waking() {
+        let state = state();
+        let fake = Fake::new("held");
+        let a = fake.start(&state, "a1", None, &[("FAKE_ORPHAN", "1")]);
+        wait("the orphan", || fake.dir.join("orphan").exists());
+        let orphan: libc::pid_t = std::fs::read_to_string(fake.dir.join("orphan")).unwrap().trim().parse().unwrap();
+        assert!(!working(a.pid()), "it isn't the agent's any more");
+        sleep_it(&state, &a);
+        assert!(!gone(orphan as u32), "its terminal is still held open");
+        a.wake().unwrap();
+        wait("it to run again", || fake.runs().len() == 2);
+        // What the first program's reader sees from now on is nobody's business.
+        unsafe { libc::kill(orphan, libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!a.exited() && !a.resting(), "the woken one runs on");
         kill_all(&state);
     }
 

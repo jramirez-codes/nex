@@ -53,8 +53,13 @@ nobody is using. Every 2 s it checks each agent, and puts one to sleep once it h
 these for `NEX_HOST_SLEEP_AFTER` (default `10m`; also `600`, `30s`, `1h`; `0` turns sleeping
 off), set where the daemon starts:
 
-- **a Claude Code agent.** Codex agents, plain shells and pipelines never sleep: only Claude
-  Code can be resumed into the same conversation.
+- **a Claude Code agent,** started as `claude` itself (not a wrapper script) with no flag
+  that resuming would drop. Every setting carries over when it wakes (`--model`,
+  `--allowedTools`, `--disallowedTools`, `--system-prompt`, `--append-system-prompt`,
+  `--mcp-config`, `--strict-mcp-config`, `--dangerously-skip-permissions` and the like): one
+  with a flag nex-host doesn't know never sleeps, so it can't wake with fewer restrictions.
+  Codex agents, plain shells and pipelines never sleep: only Claude Code can be resumed into
+  the same conversation.
 - **idle,** as its status says.
 - **detached:** no pane has been attached the whole time.
 - **not running anything.** Claude Code can say it's idle while a background Bash command, a
@@ -65,7 +70,8 @@ off), set where the daemon starts:
 
 To sleep, the daemon notes the agent's conversation id (from Claude Code's session file) and
 the command that resumes it (`claude --resume <id>` and the flags it was started with, not
-its first prompt), then ends the process (SIGTERM, then SIGKILL after 5 s). The agent stays
+its first prompt), then ends the process (SIGTERM, then SIGKILL after 5 s; it's asleep once the process has
+ended, even if something outside it still holds its terminal open). The agent stays
 listed under the same id, name, parent, role and folder, as `sleeping`: it hasn't exited, so
 `@parent`, `@children`, teams and pipelines still find it, and it still ends when its parent
 does. To clients from before sleeping existed it reads as idle.

@@ -19,6 +19,8 @@ use crate::daemon::state::State;
 
 /// How often `watch` looks for changes.
 const WATCH_TICK: Duration = Duration::from_millis(500);
+/// How many times attaching wakes an agent that went back to sleep before the pane was on it.
+const ATTACH_TRIES: usize = 3;
 /// The longest a `recv` waits.
 const RECV_MAX_MS: u64 = 3600 * 1000;
 
@@ -129,16 +131,25 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
             if agent.exited() {
                 return send(&mut stream, &Response::error("it has exited"));
             }
-            // Asleep: wake it first (its screen says so until its program draws).
-            if let Err(e) = agent.wake() {
-                return send(&mut stream, &Response::error(format!("couldn't wake it: {e}")));
-            }
             let token = state.next_token();
             let tx = crate::daemon::pty::spawn_writer(stream.try_clone()?);
+            // Asleep: wake it first (its screen says so until its program draws). It can go
+            // back to sleep before the pane is on it (nothing was attached): wake it again.
             // The reply goes out through the writer, as the agent takes the pane over.
-            if agent.attach(&tx, response_line(&Response::ok())?, token, cols, rows).is_none() {
-                let _ = tx.send(agent::Out::Bytes(response_line(&Response::error("it has exited"))?));
-                return Ok(());
+            let mut tries = 0;
+            loop {
+                if let Err(e) = agent.wake() {
+                    let _ = tx.send(agent::Out::Bytes(response_line(&Response::error(format!("couldn't wake it: {e}")))?));
+                    return Ok(());
+                }
+                if agent.attach(&tx, response_line(&Response::ok())?, token, cols, rows).is_some() {
+                    break;
+                }
+                tries += 1;
+                if agent.exited() || tries >= ATTACH_TRIES {
+                    let _ = tx.send(agent::Out::Bytes(response_line(&Response::error("it has exited"))?));
+                    return Ok(());
+                }
             }
             drop(tx);
             // Read through the buffer: a client may send keys right behind its request.

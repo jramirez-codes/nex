@@ -202,6 +202,14 @@ pub trait AgentCli: Sync {
         None
     }
 
+    /// [`resume`](AgentCli::resume), but only when nothing in `argv` but its prompt would be
+    /// lost: `None` when a setting wouldn't carry over, or `argv` doesn't run it. What
+    /// nex-host wakes a sleeping agent with, so it never wakes with fewer restrictions than it
+    /// had. `None` (the default): it can't be put to sleep.
+    fn resume_all(&self, _argv: &[String], _session_id: Option<&str>) -> Option<Vec<String>> {
+        None
+    }
+
     /// Where `nex-host skill install` puts the agents' `manual` for it, if anywhere.
     fn manual(&self, _manual: &str) -> Option<Manual> {
         None
