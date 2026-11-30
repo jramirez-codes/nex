@@ -24,9 +24,11 @@ const LIST_FLAGS: &[&str] = &["--add-dir", "--mcp-config", "--allowedTools", "--
 const BOOL_FLAGS: &[&str] = &["--dangerously-skip-permissions", "--verbose", "--ide", "--chrome", "--strict-mcp-config"];
 /// Flags naming a conversation, each followed by its id.
 const ID_FLAGS: &[&str] = &["--resume", "-r", "--session-id"];
-/// Flags left out without a value: print mode makes a one-off of it, and the resumed
-/// conversation takes `--continue`'s place.
-const DROPPED_FLAGS: &[&str] = &["-p", "--print", "-c", "--continue"];
+/// Flags left out without a value: the resumed conversation takes `--continue`'s place.
+const DROPPED_FLAGS: &[&str] = &["-c", "--continue"];
+/// Print mode: a one-off that answers its prompt and ends. Restoring a pane leaves it out;
+/// an agent running one is never put to sleep (see [`resume_all`]).
+const PRINT_FLAGS: &[&str] = &["-p", "--print"];
 
 /// A command line's arguments after the program, taken apart.
 struct Args {
@@ -36,10 +38,12 @@ struct Args {
     named: Option<String>,
     /// It has a flag none of the lists above knows: resuming would drop it.
     unknown: bool,
+    /// It runs in print mode.
+    print: bool,
 }
 
 fn parse(args: &[String]) -> Args {
-    let mut out = Args { kept: Vec::new(), named: None, unknown: false };
+    let mut out = Args { kept: Vec::new(), named: None, unknown: false, print: false };
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         // After `--`, everything is the prompt.
@@ -51,7 +55,8 @@ fn parse(args: &[String]) -> Args {
             _ => (arg.as_str(), None),
         };
         if ID_FLAGS.contains(&flag) {
-            let value = inline.or_else(|| args.next().cloned());
+            // Its value is optional (`-r` alone picks one): a flag after it is a flag.
+            let value = inline.or_else(|| args.next_if(|a| !a.starts_with('-')).cloned());
             if let Some(v) = value.filter(|v| valid_id(v)) {
                 out.named = Some(v);
             }
@@ -68,6 +73,8 @@ fn parse(args: &[String]) -> Args {
             }
         } else if BOOL_FLAGS.contains(&flag) {
             out.kept.push(flag.to_string());
+        } else if PRINT_FLAGS.contains(&flag) {
+            out.print = true;
         } else if flag.starts_with('-') && !DROPPED_FLAGS.contains(&flag) {
             out.unknown = true;
         }
@@ -84,15 +91,18 @@ pub fn resume_argv(argv: &[String], id: Option<&str>) -> Vec<String> {
     resumed(argv, id).0
 }
 
-/// [`resume_argv`], but only when every setting carries over: `None` if `argv` has a flag
-/// it doesn't know (it would be dropped: a `--disallowedTools` it doesn't know of, say), or
-/// isn't Claude Code's.
+/// [`resume_argv`], but only when every setting carries over and it's a conversation to go
+/// back to: `None` if `argv` has a flag it doesn't know (it would be dropped: a
+/// `--disallowedTools` it doesn't know of, say), runs in print mode (`-p`: a one-off, which
+/// ending would cut short), or isn't Claude Code's.
 pub fn resume_all(argv: &[String], id: Option<&str>) -> Option<Vec<String>> {
     crate::clis::CLAUDE.program_len(argv)?;
-    let (out, unknown) = resumed(argv, id);
-    (!unknown).then_some(out)
+    let (out, cut) = resumed(argv, id);
+    (!cut).then_some(out)
 }
 
+/// The resumed command line, and whether it loses more than the prompt (a flag it doesn't
+/// know, or print mode).
 fn resumed(argv: &[String], id: Option<&str>) -> (Vec<String>, bool) {
     let n = crate::clis::CLAUDE.program_len(argv).unwrap_or(1).min(argv.len());
     let mut out: Vec<String> = argv[..n].to_vec();
@@ -102,7 +112,7 @@ fn resumed(argv: &[String], id: Option<&str>) -> (Vec<String>, bool) {
         None => out.push("--continue".to_string()),
     }
     out.extend(args.kept);
-    (out, args.unknown)
+    (out, args.unknown || args.print)
 }
 
 #[cfg(test)]
@@ -179,7 +189,13 @@ mod tests {
         ]);
         assert_eq!(resume_all(&spawned, Some(ID)), Some(want));
         assert_eq!(resume_all(&v(&["claude", "--disallowedTools=Bash"]), None), Some(v(&["claude", "--continue", "--disallowedTools", "Bash"])));
-        assert_eq!(resume_all(&v(&["claude", "-p", "--continue", "hi"]), None), Some(v(&["claude", "--continue"])));
+        assert_eq!(resume_all(&v(&["claude", "--continue", "hi"]), None), Some(v(&["claude", "--continue"])));
+        // `-r`'s id is optional: the flag after it is still one.
+        assert_eq!(
+            resume_all(&v(&["claude", "-r", "--disallowedTools", "X"]), Some(ID)),
+            Some(v(&["claude", "--resume", ID, "--disallowedTools", "X"]))
+        );
+        assert_eq!(resume_all(&v(&["claude", "-r", "--brand-new-flag"]), Some(ID)), None);
     }
 
     #[test]
@@ -188,5 +204,9 @@ mod tests {
         assert_eq!(resume_argv(&v(&["claude", "--brand-new-flag", "x"]), Some(ID)), v(&["claude", "--resume", ID]), "restoring a pane still does");
         assert_eq!(resume_all(&v(&["my-claude-wrapper", "--model", "opus"]), Some(ID)), None, "not Claude Code's command line");
         assert_eq!(resume_all(&v(&["claude", "--", "--not-a-flag"]), None), Some(v(&["claude", "--continue"])));
+        // Print mode answers one prompt and ends: never cut short to sleep.
+        assert_eq!(resume_all(&v(&["claude", "-p", "fix it"]), Some(ID)), None);
+        assert_eq!(resume_all(&v(&["claude", "--print", "fix it"]), Some(ID)), None);
+        assert_eq!(resume_argv(&v(&["claude", "-p", "fix it"]), Some(ID)), v(&["claude", "--resume", ID]), "restoring a pane drops it");
     }
 }

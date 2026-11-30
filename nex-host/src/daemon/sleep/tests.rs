@@ -48,6 +48,9 @@ printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$sta
 if [ -e "$FAKE_DIR/refuse-resume" ]; then
   case " $* " in *" --resume "*) exit 1;; esac
 fi
+if [ -e "$FAKE_DIR/refuse-wake" ]; then
+  case " $* " in *" --resume "*|*" --continue "*) echo "no conversation found"; exit 1;; esac
+fi
 sleep 600 &
 if [ -n "$FAKE_BACKGROUND" ]; then setsid sleep "$FAKE_BACKGROUND" </dev/null >/dev/null 2>&1 & fi
 if [ -n "$FAKE_ORPHAN" ] && [ ! -e "$FAKE_DIR/orphan" ]; then setsid sh -c 'sleep 60 & echo $! > "$FAKE_DIR/orphan"'; fi
@@ -264,6 +267,9 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         let kept = fake.start_with(&state, "a1", None, &[], &["--disallowedTools", "Bash(rm:*)", "--verbose"]);
         let unknown = fake.start_with(&state, "a2", None, &[], &["--brand-new-flag"]);
         let wrapper = start_kind(&state, "a3", "wrapped", &["sleep", "30"], None, "claude");
+        let printing = Fake::new("flags-print");
+        let print = printing.start_with(&state, "a4", None, &[], &["-p"]);
+        assert!(!may_sleep(&print), "print mode: a one-off, never cut short");
         assert!(may_sleep(&kept), "a denylist carries over");
         assert!(!may_sleep(&unknown), "a flag it would drop");
         assert!(!may_sleep(&wrapper), "not Claude Code's command line");
@@ -290,6 +296,61 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         unsafe { libc::kill(orphan, libc::SIGKILL) };
         std::thread::sleep(Duration::from_millis(300));
         assert!(!a.exited() && !a.resting(), "the woken one runs on");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn killed_while_going_to_sleep_with_its_terminal_held_open_it_ends() {
+        let state = state();
+        let fake = Fake::new("killed-dozing");
+        let a = fake.start(&state, "a1", None, &[("FAKE_ORPHAN", "1")]);
+        wait("the orphan", || fake.dir.join("orphan").exists());
+        let orphan: libc::pid_t = std::fs::read_to_string(fake.dir.join("orphan")).unwrap().trim().parse().unwrap();
+        assert!(a.doze(a.rest(now_ms()).unwrap()));
+        a.kill();
+        wait("it to end and be forgotten", || a.exited() && state.get("a1").is_none());
+        unsafe { libc::kill(orphan, libc::SIGKILL) };
+    }
+
+    #[test]
+    fn a_wake_that_fails_is_reported_with_the_screen_from_before() {
+        let state = state();
+        let fake = Fake::new("failed-wake");
+        let a = fake.start(&state, "a1", None, &[]);
+        sleep_it(&state, &a);
+        std::fs::write(fake.dir.join("refuse-wake"), "").unwrap();
+        a.wake().unwrap();
+        wait("it to give up", || a.exited());
+        assert_eq!(fake.runs().len(), 3, "resumed, then continued");
+        let words = a.last_words(15);
+        assert!(words.contains("ready") && !words.contains("waking"), "{words}");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn messages_wait_for_a_woken_agent_only_until_it_is_first_idle() {
+        let state = state();
+        let fake = Fake::new("settling");
+        let a = fake.start(&state, "a1", None, &[]);
+        sleep_it(&state, &a);
+        a.wake().unwrap();
+        let now = now_ms();
+        assert!(a.settling(Status::Working, now), "just woken and busy: messages wait");
+        assert!(!a.settling(Status::Idle, now));
+        assert!(!a.settling(Status::Working, now), "once idle, a busy spell later doesn't hold them");
+        a.waking.store(true, Ordering::Relaxed);
+        assert!(!a.settling(Status::Working, now + 61_000), "nor for long after waking");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_message_typed_in_starts_its_idle_time_over() {
+        let state = state();
+        let fake = Fake::new("typed");
+        let a = fake.start(&state, "a1", None, &[]);
+        a.idle_since.store(1, Ordering::Relaxed);
+        a.type_in("hello".into()).unwrap();
+        assert_eq!(a.idle_since.load(Ordering::Relaxed), 0);
         kill_all(&state);
     }
 

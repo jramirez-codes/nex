@@ -57,7 +57,8 @@ off), set where the daemon starts:
   that resuming would drop. Every setting carries over when it wakes (`--model`,
   `--allowedTools`, `--disallowedTools`, `--system-prompt`, `--append-system-prompt`,
   `--mcp-config`, `--strict-mcp-config`, `--dangerously-skip-permissions` and the like): one
-  with a flag nex-host doesn't know never sleeps, so it can't wake with fewer restrictions.
+  with a flag nex-host doesn't know never sleeps, so it can't wake with fewer restrictions,
+  and neither does one in print mode (`-p`), which ending would cut short.
   Codex agents, plain shells and pipelines never sleep: only Claude Code can be resumed into
   the same conversation.
 - **idle,** as its status says.
@@ -80,8 +81,8 @@ It wakes when it's wanted:
 
 - **attaching a pane** (from the Agents pane or `nex-host attach`) restarts it in a new pty with
   the same environment (`NEX_AGENT_ID` and the rest), showing `waking…` until it draws;
-- **a message for it** wakes it, waits until it's idle and ready, then types the message in as
-  usual.
+- **a message for it** wakes it, waits until it's idle and ready (for up to a minute after
+  it started), then types the message in as usual.
 
 `nex-host read` shows its last screen without waking it. If resuming fails (the process ends
 within 5 s), it's tried once more with `claude --continue` (the folder's latest conversation);

@@ -105,6 +105,10 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
                 state.queue(&agent.id, rendered);
                 rouse(&agent);
             }
+            Err(rendered) if just_woke(&agent) => {
+                notes.push(format!("{to_name} has just woken: it gets this once it's ready."));
+                state.queue(&agent.id, rendered);
+            }
             Err(rendered) => {
                 notes.push(format!(
                     "{to_name} is waiting for the user to answer something: it gets this as soon as it's free (--force to type it in now)."
@@ -126,12 +130,13 @@ fn can_take(a: &Agent) -> bool {
     // it has drawn one and stopped, so a slow start can't have the message answer it unseen.
     let dialogs = nex_host::clis::by_kind(&s.kind).is_some_and(|c| !c.dialog_marks().is_empty());
     let settled = !dialogs || (s.last_output != 0 && now.saturating_sub(s.last_output) >= SETTLE_MS);
-    let woken = !a.waking.load(std::sync::atomic::Ordering::Relaxed) || s.status == Status::Idle;
-    let ready = now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && woken;
-    if ready {
-        a.waking.store(false, std::sync::atomic::Ordering::Relaxed);
-    }
-    ready
+    now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(s.status, now)
+}
+
+/// Whether `a` holds messages back because it has just woken (see `Agent::settling`).
+fn just_woke(a: &Agent) -> bool {
+    let now = now_ms();
+    a.settling(a.session(now).status, now)
 }
 
 /// Type in the messages that were waiting whose recipients can take them now, waking the

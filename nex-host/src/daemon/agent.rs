@@ -37,6 +37,10 @@ const HISTORY: usize = 10_000;
 const KILL_GRACE: Duration = Duration::from_secs(3);
 /// How long going to sleep waits after SIGTERM before SIGKILL.
 const SLEEP_GRACE: Duration = Duration::from_secs(5);
+/// How many lines of its screen from before it woke are kept (see [`Agent::last_words`]).
+const BEFORE_WAKE_LINES: usize = 40;
+/// How long after waking messages wait for it to get back to idle, at most.
+const WAKE_SETTLE: Duration = Duration::from_secs(60);
 /// How long after SIGKILL a program that went to sleep is looked for once more.
 const DOZE_REAP: Duration = Duration::from_secs(1);
 /// A woken program that ends sooner than this didn't resume (no such conversation, …).
@@ -108,6 +112,10 @@ struct Inner {
     client: Option<Client>,
     exit: Option<i32>,
     phase: Phase,
+    /// Its screen as it was before it last woke, and whether waking failed (it ended at once
+    /// and has exited): then that's the screen its end is reported with, not `waking…`.
+    before_wake: Option<String>,
+    failed_wake: bool,
     /// Which of its programs runs now, counted from 0: the thread reading an earlier one's
     /// pty (one whose terminal something outside it still holds open) is ignored.
     run: u64,
@@ -256,6 +264,8 @@ impl Agent {
                 client: None,
                 exit: None,
                 phase: Phase::Awake,
+                before_wake: None,
+                failed_wake: false,
                 run: 0,
                 wake: None,
             }),
@@ -388,14 +398,22 @@ impl Agent {
                 }
                 None => log(&format!("{} ({}) couldn't be woken (code {code}): it has exited", self.name, self.id)),
             }
+            inner.failed_wake = true;
         }
+        self.finish(&mut inner, code);
+        true
+    }
+
+    /// Its program has ended for good, with `code`: tell the attached pane. (`on_end` is the
+    /// caller's to run, with the lock let go.)
+    fn finish(&self, inner: &mut Inner, code: i32) {
+        inner.phase = Phase::Awake;
         inner.exit = Some(code);
         if let Some(c) = inner.client.take() {
             let _ = c.tx.send(Out::Close(format!("[{} exited{}]", self.kind, if code == 0 { String::new() } else { format!(" with code {code}") })));
         }
         self.attached.store(false, Ordering::Relaxed);
         self.ended_at.store(now_ms(), Ordering::Relaxed);
-        true
     }
 
     /// Its program, asked to end so it can sleep, has: it's asleep.
@@ -458,10 +476,19 @@ impl Agent {
             // its output never ends: once the program itself has, it's asleep regardless.
             std::thread::sleep(DOZE_REAP);
             let mut inner = me.inner.locked();
-            if dozing(&inner) && inner.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_)))) {
-                inner.child = None;
-                // The thread still reading that pty is ignored from now on.
-                inner.run += 1;
+            if !dozing(&inner) {
+                return;
+            }
+            let Some(Ok(Some(status))) = inner.child.as_mut().map(|c| c.try_wait()) else { return };
+            inner.child = None;
+            // The thread still reading that pty is ignored from now on.
+            inner.run += 1;
+            // Killed meanwhile: it has ended, not gone to sleep.
+            if me.killed.load(Ordering::Relaxed) {
+                me.finish(&mut inner, status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
+                drop(inner);
+                (me.on_end)(&me);
+            } else {
                 me.fall_asleep(&mut inner, " (its terminal is still held open)");
             }
         });
@@ -491,6 +518,9 @@ impl Agent {
             };
             log(&format!("{} ({}) waking: {}", self.name, self.id, rest.argv.join(" ")));
             inner.phase = Phase::Awake;
+            // What it showed before, for a report that it couldn't be woken.
+            inner.before_wake = Some(screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
+            inner.failed_wake = false;
             let Screen { term, parser, .. } = &mut inner.screen;
             parser.advance(term, WAKING);
             self.idle_since.store(0, Ordering::Relaxed);
@@ -511,8 +541,8 @@ impl Agent {
                 }
             }
             // Nothing would start: it has exited.
-            inner.exit = Some(-1);
-            self.ended_at.store(now_ms(), Ordering::Relaxed);
+            inner.failed_wake = true;
+            self.finish(&mut inner, -1);
             drop(inner);
             (self.on_end)(self);
             return Err(failed.unwrap_or_else(|| io::Error::other("it couldn't be started")));
@@ -562,6 +592,7 @@ impl Agent {
         }
         let _ = (&*self.pty()).write_all(bytes);
         self.last_input.store(now_ms(), Ordering::Relaxed);
+        self.idle_since.store(0, Ordering::Relaxed);
     }
 
     /// Type `text` in as a message, whoever is attached (it's queued behind any before it).
@@ -581,39 +612,41 @@ impl Agent {
             return Err(e.0);
         }
         self.last_message.store(now_ms(), Ordering::Relaxed);
+        // A message answered quickly mustn't leave it counted idle from before.
+        self.idle_since.store(0, Ordering::Relaxed);
         Ok(())
     }
 
     /// Its last `lines` lines (scrollback included) as plain text, wrapped lines joined and
     /// trailing blank lines left off.
     pub fn text(&self, lines: usize) -> String {
+        screen_text(&self.inner.locked().screen.term, lines)
+    }
+
+    /// What its end is reported with: its last `lines` lines, or, when it ended because it
+    /// couldn't be woken, those from before it woke.
+    pub fn last_words(&self, lines: usize) -> String {
         let inner = self.inner.locked();
-        let grid = inner.screen.term.grid();
-        let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
-        let mut out: Vec<String> = Vec::new();
-        let mut joining = false;
-        for line in -history..screen {
-            let row = &grid[Line(line)];
-            let mut s = String::new();
-            for c in 0..cols {
-                let cell = &row[Column(c)];
-                if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                    s.push(cell.c);
-                }
+        match (&inner.before_wake, inner.failed_wake) {
+            (Some(before), true) => {
+                let all: Vec<&str> = before.lines().collect();
+                all[all.len().saturating_sub(lines)..].join("\n")
             }
-            let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-            let s = if wraps { s } else { s.trim_end().to_string() };
-            match out.last_mut() {
-                Some(last) if joining => last.push_str(&s),
-                _ => out.push(s),
-            }
-            joining = wraps;
+            _ => screen_text(&inner.screen.term, lines),
         }
-        while out.last().is_some_and(|l| l.trim().is_empty()) {
-            out.pop();
+    }
+
+    /// Whether messages wait because it has just woken: until it's back to idle (`status`
+    /// at `now`), for up to [`WAKE_SETTLE`] after it started.
+    pub fn settling(&self, status: Status, now: u64) -> bool {
+        if !self.waking.load(Ordering::Relaxed) {
+            return false;
         }
-        let from = out.len().saturating_sub(lines);
-        out[from..].join("\n")
+        if status == Status::Idle || now.saturating_sub(self.launched()) >= WAKE_SETTLE.as_millis() as u64 {
+            self.waking.store(false, Ordering::Relaxed);
+            return false;
+        }
+        true
     }
 
     pub fn resize(&self, token: u64, cols: u16, rows: u16) {
@@ -729,6 +762,37 @@ impl Agent {
         }
         s
     }
+}
+
+/// The last `lines` lines of `term` (scrollback included) as plain text, wrapped lines joined
+/// and trailing blank lines left off.
+fn screen_text(term: &Term<Listener>, lines: usize) -> String {
+    let grid = term.grid();
+    let (history, screen, cols) = (grid.history_size() as i32, grid.screen_lines() as i32, grid.columns());
+    let mut out: Vec<String> = Vec::new();
+    let mut joining = false;
+    for line in -history..screen {
+        let row = &grid[Line(line)];
+        let mut s = String::new();
+        for c in 0..cols {
+            let cell = &row[Column(c)];
+            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                s.push(cell.c);
+            }
+        }
+        let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let s = if wraps { s } else { s.trim_end().to_string() };
+        match out.last_mut() {
+            Some(last) if joining => last.push_str(&s),
+            _ => out.push(s),
+        }
+        joining = wraps;
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let from = out.len().saturating_sub(lines);
+    out[from..].join("\n")
 }
 
 /// `argv` (a resumed command line) with the conversation it names swapped for `--continue`
