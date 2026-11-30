@@ -11,6 +11,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use nex_host::clis::{self, Cli};
@@ -25,44 +26,58 @@ pub const MISSING: &str = "nex-context isn't installed (no `nex-context` on PATH
 /// The `PATH` an agent started with `env` runs with: its `PATH` when `env` has one, else
 /// this process's.
 pub fn path_of(env: Option<&[(String, String)]>) -> OsString {
-    let _ = env;
-    unimplemented!("part 1")
+    env.and_then(|env| env.iter().find(|(k, _)| k == "PATH"))
+        .map(|(_, v)| OsString::from(v))
+        .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default())
 }
 
 /// The first executable file named [`SERVER`] in the folders of `path` (a `PATH` value),
 /// as an absolute path. `None` when there is none.
 pub fn find(path: &OsStr) -> Option<PathBuf> {
-    let _ = path;
-    unimplemented!("part 1")
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(SERVER))
+        .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
 /// Claude Code's MCP config naming nex-context at `bin`:
 /// `{"mcpServers":{"nex-context":{"type":"stdio","command":"<bin>","args":["serve"]}}}`.
 pub fn claude_config(bin: &Path) -> serde_json::Value {
-    let _ = bin;
-    unimplemented!("part 1")
+    serde_json::json!({
+        "mcpServers": {SERVER: {"type": "stdio", "command": bin.to_string_lossy(), "args": ["serve"]}}
+    })
 }
 
 /// Write [`claude_config`] for `bin` to `file` (creating its folder; replaced whole, through
 /// a temporary file beside it and a rename).
 pub fn write_claude_config(file: &Path, bin: &Path) -> io::Result<()> {
-    let _ = (file, bin);
-    unimplemented!("part 1")
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = file.with_file_name(name);
+    let text = serde_json::to_string_pretty(&claude_config(bin))?;
+    std::fs::write(&temp, text + "\n")?;
+    std::fs::rename(&temp, file)
 }
 
 /// What Claude Code's command line gets: `--mcp-config <file>`, and when `allow`,
 /// `--allowedTools mcp__nex-context` so its tools don't stop at a permission prompt.
 pub fn claude_args(file: &Path, allow: bool) -> Vec<String> {
-    let _ = (file, allow);
-    unimplemented!("part 1")
+    let mut args = vec!["--mcp-config".to_string(), file.to_string_lossy().into_owned()];
+    if allow {
+        args.extend(["--allowedTools".to_string(), format!("mcp__{SERVER}")]);
+    }
+    args
 }
 
 /// What Codex's command line gets: `-c mcp_servers.nex-context.command="<bin>"` and
 /// `-c mcp_servers.nex-context.args=["serve"]` (each `-c` and its value two words; the
 /// path a TOML string).
 pub fn codex_args(bin: &Path) -> Vec<String> {
-    let _ = bin;
-    unimplemented!("part 1")
+    let command = serde_json::to_string(&*bin.to_string_lossy()).unwrap();
+    vec!["-c".to_string(), format!("mcp_servers.{SERVER}.command={command}"), "-c".to_string(), format!("mcp_servers.{SERVER}.args=[\"serve\"]")]
 }
 
 /// `argv` (a command line `cli` runs) with nex-context's arguments added, for nex-context at
@@ -71,8 +86,21 @@ pub fn codex_args(bin: &Path) -> Vec<String> {
 /// after the program (before any subcommand). Unchanged when it already has them (a
 /// restored pane's command line), or `cli` is neither.
 pub fn add_args(cli: Cli, argv: &mut Vec<String>, bin: &Path, file: &Path, allow: bool) {
-    let _ = (cli, argv, bin, file, allow, clis::CLAUDE);
-    unimplemented!("part 1")
+    let Some(n) = cli.program_len(argv) else { return };
+    if cli == clis::CLAUDE {
+        let name = file.to_string_lossy();
+        if argv.iter().any(|a| *a == name) {
+            return;
+        }
+        let at = argv[n..].iter().position(|a| a == "--").map_or(argv.len(), |i| n + i);
+        argv.splice(at..at, claude_args(file, allow));
+    } else if cli == clis::CODEX {
+        let ours = format!("mcp_servers.{SERVER}.");
+        if argv.iter().any(|a| a.starts_with(&ours)) {
+            return;
+        }
+        argv.splice(n..n, codex_args(bin));
+    }
 }
 
 /// For the daemon starting `argv` with `env`: when it runs Claude Code or Codex
@@ -80,8 +108,20 @@ pub fn add_args(cli: Cli, argv: &mut Vec<String>, bin: &Path, file: &Path, allow
 /// [`paths::context_mcp_config`] and [`add_args`]. Anything going wrong leaves `argv` as it
 /// was, and is returned for the log.
 pub fn wire(argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: bool) -> io::Result<()> {
-    // Stub until part 1: changes nothing.
-    let _ = (argv, env, allow, paths::context_mcp_config());
+    wire_with(paths::context_mcp_config(), argv, env, allow)
+}
+
+/// [`wire`], with Claude Code's config at `file` (`None`: there's nowhere to put it).
+fn wire_with(file: Option<PathBuf>, argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: bool) -> io::Result<()> {
+    let Some(cli) = clis::detect(argv) else { return Ok(()) };
+    let Some(bin) = find(&path_of(env)) else { return Ok(()) };
+    if cli == clis::CLAUDE {
+        let file = file.ok_or_else(|| io::Error::other("no home folder for nex-host's state"))?;
+        write_claude_config(&file, &bin)?;
+        add_args(cli, argv, &bin, &file, allow);
+    } else {
+        add_args(cli, argv, &bin, Path::new(""), allow);
+    }
     Ok(())
 }
 
@@ -89,6 +129,216 @@ pub fn wire(argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: boo
 /// its output straight to this terminal, and return its exit code. [`MISSING`] as an error
 /// (kind `NotFound`) when it isn't there.
 pub fn savings(args: &[String], path: &OsStr) -> io::Result<i32> {
-    let _ = (args, path);
-    unimplemented!("part 1")
+    let bin = find(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, MISSING))?;
+    let status = std::process::Command::new(bin).arg("savings").args(args).status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nex-context-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn fake_bin(dir: &Path, script: &str) -> PathBuf {
+        let bin = dir.join(SERVER);
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    fn env_with(path: &Path) -> Vec<(String, String)> {
+        vec![("PATH".into(), path.to_str().unwrap().into())]
+    }
+
+    #[test]
+    fn finds_an_executable_nex_context_on_path() {
+        let d = tmp("finds");
+        let (a, b) = (d.join("a"), d.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let in_a = fake_bin(&a, "#!/bin/sh\n");
+        assert_eq!(find(a.as_os_str()), Some(in_a.clone()));
+        let both = std::env::join_paths([&b, &a]).unwrap();
+        assert_eq!(find(&both), Some(in_a));
+        let in_b = fake_bin(&b, "#!/bin/sh\n");
+        assert_eq!(find(&both), Some(in_b));
+    }
+
+    #[test]
+    fn no_nex_context_means_none() {
+        assert_eq!(find(OsStr::new("")), None);
+
+        let d = tmp("none");
+        let plain = d.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join(SERVER), "").unwrap();
+        std::fs::set_permissions(plain.join(SERVER), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(find(plain.as_os_str()), None);
+
+        let folder = d.join("folder");
+        std::fs::create_dir_all(folder.join(SERVER)).unwrap();
+        assert_eq!(find(folder.as_os_str()), None);
+
+        // Relative entries are ignored, whatever the current folder holds.
+        assert_eq!(find(OsStr::new(".")), None);
+    }
+
+    #[test]
+    fn path_of_takes_the_envs_path() {
+        let env = [("PATH".to_string(), "/x:/y".to_string())];
+        assert_eq!(path_of(Some(&env)), OsString::from("/x:/y"));
+        let ours = std::env::var_os("PATH").unwrap_or_default();
+        let other = [("HOME".to_string(), "/h".to_string())];
+        assert_eq!(path_of(Some(&other)), ours);
+        assert_eq!(path_of(None), ours);
+    }
+
+    #[test]
+    fn claude_config_names_the_server() {
+        assert_eq!(
+            claude_config(Path::new("/opt/bin/nex-context")),
+            json!({"mcpServers": {"nex-context": {
+                "type": "stdio", "command": "/opt/bin/nex-context", "args": ["serve"]
+            }}})
+        );
+    }
+
+    #[test]
+    fn writes_the_claude_config_whole() {
+        let dir = tmp("writes").join("sub/dir");
+        let file = dir.join("cfg.json");
+        for bin in ["/one/nex-context", "/two/nex-context"] {
+            let bin = Path::new(bin);
+            write_claude_config(&file, bin).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), claude_config(bin));
+        }
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, [OsString::from("cfg.json")]);
+    }
+
+    #[test]
+    fn claude_args_with_and_without_allow() {
+        let file = Path::new("/s/cfg.json");
+        assert_eq!(claude_args(file, false), v(&["--mcp-config", "/s/cfg.json"]));
+        assert_eq!(claude_args(file, true), v(&["--mcp-config", "/s/cfg.json", "--allowedTools", "mcp__nex-context"]));
+    }
+
+    #[test]
+    fn codex_args_are_config_overrides() {
+        assert_eq!(
+            codex_args(Path::new("/usr/bin/nex-context")),
+            v(&["-c", "mcp_servers.nex-context.command=\"/usr/bin/nex-context\"", "-c", "mcp_servers.nex-context.args=[\"serve\"]",])
+        );
+        assert_eq!(codex_args(Path::new("/a\"b/nex-context"))[1], "mcp_servers.nex-context.command=\"/a\\\"b/nex-context\"");
+    }
+
+    #[test]
+    fn claude_gets_its_args_at_the_end_or_before_dashdash() {
+        let bin = Path::new("/b/nex-context");
+        let file = Path::new("/s/cfg.json");
+        let add = |words: &[&str], allow| {
+            let mut argv = v(words);
+            add_args(clis::CLAUDE, &mut argv, bin, file, allow);
+            let once = argv.clone();
+            add_args(clis::CLAUDE, &mut argv, bin, file, allow);
+            assert_eq!(argv, once);
+            argv
+        };
+        assert_eq!(
+            add(&["claude", "--model", "sonnet", "task text"], false),
+            v(&["claude", "--model", "sonnet", "task text", "--mcp-config", "/s/cfg.json"])
+        );
+        assert_eq!(add(&["claude", "-p", "--", "hi"], false), v(&["claude", "-p", "--mcp-config", "/s/cfg.json", "--", "hi"]));
+        assert_eq!(
+            add(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi"], false),
+            v(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi", "--mcp-config", "/s/cfg.json"])
+        );
+        assert_eq!(add(&["claude", "hi"], true), v(&["claude", "hi", "--mcp-config", "/s/cfg.json", "--allowedTools", "mcp__nex-context"]));
+    }
+
+    #[test]
+    fn codex_gets_its_args_after_the_program() {
+        let bin = Path::new("/b/nex-context");
+        let mut argv = v(&["codex", "exec", "fix it"]);
+        add_args(clis::CODEX, &mut argv, bin, Path::new(""), false);
+        let mut want = v(&["codex"]);
+        want.extend(codex_args(bin));
+        want.extend(v(&["exec", "fix it"]));
+        assert_eq!(argv, want);
+        add_args(clis::CODEX, &mut argv, bin, Path::new(""), false);
+        assert_eq!(argv, want);
+    }
+
+    #[test]
+    fn other_programs_are_left_alone() {
+        for (cli, words) in [(clis::CLAUDE, ["sleep", "30"]), (clis::CODEX, ["claude", "x"])] {
+            let mut argv = v(&words);
+            add_args(cli, &mut argv, Path::new("/b/nex-context"), Path::new("/s/cfg.json"), true);
+            assert_eq!(argv, v(&words));
+        }
+    }
+
+    #[test]
+    fn wire_on_and_off() {
+        let d = tmp("wire");
+        let (full, empty) = (d.join("full"), d.join("empty"));
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        let bin = fake_bin(&full, "#!/bin/sh\n");
+        let (on, off) = (env_with(&full), env_with(&empty));
+        let file = d.join("cfg.json");
+
+        let mut argv = v(&["claude", "hi"]);
+        wire_with(Some(file.clone()), &mut argv, Some(&off), false).unwrap();
+        assert_eq!(argv, v(&["claude", "hi"]));
+        assert!(!file.exists());
+
+        wire_with(Some(file.clone()), &mut argv, Some(&on), false).unwrap();
+        assert!(argv.ends_with(&v(&["--mcp-config", file.to_str().unwrap()])));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), claude_config(&bin));
+
+        let mut argv = v(&["codex", "hi"]);
+        wire_with(Some(file.clone()), &mut argv, Some(&on), false).unwrap();
+        let mut want = v(&["codex"]);
+        want.extend(codex_args(&bin));
+        want.push("hi".into());
+        assert_eq!(argv, want);
+
+        let mut argv = v(&["sleep", "30"]);
+        wire_with(Some(file), &mut argv, Some(&on), false).unwrap();
+        assert_eq!(argv, v(&["sleep", "30"]));
+
+        let mut argv = v(&["claude", "hi"]);
+        assert!(wire_with(None, &mut argv, Some(&on), false).is_err());
+        assert_eq!(argv, v(&["claude", "hi"]));
+    }
+
+    #[test]
+    fn savings_runs_nex_context_savings() {
+        let d = tmp("savings");
+        fake_bin(&d, "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args\"\nexit 3\n");
+        assert_eq!(savings(&["--json".into()], d.as_os_str()).unwrap(), 3);
+        assert_eq!(std::fs::read_to_string(d.join("args")).unwrap(), "savings --json\n");
+    }
+
+    #[test]
+    fn savings_without_nex_context_is_a_clear_error() {
+        let d = tmp("missing");
+        let err = savings(&[], d.as_os_str()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(err.to_string(), MISSING);
+    }
 }
