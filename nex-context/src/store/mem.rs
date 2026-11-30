@@ -95,6 +95,12 @@ impl MemIndex {
         self.snap.edges_stale
     }
 
+    /// Whether the Go modules of the repository at `root` differ from those the edges were
+    /// resolved with (a go.mod was added, removed or edited).
+    pub fn go_modules_changed(&self, root: &Path) -> bool {
+        go_modules_of(&self.snap, root) != self.snap.go_modules
+    }
+
     pub fn file_records(&self) -> HashMap<String, FileRecord> {
         self.snap.files.iter().map(|f| (f.path.clone(), f.clone())).collect()
     }
@@ -201,13 +207,19 @@ pub fn apply_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String])
     snap.generation += 1;
 }
 
-/// `Store::apply_and_resolve` on a snapshot: [`apply_to`], then the edges resolved again (only
-/// those the change can affect, unless they were stale) and marked current.
-pub fn apply_and_resolve_to(root: &Path, snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
-    let changes = changes_of(snap, upserts, removals);
+/// `Store::apply_and_resolve` on a snapshot of the repository at `root`: [`apply_to`], then the
+/// edges resolved again (only those the change can affect, unless they were stale or the Go
+/// modules changed) and marked current.
+pub fn apply_and_resolve_to(snap: &mut Snapshot, root: &Path, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
+    let mut changes = changes_of(snap, upserts, removals);
     apply_to(snap, upserts, removals);
+    changes.go_modules = go_modules_of(snap, root);
+    if changes.go_modules != snap.go_modules {
+        changes.full = true;
+        snap.go_modules = changes.go_modules.clone();
+    }
     let old = std::mem::take(&mut snap.edges);
-    snap.edges = resolve::resolve_changed(Some(root), &snap.nodes, &snap.refs, old, &changes, langs);
+    snap.edges = resolve::resolve_changed(&snap.nodes, &snap.refs, old, &changes, langs);
     snap.edges_stale = false;
 }
 
@@ -235,7 +247,13 @@ fn changes_of(snap: &Snapshot, upserts: &[FileIndex], removals: &[String]) -> Ch
         after.extend(upsert.refs.iter().map(|r| r.file.as_str()));
     }
     let full = snap.edges_stale || before != after;
-    Changes { full, files, names }
+    Changes { full, files, names, go_modules: Vec::new() }
+}
+
+/// The Go modules of the repository at `root` as `snap`'s files see them now (go.mod files are
+/// read from disk).
+pub fn go_modules_of(snap: &Snapshot, root: &Path) -> Vec<(String, String)> {
+    resolve::go_modules(root, snap.nodes.iter().map(|n| n.file.as_str()).chain(snap.refs.iter().map(|r| r.file.as_str())))
 }
 
 /// `Store::replace_edges` on a snapshot: replace every edge with `edges` and clear

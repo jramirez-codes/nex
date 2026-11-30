@@ -360,6 +360,7 @@ pub(crate) mod tests {
         };
         for (method, params) in [
             ("tools/call", json!({"name": "failing"})),
+            ("tools/call", json!({"name": "unavailable"})),
             ("tools/call", json!({"name": "nope"})),
             ("initialize", json!({})),
             ("ping", Value::Null),

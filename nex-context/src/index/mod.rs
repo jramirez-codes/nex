@@ -146,7 +146,7 @@ fn finish(
     scanned: usize,
     start: Instant,
 ) -> Result<IndexStats> {
-    if !upserts.is_empty() || !removals.is_empty() || store.edges_stale()? {
+    if !upserts.is_empty() || !removals.is_empty() || store.edges_stale()? || store.go_modules_changed()? {
         store.apply_and_resolve(upserts, removals, langs)?;
     }
     let counts = store.counts()?;
@@ -319,5 +319,32 @@ mod tests {
         assert_eq!((removed.reindexed, removed.removed), (0, 1));
         assert!(store.file("src/util.rs").unwrap().is_none());
         assert!(!calls_helper(&store));
+    }
+
+    #[test]
+    fn a_go_mod_change_alone_resolves_everything_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("log")).unwrap();
+        std::fs::write(root.join("go.mod"), "module example.com/other\n").unwrap();
+        std::fs::write(root.join("log/log.go"), "package log\n\nfunc Printf() {}\n").unwrap();
+        std::fs::write(root.join("main.go"), "package main\n\nimport applog \"example.com/app/log\"\n\nfunc internal() { applog.Printf() }\n")
+            .unwrap();
+        let mut store = SnapshotStore::open_in_memory(root).unwrap();
+        let langs = Languages::all();
+        let through_import = |store: &SnapshotStore| {
+            let edges = store.edges_from("main.go::internal", None, 100).unwrap();
+            edges.iter().any(|e| e.to == "log/log.go::Printf" && e.confidence == resolve::CONFIDENCE_IMPORT)
+        };
+        index_repo(root, &mut store, &langs).unwrap();
+        assert!(!through_import(&store), "example.com/app is not this module yet");
+        assert!(!store.go_modules_changed().unwrap());
+
+        std::fs::write(root.join("go.mod"), "module example.com/app\n").unwrap();
+        assert!(store.go_modules_changed().unwrap());
+        let again = index_repo(root, &mut store, &langs).unwrap();
+        assert_eq!(again.reindexed, 0, "no Go file changed");
+        assert!(through_import(&store), "the edges follow the new go.mod");
+        assert!(!store.go_modules_changed().unwrap());
     }
 }

@@ -84,6 +84,10 @@ pub trait Store: Send {
     /// the [`Store::replace_edges`] after it, say because the process was killed in between).
     fn edges_stale(&self) -> Result<bool>;
 
+    /// Whether the repository's Go modules (its go.mod files) changed since the edges were
+    /// resolved, so they must be resolved again though no indexed file changed.
+    fn go_modules_changed(&self) -> Result<bool>;
+
     fn counts(&self) -> Result<StoreCounts>;
 
     /// Indexed files whose path starts with `prefix` (all when `None`), sorted by path,
