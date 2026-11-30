@@ -2,8 +2,9 @@
 //! that animates toward its target with an ease-out curve ([`Glide`]), a value of any `Lerp`
 //! type easing toward its latest target along a chosen curve on a clock you pass in
 //! ([`Tween`]: the Agents pane's cards, rows and capsules), the timing of a held line
-//! scrolling to show its end ([`marquee`]), and the global switch
-//! (`animations` in the config) that turns every animation off.
+//! scrolling to show its end ([`marquee`]), the repeating pulses and springs several
+//! animations share ([`pulse`], [`cycle_phase`], [`spring_pop`], [`damped_spring`]),
+//! and the global switch (`animations` in the config) that turns every animation off.
 
 use egui::{Color32, Id, Rect};
 
@@ -68,6 +69,36 @@ pub fn marquee(held: f64, overflow: f32, animate: bool) -> f32 {
 pub fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
+}
+
+/// A steady pulse at `hz` cycles a second, `time` seconds in: 0 to 1 and back along a sine,
+/// at its middle (0.5) and rising at time 0. The Agents pane's working glow and status dots.
+pub fn pulse(time: f64, hz: f32) -> f32 {
+    0.5 + 0.5 * (time as f32 * std::f32::consts::TAU * hz).sin()
+}
+
+/// How far through its current cycle of `period` seconds a repeating animation is at `time`:
+/// 0 at each start, rising to just under 1. The tab attention dot's ring.
+#[allow(dead_code)] // used by the titlebar / keyboard button once they move over
+pub fn cycle_phase(time: f64, period: f64) -> f32 {
+    (time % period / period) as f32
+}
+
+/// Scale of a badge `t` (0 to 1) into its pop: from nothing, a little past full size
+/// (about 1.1), and settling back to 1. An ease-out-back, the overshoot a small spring gives.
+pub fn spring_pop(t: f32) -> f32 {
+    const C1: f32 = 1.701_58;
+    const C3: f32 = C1 + 1.0;
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + C3 * u * u * u + C1 * u * u
+}
+
+/// A damped spring from 1 at `t` 0 seconds toward 0, overshooting a little either side
+/// (settled by about half a second). The keyboard button's knob springing back.
+#[allow(dead_code)] // used by the titlebar / keyboard button once they move over
+pub fn damped_spring(t: f64) -> f32 {
+    let t = t as f32;
+    (-9.0 * t).exp() * (14.0 * t).cos()
 }
 
 /// A value an animation can blend between two ends (`t` from 0 to 1).
@@ -232,5 +263,32 @@ mod tests {
         t.set(12.0, 7.0, false);
         assert_eq!(t.get(12.0), 7.0);
         assert!(!t.moving(12.0));
+    }
+
+    #[test]
+    fn pulse_rises_from_its_middle_and_repeats_each_cycle() {
+        assert_eq!(pulse(0.0, 0.55), 0.5);
+        assert!((pulse(0.25 / 0.55, 0.55) - 1.0).abs() < 1e-5);
+        assert!(pulse(0.75 / 0.55, 0.55).abs() < 1e-5);
+        let hz = 0.55_f32;
+        assert!((pulse(0.3, hz) - pulse(0.3 + 1.0 / hz as f64, hz)).abs() < 1e-4);
+        assert!((0..200).all(|i| (0.0..=1.0).contains(&pulse(i as f64 * 0.137, hz))));
+        // Bit for bit the formula the Agents pane's painters had inline.
+        assert_eq!(pulse(1.234, 0.55), 0.5 + 0.5 * (1.234_f64 as f32 * std::f32::consts::TAU * 0.55).sin());
+    }
+
+    #[test]
+    fn a_cycle_phase_restarts_each_period() {
+        assert_eq!(cycle_phase(0.0, 1.6), 0.0);
+        assert_eq!(cycle_phase(0.8, 1.6), 0.5);
+        assert!(cycle_phase(1.6, 1.6) < 1e-6);
+        assert!((cycle_phase(2.4, 1.6) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_damped_spring_starts_at_one_overshoots_and_settles() {
+        assert_eq!(damped_spring(0.0), 1.0);
+        assert!((0..45).any(|i| damped_spring(i as f64 * 0.01) < 0.0));
+        assert!(damped_spring(0.45).abs() < 0.02);
     }
 }
