@@ -4,6 +4,7 @@
 //! tools/
 //!   mod.rs                  trait Tool, Args, the shared schema and argument helpers
 //!   registry.rs             Registry: every tool, by name
+//!   tables.rs               the tables tools share (a page of symbols, …)
 //!   get_file_summary.rs     a file's signatures and docs, no bodies
 //!   get_symbol_source.rs    one symbol's source
 //!   get_repo_outline.rs     the files and their top-level symbols
@@ -26,6 +27,7 @@ pub mod get_repo_outline;
 pub mod get_symbol_source;
 pub mod registry;
 pub mod search_symbols;
+pub mod tables;
 
 use serde_json::{Map, Value, json};
 

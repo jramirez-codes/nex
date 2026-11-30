@@ -25,6 +25,11 @@ impl Registry {
         }
     }
 
+    /// Only the given tools (for tests).
+    pub fn from_vec(tools: Vec<Box<dyn Tool>>) -> Self {
+        Registry { tools }
+    }
+
     /// The tool called `name`, available or not.
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.tools.iter().map(|t| t.as_ref()).find(|t| t.name() == name)
