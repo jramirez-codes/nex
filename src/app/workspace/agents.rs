@@ -568,13 +568,19 @@ mod tests {
     }
 
     /// Measures what a process poll costs the UI thread, reading on it against asking the job:
-    /// `cargo test --release local_reads_measure -- --ignored --nocapture`.
+    /// `cargo test --release local_reads_measure -- --ignored --nocapture`. Set
+    /// `NEX_MEASURE_PID` to a running `claude`'s pid to read a real agent's files (else this
+    /// test's own pid, which has none); its folder is read from `/proc`.
     #[test]
     #[ignore = "a measurement, not a check"]
     fn local_reads_measure() {
         const POLLS: u32 = 20;
-        let (cli, pid) = (claude(), std::process::id());
-        let cwd = std::env::current_dir().ok();
+        let pid = std::env::var("NEX_MEASURE_PID").ok().and_then(|p| p.parse().ok());
+        let cwd = match pid {
+            Some(pid) => std::fs::read_link(format!("/proc/{pid}/cwd")).ok(),
+            None => std::env::current_dir().ok(),
+        };
+        let (cli, pid) = (claude(), pid.unwrap_or_else(std::process::id));
         let t = Instant::now();
         for _ in 0..POLLS {
             let session = local::session(cli, pid);
