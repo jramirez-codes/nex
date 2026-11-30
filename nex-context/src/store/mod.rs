@@ -6,7 +6,7 @@
 //!   mod.rs       trait Store, StoreCounts, where the index goes by default
 //!   format.rs    the snapshot file: header, checksum, postcard payload; atomic write; write lock
 //!   mem.rs       MemIndex: a snapshot with its lookup indexes; the pure apply/replace_edges
-//!   snapshot.rs  SnapshotStore: the Store over a snapshot file (or memory), reloading when it changes
+//!   snapshot.rs  SnapshotStore: the Store over a snapshot file (or memory); sync reloads a changed one
 //!   tests.rs     the store on disk: crashes, bad files, concurrent writers and readers
 //! ```
 

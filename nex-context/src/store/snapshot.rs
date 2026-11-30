@@ -1,13 +1,16 @@
 //! [`SnapshotStore`]: the [`Store`] over one snapshot file (see [`format`]), or over memory.
 //!
-//! Reads go to a [`MemIndex`] built from the last snapshot loaded. Before each read the store
-//! compares the file's [`FileId`] (length, mtime, inode, payload hash) with the one it loaded, and loads the
-//! file again if another process replaced it, so a long-running `serve` sees every `index` run.
+//! Reads go to a [`MemIndex`] and do no I/O: they answer from the snapshot loaded at open, at
+//! the last write or at the last [`Store::sync`]. `sync` compares the file's [`FileId`] (length,
+//! mtime, inode, payload hash) with the one loaded, and loads the file again if another process
+//! replaced it; `serve` syncs once per call, so a long-running one sees every `index` run.
 //!
-//! A write (`apply`, `replace_edges`) takes the write lock, reads the latest snapshot from disk
-//! (another writer may have written since this store loaded), changes it, writes it atomically
-//! and releases the lock. So concurrent writers in any number of processes never lose each
-//! other's changes or leave a half-written file, and readers never wait.
+//! A write (`apply`, `apply_and_resolve`, `replace_edges`) takes the write lock, removes the
+//! temporary files killed writers left, starts from the latest snapshot (its own, without
+//! decoding the file again, when the file is still the one it holds; else read from disk, since
+//! another writer has written), changes it, writes it atomically and releases the lock. So
+//! concurrent writers in any number of processes never lose each other's changes or leave a
+//! half-written file, and readers never wait.
 //!
 //! A missing, corrupt or other-version file reads as an empty index: every file is indexed
 //! again, and the next write replaces the bad file.
@@ -28,10 +31,10 @@ pub struct SnapshotStore {
     root: PathBuf,
     /// The snapshot file; `None` for an in-memory store.
     path: Option<PathBuf>,
-    /// What reads see. Behind a `RefCell` because reads (`&self`) reload it when the file
-    /// changes.
+    /// What reads see. Behind a `RefCell` because `sync` (`&self`) reloads it when the file
+    /// changed.
     state: RefCell<Loaded>,
-    /// Set when a read loaded a snapshot of another generation than the one before it, cleared
+    /// Set when a sync loaded a snapshot of another generation than the one before it, cleared
     /// by every write: while set, the reads since this store last wrote may have come from
     /// different snapshots, so edges resolved from them can't be trusted as current.
     mixed: Cell<bool>,
@@ -83,30 +86,14 @@ impl SnapshotStore {
         self.path.as_deref()
     }
 
-    /// Run `f` on the current index, loading the file again first if it was replaced.
+    /// Run `f` on the loaded index. No I/O: see [`Store::sync`].
     fn read<T>(&self, f: impl FnOnce(&MemIndex) -> T) -> Result<T> {
-        if let Some(path) = &self.path {
-            let now = format::file_id(path)?;
-            if now != self.state.borrow().id {
-                let before = self.state.borrow().index.snapshot().generation;
-                match format::read(path)? {
-                    None => *self.state.borrow_mut() = Loaded::default(),
-                    Some((id, Ok(snap))) => *self.state.borrow_mut() = Loaded { index: MemIndex::new(snap), id: Some(id) },
-                    // Another process wrote a file this one can't read (corrupt, or another
-                    // version's): keep answering from the last good snapshot rather than an empty
-                    // one; files changed since still show as stale by their hashes.
-                    Some((id, Err(_))) => self.state.borrow_mut().id = Some(id),
-                }
-                if self.state.borrow().index.snapshot().generation != before {
-                    self.mixed.set(true);
-                }
-            }
-        }
         Ok(f(&self.state.borrow().index))
     }
 
     /// Change the snapshot with `change(snapshot, generation this store last saw)` and store
-    /// it: on disk, under the write lock, starting from the latest file.
+    /// it: on disk, under the write lock, starting from the latest file. If storing it fails,
+    /// the store goes back to what is on disk.
     /// `generation this store last saw` is `None` when the reads since its last write came from
     /// more than one snapshot.
     fn write(&mut self, change: impl FnOnce(&mut Snapshot, Option<u64>)) -> Result<()> {
@@ -119,18 +106,32 @@ impl SnapshotStore {
             return Ok(());
         };
         let _lock = format::lock(path)?;
-        let mut snap = match format::read(path)? {
-            Some((_, Ok(snap))) => snap,
-            // No file yet: start over.
-            None => Snapshot::default(),
-            // A bad one: start from the last good snapshot this store has (empty for a store
-            // opened on the bad file, so a full `index_repo` rebuilds everything), so a write of
-            // a few files never leaves an index of just those files.
-            Some((_, Err(_))) => state.index.snapshot().clone(),
+        format::remove_stale_temps(path);
+        let now = format::file_id(path)?;
+        let mut snap = if now.is_some() && now == state.id {
+            // The file is the one this store holds (or the bad one it kept its last good
+            // snapshot over): no need to read it.
+            std::mem::take(&mut state.index).into_snapshot()
+        } else {
+            match format::read(path)? {
+                Some((_, Ok(snap))) => snap,
+                // No file yet: start over.
+                None => Snapshot::default(),
+                // A bad one: start from the last good snapshot this store has (empty for a store
+                // opened on the bad file, so a full `index_repo` rebuilds everything), so a write
+                // of a few files never leaves an index of just those files.
+                Some((_, Err(_))) => state.index.snapshot().clone(),
+            }
         };
         change(&mut snap, seen);
-        let id = format::write_atomic(path, &format::encode(&snap)?)?;
-        *state = Loaded { index: MemIndex::new(snap), id: Some(id) };
+        match format::encode(&snap).and_then(|bytes| format::write_atomic(path, &bytes)) {
+            Ok(id) => *state = Loaded { index: MemIndex::new(snap), id: Some(id) },
+            Err(e) => {
+                // The change isn't stored, and the old index may have been taken apart to build it.
+                *state = load(path).unwrap_or_default();
+                return Err(e);
+            }
+        }
         self.mixed.set(false);
         Ok(())
     }
@@ -151,7 +152,22 @@ impl Store for SnapshotStore {
     }
 
     fn sync(&self) -> Result<()> {
-        // Placeholder: `read` still checks the file on every call.
+        let Some(path) = &self.path else { return Ok(()) };
+        let now = format::file_id(path)?;
+        if now != self.state.borrow().id {
+            let before = self.state.borrow().index.snapshot().generation;
+            match format::read(path)? {
+                None => *self.state.borrow_mut() = Loaded::default(),
+                Some((id, Ok(snap))) => *self.state.borrow_mut() = Loaded { index: MemIndex::new(snap), id: Some(id) },
+                // Another process wrote a file this one can't read (corrupt, or another
+                // version's): keep answering from the last good snapshot rather than an empty
+                // one; files changed since still show as stale by their hashes.
+                Some((id, Err(_))) => self.state.borrow_mut().id = Some(id),
+            }
+            if self.state.borrow().index.snapshot().generation != before {
+                self.mixed.set(true);
+            }
+        }
         Ok(())
     }
 
