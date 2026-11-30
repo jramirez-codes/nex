@@ -2,7 +2,7 @@
 //! pane's options, or on a channel of nex's own connection (`ssh/`), for the host the window
 //! is connected to itself. [`Transport`] names the way there; [`Transport::spawn`] starts a
 //! script with its stdio piped to this side (a [`Process`], ended through its [`Running`]),
-//! and [`Transport::output`] runs one to its end. `exec.rs`, `mic.rs` and `host.rs` build on
+//! and [`Transport::output`] runs one to its end. `exec.rs`, `mic/` and `host/` build on
 //! these two, whichever way the host is reached.
 
 use std::io::{Read, Write};

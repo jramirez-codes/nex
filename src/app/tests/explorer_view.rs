@@ -1,24 +1,24 @@
 //! `explorer-view` picks the layout of every new file explorer, with the sidebar tab bar too;
 //! on a phone (the sidebar tab bar) new explorers are touch-sized from the start.
 
+use egui::Vec2;
+
+use crate::app::tests::TestApp;
 use crate::config::View;
 use crate::config::{Config, TabBar};
 use crate::pane::{Axis, PaneKind};
 
-use super::{new_app, run};
-
 /// Open the Files tab and split another explorer off it; the layouts of both.
 fn explorer_views(tab_bar: TabBar, view: View) -> Vec<View> {
     let cfg = Config { tab_bar, explorer_view: view, ..Default::default() };
-    let ctx = egui::Context::default();
-    let mut app = new_app(&ctx, cfg);
-    run(&mut app, &ctx, 400.0);
-    app.toggle_explorer(&ctx);
-    let first = app.panes.ids(PaneKind::Explorer).next().unwrap();
-    app.split_explorer(&ctx, first, Axis::Vertical);
-    run(&mut app, &ctx, 400.0);
-    assert_eq!(app.panes.ids(PaneKind::Explorer).count(), 2);
-    app.panes.explorers().map(|b| b.view).collect()
+    let mut s = TestApp::new(cfg, Vec2::new(400.0, 800.0));
+    s.frames(1);
+    s.app.toggle_explorer(&s.ctx);
+    let first = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
+    s.app.split_explorer(&s.ctx, first, Axis::Vertical);
+    s.frames(1);
+    assert_eq!(s.app.panes.ids(PaneKind::Explorer).count(), 2);
+    s.app.panes.explorers().map(|b| b.view).collect()
 }
 
 #[test]
@@ -34,12 +34,11 @@ fn the_sidebar_keeps_the_configured_explorer_view() {
 #[test]
 fn phone_explorers_start_touch_sized() {
     for (tab_bar, touch) in [(TabBar::Top, false), (TabBar::Sidebar, true)] {
-        let ctx = egui::Context::default();
-        let mut app = new_app(&ctx, Config { tab_bar, ..Default::default() });
-        run(&mut app, &ctx, 400.0);
-        app.toggle_explorer(&ctx);
-        let first = app.panes.ids(PaneKind::Explorer).next().unwrap();
-        app.split_explorer(&ctx, first, Axis::Vertical);
-        assert_eq!(app.panes.explorers().map(|b| b.touch).collect::<Vec<_>>(), vec![touch, touch], "tab-bar = {tab_bar:?}");
+        let mut s = TestApp::new(Config { tab_bar, ..Default::default() }, Vec2::new(400.0, 800.0));
+        s.frames(1);
+        s.app.toggle_explorer(&s.ctx);
+        let first = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
+        s.app.split_explorer(&s.ctx, first, Axis::Vertical);
+        assert_eq!(s.app.panes.explorers().map(|b| b.touch).collect::<Vec<_>>(), vec![touch, touch], "tab-bar = {tab_bar:?}");
     }
 }

@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use egui::{Color32, Rect};
 
+pub use crate::ui::glide::spring_pop;
 use crate::ui::glide::{Tween, ease_in_out, ease_out};
 
 use super::group::Member;
@@ -81,15 +82,6 @@ pub const TICK: f64 = 0.3;
 pub const POP: f64 = 0.35;
 /// One slow breath of a Needs-you badge or capsule tint, in seconds.
 pub const BREATH: f64 = 2.4;
-
-/// Scale of a badge `t` (0 to 1) into its pop: from nothing, a little past full size
-/// (about 1.1), and settling back to 1. An ease-out-back, the overshoot a small spring gives.
-pub fn spring_pop(t: f32) -> f32 {
-    const C1: f32 = 1.701_58;
-    const C3: f32 = C1 + 1.0;
-    let u = t.clamp(0.0, 1.0) - 1.0;
-    1.0 + C3 * u * u * u + C1 * u * u
-}
 
 /// How far into a breath it is at `time` seconds, 0 (out) to 1 (in): a slow, even sine,
 /// flat at both ends so it never snaps.

@@ -88,7 +88,7 @@ src/
 │                     host keys, the one-time password and device key, reconnecting;
 │                     transport.rs is the one way a script reaches a host, over `ssh` or
 │                     nex's own connection, for exec.rs (shell scripts for Files and Changes
-│                     panes opened from an ssh pane), host.rs and mic.rs
+│                     panes opened from an ssh pane), host/ and mic/
 ├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices
 └── platform/         everything OS-specific, behind one API (see platform/mod.rs)
     ├── mod.rs            the shared types and the per-OS switch
@@ -160,7 +160,7 @@ Outside the Rust code:
   it back from a session in `App::restore_pane` (`session/mod.rs`, `app/restore.rs`).
   The Changes pane (`git_diff/`) is a compact example.
 - **Something on an ssh host:** the work goes in `remote/` (no UI), the buttons, dialogs and
-  toasts in `app/ssh/`. nex reinstalls `nex-host` when its version differs (`remote/host.rs`);
+  toasts in `app/ssh/`. nex reinstalls `nex-host` when its version differs (`remote/host/`);
   the daemon already running hands over to the new one only once none of its agents is
   running, a sleeping one included (`nex-host/src/daemon/retire.rs`, `nex-host/src/client.rs`;
   sleeping is `nex-host/src/daemon/sleep/`), and until then

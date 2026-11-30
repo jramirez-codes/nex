@@ -4,21 +4,20 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use egui::Vec2;
+
 use crate::app::actions::Action;
+use crate::app::tests::{TempDir, TestApp};
 use crate::config::Config;
 use crate::session::PaneKind;
 
-use super::{new_app, run};
-
 /// A repository with a modified, a staged and an untracked file, or `None` without git.
-fn repo() -> Option<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join(format!("nex-app-diff-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn repo() -> Option<TempDir> {
+    let dir = TempDir::new("app-diff");
     let git = |args: &[&str]| {
         Command::new("git")
             .arg("-C")
-            .arg(&dir)
+            .arg(dir.path())
             .args(["-c", "user.name=nex", "-c", "user.email=nex@example.com", "-c", "commit.gpgsign=false"])
             .args(args)
             .output()
@@ -37,49 +36,49 @@ fn repo() -> Option<std::path::PathBuf> {
 #[test]
 fn ctrl_g_toggles_a_changes_pane_that_draws_and_restores() {
     let Some(dir) = repo() else { return };
-    let ctx = egui::Context::default();
-    let mut app = new_app(&ctx, Config::default());
-    run(&mut app, &ctx, 1400.0);
-    let shell = app.focused_pane().unwrap();
-    app.split_diff(&ctx, shell, crate::pane::Axis::Horizontal);
-    let id = app.panes.ids(PaneKind::Diff).next().unwrap();
-    assert_eq!(app.focused_pane(), Some(id));
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    let shell = h.app.focused_pane().unwrap();
+    h.app.split_diff(&h.ctx, shell, crate::pane::Axis::Horizontal);
+    let id = h.app.panes.ids(PaneKind::Diff).next().unwrap();
+    assert_eq!(h.app.focused_pane(), Some(id));
     // Point it at the repository (the shell's own cwd is wherever the tests run).
-    app.panes.diff_mut(id).unwrap().follow(None, dir.clone());
+    h.app.panes.diff_mut(id).unwrap().follow(None, dir.to_path_buf());
 
     // Draw until git has answered, wide (list beside diff) and narrow (one at a time).
     let deadline = Instant::now() + Duration::from_secs(10);
-    while app.panes.diff(id).unwrap().loading() && Instant::now() < deadline {
-        run(&mut app, &ctx, 1400.0);
+    while h.app.panes.diff(id).unwrap().loading() && Instant::now() < deadline {
+        h.frames(1);
         std::thread::sleep(Duration::from_millis(10));
     }
     for width in [1400.0, 700.0, 500.0] {
         for _ in 0..3 {
-            run(&mut app, &ctx, width);
+            h.screen.x = width;
+            h.frames(1);
         }
     }
-    assert!(app.pane_label(id).0.ends_with("Changes"), "{}", app.pane_label(id).0);
-    let d = app.panes.diff_mut(id).unwrap();
+    h.screen.x = 1400.0;
+    assert!(h.app.pane_label(id).0.ends_with("Changes"), "{}", h.app.pane_label(id).0);
+    let d = h.app.panes.diff_mut(id).unwrap();
     assert_eq!(d.copy_text().as_deref(), Some("lib.rs"), "the staged file comes first");
     assert!(d.key(egui::Key::ArrowDown, egui::Modifiers::NONE));
     for _ in 0..3 {
-        run(&mut app, &ctx, 1400.0);
+        h.frames(1);
     }
 
-    let s = app.snapshot_session().unwrap();
+    let s = h.app.snapshot_session().unwrap();
     let kinds: Vec<PaneKind> = s.tabs[0].root.leaves().iter().map(|p| p.kind).collect();
     assert_eq!(kinds, vec![PaneKind::Terminal, PaneKind::Diff]);
 
     // Ctrl+G again closes it, and focus goes back to the shell.
-    app.pending.push(Action::ToggleGitDiff);
-    run(&mut app, &ctx, 1400.0);
-    assert!(!app.panes.has(PaneKind::Diff));
-    assert_eq!(app.focused_pane(), Some(shell));
+    h.app.pending.push(Action::ToggleGitDiff);
+    h.frames(1);
+    assert!(!h.app.panes.has(PaneKind::Diff));
+    assert_eq!(h.app.focused_pane(), Some(shell));
     // And once more opens it.
-    app.pending.push(Action::ToggleGitDiff);
-    run(&mut app, &ctx, 1400.0);
-    assert_eq!(app.panes.ids(PaneKind::Diff).count(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
+    h.app.pending.push(Action::ToggleGitDiff);
+    h.frames(1);
+    assert_eq!(h.app.panes.ids(PaneKind::Diff).count(), 1);
 }
 
 /// Zooming a Changes pane goes through `set_pane_font`: clamped to the font limits, with no
@@ -87,31 +86,30 @@ fn ctrl_g_toggles_a_changes_pane_that_draws_and_restores() {
 #[test]
 fn a_changes_pane_zooms_within_the_font_limits() {
     use crate::config::{FONT_MAX, FONT_MIN};
-    let ctx = egui::Context::default();
-    let mut app = new_app(&ctx, Config::default());
-    run(&mut app, &ctx, 1400.0);
-    let shell = app.focused_pane().unwrap();
-    app.split_diff(&ctx, shell, crate::pane::Axis::Horizontal);
-    let id = app.focused_pane().unwrap();
-    assert!(app.panes.diff(id).is_some());
-    let base = app.cfg.font_size;
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    let shell = h.app.focused_pane().unwrap();
+    h.app.split_diff(&h.ctx, shell, crate::pane::Axis::Horizontal);
+    let id = h.app.focused_pane().unwrap();
+    assert!(h.app.panes.diff(id).is_some());
+    let base = h.app.cfg.font_size;
 
-    app.apply(&ctx, Action::FontBigger);
-    assert_eq!(app.pane_font(id), base + 1.0);
-    assert!(app.metrics.contains_key(&(base + 1.0).to_bits()));
-    assert_eq!(app.pane_font(shell), base, "only the Changes pane zooms");
-    app.apply(&ctx, Action::FontSmaller);
-    assert_eq!(app.pane_font(id), base);
-    assert!(!app.pane_fonts.contains_key(&id), "back at the config size, it follows the config again");
+    h.app.apply(&h.ctx, Action::FontBigger);
+    assert_eq!(h.app.pane_font(id), base + 1.0);
+    assert!(h.app.metrics.contains_key(&(base + 1.0).to_bits()));
+    assert_eq!(h.app.pane_font(shell), base, "only the Changes pane zooms");
+    h.app.apply(&h.ctx, Action::FontSmaller);
+    assert_eq!(h.app.pane_font(id), base);
+    assert!(!h.app.pane_fonts.contains_key(&id), "back at the config size, it follows the config again");
     for _ in 0..200 {
-        app.apply(&ctx, Action::FontBigger);
+        h.app.apply(&h.ctx, Action::FontBigger);
     }
-    assert_eq!(app.pane_font(id), FONT_MAX);
+    assert_eq!(h.app.pane_font(id), FONT_MAX);
     for _ in 0..200 {
-        app.apply(&ctx, Action::FontSmaller);
+        h.app.apply(&h.ctx, Action::FontSmaller);
     }
-    assert_eq!(app.pane_font(id), FONT_MIN);
-    app.apply(&ctx, Action::FontReset);
-    assert_eq!(app.pane_font(id), base);
-    assert!(!app.pane_fonts.contains_key(&id));
+    assert_eq!(h.app.pane_font(id), FONT_MIN);
+    h.app.apply(&h.ctx, Action::FontReset);
+    assert_eq!(h.app.pane_font(id), base);
+    assert!(!h.app.pane_fonts.contains_key(&id));
 }
