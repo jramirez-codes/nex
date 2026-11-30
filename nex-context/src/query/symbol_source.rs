@@ -173,6 +173,7 @@ pub fn free() -> u32 { 2 }
             extractor: String::new(),
             bytes: src.len() as u64,
             lines: src.lines().count() as u32,
+            tokens: 0,
         };
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
@@ -311,6 +312,7 @@ pub fn free() -> u32 { 2 }
             extractor: String::new(),
             bytes: src.len() as u64,
             lines: 2,
+            tokens: 0,
         };
         store.apply(&[FileIndex { file: Some(record), nodes: vec![node], refs: vec![] }], &[]).unwrap();
         let found = run(&store, &by_name("after", None), Page::default()).unwrap();

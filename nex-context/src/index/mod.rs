@@ -136,8 +136,8 @@ fn extract_changed(files: &[SourceFile], stored: &HashMap<String, FileRecord>, l
     Ok((changed, unreadable))
 }
 
-/// Store `upserts` and `removals`, then resolve the edges again if anything changed since they
-/// last were (this run, or an earlier one stopped between the two steps).
+/// Store `upserts` and `removals` and resolve the edges again, in one write, if anything changed
+/// since they last were (this run, or an earlier one that left them stale).
 fn finish(
     store: &mut dyn Store,
     langs: &Languages,
@@ -146,12 +146,8 @@ fn finish(
     scanned: usize,
     start: Instant,
 ) -> Result<IndexStats> {
-    if !upserts.is_empty() || !removals.is_empty() {
-        store.apply(upserts, removals)?;
-    }
-    if store.edges_stale()? {
-        let edges = resolve::resolve(&store.node_keys()?, &store.raw_refs()?, langs);
-        store.replace_edges(&edges)?;
+    if !upserts.is_empty() || !removals.is_empty() || store.edges_stale()? {
+        store.apply_and_resolve(upserts, removals, langs)?;
     }
     let counts = store.counts()?;
     Ok(IndexStats { scanned, reindexed: upserts.len(), removed: removals.len(), nodes: counts.nodes, edges: counts.edges, elapsed: start.elapsed() })

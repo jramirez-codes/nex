@@ -101,6 +101,7 @@ mod tests {
                 extractor: String::new(),
                 bytes: src.len() as u64,
                 lines: src.lines().count() as u32,
+                tokens: 0,
             };
             store.apply(&[FileIndex { file: Some(record), nodes, refs: vec![] }], &[]).unwrap();
         }

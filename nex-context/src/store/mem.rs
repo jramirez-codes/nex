@@ -4,9 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::index::resolve::{self, Changes};
+use crate::lang::Languages;
 use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKind, RawRef};
-use crate::store::StoreCounts;
 use crate::store::format::Snapshot;
+use crate::store::{NodeEntry, StoreCounts};
 
 /// A snapshot and its lookup indexes. Immutable: a change builds a new one.
 #[derive(Debug, Default)]
@@ -134,6 +136,14 @@ impl MemIndex {
         found.into_iter().skip(offset).take(limit).cloned().collect()
     }
 
+    /// Call `visit` with every node.
+    pub fn scan_nodes(&self, visit: &mut dyn FnMut(NodeEntry<'_>)) {
+        for node in &self.snap.nodes {
+            let (name_lower, qual_lower) = (node.name.to_lowercase(), node.qual_name.to_lowercase());
+            visit(NodeEntry { node, name_lower: &name_lower, qual_lower: &qual_lower });
+        }
+    }
+
     pub fn edges_to(&self, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
         self.adjacent(&self.in_edges, id, kind, limit)
     }
@@ -186,6 +196,43 @@ pub fn apply_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String])
     snap.generation += 1;
 }
 
+/// `Store::apply_and_resolve` on a snapshot: [`apply_to`], then the edges resolved again (only
+/// those the change can affect, unless they were stale) and marked current.
+pub fn apply_and_resolve_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
+    let changes = changes_of(snap, upserts, removals);
+    apply_to(snap, upserts, removals);
+    let old = std::mem::take(&mut snap.edges);
+    snap.edges = resolve::resolve_changed(&snap.nodes, &snap.refs, old, &changes, langs);
+    snap.edges_stale = false;
+}
+
+/// What applying `upserts` and `removals` to `snap` changes, for the resolver.
+fn changes_of(snap: &Snapshot, upserts: &[FileIndex], removals: &[String]) -> Changes {
+    let mut files: HashSet<String> = removals.iter().cloned().collect();
+    for upsert in upserts {
+        files.extend(upsert.file.iter().map(|f| f.path.clone()));
+        files.extend(upsert.nodes.iter().map(|n| n.file.clone()));
+        files.extend(upsert.refs.iter().map(|r| r.file.clone()));
+    }
+    let mut names = HashSet::new();
+    // Which of the touched files have nodes or references, before and after: the resolver
+    // knows only those files, so a change there changes what modules resolve to.
+    let mut before: HashSet<&str> = HashSet::new();
+    for n in snap.nodes.iter().filter(|n| files.contains(&n.file)) {
+        names.insert(n.name.clone());
+        before.insert(&n.file);
+    }
+    before.extend(snap.refs.iter().filter(|r| files.contains(&r.file)).map(|r| r.file.as_str()));
+    let mut after: HashSet<&str> = HashSet::new();
+    for upsert in upserts {
+        names.extend(upsert.nodes.iter().map(|n| n.name.clone()));
+        after.extend(upsert.nodes.iter().map(|n| n.file.as_str()));
+        after.extend(upsert.refs.iter().map(|r| r.file.as_str()));
+    }
+    let full = snap.edges_stale || before != after;
+    Changes { full, files, names }
+}
+
 /// `Store::replace_edges` on a snapshot: replace every edge with `edges` and clear
 /// `edges_stale`.
 pub fn replace_edges_in(snap: &mut Snapshot, edges: &[Edge]) {
@@ -214,7 +261,15 @@ mod tests {
 
     fn file(path: &str, hash: &str, nodes: Vec<Node>) -> FileIndex {
         FileIndex {
-            file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 100, lines: 10 }),
+            file: Some(FileRecord {
+                path: path.into(),
+                lang: "rust".into(),
+                hash: hash.into(),
+                extractor: "x1".into(),
+                bytes: 100,
+                lines: 10,
+                tokens: 25,
+            }),
             nodes,
             refs: vec![RawRef {
                 kind: EdgeKind::Calls,

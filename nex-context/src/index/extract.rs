@@ -9,6 +9,8 @@ use tree_sitter::StreamingIterator;
 
 use crate::lang::Language;
 use crate::model::{EdgeKind, FileIndex, FileRecord, Node, NodeKind, RawRef, Span, node_id};
+use crate::savings::Tokenizer;
+use crate::savings::tokenizer::Cl100k;
 use crate::{Error, Result};
 
 /// Bump when extraction changes (this file, the shared hooks in `lang/common.rs`, a language's
@@ -27,7 +29,8 @@ pub fn extractor_fingerprint(lang: &dyn Language) -> String {
     h.finalize().to_hex()[..16].to_string()
 }
 
-/// The record of a file of `lang` with contents `src`, as extraction stores it.
+/// The record of a file of `lang` with contents `src`, as extraction stores it. Its `tokens` are
+/// counted with [`Cl100k`], the tokenizer the savings ledger credits whole files with.
 pub fn file_record(rel: &str, src: &[u8], lang: &dyn Language) -> FileRecord {
     let newlines = src.iter().filter(|&&b| b == b'\n').count();
     let unterminated = src.last().is_some_and(|&b| b != b'\n');
@@ -38,6 +41,7 @@ pub fn file_record(rel: &str, src: &[u8], lang: &dyn Language) -> FileRecord {
         extractor: extractor_fingerprint(lang),
         bytes: src.len() as u64,
         lines: (newlines + usize::from(unterminated)) as u32,
+        tokens: Cl100k.count(&String::from_utf8_lossy(src)) as u64,
     }
 }
 

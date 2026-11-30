@@ -38,7 +38,7 @@ fn fixture_repo() -> (tempfile::TempDir, std::path::PathBuf) {
 /// One file `path` holding one function `name`, which calls `helper`.
 fn file(path: &str, name: &str, hash: &str) -> FileIndex {
     FileIndex {
-        file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 10, lines: 1 }),
+        file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 10, lines: 1, tokens: 3 }),
         nodes: vec![Node {
             id: node_id(path, name, 0),
             kind: NodeKind::Function,
@@ -173,7 +173,7 @@ fn edges_resolved_from_reads_of_two_snapshots_stay_stale() {
     let mut a = SnapshotStore::open(dir.path(), &db).unwrap();
     let mut b = SnapshotStore::open(dir.path(), &db).unwrap();
     a.apply(&[file("a.rs", "a", "h")], &[]).unwrap();
-    let _keys = a.node_keys().unwrap();
+    let _counts = a.counts().unwrap();
     // Another process applies between this run's two reads: the refs come from a newer snapshot
     // than the nodes did, so what this run resolves matches neither.
     b.apply(&[file("b.rs", "b", "h")], &[]).unwrap();

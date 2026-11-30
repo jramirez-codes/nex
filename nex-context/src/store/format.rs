@@ -32,7 +32,7 @@ pub const MAGIC: [u8; 8] = *b"NEXCTXS\0";
 
 /// Bump when [`Snapshot`] (or anything in it) changes shape: a file of another version is
 /// rebuilt, not misread.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The bytes before the payload: magic, version, payload length, payload hash.
 pub const HEADER_LEN: usize = 8 + 4 + 8 + 32;
@@ -273,6 +273,7 @@ mod tests {
                 extractor: "v1".into(),
                 bytes: 80,
                 lines: 6,
+                tokens: 20,
             }],
             nodes: vec![node("a", Some("Calls b.")), node("b", None)],
             refs: vec![RawRef {

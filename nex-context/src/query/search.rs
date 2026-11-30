@@ -63,6 +63,12 @@ fn subword_match(pat: &[String], words: &[String]) -> bool {
     !pat.is_empty() && pat.iter().all(|p| rest.any(|w| w.starts_with(p.as_str())))
 }
 
+/// What a search keeps of a matching node until the page is cut.
+struct Key {
+    id: String,
+    qual_name: String,
+}
+
 /// Nodes whose name or qualified name matches `pattern`, best match first, of `kind` if given
 /// and only in files whose path starts with `path_prefix` if given.
 pub fn search(
@@ -78,13 +84,16 @@ pub fn search(
         return Err(Error::InvalidArgs("pattern is empty".into()));
     }
     let offset = page.offset()?;
-    let mut matches: Vec<_> = store
-        .node_keys()?
-        .into_iter()
-        .filter(|k| kind.is_none_or(|want| k.kind == want))
-        .filter(|k| path_prefix.is_none_or(|prefix| k.file.starts_with(prefix)))
-        .filter_map(|k| tier(pattern, &k.name, &k.qual_name).map(|t| (t, k)))
-        .collect();
+    let mut matches: Vec<(Tier, Key)> = Vec::new();
+    store.scan_nodes(&mut |entry| {
+        let n = entry.node;
+        if kind.is_none_or(|want| n.kind == want)
+            && path_prefix.is_none_or(|prefix| n.file.starts_with(prefix))
+            && let Some(t) = tier(pattern, &n.name, &n.qual_name)
+        {
+            matches.push((t, Key { id: n.id.clone(), qual_name: n.qual_name.clone() }));
+        }
+    })?;
     matches.sort_by(|(at, a), (bt, b)| (at, a.qual_name.len(), &a.qual_name, &a.id).cmp(&(bt, b.qual_name.len(), &b.qual_name, &b.id)));
     let total = matches.len();
     let mut budget = Budget::new(tokenizer, page.max_tokens);

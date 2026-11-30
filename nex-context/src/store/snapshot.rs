@@ -17,10 +17,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::Result;
-use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKind, RawRef};
+use crate::lang::Languages;
+use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node};
 use crate::store::format::{self, FileId, Snapshot};
 use crate::store::mem::{self, MemIndex};
-use crate::store::{DEFAULT_DIR, Store, StoreCounts};
+use crate::store::{DEFAULT_DIR, NodeEntry, Store, StoreCounts};
 
 /// The index of one repository, in a snapshot file or in memory.
 pub struct SnapshotStore {
@@ -69,6 +70,12 @@ impl SnapshotStore {
     /// A throwaway index in memory (for tests).
     pub fn open_in_memory(root: &Path) -> Result<Self> {
         Ok(SnapshotStore { root: root.to_path_buf(), path: None, state: RefCell::new(Loaded::default()), mixed: Cell::new(false) })
+    }
+
+    /// Every raw reference in the index (for tests).
+    #[cfg(test)]
+    pub(crate) fn raw_refs(&self) -> Result<Vec<crate::model::RawRef>> {
+        self.read(MemIndex::raw_refs)
     }
 
     /// The snapshot file, `None` in memory.
@@ -143,12 +150,21 @@ impl Store for SnapshotStore {
         &self.root
     }
 
+    fn sync(&self) -> Result<()> {
+        // Placeholder: `read` still checks the file on every call.
+        Ok(())
+    }
+
     fn file_records(&self) -> Result<HashMap<String, FileRecord>> {
         self.read(MemIndex::file_records)
     }
 
     fn apply(&mut self, upserts: &[FileIndex], removals: &[String]) -> Result<()> {
         self.write(|snap, _| mem::apply_to(snap, upserts, removals))
+    }
+
+    fn apply_and_resolve(&mut self, upserts: &[FileIndex], removals: &[String], langs: &Languages) -> Result<()> {
+        self.write(|snap, _| mem::apply_and_resolve_to(snap, upserts, removals, langs))
     }
 
     fn replace_edges(&mut self, edges: &[Edge]) -> Result<()> {
@@ -166,14 +182,6 @@ impl Store for SnapshotStore {
 
     fn edges_stale(&self) -> Result<bool> {
         self.read(MemIndex::edges_stale)
-    }
-
-    fn node_keys(&self) -> Result<Vec<NodeKey>> {
-        self.read(MemIndex::node_keys)
-    }
-
-    fn raw_refs(&self) -> Result<Vec<RawRef>> {
-        self.read(MemIndex::raw_refs)
     }
 
     fn counts(&self) -> Result<StoreCounts> {
@@ -200,8 +208,8 @@ impl Store for SnapshotStore {
         self.read(|m| m.nodes_named(name, file, limit))
     }
 
-    fn search_nodes(&self, pattern: &str, kind: Option<NodeKind>, offset: usize, limit: usize) -> Result<Vec<Node>> {
-        self.read(|m| m.search_nodes(pattern, kind, offset, limit))
+    fn scan_nodes(&self, visit: &mut dyn FnMut(NodeEntry<'_>)) -> Result<()> {
+        self.read(|m| m.scan_nodes(visit))
     }
 
     fn edges_to(&self, id: &str, kind: Option<EdgeKind>, limit: usize) -> Result<Vec<Edge>> {

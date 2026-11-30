@@ -78,6 +78,7 @@ pub fn free() -> u32 { 2 }
             extractor: String::new(),
             bytes: src.len() as u64,
             lines: src.lines().count() as u32,
+            tokens: 0,
         };
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }

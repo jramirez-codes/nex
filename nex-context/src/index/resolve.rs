@@ -32,11 +32,11 @@
 //! filter them out by confidence.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use crate::lang::{FileSet, Language, Languages};
-use crate::model::{Edge, EdgeKind, Import, NodeKey, NodeKind, RawRef};
+use crate::model::{Edge, EdgeKind, Import, Node, NodeKey, NodeKind, RawRef};
 
 /// Found through one of the file's imports, or a path naming the module file.
 pub const CONFIDENCE_IMPORT: f32 = 1.0;
@@ -80,6 +80,32 @@ pub fn resolve(nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edg
         }
     }
     edges.into_iter().map(|((from, to, _), (kind, confidence))| Edge { kind, from: from.to_string(), to: to.to_string(), confidence }).collect()
+}
+
+/// What a change to the index touched, for [`resolve_changed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Resolve every reference again: the edges were stale before the change, or the set of
+    /// files with nodes or references changed (which moves what imports' modules resolve to).
+    pub full: bool,
+    /// The files whose nodes and references were replaced or removed.
+    pub files: HashSet<String>,
+    /// The names of the nodes in those files, before the change and after it.
+    pub names: HashSet<String>,
+}
+
+/// The edges for the index `nodes` and `refs` after a change described by `changes`, given
+/// `old`, the edges resolved before it. With `changes.full`, the same as [`resolve`]; otherwise
+/// only the references the change can affect are resolved again and the rest of `old` is kept.
+/// Either way the result equals what [`resolve`] would give, in the same order.
+pub fn resolve_changed(nodes: &[Node], refs: &[RawRef], old: Vec<Edge>, changes: &Changes, langs: &Languages) -> Vec<Edge> {
+    // Placeholder until the incremental resolver lands: always resolve everything.
+    let _ = (old, changes);
+    let keys: Vec<NodeKey> = nodes
+        .iter()
+        .map(|n| NodeKey { id: n.id.clone(), kind: n.kind, name: n.name.clone(), qual_name: n.qual_name.clone(), file: n.file.clone() })
+        .collect();
+    resolve(&keys, refs, langs)
 }
 
 type Index<'a> = HashMap<&'a str, Vec<&'a NodeKey>>;
