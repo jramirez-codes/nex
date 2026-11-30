@@ -269,20 +269,23 @@ mod tests {
     #[test]
     fn sessions_dont_hold_the_agents_lock() {
         let state = shared_state();
-        start(&state, "a1", "one", &["sleep", "30"], None);
+        let a = start(&state, "a1", "one", &["sleep", "30"], None);
+        // Hold its probe, so building its session blocks while `sessions()` runs.
+        let probe = a.probe.locked();
         let other = state.clone();
-        let lister = std::thread::spawn(move || {
-            let begun = Instant::now();
-            while begun.elapsed() < Duration::from_millis(300) {
-                assert_eq!(other.sessions().len(), 1);
-            }
-        });
-        while !lister.is_finished() {
-            assert!(state.has_agents());
-        }
+        let lister = std::thread::spawn(move || other.sessions().len());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!lister.is_finished(), "the lister is waiting on the probe");
+        // Meanwhile the agents can be looked at: the lister doesn't hold them.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let looker = state.clone();
+        std::thread::spawn(move || tx.send(looker.get("a1").is_some()));
+        let seen = rx.recv_timeout(Duration::from_secs(2));
+        drop(probe);
         let listed = lister.join();
         kill_all(&state);
-        listed.expect("listing finished");
+        assert_eq!(seen, Ok(true), "the agents were locked while a session was built");
+        assert_eq!(listed.expect("listing finished"), 1);
     }
 
     #[test]

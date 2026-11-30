@@ -11,7 +11,7 @@ use nex_host::proto::{self, Claude, Session, Status, SubAgent};
 
 use crate::daemon::agent::{Agent, detect_kind};
 use crate::daemon::pty;
-use crate::util::Locked;
+use crate::util::{Locked, now_ms};
 
 /// How long an agent's probe is reused.
 const PROBE_TTL: Duration = Duration::from_millis(250);
@@ -19,10 +19,15 @@ const PROBE_TTL: Duration = Duration::from_millis(250);
 const DIALOG_LINES: usize = 40;
 
 /// The slow part of an agent's session: what its CLI's files, its foreground job and its
-/// screen say. Reused for [`PROBE_TTL`] while its program stays the same one.
+/// screen say. Reused for [`PROBE_TTL`] while its program stays the same one, and, when its
+/// screen was read for a dialog, until it next prints.
 pub struct Probe {
     key: ProbeKey,
     at: Instant,
+    /// When it was taken (unix ms), against its last output.
+    at_ms: u64,
+    /// Its screen was read for a dialog: anything it prints after may draw one.
+    read_screen: bool,
     running: Option<String>,
     claude: Option<Claude>,
     subagents: Vec<SubAgent>,
@@ -46,19 +51,22 @@ impl Agent {
     /// The session as `list` and `watch` report it. What its CLI's files, foreground job and
     /// screen say may be up to [`PROBE_TTL`] old; the rest is as it is now.
     pub fn session(&self, now: u64) -> Session {
+        // Held while probing, so callers at the same time wait for one probe. What the probe is
+        // checked against is read under it, so a caller that waited sees what changed meanwhile.
+        let mut cache = self.probe.locked();
         let (exit, resting) = self.exit_and_resting();
         let (title, bell) = self.title_and_bell();
         let key = ProbeKey { pid: self.pid(), launched: self.launched(), exit, resting };
-        let (running, claude, subagents, dialog) = {
-            // Held while probing, so callers at the same time wait for one probe.
-            let mut cache = self.probe.locked();
-            let probe = match cache.take() {
-                Some(p) if p.key == key && p.at.elapsed() < PROBE_TTL => p,
-                _ => self.take_probe(key),
-            };
-            let p = cache.insert(probe);
-            (p.running.clone(), p.claude.clone(), p.subagents.clone(), p.dialog)
+        let last_output = self.last_output.load(Ordering::Relaxed);
+        let probe = match cache.take() {
+            // A dialog drawn since its screen was read must be seen at once: a message typed in
+            // would answer it.
+            Some(p) if p.key == key && p.at.elapsed() < PROBE_TTL && !(p.read_screen && last_output >= p.at_ms) => p,
+            _ => self.take_probe(key),
         };
+        let p = cache.insert(probe);
+        let (running, claude, subagents, dialog) = (p.running.clone(), p.claude.clone(), p.subagents.clone(), p.dialog);
+        drop(cache);
         let mut s = Session {
             id: self.id.clone(),
             kind: self.kind.clone(),
@@ -70,7 +78,7 @@ impl Agent {
             title,
             bell,
             attached: self.attached.load(Ordering::Relaxed),
-            last_output: self.last_output.load(Ordering::Relaxed),
+            last_output,
             last_input: self.last_input.load(Ordering::Relaxed),
             exit,
             claude,
@@ -97,7 +105,7 @@ impl Agent {
     fn take_probe(&self, key: ProbeKey) -> Probe {
         let ProbeKey { pid, exit, resting, .. } = key;
         // Timed from the start: what it reads is at least this old.
-        let at = Instant::now();
+        let (at, at_ms) = (Instant::now(), now_ms());
         // A shell someone typed `claude` or `codex` into is that agent while it runs (the
         // shim skips shells nex-host already holds, so this is how those show up).
         let job = (self.kind == proto::SHELL_KIND && exit.is_none()).then(|| pty::foreground(&self.pty(), pid)).flatten();
@@ -115,8 +123,9 @@ impl Agent {
         let me = Running { pid: agent_pid, cwd: &self.cwd, session: claude.as_ref() };
         let subagents = cli.zip(home.as_deref()).map(|(c, h)| c.subagents(h, &me, nex_host::subagents::now_ms())).unwrap_or_default();
         let marks = clis::by_kind(kind).map_or(&[][..], |c| c.dialog_marks());
-        let dialog = exit.is_none() && !resting && claude.is_none() && !marks.is_empty() && shows_any(&self.text(DIALOG_LINES), marks);
-        Probe { key, at, running, claude, subagents, dialog }
+        let read_screen = exit.is_none() && !resting && claude.is_none() && !marks.is_empty();
+        let dialog = read_screen && shows_any(&self.text(DIALOG_LINES), marks);
+        Probe { key, at, at_ms, read_screen, running, claude, subagents, dialog }
     }
 }
 
@@ -131,7 +140,6 @@ mod tests {
     use crate::daemon::agent::Spec;
     use crate::daemon::lifecycle::launch;
     use crate::daemon::testing::{env, kill_all, start, state, wait_for};
-    use crate::util::now_ms;
 
     #[test]
     fn sees_claude_start_up_dialogs() {
@@ -162,7 +170,7 @@ mod tests {
             probed_at(&a) == first
         });
         assert!(reused);
-        let old = Instant::now() - PROBE_TTL * 2;
+        let old = Instant::now().checked_sub(PROBE_TTL * 2).expect("the clock has run that long");
         a.probe.locked().as_mut().expect("it has been probed").at = old;
         a.session(now_ms());
         assert!(probed_at(&a) > old);
@@ -174,7 +182,8 @@ mod tests {
         let state = state();
         let a = start(&state, "a1", "x", &["sleep", "30"], None);
         assert!(!a.session(now_ms()).attached);
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (stream, _peer) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+        let tx = pty::spawn_writer(stream);
         a.attach(&tx, Vec::new(), state.next_token(), 80, 24).expect("it can be attached");
         assert!(a.session(now_ms()).attached);
         kill_all(&state);
@@ -226,6 +235,18 @@ mod tests {
         };
         let asking = claude("a1", clis::CLAUDE.dialog_marks()[0]);
         wait_for("its dialog to be seen", || asking.session(now_ms()).status == Status::NeedsYou);
+
+        // Probed while it showed something else, the dialog it draws next is seen at once,
+        // however fresh the probe.
+        let late = claude("a3", &format!("ready\\n'; sleep 0.5; printf '{}", clis::CLAUDE.dialog_marks()[0]));
+        wait_for("it to be ready", || late.text(DIALOG_LINES).contains("ready"));
+        assert_ne!(late.session(now_ms()).status, Status::NeedsYou);
+        wait_for("its dialog", || {
+            late.probe.locked().as_mut().expect("it has been probed").at = Instant::now();
+            late.text(DIALOG_LINES).contains(clis::CLAUDE.dialog_marks()[0])
+        });
+        late.probe.locked().as_mut().expect("it has been probed").at = Instant::now();
+        assert_eq!(late.session(now_ms()).status, Status::NeedsYou);
 
         let started = Instant::now();
         let ready = claude("a2", "ready");
