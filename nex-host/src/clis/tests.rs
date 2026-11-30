@@ -133,7 +133,8 @@ fn every_manual_has_a_place_of_its_own() {
         if let Some(m) = cli.manual("MANUAL") {
             let (Manual::File { path, text } | Manual::Block { path, text }) = m;
             assert!(paths.insert((cli.home_folder(), path)));
-            assert!(text.contains("MANUAL"));
+            // The manual itself, or (Codex) a pointer to `nex-host skill`.
+            assert!(text.contains("MANUAL") || text.contains("nex-host skill"), "{}", cli.kind());
             assert!(!path.starts_with('/') && !path.contains(".."));
         }
     }
