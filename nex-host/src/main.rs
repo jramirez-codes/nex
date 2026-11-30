@@ -12,17 +12,17 @@
 //! nex-host forget ID                                 drop an exited one from the list
 //! nex-host shim install|remove|status                the `claude` / `codex` shim (see `shim.rs`)
 //! nex-host connect                                   one connection to the daemon, over stdin/stdout
-//! nex-host spawn|send|done|recv|read|pipe|skill      agents working together (see `agentcli/`)
+//! nex-host spawn|send|done|recv|read|pipe|skill      agents working together (see `commands/`)
 //! nex-host savings [ARGS …]                          nex-context's token savings (see `context.rs`)
 //! nex-host --version
 //! ```
 
 #[cfg(unix)]
-mod agentcli;
-#[cfg(unix)]
 mod attach;
 #[cfg(unix)]
 mod client;
+#[cfg(unix)]
+mod commands;
 #[cfg(unix)]
 mod context;
 #[cfg(unix)]
@@ -237,19 +237,19 @@ fn run(args: &[String]) -> std::io::Result<i32> {
             if sessions.is_empty() {
                 println!("No agents running.");
             }
-            for line in agentcli::tree(&sessions) {
+            for line in commands::tree(&sessions) {
                 println!("{line}");
             }
             Ok(0)
         }
-        Command::Spawn(rest) => agentcli::spawn(rest),
-        Command::Send(rest) => agentcli::send(rest),
-        Command::Done(rest) => agentcli::done(rest),
-        Command::Recv(rest) => agentcli::recv(rest),
-        Command::Read(rest) => agentcli::read(rest),
-        Command::Pipe(rest) => agentcli::pipe(rest),
-        Command::PipeRun(rest) => agentcli::pipe_run(rest),
-        Command::Worktree(rest) => agentcli::worktrees(rest),
+        Command::Spawn(rest) => commands::spawn(rest),
+        Command::Send(rest) => commands::send(rest),
+        Command::Done(rest) => commands::done(rest),
+        Command::Recv(rest) => commands::recv(rest),
+        Command::Read(rest) => commands::read(rest),
+        Command::Pipe(rest) => commands::pipe(rest),
+        Command::PipeRun(rest) => commands::pipe_run(rest),
+        Command::Worktree(rest) => commands::worktrees(rest),
         Command::Skill(rest) => skill::run(rest),
         Command::Savings(rest) => context::savings(rest, &context::path_of(None)),
         Command::Watch => watch(),
@@ -431,8 +431,8 @@ struct Launch {
 impl Launch {
     fn parse(args: &[String]) -> std::io::Result<Launch> {
         let bad = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, m);
-        let number = |a: &agentcli::Args, name: &str| a.value(name).map(|n| n.parse().map_err(|_| bad(format!("{name} takes a number")))).transpose();
-        let a = agentcli::Args::parse_up_to_command(args, &["--kind", "--name", "--cwd", "--cols", "--rows"], &[])?;
+        let number = |a: &commands::Args, name: &str| a.value(name).map(|n| n.parse().map_err(|_| bad(format!("{name} takes a number")))).transpose();
+        let a = commands::Args::parse_up_to_command(args, &["--kind", "--name", "--cwd", "--cols", "--rows"], &[])?;
         let o = Launch {
             kind: a.value("--kind").map(str::to_string),
             name: a.value("--name").map(str::to_string),

@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nex_host::paths;
-use nex_host::proto::{self, RESTARTING, Request, Response};
+use nex_host::proto::{self, RESTARTING, Request, Response, Session};
 
 /// How long to wait between tries at connecting to a daemon that's starting.
 const START_RETRY: Duration = Duration::from_millis(60);
@@ -171,6 +171,12 @@ pub fn request(request: &Request, start: bool) -> io::Result<Response> {
         ask(&mut stream, request)
     })?;
     r.into_result()
+}
+
+/// Agent `id` as the running daemon lists it (exited ones too); none when it isn't
+/// listed or no daemon is running. Doesn't start one.
+pub fn session(id: &str) -> Option<Session> {
+    request(&Request::List, false).ok()?.sessions?.into_iter().find(|s| s.id == id)
 }
 
 /// `once`, and once more if it started something on a daemon that's handing over to a newer

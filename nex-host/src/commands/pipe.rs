@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use nex_host::proto::{self, MessageKind, Payload, Request};
 
-use crate::agentcli::args::Args;
-use crate::agentcli::{bad, me, text};
+use crate::commands::args::Args;
+use crate::commands::{bad, me, text};
 use crate::{client, pipeline};
 
 /// `pipe NAME TASK`: run a pipeline in a session of its own and show it here (`--bg`: just

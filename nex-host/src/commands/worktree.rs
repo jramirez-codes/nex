@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use nex_host::proto::Request;
 
-use crate::agentcli::args::Args;
-use crate::agentcli::bad;
 use crate::client;
+use crate::commands::args::Args;
+use crate::commands::bad;
 
 /// A new git worktree of the repository `dir` is in, on a branch of its own, for `name`.
 pub fn worktree(dir: &Path, name: &str) -> io::Result<PathBuf> {

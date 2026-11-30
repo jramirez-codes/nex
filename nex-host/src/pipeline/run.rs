@@ -81,7 +81,7 @@ impl Ctx<'_> {
         } else if let Some(t) = self.trees.get(&s.name).filter(|_| !fresh) {
             t.clone()
         } else {
-            let t = crate::agentcli::worktree(&self.cwd, &format!("{}-{}", self.stem, s.name))?;
+            let t = crate::commands::worktree(&self.cwd, &format!("{}-{}", self.stem, s.name))?;
             println!("worktree ({}): {}", s.name, nex_host::paths::tilde(&t));
             self.trees.entry(s.name.clone()).or_insert_with(|| t.clone());
             t
@@ -132,7 +132,7 @@ pub fn run(file: &Path, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
     let mut cwd = std::env::current_dir()?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pipeline".into());
     if p.worktree {
-        cwd = crate::agentcli::worktree(&cwd, &stem)?;
+        cwd = crate::commands::worktree(&cwd, &stem)?;
         println!("worktree: {}", nex_host::paths::tilde(&cwd));
     }
     let mut ctx = Ctx { p: &p, me: me.clone(), cwd, stem, env: std::env::vars().collect(), trees: HashMap::new() };
