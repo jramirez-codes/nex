@@ -279,7 +279,7 @@ its command line. When an executable `nex-context` is on the `PATH` an agent run
 Claude Code or Codex agent nex-host starts (`spawn`, `run`, `launch`, the shim, pipelines) gets
 it as an MCP server named `nex-context`. Your own MCP servers stay:
 
-- **Claude Code** gets `--mcp-config ~/.nex/run/nex-context.mcp.json`, a file nex-host writes.
+- **Claude Code** gets `--mcp-config ~/.nex/run/nex-context-<hash>.mcp.json`, a file nex-host writes (one per `nex-context` binary).
   It adds to the servers in `~/.claude.json`, `.mcp.json` and any `--mcp-config` you passed
   instead of replacing them. When nex-host chose the command line itself (a `spawn` without
   `-- CMD`), the agent also gets `--allowedTools mcp__nex-context`, so the tools don't stop at a

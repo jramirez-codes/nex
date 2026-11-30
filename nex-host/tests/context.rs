@@ -28,16 +28,25 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 /// An agent CLI that writes its arguments, one per line, to `<name>.args` beside it and
 /// waits.
 fn fake_cli(dir: &Path, name: &str) -> PathBuf {
-    script(dir, name, &format!("printf '%s\\n' \"$@\" > \"{}/{name}.args\"\nexec sleep 30\n", dir.display()))
+    script(dir, name, &format!("printf '%s\\n' \"$@\" > \"{}/{name}.args\"\nexec /bin/sleep 30\n", dir.display()))
 }
 
 fn fake_context(dir: &Path) -> PathBuf {
     script(dir, "nex-context", "echo \"nex-context $*\"\nexit 3\n")
 }
 
-/// `nex-host args…` with `dir` first on the PATH.
+/// `nex-host args…` with only `dir` on the PATH (and, for the stand-ins' `sleep`, the
+/// folder of `/bin/sleep`, run by its full path).
 fn run_with(h: &Host, dir: &Path, args: &[&str]) -> Output {
-    h.cmd(args).env("PATH", format!("{}:/usr/bin:/bin", dir.display())).output().unwrap()
+    h.cmd(args).env("PATH", dir).output().unwrap()
+}
+
+/// The config files nex-host wrote.
+fn configs(h: &Host) -> Vec<PathBuf> {
+    let run = h.home.join(".nex/run");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(run).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    found.retain(|p| p.to_string_lossy().ends_with(".mcp.json"));
+    found
 }
 
 /// What the stand-in CLI `name` in `dir` was started with.
@@ -56,10 +65,10 @@ fn spawned_claude_gets_nex_context_through_its_mcp_config() {
     let out = run_with(&h, &dir, &["spawn", "helper", "do it", "--", claude.to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let args = args_of(&dir, "claude");
-    let config = h.home.join(".nex/run/nex-context.mcp.json");
+    let [config] = &configs(&h)[..] else { panic!("one config: {:?}", configs(&h)) };
     let at = args.iter().position(|a| a == "--mcp-config").expect("--mcp-config");
     assert_eq!(args[at + 1], config.to_string_lossy());
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
     assert_eq!(v["mcpServers"]["nex-context"]["command"], ctx.to_string_lossy().as_ref());
     assert_eq!(v["mcpServers"]["nex-context"]["args"], serde_json::json!(["serve"]));
     // Its own command line, so nothing it didn't ask for is allowed.
@@ -88,7 +97,19 @@ fn without_nex_context_nothing_changes() {
     let args = args_of(&dir, "claude");
     assert_eq!(args[..2], ["--model", "sonnet"]);
     assert!(!args.iter().any(|a| a.contains("mcp")), "{args:?}");
-    assert!(!h.home.join(".nex/run/nex-context.mcp.json").exists());
+    assert!(configs(&h).is_empty());
+}
+
+#[test]
+fn claude_subcommands_through_the_shim_are_left_alone() {
+    let h = Host::new();
+    let dir = bin(&h);
+    let claude = fake_cli(&dir, "claude");
+    fake_context(&dir);
+    let out = run_with(&h, &dir, &["launch", "--", claude.to_str().unwrap(), "mcp", "list"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(args_of(&dir, "claude"), ["mcp", "list"]);
+    assert!(configs(&h).is_empty());
 }
 
 #[test]

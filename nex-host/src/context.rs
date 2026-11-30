@@ -4,7 +4,7 @@
 //! `nex-context savings [--json]`), never its code.
 //!
 //! Found on the `PATH` the agent will run with ([`path_of`]). Claude Code gets it through
-//! `--mcp-config` and a file nex-host writes ([`paths::context_mcp_config`]), which adds to
+//! `--mcp-config` and a file nex-host writes in its run folder ([`config_name`]), which adds to
 //! the user's own servers rather than replacing them; Codex through `-c mcp_servers.…`
 //! overrides, which merge into its `config.toml`. When it isn't on the `PATH`, nothing
 //! changes.
@@ -13,12 +13,32 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nex_host::clis::{self, Cli};
 use nex_host::paths;
 
 /// The program's name, and the MCP server's name in the agents' configs.
 pub const SERVER: &str = "nex-context";
+
+/// Claude Code's subcommands (`claude mcp list`, `claude doctor`, …): they aren't sessions,
+/// and refuse `--mcp-config`.
+const CLAUDE_SUBCOMMANDS: &[&str] = &[
+    "mcp",
+    "config",
+    "doctor",
+    "update",
+    "upgrade",
+    "install",
+    "migrate-installer",
+    "setup-token",
+    "plugin",
+    "plugins",
+    "auth",
+    "login",
+    "logout",
+    "agents",
+];
 
 /// What `nex-host savings` says when nex-context isn't on the `PATH`.
 pub const MISSING: &str = "nex-context isn't installed (no `nex-context` on PATH); install it to see its token savings";
@@ -48,6 +68,26 @@ pub fn claude_config(bin: &Path) -> serde_json::Value {
     })
 }
 
+/// The name of Claude Code's config file for nex-context at `bin`:
+/// `nex-context-<hash of bin>.mcp.json`. One file per binary, so agents started at once
+/// (or woken later) never see one written for another.
+pub fn config_name(bin: &Path) -> String {
+    // FNV-1a: the same name for the same path from any nex-host build.
+    let hash = bin.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+    format!("{SERVER}-{hash:016x}.mcp.json")
+}
+
+/// Whether `word` names a config file [`config_name`] made.
+fn is_config(word: &str) -> bool {
+    Path::new(word).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("{SERVER}-")) && n.ends_with(".mcp.json"))
+}
+
+/// Whether `argv`, a Claude Code command line whose first `n` words are the program, starts a
+/// session (interactive, or `-p`) rather than running a [subcommand](CLAUDE_SUBCOMMANDS).
+fn claude_session(argv: &[String], n: usize) -> bool {
+    !argv.get(n).is_some_and(|w| CLAUDE_SUBCOMMANDS.contains(&w.as_str()))
+}
+
 /// Write [`claude_config`] for `bin` to `file` (creating its folder; replaced whole, through
 /// a temporary file beside it and a rename).
 pub fn write_claude_config(file: &Path, bin: &Path) -> io::Result<()> {
@@ -55,7 +95,9 @@ pub fn write_claude_config(file: &Path, bin: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
+    // Unique to this call: the daemon serves each connection on a thread of its own.
+    static N: AtomicU64 = AtomicU64::new(0);
+    name.push(format!(".{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let temp = file.with_file_name(name);
     let text = serde_json::to_string_pretty(&claude_config(bin))?;
     std::fs::write(&temp, text + "\n")?;
@@ -84,12 +126,12 @@ pub fn codex_args(bin: &Path) -> Vec<String> {
 /// `bin` and Claude Code's config `file`: Claude Code's at the end (before a `--`, if any:
 /// its options take any number of values, so never right before a prompt), Codex's right
 /// after the program (before any subcommand). Unchanged when it already has them (a
-/// restored pane's command line), or `cli` is neither.
+/// restored pane's command line), runs a Claude Code subcommand (`claude mcp list`), or
+/// `cli` is neither.
 pub fn add_args(cli: Cli, argv: &mut Vec<String>, bin: &Path, file: &Path, allow: bool) {
     let Some(n) = cli.program_len(argv) else { return };
     if cli == clis::CLAUDE {
-        let name = file.to_string_lossy();
-        if argv.iter().any(|a| *a == name) {
+        if !claude_session(argv, n) || argv.iter().any(|a| is_config(a)) {
             return;
         }
         let at = argv[n..].iter().position(|a| a == "--").map_or(argv.len(), |i| n + i);
@@ -104,19 +146,23 @@ pub fn add_args(cli: Cli, argv: &mut Vec<String>, bin: &Path, file: &Path, allow
 }
 
 /// For the daemon starting `argv` with `env`: when it runs Claude Code or Codex
-/// ([`clis::detect`]) and nex-context is on its `PATH`, write Claude Code's config to
-/// [`paths::context_mcp_config`] and [`add_args`]. Anything going wrong leaves `argv` as it
-/// was, and is returned for the log.
+/// ([`clis::detect`]) and nex-context is on its `PATH`, write Claude Code's config
+/// ([`config_name`]) to nex-host's run folder and [`add_args`]. Anything going wrong leaves
+/// `argv` as it was, and is returned for the log.
 pub fn wire(argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: bool) -> io::Result<()> {
-    wire_with(paths::context_mcp_config(), argv, env, allow)
+    wire_with(paths::run_dir(), argv, env, allow)
 }
 
-/// [`wire`], with Claude Code's config at `file` (`None`: there's nowhere to put it).
-fn wire_with(file: Option<PathBuf>, argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: bool) -> io::Result<()> {
+/// [`wire`], with Claude Code's config in `dir` (`None`: there's nowhere to put it).
+fn wire_with(dir: Option<PathBuf>, argv: &mut Vec<String>, env: Option<&[(String, String)]>, allow: bool) -> io::Result<()> {
     let Some(cli) = clis::detect(argv) else { return Ok(()) };
     let Some(bin) = find(&path_of(env)) else { return Ok(()) };
     if cli == clis::CLAUDE {
-        let file = file.ok_or_else(|| io::Error::other("no home folder for nex-host's state"))?;
+        if cli.program_len(argv).is_none_or(|n| !claude_session(argv, n)) {
+            return Ok(());
+        }
+        let dir = dir.ok_or_else(|| io::Error::other("no home folder for nex-host's state"))?;
+        let file = dir.join(config_name(&bin));
         write_claude_config(&file, &bin)?;
         add_args(cli, argv, &bin, &file, allow);
     } else {
@@ -230,9 +276,9 @@ mod tests {
 
     #[test]
     fn claude_args_with_and_without_allow() {
-        let file = Path::new("/s/cfg.json");
-        assert_eq!(claude_args(file, false), v(&["--mcp-config", "/s/cfg.json"]));
-        assert_eq!(claude_args(file, true), v(&["--mcp-config", "/s/cfg.json", "--allowedTools", "mcp__nex-context"]));
+        let file = Path::new("/s/nex-context-0123.mcp.json");
+        assert_eq!(claude_args(file, false), v(&["--mcp-config", "/s/nex-context-0123.mcp.json"]));
+        assert_eq!(claude_args(file, true), v(&["--mcp-config", "/s/nex-context-0123.mcp.json", "--allowedTools", "mcp__nex-context"]));
     }
 
     #[test]
@@ -247,7 +293,7 @@ mod tests {
     #[test]
     fn claude_gets_its_args_at_the_end_or_before_dashdash() {
         let bin = Path::new("/b/nex-context");
-        let file = Path::new("/s/cfg.json");
+        let file = Path::new("/s/nex-context-0123.mcp.json");
         let add = |words: &[&str], allow| {
             let mut argv = v(words);
             add_args(clis::CLAUDE, &mut argv, bin, file, allow);
@@ -258,14 +304,57 @@ mod tests {
         };
         assert_eq!(
             add(&["claude", "--model", "sonnet", "task text"], false),
-            v(&["claude", "--model", "sonnet", "task text", "--mcp-config", "/s/cfg.json"])
+            v(&["claude", "--model", "sonnet", "task text", "--mcp-config", "/s/nex-context-0123.mcp.json"])
         );
-        assert_eq!(add(&["claude", "-p", "--", "hi"], false), v(&["claude", "-p", "--mcp-config", "/s/cfg.json", "--", "hi"]));
+        assert_eq!(add(&["claude", "-p", "--", "hi"], false), v(&["claude", "-p", "--mcp-config", "/s/nex-context-0123.mcp.json", "--", "hi"]));
         assert_eq!(
             add(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi"], false),
-            v(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi", "--mcp-config", "/s/cfg.json"])
+            v(&["node", "/x/@anthropic-ai/claude-code/cli.js", "hi", "--mcp-config", "/s/nex-context-0123.mcp.json"])
         );
-        assert_eq!(add(&["claude", "hi"], true), v(&["claude", "hi", "--mcp-config", "/s/cfg.json", "--allowedTools", "mcp__nex-context"]));
+        // A restored pane's command line, with a config for another binary.
+        let restored = &["claude", "--mcp-config", "/s/nex-context-ffff.mcp.json", "hi"];
+        assert_eq!(add(restored, false), v(restored));
+        assert_eq!(
+            add(&["claude", "hi"], true),
+            v(&["claude", "hi", "--mcp-config", "/s/nex-context-0123.mcp.json", "--allowedTools", "mcp__nex-context"])
+        );
+    }
+
+    #[test]
+    fn claude_subcommands_are_left_alone() {
+        for words in [&["claude", "mcp", "list"][..], &["claude", "doctor"], &["claude", "update"], &["claude", "config", "get", "x"]] {
+            let mut argv = v(words);
+            add_args(clis::CLAUDE, &mut argv, Path::new("/b/nex-context"), Path::new("/s/nex-context-1.mcp.json"), true);
+            assert_eq!(argv, v(words));
+        }
+    }
+
+    #[test]
+    fn config_names_are_per_binary() {
+        let (a, b) = (Path::new("/a/nex-context"), Path::new("/b/nex-context"));
+        assert_eq!(config_name(a), config_name(a));
+        assert_ne!(config_name(a), config_name(b));
+        assert!(is_config(&format!("/run/{}", config_name(a))));
+        assert!(!is_config("/run/other.json"));
+    }
+
+    #[test]
+    fn writing_the_config_from_many_threads_at_once_works() {
+        let file = tmp("threads").join("cfg.json");
+        let bin = Path::new("/b/nex-context");
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn({
+                    let file = file.clone();
+                    move || write_claude_config(&file, bin)
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), claude_config(bin));
     }
 
     #[test]
@@ -298,28 +387,33 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         let bin = fake_bin(&full, "#!/bin/sh\n");
         let (on, off) = (env_with(&full), env_with(&empty));
-        let file = d.join("cfg.json");
+        let file = d.join(config_name(&bin));
+        let dir = Some(d.clone());
 
         let mut argv = v(&["claude", "hi"]);
-        wire_with(Some(file.clone()), &mut argv, Some(&off), false).unwrap();
+        wire_with(dir.clone(), &mut argv, Some(&off), false).unwrap();
         assert_eq!(argv, v(&["claude", "hi"]));
         assert!(!file.exists());
 
-        wire_with(Some(file.clone()), &mut argv, Some(&on), false).unwrap();
+        wire_with(dir.clone(), &mut argv, Some(&on), false).unwrap();
         assert!(argv.ends_with(&v(&["--mcp-config", file.to_str().unwrap()])));
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), claude_config(&bin));
 
         let mut argv = v(&["codex", "hi"]);
-        wire_with(Some(file.clone()), &mut argv, Some(&on), false).unwrap();
+        wire_with(dir.clone(), &mut argv, Some(&on), false).unwrap();
         let mut want = v(&["codex"]);
         want.extend(codex_args(&bin));
         want.push("hi".into());
         assert_eq!(argv, want);
 
         let mut argv = v(&["sleep", "30"]);
-        wire_with(Some(file), &mut argv, Some(&on), false).unwrap();
+        wire_with(dir.clone(), &mut argv, Some(&on), false).unwrap();
         assert_eq!(argv, v(&["sleep", "30"]));
+
+        let mut argv = v(&["claude", "mcp", "list"]);
+        wire_with(dir, &mut argv, Some(&on), false).unwrap();
+        assert_eq!(argv, v(&["claude", "mcp", "list"]));
 
         let mut argv = v(&["claude", "hi"]);
         assert!(wire_with(None, &mut argv, Some(&on), false).is_err());
