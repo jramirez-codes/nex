@@ -7,11 +7,11 @@
 //!   mod.rs        trait Tokenizer, trait Ledger, CallRecord, Credit, the defaults
 //!   tokenizer.rs  Cl100k (tiktoken-rs cl100k_base), with CharsDiv4 as the fallback
 //!   ledger.rs     FileLedger: the crediting rules, appending to the log; NoopLedger
-//!   log.rs        the ledger's files: one JSON line per credited call, a file per session
+//!   log.rs        the ledger's files: a JSON line per call, a file per session, old ones compacted
 //!   hook.rs       after_call: what the MCP dispatcher calls after encoding a response
 //!   dashboard.rs  `nex-context savings`: Today / Last 7 days / All time, text or JSON
 //!   pricing.rs    per-model input prices, for the dashboard's USD
-//!   localtime.rs  the local UTC offset at an instant (TZif), for the dashboard's days
+//!   localtime.rs  the local UTC offset at an instant (localtime_r), for the dashboard's days
 //! ```
 
 pub mod dashboard;
