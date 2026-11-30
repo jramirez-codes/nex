@@ -8,11 +8,21 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- `nex-context`, a new workspace crate: a code-intelligence MCP server that saves agents tokens
+  by serving exactly the code they ask for instead of whole files. `nex-context index` indexes a
+  repository's Rust into symbols and references (tree-sitter tags queries, respecting
+  `.gitignore`, in parallel, and incrementally: unchanged files are skipped by content hash) in
+  `.nex-context/index.db`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
+  `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
+  `limit`, `max_tokens` and `cursor`. More languages, retrieval tools, a compact wire format and
+  a savings dashboard follow.
+
 - Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
   is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
   alongside your own MCP servers, and Codex through `-c mcp_servers.nex-context…` overrides.
   Nothing changes without it. The agents' manual tells them to prefer its tools to reading
   whole files, and `nex-host savings [--json]` shows its token-savings dashboard.
+
 - nex-host puts idle Claude Code agents to sleep to save memory (each idle `claude` holds
   about 200 MB): one that has been idle, with no pane attached and nothing running in the
   background (a `run_in_background` command, a Monitor, a dev server), for

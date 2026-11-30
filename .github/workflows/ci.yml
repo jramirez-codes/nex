@@ -36,13 +36,15 @@ jobs:
         id: filter
         if: github.event_name == 'pull_request'
         with:
-          # rust: anything that compiles into nex or nex-host (the fonts are include_bytes!'d).
+          # rust: anything that compiles into nex, nex-host or nex-context (the fonts are
+          # include_bytes!'d).
           # host: nex-host itself; nex depends on nex-host, never the other way around, so a
           # change to src/ alone can't break nex-host's tests or its static build.
           filters: |
             rust:
               - 'src/**'
               - 'nex-host/**'
+              - 'nex-context/**'
               - 'build.rs'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -142,3 +144,6 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (nex-context)
+        run: cargo clippy --locked -p nex-context --all-targets -- -D warnings

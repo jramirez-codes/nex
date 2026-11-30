@@ -1,0 +1,132 @@
+//! End to end, through the built binary: `nex-context index` twice over the Rust fixture repo
+//! (the second run reindexes nothing), `outline` and `symbol`, and an MCP initialize /
+//! tools/list / tools/call handshake with `nex-context serve` over stdio.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_nex-context");
+
+/// A copy of the Rust fixture repo in a temporary directory, so the index lands there.
+fn fixture() -> tempfile::TempDir {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dest = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &dest);
+            } else {
+                std::fs::copy(entry.path(), dest).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust")), dir.path());
+    dir
+}
+
+fn run(args: &[&str]) -> String {
+    let out = Command::new(BIN).args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_second_index_run_reindexes_nothing() {
+    let dir = fixture();
+    let root = dir.path().to_str().unwrap();
+    let first = run(&["index", root]);
+    assert!(first.starts_with("indexed 3 files (3 changed, 0 removed)"), "{first}");
+    let second = run(&["index", root]);
+    assert!(second.starts_with("indexed 3 files (0 changed, 0 removed)"), "{second}");
+    assert!(dir.path().join(".nex-context/index.db").exists());
+}
+
+#[test]
+fn outline_and_symbol_print_from_the_index() {
+    let dir = fixture();
+    let root = dir.path().to_str().unwrap();
+    let outline: Value = serde_json::from_str(&run(&["outline", root])).unwrap();
+    let rows = outline["blocks"][0]["rows"].as_array().unwrap();
+    let paths: Vec<_> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["src/lib.rs", "src/parser.rs", "src/util.rs"]);
+
+    let symbol: Value =
+        serde_json::from_str(&run(&["symbol", "Parser::new", "--root", root])).unwrap();
+    let text = symbol["blocks"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("pub fn new(src: &str) -> Self"), "{text}");
+}
+
+#[test]
+fn mcp_handshake_over_stdio() {
+    let dir = fixture();
+    let mut child = Command::new(BIN)
+        .args(["serve", "--root", dir.path().to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |msg: Value| -> Option<Value> {
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        msg.get("id")?;
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        Some(serde_json::from_str(&line).unwrap())
+    };
+
+    let init = call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}))
+    .unwrap();
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "nex-context");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert!(call(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+
+    let list = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for name in ["get_repo_outline", "get_file_summary", "get_symbol_source"] {
+        assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+    }
+    assert!(!names.iter().any(|n| n == "get_callers"), "stubs are not listed: {names:?}");
+
+    let summary = call(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "get_file_summary", "arguments": {"file": "src/parser.rs"}}}))
+    .unwrap();
+    assert_eq!(summary["result"]["isError"], false, "{summary}");
+    let text = summary["result"]["content"][0]["text"].as_str().unwrap();
+    let body: Value = serde_json::from_str(text).unwrap();
+    let rows = body["blocks"][0]["rows"].as_array().unwrap();
+    let new = rows.iter().find(|r| r["qual_name"] == "Parser::new").unwrap();
+    assert_eq!(new["signature"], "pub fn new(src: &str) -> Self");
+    assert_eq!(new["doc"], "Make a parser over src.");
+
+    let source = call(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "get_symbol_source", "arguments": {"name": "helper"}}}))
+    .unwrap();
+    assert_eq!(source["result"]["isError"], false, "{source}");
+    let text = source["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("pub fn helper() -> usize"), "{text}");
+
+    let bad = call(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+        "name": "get_symbol_source", "arguments": {"name": "no_such_symbol"}}}))
+    .unwrap();
+    assert_eq!(bad["result"]["isError"], true);
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

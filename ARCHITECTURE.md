@@ -112,6 +112,8 @@ nex-ios/              the iPhone app: nex's library as a static library, linked 
 nex-host/             the helper on ssh hosts (see nex-host/README.md); nex itself links only
                       its protocol and the agent CLIs (`proto`, `clis`, `subagents`, `transcript`,
                       `paths`), built without the `daemon` feature
+nex-context/          a code-intelligence MCP server agents use to read code by symbol instead
+                      of whole files (see nex-context/README.md); nex doesn't link it
 ```
 
 Outside the Rust code:
