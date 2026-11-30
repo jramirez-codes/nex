@@ -11,6 +11,8 @@ use nex_host::proto::{self, Message, MessageKind, Payload, Status, USER};
 use crate::daemon::agent::Agent;
 use crate::daemon::broker::{self, Posted};
 use crate::daemon::deliver;
+use crate::daemon::log;
+use crate::daemon::sleep::rouse;
 use crate::daemon::state::State;
 use crate::util::{first_line, now_ms};
 
@@ -94,20 +96,33 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
         if agent.kind == proto::PIPELINE_KIND {
             continue;
         }
-        if force || can_take(&agent) {
-            agent.type_in(rendered);
-        } else {
-            notes.push(format!(
-                "{to_name} is waiting for the user to answer something: it gets this as soon as it's free (--force to type it in now)."
-            ));
-            state.queue(&agent.id, rendered);
+        let typed = if force || can_take(&agent) { agent.type_in(rendered) } else { Err(rendered) };
+        match typed {
+            Ok(()) => {}
+            // Asleep (or it went to sleep just now): it's woken, and gets it once it's ready.
+            Err(rendered) if agent.resting() => {
+                notes.push(format!("{to_name} was asleep: it's waking, and gets this once it's ready."));
+                state.queue(&agent.id, rendered);
+                rouse(&agent);
+            }
+            Err(rendered) if just_woke(&agent) => {
+                notes.push(format!("{to_name} has just woken: it gets this once it's ready."));
+                state.queue(&agent.id, rendered);
+            }
+            Err(rendered) => {
+                notes.push(format!(
+                    "{to_name} is waiting for the user to answer something: it gets this as soon as it's free (--force to type it in now)."
+                ));
+                state.queue(&agent.id, rendered);
+            }
         }
     }
     Ok((ids, notes))
 }
 
 /// Whether a message can be typed in now: it has started up and isn't asking the user
-/// something (typing into a yes/no prompt would answer it).
+/// something (typing into a yes/no prompt would answer it). Just woken, it must have got
+/// back to idle too.
 fn can_take(a: &Agent) -> bool {
     let now = now_ms();
     let s = a.session(now);
@@ -115,7 +130,38 @@ fn can_take(a: &Agent) -> bool {
     // it has drawn one and stopped, so a slow start can't have the message answer it unseen.
     let dialogs = nex_host::clis::by_kind(&s.kind).is_some_and(|c| !c.dialog_marks().is_empty());
     let settled = !dialogs || (s.last_output != 0 && now.saturating_sub(s.last_output) >= SETTLE_MS);
-    now.saturating_sub(a.started) >= STARTUP_MS && settled && s.status != Status::NeedsYou
+    now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(&s, now)
+}
+
+/// Whether `a` holds messages back because it has just woken (see `Agent::settling`).
+fn just_woke(a: &Agent) -> bool {
+    let now = now_ms();
+    a.settling(&a.session(now), now)
+}
+
+/// Type in the messages that were waiting whose recipients can take them now, waking the
+/// ones asleep; the rest wait on. One that has exited never gets them typed in (they stay in
+/// its mailbox).
+pub(super) fn type_in_waiting(state: &State) {
+    let waiting = state.take_pending();
+    let mut still = Vec::new();
+    for (id, text) in waiting {
+        match state.get(&id) {
+            Some(a) if a.exited() => log(&format!("{} ({id}) has exited: a message for it stays in its mailbox, not typed in", a.name)),
+            Some(a) if a.resting() => {
+                rouse(&a);
+                still.push((id, text));
+            }
+            Some(a) if can_take(&a) => {
+                if let Err(text) = a.type_in(text) {
+                    still.push((id, text));
+                }
+            }
+            Some(_) => still.push((id, text)),
+            None => {}
+        }
+    }
+    state.requeue(still);
 }
 
 /// Type in the messages that were waiting, once their recipients can take them; remind
@@ -130,17 +176,7 @@ pub(super) fn deliver_loop(state: &Arc<State>) {
     let mut quiet: HashMap<String, Quiet> = HashMap::new();
     loop {
         std::thread::sleep(DELIVER_TICK);
-        let waiting = state.take_pending();
-        let mut still = Vec::new();
-        for (id, text) in waiting {
-            match state.get(&id) {
-                Some(a) if a.exited() => {}
-                Some(a) if can_take(&a) => a.type_in(text),
-                Some(_) => still.push((id, text)),
-                None => {}
-            }
-        }
-        state.requeue(still);
+        type_in_waiting(state);
 
         let agents = state.agents_where(|a| nex_host::clis::by_kind(&a.kind).is_some() && !a.exited());
         quiet.retain(|id, _| agents.iter().any(|a| a.id == *id));

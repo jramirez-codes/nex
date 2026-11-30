@@ -89,13 +89,14 @@ pub(super) fn folder(a: &Agent) -> Option<String> {
 }
 
 /// The quiet line under a card's title: its folder (or, without one, what kind of agent it
-/// is), a team's size, and its tab, or `Detached` for an agent on an ssh host no pane shows.
+/// is), a team's size, and its tab, or `Detached` for an agent on an ssh host no pane shows
+/// (`Asleep` when `nex-host` has put it to sleep).
 pub(super) fn card_detail(a: &Agent, team_size: Option<&str>) -> String {
     let mut parts = vec![folder(a).unwrap_or_else(|| a.kind.label().to_string())];
     parts.extend(team_size.map(str::to_string));
     match (a.tab, &a.source) {
         (Some(tab), _) => parts.push(format!("Tab {}", tab + 1)),
-        (None, Source::Remote { pane: None, .. }) if team_size.is_none() => parts.push("Detached".into()),
+        (None, Source::Remote { pane: None, asleep, .. }) if team_size.is_none() => parts.push(if *asleep { "Asleep" } else { "Detached" }.into()),
         _ => {}
     }
     parts.join(" · ")

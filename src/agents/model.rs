@@ -118,13 +118,14 @@ impl Status {
     }
 
     /// What `nex-host` says an agent on an ssh host is doing, or `None` once its program
-    /// has ended (it's no longer listed).
+    /// has ended (it's no longer listed). One asleep is idle (it's drawn dimmed, see
+    /// [`Agent::asleep`]).
     pub fn from_host(s: nex_host::proto::Status) -> Option<Status> {
         use nex_host::proto::Status as Host;
         match s {
             Host::NeedsYou => Some(Status::NeedsYou),
             Host::Working => Some(Status::Working),
-            Host::Idle => Some(Status::Idle),
+            Host::Idle | Host::Sleeping => Some(Status::Idle),
             Host::Exited => None,
         }
     }
@@ -151,6 +152,9 @@ pub enum Source {
         session: String,
         /// The pane showing it right now, if one is.
         pane: Option<PaneId>,
+        /// `nex-host` has put it to sleep (its program ended to save memory, until a pane
+        /// or a message wakes it): it counts as idle, and is drawn dimmed.
+        asleep: bool,
     },
     /// Inside another agent's process: a sub-agent (see [`Team::sub`]). It has no terminal
     /// of its own; its tab follows its transcript (`nex_host::transcript`).
@@ -305,6 +309,11 @@ impl Agent {
     /// The pane it's on, if one shows it (see [`Probe`]'s).
     pub fn shown_pane(&self) -> Option<PaneId> {
         shown_pane(self.pane, &self.source)
+    }
+
+    /// Whether it's asleep on its ssh host (see [`Source::Remote`]).
+    pub fn asleep(&self) -> bool {
+        matches!(self.source, Source::Remote { asleep: true, .. })
     }
 
     /// Whether its app tile moves: a pipeline's does while it's running.

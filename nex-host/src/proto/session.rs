@@ -42,14 +42,36 @@ pub fn split_pipeline_title(title: &str) -> (&str, &str) {
 }
 
 /// What an agent is doing, most urgent first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+///
+/// On the wire it's a word (`"needs_you"`, `"idle"`…), read leniently: a word this version
+/// doesn't know is [`Status::Idle`], so a newer daemon's statuses never break an older
+/// client. [`Status::Sleeping`] is newer than most clients, so a [`Session`] doesn't send it
+/// as itself (see [`Session`]'s serialization).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     NeedsYou,
     Working,
     Idle,
+    /// Idle for long enough, with no pane on it, that the daemon ended its program to save
+    /// memory; attaching or a message wakes it (resuming its conversation). It still counts as
+    /// running: it isn't [`Status::Exited`].
+    Sleeping,
     /// Its program ended; the session stays listed until it's dismissed.
     Exited,
+}
+
+impl<'de> Deserialize<'de> for Status {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(d)?;
+        Ok(match word.as_str() {
+            "needs_you" => Status::NeedsYou,
+            "working" => Status::Working,
+            "sleeping" => Status::Sleeping,
+            "exited" => Status::Exited,
+            _ => Status::Idle,
+        })
+    }
 }
 
 impl Status {
@@ -74,6 +96,7 @@ impl Status {
             Status::NeedsYou => "needs you",
             Status::Working => "working",
             Status::Idle => "idle",
+            Status::Sleeping => "sleeping",
             Status::Exited => "exited",
         }
     }
@@ -111,7 +134,12 @@ pub struct SubAgent {
 }
 
 /// One agent the daemon holds.
+///
+/// A [`Status::Sleeping`] one goes over the wire as `"status":"idle","sleeping":true`: clients
+/// from before sleeping existed read an idle agent (their `Status` has no word for it, and
+/// fails on one it doesn't know), and this version reads it back as sleeping.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Session {
     pub id: String,
     /// `claude`, `codex`, or the program's name.
@@ -156,6 +184,35 @@ pub struct Session {
     /// The sub-agents it is running (or just finished) inside its own process.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubAgent>,
+}
+
+/// The key that marks a sleeping session on the wire (see [`Session`]).
+const SLEEPING_KEY: &str = "sleeping";
+
+impl Serialize for Session {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.status != Status::Sleeping {
+            return Session::serialize(self, s);
+        }
+        let mut v = Session::serialize(self, serde_json::value::Serializer).map_err(serde::ser::Error::custom)?;
+        if let Some(map) = v.as_object_mut() {
+            map.insert("status".into(), serde_json::Value::from("idle"));
+            map.insert(SLEEPING_KEY.into(), serde_json::Value::Bool(true));
+        }
+        v.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Session {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        let sleeping = v.get(SLEEPING_KEY).and_then(serde_json::Value::as_bool) == Some(true);
+        let mut s = Session::deserialize(v).map_err(serde::de::Error::custom)?;
+        if sleeping && s.status == Status::Idle {
+            s.status = Status::Sleeping;
+        }
+        Ok(s)
+    }
 }
 
 impl Session {

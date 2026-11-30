@@ -101,6 +101,8 @@ const SECTION_H: f32 = 34.0;
 const MIN_CARD_W: f32 = 300.0;
 const MAX_COLUMNS: usize = 3;
 const TILE: f32 = 40.0;
+/// How strongly an agent asleep on its ssh host (see [`Agent::asleep`]) is drawn: dimmed.
+const ASLEEP_OPACITY: f32 = 0.5;
 /// A card's title and the quiet line under it, centred together on the tile.
 const TITLE_Y: f32 = 28.0;
 const DETAIL_Y: f32 = 47.0;
@@ -535,7 +537,7 @@ impl AgentsPane {
                 held,
             };
             let mut p = bp.clone();
-            p.multiply_opacity(opacity);
+            p.multiply_opacity(opacity * if card.agent.asleep() { ASLEEP_OPACITY } else { 1.0 });
             match team {
                 Some(t) => {
                     breathing |= t.breathes;
@@ -769,7 +771,7 @@ impl AgentsPane {
             let m = &inside.rows[&id];
             let row = Rect::from_min_size(Pos2::new(list.left(), list.top() + m.y.get(now)), Vec2::new(list.width(), ROW_H));
             let mut rp = p.clone();
-            rp.multiply_opacity(m.opacity.get(now));
+            rp.multiply_opacity(m.opacity.get(now) * if m.member.agent.asleep() { ASLEEP_OPACITY } else { 1.0 });
             let inner = row.shrink2(Vec2::new(4.0, 3.0));
             if over {
                 // In as it sets off, out as it lands.
@@ -879,7 +881,7 @@ fn capsules(f: &Frame, p: &Painter, strip: Rect, card: &Card, inside: &mut TeamM
         let m = &inside.capsules[&a.pane];
         let mut cp = p.clone();
         let opacity = m.opacity.get(now);
-        cp.multiply_opacity(opacity);
+        cp.multiply_opacity(opacity * if a.asleep() { ASLEEP_OPACITY } else { 1.0 });
         let cap = Rect::from_min_size(Pos2::new(strip.left() + m.x.get(now), y - CAPSULE_H / 2.0), Vec2::new(widths[i], CAPSULE_H));
         if a.team.sub && opacity > 0.5 {
             subs.push((a.pane, cap));

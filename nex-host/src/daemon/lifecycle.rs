@@ -61,7 +61,7 @@ fn on_end(state: &Arc<State>, a: &Arc<Agent>) {
     }
     if let Some(task) = state.broker().task(&a.id).filter(|t| !t.reported) {
         let code = a.session(now_ms()).exit.unwrap_or(-1);
-        let last = a.text(15);
+        let last = a.last_words(15);
         let mut body = format!("{} exited (code {code}) without reporting on its task.", a.name);
         if !last.trim().is_empty() {
             body.push_str(&format!(" The last lines it showed:\n{last}"));
@@ -158,6 +158,7 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
         env,
         parent,
         role,
+        cli_home: None,
     };
     // Its task is posted before it starts, so a report it sends at once answers it.
     let rendered = deliver::render(&message);

@@ -181,3 +181,40 @@ fn frames_carry_their_length() {
     assert_eq!(frame(FRAME_INPUT, b"hi"), vec![0, 0, 0, 0, 2, b'h', b'i']);
     assert_eq!(resize_frame(120, 40), vec![1, 0, 0, 0, 4, 0, 120, 0, 40]);
 }
+
+#[test]
+fn a_sleeping_session_reads_as_idle_to_clients_that_dont_know_sleeping() {
+    // `Status` as clients before sleeping have it.
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    enum OldStatus {
+        NeedsYou,
+        Working,
+        Idle,
+        Exited,
+    }
+    #[derive(serde::Deserialize)]
+    struct OldSession {
+        status: OldStatus,
+        exit: Option<i32>,
+    }
+    let asleep = Session { status: Status::Sleeping, ..session() };
+    let line = serde_json::to_string(&asleep).unwrap();
+    let old: OldSession = serde_json::from_str(&line).unwrap();
+    assert_eq!((old.status, old.exit), (OldStatus::Idle, None));
+    assert_eq!(serde_json::from_str::<Session>(&line).unwrap(), asleep, "and this version reads it back");
+    let awake = serde_json::to_string(&session()).unwrap();
+    assert!(!awake.contains("sleeping"), "{awake}");
+    assert_eq!(
+        serde_json::from_str::<Response>(&format!(r#"{{"ok":true,"sessions":[{line}]}}"#)).unwrap().sessions.unwrap()[0].status,
+        Status::Sleeping
+    );
+}
+
+#[test]
+fn a_status_this_version_doesnt_know_is_idle() {
+    assert_eq!(serde_json::from_str::<Status>(r#""hibernating""#).unwrap(), Status::Idle);
+    assert_eq!(serde_json::from_str::<Status>(r#""sleeping""#).unwrap(), Status::Sleeping);
+    assert_eq!(serde_json::to_string(&Status::NeedsYou).unwrap(), r#""needs_you""#);
+    assert_eq!(Status::Sleeping.label(), "sleeping");
+}
