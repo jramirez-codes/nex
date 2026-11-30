@@ -70,14 +70,24 @@ pub fn schema(properties: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
-/// A `file` argument as the index spells paths: repository-relative, `/`-separated, without a
-/// leading `./`. An absolute path inside the repository at `root` is made relative to it (also
-/// when one of them goes through a symlink); one outside it is an `InvalidArgs` error.
+/// A `file` argument as the index spells paths: repository-relative, `/`-separated, without
+/// `.` parts. An absolute path inside the repository at `root` is made relative to it (also when
+/// one of them goes through a symlink). A path outside the repository, or with a `..` part, is an
+/// `InvalidArgs` error: tools never read or index anything outside the repository.
 pub fn repo_path(root: &Path, file: &str) -> Result<String> {
+    let outside = || Error::InvalidArgs(format!("{file} is outside the repository {}", root.display()));
     let path = Path::new(file);
     if !path.is_absolute() {
         let file = file.replace('\\', "/");
-        return Ok(file.strip_prefix("./").unwrap_or(&file).to_string());
+        let parts: Vec<&str> = file.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+        // `..` anywhere, or a drive or root prefix (`C:` on Windows), leaves the repository.
+        if parts.is_empty() || parts.contains(&"..") || file.starts_with('/') || parts[0].contains(':') {
+            return Err(outside());
+        }
+        return Ok(parts.join("/"));
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(outside());
     }
     let relative = path.strip_prefix(root).ok().map(Path::to_path_buf).or_else(|| {
         let canonical_root = std::fs::canonicalize(root).ok()?;
@@ -86,7 +96,7 @@ pub fn repo_path(root: &Path, file: &str) -> Result<String> {
         let canonical = std::fs::canonicalize(dir).ok()?.join(name);
         canonical.strip_prefix(&canonical_root).ok().map(Path::to_path_buf)
     });
-    let relative = relative.ok_or_else(|| Error::InvalidArgs(format!("{file} is outside the repository {}", root.display())))?;
+    let relative = relative.ok_or_else(outside)?;
     Ok(relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
@@ -134,6 +144,12 @@ mod tests {
         assert_eq!(repo_path(root, "src/a.rs").unwrap(), "src/a.rs");
         assert_eq!(repo_path(root, "./src/a.rs").unwrap(), "src/a.rs");
         assert_eq!(repo_path(root, "src\\a.rs").unwrap(), "src/a.rs");
+        assert_eq!(repo_path(root, "src/./a.rs").unwrap(), "src/a.rs");
+        for escape in ["../secret/keys.rs", "src/../../x.rs", "src\\..\\..\\x.rs", "..", ".", ""] {
+            assert!(matches!(repo_path(root, escape), Err(Error::InvalidArgs(_))), "{escape:?}");
+        }
+        let dotted = format!("{}/src/../../x.rs", root.display());
+        assert!(matches!(repo_path(root, &dotted), Err(Error::InvalidArgs(_))), "{dotted}");
         let abs = root.join("src").join("a.rs");
         assert_eq!(repo_path(root, abs.to_str().unwrap()).unwrap(), "src/a.rs");
         // The root as given and the file's canonical path still match.

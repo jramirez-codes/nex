@@ -171,7 +171,7 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
         Command::Serve { root, db } => {
             // Outside any repository, with no --root, the "repository" would be the whole
             // current directory (a home directory, say): serve, but refuse every tool call.
-            if root.is_none() && db.is_none() && git_toplevel().is_none() {
+            if root.is_none() && git_toplevel().is_none() {
                 let cwd = std::fs::canonicalize(".")?;
                 writeln!(err, "nex-context: {} is not in a git repository; tools are off (pass --root DIR)", cwd.display())?;
                 let mut ctx = Ctx::new(Box::new(SqliteStore::open_in_memory(&cwd)?));
@@ -189,13 +189,13 @@ pub fn execute(cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> crate:
             mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Command::Outline { root, db, prefix, format } => {
-            let ctx = updated_ctx(root.as_deref(), db)?;
-            let text = call_tool(&ctx, "get_repo_outline", args_object([("prefix", prefix)]), &format)?;
+            let mut ctx = updated_ctx(root.as_deref(), db)?;
+            let text = call_tool(&mut ctx, "get_repo_outline", args_object([("prefix", prefix)]), &format)?;
             writeln!(out, "{text}")?;
         }
         Command::Symbol { root, db, name, file, format } => {
-            let ctx = updated_ctx(root.as_deref(), db)?;
-            let text = call_tool(&ctx, "get_symbol_source", args_object([("name", Some(name)), ("file", file)]), &format)?;
+            let mut ctx = updated_ctx(root.as_deref(), db)?;
+            let text = call_tool(&mut ctx, "get_symbol_source", args_object([("name", Some(name)), ("file", file)]), &format)?;
             writeln!(out, "{text}")?;
         }
         Command::Savings { json: _ } => {
@@ -277,11 +277,12 @@ fn args_object<const N: usize>(pairs: [(&str, Option<String>); N]) -> Value {
 }
 
 /// Run the tool called `name` and encode its result as `format`.
-fn call_tool(ctx: &Ctx, name: &str, args: Value, format: &str) -> crate::Result<String> {
+fn call_tool(ctx: &mut Ctx, name: &str, args: Value, format: &str) -> crate::Result<String> {
     let encoder = wire::encoder(format).ok_or_else(|| Error::InvalidArgs(format!("unknown format {format}")))?;
     let registry = Registry::all();
     let tool = registry.get(name).ok_or_else(|| Error::NotFound(format!("tool {name}")))?;
-    let result = tool.run(ctx, args)?;
+    // As over MCP: a file the call finds changed, created or deleted is brought up to date.
+    let result = crate::mcp::dispatch::run_fresh(ctx, tool, args)?;
     Ok(encoder.encode(&result))
 }
 

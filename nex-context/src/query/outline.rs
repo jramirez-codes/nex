@@ -1,7 +1,7 @@
 //! The repository outline: its files, each with its symbol count and top-level symbols.
 
 use crate::model::{FileRecord, Node};
-use crate::query::{Budget, Page, Paged, disk_path};
+use crate::query::{Budget, Page, Paged, read_indexed};
 use crate::savings::Tokenizer;
 use crate::store::Store;
 use crate::{Error, Result};
@@ -22,14 +22,16 @@ pub fn outline(store: &dyn Store, tokenizer: &dyn Tokenizer, prefix: Option<&str
     // One more than the page holds, to learn whether anything is left.
     let files = store.files(prefix, offset, page.limit.saturating_add(1))?;
     let total = files.len();
-    // Files gone from disk (or resized) since they were indexed: reported, so the dispatcher
-    // drops or updates them and the outline never lists a file that isn't there.
-    let stale: Vec<String> = files
-        .iter()
-        .take(page.limit)
-        .filter(|f| std::fs::metadata(disk_path(store, &f.path)).map_or(true, |m| !m.is_file() || m.len() != f.bytes))
-        .map(|f| f.path.clone())
-        .collect();
+    // Files changed, gone or unreadable since they were indexed: reported, so the dispatcher
+    // updates or drops them and the outline only lists files as they are.
+    let mut stale = Vec::new();
+    for f in files.iter().take(page.limit) {
+        match read_indexed(store, &f.path) {
+            Ok(_) => {}
+            Err(Error::Stale { files }) => stale.extend(files),
+            Err(e) => return Err(e),
+        }
+    }
     if !stale.is_empty() {
         return Err(Error::Stale { files: stale });
     }
