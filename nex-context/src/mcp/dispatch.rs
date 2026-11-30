@@ -13,7 +13,7 @@ use crate::wire::{self, DEFAULT_FORMAT, Encoder, ToolResult};
 /// What `initialize` tells the agent about using this server.
 const INSTRUCTIONS: &str = "nex-context serves this repository's code by symbol. Start with get_repo_outline to find files, \
 read a file's signatures with get_file_summary, and fetch just the code you need with get_symbol_source instead of reading \
-whole files. Every tool takes limit, max_tokens and cursor; pass next_cursor back for more.";
+whole files. Every tool takes limit, max_tokens and cursor; pass next_cursor back for more. Responses are NCX1 (tab-separated rows under a header line); pass format: \"json\" for JSON.";
 
 /// Why a request gets an error response: a JSON-RPC code and message.
 type Failure = (i64, String);
@@ -270,14 +270,19 @@ pub(crate) mod tests {
 
     #[test]
     fn calls_a_tool() {
-        for params in [json!({"name": "echo"}), json!({"name": "echo", "arguments": {"format": "json"}})] {
-            let (text, is_error) = call(params);
-            assert!(!is_error, "{text}");
-            let v: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(v, json!({"blocks": [{"type": "table", "name": "echoes", "rows": [{"a": "x", "n": 1}]}]}));
-        }
-        let (text, is_error) = call(json!({"name": "echo", "arguments": {"format": "compact"}}));
-        assert!(!is_error && !text.is_empty(), "{text}");
+        let (default, is_error) = call(json!({"name": "echo"}));
+        assert!(!is_error, "{default}");
+        assert_eq!(call(json!({"name": "echo", "arguments": {"format": "compact"}})), (default.clone(), false));
+        let (tool, result) = crate::wire::compact::decode(&default).unwrap();
+        let mut echoes = Table::new("echoes", &[("a", ColType::Str), ("n", ColType::Int)]);
+        echoes.push(vec!["x".into(), 1i64.into()]);
+        assert_eq!(tool, "echo");
+        assert_eq!(result.blocks, [wire::Block::Table(echoes)]);
+
+        let (text, is_error) = call(json!({"name": "echo", "arguments": {"format": "json"}}));
+        assert!(!is_error, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v, json!({"blocks": [{"type": "table", "name": "echoes", "rows": [{"a": "x", "n": 1}]}]}));
     }
 
     /// What a [`Spy`] saw: the tool, the tokens returned and the files.
@@ -375,19 +380,19 @@ pub(crate) mod tests {
         let registry = Registry::all();
         // One line added above: the indexed offsets now point into the wrong text.
         std::fs::write(&a, "// A new first line.\n/// Slows everything down.\npub fn alpha() -> u32 {\n    2\n}\n").unwrap();
-        let found = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha"}));
+        let found = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha", "format": "json"}));
         assert_eq!(found["isError"], false, "{found}");
         let body: Value = serde_json::from_str(&text(&found)).unwrap();
         assert_eq!(body["blocks"][0]["text"], "pub fn alpha() -> u32 {\n    2\n}");
         assert_eq!(body["blocks"][0]["label"], "a.rs:3-5 alpha");
 
-        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": "a.rs"}));
+        let summary = call_on(&mut ctx, &registry, "get_file_summary", json!({"file": "a.rs", "format": "json"}));
         let body: Value = serde_json::from_str(&text(&summary)).unwrap();
         assert_eq!(body["blocks"][0]["rows"][0]["lines"], "3-5");
 
         // Gone from disk: the index drops it and the call says so.
         std::fs::remove_file(&a).unwrap();
-        let gone = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha"}));
+        let gone = call_on(&mut ctx, &registry, "get_symbol_source", json!({"name": "alpha", "format": "json"}));
         assert_eq!(gone["isError"], true);
         assert!(text(&gone).contains("no symbol named alpha"), "{gone}");
     }

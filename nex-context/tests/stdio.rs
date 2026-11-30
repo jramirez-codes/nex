@@ -29,8 +29,16 @@ fn fixture() -> tempfile::TempDir {
     dir
 }
 
+/// The binary, keeping its savings ledger in `ledger` rather than the user's.
+fn nex_context(ledger: &tempfile::TempDir) -> Command {
+    let mut command = Command::new(BIN);
+    command.env("NEX_CONTEXT_LEDGER_DIR", ledger.path());
+    command
+}
+
 fn run(args: &[&str]) -> String {
-    let out = Command::new(BIN).args(args).output().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let out = nex_context(&ledger).args(args).output().unwrap();
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
@@ -50,12 +58,12 @@ fn a_second_index_run_reindexes_nothing() {
 fn outline_and_symbol_print_from_the_index() {
     let dir = fixture();
     let root = dir.path().to_str().unwrap();
-    let outline: Value = serde_json::from_str(&run(&["outline", root])).unwrap();
+    let outline: Value = serde_json::from_str(&run(&["outline", root, "--format", "json"])).unwrap();
     let rows = outline["blocks"][0]["rows"].as_array().unwrap();
     let paths: Vec<_> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
     assert_eq!(paths, ["src/lib.rs", "src/parser.rs", "src/util.rs"]);
 
-    let symbol: Value = serde_json::from_str(&run(&["symbol", "Parser::new", "--root", root])).unwrap();
+    let symbol: Value = serde_json::from_str(&run(&["symbol", "Parser::new", "--root", root, "--format", "json"])).unwrap();
     let text = symbol["blocks"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("pub fn new(src: &str) -> Self"), "{text}");
 }
@@ -63,7 +71,8 @@ fn outline_and_symbol_print_from_the_index() {
 #[test]
 fn mcp_handshake_over_stdio() {
     let dir = fixture();
-    let mut child = Command::new(BIN)
+    let ledger = tempfile::tempdir().unwrap();
+    let mut child = nex_context(&ledger)
         .args(["serve", "--root", dir.path().to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -99,7 +108,7 @@ fn mcp_handshake_over_stdio() {
     assert!(!names.iter().any(|n| n == "get_callers"), "stubs are not listed: {names:?}");
 
     let summary = call(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-        "name": "get_file_summary", "arguments": {"file": "src/parser.rs"}}}))
+        "name": "get_file_summary", "arguments": {"file": "src/parser.rs", "format": "json"}}}))
     .unwrap();
     assert_eq!(summary["result"]["isError"], false, "{summary}");
     let text = summary["result"]["content"][0]["text"].as_str().unwrap();
@@ -108,6 +117,14 @@ fn mcp_handshake_over_stdio() {
     let new = rows.iter().find(|r| r["qual_name"] == "Parser::new").unwrap();
     assert_eq!(new["signature"], "pub fn new(src: &str) -> Self");
     assert_eq!(new["doc"], "Make a parser over src.");
+
+    // Without a format, the answer is NCX1.
+    let compact = call(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+        "name": "get_file_summary", "arguments": {"file": "src/parser.rs"}}}))
+    .unwrap();
+    assert_eq!(compact["result"]["isError"], false, "{compact}");
+    let text = compact["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("NCX1 tool=get_file_summary table="), "{text}");
 
     let source = call(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
         "name": "get_symbol_source", "arguments": {"name": "helper"}}}))
@@ -126,7 +143,7 @@ fn mcp_handshake_over_stdio() {
     let util = dir.path().join("src").join("util.rs");
     std::fs::write(&util, format!("// One more line on top.\n{}", std::fs::read_to_string(&util).unwrap())).unwrap();
     let edited = call(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
-        "name": "get_symbol_source", "arguments": {"name": "helper"}}}))
+        "name": "get_symbol_source", "arguments": {"name": "helper", "format": "json"}}}))
     .unwrap();
     assert_eq!(edited["result"]["isError"], false, "{edited}");
     let body: Value = serde_json::from_str(edited["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -147,7 +164,8 @@ fn the_default_root_is_the_git_work_tree_and_the_index_stays_out_of_git() {
         String::from_utf8(out.stdout).unwrap()
     };
     git(&["init", "-q"]);
-    let out = Command::new(BIN).arg("index").current_dir(dir.path().join("src")).output().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let out = nex_context(&ledger).arg("index").current_dir(dir.path().join("src")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.starts_with("indexed 3 files"), "{stdout}");
