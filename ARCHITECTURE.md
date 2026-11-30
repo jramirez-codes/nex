@@ -134,12 +134,12 @@ Outside the Rust code:
 
 - **Nothing outside `platform/` checks the OS.** Porting nex to another OS means adding a folder
   there that provides the same items (`platform/mod.rs` lists them).
-- **Panes live in the split tree** (`app/workspace/layout.rs`), keyed by `PaneId` (`pane.rs`). A pane is a terminal, a file
-  explorer, a Changes pane or an Agents pane (`pane::PaneKind`); `App::panes` keeps them all
-  in one store, each as a `Pane` (`app/workspace/panes.rs`). Code that treats kinds differently
-  matches on `Pane` (or `App::pane_kind(id)`) rather than testing one kind after another, so
-  the compiler finds every place a new kind needs handling; code that wants one kind uses the
-  store's typed lookups (`panes.terminal(id)`, `panes.explorer_mut(id)`, …).
+- **Panes live in the split tree** (`app/workspace/layout.rs`), keyed by `PaneId` (`pane.rs`).
+  A pane is a terminal, a file explorer, a Changes pane or an Agents pane (`pane::PaneKind`);
+  `App::panes` keeps them all in one store, each as a `Pane` (`app/workspace/panes.rs`). Code
+  that treats kinds differently matches on `Pane` (or `App::pane_kind(id)`) rather than testing
+  one kind after another, so the compiler finds every place a new kind needs handling; code
+  that wants one kind uses the store's typed lookups (`panes.terminal(id)`, `panes.explorer_mut(id)`, …).
 - **`ui/` is stateless and shared.** Colors shared across the chrome belong in `ui/theme.rs`;
   easing curves, `smoothstep`, `Lerp` and `Tween` in `ui/glide.rs`; font size limits in
   `config.rs`.
