@@ -1,4 +1,4 @@
-//! TypeScript, TSX and JavaScript.
+//! TypeScript, TSX and JavaScript: one type, [`JsLike`], with a constant per language.
 //! The three share their hooks:
 //!
 //! - `signature`: the declaration without its body; a variable's starts at its `const`/`let`/`var`.
@@ -8,34 +8,61 @@
 
 use tree_sitter::Node;
 
+use crate::lang::common::{self, line, named_children, node_text};
 use crate::lang::modules::{join, parent};
-use crate::lang::{FileSet, Language, common};
+use crate::lang::{FileSet, Language};
 use crate::model::Import;
 
-pub struct TypeScript;
-pub struct Tsx;
-pub struct JavaScript;
+/// TypeScript, TSX or JavaScript: they share every hook but the grammar and query.
+pub struct JsLike {
+    id: &'static str,
+    extensions: &'static [&'static str],
+    grammar: fn() -> tree_sitter::Language,
+    tags_query: &'static str,
+}
+
+pub const TYPESCRIPT: JsLike = JsLike {
+    id: "typescript",
+    extensions: &["ts", "mts", "cts"],
+    grammar: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+    tags_query: include_str!("queries/typescript.scm"),
+};
+
+pub const TSX: JsLike = JsLike {
+    id: "tsx",
+    extensions: &["tsx"],
+    grammar: || tree_sitter_typescript::LANGUAGE_TSX.into(),
+    // The TypeScript grammar has no JSX nodes, so its query can't name them; TSX's can.
+    tags_query: concat!(include_str!("queries/typescript.scm"), "\n", include_str!("queries/tsx.scm")),
+};
+
+pub const JAVASCRIPT: JsLike = JsLike {
+    id: "javascript",
+    extensions: &["js", "mjs", "cjs", "jsx"],
+    grammar: || tree_sitter_javascript::LANGUAGE.into(),
+    tags_query: include_str!("queries/javascript.scm"),
+};
 
 /// This file's languages, for the registry.
 pub fn languages() -> Vec<Box<dyn Language>> {
-    vec![Box::new(TypeScript), Box::new(Tsx), Box::new(JavaScript)]
+    vec![Box::new(TYPESCRIPT), Box::new(TSX), Box::new(JAVASCRIPT)]
 }
 
-impl Language for TypeScript {
+impl Language for JsLike {
     fn id(&self) -> &'static str {
-        "typescript"
+        self.id
     }
 
     fn extensions(&self) -> &'static [&'static str] {
-        &["ts", "mts", "cts"]
+        self.extensions
     }
 
     fn grammar(&self) -> tree_sitter::Language {
-        tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+        (self.grammar)()
     }
 
     fn tags_query(&self) -> &'static str {
-        include_str!("queries/typescript.scm")
+        self.tags_query
     }
 
     fn scope_separator(&self) -> &'static str {
@@ -58,86 +85,6 @@ impl Language for TypeScript {
         module_file(from, module, files).into_iter().collect()
     }
 }
-
-impl Language for Tsx {
-    fn id(&self) -> &'static str {
-        "tsx"
-    }
-
-    fn extensions(&self) -> &'static [&'static str] {
-        &["tsx"]
-    }
-
-    fn grammar(&self) -> tree_sitter::Language {
-        tree_sitter_typescript::LANGUAGE_TSX.into()
-    }
-
-    fn tags_query(&self) -> &'static str {
-        // The TypeScript grammar has no JSX nodes, so its query can't name them; TSX's can.
-        concat!(include_str!("queries/typescript.scm"), "\n", include_str!("queries/tsx.scm"))
-    }
-
-    fn scope_separator(&self) -> &'static str {
-        "."
-    }
-
-    fn signature(&self, def: Node<'_>, src: &[u8]) -> String {
-        signature(def, src)
-    }
-
-    fn doc(&self, def: Node<'_>, src: &[u8]) -> Option<String> {
-        jsdoc(def, src)
-    }
-
-    fn imports(&self, root: Node<'_>, src: &[u8]) -> Vec<Import> {
-        imports(root, src)
-    }
-
-    fn module_files(&self, from: &str, module: &str, files: &FileSet) -> Vec<String> {
-        module_file(from, module, files).into_iter().collect()
-    }
-}
-
-impl Language for JavaScript {
-    fn id(&self) -> &'static str {
-        "javascript"
-    }
-
-    fn extensions(&self) -> &'static [&'static str] {
-        &["js", "mjs", "cjs", "jsx"]
-    }
-
-    fn grammar(&self) -> tree_sitter::Language {
-        tree_sitter_javascript::LANGUAGE.into()
-    }
-
-    fn tags_query(&self) -> &'static str {
-        include_str!("queries/javascript.scm")
-    }
-
-    fn scope_separator(&self) -> &'static str {
-        "."
-    }
-
-    fn signature(&self, def: Node<'_>, src: &[u8]) -> String {
-        signature(def, src)
-    }
-
-    fn doc(&self, def: Node<'_>, src: &[u8]) -> Option<String> {
-        jsdoc(def, src)
-    }
-
-    fn imports(&self, root: Node<'_>, src: &[u8]) -> Vec<Import> {
-        imports(root, src)
-    }
-
-    fn module_files(&self, from: &str, module: &str, files: &FileSet) -> Vec<String> {
-        module_file(from, module, files).into_iter().collect()
-    }
-}
-
-/// The longest signature kept, as in `common::signature`.
-const MAX_SIGNATURE_CHARS: usize = 200;
 
 /// The extensions an extensionless module may have, in the order tried.
 const EXTENSIONS: [&str; 9] = ["ts", "tsx", "mts", "cts", "d.ts", "js", "jsx", "mjs", "cjs"];
@@ -159,10 +106,7 @@ fn signature(def: Node<'_>, src: &[u8]) -> String {
             sig = stripped.trim_end().to_string();
         }
     }
-    if let Some((cut, _)) = sig.char_indices().nth(MAX_SIGNATURE_CHARS) {
-        sig.truncate(cut);
-        sig.push('…');
-    }
+    common::cap_signature(&mut sig);
     sig
 }
 
@@ -177,22 +121,9 @@ fn jsdoc(def: Node<'_>, src: &[u8]) -> Option<String> {
     common::comments_above(node, src, |text| text.starts_with("/**") && !text.starts_with("/***"))
 }
 
-fn text(node: Node<'_>, src: &[u8]) -> String {
-    String::from_utf8_lossy(&src[node.byte_range()]).into_owned()
-}
-
 /// A string literal's text without its quotes.
 fn unquoted(node: Node<'_>, src: &[u8]) -> String {
-    text(node, src).trim_matches(['"', '\'']).to_string()
-}
-
-fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
-    let mut cursor = node.walk();
-    node.named_children(&mut cursor).collect()
-}
-
-fn line(node: Node<'_>) -> u32 {
-    node.start_position().row as u32 + 1
+    node_text(node, src).trim_matches(['"', '\'']).to_string()
 }
 
 fn imports(root: Node<'_>, src: &[u8]) -> Vec<Import> {
@@ -218,7 +149,7 @@ fn imports(root: Node<'_>, src: &[u8]) -> Vec<Import> {
 fn import_statement(node: Node<'_>, src: &[u8], out: &mut Vec<Import>) {
     let line = line(node);
     let mut import = |local: Node<'_>, module: Node<'_>, symbol: Option<String>| {
-        out.push(Import { local: text(local, src), module: unquoted(module, src), symbol, line });
+        out.push(Import { local: node_text(local, src), module: unquoted(module, src), symbol, line });
     };
     for child in named_children(node) {
         match child.kind() {
@@ -264,7 +195,7 @@ fn required_module(node: Node<'_>, src: &[u8]) -> Option<String> {
         return None;
     }
     let function = node.child_by_field_name("function")?;
-    if function.kind() != "identifier" || text(function, src) != "require" {
+    if function.kind() != "identifier" || node_text(function, src) != "require" {
         return None;
     }
     match named_children(node.child_by_field_name("arguments")?).as_slice() {
@@ -284,16 +215,16 @@ fn require_declarator(node: Node<'_>, src: &[u8], out: &mut Vec<Import>) {
     let line = line(node);
     let mut import = |local: String, symbol: Option<String>| out.push(Import { local, module: module.clone(), symbol, line });
     match name.kind() {
-        "identifier" => import(text(name, src), None),
+        "identifier" => import(node_text(name, src), None),
         "object_pattern" => {
             for property in named_children(name) {
                 match property.kind() {
-                    "shorthand_property_identifier_pattern" => import(text(property, src), Some(text(property, src))),
+                    "shorthand_property_identifier_pattern" => import(node_text(property, src), Some(node_text(property, src))),
                     "pair_pattern" => {
                         let key = property.child_by_field_name("key");
                         let value = property.child_by_field_name("value").filter(|v| v.kind() == "identifier");
                         if let (Some(key), Some(value)) = (key, value) {
-                            import(text(value, src), Some(unquoted(key, src)));
+                            import(node_text(value, src), Some(unquoted(key, src)));
                         }
                     }
                     _ => {}
@@ -328,20 +259,25 @@ fn module_file(from: &str, module: &str, files: &FileSet) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(lang: &dyn Language, src: &str) -> tree_sitter::Tree {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&lang.grammar()).unwrap();
-        parser.parse(src, None).unwrap()
-    }
+    use crate::lang::Languages;
+    use crate::lang::common::test_support::{find, parse};
 
     fn imports_of(src: &str) -> Vec<(String, String, Option<String>)> {
-        let tree = parse(&TypeScript, src);
-        TypeScript.imports(tree.root_node(), src.as_bytes()).into_iter().map(|i| (i.local, i.module, i.symbol)).collect()
+        let tree = parse(&TYPESCRIPT, src);
+        TYPESCRIPT.imports(tree.root_node(), src.as_bytes()).into_iter().map(|i| (i.local, i.module, i.symbol)).collect()
     }
 
     fn imp(local: &str, module: &str, symbol: Option<&str>) -> (String, String, Option<String>) {
         (local.into(), module.into(), symbol.map(String::from))
+    }
+
+    #[test]
+    fn ids_and_extensions_are_stable() {
+        let got: Vec<_> = languages().iter().map(|l| (l.id(), l.extensions().to_vec())).collect();
+        assert_eq!(got, [("typescript", vec!["ts", "mts", "cts"]), ("tsx", vec!["tsx"]), ("javascript", vec!["js", "mjs", "cjs", "jsx"])]);
+        let all = Languages::all();
+        let id = |path: &str| all.for_path(std::path::Path::new(path)).map(|l| l.id());
+        assert_eq!((id("a.jsx"), id("a.tsx")), (Some("javascript"), Some("tsx")));
     }
 
     #[test]
@@ -365,7 +301,7 @@ mod tests {
     #[test]
     fn relative_modules_name_files() {
         let files = FileSet::new(["src/a.ts", "src/b/index.ts", "src/c.js", "src/d.ts"]);
-        let m = |module: &str| TypeScript.module_files("src/x.ts", module, &files);
+        let m = |module: &str| TYPESCRIPT.module_files("src/x.ts", module, &files);
         assert_eq!(m("./a"), ["src/a.ts"]);
         assert_eq!(m("./b"), ["src/b/index.ts"]);
         assert_eq!(m("./c"), ["src/c.js"]);
@@ -378,15 +314,9 @@ mod tests {
 
     /// The doc of the first node of kind `kind` in `src`.
     fn doc(src: &str, kind: &str) -> Option<String> {
-        let tree = parse(&TypeScript, src);
-        let mut stack = vec![tree.root_node()];
-        while let Some(node) = stack.pop() {
-            if node.kind() == kind {
-                return TypeScript.doc(node, src.as_bytes());
-            }
-            stack.extend(named_children(node).into_iter().rev());
-        }
-        panic!("no {kind} in {src}");
+        let tree = parse(&TYPESCRIPT, src);
+        let node = find(tree.root_node(), kind).unwrap_or_else(|| panic!("no {kind} in {src}"));
+        TYPESCRIPT.doc(node, src.as_bytes())
     }
 
     #[test]
