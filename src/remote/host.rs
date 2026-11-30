@@ -193,31 +193,13 @@ pub fn ensure_with(mut run: impl FnMut(&str, Option<&[u8]>) -> Result<String, Ho
 const CONNECT_CHECK: &str = r#""$HOME/.nex/bin/nex-host" help 2>/dev/null | grep -q "nex-host connect" && echo "connect yes"; true"#;
 
 /// The `nex-host` program for `triple`: built into the app where there is no folder of
-/// builds beside it (the phone apps, see `build.rs`), else from [`local_binary`].
+/// builds beside it (the phone apps: `platform::bundled_nex_host`), else from [`local_binary`].
 fn binary(triple: &str) -> Result<Vec<u8>, String> {
-    if let Some(bytes) = bundled(triple) {
+    if let Some(bytes) = crate::platform::bundled_nex_host(triple) {
         return Ok(bytes.to_vec());
     }
     let path = local_binary(triple).ok_or_else(|| format!("nex has no {triple} build"))?;
     std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn bundled(triple: &str) -> Option<&'static [u8]> {
-    let bytes: &'static [u8] = match triple {
-        "x86_64-unknown-linux-musl" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-x86_64-unknown-linux-musl")),
-        "aarch64-unknown-linux-musl" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-aarch64-unknown-linux-musl")),
-        "aarch64-apple-darwin" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-aarch64-apple-darwin")),
-        "x86_64-apple-darwin" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-x86_64-apple-darwin")),
-        _ => return None,
-    };
-    // `build.rs` leaves the file empty when there was no build to bundle.
-    (!bytes.is_empty()).then_some(bytes)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn bundled(_triple: &str) -> Option<&'static [u8]> {
-    None
 }
 
 /// Send this nex's `nex-host` to a host the install check said `info` about. Blocks.
