@@ -122,6 +122,9 @@ struct Mail {
     boxes: HashMap<String, Vec<Message>>,
     /// The last [`TAKEN_KEEP`] each mailbox's `recv`s took.
     taken: HashMap<String, VecDeque<Message>>,
+    /// The ids of messages trimmed from `taken` whose whole text was saved (`more`): the
+    /// files stay, since a recipient may still open them, until the mailbox is forgotten.
+    trimmed: HashMap<String, Vec<String>>,
     /// The `recv`s waiting: whose mailbox, and for what.
     waiting: Vec<(u64, String, Filter)>,
     next_wait: u64,
@@ -204,8 +207,11 @@ impl Broker {
             if let Some(m) = mail.boxes.get_mut(me).and_then(|b| b.iter().position(|m| filter.matches(m)).map(|i| b.remove(i))) {
                 let kept = mail.taken.entry(me.to_string()).or_default();
                 kept.push_back(m.clone());
-                if kept.len() > TAKEN_KEEP {
-                    kept.pop_front();
+                if kept.len() > TAKEN_KEEP
+                    && let Some(old) = kept.pop_front()
+                    && old.more.is_some()
+                {
+                    mail.trimmed.entry(me.to_string()).or_default().push(old.id);
                 }
                 break Some(m);
             }
@@ -229,19 +235,27 @@ impl Broker {
         let mut mail = self.mail.locked();
         let unread = mail.boxes.remove(agent).unwrap_or_default();
         let taken = mail.taken.remove(agent).unwrap_or_default();
-        if self.record {
-            for m in unread.into_iter().chain(taken) {
-                if let Some(more) = paths::mail_dir().map(|d| d.join(format!("{}.md", m.id))) {
-                    let _ = std::fs::remove_file(more);
-                }
-            }
-        }
+        let trimmed = mail.trimmed.remove(agent).unwrap_or_default();
         mail.tasks.remove(agent);
+        // Under the lock, so a message posted meanwhile can't land in a record deleted after it.
         if self.record
             && let Some(d) = paths::mail_dir()
         {
             let _ = std::fs::remove_file(d.join(format!("{agent}.jsonl")));
         }
+        drop(mail);
+        if self.record {
+            for id in unread.into_iter().chain(taken).map(|m| m.id).chain(trimmed) {
+                remove_more(&id);
+            }
+        }
+    }
+}
+
+/// Delete the whole text of message `id`, saved when it was cut short (if it was).
+fn remove_more(id: &str) {
+    if let Some(more) = paths::mail_dir().map(|d| d.join(format!("{id}.md"))) {
+        let _ = std::fs::remove_file(more);
     }
 }
 
@@ -369,6 +383,20 @@ mod tests {
         assert!(b.find("m40").is_some());
         assert_eq!(b.find("m1"), None);
         assert_eq!(b.take("me", &Filter::default(), Duration::ZERO), None);
+    }
+
+    #[test]
+    fn trimmed_messages_with_saved_text_are_remembered_for_forget() {
+        let b = broker();
+        for i in 1..=TAKEN_KEEP + 2 {
+            let mut m = msg(&format!("m{i}"), "x", "me", MessageKind::Note);
+            m.more = (i == 1).then(|| "~/.nex/run/mail/m1.md".into());
+            b.post(m);
+            assert!(b.take("me", &Filter::default(), Duration::ZERO).is_some());
+        }
+        assert_eq!(b.mail.locked().trimmed["me"], ["m1"], "only the one with a file");
+        b.forget("me");
+        assert!(!b.mail.locked().trimmed.contains_key("me"));
     }
 
     #[test]
