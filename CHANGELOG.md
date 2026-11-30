@@ -8,6 +8,11 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
+  is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
+  alongside your own MCP servers, and Codex through `-c mcp_servers.nex-context…` overrides.
+  Nothing changes without it. The agents' manual tells them to prefer its tools to reading
+  whole files, and `nex-host savings [--json]` shows its token-savings dashboard.
 - nex-host puts idle Claude Code agents to sleep to save memory (each idle `claude` holds
   about 200 MB): one that has been idle, with no pane attached and nothing running in the
   background (a `run_in_background` command, a Monitor, a dev server), for
