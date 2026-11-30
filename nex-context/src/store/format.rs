@@ -184,6 +184,20 @@ fn temp_name(path: &Path) -> String {
     format!(".{name}.tmp-{}-{n}", std::process::id())
 }
 
+/// Remove every temporary file of [`write_atomic`] left next to `path`, ignoring errors, and
+/// return how many were removed. Only call it while holding the write lock ([`lock`]): writers
+/// create temporary files only under it, so any found then belongs to a writer that was killed.
+pub fn remove_stale_temps(path: &Path) -> usize {
+    let Some(name) = path.file_name() else { return 0 };
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let prefix = format!(".{}.tmp-", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&prefix) && std::fs::remove_file(e.path()).is_ok()).count()
+}
+
 /// Write `bytes` to the new file `tmp`, fsync it and rename it over `path`.
 fn replace_via(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<FileId> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(tmp)?;
@@ -290,6 +304,37 @@ mod tests {
 
     fn sample_bytes() -> Vec<u8> {
         encode(&sample()).unwrap()
+    }
+
+    /// `encode(&sample())`, in hex.
+    const GOLDEN: &str = concat!(
+        "4e4558435458530002000000ad00000000000000965b947b607c2b1fc2c4e5eeb0997ebb510c072b4bc13efedc3da1e8",
+        "80c79319070101087372632f612e7273047275737406616263313233027631500614020b7372632f612e72733a3a6108",
+        "01610161087372632f612e72730103002806666e20612829010843616c6c7320622e0b7372632f612e72733a3a620801",
+        "620162087372632f612e72730103002806666e206228290001000b7372632f612e72733a3a61016200087372632f612e",
+        "72730201000b7372632f612e72733a3a610b7372632f612e72733a3a626666663f",
+    );
+
+    #[test]
+    fn the_snapshot_encoding_is_pinned() {
+        let hex: String = sample_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, GOLDEN, "the snapshot encoding changed: bump FORMAT_VERSION, then update GOLDEN");
+    }
+
+    #[test]
+    fn remove_stale_temps_removes_only_this_files_temps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.snap");
+        let stale = [temp_name(&path), ".index.snap.tmp-1-1".to_string()];
+        let kept = ["index.snap", "index.snap.lock", "other.tmp-1", ".other.snap.tmp-1-1", "index.snap.tmp-1-1"];
+        for name in stale.iter().map(String::as_str).chain(kept) {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        assert_eq!(remove_stale_temps(&path), 2);
+        assert!(stale.iter().all(|name| !dir.path().join(name).exists()));
+        assert!(kept.iter().all(|name| dir.path().join(name).exists()));
+        assert_eq!(remove_stale_temps(&path), 0);
+        assert_eq!(remove_stale_temps(&dir.path().join("missing/index.snap")), 0);
     }
 
     #[test]
