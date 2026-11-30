@@ -10,6 +10,7 @@ homepage = "https://jramirez-codes.github.io/nex/"
 readme = "README.md"
 keywords = ["terminal-emulator", "terminal", "gpu", "linux", "macos"]
 categories = ["command-line-utilities", "gui"]
+default-run = "nex"
 exclude = ["tools/", "site/", "bench/"]
 
 [lints]
@@ -97,7 +98,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 raw-window-handle = "0.6"
 
 # `nex-host`, the helper nex installs on ssh hosts to keep agents running after their pane
-# closes (see nex-host/README.md). `cargo build` here still builds nex alone.
+# closes (see nex-host/README.md).
 # `nex-android` and `nex-ios` build the phone apps around this crate (see their README.md).
 [workspace]
 members = ["nex-host", "nex-context", "nex-android", "nex-ios"]

@@ -86,7 +86,7 @@ done
 versions="$tmp/versions.tsv"
 for term in "${terminals[@]}"; do
   case $term in
-    nex) v="nex $(grep -m1 '^version' "$repo/Cargo.toml" | cut -d'"' -f2)" ;;
+    nex) v="nex $(grep -m1 '^version = ' "$repo/Cargo.toml" | cut -d'"' -f2)" ;;
     gnome-terminal) v=$(gnome-terminal --version | sed 's/^# //; s/ +.*//') ;;
     *) v=$("$term" --version 2>/dev/null | head -1 | sed "s/ created by.*//") ;;
   esac

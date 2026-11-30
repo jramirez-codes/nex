@@ -22,7 +22,7 @@ until [ -s "$tmp/started" ]; do
 done
 sleep "$wait_s"
 
-echo "== nex $(grep -m1 '^version' "$repo/Cargo.toml" | cut -d'"' -f2), ${wait_s}s after its shell started"
+echo "== nex $(grep -m1 '^version = ' "$repo/Cargo.toml" | cut -d'"' -f2), ${wait_s}s after its shell started"
 grep -E '^(VmRSS|RssAnon|RssFile|RssShmem|VmHWM|Threads):' "/proc/$pid/status"
 echo
 echo "== Resident memory by mapping (MB), largest first"
