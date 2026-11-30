@@ -59,6 +59,15 @@ fn project(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// Whether conversation `id`, run in `cwd`, has its transcript under `config` (in `cwd`'s
+/// project folder, else any): without it, `claude --resume` finds nothing.
+pub(super) fn transcript_saved(config: &Path, cwd: &str, id: &str) -> bool {
+    let file = format!("{id}.jsonl");
+    let projects = config.join("projects");
+    projects.join(project(cwd)).join(&file).is_file()
+        || std::fs::read_dir(&projects).is_ok_and(|dirs| dirs.flatten().any(|d| d.path().join(&file).is_file()))
+}
+
 /// The folder of the conversation `claude` describes, under `config`. The cache is locked
 /// only to read or write it, never while looking at files.
 fn conversation_dir(config: &Path, claude: &Claude) -> Option<PathBuf> {
@@ -164,6 +173,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_conversation_is_saved_only_with_its_transcript() {
+        let config = tmp("saved");
+        assert!(!transcript_saved(&config, "/home/u/code/nex", ID), "no projects folder at all");
+        let dir = config.join("projects").join(project("/home/u/code/nex"));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!transcript_saved(&config, "/home/u/code/nex", ID), "a project folder, but no transcript");
+        std::fs::write(dir.join(format!("{ID}.jsonl")), "{}\n").unwrap();
+        assert!(transcript_saved(&config, "/home/u/code/nex", ID));
+        // Found in another project folder too (the agent moved, or its folder is spelled otherwise).
+        assert!(transcript_saved(&config, "/somewhere/else", ID));
+        assert!(!transcript_saved(&config, "/home/u/code/nex", "another-id"));
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     /// As Claude Code v2.1.330 writes them.

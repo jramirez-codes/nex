@@ -101,6 +101,12 @@ All notable changes to nex are documented here. The format follows
 
 ### Fixed
 
+- nex-host: agents no longer die when they wake from sleep after the daemon was started from
+  inside a Claude Code session. The daemon passed that session's variables on to every agent,
+  and `CLAUDE_CODE_CHILD_SESSION` turns off saving the conversation, so there was nothing to
+  resume. Agents no longer inherit those variables, and an agent whose conversation isn't saved
+  is never put to sleep.
+
 - On the phone, a newly opened file explorer is touch-sized from its first frame. It used to
   draw at the desktop size and only grow to the phone's larger rows and bars after the first
   tap.

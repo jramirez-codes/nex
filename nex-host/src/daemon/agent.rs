@@ -454,6 +454,14 @@ impl Agent {
     pub fn rest(&self, now: u64) -> Option<Rest> {
         let cli = clis::by_kind(&self.kind)?;
         let session_id = self.session(now).claude.and_then(|c| c.session_id);
+        // A conversation that isn't saved (Claude Code started with saving off) can't be
+        // resumed: it would wake to nothing, and end.
+        if let Some(id) = &session_id {
+            let home = self.cli_home.clone().or_else(|| cli.home())?;
+            if !cli.saved(&home, &self.cwd, id) {
+                return None;
+            }
+        }
         let argv = cli.resume_all(&self.argv, session_id.as_deref())?;
         Some(Rest { session_id, argv })
     }
