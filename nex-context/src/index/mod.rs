@@ -133,7 +133,7 @@ fn finish(store: &mut dyn Store, upserts: &[FileIndex], removals: &[String], sca
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
 
@@ -150,7 +150,7 @@ mod tests {
         }
     }
 
-    fn calls_helper(store: &SqliteStore) -> bool {
+    fn calls_helper(store: &SnapshotStore) -> bool {
         let edges = store.edges_from("src/lib.rs::Config::new", None, 100).unwrap();
         edges.iter().any(|e| e.to == "src/util.rs::helper")
     }
@@ -160,7 +160,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         copy(Path::new(FIXTURE), root);
-        let mut store = SqliteStore::open_in_memory(root).unwrap();
+        let mut store = SnapshotStore::open_in_memory(root).unwrap();
         let langs = Languages::all();
 
         let first = index_repo(root, &mut store, &langs).unwrap();
@@ -210,7 +210,7 @@ mod tests {
     fn a_changed_query_extracts_unchanged_files_again() {
         let dir = tempfile::tempdir().unwrap();
         copy(Path::new(FIXTURE), dir.path());
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
         let edited = Languages::from_vec(vec![Box::new(EditedRust)]);
         let again = index_repo(dir.path(), &mut store, &edited).unwrap();
@@ -223,7 +223,7 @@ mod tests {
     fn edges_left_stale_by_an_interrupted_run_are_resolved_by_the_next() {
         let dir = tempfile::tempdir().unwrap();
         copy(Path::new(FIXTURE), dir.path());
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         let langs = Languages::all();
         let first = index_repo(dir.path(), &mut store, &langs).unwrap();
         // As if a run stored files and was killed before resolving: no edges, marked stale.
@@ -240,7 +240,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         copy(Path::new(FIXTURE), root);
-        let mut store = SqliteStore::open_in_memory(root).unwrap();
+        let mut store = SnapshotStore::open_in_memory(root).unwrap();
         let langs = Languages::all();
         index_repo(root, &mut store, &langs).unwrap();
 

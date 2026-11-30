@@ -40,7 +40,7 @@ mod tests {
     use crate::Error;
     use crate::model::{FileIndex, FileRecord, NodeKind, Span, node_id};
     use crate::savings::tokenizer::CharsDiv4;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     const A: &str = "/// A thing.
 pub struct Thing { n: u32 }
@@ -82,7 +82,7 @@ pub fn free() -> u32 { 2 }
         FileIndex { file: Some(record), nodes, refs: vec![] }
     }
 
-    fn fixture() -> (tempfile::TempDir, SqliteStore) {
+    fn fixture() -> (tempfile::TempDir, SnapshotStore) {
         let dir = tempfile::tempdir().unwrap();
         for (path, src) in [("src/a.rs", A), ("lib/b.rs", B)] {
             let full = dir.path().join(path);
@@ -96,12 +96,12 @@ pub fn free() -> u32 { 2 }
             node("src/a.rs", A, NodeKind::Function, "free", 0, "pub fn free() -> u32", "}", None),
         ];
         let b = vec![node("lib/b.rs", B, NodeKind::Function, "other", 0, "pub fn other()", "{}", None)];
-        let mut store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let mut store = SnapshotStore::open_in_memory(dir.path()).unwrap();
         store.apply(&[index("src/a.rs", A, a), index("lib/b.rs", B, b)], &[]).unwrap();
         (dir, store)
     }
 
-    fn run(store: &SqliteStore, file: &str, page: Page) -> Result<Paged<Node>> {
+    fn run(store: &SnapshotStore, file: &str, page: Page) -> Result<Paged<Node>> {
         summary(store, &CharsDiv4, file, &page)
     }
 

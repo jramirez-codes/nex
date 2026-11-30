@@ -14,11 +14,11 @@ pub fn after_call(ctx: &mut Ctx, tool: &str, result: &ToolResult, encoded: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::SqliteStore;
+    use crate::store::SnapshotStore;
 
     #[test]
     fn counts_the_encoded_text() {
-        let store = SqliteStore::open_in_memory(std::path::Path::new(".")).unwrap();
+        let store = SnapshotStore::open_in_memory(std::path::Path::new(".")).unwrap();
         let mut ctx = Ctx::new(Box::new(store));
         let credit = after_call(&mut ctx, "t", &ToolResult::default(), "12345678").unwrap();
         assert_eq!(credit, Credit { returned_tokens: 2, baseline_tokens: 0 });

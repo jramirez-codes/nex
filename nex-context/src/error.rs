@@ -5,8 +5,9 @@
 pub enum Error {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    /// The index couldn't be encoded for writing.
+    #[error("encoding the index: {0}")]
+    Encode(String),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     /// A tags query that doesn't compile against its grammar.
@@ -24,9 +25,6 @@ pub enum Error {
     Stale { file: String },
     #[error("not found: {0}")]
     NotFound(String),
-    /// The index was written by a different schema version.
-    #[error("index schema version {found}, expected {expected}: delete the index and run `nex-context index` again")]
-    SchemaVersion { found: i64, expected: i64 },
     /// A declared stub a later change fills in.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),

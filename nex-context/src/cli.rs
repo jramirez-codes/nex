@@ -10,7 +10,7 @@
 //! ```
 //!
 //! ROOT defaults to the git work tree the current directory is in (else the current directory).
-//! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.db`). This is the only
+//! Every command also takes `--db PATH` (default `ROOT/.nex-context/index.snap`). This is the only
 //! place errors become text and exit codes.
 
 use std::io::Write;
@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use crate::ctx::Ctx;
 use crate::index::{IndexStats, index_repo};
 use crate::lang::Languages;
-use crate::store::{SqliteStore, Store, default_db_path};
+use crate::store::{SnapshotStore, Store, default_index_path};
 use crate::tools::registry::Registry;
 use crate::{Error, mcp, wire};
 
@@ -37,7 +37,7 @@ usage:
   nex-context --version | --help
 
 ROOT defaults to the git work tree you are in (else the current directory).
-index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.db).
+index, serve, outline and symbol also take --db PATH (default ROOT/.nex-context/index.snap).
 ";
 
 /// A parsed command line.
@@ -215,10 +215,10 @@ fn resolve_root(root: Option<&Path>) -> std::io::Result<PathBuf> {
 }
 
 /// The repository (see [`resolve_root`]) and its index: at `db`, or the default place under it.
-fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SqliteStore)> {
+fn open(root: Option<&Path>, db: Option<PathBuf>) -> crate::Result<(PathBuf, SnapshotStore)> {
     let root = resolve_root(root)?;
-    let db = db.unwrap_or_else(|| default_db_path(&root));
-    let store = SqliteStore::open(&root, &db)?;
+    let db = db.unwrap_or_else(|| default_index_path(&root));
+    let store = SnapshotStore::open(&root, &db)?;
     Ok((root, store))
 }
 
