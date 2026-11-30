@@ -4,10 +4,12 @@
 //! - `doc`: the comments above a definition, or above the declaration grouping it.
 //! - `receiver`: the type a method is declared on, without `*` and type arguments.
 //! - `imports`: each `import` spec, bound to its alias or the package's default name.
-//! - `module_files`: the `.go` files of the import path's directory. With `go.mod` files known
-//!   ([`read_go_modules`]), that is the directory under the deepest module whose path starts the
-//!   import path, and an import of no such module names nothing. With none (a GOPATH-style
-//!   repository), it is the directory the longest tail of the import path names.
+//! - `module_files`: the `.go` files of the import path's directory. When a `go.mod` covers the
+//!   importing file ([`read_go_modules`]), that is the directory under the known module with the
+//!   longest path that starts the import path, else the importing module's `vendor/<path>`, else
+//!   nothing (a third-party package never matches a repository folder by name). When none covers
+//!   it (a GOPATH-style tree), it is the directory the longest tail of the import path names.
+//!   `go.mod` is not an indexed file: editing only it takes effect at the next re-resolve.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -102,17 +104,24 @@ impl Language for Go {
         imports
     }
 
-    fn module_files(&self, _from: &str, module: &str, files: &FileSet) -> Vec<String> {
+    fn module_files(&self, from: &str, module: &str, files: &FileSet) -> Vec<String> {
         // The standard library is never in the repository, however its packages are named:
         // `log` must not mean some `internal/log/`.
         let first = module.split('/').next().unwrap_or_default();
         if !first.contains('.') && STD_ROOTS.contains(&first) {
             return Vec::new();
         }
-        if files.go_modules().is_empty() {
+        // Decided per importing file: one go.mod elsewhere in the repository says nothing about
+        // a GOPATH-style tree beside it.
+        let Some(home) = home_module(from, files) else {
             return files.dirs_with_longest_suffix(module).iter().flat_map(|dir| files.in_dir(dir, &["go"])).collect();
+        };
+        let in_go_files = |dir: &str| files.in_dir(dir, &["go"]);
+        if let Some(dir) = module_dir(module, files) {
+            return in_go_files(&dir);
         }
-        module_dir(module, files).map(|dir| files.in_dir(&dir, &["go"])).unwrap_or_default()
+        // Not a module in the repository: its vendored copy, if the importing module has one.
+        join(home, &format!("vendor/{module}")).map(|dir| in_go_files(&dir)).unwrap_or_default()
     }
 
     fn directory_is_module(&self) -> bool {
@@ -175,14 +184,31 @@ const STD_ROOTS: &[&str] = &[
     "weak",
 ];
 
-/// The directory of package `import` in the deepest known module that holds it; `None` when it
-/// is in none of them.
+/// The directory of package `import` in the known module whose path is the longest prefix of it
+/// (as Go picks between nested modules); `None` when it is in none of them.
 fn module_dir(import: &str, files: &FileSet) -> Option<String> {
-    let (dir, rest) = files.go_modules().iter().find_map(|(dir, path)| {
-        let rest = import.strip_prefix(path.as_str())?;
-        if rest.is_empty() { Some((dir, rest)) } else { Some((dir, rest.strip_prefix('/')?)) }
-    })?;
+    let (dir, _, rest) = files
+        .go_modules()
+        .iter()
+        .filter_map(|(dir, path)| {
+            let rest = import.strip_prefix(path.as_str())?;
+            let rest = if rest.is_empty() { rest } else { rest.strip_prefix('/')? };
+            Some((dir, path, rest))
+        })
+        .max_by_key(|(_, path, _)| path.len())?;
     join(dir, rest)
+}
+
+/// The directory of the module `file` is in: the deepest known go.mod directory above it. `None`
+/// when no go.mod covers it.
+fn home_module<'f>(file: &str, files: &'f FileSet) -> Option<&'f str> {
+    let dir = parent(file);
+    files
+        .go_modules()
+        .iter()
+        .map(|(module_dir, _)| module_dir.as_str())
+        .filter(|m| m.is_empty() || dir == *m || dir.strip_prefix(*m).is_some_and(|rest| rest.starts_with('/')))
+        .max_by_key(|m| m.len())
 }
 
 /// The module path a go.mod declares: its `module` directive (quotes, comments, and a trailing
@@ -338,6 +364,33 @@ import (
         let nested = FileSet::new(paths).with_go_modules(vec![("".into(), "example.com/m".into()), ("sub".into(), "example.com/sub".into())]);
         assert_eq!(Go.module_files("main.go", "example.com/sub/pkg", &nested), ["sub/pkg/c.go"]);
         assert_eq!(Go.module_files("main.go", "example.com/m/util", &nested), ["util/a.go", "util/b.go"]);
+    }
+
+    #[test]
+    fn the_importing_files_module_decides_the_fallback() {
+        let paths = ["svc/main.go", "legacy/main.go", "legacy/util/u.go", "svc/util/s.go"];
+        let files = FileSet::new(paths).with_go_modules(vec![("svc".into(), "example.com/svc".into())]);
+        // Covered by svc's go.mod: a third-party util is not a repository folder.
+        assert!(Go.module_files("svc/main.go", "github.com/x/util", &files).is_empty());
+        // Outside every module: GOPATH-style, by suffix as before.
+        assert_eq!(Go.module_files("legacy/main.go", "github.com/x/legacy/util", &files), ["legacy/util/u.go"]);
+        assert_eq!(Go.module_files("legacy/main.go", "example.com/svc/util", &files), ["svc/util/s.go"]);
+    }
+
+    #[test]
+    fn the_longest_module_path_wins() {
+        // The module with the longer path lives in the shallower directory.
+        let files = FileSet::new(["a/b/x.go", "a/b/y/z/w.go", "c/z/v.go"])
+            .with_go_modules(vec![("a/b".into(), "example.com/x".into()), ("c".into(), "example.com/x/y".into())]);
+        assert_eq!(Go.module_files("a/b/x.go", "example.com/x/y/z", &files), ["c/z/v.go"]);
+    }
+
+    #[test]
+    fn vendored_packages_resolve() {
+        let files =
+            FileSet::new(["main.go", "vendor/github.com/x/log/log.go", "log/l.go"]).with_go_modules(vec![("".into(), "example.com/m".into())]);
+        assert_eq!(Go.module_files("main.go", "github.com/x/log", &files), ["vendor/github.com/x/log/log.go"]);
+        assert!(Go.module_files("main.go", "github.com/y/log", &files).is_empty());
     }
 
     #[test]

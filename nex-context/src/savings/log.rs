@@ -6,6 +6,12 @@
 //! into one, [`COMPACTED`]. A compacted entry sums one tool's calls in one window of
 //! [`COMPACT_WINDOW_SECS`]. It has no `files`: the per-session de-duplication that reads them
 //! only needs the files of live sessions.
+//!
+//! Compaction is idempotent. [`COMPACTED`] also records, per session file, how many of its bytes
+//! it already holds, and readers skip those bytes, so a session file left behind (a failed
+//! delete, a kill after the rename) is never counted twice; the next compaction finishes it. A
+//! session file is deleted only while its lock is held, and [`append`] writes under the same lock
+//! after checking the path is still the file it opened, so no append lands in a deleted file.
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
@@ -92,15 +98,40 @@ pub fn session_file(dir: &Path, session: &str) -> PathBuf {
     dir.join(format!("{name}.{EXT}"))
 }
 
-/// Append `entry` as one line to `file` (creating it and its directory), in a single write.
+/// Append `entry` as one line to `file` (creating it and its directory), in a single write,
+/// holding the file's lock (see the module docs).
 pub fn append(file: &Path, entry: &Entry) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
     line.push('\n');
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
-    f.write_all(line.as_bytes())
+    // Compaction may delete the file between the open and the lock: then open it again.
+    for _ in 0..3 {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+        FileExt::lock_exclusive(&f)?;
+        if is_at(&f, file) {
+            return f.write_all(line.as_bytes());
+        }
+    }
+    Err(std::io::Error::other(format!("{} kept being deleted while appending", file.display())))
+}
+
+/// Whether `path` still names the open file `f`.
+#[cfg(unix)]
+fn is_at(f: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (f.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// Whether `path` still names the open file `f`. Only its owner's process recreates a session
+/// file, so a path that exists is the file.
+#[cfg(not(unix))]
+fn is_at(_f: &std::fs::File, path: &Path) -> bool {
+    path.exists()
 }
 
 /// The entries in `file`, skipping lines that don't parse. A missing file has none.
@@ -113,9 +144,52 @@ fn parse(bytes: &[u8]) -> Vec<Entry> {
     bytes.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
 }
 
-/// Every session's entries in `dir`, in no particular order. A missing dir has none.
+/// Every session's entries in `dir`, in no particular order, each counted once: the bytes of a
+/// session file that [`COMPACTED`] already holds are skipped. A missing dir has none.
 pub fn read_dir(dir: &Path) -> Vec<Entry> {
-    session_files(dir).iter().flat_map(|f| read_file(f)).collect()
+    let (mut entries, folded) = read_compacted(dir).unwrap_or_default();
+    for file in session_files(dir) {
+        let Some(name) = session_name(&file) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let skip = folded.get(name).map_or(0, |&n| usize::try_from(n).unwrap_or(usize::MAX).min(bytes.len()));
+        entries.extend(parse(&bytes[skip..]));
+    }
+    entries
+}
+
+/// A line of [`COMPACTED`] saying it holds the first `bytes` bytes of session file `folded`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Folded {
+    folded: String,
+    bytes: u64,
+}
+
+/// What [`COMPACTED`] holds: its entries, and how many bytes of each session file (by file name)
+/// they include. A missing file holds nothing; any other read error is an error.
+fn read_compacted(dir: &Path) -> std::io::Result<(Vec<Entry>, BTreeMap<String, u64>)> {
+    let bytes = match std::fs::read(dir.join(COMPACTED)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    let (mut entries, mut folded) = (Vec::new(), BTreeMap::new());
+    for line in bytes.split(|&b| b == b'\n') {
+        if let Ok(entry) = serde_json::from_slice::<Entry>(line) {
+            entries.push(entry);
+        } else if let Ok(mark) = serde_json::from_slice::<Folded>(line) {
+            folded.insert(mark.folded, mark.bytes);
+        }
+    }
+    Ok((entries, folded))
+}
+
+/// The file name of session file `file`; `None` for [`COMPACTED`] itself.
+fn session_name(file: &Path) -> Option<&str> {
+    file.file_name().and_then(|n| n.to_str()).filter(|n| *n != COMPACTED)
 }
 
 /// The session files in `dir`, sorted.
@@ -132,9 +206,10 @@ pub fn session_files(dir: &Path) -> Vec<PathBuf> {
 /// Fold the session files in `dir` last modified more than [`COMPACT_AFTER_SECS`] before `now`
 /// (seconds since the epoch) into [`COMPACTED`]: one entry per (window, tool) with summed
 /// tokens and `calls`, no files, session `"compacted"`, `ts` the window's start. The existing
-/// compacted entries are re-folded with them. Writes a temp file in `dir` and renames it over
-/// [`COMPACTED`], then deletes the folded session files. Skips (`Ok(0)`) when another process
-/// holds the compaction lock. Returns how many session files were folded.
+/// compacted entries are re-folded with them, and only the bytes of each session file not yet
+/// folded are read. Writes a temp file in `dir` and renames it over [`COMPACTED`], then deletes
+/// the session files it now holds whole, each under its lock. Skips (`Ok(0)`) when another
+/// process holds the compaction lock. Returns how many session files were folded.
 pub fn compact(dir: &Path, now: i64) -> std::io::Result<usize> {
     // Look before locking, so that nothing is written when there is nothing to do.
     if old_sessions(dir, now).is_empty() {
@@ -152,19 +227,38 @@ pub fn compact(dir: &Path, now: i64) -> std::io::Result<usize> {
     }
 
     // A read error stops here: going on would delete or overwrite entries that weren't counted.
-    let target = dir.join(COMPACTED);
-    let mut entries = match std::fs::read(&target) {
-        Ok(bytes) => parse(&bytes),
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e),
-    };
-    for file in &old {
-        entries.extend(parse(&std::fs::read(file)?));
+    let (mut entries, mut folded) = read_compacted(dir)?;
+    // Marks of session files that are gone are done with.
+    folded.retain(|name, _| dir.join(name).exists());
+    // Each old session file, locked until the end so no append slips in before its delete.
+    let mut held = Vec::new();
+    for path in old {
+        let Some(name) = session_name(&path).map(str::to_string) else {
+            continue;
+        };
+        let mut f = match std::fs::OpenOptions::new().read(true).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        FileExt::lock_exclusive(&f)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut bytes)?;
+        let done = folded.get(&name).map_or(0, |&n| usize::try_from(n).unwrap_or(usize::MAX).min(bytes.len()));
+        // Whole lines only.
+        let end = done + bytes[done..].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        entries.extend(parse(&bytes[done..end]));
+        folded.insert(name, end as u64);
+        held.push((path, f, end == bytes.len()));
     }
 
     let mut text = String::new();
     for entry in fold(&entries) {
         text.push_str(&serde_json::to_string(&entry).map_err(std::io::Error::other)?);
+        text.push('\n');
+    }
+    for (name, bytes) in &folded {
+        text.push_str(&serde_json::to_string(&Folded { folded: name.clone(), bytes: *bytes }).map_err(std::io::Error::other)?);
         text.push('\n');
     }
     let temp = dir.join(".compacted.tmp");
@@ -173,15 +267,17 @@ pub fn compact(dir: &Path, now: i64) -> std::io::Result<usize> {
     // On disk before the sessions it replaces are deleted.
     f.sync_all()?;
     drop(f);
-    std::fs::rename(&temp, &target)?;
+    std::fs::rename(&temp, dir.join(COMPACTED))?;
 
-    for file in &old {
-        match std::fs::remove_file(file) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-            _ => {}
+    // A file that can't be deleted stays, marked as folded: readers skip it, the next run retries.
+    let count = held.len();
+    for (path, f, whole) in held {
+        if whole {
+            let _ = std::fs::remove_file(&path);
         }
+        drop(f);
     }
-    Ok(old.len())
+    Ok(count)
 }
 
 /// The session files in `dir`, other than [`COMPACTED`], that are old enough to fold at `now`.
@@ -298,6 +394,73 @@ mod tests {
         assert!(!c.exists());
         assert_eq!(read_file(&target), [merged(WINDOW, "a", 10, 100, 3), merged(WINDOW, "b", 2, 20, 1), merged(next, "a", 4, 40, 1)]);
         assert_eq!(sums(dir.path()), before);
+    }
+
+    /// Mark `file` last modified `age` seconds before [`NOW`].
+    fn age(file: &Path, age: u64) {
+        let modified = UNIX_EPOCH + Duration::from_secs(NOW as u64 - age);
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(modified).unwrap();
+    }
+
+    #[test]
+    fn a_session_file_left_behind_is_not_counted_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = COMPACT_AFTER_SECS + 1;
+        let a = write_session(dir.path(), "a", old, &[call(WINDOW, "a", 1, 10), call(WINDOW + 5, "a", 2, 20)]);
+        let bytes = std::fs::read(&a).unwrap();
+        let before = sums(dir.path());
+        assert_eq!(compact(dir.path(), NOW).unwrap(), 1);
+        let compacted = std::fs::read(dir.path().join(COMPACTED)).unwrap();
+
+        // As if the delete failed, or the process died after the rename.
+        std::fs::write(&a, &bytes).unwrap();
+        age(&a, old);
+        assert_eq!(sums(dir.path()), before);
+        // The next run finishes the job without folding it again.
+        assert_eq!(compact(dir.path(), NOW).unwrap(), 1);
+        assert!(!a.exists());
+        assert_eq!(read_file(&dir.path().join(COMPACTED)), read_file_bytes(&compacted));
+        assert_eq!(sums(dir.path()), before);
+        // Its mark goes once the file is gone.
+        write_session(dir.path(), "b", old, &[call(WINDOW, "b", 1, 1)]);
+        compact(dir.path(), NOW).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(COMPACTED)).unwrap();
+        assert!(!text.contains("a.jsonl"), "{text}");
+    }
+
+    #[test]
+    fn an_append_to_a_folded_file_is_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = COMPACT_AFTER_SECS + 1;
+        let a = write_session(dir.path(), "a", old, &[call(WINDOW, "a", 1, 10)]);
+        let bytes = std::fs::read(&a).unwrap();
+        compact(dir.path(), NOW).unwrap();
+        // Left behind, then the session resumes.
+        std::fs::write(&a, &bytes).unwrap();
+        append(&a, &call(WINDOW + 1, "a", 2, 20)).unwrap();
+        assert_eq!(sums(dir.path()), (3, 30, 2));
+        age(&a, old);
+        assert_eq!(compact(dir.path(), NOW).unwrap(), 1);
+        assert!(!a.exists());
+        assert_eq!(sums(dir.path()), (3, 30, 2));
+        assert_eq!(read_file(&dir.path().join(COMPACTED)), [merged(WINDOW, "a", 3, 30, 2)]);
+    }
+
+    #[test]
+    fn a_deleted_file_is_no_longer_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let f = std::fs::File::create(&path).unwrap();
+        assert!(is_at(&f, &path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_at(&f, &path));
+        std::fs::File::create(&path).unwrap();
+        #[cfg(unix)]
+        assert!(!is_at(&f, &path), "a new file at the path is another file");
+    }
+
+    fn read_file_bytes(bytes: &[u8]) -> Vec<Entry> {
+        parse(bytes)
     }
 
     #[test]

@@ -25,14 +25,14 @@ pub struct RefsTool {
 
 pub const FIND_USAGES: RefsTool = RefsTool {
     name: "find_usages",
-    description: "Every reference to a symbol (calls, type uses, impls): file, line and the signature of the symbol it is in, most certain first. Use it instead of grepping for a name and opening the files.",
+    description: "Every reference to a symbol (calls, type uses, impls): line, the id of the symbol it is in (file::name) and that symbol's signature, most certain first. Use it instead of grepping for a name and opening the files.",
     table: "usages",
     query: crate::query::usages::usages,
 };
 
 pub const GET_CALLERS: RefsTool = RefsTool {
     name: "get_callers",
-    description: "Who calls a function or method: file, line and the caller's signature, most certain first. Use it instead of grepping for call sites.",
+    description: "Who calls a function or method: line, the caller's id (file::name) and signature, most certain first. Use it instead of grepping for call sites.",
     table: "callers",
     query: crate::query::callers::callers,
 };

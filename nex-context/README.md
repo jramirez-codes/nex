@@ -33,7 +33,7 @@ To use it from Claude Code, add it as an MCP server run in the repository:
 | Tool | Returns |
 | --- | --- |
 | `get_repo_outline` | the indexed files: language, lines, symbol count, top-level symbols |
-| `get_file_summary` | one file's symbols: id (`<file>::<qualified name>`), kind, lines, signature, doc; no bodies |
+| `get_file_summary` | one file's symbols: id (`<file>::<qualified name>`, plus `#n` for a repeated name), kind, lines, signature, doc; no bodies |
 | `get_symbol_source` | one symbol's source, by id or (qualified) name |
 | `search_symbols` | symbols by name, best match first: exact, prefix, substring, camelCase/snake_case subwords; filter by `kind` and `path` |
 | `find_usages` | every reference to a symbol: line, the enclosing symbol (its id starts with the file) and its signature, most certain first |
