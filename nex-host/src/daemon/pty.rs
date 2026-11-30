@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
@@ -171,6 +171,8 @@ const WRITER_QUEUE: usize = 256;
 pub struct Writer {
     tx: SyncSender<Out>,
     stale: Arc<AtomicBool>,
+    /// How many chunks are queued and not yet written.
+    queued: Arc<AtomicUsize>,
     close: Arc<Mutex<Option<String>>>,
 }
 
@@ -179,7 +181,16 @@ impl Writer {
     /// marked stale (see [`Writer::take_stale`]); a `Close` that doesn't fit is sent once the
     /// queue drains. Err: the connection is gone.
     pub fn send(&self, out: Out) -> Result<(), mpsc::SendError<Out>> {
-        match self.tx.try_send(out) {
+        // Stale: output is dropped until the redraw that replaces it goes out.
+        if matches!(out, Out::Bytes(_)) && self.stale.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        let sent = self.tx.try_send(out);
+        if sent.is_err() {
+            self.queued.fetch_sub(1, Ordering::Relaxed);
+        }
+        match sent {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(Out::Bytes(_))) => {
                 self.stale.store(true, Ordering::Relaxed);
@@ -189,17 +200,22 @@ impl Writer {
                 *self.close.locked() = Some(line);
                 // The queue may have drained since it was full, leaving the thread waiting:
                 // an empty chunk wakes it. If this doesn't fit, it has more to get through.
-                let _ = self.tx.try_send(Out::Bytes(Vec::new()));
+                self.queued.fetch_add(1, Ordering::Relaxed);
+                if self.tx.try_send(Out::Bytes(Vec::new())).is_err() {
+                    self.queued.fetch_sub(1, Ordering::Relaxed);
+                }
                 Ok(())
             }
             Err(TrySendError::Disconnected(o)) => Err(mpsc::SendError(o)),
         }
     }
 
-    /// Whether output was dropped since last asked (and clears it): the caller sends a
-    /// redraw of the whole screen instead of its next output.
+    /// Whether output was dropped and the queue has drained to half since (and clears it):
+    /// the caller sends a redraw of the whole screen instead of its next output. While the
+    /// pane is still behind, false, and [`Writer::send`] drops output, so no redraw is built
+    /// only to be dropped.
     pub fn take_stale(&self) -> bool {
-        self.stale.swap(false, Ordering::Relaxed)
+        self.stale.load(Ordering::Relaxed) && self.queued.load(Ordering::Relaxed) <= WRITER_QUEUE / 2 && self.stale.swap(false, Ordering::Relaxed)
     }
 }
 
@@ -211,11 +227,16 @@ pub fn spawn_writer(mut stream: UnixStream) -> Writer {
     let (tx, rx) = mpsc::sync_channel::<Out>(WRITER_QUEUE);
     let close = Arc::new(Mutex::new(None::<String>));
     let pending = close.clone();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let left = queued.clone();
     std::thread::spawn(move || {
         loop {
             // With a `Close` waiting, take only what's already queued; otherwise wait for more.
             let next = if pending.locked().is_some() { rx.try_recv().ok() } else { rx.recv().ok() };
             // Nothing left (or every sender is gone): the waiting `Close`, if any, is next.
+            if next.is_some() {
+                left.fetch_sub(1, Ordering::Relaxed);
+            }
             let Some(out) = next.or_else(|| pending.locked().take().map(Out::Close)) else { break };
             match out {
                 Out::Bytes(b) => {
@@ -230,8 +251,10 @@ pub fn spawn_writer(mut stream: UnixStream) -> Writer {
             }
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
+        // Nothing waits any more: a stale pane's next send (its redraw) then finds it gone.
+        left.store(0, Ordering::Relaxed);
     });
-    Writer { tx, stale: Arc::new(AtomicBool::new(false)), close }
+    Writer { tx, stale: Arc::new(AtomicBool::new(false)), queued, close }
 }
 
 /// The foreground job on `pty` when it isn't `shell` itself (someone ran a program at the
@@ -303,12 +326,25 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_pane_never_blocks_and_is_marked_stale() {
-        let (stream, _peer) = UnixStream::pair().unwrap();
+    fn a_stalled_pane_never_blocks_and_is_redrawn_once_it_catches_up() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
         let tx = spawn_writer(stream);
         flood(&tx);
-        assert!(tx.take_stale());
-        assert!(!tx.take_stale());
+        assert!(!tx.take_stale(), "still behind: no redraw yet");
+        // The pane reads again: once the queue has drained, one redraw is due.
+        peer.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut buf = vec![0; 1 << 20];
+            while peer.read(&mut buf).is_ok_and(|n| n > 0) {}
+        });
+        let start = Instant::now();
+        while !tx.take_stale() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never caught up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!tx.take_stale(), "one redraw");
+        drop(tx);
+        reader.join().unwrap();
     }
 
     #[test]
@@ -326,6 +362,20 @@ mod tests {
         assert!(got.ends_with(b"bye\r\n"));
         // Everything that was queued came first.
         assert!(got.len() > WRITER_QUEUE * 64 * 1024);
+    }
+
+    #[test]
+    fn send_fails_once_a_stalled_pane_is_gone() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let tx = spawn_writer(stream);
+        flood(&tx);
+        drop(peer);
+        let start = Instant::now();
+        while !tx.take_stale() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never noticed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(tx.send(Out::Bytes(b"redraw".to_vec())).is_err());
     }
 
     #[test]
