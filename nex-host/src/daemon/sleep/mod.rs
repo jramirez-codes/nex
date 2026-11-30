@@ -79,7 +79,7 @@ pub(super) fn check(state: &State, after: Duration) {
     for a in state.agents_where(|a| may_sleep(a) && !a.exited() && !a.resting()) {
         let s = a.session(now);
         // Back to idle after waking: messages needn't wait any more.
-        a.settling(s.status, now);
+        a.settling(&s, now);
         let quiet = s.status == Status::Idle && !s.attached && !working(a.pid());
         if !quiet {
             a.idle_since.store(0, Ordering::Relaxed);

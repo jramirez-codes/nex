@@ -42,6 +42,8 @@ mod with_a_fake_claude {
 
     const SCRIPT: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_DIR/argv"
+# Resuming a conversation takes a while to load, with no session file meanwhile.
+if [ -n "$FAKE_SLOW" ]; then case " $* " in *" --resume "*) sleep "$FAKE_SLOW";; esac; fi
 start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
 mkdir -p "$FAKE_DIR/home/sessions"
 printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$start" "$FAKE_SESSION" > "$FAKE_DIR/home/sessions/$$.json"
@@ -51,6 +53,7 @@ fi
 if [ -e "$FAKE_DIR/refuse-wake" ]; then
   case " $* " in *" --resume "*|*" --continue "*) echo "no conversation found"; exit 1;; esac
 fi
+printf '\033]0;\342\234\263 idle\007'
 sleep 600 &
 if [ -n "$FAKE_BACKGROUND" ]; then setsid sleep "$FAKE_BACKGROUND" </dev/null >/dev/null 2>&1 & fi
 if [ -n "$FAKE_ORPHAN" ] && [ ! -e "$FAKE_DIR/orphan" ]; then setsid sh -c 'sleep 60 & echo $! > "$FAKE_DIR/orphan"'; fi
@@ -328,18 +331,35 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
     }
 
     #[test]
-    fn messages_wait_for_a_woken_agent_only_until_it_is_first_idle() {
+    fn messages_wait_for_a_woken_agent_until_its_own_session_says_idle() {
         let state = state();
         let fake = Fake::new("settling");
-        let a = fake.start(&state, "a1", None, &[]);
+        let a = fake.start(&state, "a1", None, &[("FAKE_SLOW", "2")]);
+        wait("its idle-marked title", || a.session(now_ms()).title.as_deref() == Some("\u{2733} idle"));
         sleep_it(&state, &a);
         a.wake().unwrap();
-        let now = now_ms();
-        assert!(a.settling(Status::Working, now), "just woken and busy: messages wait");
-        assert!(!a.settling(Status::Idle, now));
-        assert!(!a.settling(Status::Working, now), "once idle, a busy spell later doesn't hold them");
+        // Loading: the last program's title is gone, and with no session file of its own yet
+        // it isn't taken for idle.
+        let s = a.session(now_ms());
+        assert_eq!((s.title.as_deref(), s.claude.as_ref()), (None, None));
+        assert!(a.settling(&s, now_ms()), "messages wait while it loads");
+        let draft = Draft { from: None, to: "a1".into(), kind: MessageKind::Note, payload: Payload::text("hello") };
+        let (_, notes) = post(&state, draft, false).unwrap();
+        assert!(notes.iter().any(|n| n.contains("has just woken")), "{notes:?}");
+        std::thread::sleep(Duration::from_millis(1000));
+        type_in_waiting(&state);
+        assert!(!fake.typed().contains("hello"), "not pasted into a resume still loading");
+        wait("it to be typed in once it's loaded", || {
+            type_in_waiting(&state);
+            fake.typed().contains("hello")
+        });
+        let s = a.session(now_ms());
+        assert!(!a.settling(&s, now_ms()) && s.claude.is_some());
+        // Once idle, a busy spell later doesn't hold messages; nor does it long after waking.
+        let busy = Session { status: Status::Working, ..s.clone() };
+        assert!(!a.settling(&busy, now_ms()));
         a.waking.store(true, Ordering::Relaxed);
-        assert!(!a.settling(Status::Working, now + 61_000), "nor for long after waking");
+        assert!(!a.settling(&busy, now_ms() + 61_000));
         kill_all(&state);
     }
 

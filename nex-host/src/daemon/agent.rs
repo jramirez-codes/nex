@@ -41,8 +41,10 @@ const SLEEP_GRACE: Duration = Duration::from_secs(5);
 const BEFORE_WAKE_LINES: usize = 40;
 /// How long after waking messages wait for it to get back to idle, at most.
 const WAKE_SETTLE: Duration = Duration::from_secs(60);
-/// How long after SIGKILL a program that went to sleep is looked for once more.
-const DOZE_REAP: Duration = Duration::from_secs(1);
+/// How long after SIGKILL a program going to sleep is waited for, and how often it's looked
+/// for meanwhile.
+const DOZE_REAP: Duration = Duration::from_secs(5);
+const DOZE_POLL: Duration = Duration::from_millis(100);
 /// A woken program that ends sooner than this didn't resume (no such conversation, …).
 const WAKE_GRACE: Duration = Duration::from_secs(5);
 /// What a woken agent's screen says until its program draws.
@@ -339,6 +341,9 @@ impl Agent {
     fn run_locked(self: &Arc<Self>, inner: &mut Inner, argv: &[String]) -> io::Result<()> {
         let (cols, rows) = (inner.screen.cols, inner.screen.rows);
         let (master, child) = pty::spawn_in_pty(argv, self.env.as_deref(), Path::new(&self.cwd), cols, rows, pty::agent_env(&self.id, &self.name))?;
+        // The last program's title and bell aren't this one's: an idle-marked title would
+        // say it's idle while it's still loading.
+        *self.meta.locked() = Meta::default();
         self.pid.store(child.id(), Ordering::Relaxed);
         self.launched.store(now_ms(), Ordering::Relaxed);
         self.last_output.store(now_ms(), Ordering::Relaxed);
@@ -474,12 +479,22 @@ impl Agent {
             unsafe { libc::kill(-pgid, libc::SIGKILL) };
             // Its pty's other side may stay open (a process outside its group holds it), so
             // its output never ends: once the program itself has, it's asleep regardless.
-            std::thread::sleep(DOZE_REAP);
-            let mut inner = me.inner.locked();
-            if !dozing(&inner) {
-                return;
-            }
-            let Some(Ok(Some(status))) = inner.child.as_mut().map(|c| c.try_wait()) else { return };
+            let reaping = Instant::now();
+            let (mut inner, status) = loop {
+                std::thread::sleep(DOZE_POLL);
+                let mut inner = me.inner.locked();
+                if !dozing(&inner) {
+                    return;
+                }
+                match inner.child.as_mut().map(|c| c.try_wait()) {
+                    Some(Ok(Some(status))) => break (inner, status),
+                    Some(Ok(None)) if reaping.elapsed() < DOZE_REAP => {}
+                    _ => {
+                        log(&format!("{} ({}) hasn't ended after SIGKILL", me.name, me.id));
+                        return;
+                    }
+                }
+            };
             inner.child = None;
             // The thread still reading that pty is ignored from now on.
             inner.run += 1;
@@ -521,7 +536,10 @@ impl Agent {
             // What it showed before, for a report that it couldn't be woken.
             inner.before_wake = Some(screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
             inner.failed_wake = false;
+            // A new program: none of the last one's modes (alternate screen, bracketed paste,
+            // mouse…), and a clean screen saying so until it draws.
             let Screen { term, parser, .. } = &mut inner.screen;
+            parser.advance(term, redraw::RESET_MODES.as_bytes());
             parser.advance(term, WAKING);
             self.idle_since.store(0, Ordering::Relaxed);
             self.waking.store(true, Ordering::Relaxed);
@@ -636,13 +654,15 @@ impl Agent {
         }
     }
 
-    /// Whether messages wait because it has just woken: until it's back to idle (`status`
-    /// at `now`), for up to [`WAKE_SETTLE`] after it started.
-    pub fn settling(&self, status: Status, now: u64) -> bool {
+    /// Whether messages wait because it has just woken: until it's back to idle as its own
+    /// session file says (`s`, its session at `now`: a resumed conversation loading has
+    /// none yet), for up to [`WAKE_SETTLE`] after it started.
+    pub fn settling(&self, s: &Session, now: u64) -> bool {
         if !self.waking.load(Ordering::Relaxed) {
             return false;
         }
-        if status == Status::Idle || now.saturating_sub(self.launched()) >= WAKE_SETTLE.as_millis() as u64 {
+        let idle = s.status == Status::Idle && s.claude.as_ref().is_some_and(|c| c.status.is_some());
+        if idle || now.saturating_sub(self.launched()) >= WAKE_SETTLE.as_millis() as u64 {
             self.waking.store(false, Ordering::Relaxed);
             return false;
         }

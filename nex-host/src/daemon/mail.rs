@@ -130,13 +130,13 @@ fn can_take(a: &Agent) -> bool {
     // it has drawn one and stopped, so a slow start can't have the message answer it unseen.
     let dialogs = nex_host::clis::by_kind(&s.kind).is_some_and(|c| !c.dialog_marks().is_empty());
     let settled = !dialogs || (s.last_output != 0 && now.saturating_sub(s.last_output) >= SETTLE_MS);
-    now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(s.status, now)
+    now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(&s, now)
 }
 
 /// Whether `a` holds messages back because it has just woken (see `Agent::settling`).
 fn just_woke(a: &Agent) -> bool {
     let now = now_ms();
-    a.settling(a.session(now).status, now)
+    a.settling(&a.session(now), now)
 }
 
 /// Type in the messages that were waiting whose recipients can take them now, waking the

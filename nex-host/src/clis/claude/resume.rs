@@ -67,9 +67,14 @@ fn parse(args: &[String]) -> Args {
             }
         } else if LIST_FLAGS.contains(&flag) {
             out.kept.push(flag.to_string());
-            out.kept.extend(inline);
-            while let Some(v) = args.next_if(|a| !a.starts_with('-')) {
-                out.kept.push(v.clone());
+            // `--add-dir=a` is that one value; `--add-dir a b` takes all up to the next flag.
+            match inline {
+                Some(v) => out.kept.push(v),
+                None => {
+                    while let Some(v) = args.next_if(|a| !a.starts_with('-')) {
+                        out.kept.push(v.clone());
+                    }
+                }
             }
         } else if BOOL_FLAGS.contains(&flag) {
             out.kept.push(flag.to_string());
@@ -189,6 +194,8 @@ mod tests {
         ]);
         assert_eq!(resume_all(&spawned, Some(ID)), Some(want));
         assert_eq!(resume_all(&v(&["claude", "--disallowedTools=Bash"]), None), Some(v(&["claude", "--continue", "--disallowedTools", "Bash"])));
+        // An inline value is the only one: the prompt after it stays the prompt.
+        assert_eq!(resume_all(&v(&["claude", "--add-dir=../lib", "fix it"]), None), Some(v(&["claude", "--continue", "--add-dir", "../lib"])));
         assert_eq!(resume_all(&v(&["claude", "--continue", "hi"]), None), Some(v(&["claude", "--continue"])));
         // `-r`'s id is optional: the flag after it is still one.
         assert_eq!(
