@@ -262,10 +262,18 @@ pub(crate) mod tests {
     fn lists_the_real_tools() {
         let resp = send_to(&mut ctx(), &Registry::all(), "tools/list", Value::Null);
         let names = listed_names(&resp);
-        for name in ["get_repo_outline", "get_file_summary", "get_symbol_source"] {
+        for name in [
+            "get_repo_outline",
+            "get_file_summary",
+            "get_symbol_source",
+            "search_symbols",
+            "find_usages",
+            "get_callers",
+            "get_call_chain",
+            "get_editing_context",
+        ] {
             assert!(names.contains(&name), "{name}");
         }
-        assert!(!names.contains(&"get_callers"));
     }
 
     #[test]
