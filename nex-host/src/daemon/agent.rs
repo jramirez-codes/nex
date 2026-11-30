@@ -47,6 +47,13 @@ const DOZE_REAP: Duration = Duration::from_secs(5);
 const DOZE_POLL: Duration = Duration::from_millis(100);
 /// A woken program that ends sooner than this didn't resume (no such conversation, …).
 const WAKE_GRACE: Duration = Duration::from_secs(5);
+/// What a pane that fell behind is reset with, after [`proto::RESET_MODES`], before its
+/// screen is drawn again: the scroll region, insert mode off, wrap on, origin mode off, and
+/// the G0/G1 character sets back to ASCII with G0 in use (the dropped output may have left
+/// it in DEC line drawing, which would draw letters as box pieces). `redraw::screen` only
+/// ever turns these the other way, and `RESET_MODES` leaves them.
+const RESYNC_MODES: &str = "\x1b[r\x1b[4l\x1b[?7h\x1b[?6l\x1b(B\x1b)B\x0f";
+
 /// What a woken agent's screen says until its program draws.
 const WAKING: &[u8] = "\x1b[2J\x1b[H\r\n  waking\u{2026}\r\n".as_bytes();
 
@@ -604,9 +611,7 @@ impl Agent {
         // Under the lock, so output queued after this goes out after it.
         c.tx.caught_up();
         let title = self.meta.locked().title.clone();
-        // Insert mode off, wrap on, origin mode off: `redraw::screen` only ever turns them the
-        // other way, and `RESET_MODES` leaves them.
-        let mut out = format!("{}\x1b[r\x1b[4l\x1b[?7h\x1b[?6l", proto::RESET_MODES).into_bytes();
+        let mut out = format!("{}{RESYNC_MODES}", proto::RESET_MODES).into_bytes();
         out.extend(redraw::screen(&inner.screen.term, title.as_deref()));
         Some(out)
     }
@@ -860,6 +865,20 @@ pub fn detect_kind(argv: &[String]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resync_leaves_line_drawing_and_insert_mode() {
+        use alacritty_terminal::event::VoidListener;
+        // Output cut off in DEC line drawing (G0 directly, or G1 shifted in), and in insert mode.
+        for cut in ["\x1b(0", "\x1b)0\x0e", "\x1b[4h"] {
+            let mut term = Term::new(term::Config::default(), &TermSize::new(20, 5), VoidListener);
+            let mut parser: Processor<StdSyncHandler> = Processor::new();
+            parser.advance(&mut term, cut.as_bytes());
+            parser.advance(&mut term, format!("{}{RESYNC_MODES}\x1b[Hqx\x1b[Hy", proto::RESET_MODES).as_bytes());
+            let row = &term.grid()[Line(0)];
+            assert_eq!((row[Column(0)].c, row[Column(1)].c), ('y', 'x'), "{cut:?}");
+        }
+    }
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()

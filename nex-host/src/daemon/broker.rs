@@ -237,16 +237,17 @@ impl Broker {
         let taken = mail.taken.remove(agent).unwrap_or_default();
         let trimmed = mail.trimmed.remove(agent).unwrap_or_default();
         mail.tasks.remove(agent);
+        // Under the lock, so a message posted meanwhile can't land in a record deleted after it.
+        if self.record
+            && let Some(d) = paths::mail_dir()
+        {
+            let _ = std::fs::remove_file(d.join(format!("{agent}.jsonl")));
+        }
         drop(mail);
         if self.record {
             for id in unread.into_iter().chain(taken).map(|m| m.id).chain(trimmed) {
                 remove_more(&id);
             }
-        }
-        if self.record
-            && let Some(d) = paths::mail_dir()
-        {
-            let _ = std::fs::remove_file(d.join(format!("{agent}.jsonl")));
         }
     }
 }
