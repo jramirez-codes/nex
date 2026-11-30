@@ -9,14 +9,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use egui::Id;
 use serde_json::{Value, json};
 
 use crate::app::ssh::sharing::SharingPrompt;
 use crate::config::AgentShim;
+use crate::jobs::Jobs;
 use crate::remote::host::{self, HostError, Reach, Snapshot, State, Watch};
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::{self, RemoteError, SshTarget};
@@ -44,6 +45,17 @@ enum Done {
     Stop(String, Result<(), HostError>),
 }
 
+/// Wakes the window when a job finishes, once it's known.
+struct Repaint(Option<egui::Context>);
+
+impl crate::jobs::Wake for Repaint {
+    fn wake(&self) {
+        if let Some(c) = &self.0 {
+            c.request_repaint();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::app) struct Hosts {
     watches: HashMap<SshTarget, Watch>,
@@ -56,8 +68,8 @@ pub(in crate::app) struct Hosts {
     /// Connection sharing was offered for a host that wanted a password, this run.
     sharing_offered: bool,
     loaded: bool,
-    /// Finished background jobs, taken each frame.
-    done: Arc<Mutex<Vec<Done>>>,
+    /// Background jobs, polled each frame.
+    jobs: Jobs<Done>,
     /// The host the window is connected to itself (Android, `--remote`): the only one
     /// watched, over that connection.
     direct: Option<(SshTarget, Arc<RemoteHost>)>,
@@ -214,23 +226,13 @@ impl Hosts {
     }
 
     /// Run `job` on a worker thread; its result comes back through [`App::poll_agent_jobs`].
-    fn spawn(&self, job: impl FnOnce() -> Done + Send + 'static) {
-        let done = self.done.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let result = job();
-            if let Ok(mut d) = done.lock() {
-                d.push(result);
-            }
-            if let Some(c) = ctx {
-                c.request_repaint();
-            }
-        });
+    fn spawn(&mut self, name: &str, job: impl FnOnce() -> Done + Send + 'static) {
+        self.jobs.push(name, Repaint(self.ctx.clone()), (), job);
     }
 
     fn start_shim_install(&mut self, target: SshTarget) {
         self.offered.insert(target.clone());
-        self.spawn(move || {
+        self.spawn("nex-host-shim", move || {
             let r = host::install_shim(&target);
             Done::Shim(target, r)
         });
@@ -280,8 +282,8 @@ impl App {
 
     /// Results of the shim and stop jobs: toasts, and alerts when they failed.
     pub(in crate::app) fn poll_agent_jobs(&mut self, ctx: &egui::Context) {
-        let done = self.ssh.remote_hosts.done.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
-        for d in done {
+        for (_, d) in self.ssh.remote_hosts.jobs.poll() {
+            let Some(d) = d else { continue };
             match d {
                 Done::Shim(target, Ok(())) => {
                     if let Some(w) = self.ssh.remote_hosts.watches.get(&target) {
@@ -335,7 +337,7 @@ impl App {
             (AgentPrompt::Stop { target, session, .. }, AlertChoice::Primary) => {
                 let host = target.host().to_string();
                 let direct = self.ssh.remote_hosts.direct_host(&target);
-                self.ssh.remote_hosts.spawn(move || {
+                self.ssh.remote_hosts.spawn("nex-host-kill", move || {
                     let result = host::kill(direct.as_deref().map_or(Reach::Ssh(&target), Reach::Direct), &session);
                     Done::Stop(host, result)
                 });
@@ -498,6 +500,24 @@ mod tests {
         assert_eq!(hosts.pane_dir(None, || showing("gone")), None);
         assert_eq!(hosts.pane_dir(None, || Some((SshTarget { opts: vec![], destination: "prod".into() }, "a1".into()))), None, "only that host's");
         assert_eq!(hosts.pane_dir(None, || None), None);
+    }
+
+    #[test]
+    fn a_finished_job_comes_back_once() {
+        let mut hosts = Hosts::default();
+        hosts.spawn("test", || Done::Stop("devbox".into(), Ok(())));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut done = loop {
+            let done = hosts.jobs.poll();
+            if !done.is_empty() {
+                break done;
+            }
+            assert!(std::time::Instant::now() < deadline, "the job never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(done.len(), 1);
+        assert!(matches!(done.pop(), Some(((), Some(Done::Stop(h, Ok(()))))) if h == "devbox"));
+        assert!(hosts.jobs.poll().is_empty());
     }
 
     #[test]

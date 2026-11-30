@@ -23,6 +23,7 @@ use std::time::Duration;
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
 use nex_host::proto::{self, Request, Response, VIEW_KIND};
+use nex_host::util::Locked;
 use polling::{Event, PollMode, Poller};
 
 use super::osc7::{AgentSlot, Alert, ScanReader, Slot};
@@ -148,7 +149,7 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
                 match pane.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if let Some(w) = to_host.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        if let Some(w) = to_host.locked().as_mut() {
                             let _ = w.write_all(&proto::frame(proto::FRAME_INPUT, &buf[..n]));
                         }
                     }
@@ -156,7 +157,7 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
             }
             // The pane is gone: dropping the input ends the attached connection.
             closed.store(true, Ordering::Relaxed);
-            to_host.lock().unwrap_or_else(|e| e.into_inner()).take();
+            to_host.locked().take();
         })
     };
     // Resizes, framed the same way; the last size is kept for attaching again.
@@ -164,8 +165,8 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
         let (to_host, size) = (to_host.clone(), size.clone());
         let _ = std::thread::Builder::new().name("remote pane resize".into()).spawn(move || {
             for (cols, rows) in resizes {
-                *size.lock().unwrap_or_else(|e| e.into_inner()) = (cols, rows);
-                if let Some(w) = to_host.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                *size.locked() = (cols, rows);
+                if let Some(w) = to_host.locked().as_mut() {
                     let _ = w.write_all(&proto::resize_frame(cols, rows));
                 }
             }
@@ -185,12 +186,12 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
         }
         // Taken before trying, so a wake during the try still cuts the wait after it short.
         let wakes = ssh::wake_count();
-        let (cols, rows) = *size.lock().unwrap_or_else(|e| e.into_inner());
-        let id = session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (cols, rows) = *size.locked();
+        let id = session.locked().clone();
         let attached = match id {
             Some(id) => attach(&host, &id, cols, rows),
             None => launch(&host, cwd.clone(), command.clone(), cols, rows).and_then(|id| {
-                *session.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+                *session.locked() = Some(id.clone());
                 attach(&host, &id, cols, rows)
             }),
         };
@@ -215,15 +216,15 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
             eprintln!("nex: back on {}", host.server);
         }
         wait = RETRY_FIRST;
-        *to_host.lock().unwrap_or_else(|e| e.into_inner()) = Some(exec.writer.clone());
+        *to_host.locked() = Some(exec.writer.clone());
         drop(exec.writer);
         // The session's output, until the connection ends.
         let _ = io::copy(&mut exec.reader, &mut out);
-        to_host.lock().unwrap_or_else(|e| e.into_inner()).take();
+        to_host.locked().take();
         if pane_closed.load(Ordering::Relaxed) {
             break;
         }
-        if daemon_let_go(*exec.status.lock().unwrap_or_else(|e| e.into_inner())) {
+        if daemon_let_go(*exec.status.locked()) {
             // `nex-host connect` exited, so the daemon let go: the shell ended, or another
             // pane took the session. Either way this pane is done.
             break;
@@ -240,7 +241,7 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
     // Closing the pane ends its shell, as closing a local one would; an agent keeps running,
     // whether it was picked in the Agents pane or typed at this shell's prompt.
     if !keep
-        && let Some(id) = session.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        && let Some(id) = session.locked().clone()
         && !runs_agent(&host, &id)
     {
         let _ = crate::remote::host::kill(crate::remote::host::Reach::Direct(&host), &id);
@@ -295,9 +296,10 @@ fn launch(host: &RemoteHost, cwd: Option<String>, command: Option<Vec<String>>, 
         let req =
             Request::Launch { argv, kind: Some(VIEW_KIND.into()), name: None, cwd, cols: Some(cols), rows: Some(rows), env: None, parent: None };
         let (r, _) = request(host, &req)?;
-        return match r.id {
-            Some(id) if r.ok => Ok(id),
-            _ => Err(Attach::Gone(format!("couldn't start it on {}: {}", host.server, r.error.unwrap_or_default()))),
+        return match r.into_result() {
+            Ok(Response { id: Some(id), .. }) => Ok(id),
+            Ok(_) => Err(Attach::Gone(format!("couldn't start it on {}: no session id", host.server))),
+            Err(e) => Err(Attach::Gone(format!("couldn't start it on {}: {e}", host.server))),
         };
     }
     let shell = |argv: Vec<String>| Request::Launch {
@@ -316,9 +318,10 @@ fn launch(host: &RemoteHost, cwd: Option<String>, command: Option<Vec<String>>, 
         // one was installed): ask for the login shell by name.
         (r, _) = request(host, &shell(OLD_DAEMON_SHELL.iter().map(|s| s.to_string()).collect()))?;
     }
-    match r.id {
-        Some(id) if r.ok => Ok(id),
-        _ => Err(Attach::Gone(format!("couldn't start a shell on {}: {}", host.server, r.error.unwrap_or_default()))),
+    match r.into_result() {
+        Ok(Response { id: Some(id), .. }) => Ok(id),
+        Ok(_) => Err(Attach::Gone(format!("couldn't start a shell on {}: no session id", host.server))),
+        Err(e) => Err(Attach::Gone(format!("couldn't start a shell on {}: {e}", host.server))),
     }
 }
 

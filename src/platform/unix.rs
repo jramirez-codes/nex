@@ -30,9 +30,7 @@ pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 
 /// Quote a path for a POSIX shell (only when needed).
 pub fn shell_quote(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_./-+:,@%=~".contains(c);
-    if !s.is_empty() && s.chars().all(safe) { s.into_owned() } else { format!("'{}'", s.replace('\'', r"'\''")) }
+    nex_host::util::shell_quote(&path.to_string_lossy(), true)
 }
 
 /// Run `program uri` in the background, without inheriting stdio.
