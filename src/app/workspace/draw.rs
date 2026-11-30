@@ -1,4 +1,5 @@
-//! Drawing the panes of the current tab: cards, headers, terminals, file explorers, search.
+//! Drawing the panes of the current tab: cards, terminals, file explorers, search. A pane's
+//! header (its title and buttons) is drawn by `header.rs`.
 //!
 //! An idle window costs nothing here: a terminal's shapes are rebuilt only when its
 //! [`FrameKey`] changes, the lists a frame needs are kept between frames ([`DrawBuffers`]), and
@@ -8,52 +9,48 @@ use std::time::Duration;
 
 use egui::emath::TSTransform;
 use egui::epaint::Shadow;
-use egui::{Color32, CursorIcon, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::app::workspace::layout::Divider;
 use crate::pane::{Axis, PaneId, PaneKind};
 use crate::render::{self, FrameKey, PaintOptions};
 use crate::terminal::GridSize;
 use crate::terminal::search::Search;
-use crate::ui::theme::{ERROR, HOVER, Theme, darken};
-use crate::ui::widgets::{HoverShape, IconButton, IconFn, pressed_in};
-use crate::ui::{glide, icons, paint};
+use crate::ui::paint;
+use crate::ui::theme::{ERROR, Theme, darken};
+use crate::ui::widgets::pressed_in;
 
 use crate::app::actions::Action;
-use crate::app::animation::handoff::{FocusedCard, HeaderLabel};
+use crate::app::animation::handoff::FocusedCard;
 use crate::app::animation::pane_motion::Ghost;
 use crate::app::animation::tab_switch::Shown;
-use crate::app::animation::title_roll::RollFrame;
-use crate::app::input::keymap;
-use crate::app::ssh::mic::MicState;
 use crate::app::workspace::metrics::cell_px;
 use crate::app::workspace::pane_drag::DragFrame;
 use crate::app::workspace::panes::PaneRequest;
 use crate::app::{App, PANE_GAP};
 
+pub(in crate::app) use crate::app::workspace::header::{header_glyph_rect, header_label, header_title};
+
 pub(in crate::app) const PANE_RADIUS: u8 = 12;
-/// A pane header button on desktop, and how far its icon sits inside it.
-const DESKTOP_BUTTON: f32 = 28.0;
-const DESKTOP_INSET: f32 = 4.5;
 const BLINK_INTERVAL: Duration = Duration::from_millis(600);
 /// How long a pane's border flashes after the terminal bell.
 const BELL_FLASH: Duration = Duration::from_millis(200);
 
 /// One pane being drawn this frame.
-struct PaneView {
-    id: PaneId,
+pub(super) struct PaneView {
+    pub(super) id: PaneId,
     /// The whole card, header included, where it is drawn (mid-animation, maybe not yet
     /// where the layout puts it).
-    card: Rect,
+    pub(super) card: Rect,
     /// Where the layout puts the card: terminals are sized and hit-tested against this.
-    target: Rect,
-    focused: bool,
+    pub(super) target: Rect,
+    pub(super) focused: bool,
     /// How focused the pane looks, 0 to 1 (fades when focus moves).
-    focus: f32,
+    pub(super) focus: f32,
     /// The tab shows more than one pane (focus is highlighted, the rest dimmed).
-    multi: bool,
+    pub(super) multi: bool,
     /// Being dragged by its header: drawn on top, lifted off the page.
-    lifted: bool,
+    pub(super) lifted: bool,
     /// Opacity (below 1 while fading in).
     alpha: f32,
     /// Drawn over the other panes (shrinking back from a zoom).
@@ -482,191 +479,6 @@ impl App {
             }
         });
     }
-
-    /// Process glyph, title, and (on the focused or hovered card only, keeping the other
-    /// headers clean) close / zoom / split buttons. Clicking the header focuses the pane.
-    fn pane_header(&mut self, ui: &Ui, header: Rect, pane: &PaneView, theme: &Theme) {
-        // Clipped to the card, which may still be growing out of a split.
-        let painter = &pane_painter(ui, pane).with_clip_rect(pane.card);
-        let id = pane.id;
-        let zoomed = self.cur_tab().is_some_and(|t| t.zoomed);
-        let show_buttons = !pane.lifted && (pane.focused || ui.rect_contains_pointer(pane.card));
-
-        // The header is the handle for dragging the pane: onto another pane, or to the tabs
-        // (see `pane_drag`). It is registered before the buttons, so they stay on top and
-        // keep their clicks. A tab's only pane can still be dragged to another tab.
-        let handle = ui.interact(header, Id::new(("pane-drag", id)), Sense::click_and_drag());
-        if pane.multi || (self.tabs.len() > 1 && !self.home_active) {
-            if handle.hovered() && !handle.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::Grab);
-            }
-            // A finger holding the header to read its title doesn't pick the pane up as it
-            // slides (see below).
-            if handle.drag_started_by(PointerButton::Primary)
-                && !self.title_scroll.held(id)
-                && let Some(at) = ui.input(|i| i.pointer.press_origin()).or(handle.interact_pointer_pos())
-            {
-                self.start_pane_drag(id, at, pane.target);
-            }
-        }
-
-        let cy = header.center().y + 1.0;
-        let title_color = theme.text.gamma_multiply(0.85).lerp_to_gamma(theme.text_bright, pane.focus);
-
-        // Buttons, laid out right to left: 28px buttons like the tab bar's +, with smaller (~12px)
-        // glyphs so the header stays quiet. Mobile mode makes them finger-sized.
-        let (size, step, inset) = if self.cfg.sidebar() { (36.0, 38.0, 7.0) } else { (DESKTOP_BUTTON, 30.0, DESKTOP_INSET) };
-        let mut bx = header.right() - if self.cfg.sidebar() { 26.0 } else { 22.0 };
-        let pinned = self.is_sticky(id);
-        // Holding Shift turns the × into a pin: the pane follows the user to every tab. On
-        // the pinned pane that slot is the pin (click to unpin, back to the ×), and Shift
-        // brings the × back to close it. On Android, Ctrl armed with the keyboard button (no
-        // Shift to hold there) does the same for the focused pane, and the tap uses it up.
-        let armed = pane.focused && self.chrome.keyboard_button.ctrl_armed;
-        let shift = ui.input(|i| i.modifiers.shift) || armed;
-        // The pinned pane's pin shows even when its other buttons are hidden.
-        let shown = if show_buttons {
-            4
-        } else if pinned {
-            1
-        } else {
-            0
-        };
-        if shown > 0 {
-            let close: (&str, Action, Action, &IconFn<'_>) = match (pinned, shift) {
-                (true, false) => ("Unpin from other tabs  (Shift: close)", Action::ToggleSticky(0), Action::ToggleSticky(id), &icons::icon_pin),
-                (false, true) => ("Pin to every tab", Action::ToggleSticky(0), Action::ToggleSticky(id), &icons::icon_pin),
-                _ => ("Close  (Shift: pin to every tab)", Action::ClosePane(0), Action::ClosePane(id), &icons::icon_close),
-            };
-            // (label, the shortcut's action for the focused pane, this button's action, icon)
-            let buttons: [(&str, Action, Action, &IconFn<'_>); 4] = [
-                close,
-                ("Zoom", Action::ToggleZoom, Action::ToggleZoomPane(id), &|p, r, c| icons::icon_zoom(p, r, c, zoomed)),
-                ("Split down", Action::Split(Axis::Vertical), Action::SplitPane(id, Axis::Vertical), &|p, r, c| {
-                    icons::icon_split(p, r, c, Axis::Vertical)
-                }),
-                ("Split right", Action::Split(Axis::Horizontal), Action::SplitPane(id, Axis::Horizontal), &|p, r, c| {
-                    icons::icon_split(p, r, c, Axis::Horizontal)
-                }),
-            ];
-            for (i, (label, shortcut, action, draw)) in buttons.into_iter().enumerate().take(shown) {
-                let tip = match keymap::shortcut_label(&self.bindings, shortcut) {
-                    Some(keys) => format!("{label}  ({keys})"),
-                    None => label.to_string(),
-                };
-                let tip = tip.as_str();
-                let r = Rect::from_center_size(Pos2::new(bx, cy), Vec2::splat(size));
-                bx -= step;
-                // Keyed by slot, so the × turning into a pin keeps its hover.
-                // The pin stands out a little: it's a state, not just a button.
-                let normal = if i == 0 && pinned && !shift { theme.text_bright.gamma_multiply(0.85) } else { theme.text_dim };
-                if IconButton::new(r, Id::new(("pane-btn", id, i)), normal, theme.text_bright)
-                    .icon_rect(r.shrink(inset))
-                    .hover(HoverShape::Rounded(8), HOVER)
-                    .tooltip(tip)
-                    .show(ui, painter, draw)
-                {
-                    if i == 0 && armed {
-                        self.chrome.keyboard_button.ctrl_armed = false;
-                    }
-                    self.pending.push(action);
-                }
-            }
-        }
-
-        // The mic button, for a pane running ssh: on hover like the others, but always while
-        // the mic is shared, so it's never on without showing it.
-        if let Some(mic) = self.mic_state(id).filter(|&m| show_buttons || m != MicState::Off) {
-            let host = self.mic_host(id).unwrap_or_default();
-            let label = match mic {
-                MicState::Off => format!("Share microphone with {host}"),
-                MicState::Shared => format!("Stop sharing microphone with {host}"),
-                MicState::Live => format!("Stop sharing microphone with {host} (recording)"),
-            };
-            let tip = match keymap::shortcut_label(&self.bindings, Action::ToggleMic(0)) {
-                Some(keys) if pane.focused => format!("{label}  ({keys})"),
-                _ => label,
-            };
-            let (normal, hover) = match mic {
-                MicState::Live => (ERROR, ERROR),
-                MicState::Shared => (theme.text_bright, theme.text_bright),
-                MicState::Off => (theme.text_dim, theme.text_bright),
-            };
-            let r = Rect::from_center_size(Pos2::new(bx, cy), Vec2::splat(size));
-            bx -= step;
-            if IconButton::new(r, Id::new(("pane-mic", id)), normal, hover)
-                .icon_rect(r.shrink(inset))
-                .hover(HoverShape::Rounded(8), HOVER)
-                .tooltip(&tip)
-                .show(ui, painter, |p: &Painter, r: Rect, c: Color32| icons::icon_mic(p, r, c, mic != MicState::Off))
-            {
-                self.pending.push(Action::ToggleMic(id));
-            }
-        }
-
-        let font = if self.cfg.sidebar() { 15.0 } else { 13.5 };
-        // Borrowed from the pane, so read here, once the buttons are done changing things.
-        let mut rolls = std::mem::take(&mut self.title_rolls);
-        let mut scroll = std::mem::take(&mut self.title_scroll);
-        let (title, process) = self.pane_label(id);
-        let (mark, text) = icons::title_mark(process, &title);
-        icons::header_glyph(painter, header_glyph_rect(header), process, mark, title_color);
-        // An agent's title rolls over when it changes (its spinner mark, above, doesn't).
-        let roll = if self.is_agent_pane(id) {
-            let now = ui.input(|i| i.time);
-            let roll = rolls.show(id, now, text, glide::animations(ui.ctx()));
-            if roll.moving(now) {
-                ui.ctx().request_repaint();
-            }
-            roll.frame(now)
-        } else {
-            rolls.forget(id);
-            None
-        };
-        // A long title scrolls sideways while the header is held, to be read whole: a finger
-        // held still (`ui::hold`; once held, the header doesn't drag the pane, above), or the
-        // secondary button held on desktop. One that fits ignores the hold.
-        let now = ui.input(|i| i.time);
-        let right = bx - 4.0;
-        let overflow = || header_title_width(painter, text, title_color, font) - (right - title_left(header));
-        let secondary = handle.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_down(PointerButton::Secondary));
-        if (crate::ui::hold::held_still(&handle) || handle.long_touched() || secondary) && !scroll.held(id) && overflow() > 0.5 {
-            scroll.hold(id, now);
-        }
-        if !ui.input(|i| i.pointer.any_down()) {
-            scroll.release();
-        }
-        // The held title is the current one, whole; a roll under way carries on underneath
-        // and shows again on release if it hasn't finished.
-        let offset = if scroll.held(id) { scroll.offset(id, now, overflow(), glide::animations(ui.ctx())) } else { None };
-        match (offset, roll) {
-            (Some(offset), _) => {
-                ui.ctx().request_repaint();
-                header_title_scrolled(painter, header, text, title_color, right, font, offset);
-            }
-            (None, Some(frame)) => header_title_rolling(painter, header, frame, title_color, right, font),
-            (None, None) => header_title(painter, header, text, title_color, right, font),
-        }
-        // The connect handoff draws the same label on its card as it lands here: a copy it
-        // keeps, made only while it plays.
-        if self.handoff.is_some() && self.focused_card.as_ref().is_some_and(|f| pane.focused && f.rect == pane.target) {
-            let label = HeaderLabel {
-                process: process.to_string(),
-                title: title.into_owned(),
-                color: title_color,
-                right_inset: header.right() - (bx - 4.0),
-                font,
-            };
-            if let Some(f) = self.focused_card.as_mut() {
-                f.label = Some(label);
-            }
-        }
-        if pressed_in(ui, header) {
-            self.pending.push(Action::FocusPane(id));
-        }
-        self.title_rolls = rolls;
-        self.title_scroll = scroll;
-    }
 }
 
 /// Whether a pane's cursor blinks: only the focused pane's, in a focused window, when the
@@ -675,75 +487,10 @@ fn cursor_blinks(pane_focused: bool, window_focused: bool, style_blinks: bool) -
     pane_focused && window_focused && style_blinks
 }
 
-/// Process glyph and title at the left of a pane header, the title fading out before `right`.
-pub(in crate::app) fn header_label(painter: &Painter, header: Rect, process: &str, title: &str, color: Color32, right: f32, font: f32) {
-    let (mark, title) = icons::title_mark(process, title);
-    icons::header_glyph(painter, header_glyph_rect(header), process, mark, color);
-    header_title(painter, header, title, color, right, font);
-}
-
-/// Where a pane header's process glyph goes (the connect card puts the dog there).
-pub(in crate::app) fn header_glyph_rect(header: Rect) -> Rect {
-    Rect::from_center_size(Pos2::new(header.left() + 20.0, header.center().y + 1.0), Vec2::splat(13.0))
-}
-
-/// Where a pane header's title starts, after the glyph.
-fn title_left(header: Rect) -> f32 {
-    header_glyph_rect(header).right() + 8.0
-}
-
-/// How wide a pane header's title is, whole.
-fn header_title_width(painter: &Painter, title: &str, color: Color32, font: f32) -> f32 {
-    painter.layout_no_wrap(title.to_owned(), paint::bold(font), color).size().x
-}
-
-/// A pane header's title, after the glyph, faded out before `right`.
-pub(in crate::app) fn header_title(painter: &Painter, header: Rect, title: &str, color: Color32, right: f32, font: f32) {
-    let glyph = header_glyph_rect(header);
-    let text_left = title_left(header);
-    if right > text_left {
-        paint::faded_text(painter, Pos2::new(text_left, glyph.center().y), title, paint::bold(font), color, right - text_left, 24.0);
-    }
-}
-
-/// A pane header's title scrolled `offset` points to the left while the header is held (see
-/// `animation/title_scroll.rs`): cut off at the glyph, and still faded out before `right`
-/// until its end comes into view.
-fn header_title_scrolled(painter: &Painter, header: Rect, title: &str, color: Color32, right: f32, font: f32, offset: f32) {
-    let left = title_left(header);
-    if right <= left {
-        return;
-    }
-    let clip = Rect::from_x_y_ranges(left..=right, header.y_range()).intersect(painter.clip_rect());
-    let y = header_glyph_rect(header).center().y;
-    paint::faded_text(&painter.with_clip_rect(clip), Pos2::new(left - offset, y), title, paint::bold(font), color, right - left + offset, 24.0);
-}
-
-/// A pane header's title mid-roll (see [`RollFrame`]): the words that stay, then the new
-/// ones rising in and the old ones rising out after them, all faded out before `right`.
-fn header_title_rolling(painter: &Painter, header: Rect, frame: RollFrame<'_>, color: Color32, right: f32, font: f32) {
-    let glyph = header_glyph_rect(header);
-    let left = glyph.right() + 8.0;
-    let (font, y) = (paint::bold(font), glyph.center().y);
-    let mut x = 0.0;
-    if !frame.still.is_empty() {
-        paint::faded_text(painter, Pos2::new(left, y), frame.still, font.clone(), color, right - left, 24.0);
-        let galley = painter.layout_no_wrap(frame.still.to_owned(), font.clone(), color);
-        x = galley.rows.first().and_then(|r| r.row.glyphs.last()).map_or(0.0, |g| g.pos.x + g.advance_width);
-    }
-    for layer in std::iter::once(frame.arriving).chain(frame.leaving) {
-        let max = right - left - x;
-        if max > 0.0 && !layer.text.is_empty() {
-            let at = Pos2::new(left + x, y + layer.dy);
-            paint::faded_text(painter, at, layer.text, font.clone(), color.gamma_multiply(layer.alpha), max, 24.0);
-        }
-    }
-}
-
 /// A closed pane on its way out: its last frame, collapsing toward its outer edge and fading.
 /// `header` is the pane-header height, if headers are shown.
 /// The painter for one pane, faded while it fades in.
-fn pane_painter(ui: &Ui, pane: &PaneView) -> Painter {
+pub(super) fn pane_painter(ui: &Ui, pane: &PaneView) -> Painter {
     let mut p = ui.painter().clone();
     p.multiply_opacity(pane.alpha);
     p
@@ -815,36 +562,29 @@ fn search_bar(painter: &Painter, card: Rect, top: f32, s: &Search, theme: &Theme
 
 #[cfg(test)]
 mod tests {
-    use egui::{RawInput, ViewportId};
+    use egui::ViewportId;
 
     use super::*;
+    use crate::app::tests::TestApp;
     use crate::config::Config;
 
-    fn app(ctx: &egui::Context, cfg: Config) -> App {
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        App::new(&cc, cfg, crate::cli::Args { no_restore: true, ..Default::default() }, None, None, None)
-    }
-
-    /// One frame of `app`, `time` seconds in, in a window that has the keyboard focus or not.
+    /// One frame, `time` seconds in, in a window that has the keyboard focus or not.
     /// Returns how long the app is content to sleep before its next frame.
-    fn frame(app: &mut App, ctx: &egui::Context, time: f64, focused: bool) -> Duration {
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
-        let input = RawInput { screen_rect: Some(screen), time: Some(time), focused, ..Default::default() };
-        let out = ctx.run(input, |ctx| {
-            let mut frame = eframe::Frame::_new_kittest();
-            eframe::App::update(app, ctx, &mut frame);
-        });
-        out.viewport_output[&ViewportId::ROOT].repaint_delay
+    fn frame(s: &mut TestApp, time: f64, focused: bool) -> Duration {
+        let mut input = s.input(Vec::new());
+        input.time = Some(time);
+        input.focused = focused;
+        s.frame_with(input).viewport_output[&ViewportId::ROOT].repaint_delay
     }
 
     /// The longest the app would sleep over two seconds of frames, once the animations of
     /// its first seconds are over.
-    fn longest_sleep(app: &mut App, ctx: &egui::Context, focused: bool) -> Duration {
+    fn longest_sleep(s: &mut TestApp, focused: bool) -> Duration {
         let frames = |from: f64| (0..40).map(move |i| from + f64::from(i) * 0.05);
         for time in frames(0.0) {
-            frame(app, ctx, time, focused);
+            frame(s, time, focused);
         }
-        frames(2.0).map(|time| frame(app, ctx, time, focused)).max().unwrap()
+        frames(2.0).map(|time| frame(s, time, focused)).max().unwrap()
     }
 
     /// A frame at each blink is scheduled only while something blinks: the focused
@@ -853,14 +593,13 @@ mod tests {
     fn blink_frames_are_scheduled_only_for_a_blinking_cursor_in_a_focused_window() {
         let a_blink = BLINK_INTERVAL + Duration::from_millis(1);
 
-        let ctx = egui::Context::default();
-        let mut blinking = app(&ctx, Config::default());
-        assert!(longest_sleep(&mut blinking, &ctx, true) <= a_blink, "a blinking cursor needs a frame at every blink");
-        assert!(longest_sleep(&mut blinking, &ctx, false) > a_blink, "nothing blinks in an unfocused window");
+        let window = Vec2::new(1000.0, 800.0);
+        let mut blinking = TestApp::new(Config::default(), window);
+        assert!(longest_sleep(&mut blinking, true) <= a_blink, "a blinking cursor needs a frame at every blink");
+        assert!(longest_sleep(&mut blinking, false) > a_blink, "nothing blinks in an unfocused window");
 
-        let ctx = egui::Context::default();
-        let mut steady = app(&ctx, Config { cursor_blink: false, ..Config::default() });
-        assert!(longest_sleep(&mut steady, &ctx, true) > a_blink, "a steady cursor needs no frames");
+        let mut steady = TestApp::new(Config { cursor_blink: false, ..Config::default() }, window);
+        assert!(longest_sleep(&mut steady, true) > a_blink, "a steady cursor needs no frames");
     }
 
     #[test]
@@ -882,16 +621,15 @@ mod tests {
     /// same allocations.
     #[test]
     fn frames_reuse_the_pane_lists() {
-        let ctx = egui::Context::default();
-        let mut app = app(&ctx, Config::default());
-        frame(&mut app, &ctx, 0.0, true);
+        let mut s = TestApp::new(Config::default(), Vec2::new(1000.0, 800.0));
+        frame(&mut s, 0.0, true);
         let lists = |app: &App| (app.draw_bufs.rects.as_ptr(), app.draw_bufs.views.as_ptr());
-        let first = lists(&app);
-        assert_eq!(app.draw_bufs.rects.len(), 1, "the one pane's rect, kept after the frame");
-        assert_eq!(app.draw_bufs.views.len(), 1);
+        let first = lists(&s.app);
+        assert_eq!(s.app.draw_bufs.rects.len(), 1, "the one pane's rect, kept after the frame");
+        assert_eq!(s.app.draw_bufs.views.len(), 1);
         for i in 1..10 {
-            frame(&mut app, &ctx, f64::from(i) * 0.05, true);
-            assert_eq!(lists(&app), first, "frame {i} allocated new lists");
+            frame(&mut s, f64::from(i) * 0.05, true);
+            assert_eq!(lists(&s.app), first, "frame {i} allocated new lists");
         }
     }
 }
