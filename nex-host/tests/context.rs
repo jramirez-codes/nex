@@ -1,4 +1,4 @@
-//! nex-context end to end, with shell scripts standing in for it and for the agent CLIs:
+//! symdex end to end, with shell scripts standing in for it and for the agent CLIs:
 //! agents nex-host starts get it as an MCP server only when it's on the PATH, and `nex-host
 //! savings` runs its dashboard, or says it isn't installed.
 #![cfg(unix)]
@@ -32,7 +32,7 @@ fn fake_cli(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn fake_context(dir: &Path) -> PathBuf {
-    script(dir, "nex-context", "echo \"nex-context $*\"\nexit 3\n")
+    script(dir, "symdex", "echo \"symdex $*\"\nexit 3\n")
 }
 
 /// `nex-host args…` with only `dir` on the PATH (and, for the stand-ins' `sleep`, the
@@ -57,7 +57,7 @@ fn args_of(dir: &Path, name: &str) -> Vec<String> {
 }
 
 #[test]
-fn spawned_claude_gets_nex_context_through_its_mcp_config() {
+fn spawned_claude_gets_symdex_through_its_mcp_config() {
     let h = Host::new();
     let dir = bin(&h);
     let claude = fake_cli(&dir, "claude");
@@ -69,26 +69,26 @@ fn spawned_claude_gets_nex_context_through_its_mcp_config() {
     let at = args.iter().position(|a| a == "--mcp-config").expect("--mcp-config");
     assert_eq!(args[at + 1], config.to_string_lossy());
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
-    assert_eq!(v["mcpServers"]["nex-context"]["command"], ctx.to_string_lossy().as_ref());
-    assert_eq!(v["mcpServers"]["nex-context"]["args"], serde_json::json!(["serve"]));
+    assert_eq!(v["mcpServers"]["symdex"]["command"], ctx.to_string_lossy().as_ref());
+    assert_eq!(v["mcpServers"]["symdex"]["args"], serde_json::json!(["serve"]));
     // Its own command line, so nothing it didn't ask for is allowed.
-    assert!(!args.iter().any(|a| a == "mcp__nex-context"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "mcp__symdex"), "{args:?}");
 }
 
 #[test]
-fn launched_codex_gets_nex_context_as_config_overrides() {
+fn launched_codex_gets_symdex_as_config_overrides() {
     let h = Host::new();
     let dir = bin(&h);
     let codex = fake_cli(&dir, "codex");
     let ctx = fake_context(&dir);
     let out = run_with(&h, &dir, &["launch", "--", codex.to_str().unwrap(), "exec", "fix it"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let command = format!("mcp_servers.nex-context.command={}", serde_json::to_string(&*ctx.to_string_lossy()).unwrap());
-    assert_eq!(args_of(&dir, "codex"), ["-c", &command, "-c", "mcp_servers.nex-context.args=[\"serve\"]", "exec", "fix it"]);
+    let command = format!("mcp_servers.symdex.command={}", serde_json::to_string(&*ctx.to_string_lossy()).unwrap());
+    assert_eq!(args_of(&dir, "codex"), ["-c", &command, "-c", "mcp_servers.symdex.args=[\"serve\"]", "exec", "fix it"]);
 }
 
 #[test]
-fn without_nex_context_nothing_changes() {
+fn without_symdex_nothing_changes() {
     let h = Host::new();
     let dir = bin(&h);
     let claude = fake_cli(&dir, "claude");
@@ -113,21 +113,21 @@ fn claude_subcommands_through_the_shim_are_left_alone() {
 }
 
 #[test]
-fn savings_passes_through_to_nex_context() {
+fn savings_passes_through_to_symdex() {
     let h = Host::new();
     let dir = bin(&h);
     fake_context(&dir);
     let out = run_with(&h, &dir, &["savings", "--json"]);
     assert_eq!(out.status.code(), Some(3), "its exit code");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "nex-context savings --json\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "symdex savings --json\n");
 }
 
 #[test]
-fn savings_without_nex_context_says_so_and_fails() {
+fn savings_without_symdex_says_so_and_fails() {
     let h = Host::new();
     let dir = bin(&h);
     let out = run_with(&h, &dir, &["savings"]);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("nex-context isn't installed"), "{err}");
+    assert!(err.contains("symdex isn't installed"), "{err}");
 }

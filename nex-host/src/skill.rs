@@ -55,7 +55,7 @@ For long or quoted text, pass `-` and pipe it in: `git diff | nex-host send revi
 5. Helpers end when you do. Don't message or stop agents you didn't spawn unless the user asks.
 
 ## Reading code
-If you have the nex-context MCP tools, prefer them to reading whole files: get_repo_outline to find files, get_file_summary for a file's signatures, get_symbol_source for just the code you need, search_symbols and find_usages instead of grep, get_callers and get_call_chain for who calls what, get_editing_context before changing a symbol. Pass next_cursor back for more. Without those tools, ignore this.
+If you have the symdex MCP tools, prefer them to reading whole files: get_repo_outline to find files, get_file_summary for a file's signatures, get_symbol_source for just the code you need, search_symbols and find_usages instead of grep, get_callers and get_call_chain for who calls what, get_editing_context before changing a symbol. Pass next_cursor back for more. Without those tools, ignore this.
 
 ## Reporting
 When you were given a task, finish with exactly one `nex-host done`. Say what you did and found in a few lines. Add `--verdict` when the task asks for one, and `--files` with what you changed. If you opened a pull request, add `--pr` with its number or URL. Put long material in a file and name it in the report.
@@ -189,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn the_manual_names_every_nex_context_tool() {
+    fn the_manual_names_every_symdex_tool() {
         let tools = "get_repo_outline get_file_summary get_symbol_source search_symbols find_usages get_callers get_call_chain get_editing_context";
         for tool in tools.split(' ') {
             assert!(MANUAL.contains(tool), "{tool}");

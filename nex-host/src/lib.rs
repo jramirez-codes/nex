@@ -28,7 +28,7 @@
 //!   pipeline/     pipelines: stages of agents, run with those same commands
 //!   shim.rs       `nex-host shim`: `claude` and `codex` typed in a nex pane start through nex-host
 //!   skill.rs      the manual for agents, and installing it for Claude Code and Codex
-//!   context.rs    nex-context (code intelligence) as agents' MCP server; `nex-host savings`
+//!   context.rs    symdex (code intelligence) as agents' MCP server; `nex-host savings`
 //! ```
 //!
 //! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript`,

@@ -8,49 +8,9 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
-- `nex-context`, a new workspace crate: a code-intelligence MCP server that saves agents tokens
-  by serving exactly the code they ask for instead of whole files. `nex-context index` indexes a
-  repository's Rust into symbols and references (tree-sitter tags queries, respecting
-  `.gitignore`, in parallel, and incrementally: unchanged files are skipped by content hash) in
-  `.nex-context/index.snap`; `nex-context serve` speaks MCP on stdio with `get_repo_outline`,
-  `get_file_summary` (signatures and docs, no bodies) and `get_symbol_source`, each paged by
-  `limit`, `max_tokens` and `cursor`. Files edited or deleted while it serves are brought up to
-  date as soon as a tool reads or lists them, and a new file when a tool asks for it by path;
-  outside any git repository it indexes nothing. More languages, retrieval tools, a compact wire format and a savings
-  dashboard follow.
-
-- nex-context keeps its index in one pure-Rust snapshot file instead of SQLite (rusqlite is
-  gone): written atomically under a lock, so several `nex-context index` runs and one
-  `nex-context serve` per agent share it safely, and each `serve` reloads it when it changes.
-  A corrupt index, or one of an older format, is rebuilt.
-
-- nex-context indexes TypeScript, TSX, JavaScript, Python and Go as well as Rust, with each
-  language's docs (JSDoc, docstrings, Go doc comments) and body-less signatures, and resolves
-  calls across files through each file's imports (Rust `use`, `import`/`require`, Python
-  `import`/`from … import`, Go package imports). Each edge's confidence says how its target was
-  found; a name imported from outside the repository makes no edge.
-
-- nex-context's retrieval tools, each a small exact answer in place of a grep-then-read sweep:
-  `search_symbols` (ranked name search: exact, prefix, substring and camelCase/snake_case
-  subwords, filtered by kind and path), `find_usages` and `get_callers` (file, line and the
-  enclosing symbol's signature, most certain first), `get_call_chain` (callees or callers to a
-  depth, cycles marked) and `get_editing_context` (a symbol's source with its callers', callees'
-  and types' signatures). All are paged by `limit`, `max_tokens` and `cursor`, and
-  `get_repo_outline`'s cursor now holds its place while files are reindexed between pages.
-
-- nex-context counts and books the tokens it saves. Responses are sent in NCX1, a compact
-  tab-separated format (a header line per table, raw text blocks; spec in
-  `nex-context/docs/wire-format.md`) that costs fewer tokens than JSON; `format: "json"` opts
-  out. Tokens are counted with tiktoken's cl100k_base. Each call is credited with the whole
-  files it stands in for, each file once per session and at most 8 per call, in an append-only
-  ledger under the user data dir (`~/.local/share/nex-context/ledger`), and
-  `nex-context savings [--verbose] [--json] [--model M] [--utc] [--reset]` shows what was saved
-  today, in the last 7 days and in all, in tokens and USD. `bench/context/run.sh` measures it on
-  this repository.
-
-- Agents nex-host starts get nex-context, a code-intelligence MCP server, when `nex-context`
-  is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
-  alongside your own MCP servers, and Codex through `-c mcp_servers.nex-context…` overrides.
+- Agents nex-host starts get [symdex](https://github.com/jramirez-codes/symdex), a
+  code-intelligence MCP server that lives in its own repository, when `symdex` is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
+  alongside your own MCP servers, and Codex through `-c mcp_servers.symdex…` overrides.
   Nothing changes without it. The agents' manual tells them to prefer its tools to reading
   whole files, and `nex-host savings [--json]` shows its token-savings dashboard.
 

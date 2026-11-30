@@ -9,7 +9,7 @@
 //!     lock           held by the running daemon
 //!     daemon.log     what the daemon had to say (errors only)
 //!     mail/          agents' mailboxes, and long messages in full
-//!     nex-context-<hash>.mcp.json  Claude Code's MCP config for nex-context, one per binary (`context.rs`)
+//!     symdex-<hash>.mcp.json  Claude Code's MCP config for symdex, one per binary (`context.rs`)
 //!   worktrees/       git worktrees made by `spawn --worktree`
 //! ```
 

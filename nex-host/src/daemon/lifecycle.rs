@@ -198,10 +198,10 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
     // What it's for, as a team shows it: the name it was spawned with when no role was given
     // (Claude Code renames its session after its task).
     let role = role.or_else(|| Some(name.clone()));
-    // nex-context's tools, when it's installed; allowed without asking when nex-host chose
+    // symdex's tools, when it's installed; allowed without asking when nex-host chose
     // the command line.
     if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), defaulted) {
-        log(&format!("adding nex-context for {name}: {e}"));
+        log(&format!("adding symdex for {name}: {e}"));
     }
     let spec = Spec {
         argv,
