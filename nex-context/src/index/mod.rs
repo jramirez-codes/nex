@@ -362,14 +362,27 @@ mod tests {
 
         let mut snap = format::read(&db).unwrap().unwrap().1.unwrap();
         assert!(!snap.edges_stale);
+        let bogus = bogus_edge();
+        assert!(snap.nodes.iter().any(|n| n.id == bogus.from) && snap.nodes.iter().any(|n| n.id == bogus.to));
+        assert!(!snap.edges.contains(&bogus));
         snap.resolver_version = resolver_version;
         snap.edges.push(bogus_edge());
         format::write_atomic(&db, &format::encode(&snap).unwrap()).unwrap();
         (dir, db, want)
     }
 
+    /// An edge no resolver makes (`run` never names `Token`), between real nodes in files the
+    /// tests don't edit, whose references name nothing in the file they do edit: so an
+    /// incremental resolve after that edit keeps it, and only a full one drops it.
     fn bogus_edge() -> Edge {
-        Edge { kind: EdgeKind::Calls, from: "src/lib.rs::Config::new".into(), to: "nowhere::bogus".into(), confidence: 1.0 }
+        Edge { kind: EdgeKind::Calls, from: "src/lib.rs::run".into(), to: "src/parser.rs::Token".into(), confidence: 1.0 }
+    }
+
+    /// Add a comment at the end of `src/util.rs`: no symbol or edge changes, and not the bogus
+    /// edge's files.
+    fn edit_util(root: &Path) {
+        let util = root.join("src").join("util.rs");
+        std::fs::write(&util, format!("{}\n// edited\n", std::fs::read_to_string(&util).unwrap())).unwrap();
     }
 
     fn sorted_edges(store: &SnapshotStore) -> Vec<Edge> {
@@ -396,9 +409,7 @@ mod tests {
     #[test]
     fn an_update_on_an_older_resolvers_snapshot_resolves_everything() {
         let (dir, db, want) = tampered_index(resolve::RESOLVER_VERSION - 1);
-        // A comment at the end: no symbol or edge changes, and not the bogus edge's file.
-        let util = dir.path().join("src").join("util.rs");
-        std::fs::write(&util, format!("{}\n// edited\n", std::fs::read_to_string(&util).unwrap())).unwrap();
+        edit_util(dir.path());
         let mut store = SnapshotStore::open(dir.path(), &db).unwrap();
         let again = index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
         assert_eq!(again.reindexed, 1);
@@ -409,9 +420,12 @@ mod tests {
     #[test]
     fn edges_of_the_current_resolver_are_kept_incrementally() {
         let (dir, db, _) = tampered_index(resolve::RESOLVER_VERSION);
+        edit_util(dir.path());
         let mut store = SnapshotStore::open(dir.path(), &db).unwrap();
         assert!(!store.edges_stale().unwrap());
-        index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
+        // An incremental resolve runs, and keeps what it doesn't redo.
+        let again = index_repo(dir.path(), &mut store, &Languages::all()).unwrap();
+        assert_eq!(again.reindexed, 1);
         assert!(all_edges(&store).contains(&bogus_edge()));
     }
 }
