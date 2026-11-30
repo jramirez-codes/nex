@@ -30,13 +30,20 @@
 //! low confidence, not skipped: one edge to each of the first [`MAX_CANDIDATES`] by id, sharing
 //! [`CONFIDENCE_AMBIGUOUS`] between them, so each is below every resolved edge and readers can
 //! filter them out by confidence.
+//!
+//! A run precomputes each file's language and family, the name indexes (keyed by family) and each
+//! file's imports, then resolves the references in parallel. [`resolve`] does every one of them;
+//! after a change, [`resolve_changed`] does only those the change can affect, keeps the other
+//! edges, and gives the same result.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::{PoisonError, RwLock};
+
+use rayon::prelude::*;
 
 use crate::lang::{FileSet, Language, Languages, go};
-use crate::model::{Edge, EdgeKind, Import, NodeKey, NodeKind, RawRef};
+use crate::model::{Edge, EdgeKind, Import, Node, NodeKey, NodeKind, RawRef};
 
 /// Found through one of the file's imports, or a path naming the module file.
 pub const CONFIDENCE_IMPORT: f32 = 1.0;
@@ -64,34 +71,151 @@ pub const MAX_CANDIDATES: usize = 5;
 /// Qualifiers that say nothing more than the bare name does.
 const SELF_QUALIFIERS: [&str; 6] = ["Self", "self", "this", "cls", "crate", "super"];
 
+/// What resolution reads of a node, borrowed from a [`NodeKey`] or a [`Node`].
+struct Key<'a> {
+    id: &'a str,
+    kind: NodeKind,
+    name: &'a str,
+    qual_name: &'a str,
+    file: &'a str,
+}
+
 /// Resolve `refs` (with the imports among them) against every node in the index. `langs` says
 /// each file's language, for its imports' modules and its scope separator.
 pub fn resolve(nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
-    edges(Resolver::new(nodes, refs, langs, None), refs)
+    let keys: Vec<Key> = nodes.iter().map(|n| Key { id: &n.id, kind: n.kind, name: &n.name, qual_name: &n.qual_name, file: &n.file }).collect();
+    resolve_all(&keys, refs, langs, &[])
 }
 
 /// [`resolve`] for the repository at `root`: Go imports also resolve through its go.mod files.
 pub fn resolve_at(root: &Path, nodes: &[NodeKey], refs: &[RawRef], langs: &Languages) -> Vec<Edge> {
-    edges(Resolver::new(nodes, refs, langs, Some(root)), refs)
+    let keys: Vec<Key> = nodes.iter().map(|n| Key { id: &n.id, kind: n.kind, name: &n.name, qual_name: &n.qual_name, file: &n.file }).collect();
+    let modules = go_modules(root, keys.iter().map(|k| k.file).chain(refs.iter().map(|r| r.file.as_str())));
+    resolve_all(&keys, refs, langs, &modules)
 }
 
-/// The edges `resolver` makes of `refs`.
-fn edges(resolver: Resolver<'_>, refs: &[RawRef]) -> Vec<Edge> {
-    // One edge per (from, to, kind), in that order, with its highest confidence.
-    let mut edges: BTreeMap<(&str, &str, &str), (EdgeKind, f32)> = BTreeMap::new();
-    for r in refs.iter().filter(|r| r.kind != EdgeKind::Imports) {
-        for (target, confidence) in resolver.targets(r) {
-            if target.id == r.from {
-                continue;
-            }
-            let edge = edges.entry((&r.from, &target.id, r.kind.as_str())).or_insert((r.kind, confidence));
-            edge.1 = edge.1.max(confidence);
+/// The Go modules (directory, module path) of the repository at `root` whose files with nodes or
+/// references are `files`: what [`resolve_at`] resolves Go imports through. See
+/// [`go::read_go_modules`].
+pub fn go_modules<'f>(root: &Path, files: impl IntoIterator<Item = &'f str>) -> Vec<(String, String)> {
+    go::read_go_modules(root, &FileSet::new(files))
+}
+
+/// [`resolve`] over borrowed nodes: every reference but the imports.
+fn resolve_all(keys: &[Key], refs: &[RawRef], langs: &Languages, go_modules: &[(String, String)]) -> Vec<Edge> {
+    let selected: Vec<&RawRef> = refs.iter().filter(|r| r.kind != EdgeKind::Imports).collect();
+    Resolver::new(keys, refs, langs, go_modules).edges(&selected)
+}
+
+/// Where an edge goes in the output: by `from`, `to`, then kind name.
+fn order(e: &Edge) -> (&str, &str, &str) {
+    (&e.from, &e.to, e.kind.as_str())
+}
+
+/// What a change to the index touched, for [`resolve_changed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Resolve every reference again: the edges were stale before the change, the set of files
+    /// with nodes or references changed, or the Go modules (go.mod files) did (either moves what
+    /// imports' modules resolve to).
+    pub full: bool,
+    /// The files whose nodes and references were replaced or removed.
+    pub files: HashSet<String>,
+    /// The names of the nodes in those files, before the change and after it.
+    pub names: HashSet<String>,
+    /// The Go modules to resolve Go imports through ([`go_modules`]); a change to them since the
+    /// edges were resolved sets `full`.
+    pub go_modules: Vec<(String, String)>,
+}
+
+/// The edges for the index `nodes` and `refs` after a change described by `changes`, given
+/// `old`, the edges resolved before it. With `changes.full`, the same as [`resolve`]; otherwise
+/// only the references the change can affect are resolved again and the rest of `old` is kept.
+/// Either way the result equals what [`resolve`] would give, in the same order.
+///
+/// Edges are kept or redone a `from` node at a time (its references are all in one file, and
+/// their edges are merged by `(from, to, kind)`, so one of them can't be redone alone). A `from`
+/// is redone if:
+///
+/// - one of its references is in a changed file: the reference, or the file's imports, may differ;
+/// - one of its references has a changed name: resolution looks nodes up by the reference's name,
+///   so what it finds can differ only if a node of that name appeared, went or changed;
+/// - its file imports a changed name, as the symbol or as the local name: through an import the
+///   name looked up is the imported symbol (`h()` after `use util::helper as h;`), or for a JS
+///   default import the local name, not necessarily the reference's;
+/// - one of its old edges points at a node that is gone, or in a changed file.
+///
+/// Everything else resolution depends on is paths: which files there are decides what a module
+/// resolves to, and a change to that set sets `changes.full`. An old edge whose `from` has no
+/// reference left is dropped.
+pub fn resolve_changed(nodes: &[Node], refs: &[RawRef], old: Vec<Edge>, changes: &Changes, langs: &Languages) -> Vec<Edge> {
+    let keys: Vec<Key> = nodes.iter().map(|n| Key { id: &n.id, kind: n.kind, name: &n.name, qual_name: &n.qual_name, file: &n.file }).collect();
+    if changes.full {
+        return resolve_all(&keys, refs, langs, &changes.go_modules);
+    }
+
+    // The files that import a changed name.
+    let import_hit: HashSet<&str> = refs
+        .iter()
+        .filter(|r| Import::from_raw_ref(r).is_some_and(|i| changes.names.contains(&i.local) || i.symbol.is_some_and(|s| changes.names.contains(&s))))
+        .map(|r| r.file.as_str())
+        .collect();
+    let references = || refs.iter().filter(|r| r.kind != EdgeKind::Imports);
+    let current_froms: HashSet<&str> = references().map(|r| r.from.as_str()).collect();
+    let mut dirty: HashSet<&str> = references()
+        .filter(|r| changes.files.contains(&r.file) || changes.names.contains(&r.name) || import_hit.contains(r.file.as_str()))
+        .map(|r| r.from.as_str())
+        .collect();
+    let node_files: HashMap<&str, &str> = keys.iter().map(|n| (n.id, n.file)).collect();
+    // A `from` that is no longer current has nothing to redo, and its edges are dropped below.
+    dirty.extend(
+        old.iter()
+            .filter(|e| node_files.get(e.to.as_str()).is_none_or(|&file| changes.files.contains(file)))
+            .filter_map(|e| current_froms.get(e.from.as_str()).copied()),
+    );
+
+    let selected: Vec<&RawRef> = references().filter(|r| dirty.contains(r.from.as_str())).collect();
+    let mut edges = if selected.is_empty() { Vec::new() } else { Resolver::new(&keys, refs, langs, &changes.go_modules).edges(&selected) };
+    // The kept and the new edges have disjoint `from`s, so they never collide.
+    edges.extend(old.into_iter().filter(|e| !dirty.contains(e.from.as_str()) && current_froms.contains(e.from.as_str())));
+    edges.sort_by(|a, b| order(a).cmp(&order(b)));
+    edges
+}
+
+/// A language family: see [`family_of`].
+type Family = Option<&'static str>;
+
+/// Nodes by a name (or qualified name) within a language family.
+type Index<'a> = HashMap<(Family, &'a str), Vec<&'a Key<'a>>>;
+
+/// Nodes by a name, for a reference from a file of no language, which sees every family.
+type AnyFamily<'a> = HashMap<&'a str, Vec<&'a Key<'a>>>;
+
+/// One of the two lookups nodes are found by: by name or by qualified name.
+#[derive(Default)]
+struct Names<'a> {
+    by_family: Index<'a>,
+    /// Filled only if some reference is in a file of no language.
+    any: AnyFamily<'a>,
+}
+
+impl<'a> Names<'a> {
+    fn insert(&mut self, family: Family, name: &'a str, node: &'a Key<'a>, any: bool) {
+        self.by_family.entry((family, name)).or_default().push(node);
+        if any {
+            self.any.entry(name).or_default().push(node);
         }
     }
-    edges.into_iter().map(|((from, to, _), (kind, confidence))| Edge { kind, from: from.to_string(), to: to.to_string(), confidence }).collect()
-}
 
-type Index<'a> = HashMap<&'a str, Vec<&'a NodeKey>>;
+    /// The nodes called `name` that a reference of `family` sees.
+    fn get<'s>(&'s self, family: Family, name: &'s str) -> &'s [&'a Key<'a>] {
+        let found = match family {
+            Some(_) => self.by_family.get(&(family, name)),
+            None => self.any.get(name),
+        };
+        found.map_or(&[], Vec::as_slice)
+    }
+}
 
 /// Whether a `reference` edge may point at a node of kind `target`.
 fn allowed(reference: EdgeKind, target: NodeKind) -> bool {
@@ -100,10 +224,30 @@ fn allowed(reference: EdgeKind, target: NodeKind) -> bool {
         // A struct, enum or class is "called" to construct it.
         EdgeKind::Calls => matches!(target, Function | Method | Macro | Struct | Enum | Class),
         EdgeKind::Implements => matches!(target, Trait | Interface | Class),
-        EdgeKind::References => {
-            matches!(target, Struct | Enum | Union | Trait | Interface | Class | TypeAlias | Constant | Static | Variable)
-        }
+        EdgeKind::References => target.is_type() || matches!(target, Constant | Static | Variable),
         EdgeKind::Imports => false,
+    }
+}
+
+/// Which languages `lang`'s files can call into without a foreign-function layer: TypeScript, TSX
+/// and JavaScript are one family, every other language its own.
+fn family_of(lang: &dyn Language) -> &'static str {
+    match lang.id() {
+        "typescript" | "tsx" | "javascript" => "js",
+        id => id,
+    }
+}
+
+/// An import, with its local name's segments (see [`split_path`]).
+struct FileImport {
+    import: Import,
+    local: Vec<String>,
+}
+
+impl From<Import> for FileImport {
+    fn from(import: Import) -> Self {
+        let local = split_path(&import.local).into_iter().map(String::from).collect();
+        FileImport { import, local }
     }
 }
 
@@ -111,86 +255,110 @@ fn allowed(reference: EdgeKind, target: NodeKind) -> bool {
 struct Resolver<'a> {
     langs: &'a Languages,
     files: FileSet,
-    by_name: Index<'a>,
-    by_qual_name: Index<'a>,
-    imports: HashMap<&'a str, Vec<Import>>,
+    /// The language and family of every file with a node or a reference.
+    file_langs: HashMap<&'a str, (Option<&'a dyn Language>, Family)>,
+    by_name: Names<'a>,
+    by_qual_name: Names<'a>,
+    imports: HashMap<&'a str, Vec<FileImport>>,
     /// `(from, module)` → the module's files.
-    modules: RefCell<HashMap<(String, String), Vec<String>>>,
+    modules: RwLock<HashMap<(String, String), Vec<String>>>,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(nodes: &'a [NodeKey], refs: &'a [RawRef], langs: &'a Languages, root: Option<&Path>) -> Self {
-        let mut by_name: Index<'a> = HashMap::new();
-        let mut by_qual_name: Index<'a> = HashMap::new();
+    fn new(nodes: &'a [Key<'a>], refs: &'a [RawRef], langs: &'a Languages, go_modules: &[(String, String)]) -> Self {
+        let mut file_langs: HashMap<&'a str, (Option<&'a dyn Language>, Family)> = HashMap::new();
+        for file in nodes.iter().map(|n| n.file).chain(refs.iter().map(|r| r.file.as_str())) {
+            file_langs.entry(file).or_insert_with(|| {
+                let lang = langs.for_path(Path::new(file));
+                (lang, lang.map(family_of))
+            });
+        }
+        let any = refs.iter().any(|r| file_langs[r.file.as_str()].1.is_none());
+        let mut by_name = Names::default();
+        let mut by_qual_name = Names::default();
         for node in nodes {
             // Nothing ever targets an impl block or a module.
             if !matches!(node.kind, NodeKind::Impl | NodeKind::Module) {
-                by_name.entry(&node.name).or_default().push(node);
-                by_qual_name.entry(&node.qual_name).or_default().push(node);
+                let family = file_langs[node.file].1;
+                by_name.insert(family, node.name, node, any);
+                by_qual_name.insert(family, node.qual_name, node, any);
             }
         }
-        let mut imports: HashMap<&'a str, Vec<Import>> = HashMap::new();
+        let mut imports: HashMap<&'a str, Vec<FileImport>> = HashMap::new();
         for r in refs {
             if let Some(import) = Import::from_raw_ref(r) {
-                imports.entry(&r.file).or_default().push(import);
+                imports.entry(&r.file).or_default().push(import.into());
             }
         }
-        let mut files = FileSet::new(nodes.iter().map(|n| n.file.as_str()).chain(refs.iter().map(|r| r.file.as_str())));
-        if let Some(root) = root {
-            let modules = go::read_go_modules(root, &files);
-            files = files.with_go_modules(modules);
+        let mut files = FileSet::new(nodes.iter().map(|n| n.file).chain(refs.iter().map(|r| r.file.as_str())));
+        if !go_modules.is_empty() {
+            files = files.with_go_modules(go_modules.to_vec());
         }
-        Resolver { langs, files, by_name, by_qual_name, imports, modules: RefCell::new(HashMap::new()) }
+        Resolver { langs, files, file_langs, by_name, by_qual_name, imports, modules: RwLock::default() }
+    }
+
+    /// The edges `refs` make, resolved in parallel: one per (from, to, kind), in that order, with
+    /// its highest confidence.
+    fn edges(&self, refs: &[&RawRef]) -> Vec<Edge> {
+        let found: Vec<(&str, &str, EdgeKind, f32)> = refs
+            .par_iter()
+            .flat_map_iter(|&r| {
+                self.targets(r)
+                    .into_iter()
+                    .filter(|(target, _)| target.id != r.from)
+                    .map(|(target, confidence)| (r.from.as_str(), target.id, r.kind, confidence))
+            })
+            .collect();
+        let mut edges: BTreeMap<(&str, &str, &str), (EdgeKind, f32)> = BTreeMap::new();
+        for (from, to, kind, confidence) in found {
+            let edge = edges.entry((from, to, kind.as_str())).or_insert((kind, confidence));
+            edge.1 = edge.1.max(confidence);
+        }
+        edges.into_iter().map(|((from, to, _), (kind, confidence))| Edge { kind, from: from.to_string(), to: to.to_string(), confidence }).collect()
     }
 
     fn lang(&self, file: &str) -> Option<&'a dyn Language> {
-        self.langs.for_path(Path::new(file))
+        match self.file_langs.get(file) {
+            Some(&(lang, _)) => lang,
+            None => self.langs.for_path(Path::new(file)),
+        }
     }
 
     /// The files module `module` is, written in `from` (cached).
     fn module_files(&self, lang: &dyn Language, from: &str, module: &str) -> Vec<String> {
         let key = (from.to_string(), module.to_string());
-        if let Some(files) = self.modules.borrow().get(&key) {
+        if let Some(files) = self.modules.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return files.clone();
         }
         let files = lang.module_files(from, module, &self.files);
-        self.modules.borrow_mut().insert(key, files.clone());
+        self.modules.write().unwrap_or_else(PoisonError::into_inner).insert(key, files.clone());
         files
     }
 
     /// The nodes `r` may target whose qualified name is `qual_name`, in `files`.
-    fn qualified_in(&self, r: &RawRef, qual_name: &str, files: &[String]) -> Vec<&'a NodeKey> {
-        self.lookup(&self.by_qual_name, r, qual_name).into_iter().filter(|n| files.contains(&n.file)).collect()
+    fn qualified_in(&self, r: &RawRef, qual_name: &str, files: &[String]) -> Vec<&'a Key<'a>> {
+        self.lookup(&self.by_qual_name, r, qual_name).into_iter().filter(|n| files.iter().any(|f| f == n.file)).collect()
     }
 
     /// The nodes called `key` in `index` that `r` may target: of an allowed kind, and in a
     /// file of `r`'s language family (a Python call never means a TypeScript function).
-    fn lookup(&self, index: &Index<'a>, r: &RawRef, key: &str) -> Vec<&'a NodeKey> {
-        let family = self.family(&r.file);
-        index
-            .get(key)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|n| allowed(r.kind, n.kind) && (family.is_none() || self.family(&n.file) == family))
-            .collect()
+    fn lookup(&self, index: &Names<'a>, r: &RawRef, key: &str) -> Vec<&'a Key<'a>> {
+        index.get(self.family(&r.file), key).iter().copied().filter(|n| allowed(r.kind, n.kind)).collect()
     }
 
-    /// Which languages `file`'s can call into without a foreign-function layer: TypeScript, TSX
-    /// and JavaScript are one family, every other language its own. `None` for no language.
-    fn family(&self, file: &str) -> Option<&'static str> {
-        self.lang(file).map(|l| match l.id() {
-            "typescript" | "tsx" | "javascript" => "js",
-            id => id,
-        })
+    /// `file`'s language family (see [`family_of`]). `None` for no language.
+    fn family(&self, file: &str) -> Family {
+        match self.file_langs.get(file) {
+            Some(&(_, family)) => family,
+            None => self.langs.for_path(Path::new(file)).map(family_of),
+        }
     }
 
     /// The nodes `r` most likely means, each with its confidence.
-    fn targets(&self, r: &RawRef) -> Vec<(&'a NodeKey, f32)> {
+    fn targets(&self, r: &RawRef) -> Vec<(&'a Key<'a>, f32)> {
         let lang = self.lang(&r.file);
         let sep = lang.map_or("::", |l| l.scope_separator());
-        let no_imports = Vec::new();
-        let imports = self.imports.get(r.file.as_str()).unwrap_or(&no_imports);
+        let imports = self.imports.get(r.file.as_str()).map_or(&[][..], Vec::as_slice);
 
         let Some(qualifier) = &r.qualifier else {
             return self.by_name(r, lang, imports, false);
@@ -240,7 +408,7 @@ impl<'a> Resolver<'a> {
         }
 
         // 4. The qualifier names a module.
-        let in_module: Vec<_> = self.lookup(&self.by_name, r, &r.name).into_iter().filter(|n| module_of(&n.file) == Some(last)).collect();
+        let in_module: Vec<_> = self.lookup(&self.by_name, r, &r.name).into_iter().filter(|n| module_of(n.file) == Some(last)).collect();
         match in_module.as_slice() {
             [] => {}
             [only] => return vec![(only, CONFIDENCE_MODULE)],
@@ -259,7 +427,7 @@ impl<'a> Resolver<'a> {
     /// from another module, `export { x } from './x'` or a package's `__init__.py`): the caller
     /// goes on to the other steps. An empty list (no edge, nothing else tried) when the module
     /// is outside the index.
-    fn through_import(&self, r: &RawRef, lang: &dyn Language, import: &Import, rest: Option<&[&str]>) -> Option<Vec<(&'a NodeKey, f32)>> {
+    fn through_import(&self, r: &RawRef, lang: &dyn Language, import: &Import, rest: Option<&[&str]>) -> Option<Vec<(&'a Key<'a>, f32)>> {
         let sep = lang.scope_separator();
         let files = self.module_files(lang, &r.file, &import.module);
         if files.is_empty() {
@@ -294,7 +462,7 @@ impl<'a> Resolver<'a> {
             }
         }
         // The name somewhere else in the module's files (a nested definition).
-        let named: Vec<_> = self.lookup(&self.by_name, r, name).into_iter().filter(|n| files.contains(&n.file)).collect();
+        let named: Vec<_> = self.lookup(&self.by_name, r, name).into_iter().filter(|n| files.iter().any(|f| f == n.file)).collect();
         match named.as_slice() {
             [only] => Some(vec![(only, CONFIDENCE_MODULE)]),
             _ => None,
@@ -303,7 +471,7 @@ impl<'a> Resolver<'a> {
 
     /// Step 5: by name alone. `methods_only` for a call on a value (`p.parse()`), which also
     /// skips the imports: they bind the names of modules and symbols, not of methods.
-    fn by_name(&self, r: &RawRef, lang: Option<&dyn Language>, imports: &[Import], methods_only: bool) -> Vec<(&'a NodeKey, f32)> {
+    fn by_name(&self, r: &RawRef, lang: Option<&dyn Language>, imports: &[FileImport], methods_only: bool) -> Vec<(&'a Key<'a>, f32)> {
         let candidates: Vec<_> = self.lookup(&self.by_name, r, &r.name).into_iter().filter(|n| !methods_only || n.kind == NodeKind::Method).collect();
         let local = in_file(&candidates, &r.file);
         match local.as_slice() {
@@ -312,18 +480,18 @@ impl<'a> Resolver<'a> {
             _ => return ambiguous(local),
         }
         if let (Some(lang), false) = (lang, methods_only) {
-            if let Some(import) = imports.iter().find(|i| !i.is_glob() && i.local == r.name)
+            if let Some(import) = imports.iter().map(|i| &i.import).find(|i| !i.is_glob() && i.local == r.name)
                 && let Some(found) = self.through_import(r, lang, import, None)
             {
                 return found;
             }
             let mut globbed = Vec::new();
-            for import in imports.iter().filter(|i| i.is_glob()) {
+            for import in imports.iter().map(|i| &i.import).filter(|i| i.is_glob()) {
                 let files = self.module_files(lang, &r.file, &import.module);
                 globbed.extend(self.qualified_in(r, &r.name, &files));
             }
             // The same module may be glob-imported twice (at the top and in a nested module).
-            globbed.sort_by(|a, b| a.id.cmp(&b.id));
+            globbed.sort_by(|a, b| a.id.cmp(b.id));
             globbed.dedup_by(|a, b| a.id == b.id);
             match globbed.as_slice() {
                 [] => {}
@@ -334,7 +502,7 @@ impl<'a> Resolver<'a> {
         if lang.is_some_and(|l| l.directory_is_module()) {
             let dir = crate::lang::modules::parent(&r.file);
             let same_lang = |file: &str| self.lang(file).map(|l| l.id()) == lang.map(|l| l.id());
-            let module: Vec<_> = candidates.iter().copied().filter(|n| crate::lang::modules::parent(&n.file) == dir && same_lang(&n.file)).collect();
+            let module: Vec<_> = candidates.iter().copied().filter(|n| crate::lang::modules::parent(n.file) == dir && same_lang(n.file)).collect();
             match module.as_slice() {
                 [] => {}
                 [only] => return vec![(only, CONFIDENCE_SAME_MODULE)],
@@ -368,18 +536,19 @@ fn join_module(module: &str, name: &str, sep: &str) -> String {
 
 /// The non-glob import whose local name is the longest prefix of `segments`, and how many
 /// segments it covers.
-fn longest_import<'i>(imports: &'i [Import], segments: &[&str]) -> Option<(&'i Import, usize)> {
+fn longest_import<'i>(imports: &'i [FileImport], segments: &[&str]) -> Option<(&'i Import, usize)> {
     imports
         .iter()
-        .filter(|i| !i.is_glob())
+        .filter(|i| !i.import.is_glob())
         .filter_map(|i| {
-            let local = split_path(&i.local);
-            (!local.is_empty() && segments.starts_with(&local)).then_some((i, local.len()))
+            let n = i.local.len();
+            let prefix = n > 0 && segments.len() >= n && segments.iter().zip(&i.local).all(|(s, l)| *s == l.as_str());
+            prefix.then_some((&i.import, n))
         })
         .max_by_key(|&(_, n)| n)
 }
 
-fn in_file<'a>(candidates: &[&'a NodeKey], file: &str) -> Vec<&'a NodeKey> {
+fn in_file<'a>(candidates: &[&'a Key<'a>], file: &str) -> Vec<&'a Key<'a>> {
     candidates.iter().copied().filter(|n| n.file == file).collect()
 }
 
@@ -393,7 +562,7 @@ fn module_of(file: &str) -> Option<&str> {
 }
 
 /// One candidate gets `confidence`; several (overloads, a re-declaration) are ambiguous.
-fn spread(candidates: Vec<&NodeKey>, confidence: f32) -> Vec<(&NodeKey, f32)> {
+fn spread<'a>(candidates: Vec<&'a Key<'a>>, confidence: f32) -> Vec<(&'a Key<'a>, f32)> {
     match candidates.as_slice() {
         [only] => vec![(only, confidence)],
         _ => ambiguous(candidates),
@@ -401,8 +570,8 @@ fn spread(candidates: Vec<&NodeKey>, confidence: f32) -> Vec<(&NodeKey, f32)> {
 }
 
 /// The first [`MAX_CANDIDATES`] of `candidates` by id, sharing [`CONFIDENCE_AMBIGUOUS`].
-fn ambiguous(mut candidates: Vec<&NodeKey>) -> Vec<(&NodeKey, f32)> {
-    candidates.sort_by(|a, b| a.id.cmp(&b.id));
+fn ambiguous<'a>(mut candidates: Vec<&'a Key<'a>>) -> Vec<(&'a Key<'a>, f32)> {
+    candidates.sort_by(|a, b| a.id.cmp(b.id));
     candidates.dedup_by(|a, b| a.id == b.id);
     candidates.truncate(MAX_CANDIDATES);
     let confidence = CONFIDENCE_AMBIGUOUS / candidates.len() as f32;
@@ -412,7 +581,7 @@ fn ambiguous(mut candidates: Vec<&NodeKey>) -> Vec<(&NodeKey, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::node_id;
+    use crate::model::{Span, node_id};
 
     fn key(file: &str, qual_name: &str, kind: NodeKind) -> NodeKey {
         let name = qual_name.rsplit([':', '.']).next().unwrap().to_string();
@@ -670,5 +839,116 @@ mod tests {
         let glob = |line| RawRef { line, ..import("src/a.rs", Import::GLOB, "crate::net", None) };
         let refs = [glob(1), glob(9), call_in("src/a.rs", "main", "connect", None)];
         assert_eq!(edges(&nodes, &refs), [("src/a.rs::main".into(), "src/net.rs::connect".into(), CONFIDENCE_GLOB_IMPORT)]);
+    }
+
+    fn node(file: &str, qual_name: &str, kind: NodeKind) -> Node {
+        let NodeKey { id, kind, name, qual_name, file } = key(file, qual_name, kind);
+        let span = Span { start_line: 1, end_line: 1, start_byte: 0, end_byte: 1 };
+        Node { id, kind, name, qual_name, file, span, signature: String::new(), doc: None }
+    }
+
+    /// An index as the resolver sees it.
+    #[derive(Clone)]
+    struct Repo {
+        nodes: Vec<Node>,
+        refs: Vec<RawRef>,
+    }
+
+    impl Repo {
+        fn full(&self) -> Vec<Edge> {
+            let keys: Vec<NodeKey> = self
+                .nodes
+                .iter()
+                .map(|n| NodeKey { id: n.id.clone(), kind: n.kind, name: n.name.clone(), qual_name: n.qual_name.clone(), file: n.file.clone() })
+                .collect();
+            resolve(&keys, &self.refs, &Languages::all())
+        }
+
+        /// This index with `file`'s nodes and references replaced.
+        fn with_file(&self, file: &str, nodes: Vec<Node>, refs: Vec<RawRef>) -> Repo {
+            let mut after = self.clone();
+            after.nodes.retain(|n| n.file != file);
+            after.refs.retain(|r| r.file != file);
+            after.nodes.extend(nodes);
+            after.refs.extend(refs);
+            after
+        }
+
+        /// The files with nodes or references.
+        fn files(&self) -> HashSet<&str> {
+            self.nodes.iter().map(|n| n.file.as_str()).chain(self.refs.iter().map(|r| r.file.as_str())).collect()
+        }
+    }
+
+    /// Replace `file` in `before`, resolve incrementally, and check it against a full resolve.
+    /// Returns the edges after, as (from, to, confidence).
+    fn incremental(before: &Repo, file: &str, nodes: Vec<Node>, refs: Vec<RawRef>) -> Vec<(String, String, f32)> {
+        let langs = Languages::all();
+        let all = Changes { full: true, ..Changes::default() };
+        let old = resolve_changed(&before.nodes, &before.refs, Vec::new(), &all, &langs);
+        assert_eq!(old, before.full());
+        let after = before.with_file(file, nodes, refs);
+        assert_eq!(before.files(), after.files(), "a changed file set would be a full resolve");
+        let names = before.nodes.iter().chain(&after.nodes).filter(|n| n.file == file).map(|n| n.name.clone()).collect();
+        let changes = Changes { full: false, files: HashSet::from([file.to_string()]), names, ..Changes::default() };
+        let got = resolve_changed(&after.nodes, &after.refs, old, &changes, &langs);
+        assert_eq!(got, after.full());
+        got.into_iter().map(|e| (e.from, e.to, e.confidence)).collect()
+    }
+
+    fn edge(from: &str, to: &str, confidence: f32) -> (String, String, f32) {
+        (from.to_string(), to.to_string(), confidence)
+    }
+
+    #[test]
+    fn resolve_changed_equals_a_full_resolve() {
+        use NodeKind::{Function, Method};
+        let base = Repo {
+            nodes: vec![node("a.rs", "main", Function), node("b.rs", "helper", Function), node("c.rs", "other", Function)],
+            refs: vec![call_in("a.rs", "main", "helper", None), call_in("c.rs", "other", "main", None)],
+        };
+        let untouched = edge("c.rs::other", "a.rs::main", CONFIDENCE_UNIQUE);
+
+        // Rename a function another file calls: the old edge goes.
+        assert_eq!(incremental(&base, "b.rs", vec![node("b.rs", "helper2", Function)], vec![]), std::slice::from_ref(&untouched));
+        // With a caller already waiting for the new name, it gets a unique edge.
+        let calls_new = Repo { refs: [base.refs.clone(), vec![call_in("c.rs", "other", "helper2", None)]].concat(), ..base.clone() };
+        assert_eq!(
+            incremental(&calls_new, "b.rs", vec![node("b.rs", "helper2", Function)], vec![]),
+            [untouched.clone(), edge("c.rs::other", "b.rs::helper2", CONFIDENCE_UNIQUE)]
+        );
+
+        // A second function of that name: unique becomes ambiguous in an untouched file.
+        let half = CONFIDENCE_AMBIGUOUS / 2.0;
+        let second = vec![node("c.rs", "other", Function), node("c.rs", "helper", Function)];
+        let got = incremental(&base, "c.rs", second, vec![]);
+        assert_eq!(got, [edge("a.rs::main", "b.rs::helper", half), edge("a.rs::main", "c.rs::helper", half)]);
+
+        // A file loses its only caller.
+        let got = incremental(&base, "a.rs", vec![node("a.rs", "main", Function)], vec![]);
+        assert_eq!(got, std::slice::from_ref(&untouched));
+
+        // The reference's name is only the import's alias: `use crate::util::helper as h; h()`.
+        let aliased = Repo {
+            nodes: vec![node("src/a.rs", "main", Function), node("src/util.rs", "helper", Function), node("src/lib.rs", "run", Function)],
+            refs: vec![import("src/a.rs", "h", "crate::util", Some("helper")), call_in("src/a.rs", "main", "h", None)],
+        };
+        assert_eq!(aliased.full().len(), 1);
+        assert!(incremental(&aliased, "src/util.rs", vec![node("src/util.rs", "helper2", Function)], vec![]).is_empty());
+        let broken = aliased.with_file("src/util.rs", vec![node("src/util.rs", "helper2", Function)], vec![]);
+        let got = incremental(&broken, "src/util.rs", vec![node("src/util.rs", "helper", Function)], vec![]);
+        assert_eq!(got, [edge("src/a.rs::main", "src/util.rs::helper", CONFIDENCE_IMPORT)]);
+
+        // A method changes kind: a call on a value no longer means it.
+        let methods = Repo {
+            nodes: vec![node("a.py", "main", Function), node("b.py", "Parser.parse", Method)],
+            refs: vec![call_in("a.py", "main", "parse", Some("p"))],
+        };
+        assert_eq!(methods.full().len(), 1);
+        assert!(incremental(&methods, "b.py", vec![node("b.py", "Parser.parse", Function)], vec![]).is_empty());
+
+        // An edit that changes nothing.
+        let got = incremental(&base, "a.rs", vec![node("a.rs", "main", Function)], vec![call_in("a.rs", "main", "helper", None)]);
+        assert_eq!(got, [edge("a.rs::main", "b.rs::helper", CONFIDENCE_UNIQUE), untouched]);
     }
 }

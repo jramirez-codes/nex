@@ -2,8 +2,9 @@
 //! `.gitignore` (and `.ignore`, and hidden directories such as `.git` and `.nex-context`) hide.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 
 use crate::Result;
 use crate::index::MAX_FILE_BYTES;
@@ -19,10 +20,18 @@ pub struct SourceFile {
     pub lang: &'static str,
 }
 
-/// Every indexable file under `root`, sorted by `rel`.
+/// Every indexable file under `root`, sorted by `rel`. The directories are walked in parallel.
 pub fn walk(root: &Path, langs: &Languages) -> Result<Vec<SourceFile>> {
-    let entries = walker(root).build();
-    let mut files: Vec<SourceFile> = entries.filter_map(|entry| source_file(root, &entry.ok()?, langs)).collect();
+    let found = Mutex::new(Vec::new());
+    walker(root).build_parallel().run(|| {
+        Box::new(|entry| {
+            if let Some(file) = entry.ok().and_then(|entry| source_file(root, &entry, langs)) {
+                found.lock().unwrap_or_else(PoisonError::into_inner).push(file);
+            }
+            WalkState::Continue
+        })
+    });
+    let mut files = found.into_inner().unwrap_or_else(PoisonError::into_inner);
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(files)
 }

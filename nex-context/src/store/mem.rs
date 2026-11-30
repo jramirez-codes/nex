@@ -3,53 +3,76 @@
 //! snapshot ([`apply_to`], [`replace_edges_in`]). No I/O.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
-use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node, NodeKey, NodeKind, RawRef};
-use crate::store::StoreCounts;
+use crate::index::resolve::{self, Changes};
+use crate::lang::Languages;
+use crate::model::{Edge, EdgeKind, FileIndex, FileRecord, Node};
 use crate::store::format::Snapshot;
+use crate::store::{NodeEntry, StoreCounts};
 
 /// A snapshot and its lookup indexes. Immutable: a change builds a new one.
 #[derive(Debug, Default)]
 pub struct MemIndex {
     snap: Snapshot,
     /// File path to its position in `snap.files`.
-    by_path: HashMap<String, usize>,
+    by_path: HashMap<Arc<str>, usize>,
     /// Node id to its position in `snap.nodes`.
-    by_id: HashMap<String, usize>,
+    by_id: HashMap<Arc<str>, usize>,
     /// Node name to positions in `snap.nodes`.
-    by_name: HashMap<String, Vec<usize>>,
+    by_name: Positions,
     /// Qualified name to positions in `snap.nodes`.
-    by_qual: HashMap<String, Vec<usize>>,
+    by_qual: Positions,
     /// File path to positions in `snap.nodes`, in source order.
-    by_file: HashMap<String, Vec<usize>>,
+    by_file: Positions,
     /// Edge `from` to positions in `snap.edges`, highest confidence first.
-    out_edges: HashMap<String, Vec<usize>>,
+    out_edges: Positions,
     /// Edge `to` to positions in `snap.edges`, highest confidence first.
-    in_edges: HashMap<String, Vec<usize>>,
+    in_edges: Positions,
+    /// The lowercased name and qualified name of each node, in the order of `snap.nodes`;
+    /// filled by the first [`MemIndex::scan_nodes`].
+    lower: OnceLock<Vec<(Box<str>, Box<str>)>>,
+}
+
+/// A key to positions in one of the snapshot's lists.
+type Positions = HashMap<Arc<str>, Vec<usize>>;
+
+/// Add position `i` under `key`. A new key is stored as the `Arc` `shared` returns, if any
+/// (another map's key of the same text), else as a new one.
+fn push_position(map: &mut Positions, key: &str, i: usize, shared: impl FnOnce() -> Option<Arc<str>>) {
+    match map.get_mut(key) {
+        Some(list) => list.push(i),
+        None => {
+            map.insert(shared().unwrap_or_else(|| key.into()), vec![i]);
+        }
+    }
+}
+
+/// `map`'s own `Arc` of `key`.
+fn key_of<V>(map: &HashMap<Arc<str>, V>, key: &str) -> Option<Arc<str>> {
+    map.get_key_value(key).map(|(k, _)| k.clone())
 }
 
 impl MemIndex {
     /// Build the indexes over `snap`.
     pub fn new(snap: Snapshot) -> MemIndex {
-        let by_path = snap.files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
-        let mut by_id = HashMap::new();
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut by_qual: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
+        let by_path: HashMap<Arc<str>, usize> = snap.files.iter().enumerate().map(|(i, f)| (f.path.as_str().into(), i)).collect();
+        let mut by_id: HashMap<Arc<str>, usize> = HashMap::with_capacity(snap.nodes.len());
+        let (mut by_name, mut by_qual, mut by_file) = (Positions::new(), Positions::new(), Positions::new());
         for (i, n) in snap.nodes.iter().enumerate() {
-            by_id.insert(n.id.clone(), i);
-            by_name.entry(n.name.clone()).or_default().push(i);
-            by_qual.entry(n.qual_name.clone()).or_default().push(i);
-            by_file.entry(n.file.clone()).or_default().push(i);
+            by_id.insert(n.id.as_str().into(), i);
+            push_position(&mut by_name, &n.name, i, || None);
+            push_position(&mut by_qual, &n.qual_name, i, || key_of(&by_name, &n.qual_name));
+            push_position(&mut by_file, &n.file, i, || key_of(&by_path, &n.file));
         }
         for list in by_file.values_mut() {
             list.sort_by_key(|&i| (snap.nodes[i].span.start_byte, &snap.nodes[i].id));
         }
-        let mut out_edges: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut in_edges: HashMap<String, Vec<usize>> = HashMap::new();
+        let (mut out_edges, mut in_edges) = (Positions::new(), Positions::new());
         for (i, e) in snap.edges.iter().enumerate() {
-            out_edges.entry(e.from.clone()).or_default().push(i);
-            in_edges.entry(e.to.clone()).or_default().push(i);
+            push_position(&mut out_edges, &e.from, i, || key_of(&by_id, &e.from));
+            push_position(&mut in_edges, &e.to, i, || key_of(&out_edges, &e.to).or_else(|| key_of(&by_id, &e.to)));
         }
         for list in out_edges.values_mut().chain(in_edges.values_mut()) {
             list.sort_by(|&a, &b| {
@@ -57,7 +80,7 @@ impl MemIndex {
                 b.confidence.total_cmp(&a.confidence).then_with(|| (&a.from, &a.to).cmp(&(&b.from, &b.to)))
             });
         }
-        MemIndex { snap, by_path, by_id, by_name, by_qual, by_file, out_edges, in_edges }
+        MemIndex { snap, by_path, by_id, by_name, by_qual, by_file, out_edges, in_edges, lower: OnceLock::new() }
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -72,22 +95,18 @@ impl MemIndex {
         self.snap.edges_stale
     }
 
+    /// Whether the Go modules of the repository at `root` differ from those the edges were
+    /// resolved with (a go.mod was added, removed or edited).
+    pub fn go_modules_changed(&self, root: &Path) -> bool {
+        go_modules_of(&self.snap, root) != self.snap.go_modules
+    }
+
     pub fn file_records(&self) -> HashMap<String, FileRecord> {
         self.snap.files.iter().map(|f| (f.path.clone(), f.clone())).collect()
     }
 
-    pub fn node_keys(&self) -> Vec<NodeKey> {
-        let mut keys: Vec<NodeKey> = self
-            .snap
-            .nodes
-            .iter()
-            .map(|n| NodeKey { id: n.id.clone(), kind: n.kind, name: n.name.clone(), qual_name: n.qual_name.clone(), file: n.file.clone() })
-            .collect();
-        keys.sort_by(|a, b| a.id.cmp(&b.id));
-        keys
-    }
-
-    pub fn raw_refs(&self) -> Vec<RawRef> {
+    #[cfg(test)]
+    pub fn raw_refs(&self) -> Vec<crate::model::RawRef> {
         self.snap.refs.clone()
     }
 
@@ -126,12 +145,14 @@ impl MemIndex {
         found.into_iter().take(limit).cloned().collect()
     }
 
-    pub fn search_nodes(&self, pattern: &str, kind: Option<NodeKind>, offset: usize, limit: usize) -> Vec<Node> {
-        let pattern = pattern.to_lowercase();
-        let mut found: Vec<&Node> =
-            self.snap.nodes.iter().filter(|n| kind.is_none_or(|k| n.kind == k) && n.name.to_lowercase().contains(&pattern)).collect();
-        found.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-        found.into_iter().skip(offset).take(limit).cloned().collect()
+    /// Call `visit` with every node.
+    pub fn scan_nodes(&self, visit: &mut dyn FnMut(NodeEntry<'_>)) {
+        let lower = self.lower.get_or_init(|| {
+            self.snap.nodes.iter().map(|n| (n.name.to_lowercase().into_boxed_str(), n.qual_name.to_lowercase().into_boxed_str())).collect()
+        });
+        for (node, (name_lower, qual_lower)) in self.snap.nodes.iter().zip(lower) {
+            visit(NodeEntry { node, name_lower, qual_lower });
+        }
     }
 
     pub fn edges_to(&self, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
@@ -143,7 +164,7 @@ impl MemIndex {
     }
 
     /// The edges `index` lists for `id`, of `kind` if given, at most `limit`.
-    fn adjacent(&self, index: &HashMap<String, Vec<usize>>, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
+    fn adjacent(&self, index: &Positions, id: &str, kind: Option<EdgeKind>, limit: usize) -> Vec<Edge> {
         index.get(id).into_iter().flatten().map(|&i| &self.snap.edges[i]).filter(|e| kind.is_none_or(|k| e.kind == k)).take(limit).cloned().collect()
     }
 }
@@ -186,6 +207,55 @@ pub fn apply_to(snap: &mut Snapshot, upserts: &[FileIndex], removals: &[String])
     snap.generation += 1;
 }
 
+/// `Store::apply_and_resolve` on a snapshot of the repository at `root`: [`apply_to`], then the
+/// edges resolved again (only those the change can affect, unless they were stale or the Go
+/// modules changed) and marked current.
+pub fn apply_and_resolve_to(snap: &mut Snapshot, root: &Path, upserts: &[FileIndex], removals: &[String], langs: &Languages) {
+    let mut changes = changes_of(snap, upserts, removals);
+    apply_to(snap, upserts, removals);
+    changes.go_modules = go_modules_of(snap, root);
+    if changes.go_modules != snap.go_modules {
+        changes.full = true;
+        snap.go_modules = changes.go_modules.clone();
+    }
+    let old = std::mem::take(&mut snap.edges);
+    snap.edges = resolve::resolve_changed(&snap.nodes, &snap.refs, old, &changes, langs);
+    snap.edges_stale = false;
+}
+
+/// What applying `upserts` and `removals` to `snap` changes, for the resolver.
+fn changes_of(snap: &Snapshot, upserts: &[FileIndex], removals: &[String]) -> Changes {
+    let mut files: HashSet<String> = removals.iter().cloned().collect();
+    for upsert in upserts {
+        files.extend(upsert.file.iter().map(|f| f.path.clone()));
+        files.extend(upsert.nodes.iter().map(|n| n.file.clone()));
+        files.extend(upsert.refs.iter().map(|r| r.file.clone()));
+    }
+    let mut names = HashSet::new();
+    // Which of the touched files have nodes or references, before and after: the resolver
+    // knows only those files, so a change there changes what modules resolve to.
+    let mut before: HashSet<&str> = HashSet::new();
+    for n in snap.nodes.iter().filter(|n| files.contains(&n.file)) {
+        names.insert(n.name.clone());
+        before.insert(&n.file);
+    }
+    before.extend(snap.refs.iter().filter(|r| files.contains(&r.file)).map(|r| r.file.as_str()));
+    let mut after: HashSet<&str> = HashSet::new();
+    for upsert in upserts {
+        names.extend(upsert.nodes.iter().map(|n| n.name.clone()));
+        after.extend(upsert.nodes.iter().map(|n| n.file.as_str()));
+        after.extend(upsert.refs.iter().map(|r| r.file.as_str()));
+    }
+    let full = snap.edges_stale || before != after;
+    Changes { full, files, names, go_modules: Vec::new() }
+}
+
+/// The Go modules of the repository at `root` as `snap`'s files see them now (go.mod files are
+/// read from disk).
+pub fn go_modules_of(snap: &Snapshot, root: &Path) -> Vec<(String, String)> {
+    resolve::go_modules(root, snap.nodes.iter().map(|n| n.file.as_str()).chain(snap.refs.iter().map(|r| r.file.as_str())))
+}
+
 /// `Store::replace_edges` on a snapshot: replace every edge with `edges` and clear
 /// `edges_stale`.
 pub fn replace_edges_in(snap: &mut Snapshot, edges: &[Edge]) {
@@ -196,7 +266,7 @@ pub fn replace_edges_in(snap: &mut Snapshot, edges: &[Edge]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Span, node_id};
+    use crate::model::{NodeKind, RawRef, Span, node_id};
 
     fn node(file: &str, qual: &str, kind: NodeKind, start: u32) -> Node {
         let name = qual.rsplit("::").next().unwrap().to_string();
@@ -214,7 +284,15 @@ mod tests {
 
     fn file(path: &str, hash: &str, nodes: Vec<Node>) -> FileIndex {
         FileIndex {
-            file: Some(FileRecord { path: path.into(), lang: "rust".into(), hash: hash.into(), extractor: "x1".into(), bytes: 100, lines: 10 }),
+            file: Some(FileRecord {
+                path: path.into(),
+                lang: "rust".into(),
+                hash: hash.into(),
+                extractor: "x1".into(),
+                bytes: 100,
+                lines: 10,
+                tokens: 25,
+            }),
             nodes,
             refs: vec![RawRef {
                 kind: EdgeKind::Calls,
@@ -293,11 +371,14 @@ mod tests {
         assert_eq!(s.nodes_named("Foo::new", None, 10).len(), 1);
         // Name and qualified name both match, yet it is listed once.
         assert_eq!(s.nodes_named("Foo", None, 10).len(), 1);
-        assert_eq!(s.search_nodes("FOO", None, 0, 10).len(), 2);
-        assert_eq!(s.search_nodes("foo", Some(NodeKind::Struct), 0, 10).len(), 1);
-        assert_eq!(s.search_nodes("100%", None, 0, 10).len(), 1);
-        assert_eq!(s.search_nodes("_", None, 0, 10).len(), 1);
-        assert_eq!(s.search_nodes("foo", None, 1, 1).len(), 1);
+        // Twice: the first scan fills the lowercase names, the second reads them back.
+        for _ in 0..2 {
+            let mut lower = Vec::new();
+            s.scan_nodes(&mut |e| lower.push((e.node.qual_name.clone(), e.name_lower.to_string(), e.qual_lower.to_string())));
+            lower.sort();
+            let expected = [("Foo", "foo", "foo"), ("Foo::new", "new", "foo::new"), ("foo_100%", "foo_100%", "foo_100%")];
+            assert_eq!(lower, expected.map(|(q, n, l)| (q.to_string(), n.to_string(), l.to_string())));
+        }
         assert_eq!(s.files(Some("src/"), 0, 10).len(), 1);
         assert_eq!(s.files(Some("lib/"), 0, 10).len(), 0);
         assert_eq!(s.file("src/a.rs").unwrap().hash, "h");
@@ -374,15 +455,6 @@ mod tests {
     }
 
     #[test]
-    fn node_keys_are_sorted_by_id() {
-        let mut snap = Snapshot::default();
-        let nodes = ["c", "a", "b"].map(|q| node("a.rs", q, NodeKind::Function, 1));
-        apply_to(&mut snap, &[file("a.rs", "h", nodes.to_vec())], &[]);
-        let ids: Vec<_> = index(&snap).node_keys().into_iter().map(|k| k.id).collect();
-        assert_eq!(ids, ["a.rs::a", "a.rs::b", "a.rs::c"]);
-    }
-
-    #[test]
     fn nodes_in_file_is_in_source_order() {
         let mut snap = Snapshot::default();
         let nodes = [("a", 9), ("b", 1), ("c", 5)].map(|(q, start)| node("a.rs", q, NodeKind::Function, start));
@@ -408,14 +480,13 @@ mod tests {
         assert_eq!(s.counts(), StoreCounts::default());
         assert!(!s.edges_stale());
         assert!(s.file_records().is_empty());
-        assert!(s.node_keys().is_empty());
         assert!(s.raw_refs().is_empty());
         assert!(s.files(None, 0, 10).is_empty());
         assert!(s.file("a.rs").is_none());
         assert!(s.nodes_in_file("a.rs").is_empty());
         assert!(s.node("a").is_none());
         assert!(s.nodes_named("a", None, 10).is_empty());
-        assert!(s.search_nodes("", None, 0, 10).is_empty());
+        s.scan_nodes(&mut |e| panic!("a node in an empty index: {:?}", e.node));
         assert!(s.edges_to("a", None, 10).is_empty());
         assert!(s.edges_from("a", None, 10).is_empty());
     }
