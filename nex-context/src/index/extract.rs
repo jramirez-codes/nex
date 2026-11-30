@@ -1,9 +1,12 @@
 //! One file → [`FileIndex`]: parse it with its language's grammar, run its tags query, and turn
 //! the captures into nodes (nested into qualified names by their byte ranges) and raw references,
 //! plus the file's imports (the language's `imports` hook) as raw references of kind `imports`.
+//! A tags query is compiled once per process ([`query_for`]), and each thread reuses one parser.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tree_sitter::StreamingIterator;
 
@@ -50,10 +53,37 @@ pub fn content_hash(src: &[u8]) -> String {
     blake3::hash(src).to_hex().to_string()
 }
 
+/// `lang`'s tags query, compiled the first time it is asked for and kept for the life of the
+/// process. Cached by [`extractor_fingerprint`], so another query for a language gets its own.
+pub fn query_for(lang: &dyn Language) -> Result<&'static tree_sitter::Query> {
+    static QUERIES: OnceLock<Mutex<HashMap<String, &'static tree_sitter::Query>>> = OnceLock::new();
+    let queries = QUERIES.get_or_init(Mutex::default);
+    let key = extractor_fingerprint(lang);
+    if let Some(&query) = queries.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        return Ok(query);
+    }
+    // Compiled without the lock, so other languages' files don't wait. If two threads compile the
+    // same query, the first one stored wins.
+    let query = tree_sitter::Query::new(&lang.grammar(), lang.tags_query()).map_err(|e| Error::Query { lang: lang.id(), msg: e.to_string() })?;
+    Ok(queries.lock().unwrap_or_else(PoisonError::into_inner).entry(key).or_insert_with(|| Box::leak(Box::new(query))))
+}
+
 /// Extract the file at repository-relative path `rel` with contents `src`.
 pub fn extract(rel: &str, src: &[u8], lang: &dyn Language) -> Result<FileIndex> {
-    let query = tree_sitter::Query::new(&lang.grammar(), lang.tags_query()).map_err(|e| Error::Query { lang: lang.id(), msg: e.to_string() })?;
-    extract_with_query(rel, src, lang, &query)
+    extract_with_query(rel, src, lang, query_for(lang)?)
+}
+
+thread_local! {
+    /// This thread's parser, set to each file's language in turn.
+    static PARSER: RefCell<tree_sitter::Parser> = RefCell::new(tree_sitter::Parser::new());
+}
+
+/// Parse `src`, the contents of `rel`, with `lang`'s grammar.
+fn parse(rel: &str, src: &[u8], lang: &dyn Language) -> Result<tree_sitter::Tree> {
+    PARSER.with_borrow_mut(|parser| {
+        parser.set_language(&lang.grammar()).map_err(|e| Error::Query { lang: lang.id(), msg: e.to_string() })?;
+        parser.parse(src, None).ok_or_else(|| Error::Parse { path: rel.into(), msg: "parser returned no tree".into() })
+    })
 }
 
 /// The name a definition is known by, from its `@name` capture. Usually that is already a bare
@@ -105,10 +135,7 @@ struct Reference {
 /// [`extract`] with `lang`'s tags query already compiled, for runs over many files.
 pub fn extract_with_query(rel: &str, src: &[u8], lang: &dyn Language, query: &tree_sitter::Query) -> Result<FileIndex> {
     let file = file_record(rel, src, lang);
-
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&lang.grammar()).map_err(|e| Error::Query { lang: lang.id(), msg: e.to_string() })?;
-    let tree = parser.parse(src, None).ok_or_else(|| Error::Parse { path: rel.into(), msg: "parser returned no tree".into() })?;
+    let tree = parse(rel, src, lang)?;
 
     let (definitions, references) = captures(&tree, src, lang, query);
     let (nodes, ranges) = nest(rel, definitions.0, lang.scope_separator());
@@ -386,6 +413,29 @@ mod tests {
             }
         }
         assert!(matches!(extract("a.rs", b"", &Broken), Err(Error::Query { lang: "broken", .. })));
+    }
+
+    #[test]
+    fn a_query_is_compiled_once_and_per_query_text() {
+        /// Rust with another tags query.
+        struct EditedRust;
+        impl Language for EditedRust {
+            fn id(&self) -> &'static str {
+                "rust"
+            }
+            fn extensions(&self) -> &'static [&'static str] {
+                &["rs"]
+            }
+            fn grammar(&self) -> tree_sitter::Language {
+                Rust.grammar()
+            }
+            fn tags_query(&self) -> &'static str {
+                "(function_item name: (identifier) @name) @definition.function"
+            }
+        }
+        let rust = query_for(&Rust).unwrap();
+        assert!(std::ptr::eq(rust, query_for(&Rust).unwrap()));
+        assert!(!std::ptr::eq(rust, query_for(&EditedRust).unwrap()));
     }
 
     #[test]
