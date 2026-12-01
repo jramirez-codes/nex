@@ -79,7 +79,7 @@ pub(super) enum Command {
     /// A terminal in the folder at this index, or (`None`) in this folder.
     OpenTerminal(Option<usize>),
     Rename,
-    /// Download the file at this index to the phone (see `fs/download.rs`).
+    /// Download the file at this index to this device (see `fs/download.rs`).
     Download(usize),
     NewFolder,
     NewFile,

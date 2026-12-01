@@ -632,7 +632,7 @@ impl FileExplorer {
                     item(ui, "Open Terminal Here".into(), Command::OpenTerminal(folder), &mut picked);
                 }
                 if let Some(i) = download {
-                    item(ui, "Download to phone".into(), Command::Download(i), &mut picked);
+                    item(ui, "Download".into(), Command::Download(i), &mut picked);
                 }
                 ui.separator();
                 item(ui, "Copy".into(), Command::Copy, &mut picked);
