@@ -1,7 +1,7 @@
 //! The Properties dialog: a file's or folder's name (which can be edited), kind, location,
 //! size, dates, permissions and owner. A folder's contents are added up on a background
-//! job, and the dialog shows the running total until that finishes. On the phone, a
-//! file on the ssh host has a Download button (see `fs/download.rs`).
+//! job, and the dialog shows the running total until that finishes. A file on the
+//! ssh host has a Download button where this device can take it (see `fs/download.rs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -289,7 +289,7 @@ impl FileExplorer {
             (confirm, cancel) = (false, false);
         }
         let touch = self.touch;
-        // A file on the host can be downloaded to the phone from here too.
+        // A file on the host can be downloaded to this device from here too.
         let download = self.entries.iter().position(|e| e.path == props.path).filter(|&i| self.can_download(i));
         let mut download_clicked = false;
         let rows = props.rows();

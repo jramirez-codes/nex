@@ -157,6 +157,9 @@ nothing installed on the server; for [agents](#agents-on-ssh-hosts) nex puts a s
 | Press `Ctrl+E` / `Ctrl+G` in it                    | Opens Files / Changes **on the host**, in the session's folder                |
 | Click its header's mic button (`Ctrl/Cmd+Shift+M`) | Makes **your microphone the host's default mic** (experimental)               |
 
+Right-click a file in Files on the host (or open its Properties) and pick **Download** to save a
+copy in your Downloads folder.
+
 This is what makes a remote [Claude Code](https://claude.com/claude-code) (or any program
 that takes file paths) feel local: paste a screenshot into the pane and the remote program
 gets a path it can open.
