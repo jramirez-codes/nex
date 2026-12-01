@@ -19,8 +19,8 @@
 //!
 //! An explorer opened from a terminal in an `ssh` session shows that session's folder on the
 //! host (see `fs/remote.rs`, picked by `fs/backend.rs`): listings load in the background, and file operations run there.
-//! Files can't be copied between the host and this machine, or opened with a local app; on
-//! the phone a file there can be downloaded to the phone's Downloads (`fs/download.rs`).
+//! Files can't be copied between the host and this machine, or opened with a local app; a file
+//! there can be downloaded to this device's Downloads folder (`fs/download.rs`).
 //!
 //! Folders are read off the UI thread wherever nobody is waiting for the answer: a folder on
 //! an ssh host always, and one on this machine when it is re-read because time passed or
@@ -216,8 +216,9 @@ pub struct FileExplorer {
     /// The machine the folder is on, and what is done there.
     backend: FsBackend,
     host: HostState,
-    /// Where files on the host can be downloaded to on this device (the phone's Downloads;
-    /// `None` on a desktop, or for an explorer of this machine's own files).
+    /// Where files on the host can be downloaded to on this device (its Downloads folder;
+    /// `None` for an explorer of this machine's own files, on iOS, or where no Downloads
+    /// folder could be found).
     download_dir: Option<PathBuf>,
 }
 

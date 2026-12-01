@@ -8,6 +8,11 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- The Files pane downloads files from an ssh host on desktops too, as it already did on
+  Android: right-click a file there (or open its Properties) and pick **Download** to save it
+  in your Downloads folder (on Linux the one `XDG_DOWNLOAD_DIR` names in `user-dirs.dirs`,
+  else `~/Downloads`; created if missing). The menu item is now just "Download".
+
 - Agents nex-host starts get [symdex](https://github.com/jramirez-codes/symdex), a
   code-intelligence MCP server that lives in its own repository, when `symdex` is on the `PATH`: Claude Code through `--mcp-config` with a file in `~/.nex/run`, kept
   alongside your own MCP servers, and Codex through `-c mcp_servers.symdex…` overrides.

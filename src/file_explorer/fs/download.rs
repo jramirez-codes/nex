@@ -1,9 +1,9 @@
-//! Downloading a file from an ssh host to this device (the phone's Downloads, see
+//! Downloading a file from an ssh host to this device (its Downloads folder, see
 //! `platform::downloads_dir`): the file is read on the host with `cat` and streamed straight
 //! into a new local file, under a name that never replaces one already there.
 //!
 //! The pieces are kept apart so each can be tested here: [`local_name`] makes a host's file
-//! name safe for the phone's storage, [`numbered`] and [`create_unique`] pick a free name,
+//! name safe for this device's storage, [`numbered`] and [`create_unique`] pick a free name,
 //! [`save`] writes a stream into it (and removes what it wrote when the stream fails), and
 //! [`download`] ties them to the host.
 
@@ -22,10 +22,11 @@ const MAX_TRIES: u32 = 999;
 /// The longest name, in bytes, most file systems (and Android's shared storage) take.
 const MAX_NAME: usize = 255;
 
-/// `name` (a file name on the host) as a name the phone's shared storage takes: the
-/// characters FAT and Android's storage refuse (`"*/:<>?\|`, control characters) become `_`,
-/// leading dots and trailing dots or spaces go, and it's cut to [`MAX_NAME`] bytes, keeping
-/// the extension. Nothing left gives `download`.
+/// `name` (a file name on the host) as a name this device's file system takes (the phone's
+/// shared storage is the strictest, so its rules apply everywhere): the characters FAT and
+/// Android's storage refuse (`"*/:<>?\|`, control characters) become `_`, leading dots and
+/// trailing dots or spaces go, and it's cut to [`MAX_NAME`] bytes, keeping the extension.
+/// Nothing left gives `download`.
 pub fn local_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_control() || r#""*/:<>?\|"#.contains(c) { '_' } else { c }).collect();
     let trimmed = cleaned.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
@@ -143,12 +144,13 @@ pub fn download(t: &Transport, remote: &Path, size: u64, dir: &Path, progress: &
 
 impl FileExplorer {
     /// Whether the entry at `index` can be downloaded to this device: a file (not a folder)
-    /// on an ssh host, where the device has somewhere to put it (the phone).
+    /// on an ssh host, where the device has a Downloads folder to put it in (desktops and
+    /// Android; not iOS).
     pub(in crate::file_explorer) fn can_download(&self, index: usize) -> bool {
         self.download_dir.is_some() && self.backend.is_remote() && self.entries.get(index).is_some_and(|e| !e.is_dir)
     }
 
-    /// Download the file at `index` to this device's Downloads in the background; the action
+    /// Download the file at `index` to this device's Downloads folder in the background; the action
     /// bar follows it, then says where it went or why it failed.
     pub(in crate::file_explorer) fn download(&mut self, ctx: &egui::Context, index: usize) {
         if !self.can_download(index) {
@@ -167,14 +169,18 @@ impl FileExplorer {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::file_explorer::fs::backend::FsBackend;
+    use crate::remote::SshTarget;
 
     fn sh(script: &str) -> std::process::Output {
         std::process::Command::new("sh").arg("-c").arg(script).output().unwrap()
     }
 
     #[test]
-    fn names_safe_for_the_phone() {
+    fn names_safe_for_any_device() {
         assert_eq!(local_name("report.pdf"), "report.pdf");
         assert_eq!(local_name("a:b?c*.txt"), "a_b_c_.txt");
         assert_eq!(local_name("tab\there"), "tab_here");
@@ -224,6 +230,28 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"keep");
         assert_eq!(std::fs::read(dir.join("a (2).txt")).unwrap(), b"keep too");
         assert!(create_unique(&dir.join("missing"), "c.txt").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remote_files_can_be_downloaded_with_a_download_folder() {
+        let dir = crate::file_explorer::tests::fixture("download-can");
+        std::fs::write(dir.join("a.txt"), b"a").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        let mut b = FileExplorer::new(dir.clone());
+        let index = |name: &str| b.entries.iter().position(|e| e.name == name).unwrap();
+        let (file, folder) = (index("a.txt"), index("sub"));
+        // This machine's own files are never downloaded.
+        b.download_dir = Some(dir.clone());
+        assert!(!b.can_download(file));
+        assert!(!b.can_download(folder));
+        // Only the backend is swapped: nothing is listed again, and nothing connects.
+        b.backend = FsBackend::Remote(Arc::new(Transport::Ssh(SshTarget { opts: vec![], destination: "fake".into() })));
+        assert!(b.can_download(file));
+        assert!(!b.can_download(folder));
+        assert!(!b.can_download(b.entries.len()));
+        b.download_dir = None;
+        assert!(!b.can_download(file));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

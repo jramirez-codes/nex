@@ -95,6 +95,7 @@ src/
     ├── unix.rs           POSIX pieces shared by Linux and macOS
     ├── winit_app.rs      nex's own winit event loop driving eframe
     ├── fontdb.rs         font lookup without fontconfig (macOS, Windows)
+    ├── downloads.rs      the desktops' Downloads folder (XDG user dirs on Linux)
     ├── no_dnd.rs         drag and drop stub where winit handles it
     ├── no_watch.rs       folder-watch stub where there is no inotify
     ├── linux/            /proc process info, fontconfig, Wayland drag and drop, inotify,

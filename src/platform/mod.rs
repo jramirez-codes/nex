@@ -10,6 +10,7 @@
 //!   mod.rs        this file: the shared types and the backend switch
 //!   unix.rs       POSIX pieces shared by Linux, macOS and Android (paths, symlinks, shell quoting)
 //!   fontdb.rs     font lookup by scanning font folders (macOS, Windows, Android)
+//!   downloads.rs  the Downloads folder on desktops (XDG user dirs on Linux), for the explorer's downloads
 //!   no_dnd.rs     drag-and-drop stub for OSes where winit already handles it
 //!   no_watch.rs   folder-watching stub (explorers re-read their folder every few seconds)
 //!   winit_app.rs  eframe's winit app on nex's own event loop, noting paste keys
@@ -76,6 +77,7 @@
 //! | `WinitApp` / `vsync(..)` | eframe on nex's own winit event loop (`winit_app.rs`) |
 //! | `paste_key_pressed(..)` / `take_paste_key()` | the paste shortcut, noted by `winit_app.rs` before egui sees it |
 //! | `bundled_nex_host(triple)` | the `nex-host` build compiled into the app (phones; `None` elsewhere), from `bundled.rs` |
+//! | `downloads_dir()` | where the explorer saves a file downloaded from an ssh host: the user's Downloads on desktops (`downloads.rs`), the phone's on Android (`android/downloads.rs`), none on iOS |
 
 use std::path::PathBuf;
 
@@ -88,6 +90,11 @@ mod fontdb;
 mod no_dnd;
 #[cfg(not(target_os = "linux"))]
 mod no_watch;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod downloads;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub use downloads::downloads_dir;
 
 mod winit_app;
 pub use winit_app::{WinitApp, vsync};
@@ -211,10 +218,9 @@ pub fn soft_keyboard_visible() -> Option<bool> {
     None
 }
 
-/// Where a file downloaded from an ssh host to this device goes (the phone's Downloads).
-/// `None` where nex doesn't download files to the device: on a desktop the explorer only
-/// works on the host, as before.
-#[cfg(not(target_os = "android"))]
+/// The iPhone app doesn't download files to the device yet: its Files pane only works on the
+/// host.
+#[cfg(target_os = "ios")]
 pub fn downloads_dir() -> Option<PathBuf> {
     None
 }
