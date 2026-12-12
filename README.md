@@ -7,7 +7,7 @@
 <p align="center">
   <strong>A fast, GPU-accelerated terminal emulator for Linux, macOS and Android (iOS in beta), written in Rust.</strong>
   <br />
-  Tabs, splits, a file explorer, git changes, an Agents pane for Claude Code and Codex, agent pipelines and SSH that follows you, built in. No tmux, no plugins, no setup.
+  Tabs, splits, a file explorer, git changes, an Agents pane for Claude Code, Codex and Pi, agent pipelines and SSH that follows you, built in. No tmux, no plugins, no setup.
   <br /><br />
   <a href="https://jramirez-codes.github.io/nex/"><strong>Website</strong></a>
   ·
@@ -92,7 +92,7 @@ tar xzf nex-v*-x86_64-linux.tar.gz && ./nex-v*-x86_64-linux/install.sh   # any L
 - **SSH without the busywork.** Split an `ssh` pane and you're on the same host, in the same
   folder. Drop a file or paste a screenshot into it and nex uploads it and types the remote
   path, so a remote Claude Code can open it. One login, no `scp`.
-- **Your agents, in view.** One pane lists every Claude Code and Codex agent, in any tab or
+- **Your agents, in view.** One pane lists every Claude Code, Codex and Pi agent, in any tab or
   on any server, and which one needs you. Pin it with `Ctrl+Shift+P` and it follows you to
   every tab.
 - **Agents that work together.** On a server, `nex-host` keeps agents running after their pane
@@ -334,7 +334,7 @@ ssh-mic = off        # no mic button in ssh panes
 
 `nex-host` is nex's small helper on a server (nex installs it in `~/.nex/bin` on the hosts you
 ssh into; see [Agents on ssh hosts](#agents-on-ssh-hosts)). Besides keeping agents running
-after their pane closes, it lets Claude Code and Codex agents hand each other work and report
+after their pane closes, it lets Claude Code, Codex and Pi agents hand each other work and report
 back, and runs **pipelines**: a plan, build, review and merge run made of agents, defined in a
 TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 
@@ -348,7 +348,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 | `nex-host ls`                                   | What's running                                                  |
 | `nex-host pipe NAME "TASK" [--bg]`, `pipe ls`   | Run a pipeline, or list the ones there are                      |
 | `nex-host worktree ls`, `worktree prune [--all] [--dry-run]` | The worktrees agents made; prune removes the unused, clean ones whose branch is merged |
-| `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code and Codex |
+| `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code, Codex and Pi |
 | `nex-host savings [--json]`                     | symdex's token-savings dashboard (when symdex is installed, agents get it as an MCP server) |
 
 `TO` and `WHO` are an agent's id or name, `@parent`, `@children`, `@task` or `user`. Messages
@@ -687,7 +687,7 @@ In a narrow pane the list and the diff take turns: `Enter` opens the diff, `Esc`
 ### Agents
 
 `Ctrl+Shift+A` (`Cmd+Shift+A` on macOS) opens or closes the Agents pane; the title bar's label
-opens it as a tab of its own. It lists every Claude Code and Codex agent running in a nex pane,
+opens it as a tab of its own. It lists every Claude Code, Codex and Pi agent running in a nex pane,
 in any tab, most urgent first:
 
 - **Needs you**: it rang the bell or sent a notification you haven't looked at, or Claude

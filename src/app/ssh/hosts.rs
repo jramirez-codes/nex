@@ -289,7 +289,7 @@ impl App {
                     if let Some(w) = self.ssh.remote_hosts.watches.get(&target) {
                         w.set_shim(true);
                     }
-                    let msg = format!("claude and codex on {} now keep running after their pane closes", target.host());
+                    let msg = format!("claude, codex and pi on {} now keep running after their pane closes", target.host());
                     self.chrome.toast = Some(Toast::long(ctx, msg));
                 }
                 Done::Shim(target, Err(e)) => {
@@ -311,7 +311,7 @@ impl App {
             AgentPrompt::Shim(target) => (
                 AlertIcon::Done,
                 format!("Keep agents running on {}?", target.host()),
-                "claude and codex started in nex's ssh panes there will keep running after \
+                "claude, codex and pi started in nex's ssh panes there will keep running after \
                  their pane closes, and show up in Agents. nex adds a few marked lines to the \
                  host's shell config, which you can remove at any time."
                     .to_string(),

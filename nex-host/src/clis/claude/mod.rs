@@ -109,11 +109,6 @@ impl AgentCli for ClaudeCode {
     }
 
     fn manual(&self, manual: &str) -> Option<Manual> {
-        Some(Manual::File {
-            path: "skills/nex/SKILL.md",
-            text: format!(
-                "---\nname: nex\ndescription: Delegate to and talk with other coding agents through nex-host (spawn helpers, send messages, get their reports, run pipelines). Use when $NEX_AGENT_ID is set and the work would go better split between agents, or when a <nex-message> block arrives in your input.\n---\n\n{manual}"
-            ),
-        })
+        Some(crate::clis::skill_manual(manual))
     }
 }

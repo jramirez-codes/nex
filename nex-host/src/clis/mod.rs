@@ -1,4 +1,4 @@
-//! The agent CLIs nex knows (Claude Code, Codex), each a module of its own behind one
+//! The agent CLIs nex knows (Claude Code, Codex, Pi), each a module of its own behind one
 //! interface, [`AgentCli`]: how to tell its command line, where it keeps its files, what its
 //! session file and sub-agents are, how to print a sub-agent's transcript, what its screen
 //! says, and how nex-host starts one on a task. The rest of nex and nex-host only ever ask
@@ -10,6 +10,7 @@
 //!   claude/     Claude Code: mod.rs (its AgentCli), session.rs (~/.claude/sessions/<pid>.json),
 //!               subagents.rs (its Task tool's agents), transcript.rs, resume.rs
 //!   codex/      Codex: mod.rs (its AgentCli), rollouts.rs (its threads), transcript.rs
+//!   pi/         Pi: mod.rs (its AgentCli)
 //!   tests.rs    what every registered CLI must do
 //! ```
 //!
@@ -26,6 +27,7 @@ use crate::transcript::Printer;
 
 pub mod claude;
 pub mod codex;
+pub mod pi;
 
 #[cfg(test)]
 mod tests;
@@ -34,9 +36,11 @@ mod tests;
 pub const CLAUDE: Cli = Cli(&claude::ClaudeCode);
 /// Codex.
 pub const CODEX: Cli = Cli(&codex::Codex);
+/// Pi.
+pub const PI: Cli = Cli(&pi::Pi);
 
 /// Every CLI nex knows, in the order they're tried.
-pub const ALL: &[Cli] = &[CLAUDE, CODEX];
+pub const ALL: &[Cli] = &[CLAUDE, CODEX, PI];
 
 /// What `nex-host spawn` starts when it isn't told.
 pub const DEFAULT: Cli = CLAUDE;
@@ -64,6 +68,17 @@ pub fn proc_start(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Fields after `(comm)` start at field 3 (state), so field 22 is the 20th of them.
     stat[stat.rfind(')')? + 1..].split_whitespace().nth(19).map(str::to_string)
+}
+
+/// The manual as an Agent Skill (`skills/nex/SKILL.md` in the CLI's home), for a CLI that
+/// reads those.
+pub(crate) fn skill_manual(manual: &str) -> Manual {
+    Manual::File {
+        path: "skills/nex/SKILL.md",
+        text: format!(
+            "---\nname: nex\ndescription: Delegate to and talk with other coding agents through nex-host (spawn helpers, send messages, get their reports, run pipelines). Use when $NEX_AGENT_ID is set and the work would go better split between agents, or when a <nex-message> block arrives in your input.\n---\n\n{manual}"
+        ),
+    }
 }
 
 /// The last part of a path: `/usr/bin/node` → `node`.

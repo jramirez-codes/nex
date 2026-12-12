@@ -110,6 +110,8 @@ fn what_the_screen_says() {
     assert_eq!(CODEX.title_status("👩\u{200d}💻"), None, "Codex's title doesn't say");
     assert!(!CLAUDE.dialog_marks().is_empty());
     assert!(CODEX.dialog_marks().is_empty());
+    assert_eq!(PI.title_status("π"), None, "Pi's title doesn't say");
+    assert!(PI.dialog_marks().is_empty());
 }
 
 #[test]
@@ -118,6 +120,23 @@ fn spawning_and_restoring() {
     assert!(CODEX.report_args().is_empty());
     assert_eq!(CLAUDE.resume(&v(&["claude"]), None), Some(v(&["claude", "--continue"])));
     assert_eq!(CODEX.resume(&v(&["codex"]), None), None, "run again as it was");
+    assert!(PI.report_args().is_empty());
+    assert_eq!(PI.resume(&v(&["pi"]), None), Some(v(&["pi", "--continue"])));
+    assert_eq!(PI.resume(&v(&["/home/u/.local/bin/pi"]), Some("01a2")), Some(v(&["/home/u/.local/bin/pi", "--session", "01a2"])));
+    assert_eq!(PI.resume(&v(&["pi", "fix the tests"]), None), None, "a prompt isn't sent twice");
+    assert_eq!(PI.resume_all(&v(&["pi"]), None), None, "it can't be put to sleep");
+}
+
+#[test]
+fn pi_is_told_by_its_process_and_its_install() {
+    assert_eq!(detect(&v(&["pi"])), Some(PI));
+    let managed = "/home/u/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+    assert_eq!(detect(&v(&["node", managed])), Some(PI));
+    assert_eq!(detect(&v(&["pip", "install"])), None);
+    assert!(matches!(PI.manual("MANUAL"), Some(Manual::File { path: "skills/nex/SKILL.md", .. })));
+    if std::env::var_os("PI_CODING_AGENT_DIR").is_none() {
+        assert_eq!(PI.home_in(Some("/home/u".into())), Some(PathBuf::from("/home/u/.pi/agent")));
+    }
 }
 
 #[test]

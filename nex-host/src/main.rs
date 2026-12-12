@@ -83,7 +83,7 @@ Agents working together (nex-host skill prints the manual for agents):
   nex-host pipe NAME TASK [--bg] | pipe ls         run a pipeline (.nex/pipelines/NAME.toml)
   nex-host worktree ls | prune [--all] [--dry-run] the worktrees --worktree made; prune removes
                                                    the unused, clean ones whose branch is merged
-  nex-host skill [install|remove]                  the manual, or install it for Claude Code and Codex
+  nex-host skill [install|remove]                  the manual, or install it for Claude Code, Codex and Pi
   nex-host savings [--json]                        symdex's token-savings dashboard (`symdex savings`)
   TO / WHO: an id, a name, @parent, @children, @task or user. TEXT `-`: read from stdin.
 

@@ -1,4 +1,4 @@
-//! `nex-host shim`: make `claude` and `codex`, typed in a nex pane's ssh session, start
+//! `nex-host shim`: make the agent CLIs (`claude`, `codex`, `pi`), typed in a nex pane's ssh session, start
 //! through `nex-host run`, so they keep running after the pane closes.
 //!
 //! It's a few marked lines in the shell's config: `~/.bashrc`, `~/.zshrc`, and a file of
@@ -27,7 +27,7 @@ fn agents() -> impl Iterator<Item = &'static str> {
 
 fn sh_block() -> String {
     let mut s = format!(
-        "{BEGIN}\n# Added by nex: in nex's ssh panes, claude and codex keep running after the pane closes.\n\
+        "{BEGIN}\n# Added by nex: in nex's ssh panes, agent CLIs keep running after the pane closes.\n\
          # `command claude` skips it; `~/.nex/bin/nex-host shim remove` takes it out.\n\
          if [ -z \"$NEX_HOST\" ] && [ \"$LC_TERMINAL\" = nex ] && [ -x \"$HOME/.nex/bin/nex-host\" ]; then\n"
     );
@@ -41,7 +41,7 @@ fn sh_block() -> String {
 
 fn fish_file() -> String {
     let mut s = String::from(
-        "# Added by nex: in nex's ssh panes, claude and codex keep running after the pane closes.\n\
+        "# Added by nex: in nex's ssh panes, agent CLIs keep running after the pane closes.\n\
          # `command claude` skips it; `~/.nex/bin/nex-host shim remove` deletes this file.\n\
          if test -z \"$NEX_HOST\"; and test \"$LC_TERMINAL\" = nex; and test -x \"$HOME/.nex/bin/nex-host\"\n",
     );

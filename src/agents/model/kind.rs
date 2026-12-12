@@ -4,7 +4,7 @@ use nex_host::clis::Cli;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentKind {
-    /// One of the agent CLIs (`nex_host::clis`: Claude Code, Codex).
+    /// One of the agent CLIs (`nex_host::clis`: Claude Code, Codex, Pi).
     Cli(Cli),
     /// `nex-host pipe` running a pipeline on an ssh host: its stages are its team.
     Pipeline,
@@ -22,7 +22,7 @@ impl AgentKind {
         nex_host::clis::ALL.iter().find(|c| process == c.kind() || c.program_len(argv).is_some()).map(|c| AgentKind::Cli(*c))
     }
 
-    /// The agent `nex-host` reports as `kind` (`claude`, `codex`, `pipeline`); other programs
+    /// The agent `nex-host` reports as `kind` (`claude`, `codex`, `pi`, `pipeline`); other programs
     /// it holds aren't agents.
     pub fn from_name(kind: &str) -> Option<AgentKind> {
         match kind {

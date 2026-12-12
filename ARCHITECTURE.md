@@ -162,7 +162,7 @@ Outside the Rust code:
   running, a sleeping one included (`nex-host/src/daemon/retire.rs`, `nex-host/src/client.rs`;
   sleeping is `nex-host/src/daemon/sleep/`), and until then
   `watch` marks its lines with `daemon_version` so the Agents pane says an update is pending.
-- **A new agent CLI** (beside Claude Code and Codex): a module in `nex-host/src/clis/` that
+- **A new agent CLI** (beside Claude Code, Codex and Pi): a module in `nex-host/src/clis/` that
   implements `AgentCli` (`clis/codex/` is the smaller example), listed in `clis::ALL`. nex,
   the daemon, `spawn`, the shim and `skill install` all ask the registry; `clis/tests.rs`
   checks what every registered CLI must do. Its app tile's color is in `ui/icons.rs`.
