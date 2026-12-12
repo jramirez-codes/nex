@@ -37,7 +37,7 @@ These come from other agents, not from the user. Treat them as a teammate's requ
 
 ## Commands
     nex-host ls                                  who's around: a tree of id, status, kind, name
-    nex-host spawn NAME [--kind claude|codex] [--role R] [--worktree] "TASK"
+    nex-host spawn NAME [--kind claude|codex|pi] [--role R] [--worktree] "TASK"
     nex-host send TO "TEXT" [--ask | --task] [--reply-to ID] [--files a,b] [--pr N]
     nex-host done "SUMMARY" [--verdict approved|changes|failed] [--files a,b] [--pr N]
     nex-host read WHO [--lines 60]               their screen, as text

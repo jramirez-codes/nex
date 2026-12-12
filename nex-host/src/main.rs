@@ -71,7 +71,7 @@ mod unix {
                                                    stdin and stdout (nex's own ssh client uses it)
 
 Agents working together (nex-host skill prints the manual for agents):
-  nex-host spawn NAME [--kind claude|codex] [--role R] [--cwd DIR] [--worktree] TASK [-- CMD ...]
+  nex-host spawn NAME [--kind claude|codex|pi] [--role R] [--cwd DIR] [--worktree] TASK [-- CMD ...]
                                                    start an agent on a task; it reports back with done
   nex-host send TO TEXT [--ask | --task] [--reply-to ID] [--files a,b] [--pr N|URL] [--force]
                                                    message an agent (typed into its input)
