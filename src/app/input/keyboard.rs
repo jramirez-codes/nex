@@ -7,7 +7,6 @@ use crate::pane::PaneKind;
 use crate::platform;
 use crate::terminal::Terminal;
 use crate::terminal::input;
-use crate::ui::toast::Toast;
 
 use crate::app::App;
 use crate::app::actions::Action;
@@ -68,7 +67,7 @@ impl App {
                 }
                 platform::Typed::Image(image) => self.on_typed_image(ctx, image),
                 platform::Typed::ImageFailed(why) => {
-                    self.chrome.toast = Some(Toast::long(ctx, format!("Couldn't paste the image: {why}")));
+                    self.toast_long(ctx, format!("Couldn't paste the image: {why}"));
                 }
                 platform::Typed::Enter => self.key_to_pane(Key::Enter, Modifiers::NONE),
                 platform::Typed::Text { delete, text } => {
@@ -86,7 +85,7 @@ impl App {
     /// toast saying why not.
     fn on_typed_image(&mut self, ctx: &egui::Context, image: platform::PastedImage) {
         let Some(id) = self.focused_pane().filter(|&id| self.panes.is_terminal(id)) else {
-            self.chrome.toast = Some(Toast::long(ctx, "Paste the image into a terminal".into()));
+            self.toast_long(ctx, "Paste the image into a terminal");
             return;
         };
         let why = match self.pane_host(id) {
@@ -94,7 +93,7 @@ impl App {
             Some(_) => "Pasting images is off (ssh-upload in the config)",
             None => "Images paste only into a pane on a host",
         };
-        self.chrome.toast = Some(Toast::long(ctx, why.into()));
+        self.toast_long(ctx, why);
     }
 
     /// Text the on-screen keyboard typed (outside of key events): as typed text for a

@@ -55,6 +55,6 @@ impl App {
     /// The pane whose card contains `pos`.
     fn pane_at(&self, pos: Option<Pos2>) -> Option<PaneId> {
         let pos = pos?;
-        self.card_rects.iter().find(|(_, r)| r.contains(pos)).map(|(id, _)| *id)
+        self.frame.card_rects.iter().find(|(_, r)| r.contains(pos)).map(|(id, _)| *id)
     }
 }

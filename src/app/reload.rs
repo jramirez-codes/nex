@@ -7,7 +7,6 @@ use egui::ViewportCommand;
 use crate::config::{self, Config};
 use crate::render::fonts;
 use crate::ui::glide;
-use crate::ui::toast::Toast;
 
 use crate::app::App;
 
@@ -54,7 +53,8 @@ impl App {
     /// [`Config::warnings`]), long enough to read.
     pub(super) fn show_config_warnings(&mut self, ctx: &egui::Context) {
         if !self.cfg.warnings.is_empty() {
-            self.chrome.toast = Some(Toast::long(ctx, self.cfg.warnings.join("\n")));
+            let warnings = self.cfg.warnings.join("\n");
+            self.toast_long(ctx, warnings);
         }
     }
 }

@@ -1,7 +1,9 @@
 //! Tabs and panes: opening and closing them and finding the focused one (here), the pane
 //! store (`panes`: every pane as the kind it is), the split tree each tab arranges them in
 //! (`layout`), drawing them (`draw`, with each pane's header in `header`), their cell metrics, dragging panes around, and going back to the
-//! previous tab (`history`).
+//! previous tab (`history`). `tab_set` keeps the window's tabs and which one is shown.
+//! `agents/` is split in two: which agents run where (`tracking.rs`), and opening Agents
+//! panes and jumping to an agent (`mod.rs`).
 
 pub(super) mod agents;
 pub(super) mod draw;
@@ -13,6 +15,7 @@ pub(super) mod pane_drag;
 pub(super) mod panes;
 pub(super) mod sticky;
 pub(super) mod tab;
+pub(super) mod tab_set;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -136,23 +139,29 @@ impl App {
 
     /// The tab being shown: the Files tab or the active terminal tab.
     pub(in crate::app) fn cur_tab(&self) -> Option<&Tab> {
-        if self.home_active { self.home_tab.as_ref() } else { self.tabs.get(self.active) }
+        self.tabs.current()
     }
 
     pub(in crate::app) fn cur_tab_mut(&mut self) -> Option<&mut Tab> {
-        if self.home_active { self.home_tab.as_mut() } else { self.tabs.get_mut(self.active) }
+        self.tabs.current_mut()
     }
 
     /// The tab (Files or terminal) containing `pane`: the shown one if it does (the sticky
     /// pane is in every tab).
     pub(in crate::app) fn tab_with(&mut self, pane: PaneId) -> Option<&mut Tab> {
         let shown = self.cur_tab().filter(|t| t.contains(pane)).map(|t| t.uid);
-        self.home_tab.iter_mut().chain(self.tabs.iter_mut()).find(|t| shown.map_or_else(|| t.contains(pane), |uid| t.uid == uid))
+        let uid =
+            self.tabs.home().into_iter().chain(self.tabs.iter()).find(|t| shown.map_or_else(|| t.contains(pane), |u| t.uid == u)).map(|t| t.uid)?;
+        if self.tabs.home().is_some_and(|t| t.uid == uid) {
+            self.tabs.home_mut()
+        } else {
+            let i = self.tabs.index_of_uid(uid)?;
+            self.tabs.get_mut(i)
+        }
     }
 
     pub(in crate::app) fn show_tab(&mut self, index: usize) {
-        self.active = index;
-        self.home_active = false;
+        self.tabs.show(index);
     }
 
     pub(in crate::app) fn focused_cwd(&self) -> Option<PathBuf> {
@@ -247,7 +256,7 @@ impl App {
     /// beside it. Run once a frame, it catches focus however it moved.
     pub(in crate::app) fn remember_terminal_focus(&mut self) {
         let panes = &self.panes;
-        for tab in self.tabs.iter_mut().chain(self.home_tab.iter_mut()) {
+        for tab in self.tabs.all_mut() {
             if panes.is_terminal(tab.focused) {
                 tab.last_terminal = Some(tab.focused);
             }
@@ -257,27 +266,26 @@ impl App {
     /// Show the Files tab (opening it at the focused directory the first time), or hide it
     /// again, back to the terminal tab that was showing.
     pub(in crate::app) fn toggle_explorer(&mut self, ctx: &egui::Context) {
-        if self.home_active {
-            if !self.tabs.is_empty() {
-                self.home_active = false;
-            }
+        if self.tabs.home_shown() {
+            self.tabs.leave_home();
             return;
         }
-        if self.home_tab.is_none() {
+        if self.tabs.home().is_none() {
             let at = match self.focused_pane() {
                 Some(focused) => self.pane_location_or_home(focused),
                 None => Location::Local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))),
             };
             let b = self.explorer_at(ctx, at);
             let id = self.add_pane(Pane::Explorer(b), None);
-            self.home_tab = Some(self.with_sticky(Tab::new(id, id)));
+            let tab = self.with_sticky(Tab::new(id, id));
+            self.tabs.set_home(tab);
         }
-        self.home_active = true;
+        self.tabs.show_home();
     }
 
     /// Select `item` in the Files tab (opened at `item`'s folder by `--select`).
     pub(in crate::app) fn select_in_explorer(&mut self, item: &Path) {
-        let Some(id) = self.home_tab.as_ref().map(|t| t.focused) else { return };
+        let Some(id) = self.tabs.home().map(|t| t.focused) else { return };
         if let Some(b) = self.panes.explorer_mut(id) {
             b.reveal_item(item);
         }
@@ -297,18 +305,17 @@ impl App {
     }
 
     pub(in crate::app) fn close_explorer(&mut self) {
-        if let Some(tab) = self.home_tab.take() {
+        if let Some(tab) = self.tabs.take_home() {
             self.forget_tab_panes(&tab);
         }
-        self.home_active = false;
         self.forget_sticky_if_alone();
     }
 
     pub(in crate::app) fn new_tab(&mut self, ctx: &egui::Context, cwd: Option<PathBuf>, command: Option<Vec<String>>) {
-        if let Some(id) = self.spawn_pane(ctx, cwd, command, self.content_area, None) {
+        if let Some(id) = self.spawn_pane(ctx, cwd, command, self.frame.content_area, None) {
             let tab = self.with_sticky(Tab::new(id, id));
-            self.tabs.push(tab);
-            self.show_tab(self.tabs.len() - 1);
+            let i = self.tabs.push(tab);
+            self.show_tab(i);
         }
     }
 
@@ -373,11 +380,12 @@ impl App {
         if !self.panes.has(PaneKind::Diff) {
             return;
         }
-        let mut tabs: Vec<(Vec<PaneId>, PaneId)> = self.home_tab.iter().chain(&self.tabs).map(|t| (t.root.panes(), t.focused)).collect();
+        let mut tabs: Vec<(Vec<PaneId>, PaneId)> =
+            self.tabs.home().into_iter().chain(self.tabs.iter()).map(|t| (t.root.panes(), t.focused)).collect();
         // The shown tab goes last, so a pinned (sticky) Changes pane, which is in every tab,
         // follows the focus of the tab on screen.
         if let Some(shown) = self.cur_tab().map(|t| t.uid)
-            && let Some(i) = self.home_tab.iter().chain(&self.tabs).position(|t| t.uid == shown)
+            && let Some(i) = self.tabs.home().into_iter().chain(self.tabs.iter()).position(|t| t.uid == shown)
         {
             let t = tabs.remove(i);
             tabs.push(t);
@@ -416,7 +424,8 @@ impl App {
 
     /// Where a pane split off `target` will land: the half of its card on the new side.
     fn split_card(&self, target: PaneId, axis: Axis) -> Rect {
-        self.card_rects
+        self.frame
+            .card_rects
             .iter()
             .find(|(id, _)| *id == target)
             .map(|&(_, r)| match axis {
@@ -471,14 +480,14 @@ impl App {
     /// Move `pane` into the tab with `uid`, beside its focused pane: to the right of a wide
     /// pane, below a tall one.
     pub(in crate::app) fn pane_to_tab(&mut self, ctx: &egui::Context, pane: PaneId, uid: u64) {
-        let (Some(src), Some(dst)) = (self.tab_index_with(pane), self.tabs.iter().position(|t| t.uid == uid)) else { return };
+        let (Some(src), Some(dst)) = (self.tab_index_with(pane), self.tabs.index_of_uid(uid)) else { return };
         if src == dst || self.is_sticky(pane) {
             return;
         }
         let tab = &self.tabs[dst];
         let target = tab.focused;
         let mut rects = Vec::new();
-        tab.root.layout(self.content_area, PANE_GAP, &mut rects, &mut Vec::new());
+        tab.root.layout(self.frame.content_area, PANE_GAP, &mut rects, &mut Vec::new());
         let tall = rects.iter().find(|(id, _)| *id == target).is_some_and(|(_, r)| r.height() > r.width());
         let dir = if tall { Direction::Down } else { Direction::Right };
         self.transfer(ctx, pane, src, dst, |root| root.insert(target, dir, pane));
@@ -532,11 +541,7 @@ impl App {
 
     /// Show the tab (terminal or Files) with `uid`, if it is still open.
     pub(in crate::app) fn show_tab_uid(&mut self, uid: u64) {
-        if self.home_tab.as_ref().is_some_and(|t| t.uid == uid) {
-            self.home_active = true;
-        } else if let Some(i) = self.tabs.iter().position(|t| t.uid == uid) {
-            self.show_tab(i);
-        }
+        self.tabs.show_uid(uid);
     }
 
     /// Put a pane being dragged by its header back where it was, showing its tab again if
@@ -567,7 +572,7 @@ impl App {
         let (title, process) = self.pane_label_owned(id);
         let shapes = self.panes.terminal_mut(id).map(|t| t.take_shapes()).unwrap_or_default();
         self.forget_pane(id);
-        if let Some(tab) = self.home_tab.as_mut().filter(|t| t.contains(id)) {
+        if let Some(tab) = self.tabs.home_mut().filter(|t| t.contains(id)) {
             if tab.remove_pane(id) {
                 tab.motion.kick_close(ctx, id, title, process, shapes);
             } else {
@@ -598,7 +603,9 @@ impl App {
         if let Some(n) = self.tabs[index].root.iter().find_map(|id| self.detach_notice(id)) {
             self.chrome.notice = Some(n);
         }
-        let tab = self.take_tab(index);
+        // Read first: taking the last terminal tab out shows the home tab.
+        let home_shown = self.tabs.home_shown();
+        let Some(tab) = self.take_tab(index) else { return };
         if let Some(&drawn) = self.chrome.strip.tab_rects.get(&tab.uid) {
             for g in self.chrome.strip.tab_ghosts.iter_mut().filter(|g| g.index > index) {
                 g.index -= 1;
@@ -610,7 +617,7 @@ impl App {
             if self.pane_pipeline(self.tab_header_pane(&tab)).is_some() {
                 (process, mark) = (icons::PIPELINE_PROCESS.to_string(), None);
             }
-            let drawn = TabDrawn { active: drawn.active && !self.home_active, ..drawn };
+            let drawn = TabDrawn { active: drawn.active && !home_shown, ..drawn };
             self.chrome.strip.tab_ghosts.push(TabGhost { drawn, index, start: None, title, process, mark });
         }
         self.forget_tab_panes(&tab);
@@ -618,13 +625,8 @@ impl App {
     }
 
     /// Take tab `index` out of the strip, keeping its panes alive (the caller closes or
-    /// rehomes them), and keep the active tab in range.
-    fn take_tab(&mut self, index: usize) -> Tab {
-        let tab = self.tabs.remove(index);
-        if self.active >= index && self.active > 0 {
-            self.active -= 1;
-        }
-        self.active = self.active.min(self.tabs.len().saturating_sub(1));
-        tab
+    /// rehomes them).
+    fn take_tab(&mut self, index: usize) -> Option<Tab> {
+        self.tabs.remove(index)
     }
 }

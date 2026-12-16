@@ -154,7 +154,7 @@ fn staggered_shell_deaths_never_shrink_the_session() {
     win.frames(3);
     assert_eq!(file_policy(&mut win.app), (false, false));
     shell_exits(&mut win, ids[1], false);
-    assert!(win.app.tabs.is_empty() && win.app.home_tab.is_some());
+    assert!(win.app.tabs.is_empty() && win.app.tabs.home().is_some());
     assert_eq!(file_policy(&mut win.app), (false, false));
     // The user is back (a click): the session follows the window again.
     let click = egui::Event::PointerButton {

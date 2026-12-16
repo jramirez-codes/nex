@@ -66,7 +66,7 @@ impl TabHistory {
 impl App {
     /// Where the window is (`None` on the connect screen, with nothing open).
     pub(in crate::app) fn place(&self) -> Option<Place> {
-        if self.home_active && self.home_tab.is_some() { Some(Place::Home) } else { self.tabs.get(self.active).map(|t| Place::Tab(t.uid)) }
+        self.tabs.place()
     }
 
     /// Note where the window is, once a frame after everything that can switch tabs.
@@ -78,19 +78,9 @@ impl App {
     /// Back: show the tab shown before this one that's still open. Does nothing without one.
     pub(in crate::app) fn go_back(&mut self) {
         self.note_place();
-        let (home, tabs) = (self.home_tab.is_some(), &self.tabs);
-        let exists = |place| match place {
-            Place::Home => home,
-            Place::Tab(uid) => tabs.iter().any(|t| t.uid == uid),
-        };
-        match self.history.back(exists) {
-            Some(Place::Home) => self.home_active = true,
-            Some(Place::Tab(uid)) => {
-                if let Some(i) = self.tabs.iter().position(|t| t.uid == uid) {
-                    self.show_tab(i);
-                }
-            }
-            None => {}
+        let tabs = &self.tabs;
+        if let Some(place) = self.history.back(|p| tabs.has_place(p)) {
+            self.tabs.show_place(place);
         }
     }
 

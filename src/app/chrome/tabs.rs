@@ -15,14 +15,15 @@ use crate::pane::PaneId;
 use crate::ui::glide::Glide;
 use crate::ui::theme::{HOVER, HOVER_STRONG, Theme, white_alpha};
 use crate::ui::widgets::{HoverShape, IconButton};
-use crate::ui::{glide, icons, paint};
+use crate::ui::{Fling, glide, icons, paint};
 
 use crate::app::App;
 use crate::app::actions::Action;
 use crate::app::animation::tab_close::{GLYPH, TabDrawn, TabGhost};
 use crate::app::chrome::titlebar::{PLUS_SIZE, sidebar_tile_parts};
-use crate::app::input::press::LONG_PRESS;
+use crate::app::input::press::HOLD;
 use crate::app::workspace::pane_drag::{DropTarget, SPRING_DELAY};
+use crate::app::workspace::tab_set::Shown;
 
 const TAB_HEIGHT: f32 = 30.0;
 /// Padding between the tab track's edge and the tabs inside it.
@@ -124,8 +125,11 @@ pub(in crate::app) struct TabScroll {
     pub(in crate::app) on: bool,
     /// How far the tabs are scrolled, in points from the first tab.
     pub(in crate::app) offset: f32,
-    /// Fling speed after a swipe, in points a second (positive scrolls toward later tabs).
+    /// The finger's speed while it swipes, in points a second (positive scrolls toward later
+    /// tabs): what the fling starts at.
     velocity: f32,
+    /// Scrolling on after a swipe (`ui::Fling`, as every list does).
+    fling: Option<Fling>,
     /// Easing toward this offset to bring the active tab into view.
     target: Option<f32>,
     /// A swipe is underway (the finger is down and moved off a tab).
@@ -140,7 +144,7 @@ pub(in crate::app) struct TabScroll {
 
 impl TabScroll {
     pub(in crate::app) fn new(on: bool) -> Self {
-        TabScroll { on, offset: 0.0, velocity: 0.0, target: None, swiping: false, reordering: false, revealed: None }
+        TabScroll { on, offset: 0.0, velocity: 0.0, fling: None, target: None, swiping: false, reordering: false, revealed: None }
     }
 
     /// Advances the scroll one frame, with slots `width` apart, `max` the furthest it goes
@@ -162,7 +166,7 @@ impl TabScroll {
                 None
             };
             if let Some(to) = to {
-                self.velocity = 0.0;
+                self.fling = None;
                 if animate { self.target = Some(to) } else { self.offset = to }
             }
         }
@@ -173,9 +177,7 @@ impl TabScroll {
                 self.target = None;
             } else {
                 self.swiping = false;
-                if !animate {
-                    self.velocity = 0.0;
-                }
+                self.fling = Fling::start(ctx, self.velocity);
             }
         } else if let Some(to) = self.target {
             self.offset += (to - self.offset) * (dt * 14.0).min(1.0);
@@ -184,12 +186,11 @@ impl TabScroll {
                 self.target = None;
             }
             ctx.request_repaint();
-        } else if self.velocity.abs() > 5.0 {
-            self.offset += self.velocity * dt;
-            self.velocity *= (-dt * 4.0).exp();
-            ctx.request_repaint();
-        } else {
-            self.velocity = 0.0;
+        } else if let Some(fling) = &mut self.fling {
+            self.offset += fling.step(ctx, dt);
+            if fling.done() {
+                self.fling = None;
+            }
         }
         if !down {
             self.reordering = false;
@@ -197,7 +198,7 @@ impl TabScroll {
         let clamped = self.offset.clamp(0.0, max);
         if clamped != self.offset {
             self.offset = clamped;
-            self.velocity = 0.0;
+            self.fling = None;
         }
         self.offset
     }
@@ -287,7 +288,7 @@ impl App {
         let n = self.tabs.len();
         let width = avail / SCROLL_TABS_ACROSS;
         let max = (width * (n as f32 + held) - avail).max(0.0);
-        let active = (!self.home_active && self.active < n).then(|| (self.active, self.tabs[self.active].uid));
+        let active = self.tabs.shown_tab().map(|i| (i, self.tabs[i].uid));
         let offset = self.chrome.strip.scroll.advance(ui.ctx(), width, avail, max, n, active);
         let across = (n as f32 + held).clamp(1.0, SCROLL_TABS_ACROSS);
         let track = Rect::from_min_size(
@@ -307,7 +308,11 @@ impl App {
         let ctx = ui.ctx().clone();
         paint::tab_track(ui.painter(), track, self.cfg.background, self.cfg.background_opacity);
         let shown = visible.min(self.tabs.len());
-        let target = if self.home_active { Some(-1.0) } else { (self.active < shown).then_some(self.active as f32) };
+        let target = match self.tabs.shown() {
+            Some(Shown::Home) => Some(-1.0),
+            Some(Shown::Tab(i)) => (i < shown).then_some(i as f32),
+            None => None,
+        };
         // While the active tab closes, the pill's path is the close animation's: be at the
         // new tab already when it hands back.
         let folding = self.chrome.strip.tab_ghosts.iter().any(|g| g.drawn.active);
@@ -372,7 +377,7 @@ impl App {
         let scroll = slots.clip.is_some();
         if scroll && resp.drag_started_by(PointerButton::Primary) {
             let now = ctx.input(|i| i.time);
-            let held = ctx.input(|i| i.pointer.press_start_time()).is_some_and(|t| now - t >= LONG_PRESS);
+            let held = ctx.input(|i| i.pointer.press_start_time()).is_some_and(|t| now - t >= HOLD);
             self.chrome.strip.scroll.reordering = held;
             self.chrome.strip.scroll.swiping = !held;
         }
@@ -383,9 +388,7 @@ impl App {
         {
             let target = slots.slot_at(pos);
             if target != i {
-                let tab = self.tabs.remove(i);
-                self.tabs.insert(target, tab);
-                self.show_tab(target);
+                self.tabs.move_tab(i, target);
                 ctx.request_repaint();
                 return true;
             }
@@ -394,7 +397,7 @@ impl App {
             self.show_tab(i);
         }
         self.chrome.strip.tab_hits.push((uid, slots.clip.map_or(r, |c| r.intersect(c))));
-        let active = i == self.active && !self.home_active;
+        let active = self.tabs.shown_tab() == Some(i);
         let hovered = resp.hovered();
         if !active && hovered {
             painter.rect_filled(r.shrink(1.0), 8, TAB_HOVER);
@@ -535,7 +538,7 @@ impl App {
             .root
             .iter()
             .filter(|&id| !self.is_sticky(id))
-            .any(|id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agent_tracker.wants_you(id))
+            .any(|id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agents.tracker.wants_you(id))
     }
 
     pub(super) fn new_tab_button(&mut self, ui: &Ui, rect: Rect, cy: f32, theme: &Theme) {
@@ -559,7 +562,7 @@ pub(super) const ATTENTION_PULSE: f64 = 1.6;
 fn paint_attention(ctx: &egui::Context, painter: &egui::Painter, center: Pos2, color: Color32, theme: &Theme, animate: bool) {
     let mut radius = 4.0;
     if animate {
-        let phase = (ctx.input(|i| i.time) % ATTENTION_PULSE / ATTENTION_PULSE) as f32;
+        let phase = glide::cycle_phase(ctx.input(|i| i.time), ATTENTION_PULSE);
         painter.circle_filled(center, radius + 5.0 * phase, color.gamma_multiply(0.4 * (1.0 - phase)));
         radius += 0.6 * (phase * std::f32::consts::TAU).sin();
         // ~30 fps is plenty for a slow pulse, and only while a dot is showing.

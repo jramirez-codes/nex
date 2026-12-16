@@ -26,7 +26,9 @@ src/
 │                     the single-writer lock
 ├── app/              the application: state and frame loop (mod.rs; `App` keeps its state
 │                     in groups, each in the module that owns it: `InputState` in input/,
-│                     `Chrome` in chrome/, `LaunchState` in launch.rs), plus
+│                     `Chrome` in chrome/, `LaunchState` in launch.rs, `FrameLayout` in
+│                     workspace/draw.rs, `Animations` in animation/, `AgentsState` in
+│                     workspace/agents/tracking.rs), plus
 │   ├── actions.rs        the actions and carrying them out
 │   ├── reload.rs         live config reload
 │   ├── restore.rs        saving the window into a session and restoring one at launch
@@ -39,8 +41,9 @@ src/
 │   ├── chrome/           title bar and tab strip, mobile sidebar, window edges and drops
 │   ├── workspace/        tabs, splits, opening and closing panes, the pane store (panes.rs),
 │   │                     the binary split tree + directional focus (layout.rs),
-│   │                     drawing panes, pane drag, sticky panes, keeping Agents panes up
-│   │                     to date, and Back to the previous tab (history.rs)
+│   │                     drawing panes, pane drag, sticky panes, Back to the previous tab
+│   │                     (history.rs), and agents/ (tracking.rs: which agents run where;
+│   │                     mod.rs: opening Agents panes and tabs, jumping to an agent)
 │   ├── animation/        pane motion, tab close, tab-switch transitions, sticky glide,
 │   │                     agent panes' titles rolling over (title_roll.rs), a held header's
 │   │                     long title scrolling sideways to be read (title_scroll.rs)

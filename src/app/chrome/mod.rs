@@ -60,6 +60,16 @@ impl Default for Chrome {
 }
 
 impl App {
+    /// Show `text` in a toast for a moment, replacing any toast up.
+    pub(in crate::app) fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.chrome.toast = Some(Toast::new(ctx, text.into()));
+    }
+
+    /// Show `text` in a toast that stays up longer (for errors and what needs reading).
+    pub(in crate::app) fn toast_long(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.chrome.toast = Some(Toast::long(ctx, text.into()));
+    }
+
     /// The name on the Files / Agents tab: with `files` (it is a file explorer), the folder
     /// the focused pane is in (`~` if there is none to name), else "Agents".
     fn home_label(&self, files: bool) -> Cow<'static, str> {

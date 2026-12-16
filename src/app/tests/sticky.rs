@@ -22,7 +22,7 @@ impl TestApp {
 
     /// Every tab (terminal tabs, then Files) holds `id`.
     fn everywhere(&self, id: PaneId) -> bool {
-        self.app.tabs.iter().chain(self.app.home_tab.iter()).all(|t| t.contains(id))
+        self.app.tabs.all().all(|t| t.contains(id))
     }
 
     /// A tab split in two with its right pane pinned; returns `(left, sticky)`.
@@ -210,7 +210,7 @@ impl TestApp {
     fn rect_of(&self, id: PaneId) -> Rect {
         let tab = self.app.cur_tab().unwrap();
         let mut rects = Vec::new();
-        tab.root.layout(self.app.content_area, crate::app::PANE_GAP, &mut rects, &mut Vec::new());
+        tab.root.layout(self.app.frame.content_area, crate::app::PANE_GAP, &mut rects, &mut Vec::new());
         rects.into_iter().find(|(p, _)| *p == id).map(|(_, r)| r).expect("in the shown tab")
     }
 }
@@ -227,7 +227,7 @@ fn several_panes_pin_at_once_and_each_joins_every_tab_in_its_place() {
     // the middle one roughly (it is placed by its share of the window, around the new pane).
     s.act(Action::GotoTab(1));
     let (m1, r1) = (s.rect_of(middle), s.rect_of(right));
-    assert!(m1.max.x <= r1.min.x + 1.0 && m1.min.x > s.app.content_area.center().x - 100.0, "middle {m1:?} right {r1:?}");
+    assert!(m1.max.x <= r1.min.x + 1.0 && m1.min.x > s.app.frame.content_area.center().x - 100.0, "middle {m1:?} right {r1:?}");
     assert!((r1.width() - r0.width()).abs() < 10.0 && (m1.width() - m0.width()).abs() < 100.0, "{m0:?} {r0:?} / {m1:?} {r1:?}");
     // One terminal each, however many tabs list them.
     let terms: Vec<PaneId> = s.app.panes.ids(PaneKind::Terminal).collect();
@@ -288,14 +288,14 @@ fn every_pinned_card_glides_on_a_tab_switch() {
     let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::GotoTab(0));
-    let mut glides: Vec<PaneId> = s.app.sticky_glide.keys().copied().collect();
+    let mut glides: Vec<PaneId> = s.app.anim.sticky_glide.keys().copied().collect();
     glides.sort();
     let mut want = vec![middle, right];
     want.sort();
     assert_eq!(glides, want);
     // Unpinned, its glide goes.
     s.act(Action::ToggleSticky(middle));
-    assert_eq!(s.app.sticky_glide.keys().copied().collect::<Vec<_>>(), vec![right]);
+    assert_eq!(s.app.anim.sticky_glide.keys().copied().collect::<Vec<_>>(), vec![right]);
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn the_shortcut_pins_and_unpins_the_focused_pane() {
 
 /// The Agents panes in the Agents tab.
 fn agents_in_home(s: &TestApp) -> Vec<PaneId> {
-    let home = s.app.home_tab.as_ref().expect("the Agents tab is open");
+    let home = s.app.tabs.home().expect("the Agents tab is open");
     home.root.panes().into_iter().filter(|id| s.app.panes.agents(*id).is_some()).collect()
 }
 
@@ -414,7 +414,7 @@ fn the_agents_tab_opens_on_a_pinned_agents_pane_without_adding_another() {
     assert_eq!(s.app.sticky, vec![pinned]);
 
     s.act(Action::ToggleAgentsTab);
-    assert!(s.app.home_active);
+    assert!(s.app.tabs.home_shown());
     assert_eq!(agents_in_home(&s), vec![pinned]);
     assert_eq!(s.app.panes.ids(PaneKind::Agents).count(), 1, "no second Agents pane was made");
 }
@@ -424,7 +424,7 @@ fn the_agents_tab_opens_on_a_new_agents_pane_when_none_is_pinned() {
     let (mut s, _, sticky) = TestApp::pinned();
     assert!(s.app.panes.agents(sticky).is_none(), "a terminal is pinned");
     s.act(Action::ToggleAgentsTab);
-    assert!(s.app.home_active);
+    assert!(s.app.tabs.home_shown());
     let made = agents_in_home(&s);
     assert_eq!(made.len(), 1);
     assert!(s.everywhere(sticky), "the pinned terminal joins it");

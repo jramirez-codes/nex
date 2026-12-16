@@ -81,7 +81,7 @@ impl App {
         // one outside every pane (between panes, or outside the window) does nothing, rather
         // than copying files somewhere nobody pointed at.
         let target = match pos {
-            Some(p) => self.card_rects.iter().find(|(_, r)| r.contains(p)).map(|&(id, _)| id),
+            Some(p) => self.frame.card_rects.iter().find(|(_, r)| r.contains(p)).map(|&(id, _)| id),
             None => self.focused_pane(),
         };
         let Some(id) = target else { return };
@@ -103,7 +103,7 @@ impl App {
 
     /// The terminal pane whose card is under `pos`, with the card's rect.
     fn terminal_card_at(&self, pos: egui::Pos2) -> Option<(PaneId, Rect)> {
-        self.card_rects.iter().find(|(id, r)| r.contains(pos) && self.panes.is_terminal(*id)).copied()
+        self.frame.card_rects.iter().find(|(id, r)| r.contains(pos) && self.panes.is_terminal(*id)).copied()
     }
 
     /// Type shell-quoted paths into a terminal, as if pasted.

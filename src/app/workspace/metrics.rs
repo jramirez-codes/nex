@@ -45,10 +45,10 @@ impl App {
     pub(in crate::app) fn set_zoom_font(&mut self, ctx: &egui::Context, zoom: Option<(PaneId, f32)>) {
         self.input.zoom_font = zoom.map(|(id, scale)| (id, ((self.pane_font(id) * scale * 2.0).round() / 2.0).clamp(FONT_MIN, FONT_MAX)));
         if let Some((_, size)) = self.input.zoom_font
-            && !self.metrics.contains_key(&size.to_bits())
+            && !self.frame.metrics.contains_key(&size.to_bits())
         {
             let m = self.compute_metrics(ctx, size);
-            self.metrics.insert(size.to_bits(), m);
+            self.frame.metrics.insert(size.to_bits(), m);
         }
     }
 
@@ -76,7 +76,7 @@ impl App {
 
     /// Metrics for `font_size`, from this frame's cache when available.
     pub(in crate::app) fn metrics_for(&self, ctx: &egui::Context, font_size: f32) -> CellMetrics {
-        match self.metrics.get(&font_size.to_bits()) {
+        match self.frame.metrics.get(&font_size.to_bits()) {
             Some(m) => *m,
             None => self.compute_metrics(ctx, font_size),
         }
@@ -85,7 +85,7 @@ impl App {
     /// Cell metrics of pane `id` (filled by `update_metrics` each frame).
     pub(in crate::app) fn pane_metrics(&self, id: PaneId) -> CellMetrics {
         let size = self.render_font(id);
-        self.metrics.get(&size.to_bits()).or_else(|| self.metrics.get(&self.cfg.font_size.to_bits())).copied().unwrap_or(CellMetrics {
+        self.frame.metrics.get(&size.to_bits()).or_else(|| self.frame.metrics.get(&self.cfg.font_size.to_bits())).copied().unwrap_or(CellMetrics {
             width: 8.0,
             height: 17.0,
             baseline_offset: 0.0,
@@ -99,11 +99,11 @@ impl App {
         let mut sizes: Vec<f32> = self.pane_fonts.values().copied().collect();
         sizes.push(self.cfg.font_size);
         sizes.extend(self.input.zoom_font.map(|(_, s)| s));
-        self.metrics.clear();
+        self.frame.metrics.clear();
         for s in sizes {
-            if !self.metrics.contains_key(&s.to_bits()) {
+            if !self.frame.metrics.contains_key(&s.to_bits()) {
                 let m = self.compute_metrics(ctx, s);
-                self.metrics.insert(s.to_bits(), m);
+                self.frame.metrics.insert(s.to_bits(), m);
             }
         }
     }

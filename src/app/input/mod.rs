@@ -5,7 +5,7 @@
 pub(super) mod keyboard;
 pub(super) mod keymap;
 pub(super) mod mouse;
-pub(super) mod press;
+pub(crate) mod press;
 pub(super) mod swipe;
 pub(super) mod zoom;
 

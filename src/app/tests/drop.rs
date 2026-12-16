@@ -27,10 +27,10 @@ impl TestApp {
         self.frame_with(input);
     }
     fn card(&self, id: PaneId) -> Rect {
-        self.app.card_rects.iter().find(|(p, _)| *p == id).expect("pane not shown").1
+        self.app.frame.card_rects.iter().find(|(p, _)| *p == id).expect("pane not shown").1
     }
     fn explorer(&self) -> PaneId {
-        *self.app.card_rects.iter().map(|(id, _)| id).find(|id| self.app.panes.explorer(**id).is_some()).unwrap()
+        *self.app.frame.card_rects.iter().map(|(id, _)| id).find(|id| self.app.panes.explorer(**id).is_some()).unwrap()
     }
     /// Long-press a file in explorer `ex`, drag it onto `target` and lift; was it dropped there?
     fn touch_drop(&mut self, ex: PaneId, target: PaneId, dir: &Path) -> bool {

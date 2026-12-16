@@ -5,6 +5,7 @@
 //! [`FrameKey`] changes, the lists a frame needs are kept between frames ([`DrawBuffers`]), and
 //! the next frame is scheduled for the cursor's blink only while something is blinking.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use egui::emath::TSTransform;
@@ -14,7 +15,8 @@ use egui_glass::Material;
 
 use crate::app::workspace::layout::Divider;
 use crate::pane::{Axis, PaneId, PaneKind};
-use crate::render::{self, FrameKey, PaintOptions};
+use crate::render::glyphs::GlyphCache;
+use crate::render::{self, CellMetrics, FrameKey, PaintOptions};
 use crate::terminal::GridSize;
 use crate::terminal::search::Search;
 use crate::ui::backdrop::Backdrop;
@@ -61,6 +63,40 @@ pub(super) struct PaneView {
     scale_content: bool,
 }
 
+/// Where this frame put things, and what it measured them with: kept between frames for
+/// hit-testing, focus moves and new panes' sizes. Kept by `App` as `frame`.
+pub(in crate::app) struct FrameLayout {
+    /// Cell metrics for every font size in use this frame, keyed by `f32::to_bits`.
+    pub(in crate::app) metrics: HashMap<u32, CellMetrics>,
+    /// Terminal (content) rects from the current frame, used for mouse hit-testing.
+    pub(in crate::app) term_rects: Vec<(PaneId, Rect)>,
+    /// Card rects (including header), used for directional focus.
+    pub(in crate::app) card_rects: Vec<(PaneId, Rect)>,
+    /// The lists drawing the panes fills each frame, kept for their allocations.
+    pub(in crate::app) draw_bufs: DrawBuffers,
+    /// Where the layout put the focused pane's card this frame, and how it looked (the
+    /// connect handoff lands there).
+    pub(in crate::app) focused_card: Option<crate::app::animation::handoff::FocusedCard>,
+    /// Area available for panes in the current window (used to size new terminals).
+    pub(in crate::app) content_area: Rect,
+    /// Where each character's bitmap is in egui's font atlas (shared by all panes).
+    pub(in crate::app) glyphs: GlyphCache,
+}
+
+impl Default for FrameLayout {
+    fn default() -> Self {
+        FrameLayout {
+            metrics: HashMap::new(),
+            term_rects: Vec::new(),
+            card_rects: Vec::new(),
+            draw_bufs: Default::default(),
+            focused_card: None,
+            content_area: Rect::NOTHING,
+            glyphs: GlyphCache::default(),
+        }
+    }
+}
+
 /// The lists `panes_area` fills each frame. They stay on `App` between frames, like
 /// `term_rects`, so a frame reuses their allocations instead of making new ones.
 #[derive(Default)]
@@ -91,18 +127,18 @@ fn next_blink(now: f64) -> Duration {
 
 impl App {
     pub(in crate::app) fn panes_area(&mut self, ui: &mut Ui, area: Rect, theme: &Theme) {
-        let mut bufs = std::mem::take(&mut self.draw_bufs);
+        let mut bufs = std::mem::take(&mut self.frame.draw_bufs);
         self.panes_area_with(ui, area, theme, &mut bufs);
-        self.draw_bufs = bufs;
+        self.frame.draw_bufs = bufs;
         let panes = &self.panes;
-        self.title_rolls.retain(|id| panes.get(id).is_some());
+        self.anim.title_rolls.retain(|id| panes.get(id).is_some());
     }
 
     /// [`Self::panes_area`], with the frame's lists in `bufs`.
     fn panes_area_with(&mut self, ui: &mut Ui, area: Rect, theme: &Theme, bufs: &mut DrawBuffers) {
-        self.term_rects.clear();
-        self.card_rects.clear();
-        self.focused_card = None;
+        self.frame.term_rects.clear();
+        self.frame.card_rects.clear();
+        self.frame.focused_card = None;
         let ctx = ui.ctx().clone();
         let headers = self.cfg.pane_headers.then(|| self.header_height());
         let ppp = ctx.pixels_per_point();
@@ -112,13 +148,13 @@ impl App {
         // A newly shown tab takes over from the last one (`tab-animation`).
         let shown = Shown {
             uid: tab_uid,
-            pos: if self.home_active { -1 } else { self.active as isize },
+            pos: if self.tabs.home_shown() { -1 } else { self.tabs.active() as isize },
             area,
             origin: self.drop_origin(tab_uid, area),
             vertical: self.cfg.sidebar(),
             style: self.cfg.tab_animation,
         };
-        let sheet = self.switch.begin(ui, &shown);
+        let sheet = self.anim.switch.begin(ui, &shown);
         bufs.clear();
         let DrawBuffers { rects, dividers, views, lifted } = bufs;
         match self.cur_tab() {
@@ -180,7 +216,7 @@ impl App {
         };
         // Where the connect screen's card lands (`animation/handoff.rs`): the layout's rect,
         // not where the card is drawn mid-animation.
-        self.focused_card = views.iter().find(|v| v.focused).map(|v| FocusedCard {
+        self.frame.focused_card = views.iter().find(|v| v.focused).map(|v| FocusedCard {
             rect: v.target,
             ring: if v.multi { v.focus } else { 0.0 },
             focus: glass_focus(v),
@@ -191,12 +227,12 @@ impl App {
         for pane in views.iter() {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
-        self.switch.end(ui, sheet);
+        self.anim.switch.end(ui, sheet);
         // A pinned pane not drawn this frame (the tab is zoomed on another) appears in place
         // next time instead of gliding from a stale spot.
-        self.sticky_glide.retain(|id, _| pinned.iter().any(|v| v.id == *id));
+        self.anim.sticky_glide.retain(|id, _| pinned.iter().any(|v| v.id == *id));
         for mut pane in pinned {
-            let (card, gliding) = self.sticky_glide.entry(pane.id).or_default().frame(&ctx, tab_uid, pane.card);
+            let (card, gliding) = self.anim.sticky_glide.entry(pane.id).or_default().frame(&ctx, tab_uid, pane.card);
             pane.card = card;
             pane.scale_content |= gliding;
             blinks |= self.draw_pane(ui, &pane, theme, blink_on);
@@ -220,7 +256,7 @@ impl App {
     fn draw_pane(&mut self, ui: &mut Ui, pane: &PaneView, theme: &Theme, blink_on: bool) -> bool {
         let Some(kind) = self.pane_kind(pane.id) else { return false };
         let blinks = self.draw_content(ui, kind, pane, theme, blink_on);
-        self.card_rects.push((pane.id, pane.target));
+        self.frame.card_rects.push((pane.id, pane.target));
         blinks
     }
 
@@ -245,13 +281,13 @@ impl App {
         let Some(kind) = self.pane_kind(id) else { return };
         self.draw_content(ui, kind, &pane, theme, blink_on);
         // It takes no part in this tab's mouse hit-testing.
-        self.term_rects.retain(|(p, _)| *p != id);
+        self.frame.term_rects.retain(|(p, _)| *p != id);
     }
 
     /// Where tab `uid` is in the strip (its tab, or the Files label), brought onto the
     /// nearest edge of the pane area: where the ink drops when it is shown.
     fn drop_origin(&self, uid: u64, area: Rect) -> Pos2 {
-        let at = if self.home_active { self.chrome.strip.files_rect } else { self.chrome.strip.tab_rects.get(&uid).map(|d| d.rect) };
+        let at = if self.tabs.home_shown() { self.chrome.strip.files_rect } else { self.chrome.strip.tab_rects.get(&uid).map(|d| d.rect) };
         at.map_or(area.center_top(), |r| area.clamp(r.center()))
     }
 
@@ -388,9 +424,9 @@ impl App {
             bg_alpha: opts.bg_alpha,
             search: search.map(|s| (s.results_generation(), s.index)),
             link: link.cloned(),
-            glyph_epoch: self.glyphs.epoch(),
+            glyph_epoch: self.frame.glyphs.epoch(),
         };
-        let (glyphs, cfg) = (&mut self.glyphs, &self.cfg);
+        let (glyphs, cfg) = (&mut self.frame.glyphs, &self.cfg);
         let shapes = t.frame_shapes(key, |snap| render::terminal_shapes(painter, term_rect, snap, glyphs, cfg, m, opts));
         // Mid-animation the content rides along with the card's corner, clipped to the card;
         // while zooming it scales with the card too.
@@ -420,7 +456,7 @@ impl App {
         if offset > 0 {
             scrollback_badge(painter, pane.card, content_top, offset, theme);
         }
-        self.term_rects.push((id, term_rect));
+        self.frame.term_rects.push((id, term_rect));
         cursor_blinks || caret_blinks
     }
 
@@ -480,12 +516,12 @@ impl App {
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let viewing = app.viewing(id);
             if let Some(a) = app.panes.agents_mut(id) {
-                let shown_tab = (!app.home_active).then_some(app.active);
+                let shown_tab = app.tabs.shown_tab();
                 let args = crate::agents::PaintArgs {
                     pane: id,
                     focused,
                     c: theme,
-                    agents: app.agent_tracker.agents(),
+                    agents: app.agents.tracker.agents(),
                     notes: &app.ssh.agent_notes,
                     shown_tab,
                     viewing: &viewing,
@@ -648,10 +684,10 @@ mod tests {
     fn frames_reuse_the_pane_lists() {
         let mut s = TestApp::new(Config::default(), Vec2::new(1000.0, 800.0));
         frame(&mut s, 0.0, true);
-        let lists = |app: &App| (app.draw_bufs.rects.as_ptr(), app.draw_bufs.views.as_ptr());
+        let lists = |app: &App| (app.frame.draw_bufs.rects.as_ptr(), app.frame.draw_bufs.views.as_ptr());
         let first = lists(&s.app);
-        assert_eq!(s.app.draw_bufs.rects.len(), 1, "the one pane's rect, kept after the frame");
-        assert_eq!(s.app.draw_bufs.views.len(), 1);
+        assert_eq!(s.app.frame.draw_bufs.rects.len(), 1, "the one pane's rect, kept after the frame");
+        assert_eq!(s.app.frame.draw_bufs.views.len(), 1);
         for i in 1..10 {
             frame(&mut s, f64::from(i) * 0.05, true);
             assert_eq!(lists(&s.app), first, "frame {i} allocated new lists");

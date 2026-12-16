@@ -9,6 +9,7 @@ pub(super) mod upload;
 
 /// What nex is doing with the ssh hosts panes connect to: uploads, the shared mic, watched
 /// agents, and the connection-sharing and agent dialogs. Kept by `App` as `ssh`.
+#[derive(Default)]
 pub(in crate::app) struct SshState {
     /// Files on their way to an `ssh` pane's remote host.
     pub(in crate::app) uploads: upload::Uploads,
