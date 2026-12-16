@@ -26,6 +26,8 @@
 //! - **Touch:** sway keeps a finger's drag on the window it started in, so this window passes
 //!   it on to the nex under the finger itself (see `relay`).
 //!
+//! `connection.rs`: the Wayland connection and its thread's loop (`Early`, `Dnd::connect`).
+//! `drag_out.rs`: dragging files out of this window: the data source and the drag icon.
 //! `wayland.rs`: the compositor's events: the `Dispatch` impls that feed `State`.
 
 // Before the `mod` lines, so that child modules see it.
@@ -33,34 +35,36 @@ macro_rules! trace {
     ($($t:tt)*) => { log(format_args!($($t)*)) };
 }
 
+mod connection;
+mod drag_out;
 mod paste;
 mod relay;
 mod wayland;
 
-use std::io::{Read, Write};
-use std::os::fd::{AsFd, FromRawFd};
+use connection::{Early, read_until_closed};
+use drag_out::SourceData;
+
+use std::io::Read;
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::{DroppedFile, Event, HoveredFile, PointerButton, Pos2, RawInput, TouchDeviceId, TouchId, TouchPhase};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use wayland_client::backend::{Backend, ObjectId, WaylandError};
-use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_pointer::WlPointer;
 use wayland_client::protocol::wl_seat::WlSeat;
-use wayland_client::protocol::wl_shm::{self, WlShm};
-use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::protocol::wl_touch::WlTouch;
-use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 
-use crate::platform::{ClipboardFiles, DragImage, dnd_log as log};
+use crate::platform::{ClipboardFiles, dnd_log as log};
 use crate::uri::{file_uri, parse_paths};
 
 const URI_LIST: &str = "text/uri-list";
@@ -88,125 +92,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The data device made by `prepare`, before eframe opened the window, waiting for `Dnd::new`.
 static EARLY: Mutex<Option<Early>> = Mutex::new(None);
-
-/// A connection with its data device made, its events queued until the thread starts.
-struct Early {
-    /// The `wl_display` it was made on, to check `Dnd::new` gets the same one.
-    display: usize,
-    conn: Connection,
-    queue: EventQueue<State>,
-    state: State,
-    manager: WlDataDeviceManager,
-    device: WlDataDevice,
-}
-
-impl Early {
-    fn connect(display: *mut std::ffi::c_void) -> Result<Self, String> {
-        // SAFETY: the pointer comes from winit's live event loop, which outlives the app (and
-        // so this connection and its thread, which only use it through libwayland).
-        let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
-        let mut queue: EventQueue<State> = conn.new_event_queue();
-        let qh = queue.handle();
-        let mut state = State {
-            // Replaced by the app's context before the thread starts.
-            ctx: egui::Context::default(),
-            conn: conn.clone(),
-            shared: Arc::new(Mutex::new(Shared::default())),
-            seat: None,
-            manager: None,
-            compositor: None,
-            shm: None,
-            pointer: None,
-            touch: None,
-            offer: None,
-            at: None,
-            layout: None,
-            relaying_to: None,
-        };
-        conn.display().get_registry(&qh, ());
-        queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
-        let (Some(seat), Some(manager)) = (state.seat.clone(), state.manager.clone()) else {
-            return Err("no seat or data device manager".into());
-        };
-        let device = manager.get_data_device(&seat, &qh, ());
-        conn.flush().map_err(|e| e.to_string())?;
-        trace!("data device made");
-        Ok(Self { display: display as usize, conn, queue, state, manager, device })
-    }
-}
-
-/// `blocking_dispatch` in a loop, that also wakes when `stop` is readable or closed, and then
-/// returns, leaving the socket alone. Returns too when the connection fails.
-fn dispatch_until_stopped(queue: &mut EventQueue<State>, state: &mut State, stop: &std::io::PipeReader) {
-    use std::os::fd::AsRawFd;
-    let would_block = |e: &WaylandError| matches!(e, WaylandError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock);
-    loop {
-        if queue.dispatch_pending(state).is_err() {
-            return;
-        }
-        match queue.flush() {
-            Err(e) if !would_block(&e) => return,
-            _ => {}
-        }
-        // `None`: events arrived for this queue meanwhile; dispatch them first.
-        let Some(guard) = queue.prepare_read() else { continue };
-        let mut fds = [
-            libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-        ];
-        // SAFETY: two valid pollfds for open fds.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
-        if ready < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue; // Dropping `guard` cancels the read.
-            }
-            return;
-        }
-        if fds[1].revents != 0 {
-            trace!("dispatch thread stopping");
-            return;
-        }
-        if fds[0].revents != 0 {
-            match guard.read() {
-                Err(e) if !would_block(&e) => return,
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Read `reader` to its end, giving up (`None`) after `timeout`.
-fn read_until_closed(mut reader: std::io::PipeReader, timeout: Duration) -> Option<Vec<u8>> {
-    use std::os::fd::AsRawFd;
-    let deadline = Instant::now() + timeout;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            trace!("paste: timed out");
-            return None;
-        }
-        let mut pfd = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd for an open fd.
-        let ready = unsafe { libc::poll(&mut pfd, 1, left.as_millis().clamp(1, i32::MAX as u128) as i32) };
-        if ready < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return None;
-        }
-        if ready == 0 {
-            continue;
-        }
-        match reader.read(&mut buf) {
-            Ok(0) => return Some(out),
-            Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-    }
-}
 
 /// What the background thread has seen, for the UI thread.
 #[derive(Default)]
@@ -309,58 +194,6 @@ impl Dnd {
         PASTE_KEY.store(true, Ordering::Relaxed);
     }
 
-    fn connect(ctx: egui::Context, display: *mut std::ffi::c_void, surface: *mut std::ffi::c_void) -> Result<Self, String> {
-        let early = lock(&EARLY).take().filter(|e| e.display == display as usize);
-        let Early { conn, mut queue, mut state, manager, device, .. } = match early {
-            Some(e) => e,
-            None => {
-                trace!("no data device made before the window: making one now");
-                Early::connect(display)?
-            }
-        };
-        // SAFETY: the pointer comes from the live winit window, which outlives the app (and
-        // so this struct and its thread, which only use it through libwayland).
-        let surface_id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }.map_err(|e| e.to_string())?;
-        let surface = WlSurface::from_id(&conn, surface_id).map_err(|e| e.to_string())?;
-        let qh = queue.handle();
-        let shared = state.shared.clone();
-        let _relay = relay::listen(shared.clone(), ctx.clone());
-        state.ctx = ctx;
-        let (compositor, shm) = (state.compositor.clone(), state.shm.clone());
-        conn.flush().map_err(|e| e.to_string())?;
-
-        let (stop_rx, stop) = std::io::pipe().map_err(|e| e.to_string())?;
-        let (done, stopped) = std::sync::mpsc::channel::<()>();
-        std::thread::Builder::new()
-            .name("nex-wl-dnd".into())
-            .spawn(move || {
-                dispatch_until_stopped(&mut queue, &mut state, &stop_rx);
-                // Let go of the connection's objects while the display is still there.
-                drop((queue, state));
-                drop(done);
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            conn,
-            qh,
-            manager,
-            device,
-            surface,
-            compositor,
-            shm,
-            shared,
-            hovering: false,
-            _relay,
-            handed_off: None,
-            touch_down: None,
-            drop_moves: false,
-            pastes: paste::Queue::default(),
-            pasted_files: None,
-            stop: Some(stop),
-            stopped,
-        })
-    }
-
     /// Ask the app holding the clipboard for its contents: its text, and its copied files and
     /// image too if `files` says the paste would use them (it's only asked when the clipboard
     /// offers either). Doesn't wait for them: `Pipes::read` does, on a worker thread. The
@@ -397,80 +230,6 @@ impl Dnd {
     /// them, so this never waits. `None` on any other frame.
     pub fn clipboard_files(&mut self) -> Option<ClipboardFiles> {
         self.pasted_files.take()
-    }
-
-    /// Hand `paths` to the compositor as a drag out of this window, continuing the press that
-    /// is dragging them now (at `at`, in egui points), showing `image` under the pointer.
-    /// Returns false if there's no press to continue.
-    pub fn start_drag(&mut self, paths: &[PathBuf], at: Pos2, image: Option<DragImage>) -> bool {
-        let Some(serial) = lock(&self.shared).press_serial else {
-            trace!("start_drag: no press serial yet");
-            return false;
-        };
-        trace!("start_drag: {} path(s), serial {serial}", paths.len());
-        let data = SourceData {
-            uri_list: paths.iter().map(|p| file_uri(p) + "\r\n").collect(),
-            text: paths.iter().map(|p| crate::platform::shell_quote(p)).collect::<Vec<_>>().join(" "),
-            icon: Mutex::new(None),
-        };
-        let source = self.manager.create_data_source(&self.qh, data);
-        source.offer(URI_LIST.into());
-        source.offer(TEXT.into());
-        if source.version() >= 3 {
-            // The receiver picks: a file manager (or another nex) moves the files by default.
-            source.set_actions(DndAction::Copy | DndAction::Move);
-        }
-        let icon = image.and_then(|img| self.icon_surface(&img).map(|i| (i, img.hotspot)));
-        self.device.start_drag(Some(&source), &self.surface, icon.as_ref().map(|(i, _)| &i.surface), serial);
-        if let Some((icon, [hx, hy])) = icon {
-            // The icon's top-left starts at the pointer: move it so the pointer is where the
-            // file was grabbed.
-            if icon.surface.version() >= 5 {
-                icon.surface.offset(-hx, -hy);
-                icon.surface.attach(Some(&icon.buffer), 0, 0);
-            } else {
-                icon.surface.attach(Some(&icon.buffer), -hx, -hy);
-            }
-            icon.surface.damage(0, 0, i32::MAX, i32::MAX);
-            icon.surface.commit();
-            // Kept until the drag ends (see the source's events).
-            match source.data::<SourceData>() {
-                Some(data) => *lock(&data.icon) = Some(icon),
-                // Not a source of ours (it always is): nothing would destroy the icon later.
-                None => icon.destroy(),
-            }
-        }
-        self.handed_off = Some(at);
-        self.conn.flush().is_ok()
-    }
-
-    /// A surface showing `img`, for a drag icon.
-    fn icon_surface(&self, img: &DragImage) -> Option<DragIcon> {
-        let (compositor, shm) = (self.compositor.as_ref()?, self.shm.as_ref()?);
-        let [w, h] = img.size;
-        if w == 0 || h == 0 {
-            return None;
-        }
-        // ARGB8888 is premultiplied, little-endian: B, G, R, A in memory.
-        let bytes: Vec<u8> = img.pixels.iter().flat_map(|&[r, g, b, a]| [b, g, r, a]).collect();
-        // SAFETY: plain syscall; the name is a valid C string and the fd is checked.
-        let fd = unsafe { libc::memfd_create(c"nex-drag-icon".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            trace!("drag icon: memfd_create failed");
-            return None;
-        }
-        // SAFETY: `fd` was just created and is owned by nothing else.
-        let mut file = std::fs::File::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
-        file.write_all(&bytes).ok()?;
-        let len = i32::try_from(bytes.len()).ok()?;
-        let pool = shm.create_pool(file.as_fd(), len, &self.qh, ());
-        let buffer = pool.create_buffer(0, w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888, &self.qh, ());
-        let surface = compositor.create_surface(&self.qh, ());
-        if surface.version() >= 3 {
-            surface.set_buffer_scale(img.scale.max(1));
-        }
-        trace!("drag icon: {w}x{h} px, scale {}, hotspot {:?}", img.scale, img.hotspot);
-        Some(DragIcon { surface, buffer, pool })
     }
 
     /// Files from another window were dropped on this one: bring it to the front (keyboard
@@ -560,29 +319,6 @@ impl Dnd {
             raw.events.push(Event::PointerGone);
         }
         self.hovering = hover.is_some();
-    }
-}
-
-/// What a drag out of this window offers.
-struct SourceData {
-    uri_list: String,
-    text: String,
-    /// The icon following the pointer, destroyed when the drag ends.
-    icon: Mutex<Option<DragIcon>>,
-}
-
-/// The surface (and its memory) showing a drag's icon.
-struct DragIcon {
-    surface: WlSurface,
-    buffer: WlBuffer,
-    pool: WlShmPool,
-}
-
-impl DragIcon {
-    fn destroy(self) {
-        self.surface.destroy();
-        self.buffer.destroy();
-        self.pool.destroy();
     }
 }
 
