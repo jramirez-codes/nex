@@ -4,7 +4,8 @@
 //! panes), `animation/` (motion and tab switches), `ssh/` (remote hosts). `actions` is what
 //! the user can ask for, shared by input and chrome; `launch` is what the command line hands
 //! the first panes. `App`'s state is grouped the same way (`InputState`, `Chrome`,
-//! `LaunchState`, `Timers`).
+//! `LaunchState`, `Timers`, `FrameLayout`, `Animations`, `AgentsState`, `SshState`,
+//! `SessionState`, `TabSet`).
 
 mod actions;
 mod animation;
@@ -32,8 +33,6 @@ use crate::config::{self, Config};
 use crate::file_explorer;
 use crate::git_diff;
 use crate::pane::PaneId;
-use crate::render::CellMetrics;
-use crate::render::glyphs::GlyphCache;
 use crate::terminal::Terminal;
 use crate::ui::backdrop::Backdrop;
 use crate::ui::theme::{Theme, white_alpha};
@@ -41,7 +40,6 @@ use crate::ui::toast;
 use crate::ui::widgets::is_maximized;
 
 use actions::Action;
-use animation::tab_switch::TabSwitch;
 use input::keymap::{Binding, keybindings};
 use workspace::header::HeaderMetrics;
 use workspace::panes::{Pane, PaneRequest, Panes};
@@ -73,8 +71,6 @@ pub struct App {
     next_id: PaneId,
     /// Per-pane font size overrides (zoom is per pane); panes not listed use the config size.
     pane_fonts: HashMap<PaneId, f32>,
-    /// Cell metrics for every font size in use this frame, keyed by `f32::to_bits`.
-    metrics: HashMap<u32, CellMetrics>,
     pending: Vec<Action>,
     /// Pointer, touch, zoom and search state (see `input/`).
     input: input::InputState,
@@ -83,35 +79,17 @@ pub struct App {
     /// What the command line and connect screen hand to the first panes (see `launch.rs`).
     launch: launch::LaunchState,
     timers: Timers,
-    /// Terminal (content) rects from the current frame, used for mouse hit-testing.
-    term_rects: Vec<(PaneId, Rect)>,
-    /// Card rects (including header), used for directional focus.
-    card_rects: Vec<(PaneId, Rect)>,
-    /// The lists drawing the panes fills each frame, kept for their allocations.
-    draw_bufs: workspace::draw::DrawBuffers,
-    /// Where the layout put the focused pane's card this frame, and how it looked (the
-    /// connect handoff lands there).
-    focused_card: Option<animation::handoff::FocusedCard>,
-    /// The connect screen handing over to the panes, while it plays (`animation/handoff.rs`).
-    handoff: Option<animation::handoff::Handoff>,
+    /// Where this frame put things and what it measured them with (see `workspace/draw.rs`).
+    frame: workspace::draw::FrameLayout,
+    /// Motion across panes and tabs (see `animation/`).
+    anim: animation::Animations,
+    /// Every running agent, and who hears about it (see `workspace/agents/tracking.rs`).
+    agents: workspace::agents::tracking::AgentsState,
     /// Whether the OS was last asked to blur behind the window (`platform::set_backdrop`);
     /// `None` before the first frame.
     backdrop_asked: Option<bool>,
     hostname: String,
     bindings: Vec<Binding>,
-    /// Area available for panes in the current window (used to size new terminals).
-    content_area: Rect,
-    /// Where each character's bitmap is in egui's font atlas (shared by all panes).
-    glyphs: GlyphCache,
-    /// The tab-switch transition (`tab-animation`): the old tab's panes giving way to the new.
-    switch: TabSwitch,
-    /// Every agent running in a pane and what it's doing, as of the last process poll; what
-    /// Agents panes and the title bar's Agents label show.
-    agent_tracker: agents::model::Tracker,
-    /// The files of agents in this machine's panes, read off the UI thread (see `track_agents`).
-    local_reads: workspace::agents::tracking::LocalReads,
-    /// Which agent changes get a system notification (`system-notifications`).
-    agent_notifier: agents::notify::Notifier,
     /// The tabs shown before this one, for Back (see `workspace/history.rs`).
     history: workspace::history::TabHistory,
     /// The system Back key goes back a tab (`platform::SYSTEM_BACK`; tests turn it on).
@@ -120,12 +98,6 @@ pub struct App {
     /// tab to tab, a leaf in every tab's split tree (each tab keeps its own place and size
     /// for it). See `workspace/sticky.rs`.
     sticky: Vec<PaneId>,
-    /// Each pinned card gliding from where the last tab had it to where this one does.
-    sticky_glide: HashMap<PaneId, animation::sticky_glide::StickyGlide>,
-    /// Agent panes' header titles rolling over when they change (`animation/title_roll.rs`).
-    title_rolls: animation::title_roll::TitleRolls,
-    /// A header's long title scrolling sideways while it's held (`animation/title_scroll.rs`).
-    title_scroll: animation::title_scroll::TitleScroll,
     /// Drag and drop with other windows, where the platform needs nex to do it (Wayland).
     dnd: Option<crate::platform::Dnd>,
     /// Uploads, the shared mic, watched agents and their dialogs (see `ssh/`).
@@ -135,9 +107,6 @@ pub struct App {
     /// The host every pane works on, where this window is a thin client (Android,
     /// `--remote`), and the connect screen shown until a pane is open (see `connect.rs`).
     connect: connect::Connect,
-    /// The pane showing each sub-agent opened from the Agents pane, by its card's key (see
-    /// `workspace/agents.rs`).
-    sub_views: std::collections::HashMap<crate::agents::model::AgentKey, crate::pane::PaneId>,
     /// The folder on the host the next pane opened there starts in, when it isn't the
     /// focused pane's (a Files pane's "Open Terminal Here").
     next_remote_cwd: Option<String>,
@@ -193,7 +162,6 @@ impl App {
             tabs: Default::default(),
             next_id: 1,
             pane_fonts: HashMap::new(),
-            metrics: HashMap::new(),
             pending: Vec::new(),
             input: input::InputState::default(),
             chrome: chrome::Chrome::default(),
@@ -204,49 +172,19 @@ impl App {
                 config_mtime: config::modified(),
                 config_warnings_due: true,
             },
-            term_rects: Vec::new(),
-            card_rects: Vec::new(),
-            draw_bufs: Default::default(),
-            focused_card: None,
+            frame: Default::default(),
+            anim: Default::default(),
+            agents: workspace::agents::tracking::AgentsState::new(ctx.clone()),
             backdrop_asked: None,
-            handoff: None,
             hostname,
             bindings: keybindings(),
-            content_area: Rect::NOTHING,
-            glyphs: GlyphCache::default(),
-            switch: TabSwitch::default(),
-            agent_tracker: agents::model::Tracker::default(),
-            local_reads: workspace::agents::tracking::LocalReads::new(ctx.clone()),
-            agent_notifier: agents::notify::Notifier::default(),
             history: Default::default(),
             system_back: crate::platform::SYSTEM_BACK,
             sticky: Vec::new(),
-            sticky_glide: Default::default(),
-            title_rolls: Default::default(),
-            title_scroll: Default::default(),
             dnd: crate::platform::Dnd::new(cc),
-            ssh: ssh::SshState {
-                uploads: Default::default(),
-                sharing_prompt: None,
-                sharing_declined: false,
-                pending_pane: None,
-                mics: ssh::mic::Mics::default(),
-                remote_hosts: ssh::hosts::Hosts::default(),
-                agent_prompt: None,
-                agent_notes: Vec::new(),
-            },
-            session: restore::SessionState {
-                restore_at_start: session,
-                save_session,
-                _session_lock: session_lock,
-                had_tabs: false,
-                closed_by_user: false,
-                session_suspended: false,
-                last_user_input: None,
-                saved_session: None,
-            },
+            ssh: ssh::SshState::default(),
+            session: restore::SessionState::new(session, save_session, session_lock),
             connect: connect::Connect::new(remote_window, remote_arg.as_deref()),
-            sub_views: std::collections::HashMap::new(),
             next_remote_cwd: None,
         }
     }
@@ -373,9 +311,9 @@ impl eframe::App for App {
         self.remember_terminal_focus();
 
         self.clear_seen_attention(ctx);
-        self.glyphs.begin_frame(ctx);
+        self.frame.glyphs.begin_frame(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.draw_window(ui));
-        self.glyphs.end_frame(ctx);
+        self.frame.glyphs.end_frame(ctx);
         self.paint_handoff(ctx);
 
         self.handle_pinch(ctx);
@@ -437,7 +375,7 @@ impl App {
             {
                 let start = ctx.input(|i| i.time);
                 let drawn = drawn.clone();
-                self.handoff = Some(animation::handoff::Handoff { start, drawn, sidebar: self.cfg.sidebar(), painted: 0 });
+                self.anim.handoff = Some(animation::handoff::Handoff { start, drawn, sidebar: self.cfg.sidebar(), painted: 0 });
             }
             if !self.tabs.is_empty() {
                 self.show_tab(0);
@@ -464,8 +402,8 @@ impl App {
         }
         let Some(id) = self.focused_pane() else { return };
         let rects = match target {
-            chrome::keyboard_button::Target::Terminal => &self.term_rects,
-            chrome::keyboard_button::Target::Agents => &self.card_rects,
+            chrome::keyboard_button::Target::Terminal => &self.frame.term_rects,
+            chrome::keyboard_button::Target::Agents => &self.frame.card_rects,
         };
         let Some(&(_, rect)) = rects.iter().find(|(p, _)| *p == id) else { return };
         let cursor_rect = Rect::from_min_size(rect.left_bottom() - Vec2::new(0.0, 2.0), Vec2::new(1.0, 2.0));
@@ -480,7 +418,7 @@ impl App {
         } else {
             Pos2::new(full.left() + PANE_GAP, full.top() + TITLEBAR_HEIGHT)
         };
-        self.content_area = Rect::from_min_max(min, Pos2::new(full.right() - PANE_GAP, full.bottom() - PANE_GAP));
+        self.frame.content_area = Rect::from_min_max(min, Pos2::new(full.right() - PANE_GAP, full.bottom() - PANE_GAP));
     }
 
     /// Height of a pane's header (taller with the sidebar tab bar).
@@ -530,10 +468,10 @@ impl App {
         if let Some(t) = seen.and_then(|id| self.panes.terminal_mut(id)) {
             t.attention = false;
         }
-        self.agent_tracker.mark_seen(seen, std::time::Instant::now());
+        self.agents.tracker.mark_seen(seen, std::time::Instant::now());
         // An agent finished or wants input while nex is in the background: flag it in the
         // dock/taskbar, as a bell does.
-        if self.agent_tracker.take_alerted() && !window_focused {
+        if self.agents.tracker.take_alerted() && !window_focused {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         self.send_agent_notifications(window_focused, seen);
@@ -544,18 +482,18 @@ impl App {
     /// notifier starts over, so turning it on doesn't send what was already so.
     fn send_agent_notifications(&mut self, focused: bool, pane: Option<PaneId>) {
         if !self.cfg.system_notifications {
-            self.agent_notifier = agents::notify::Notifier::default();
+            self.agents.notifier = agents::notify::Notifier::default();
             return;
         }
         // What's so the first time it sees the list isn't news: wait until the agents' files
         // have been read, or an agent already asking you something would read as idle first
         // and then seem to start asking.
-        if !self.agent_notifier.started() && !self.local_reads.caught_up() {
+        if !self.agents.notifier.started() && !self.agents.local_reads.caught_up() {
             return;
         }
         let looking = agents::notify::Looking { focused, agents_tab: self.tabs.home_shown() && !self.home_is_files(), pane };
-        let list = self.agent_tracker.agents();
-        for note in self.agent_notifier.update(list, list.generation(), looking) {
+        let list = self.agents.tracker.agents();
+        for note in self.agents.notifier.update(list, list.generation(), looking) {
             crate::platform::notify(&note.title, &note.body);
         }
     }
@@ -612,7 +550,7 @@ impl App {
     /// up to a second; the same goes for the local agents' files once their job answers.
     fn poll_background(&mut self) {
         if self.timers.last_proc_poll.elapsed() <= PROCESS_POLL_INTERVAL {
-            let answered = self.local_reads.take_answer();
+            let answered = self.agents.local_reads.take_answer();
             if self.ssh.remote_hosts.take_heard() {
                 self.track_agents();
             } else if answered {
@@ -681,7 +619,7 @@ impl App {
             let titlebar = Rect::from_min_size(full.min, Vec2::new(full.width(), TITLEBAR_HEIGHT));
             self.titlebar(ui, titlebar, &theme);
         }
-        let area = self.content_area;
+        let area = self.frame.content_area;
         self.panes_area(ui, area, &theme);
         self.file_drops(&ctx, &theme);
         file_explorer::paint_drag_ghost(&ctx, &theme);

@@ -310,7 +310,7 @@ impl App {
     }
 
     pub(in crate::app) fn new_tab(&mut self, ctx: &egui::Context, cwd: Option<PathBuf>, command: Option<Vec<String>>) {
-        if let Some(id) = self.spawn_pane(ctx, cwd, command, self.content_area, None) {
+        if let Some(id) = self.spawn_pane(ctx, cwd, command, self.frame.content_area, None) {
             let tab = self.with_sticky(Tab::new(id, id));
             let i = self.tabs.push(tab);
             self.show_tab(i);
@@ -422,7 +422,8 @@ impl App {
 
     /// Where a pane split off `target` will land: the half of its card on the new side.
     fn split_card(&self, target: PaneId, axis: Axis) -> Rect {
-        self.card_rects
+        self.frame
+            .card_rects
             .iter()
             .find(|(id, _)| *id == target)
             .map(|&(_, r)| match axis {
@@ -484,7 +485,7 @@ impl App {
         let tab = &self.tabs[dst];
         let target = tab.focused;
         let mut rects = Vec::new();
-        tab.root.layout(self.content_area, PANE_GAP, &mut rects, &mut Vec::new());
+        tab.root.layout(self.frame.content_area, PANE_GAP, &mut rects, &mut Vec::new());
         let tall = rects.iter().find(|(id, _)| *id == target).is_some_and(|(_, r)| r.height() > r.width());
         let dir = if tall { Direction::Down } else { Direction::Right };
         self.transfer(ctx, pane, src, dst, |root| root.insert(target, dir, pane));

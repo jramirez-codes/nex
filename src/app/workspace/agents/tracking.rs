@@ -9,14 +9,34 @@ use std::time::Instant;
 use nex_host::clis::Cli;
 use nex_host::proto::{Claude, SubAgent};
 
-use crate::agents::local;
 use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, Team, remote_key, sub_key};
+use crate::agents::{self, local};
 use crate::jobs::Job;
 use crate::pane::{PaneId, PaneKind};
 use crate::remote::SshTarget;
 use crate::ui::icons;
 
 use crate::app::App;
+
+/// Every agent running in a pane or on a watched host, what it's doing, and who hears about
+/// it. Kept by `App` as `agents`.
+pub(in crate::app) struct AgentsState {
+    /// Every agent running in a pane and what it's doing, as of the last process poll; what
+    /// Agents panes and the title bar's Agents label show.
+    pub(in crate::app) tracker: agents::model::Tracker,
+    /// The files of agents in this machine's panes, read off the UI thread (see `track_agents`).
+    pub(in crate::app) local_reads: LocalReads,
+    /// Which agent changes get a system notification (`system-notifications`).
+    pub(in crate::app) notifier: agents::notify::Notifier,
+    /// The pane showing each sub-agent opened from the Agents pane, by its card's key.
+    pub(in crate::app) sub_views: HashMap<AgentKey, PaneId>,
+}
+
+impl AgentsState {
+    pub(in crate::app) fn new(wake: egui::Context) -> Self {
+        AgentsState { tracker: Default::default(), local_reads: LocalReads::new(wake), notifier: Default::default(), sub_views: HashMap::new() }
+    }
+}
 
 /// What [`App::scan_panes`] found in this machine's panes.
 #[derive(Default)]
@@ -104,7 +124,7 @@ impl App {
     /// read on a background job, asked for again here.
     pub(in crate::app) fn track_agents(&mut self) {
         let wanted = self.update_agents();
-        self.local_reads.request(wanted);
+        self.agents.local_reads.request(wanted);
     }
 
     /// Track the agents again with the local files' answer that just came in, without asking
@@ -116,21 +136,21 @@ impl App {
     /// Update what every agent is doing from the local files' last answer, and return the
     /// local agents whose files to read (none while nothing shows or wants them).
     fn update_agents(&mut self) -> Vec<(u32, Cli, Option<PathBuf>)> {
-        self.local_reads.take_answer();
+        self.agents.local_reads.take_answer();
         if !self.panes.has(PaneKind::Agents) && !self.shows_agents_label() && !self.cfg.system_notifications {
             return Vec::new();
         }
         let now = Instant::now();
         // A sub-agent's tab that was closed shows nothing any more.
         let panes = &self.panes;
-        self.sub_views.retain(|_, p| panes.is_terminal(*p));
+        self.agents.sub_views.retain(|_, p| panes.is_terminal(*p));
         let LocalScan { mut probes, hosts, showing, wanted } = self.scan_panes();
         self.ssh.remote_hosts.sync(&hosts, self.connect.host.as_ref(), self.cfg.ssh_agents);
         self.offer_shim(&hosts);
         self.offer_sharing(&hosts);
         self.ssh.agent_notes = self.host_notes();
         probes.extend(self.remote_probes(&showing, now));
-        self.agent_tracker.update(probes, now);
+        self.agents.tracker.update(probes, now);
         wanted
     }
 
@@ -165,7 +185,7 @@ impl App {
                 let Some(kind) = AgentKind::detect(&t.process, argv) else { continue };
                 let Some(cli) = kind.cli() else { continue };
                 scan.wanted.push((pid, cli, t.cwd.clone()));
-                let read = self.local_reads.get(pid, cli);
+                let read = self.agents.local_reads.get(pid, cli);
                 let session = read.and_then(|r| r.session.clone()).unwrap_or_default();
                 let subagents = read.map_or(&[][..], |r| &r.subagents);
                 let title = t.title();
@@ -243,7 +263,7 @@ impl App {
     /// on an ssh host, attached to from that pane), as its card says: its tab gets the
     /// pipeline's tile.
     pub(in crate::app) fn pane_pipeline(&self, id: PaneId) -> Option<Status> {
-        let tracker = &self.agent_tracker;
+        let tracker = &self.agents.tracker;
         tracker.agents().iter().filter(|a| a.kind == AgentKind::Pipeline && a.shown_pane() == Some(id)).find_map(|a| tracker.pipeline_status(a.pane))
     }
 
@@ -260,7 +280,7 @@ impl App {
         subs.iter()
             .map(|sa| {
                 let key = sub_key(lead.pane, &sa.id);
-                let pane = self.sub_views.get(&key).copied().filter(|p| self.panes.is_terminal(*p));
+                let pane = self.agents.sub_views.get(&key).copied().filter(|p| self.panes.is_terminal(*p));
                 let tab = pane.and_then(|p| self.tabs.iter().position(|t| t.contains(p)));
                 Probe {
                     pane: key,

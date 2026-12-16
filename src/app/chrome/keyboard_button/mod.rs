@@ -211,7 +211,7 @@ impl App {
             self.chrome.keyboard_button.talk = None;
         }
         // It waits for the connect handoff to finish, then fades in as usual.
-        let shown = target.is_some() && self.handoff.is_none();
+        let shown = target.is_some() && self.anim.handoff.is_none();
         let fade = if animations(ctx) {
             ctx.animate_bool_with_time(Id::new("keyboard-button"), shown, FADE_TIME)
         } else if shown {
@@ -227,7 +227,7 @@ impl App {
             kb.talk = None;
             return;
         };
-        let rect = button_rect(self.content_area);
+        let rect = button_rect(self.frame.content_area);
         self.chrome.keyboard_button.rect = Some(rect);
         claim_presses(ctx, rect);
         let now = ctx.input(|i| i.time);

@@ -207,7 +207,7 @@ fn frame_around(window: Rect, card: Rect, radius: f32, color: Color32) -> Vec<Sh
 impl App {
     /// Paint the handoff over everything drawn this frame, or end it.
     pub(in crate::app) fn paint_handoff(&mut self, ctx: &egui::Context) {
-        let Some(h) = &mut self.handoff else { return };
+        let Some(h) = &mut self.anim.handoff else { return };
         let now = ctx.input(|i| i.time);
         // The clock starts with the overlay's second frame: the first one is drawn along with
         // the workspace's first, which is slow (panes spawn, glyphs are rasterized), and would
@@ -221,7 +221,7 @@ impl App {
         let elapsed = h.elapsed(now);
         if elapsed >= END || !crate::ui::glide::animations(ctx) {
             self.chrome.strip.dog_wake = Some(h.dog_wake());
-            self.handoff = None;
+            self.anim.handoff = None;
             ctx.request_repaint();
             return;
         }
@@ -235,7 +235,7 @@ impl App {
         let painter = ctx.layer_painter(layer);
         let from = h.drawn.card;
         // Until the workspace has laid out a pane, the card stays where it was.
-        let (target, ring, focus, label) = match &self.focused_card {
+        let (target, ring, focus, label) = match &self.frame.focused_card {
             Some(f) => (f.rect, f.ring, f.focus, f.label.as_ref()),
             None => (from, 1.0, 1.0, None),
         };

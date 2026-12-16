@@ -91,7 +91,7 @@ impl App {
             // A finger holding the header to read its title doesn't pick the pane up as it
             // slides (see `header_title_text`).
             if handle.drag_started_by(PointerButton::Primary)
-                && !self.title_scroll.held(id)
+                && !self.anim.title_scroll.held(id)
                 && let Some(at) = ui.input(|i| i.pointer.press_origin()).or(handle.interact_pointer_pos())
             {
                 self.start_pane_drag(id, at, pane.target);
@@ -238,8 +238,8 @@ impl App {
     ) {
         let id = pane.id;
         // Borrowed from the pane, so read here, once the buttons are done changing things.
-        let mut rolls = std::mem::take(&mut self.title_rolls);
-        let mut scroll = std::mem::take(&mut self.title_scroll);
+        let mut rolls = std::mem::take(&mut self.anim.title_rolls);
+        let mut scroll = std::mem::take(&mut self.anim.title_scroll);
         let (title, process) = self.pane_label(id);
         let (mark, text) = icons::title_mark(process, &title);
         icons::header_glyph(painter, header_glyph_rect(header), process, mark, title_color);
@@ -280,18 +280,18 @@ impl App {
         }
         // The connect handoff draws the same label on its card as it lands here: a copy it
         // keeps, made only while it plays.
-        if self.handoff.is_some() && self.focused_card.as_ref().is_some_and(|f| pane.focused && f.rect == pane.target) {
+        if self.anim.handoff.is_some() && self.frame.focused_card.as_ref().is_some_and(|f| pane.focused && f.rect == pane.target) {
             let (process, title) = (process.to_string(), title.into_owned());
             self.capture_handoff_label(header, process, title, title_color, right, font);
         }
-        self.title_rolls = rolls;
-        self.title_scroll = scroll;
+        self.anim.title_rolls = rolls;
+        self.anim.title_scroll = scroll;
     }
 
     /// Keeps a copy of the header's label on the focused card, for the connect handoff.
     fn capture_handoff_label(&mut self, header: Rect, process: String, title: String, color: Color32, right: f32, font: f32) {
         let label = HeaderLabel { process, title, color, right_inset: header.right() - right, font };
-        if let Some(f) = self.focused_card.as_mut() {
+        if let Some(f) = self.frame.focused_card.as_mut() {
             f.label = Some(label);
         }
     }

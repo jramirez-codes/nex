@@ -65,11 +65,11 @@ impl App {
     /// Where pane `id` sits in `tab`: the edge of the pane area it runs along and its share.
     fn place_in(&self, tab: &Tab, id: PaneId) -> (Direction, f32) {
         let mut rects = Vec::new();
-        tab.root.layout(self.content_area, PANE_GAP, &mut rects, &mut Vec::new());
+        tab.root.layout(self.frame.content_area, PANE_GAP, &mut rects, &mut Vec::new());
         rects
             .iter()
             .find(|(p, _)| *p == id)
-            .and_then(|&(_, r)| layout::edge_placement(r, self.content_area, self.sticky_stacks()))
+            .and_then(|&(_, r)| layout::edge_placement(r, self.frame.content_area, self.sticky_stacks()))
             .unwrap_or_else(|| self.default_place())
     }
 
@@ -100,7 +100,7 @@ impl App {
         }
         // Tabs that had only it (there shouldn't be any: see `prune_sticky_tabs`).
         self.drop_tabs(&lone);
-        self.sticky_glide.remove(&id);
+        self.anim.sticky_glide.remove(&id);
     }
 
     /// No tab holds only pinned panes: such a tab (its last other pane closed or moved away)
@@ -121,7 +121,7 @@ impl App {
         }
         let keep = self.cur_tab().map(|t| t.uid);
         self.sticky.clear();
-        self.sticky_glide.clear();
+        self.anim.sticky_glide.clear();
         self.drop_tabs(&lone.into_iter().filter(|&u| Some(u) != keep).collect::<Vec<_>>());
     }
 
@@ -142,7 +142,7 @@ impl App {
         let shapes = self.panes.terminal_mut(id).map(|t| t.take_shapes()).unwrap_or_default();
         self.forget_pane(id);
         self.sticky.retain(|&p| p != id);
-        self.sticky_glide.remove(&id);
+        self.anim.sticky_glide.remove(&id);
         let shown = self.cur_tab().map(|t| t.uid);
         let mut lone = Vec::new();
         let mut shapes = Some(shapes);
@@ -165,7 +165,7 @@ impl App {
     /// After closing tab panes: the pinned panes outlive a tab, unless no tab is left.
     pub(in crate::app) fn forget_sticky_if_alone(&mut self) {
         if self.tabs.is_empty() && self.tabs.home().is_none() {
-            self.sticky_glide.clear();
+            self.anim.sticky_glide.clear();
             for id in std::mem::take(&mut self.sticky) {
                 self.forget_pane(id);
             }

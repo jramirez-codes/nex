@@ -111,7 +111,7 @@ impl App {
             self.focus_pane(p);
             return;
         }
-        let Some(agent) = self.agent_tracker.agents().iter().find(|a| a.pane == key) else { return };
+        let Some(agent) = self.agents.tracker.agents().iter().find(|a| a.pane == key) else { return };
         if let Source::Sub { lead, id, .. } = agent.source.clone() {
             return self.open_sub_agent(ctx, key, lead, &id);
         }
@@ -137,13 +137,13 @@ impl App {
     /// following it, else open one, like a pipeline stage's: a terminal tab, closing which
     /// only closes the view. Should none open, its agent's pane is shown instead.
     fn open_sub_agent(&mut self, ctx: &egui::Context, key: AgentKey, lead: AgentKey, id: &str) {
-        if let Some(&p) = self.sub_views.get(&key)
+        if let Some(&p) = self.agents.sub_views.get(&key)
             && self.panes.is_terminal(p)
         {
             self.focus_pane(p);
             return;
         }
-        let Some(lead_agent) = self.agent_tracker.agents().iter().find(|a| a.pane == lead).cloned() else { return };
+        let Some(lead_agent) = self.agents.tracker.agents().iter().find(|a| a.pane == lead).cloned() else { return };
         let before = self.focused_pane();
         let opened_tabs = self.tabs.len();
         match &lead_agent.source {
@@ -165,7 +165,7 @@ impl App {
         match opened {
             Some(p) => {
                 // Titled with its task: the follower sets the terminal's title to it.
-                self.sub_views.insert(key, p);
+                self.agents.sub_views.insert(key, p);
                 self.track_agents();
             }
             // No pane could be started: its agent's, rather than nothing.
@@ -186,7 +186,7 @@ impl App {
 
     /// `Delete` on card `key`, for an agent on an ssh host: ask before stopping it.
     pub(in crate::app) fn dismiss_agent(&mut self, key: AgentKey) {
-        let Some(agent) = self.agent_tracker.agents().iter().find(|a| a.pane == key) else { return };
+        let Some(agent) = self.agents.tracker.agents().iter().find(|a| a.pane == key) else { return };
         let Source::Remote { target, session, .. } = agent.source.clone() else { return };
         let what = format!("{} \u{00b7} {}", agent.kind.label(), agent.name);
         self.confirm_stop(target, session, what);
@@ -204,7 +204,7 @@ impl App {
             Some(_) => return None,
             None => (t.last_ssh_target()?.host().to_string(), t.remote_agent()?),
         };
-        let agent = self.agent_tracker.agents().iter().find(|a| a.pane == remote_key(&host, &session));
+        let agent = self.agents.tracker.agents().iter().find(|a| a.pane == remote_key(&host, &session));
         let what = agent.map_or("The agent", |a| a.kind.label());
         Some(format!("{what} keeps running on {host} \u{00b7} reopen it from Agents"))
     }

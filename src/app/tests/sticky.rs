@@ -210,7 +210,7 @@ impl TestApp {
     fn rect_of(&self, id: PaneId) -> Rect {
         let tab = self.app.cur_tab().unwrap();
         let mut rects = Vec::new();
-        tab.root.layout(self.app.content_area, crate::app::PANE_GAP, &mut rects, &mut Vec::new());
+        tab.root.layout(self.app.frame.content_area, crate::app::PANE_GAP, &mut rects, &mut Vec::new());
         rects.into_iter().find(|(p, _)| *p == id).map(|(_, r)| r).expect("in the shown tab")
     }
 }
@@ -227,7 +227,7 @@ fn several_panes_pin_at_once_and_each_joins_every_tab_in_its_place() {
     // the middle one roughly (it is placed by its share of the window, around the new pane).
     s.act(Action::GotoTab(1));
     let (m1, r1) = (s.rect_of(middle), s.rect_of(right));
-    assert!(m1.max.x <= r1.min.x + 1.0 && m1.min.x > s.app.content_area.center().x - 100.0, "middle {m1:?} right {r1:?}");
+    assert!(m1.max.x <= r1.min.x + 1.0 && m1.min.x > s.app.frame.content_area.center().x - 100.0, "middle {m1:?} right {r1:?}");
     assert!((r1.width() - r0.width()).abs() < 10.0 && (m1.width() - m0.width()).abs() < 100.0, "{m0:?} {r0:?} / {m1:?} {r1:?}");
     // One terminal each, however many tabs list them.
     let terms: Vec<PaneId> = s.app.panes.ids(PaneKind::Terminal).collect();
@@ -288,14 +288,14 @@ fn every_pinned_card_glides_on_a_tab_switch() {
     let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::GotoTab(0));
-    let mut glides: Vec<PaneId> = s.app.sticky_glide.keys().copied().collect();
+    let mut glides: Vec<PaneId> = s.app.anim.sticky_glide.keys().copied().collect();
     glides.sort();
     let mut want = vec![middle, right];
     want.sort();
     assert_eq!(glides, want);
     // Unpinned, its glide goes.
     s.act(Action::ToggleSticky(middle));
-    assert_eq!(s.app.sticky_glide.keys().copied().collect::<Vec<_>>(), vec![right]);
+    assert_eq!(s.app.anim.sticky_glide.keys().copied().collect::<Vec<_>>(), vec![right]);
 }
 
 #[test]

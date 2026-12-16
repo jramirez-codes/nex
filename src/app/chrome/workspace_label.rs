@@ -57,7 +57,7 @@ impl App {
         let (detail, detail_color) = if files {
             (self.hostname.clone(), theme.text_dim)
         } else {
-            let counts = self.agent_tracker.counts();
+            let counts = self.agents.tracker.counts();
             let color = if counts.needs_you > 0 {
                 theme.yellow
             } else if counts.done > 0 {
@@ -65,7 +65,7 @@ impl App {
             } else {
                 theme.text_dim
             };
-            (self.agent_tracker.headline().to_string(), color)
+            (self.agents.tracker.headline().to_string(), color)
         };
         paint::faded_text(painter, Pos2::new(x, cy - 7.0), &title, paint::bold(13.0), title_color, LABEL_WIDTH, 16.0);
         paint::faded_text(painter, Pos2::new(x, cy + 8.0), &detail, FontId::proportional(11.0), detail_color, LABEL_WIDTH, 16.0);
@@ -82,7 +82,7 @@ impl App {
     /// a smaller, quieter blue one while any is done and not yet looked at. It scales and fades
     /// in and out, and keeps showing what it last showed while it goes.
     pub(in crate::app) fn agents_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter, center: Pos2, count: bool, theme: &Theme) {
-        let shown = notify::badge(self.agent_tracker.counts(), self.tabs.home_shown());
+        let shown = notify::badge(self.agents.tracker.counts(), self.tabs.home_shown());
         if shown.is_some() {
             self.chrome.strip.badge = shown;
         }
@@ -127,7 +127,7 @@ impl App {
         self.chrome.strip.dog_rect = Some(r);
         // The connect handoff's dog is on its way here: it paints the dog until it ends, and
         // the tile carries on from the same point of the blep.
-        if let Some(h) = self.handoff.as_ref().filter(|h| h.elapsed(now) < crate::app::animation::handoff::END) {
+        if let Some(h) = self.anim.handoff.as_ref().filter(|h| h.elapsed(now) < crate::app::animation::handoff::END) {
             self.chrome.strip.dog_wake = Some(h.dog_wake());
             self.chrome.strip.dog_was_active = active;
             ctx.request_repaint();

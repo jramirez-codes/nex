@@ -95,7 +95,7 @@ fn a_tap_toggles_the_keyboard() {
     frame(&mut s, vec![]);
     assert!(frame(&mut s, vec![]), "a focused terminal asks for the keyboard");
     let rect = s.app.chrome.keyboard_button.rect.expect("the button is there with the keyboard up");
-    assert!(s.app.content_area.contains_rect(rect));
+    assert!(s.app.frame.content_area.contains_rect(rect));
 
     // A tap waits a moment (it could be the first of a double-tap), then puts it away.
     s.click(rect.center());
@@ -105,7 +105,7 @@ fn a_tap_toggles_the_keyboard() {
     assert!(s.app.chrome.keyboard_button.rect.is_some(), "the button stays to bring it back");
 
     // A tap on the terminal itself doesn't bring it back.
-    let term = s.app.term_rects[0].1;
+    let term = s.app.frame.term_rects[0].1;
     assert!(!tap_and_settle(&mut s, term.center()));
 
     let rect = s.app.chrome.keyboard_button.rect.unwrap();
@@ -364,7 +364,7 @@ fn armed_ctrl_turns_the_close_button_into_a_pin() {
     wait(&mut s, 0.1);
     let c = s.app.chrome.keyboard_button.rect.unwrap().center();
     let id = s.app.focused_pane().unwrap();
-    let card = s.app.card_rects.iter().find(|(p, _)| *p == id).unwrap().1;
+    let card = s.app.frame.card_rects.iter().find(|(p, _)| *p == id).unwrap().1;
     // The header's first button (the ×), right to left.
     let close = Pos2::new(card.right() - 22.0, card.top() + s.app.header_height() / 2.0 + 1.0);
 
@@ -416,7 +416,7 @@ fn a_tap_on_the_button_over_an_agents_card_is_the_buttons_not_the_cards() {
             team: Default::default(),
         })
         .collect();
-    s.app.agent_tracker.update(probes, now);
+    s.app.agents.tracker.update(probes, now);
     wait(&mut s, 0.5);
     let id = s.app.tabs.home().unwrap().root.iter().find(|p| s.app.panes.agents(*p).is_some()).unwrap();
     let rect = s.app.chrome.keyboard_button.rect.expect("the button is there");

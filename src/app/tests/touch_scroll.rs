@@ -12,7 +12,7 @@ use crate::pane::{PaneId, PaneKind};
 impl TestApp {
     /// The shown terminal and its content rect.
     pub(super) fn terminal(&self) -> (PaneId, Rect) {
-        *self.app.term_rects.first().expect("no terminal shown")
+        *self.app.frame.term_rects.first().expect("no terminal shown")
     }
     /// Fill terminal `id` with numbered lines, leaving plenty of scrollback.
     fn fill(&mut self, id: PaneId) {
@@ -256,7 +256,7 @@ impl TestApp {
 
     /// The body of the first pane shown that isn't a terminal.
     fn other_pane_body(&self) -> Rect {
-        let r = self.app.card_rects.iter().find(|(id, _)| !self.app.panes.is_terminal(*id)).expect("no other pane shown").1;
+        let r = self.app.frame.card_rects.iter().find(|(id, _)| !self.app.panes.is_terminal(*id)).expect("no other pane shown").1;
         Rect::from_min_max(Pos2::new(r.left(), r.top() + 60.0), r.max)
     }
 }
@@ -305,7 +305,7 @@ fn sideways_drag_on_a_pane_header_doesnt_switch_tabs() {
     let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 3);
     s.app.show_tab(1);
     s.frames(SETTLE);
-    let card = s.app.card_rects[0].1;
+    let card = s.app.frame.card_rects[0].1;
     let p = Pos2::new(card.center().x, card.top() + 10.0);
     s.swipe(p, p - Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);

@@ -119,7 +119,7 @@ impl App {
             }
             Action::Swap(dir) => {
                 if let Some(id) = focused
-                    && let Some(next) = layout::neighbor(&self.card_rects, id, dir)
+                    && let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir)
                 {
                     self.swap_panes(ctx, id, next);
                 }
@@ -202,7 +202,7 @@ impl App {
     /// Move focus to the pane next to the focused one, by on-screen position.
     fn focus_direction(&mut self, dir: Direction) {
         let Some(id) = self.focused_pane() else { return };
-        let Some(next) = layout::neighbor(&self.card_rects, id, dir) else { return };
+        let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir) else { return };
         if let Some(tab) = self.cur_tab_mut() {
             tab.focused = next;
         }

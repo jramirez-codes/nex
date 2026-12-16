@@ -538,7 +538,7 @@ impl App {
             .root
             .iter()
             .filter(|&id| !self.is_sticky(id))
-            .any(|id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agent_tracker.wants_you(id))
+            .any(|id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agents.tracker.wants_you(id))
     }
 
     pub(super) fn new_tab_button(&mut self, ui: &Ui, rect: Rect, cy: f32, theme: &Theme) {

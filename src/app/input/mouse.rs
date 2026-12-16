@@ -151,7 +151,7 @@ impl App {
 
     /// The terminal under `pos`, with its content rect.
     pub(in crate::app) fn terminal_at(&self, pos: Pos2) -> Option<(PaneId, Rect)> {
-        self.term_rects.iter().find(|(_, r)| r.contains(pos)).copied()
+        self.frame.term_rects.iter().find(|(_, r)| r.contains(pos)).copied()
     }
 
     /// A button press: open a Ctrl+clicked (Cmd+clicked on macOS) link, report it to the program, or start a selection.

@@ -96,7 +96,7 @@ impl App {
             return false;
         }
         let header = if self.cfg.pane_headers { self.header_height() } else { 0.0 };
-        self.card_rects.iter().any(|(_, r)| r.contains(pos) && pos.y >= r.top() + header)
+        self.frame.card_rects.iter().any(|(_, r)| r.contains(pos) && pos.y >= r.top() + header)
     }
 
     /// The tab beside the shown one: the next (`forward`) or the previous. The home tab comes

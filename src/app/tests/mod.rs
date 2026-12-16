@@ -216,7 +216,7 @@ impl TestApp {
 
     /// The terminals among the shown cards.
     pub(in crate::app) fn shown_terminals(&self) -> Vec<PaneId> {
-        self.app.card_rects.iter().map(|(id, _)| *id).filter(|id| self.app.panes.is_terminal(*id)).collect()
+        self.app.frame.card_rects.iter().map(|(id, _)| *id).filter(|id| self.app.panes.is_terminal(*id)).collect()
     }
 }
 
@@ -291,7 +291,7 @@ fn a_pass_reaches_the_app_without_running_a_frame() {
 #[test]
 fn touch_and_tap_reach_the_app_as_egui_winit_sends_them() {
     let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
-    let (id, rect) = s.app.term_rects[0];
+    let (id, rect) = s.app.frame.term_rects[0];
     s.tap(rect.center());
     assert_eq!(s.app.focused_pane(), Some(id));
     let mouse = Pos2::new(30.0, 40.0);

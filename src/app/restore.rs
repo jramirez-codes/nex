@@ -86,6 +86,26 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) saved_session: Option<String>,
 }
 
+impl SessionState {
+    /// `restore_at_start`, `save_session` and the lock as App::new got them; everything else starts off.
+    pub(in crate::app) fn new(
+        restore_at_start: Option<crate::session::Session>,
+        save_session: bool,
+        session_lock: Option<crate::session::Lock>,
+    ) -> Self {
+        SessionState {
+            restore_at_start,
+            save_session,
+            _session_lock: session_lock,
+            had_tabs: false,
+            closed_by_user: false,
+            session_suspended: false,
+            last_user_input: None,
+            saved_session: None,
+        }
+    }
+}
+
 impl App {
     /// The window as it is now, or `None` once every tab is closed.
     pub(in crate::app) fn snapshot_session(&self) -> Option<Session> {
@@ -149,7 +169,7 @@ impl App {
     /// focused pane fills the area), so shells draw their first prompt at the right width.
     /// `pins` maps the pinned panes opened so far by their saved numbers.
     fn restore_tab(&mut self, ctx: &egui::Context, t: &TabState, pins: &mut Vec<(u32, PaneId)>) -> Option<Tab> {
-        let area = self.content_area;
+        let area = self.frame.content_area;
         let mut cards = Vec::new();
         shape(&t.root, &mut 0).layout(area, PANE_GAP, &mut cards, &mut Vec::new());
         let leaves = t.root.leaves();
