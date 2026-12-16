@@ -106,7 +106,7 @@ impl App {
             let height = 14.0 * scale;
             let r = Rect::from_center_size(center, Vec2::new((galley.size().x + 7.0 * scale).max(height), height));
             if self.cfg.animations && t >= 1.0 {
-                let phase = (ctx.input(|i| i.time) % ATTENTION_PULSE / ATTENTION_PULSE) as f32;
+                let phase = glide::cycle_phase(ctx.input(|i| i.time), ATTENTION_PULSE);
                 painter.rect_filled(r.expand(5.0 * phase), 12, color.gamma_multiply(0.4 * (1.0 - phase)));
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }

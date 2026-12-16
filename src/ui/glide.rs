@@ -79,7 +79,6 @@ pub fn pulse(time: f64, hz: f32) -> f32 {
 
 /// How far through its current cycle of `period` seconds a repeating animation is at `time`:
 /// 0 at each start, rising to just under 1. The tab attention dot's ring.
-#[allow(dead_code)] // used by the titlebar / keyboard button once they move over
 pub fn cycle_phase(time: f64, period: f64) -> f32 {
     (time % period / period) as f32
 }

@@ -15,7 +15,7 @@ use crate::pane::PaneId;
 use crate::ui::glide::Glide;
 use crate::ui::theme::{HOVER, HOVER_STRONG, Theme, white_alpha};
 use crate::ui::widgets::{HoverShape, IconButton};
-use crate::ui::{glide, icons, paint};
+use crate::ui::{Fling, glide, icons, paint};
 
 use crate::app::App;
 use crate::app::actions::Action;
@@ -124,8 +124,11 @@ pub(in crate::app) struct TabScroll {
     pub(in crate::app) on: bool,
     /// How far the tabs are scrolled, in points from the first tab.
     pub(in crate::app) offset: f32,
-    /// Fling speed after a swipe, in points a second (positive scrolls toward later tabs).
+    /// The finger's speed while it swipes, in points a second (positive scrolls toward later
+    /// tabs): what the fling starts at.
     velocity: f32,
+    /// Scrolling on after a swipe (`ui::Fling`, as every list does).
+    fling: Option<Fling>,
     /// Easing toward this offset to bring the active tab into view.
     target: Option<f32>,
     /// A swipe is underway (the finger is down and moved off a tab).
@@ -140,7 +143,7 @@ pub(in crate::app) struct TabScroll {
 
 impl TabScroll {
     pub(in crate::app) fn new(on: bool) -> Self {
-        TabScroll { on, offset: 0.0, velocity: 0.0, target: None, swiping: false, reordering: false, revealed: None }
+        TabScroll { on, offset: 0.0, velocity: 0.0, fling: None, target: None, swiping: false, reordering: false, revealed: None }
     }
 
     /// Advances the scroll one frame, with slots `width` apart, `max` the furthest it goes
@@ -162,7 +165,7 @@ impl TabScroll {
                 None
             };
             if let Some(to) = to {
-                self.velocity = 0.0;
+                self.fling = None;
                 if animate { self.target = Some(to) } else { self.offset = to }
             }
         }
@@ -173,9 +176,7 @@ impl TabScroll {
                 self.target = None;
             } else {
                 self.swiping = false;
-                if !animate {
-                    self.velocity = 0.0;
-                }
+                self.fling = Fling::start(ctx, self.velocity);
             }
         } else if let Some(to) = self.target {
             self.offset += (to - self.offset) * (dt * 14.0).min(1.0);
@@ -184,12 +185,11 @@ impl TabScroll {
                 self.target = None;
             }
             ctx.request_repaint();
-        } else if self.velocity.abs() > 5.0 {
-            self.offset += self.velocity * dt;
-            self.velocity *= (-dt * 4.0).exp();
-            ctx.request_repaint();
-        } else {
-            self.velocity = 0.0;
+        } else if let Some(fling) = &mut self.fling {
+            self.offset += fling.step(ctx, dt);
+            if fling.done() {
+                self.fling = None;
+            }
         }
         if !down {
             self.reordering = false;
@@ -197,7 +197,7 @@ impl TabScroll {
         let clamped = self.offset.clamp(0.0, max);
         if clamped != self.offset {
             self.offset = clamped;
-            self.velocity = 0.0;
+            self.fling = None;
         }
         self.offset
     }
@@ -559,7 +559,7 @@ pub(super) const ATTENTION_PULSE: f64 = 1.6;
 fn paint_attention(ctx: &egui::Context, painter: &egui::Painter, center: Pos2, color: Color32, theme: &Theme, animate: bool) {
     let mut radius = 4.0;
     if animate {
-        let phase = (ctx.input(|i| i.time) % ATTENTION_PULSE / ATTENTION_PULSE) as f32;
+        let phase = glide::cycle_phase(ctx.input(|i| i.time), ATTENTION_PULSE);
         painter.circle_filled(center, radius + 5.0 * phase, color.gamma_multiply(0.4 * (1.0 - phase)));
         radius += 0.6 * (phase * std::f32::consts::TAU).sin();
         // ~30 fps is plenty for a slow pulse, and only while a dot is showing.
