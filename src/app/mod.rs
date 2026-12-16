@@ -109,7 +109,7 @@ pub struct App {
     /// Agents panes and the title bar's Agents label show.
     agent_tracker: agents::model::Tracker,
     /// The files of agents in this machine's panes, read off the UI thread (see `track_agents`).
-    local_reads: workspace::agents::LocalReads,
+    local_reads: workspace::agents::tracking::LocalReads,
     /// Which agent changes get a system notification (`system-notifications`).
     agent_notifier: agents::notify::Notifier,
     /// The tabs shown before this one, for Back (see `workspace/history.rs`).
@@ -216,7 +216,7 @@ impl App {
             glyphs: GlyphCache::default(),
             switch: TabSwitch::default(),
             agent_tracker: agents::model::Tracker::default(),
-            local_reads: workspace::agents::LocalReads::new(ctx.clone()),
+            local_reads: workspace::agents::tracking::LocalReads::new(ctx.clone()),
             agent_notifier: agents::notify::Notifier::default(),
             history: Default::default(),
             system_back: crate::platform::SYSTEM_BACK,
