@@ -64,7 +64,7 @@ impl TabSwitch {
     }
 
     /// Call after painting the panes: remember them (the next switch starts from them) and,
-    /// while a transition runs, restyle them.
+    /// while a transition runs, restyle them. Glass is left out of both (see [`is_glass`]).
     pub(in crate::app) fn end(&mut self, ui: &Ui, start: ShapeIdx) {
         let ctx = ui.ctx();
         let now = ctx.input(|i| i.time);
@@ -74,12 +74,26 @@ impl TabSwitch {
             let list = g.entry(ui.layer_id());
             let end = list.next_idx().0;
             self.last.clear();
-            self.last.extend(list.all_entries().skip(start.0).cloned());
+            self.last.extend(list.all_entries().skip(start.0).filter(|s| !is_glass(&s.shape)).cloned());
             if let Some(r) = &self.running {
+                for i in start.0..end {
+                    list.mutate_shape(ShapeIdx(i), |s| {
+                        if is_glass(&s.shape) {
+                            s.shape = Shape::Noop;
+                        }
+                    });
+                }
                 r.style_new(list, start.0..end, tess.as_mut(), now);
             }
         });
     }
+}
+
+/// Glass (the panes' Liquid Glass edges) is a paint callback, drawn where it was planned from
+/// what was under it that frame: it can't slide or fade with a sheet, nor be replayed later.
+/// Switches leave it out of both sheets; the new tab's comes back when the switch ends.
+fn is_glass(shape: &Shape) -> bool {
+    matches!(shape, Shape::Callback(_))
 }
 
 /// Which way a switch moves the content. By default it moves the way the pill does: a tab
@@ -184,5 +198,35 @@ mod tests {
         let shapes = frame(&ctx, &mut s, 1, 0, TabAnimation::Ink);
         assert!(s.running.is_none());
         assert!(matches!(shapes[0].shape, Shape::Rect(_)));
+    }
+
+    #[test]
+    fn glass_is_left_out_of_a_switch() {
+        let glass =
+            || Shape::Callback(egui::PaintCallback { rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)), callback: std::sync::Arc::new(()) });
+        let ctx = egui::Context::default();
+        let mut s = TabSwitch::default();
+        let mut frame = |uid: u64, pos: isize| {
+            let mut out = Vec::new();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 300.0));
+                    let tab = Shown { uid, pos, area, origin: Pos2::new(200.0, 0.0), vertical: false, style: TabAnimation::Glide };
+                    let start = s.begin(ui, &tab);
+                    ui.painter().rect_filled(area, 0.0, egui::Color32::WHITE);
+                    ui.painter().add(glass());
+                    s.end(ui, start);
+                    ctx.graphics(|g| out = g.get(ui.layer_id()).map(|l| l.all_entries().cloned().collect()).unwrap_or_default());
+                });
+            });
+            (out, s.last.clone(), s.running.is_some())
+        };
+        let (shapes, last, running) = frame(1, 0);
+        assert!(!running);
+        assert!(shapes.iter().any(|c| is_glass(&c.shape)), "glass draws when nothing moves");
+        assert!(!last.iter().any(|c| is_glass(&c.shape)), "the old sheet never replays glass");
+        let (shapes, _, running) = frame(2, 1);
+        assert!(running);
+        assert!(!shapes.iter().any(|c| is_glass(&c.shape)), "no glass while the sheets move: {shapes:?}");
     }
 }
