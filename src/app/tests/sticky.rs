@@ -8,39 +8,14 @@ use crate::app::tests::{DESKTOP, TestApp};
 use crate::app::workspace::layout::Node;
 use crate::pane::{Axis, PaneId, PaneKind};
 
-struct Sim {
-    s: TestApp,
+/// A window with config `cfg`, after its first frames.
+fn window(cfg: crate::config::Config) -> TestApp {
+    let mut s = TestApp::new(cfg, DESKTOP);
+    s.frames(3);
+    s
 }
 
-impl std::ops::Deref for Sim {
-    type Target = TestApp;
-    fn deref(&self) -> &TestApp {
-        &self.s
-    }
-}
-
-impl std::ops::DerefMut for Sim {
-    fn deref_mut(&mut self) -> &mut TestApp {
-        &mut self.s
-    }
-}
-
-impl Sim {
-    fn new() -> Self {
-        Self::with(crate::config::Config::default())
-    }
-
-    fn with(cfg: crate::config::Config) -> Self {
-        let mut s = Sim { s: TestApp::new(cfg, DESKTOP) };
-        s.frames(3);
-        s
-    }
-
-    fn act(&mut self, a: Action) {
-        self.app.pending.push(a);
-        self.frames(2);
-    }
-
+impl TestApp {
     fn focused(&self) -> PaneId {
         self.app.focused_pane().unwrap()
     }
@@ -52,7 +27,7 @@ impl Sim {
 
     /// A tab split in two with its right pane pinned; returns `(left, sticky)`.
     fn pinned() -> (Self, PaneId, PaneId) {
-        let mut s = Sim::new();
+        let mut s = window(crate::config::Config::default());
         let left = s.focused();
         s.act(Action::Split(Axis::Horizontal));
         let sticky = s.focused();
@@ -64,7 +39,7 @@ impl Sim {
 
 #[test]
 fn pinned_pane_joins_every_tab_on_its_side_with_its_own_size_in_each() {
-    let (mut s, _, sticky) = Sim::pinned();
+    let (mut s, _, sticky) = TestApp::pinned();
     s.act(Action::NewTab);
     s.act(Action::NewTab);
     s.act(Action::ToggleExplorer);
@@ -79,7 +54,7 @@ fn pinned_pane_joins_every_tab_on_its_side_with_its_own_size_in_each() {
     // Sizing it in one tab leaves the others alone.
     *s.app.tabs[1].root.ratio_mut(&[]).unwrap() = 0.8;
     s.act(Action::GotoTab(0));
-    let r = |s: &Sim, i: usize| match s.app.tabs[i].root {
+    let r = |s: &TestApp, i: usize| match s.app.tabs[i].root {
         Node::Split { ratio, .. } => ratio,
         _ => panic!("not split"),
     };
@@ -105,7 +80,7 @@ fn sticky_half(root: &Node, sticky: PaneId) -> (Axis, f32, bool) {
 /// where it goes), or with `split`, the second pane of a tab split that way. See
 /// [`sticky_half`].
 fn pinned_split(cfg: crate::config::Config, split: Option<Axis>) -> (Axis, f32, bool) {
-    let mut s = Sim::with(cfg);
+    let mut s = window(cfg);
     s.act(Action::NewTab);
     s.act(Action::GotoTab(0));
     if let Some(axis) = split {
@@ -140,7 +115,7 @@ fn a_pinned_pane_defaults_beside_on_desktop_and_above_on_mobile() {
 #[test]
 fn on_mobile_a_new_tab_has_the_pinned_pane_on_top() {
     use crate::config::{Config, TabBar};
-    let mut s = Sim::with(Config { tab_bar: TabBar::Sidebar, ..Config::default() });
+    let mut s = window(Config { tab_bar: TabBar::Sidebar, ..Config::default() });
     let sticky = s.focused();
     s.act(Action::NewTab);
     s.act(Action::GotoTab(0));
@@ -155,7 +130,7 @@ fn on_mobile_a_new_tab_has_the_pinned_pane_on_top() {
 
 #[test]
 fn a_tab_down_to_the_sticky_pane_closes_and_the_pane_lives_on() {
-    let (mut s, _, sticky) = Sim::pinned();
+    let (mut s, _, sticky) = TestApp::pinned();
     s.act(Action::NewTab);
     let other = s.app.tabs[1].root.panes().into_iter().find(|&id| id != sticky).unwrap();
     s.act(Action::ClosePane(other));
@@ -166,7 +141,7 @@ fn a_tab_down_to_the_sticky_pane_closes_and_the_pane_lives_on() {
 
 #[test]
 fn closing_the_sticky_pane_takes_it_out_of_every_tab() {
-    let (mut s, _, sticky) = Sim::pinned();
+    let (mut s, _, sticky) = TestApp::pinned();
     s.act(Action::NewTab);
     s.act(Action::ClosePane(sticky));
     assert!(s.app.sticky.is_empty());
@@ -177,7 +152,7 @@ fn closing_the_sticky_pane_takes_it_out_of_every_tab() {
 
 #[test]
 fn unpinning_keeps_it_in_the_shown_tab_only() {
-    let (mut s, _, sticky) = Sim::pinned();
+    let (mut s, _, sticky) = TestApp::pinned();
     s.act(Action::NewTab);
     s.act(Action::ToggleSticky(sticky));
     assert!(s.app.sticky.is_empty());
@@ -186,7 +161,7 @@ fn unpinning_keeps_it_in_the_shown_tab_only() {
 
 #[test]
 fn the_last_tab_down_to_it_keeps_it_as_a_plain_pane() {
-    let (mut s, left, sticky) = Sim::pinned();
+    let (mut s, left, sticky) = TestApp::pinned();
     s.act(Action::ClosePane(left));
     assert!(s.app.sticky.is_empty());
     assert_eq!(s.app.tabs.len(), 1);
@@ -195,10 +170,10 @@ fn the_last_tab_down_to_it_keeps_it_as_a_plain_pane() {
 
 #[test]
 fn it_survives_a_restart_as_one_pane() {
-    let (mut s, _, sticky) = Sim::pinned();
+    let (mut s, _, sticky) = TestApp::pinned();
     s.act(Action::NewTab);
     let snap = s.app.snapshot_session().unwrap();
-    let mut r = Sim { s: TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP) };
+    let mut r = TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP);
     r.frames(3);
     let [pinned] = r.app.sticky[..] else { panic!("one pinned pane, not {:?}", r.app.sticky) };
     assert_eq!(r.app.tabs.len(), 2);
@@ -208,10 +183,10 @@ fn it_survives_a_restart_as_one_pane() {
     let _ = sticky;
 }
 
-impl Sim {
+impl TestApp {
     /// `snap` opened in a fresh window.
     fn restored(snap: crate::session::Session) -> Self {
-        let mut r = Sim { s: TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP) };
+        let mut r = TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP);
         r.frames(3);
         r
     }
@@ -219,7 +194,7 @@ impl Sim {
     /// A tab of three panes side by side, its middle and right ones pinned; returns
     /// `(left, [middle, right])`.
     fn two_pinned() -> (Self, PaneId, [PaneId; 2]) {
-        let mut s = Sim::new();
+        let mut s = window(crate::config::Config::default());
         let left = s.focused();
         s.act(Action::Split(Axis::Horizontal));
         let middle = s.focused();
@@ -242,7 +217,7 @@ impl Sim {
 
 #[test]
 fn several_panes_pin_at_once_and_each_joins_every_tab_in_its_place() {
-    let (mut s, left, [middle, right]) = Sim::two_pinned();
+    let (mut s, left, [middle, right]) = TestApp::two_pinned();
     let (m0, r0) = (s.rect_of(middle), s.rect_of(right));
     s.act(Action::NewTab);
     s.act(Action::ToggleExplorer);
@@ -259,7 +234,7 @@ fn several_panes_pin_at_once_and_each_joins_every_tab_in_its_place() {
     assert_eq!(terms.iter().filter(|&&id| id == middle || id == right).count(), 2);
 
     // Sizing one in one tab leaves the other tab alone.
-    let ratio = |s: &Sim, i: usize| match s.app.tabs[i].root {
+    let ratio = |s: &TestApp, i: usize| match s.app.tabs[i].root {
         Node::Split { ratio, .. } => ratio,
         _ => panic!("not split"),
     };
@@ -271,7 +246,7 @@ fn several_panes_pin_at_once_and_each_joins_every_tab_in_its_place() {
 
 #[test]
 fn unpinning_one_leaves_the_others_pinned() {
-    let (mut s, _, [middle, right]) = Sim::two_pinned();
+    let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::ToggleSticky(middle));
     assert_eq!(s.app.sticky, vec![right]);
@@ -284,7 +259,7 @@ fn unpinning_one_leaves_the_others_pinned() {
 
 #[test]
 fn closing_one_pinned_pane_leaves_the_others() {
-    let (mut s, _, [middle, right]) = Sim::two_pinned();
+    let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::ClosePane(right));
     assert_eq!(s.app.sticky, vec![middle]);
@@ -295,7 +270,7 @@ fn closing_one_pinned_pane_leaves_the_others() {
 
 #[test]
 fn a_tab_down_to_pinned_panes_closes_unless_it_is_the_last() {
-    let (mut s, left, [middle, right]) = Sim::two_pinned();
+    let (mut s, left, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     let other = s.app.tabs[1].root.panes().into_iter().find(|&id| !s.app.is_sticky(id)).unwrap();
     s.act(Action::ClosePane(other));
@@ -310,7 +285,7 @@ fn a_tab_down_to_pinned_panes_closes_unless_it_is_the_last() {
 
 #[test]
 fn every_pinned_card_glides_on_a_tab_switch() {
-    let (mut s, _, [middle, right]) = Sim::two_pinned();
+    let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::GotoTab(0));
     let mut glides: Vec<PaneId> = s.app.sticky_glide.keys().copied().collect();
@@ -325,12 +300,12 @@ fn every_pinned_card_glides_on_a_tab_switch() {
 
 #[test]
 fn several_pinned_panes_survive_a_restart_each_as_one_pane() {
-    let (mut s, _, _) = Sim::two_pinned();
+    let (mut s, _, _) = TestApp::two_pinned();
     s.act(Action::NewTab);
     let snap = s.app.snapshot_session().unwrap();
     let json = snap.to_json();
     assert!(json.contains("\"pin\": 1"), "the second pin is numbered: {json}");
-    let mut r = Sim::restored(crate::session::Session::from_json(&json).unwrap());
+    let mut r = TestApp::restored(crate::session::Session::from_json(&json).unwrap());
     assert_eq!(r.app.sticky.len(), 2);
     assert_eq!(r.app.tabs.len(), 2);
     assert!(r.app.sticky.iter().all(|&id| r.everywhere(id)));
@@ -354,7 +329,7 @@ fn an_old_session_with_one_sticky_pane_loads_as_before() {
     };
     let tab = |cwd: &str| serde_json::json!({ "root": { "axis": "horizontal", "ratio": 0.6, "a": leaf(cwd, false), "b": leaf("/tmp", true) } });
     let json = serde_json::json!({ "version": 1, "tabs": [tab("/"), tab("/")], "active": 0 }).to_string();
-    let r = Sim::restored(crate::session::Session::from_json(&json).unwrap());
+    let r = TestApp::restored(crate::session::Session::from_json(&json).unwrap());
     let [pinned] = r.app.sticky[..] else { panic!("one pinned pane, not {:?}", r.app.sticky) };
     assert!(r.everywhere(pinned));
     assert_eq!(r.app.panes.ids(PaneKind::Terminal).count(), 3);
@@ -407,7 +382,7 @@ fn the_pin_is_drawn_like_the_close_button() {
 
 #[test]
 fn the_shortcut_pins_and_unpins_the_focused_pane() {
-    let mut s = Sim::new();
+    let mut s = window(crate::config::Config::default());
     s.act(Action::Split(Axis::Horizontal));
     let right = s.focused();
     s.act(Action::ToggleSticky(0));
@@ -424,14 +399,14 @@ fn the_shortcut_pins_and_unpins_the_focused_pane() {
 }
 
 /// The Agents panes in the Agents tab.
-fn agents_in_home(s: &Sim) -> Vec<PaneId> {
+fn agents_in_home(s: &TestApp) -> Vec<PaneId> {
     let home = s.app.home_tab.as_ref().expect("the Agents tab is open");
     home.root.panes().into_iter().filter(|id| s.app.panes.agents(*id).is_some()).collect()
 }
 
 #[test]
 fn the_agents_tab_opens_on_a_pinned_agents_pane_without_adding_another() {
-    let mut s = Sim::new();
+    let mut s = window(crate::config::Config::default());
     s.act(Action::ToggleAgents);
     let pinned = s.focused();
     assert!(s.app.panes.agents(pinned).is_some());
@@ -446,7 +421,7 @@ fn the_agents_tab_opens_on_a_pinned_agents_pane_without_adding_another() {
 
 #[test]
 fn the_agents_tab_opens_on_a_new_agents_pane_when_none_is_pinned() {
-    let (mut s, _, sticky) = Sim::pinned();
+    let (mut s, _, sticky) = TestApp::pinned();
     assert!(s.app.panes.agents(sticky).is_none(), "a terminal is pinned");
     s.act(Action::ToggleAgentsTab);
     assert!(s.app.home_active);
@@ -455,7 +430,7 @@ fn the_agents_tab_opens_on_a_new_agents_pane_when_none_is_pinned() {
     assert!(s.everywhere(sticky), "the pinned terminal joins it");
 
     // And with nothing pinned at all.
-    let mut s = Sim::new();
+    let mut s = window(crate::config::Config::default());
     s.act(Action::ToggleAgentsTab);
     assert_eq!(agents_in_home(&s).len(), 1);
 }

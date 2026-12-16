@@ -3,75 +3,13 @@
 //! armed on the keyboard button a tap on a link opens it. Replayed through egui as egui-winit sends touches.
 
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
-use egui::{Event, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
+use egui::{Pos2, Rect, TouchPhase, Vec2};
 
-use crate::app::tests::{DESKTOP, TempDir, TestApp};
+use crate::app::tests::{DESKTOP, SETTLE, TempDir, TestApp};
+use crate::config::Config;
 use crate::pane::{PaneId, PaneKind};
 
-pub(super) struct Sim {
-    s: TestApp,
-}
-
-impl std::ops::Deref for Sim {
-    type Target = TestApp;
-    fn deref(&self) -> &TestApp {
-        &self.s
-    }
-}
-
-impl std::ops::DerefMut for Sim {
-    fn deref_mut(&mut self) -> &mut TestApp {
-        &mut self.s
-    }
-}
-
-impl Sim {
-    pub(super) fn new(tabs: usize) -> Self {
-        let mut s = Sim { s: TestApp::new(crate::config::Config::default(), DESKTOP) };
-        s.settle();
-        let c = s.ctx.clone();
-        for _ in 1..tabs {
-            s.app.new_tab(&c, None, None);
-        }
-        s.settle();
-        s
-    }
-    pub(super) fn settle(&mut self) {
-        for _ in 0..40 {
-            self.frame(vec![]);
-        }
-    }
-    pub(super) fn touch(&mut self, id: u64, phase: TouchPhase, pos: Pos2) {
-        let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(id), phase, pos, force: None }];
-        if id == 0 {
-            match phase {
-                TouchPhase::Start => {
-                    ev.push(Event::PointerMoved(pos));
-                    ev.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-                }
-                TouchPhase::Move => ev.push(Event::PointerMoved(pos)),
-                _ => {
-                    ev.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-                    ev.push(Event::PointerGone);
-                }
-            }
-        }
-        self.frame(ev);
-    }
-    /// Put a finger down at `from`, move it to `to` over `steps` frames and lift it.
-    fn swipe(&mut self, from: Pos2, to: Pos2, steps: usize) {
-        self.touch(0, TouchPhase::Start, from);
-        for k in 1..=steps {
-            self.touch(0, TouchPhase::Move, from + (to - from) * (k as f32 / steps as f32));
-        }
-        self.touch(0, TouchPhase::End, to);
-    }
-    /// A finger down and straight up at `p`.
-    fn tap(&mut self, p: Pos2) {
-        self.touch(0, TouchPhase::Start, p);
-        self.touch(0, TouchPhase::End, p);
-        self.frame(vec![]);
-    }
+impl TestApp {
     /// The shown terminal and its content rect.
     pub(super) fn terminal(&self) -> (PaneId, Rect) {
         *self.app.term_rects.first().expect("no terminal shown")
@@ -113,7 +51,7 @@ thread_local! {
 
 #[test]
 fn swipe_down_scrolls_back_without_selecting() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill(id);
     let from = Pos2::new(r.center().x, r.top() + 40.0);
@@ -130,19 +68,19 @@ fn swipe_down_scrolls_back_without_selecting() {
 
 #[test]
 fn quick_swipe_flings_on_after_lifting() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill(id);
     let from = Pos2::new(r.center().x, r.top() + 40.0);
     s.swipe(from, from + Vec2::new(0.0, 200.0), 4);
     let lifted = s.offset(id);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.offset(id) > lifted, "no fling: {} -> {}", lifted, s.offset(id));
 }
 
 #[test]
 fn long_press_then_drag_selects() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill(id);
     let p = Pos2::new(r.left() + 20.0, r.top() + 40.0);
@@ -160,7 +98,7 @@ fn long_press_then_drag_selects() {
 
 #[test]
 fn tap_focuses_and_selects_nothing() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill(id);
     s.touch(0, TouchPhase::Start, r.center());
@@ -173,7 +111,7 @@ fn tap_focuses_and_selects_nothing() {
 
 #[test]
 fn tap_on_a_link_with_ctrl_armed_opens_it() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     s.record_links();
     let (id, r) = s.terminal();
     // The same link on every line, so a shell prompt landing on one doesn't matter.
@@ -195,7 +133,7 @@ fn tap_on_a_link_with_ctrl_armed_opens_it() {
 
 #[test]
 fn ctrl_tap_beside_a_link_or_swipe_over_one_opens_nothing() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     s.record_links();
     let (id, r) = s.terminal();
     let lines: String = (0..12).map(|_| "https://example.com/x\r\n").collect();
@@ -213,60 +151,60 @@ fn ctrl_tap_beside_a_link_or_swipe_over_one_opens_nothing() {
 
 #[test]
 fn sideways_swipes_switch_tabs_without_wrapping() {
-    let mut s = Sim::new(3);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 3);
     s.app.show_tab(0);
-    s.settle();
+    s.frames(SETTLE);
     let r = s.terminal().1;
     let c = r.center();
     s.swipe(c, c - Vec2::new(200.0, 10.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.app.active, 1, "a left swipe goes to the next tab");
     s.swipe(c, c + Vec2::new(200.0, 10.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.app.active, 0, "a right swipe goes to the previous tab");
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active, "swiping right on the first tab didn't reach the Agents tab");
     let c = s.other_pane_body().center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active, "swiping right on the Agents tab wrapped around");
     assert_eq!(s.app.active, 0, "swiping right on the Agents tab wrapped to the last");
 }
 
 #[test]
 fn swiping_right_on_the_first_tab_opens_agents_before_it_was_ever_opened() {
-    let mut s = Sim::new(2);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 2);
     s.app.show_tab(0);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_tab.is_none() && !s.app.panes.has(PaneKind::Agents));
     let c = s.terminal().1.center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active, "a right swipe on the first tab didn't open the Agents tab");
     assert!(s.app.shows_agents_label());
     assert_eq!(s.app.panes.ids(PaneKind::Agents).count(), 1, "no Agents pane");
     let a = s.other_pane_body().center();
     s.swipe(a, a - Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(!s.app.home_active, "a left swipe on Agents didn't leave it");
     assert_eq!(s.app.active, 0);
     // Again: the same Agents tab, not a second one.
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active);
     assert_eq!(s.app.panes.ids(PaneKind::Agents).count(), 1, "a second swipe opened another Agents pane");
 }
 
 #[test]
 fn short_or_vertical_drags_keep_the_tab() {
-    let mut s = Sim::new(3);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 3);
     s.app.show_tab(1);
-    s.settle();
+    s.frames(SETTLE);
     let c = s.terminal().1.center();
     // Too short (and slow) to be a swipe.
     s.swipe(c, c - Vec2::new(25.0, 0.0), 20);
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.app.active, 1);
     // Starts mostly vertical: a scroll, however far it drifts sideways after.
     s.touch(0, TouchPhase::Start, c);
@@ -275,13 +213,13 @@ fn short_or_vertical_drags_keep_the_tab() {
         s.touch(0, TouchPhase::Move, c + Vec2::new(-30.0 * k as f32, 30.0));
     }
     s.touch(0, TouchPhase::End, c + Vec2::new(-300.0, 30.0));
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.app.active, 1, "a scroll that drifted sideways switched tabs");
 }
 
 #[test]
 fn second_finger_turns_a_swipe_into_a_pinch() {
-    let mut s = Sim::new(1);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill(id);
     let p = Pos2::new(r.center().x, r.top() + 40.0);
@@ -292,12 +230,12 @@ fn second_finger_turns_a_swipe_into_a_pinch() {
     }
     s.touch(1, TouchPhase::End, p + Vec2::new(100.0, 100.0));
     s.touch(0, TouchPhase::End, p + Vec2::new(0.0, 200.0));
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.offset(id), 0, "a pinch scrolled the terminal");
     assert!(!s.selected(id));
 }
 
-impl Sim {
+impl TestApp {
     /// Open the Files tab on a throwaway folder of a few files and a subfolder. Files must
     /// never show the working directory in these tests: a long press and drag there moves
     /// real files (it once moved the repository's `build.rs` into `site/`).
@@ -307,12 +245,11 @@ impl Sim {
         for f in ["alpha.txt", "beta.txt", "gamma.txt"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
-        let s = &mut self.s;
-        s.app.toggle_explorer(&s.ctx);
+        self.app.toggle_explorer(&self.ctx);
         for id in self.app.panes.ids(PaneKind::Explorer).collect::<Vec<_>>() {
             self.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
         }
-        self.settle();
+        self.frames(SETTLE);
         assert!(self.app.home_active, "the Files tab didn't open");
         dir
     }
@@ -326,29 +263,29 @@ impl Sim {
 
 #[test]
 fn sideways_swipes_on_files_reach_the_home_tab_and_back() {
-    let mut s = Sim::new(2);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 2);
     let _dir = s.open_files();
     let c = s.other_pane_body().center();
     // Left from the home tab: the first terminal tab.
     s.swipe(c, c - Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(!s.app.home_active, "a left swipe on Files didn't leave it");
     assert_eq!(s.app.active, 0);
     // Right from the first tab: back to Files, which is the first of all (no wrapping past it).
     let c = s.terminal().1.center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active, "a right swipe on the first tab didn't go to Files");
     assert!(s.app.home_is_files() && !s.app.panes.has(PaneKind::Agents), "a right swipe opened Agents over Files");
     let c = s.other_pane_body().center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active, "swiping right on the home tab wrapped around");
 }
 
 #[test]
 fn long_press_on_files_then_sideways_drag_keeps_the_tab() {
-    let mut s = Sim::new(2);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 2);
     let _dir = s.open_files();
     let c = s.other_pane_body().center();
     s.touch(0, TouchPhase::Start, c);
@@ -359,18 +296,18 @@ fn long_press_on_files_then_sideways_drag_keeps_the_tab() {
         s.touch(0, TouchPhase::Move, c - Vec2::new(20.0 * k as f32, 0.0));
     }
     s.touch(0, TouchPhase::End, c - Vec2::new(200.0, 0.0));
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.home_active, "a long press then drag switched tabs");
 }
 
 #[test]
 fn sideways_drag_on_a_pane_header_doesnt_switch_tabs() {
-    let mut s = Sim::new(3);
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 3);
     s.app.show_tab(1);
-    s.settle();
+    s.frames(SETTLE);
     let card = s.app.card_rects[0].1;
     let p = Pos2::new(card.center().x, card.top() + 10.0);
     s.swipe(p, p - Vec2::new(200.0, 0.0), 10);
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.app.active, 1);
 }

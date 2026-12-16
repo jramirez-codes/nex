@@ -1,48 +1,25 @@
 //! Phone title-bar tabs (`platform::WINDOW.scroll_tabs`): one width, two and a half to the track, and
 //! a strip that swipes sideways, and no hover × on the tabs.
 
-use egui::{Event, PointerButton, Pos2, Rect, Vec2};
+use egui::{Event, Pos2, Rect, Vec2};
 
-use crate::app::tests::TestApp;
+use crate::app::tests::{TestApp, btn};
 
-struct Sim {
-    s: TestApp,
+/// The frames these tests run to let the strip settle.
+const STRIP_SETTLE: usize = 90;
+
+/// A phone-sized window with `tabs` tabs; `scroll` is `platform::WINDOW.scroll_tabs`: phone
+/// tabs, or desktop ones.
+fn phone_tabs(tabs: usize, scroll: bool) -> TestApp {
+    let mut s = TestApp::new(crate::config::Config::default(), Vec2::new(420.0, 800.0));
+    s.app.chrome.strip.scroll = crate::app::chrome::titlebar::TabScroll::new(scroll);
+    s.frames(STRIP_SETTLE);
+    s.open_tabs(tabs - 1);
+    s.frames(STRIP_SETTLE);
+    s
 }
 
-impl std::ops::Deref for Sim {
-    type Target = TestApp;
-    fn deref(&self) -> &TestApp {
-        &self.s
-    }
-}
-
-impl std::ops::DerefMut for Sim {
-    fn deref_mut(&mut self) -> &mut TestApp {
-        &mut self.s
-    }
-}
-
-impl Sim {
-    fn new(tabs: usize) -> Self {
-        Self::with(tabs, true)
-    }
-    /// `scroll` is `platform::WINDOW.scroll_tabs`: phone tabs, or desktop ones.
-    fn with(tabs: usize, scroll: bool) -> Self {
-        let mut s = Sim { s: TestApp::new(crate::config::Config::default(), Vec2::new(420.0, 800.0)) };
-        s.app.chrome.strip.scroll = crate::app::chrome::titlebar::TabScroll::new(scroll);
-        s.settle();
-        let c = s.ctx.clone();
-        for _ in 1..tabs {
-            s.app.new_tab(&c, None, None);
-        }
-        s.settle();
-        s
-    }
-    fn settle(&mut self) {
-        for _ in 0..90 {
-            self.frame(vec![]);
-        }
-    }
+impl TestApp {
     /// Where each tab was drawn, in tab order.
     fn rects(&self) -> Vec<Rect> {
         self.app.tabs.iter().map(|t| self.app.chrome.strip.tab_rects[&t.uid].rect).collect()
@@ -52,32 +29,17 @@ impl Sim {
         // The first tab sits flush with the track's left edge when unscrolled.
         Rect::from_min_max(Pos2::new(r[0].left() + self.app.chrome.strip.scroll.offset, r[0].top()), r[0].max)
     }
-    /// Press at `from`, move to `to` over `steps` frames and lift.
-    fn drag(&mut self, from: Pos2, to: Pos2, steps: usize, hold: usize) {
-        self.frame(vec![Event::PointerMoved(from), btn(from, true)]);
-        for _ in 0..hold {
-            self.frame(vec![]);
-        }
-        for k in 1..=steps {
-            self.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / steps as f32))]);
-        }
-        self.frame(vec![btn(to, false)]);
-    }
-}
-
-fn btn(pos: Pos2, pressed: bool) -> Event {
-    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
 }
 
 #[test]
 fn tabs_keep_one_width_two_and_a_half_to_the_track() {
-    let mut s = Sim::new(2);
+    let mut s = phone_tabs(2, true);
     let two = s.rects()[0].width();
     let c = s.ctx.clone();
     for _ in 0..4 {
         s.app.new_tab(&c, None, None);
     }
-    s.settle();
+    s.frames(STRIP_SETTLE);
     let rects = s.rects();
     assert_eq!(rects.len(), 6, "every tab is laid out, scrolled or not");
     for r in &rects {
@@ -93,7 +55,7 @@ fn tabs_keep_one_width_two_and_a_half_to_the_track() {
 
 #[test]
 fn swipe_scrolls_and_tap_still_switches() {
-    let mut s = Sim::new(6);
+    let mut s = phone_tabs(6, true);
     let before = s.app.chrome.strip.scroll.offset;
     assert!(before > 0.0);
     let shown = s.app.active;
@@ -107,26 +69,26 @@ fn swipe_scrolls_and_tap_still_switches() {
     assert_eq!(order, s.app.tabs.iter().map(|t| t.uid).collect::<Vec<_>>());
     // It stops at the first tab.
     s.drag(at, at + Vec2::new(400.0, 0.0), 10, 0);
-    s.settle();
+    s.frames(STRIP_SETTLE);
     assert_eq!(s.app.chrome.strip.scroll.offset, 0.0);
     // A tap on the (now visible) first tab shows it.
     let first = s.rects()[0].center();
     s.frame(vec![Event::PointerMoved(first), btn(first, true)]);
     s.frame(vec![btn(first, false)]);
-    s.settle();
+    s.frames(STRIP_SETTLE);
     assert_eq!(s.app.active, 0);
 }
 
 #[test]
 fn active_tab_comes_into_view_once_the_window_has_its_size() {
-    let mut s = Sim::new(4);
+    let mut s = phone_tabs(4, true);
     // As at launch: the active tab was revealed while the window was still tiny, then the
     // window grew.
     s.app.chrome.strip.scroll.offset = 0.0;
     s.screen.x = 200.0;
-    s.settle();
+    s.frames(STRIP_SETTLE);
     s.screen.x = 420.0;
-    s.settle();
+    s.frames(STRIP_SETTLE);
     let rects = s.rects();
     let track = s.track();
     let right = track.left() + 2.5 * rects[0].width();
@@ -135,7 +97,7 @@ fn active_tab_comes_into_view_once_the_window_has_its_size() {
 
 #[test]
 fn long_press_then_drag_reorders() {
-    let mut s = Sim::new(3);
+    let mut s = phone_tabs(3, true);
     let rects = s.rects();
     let first = s.app.tabs[0].uid;
     // Held ~0.5 s before moving: the tab is picked up rather than the strip swiped.
@@ -144,7 +106,7 @@ fn long_press_then_drag_reorders() {
 }
 
 /// Taps the × spot on the active tab and reports whether its close button was there.
-fn tap_close_spot(s: &mut Sim) -> bool {
+fn tap_close_spot(s: &mut TestApp) -> bool {
     let uid = s.app.tabs[s.app.active].uid;
     let at = s.app.chrome.strip.tab_rects[&uid].close.center();
     s.frame(vec![Event::PointerMoved(at)]);
@@ -152,25 +114,25 @@ fn tap_close_spot(s: &mut Sim) -> bool {
     let registered = s.ctx.read_response(egui::Id::new(("tab-close", uid))).is_some();
     s.frame(vec![btn(at, true)]);
     s.frame(vec![btn(at, false)]);
-    s.settle();
+    s.frames(STRIP_SETTLE);
     registered
 }
 
 #[test]
 fn phone_tabs_have_no_close_button() {
-    let mut s = Sim::with(2, true);
+    let mut s = phone_tabs(2, true);
     s.screen.x = 1000.0;
-    s.settle();
+    s.frames(STRIP_SETTLE);
     assert!(!tap_close_spot(&mut s), "no × registered on phone tabs");
     assert_eq!(s.app.tabs.len(), 2, "a tap where the × would be doesn't close the tab");
 }
 
 #[test]
 fn desktop_hover_close_still_closes() {
-    let mut s = Sim::with(2, false);
+    let mut s = phone_tabs(2, false);
     // Wide enough for both desktop tabs.
     s.screen.x = 1000.0;
-    s.settle();
+    s.frames(STRIP_SETTLE);
     assert!(tap_close_spot(&mut s), "the × shows on hover");
     assert_eq!(s.app.tabs.len(), 1, "clicking it closes the tab");
 }
