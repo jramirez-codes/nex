@@ -14,14 +14,24 @@ size App Store Connect's 6.3" slot takes, and uses for every iPhone. With captio
 default), that screen is set in a rounded frame on promo.py's dusk landscape under a
 headline; the plain screens are kept beside them.
 
+The iPhone app keeps the flat look (no see-through window, no Liquid Glass), so the config
+written here says `background-style = solid` and `glass = false`. Keys go in with wtype, as in
+record.py.
+
+Besides OUT_DIR, the plain screens are written beside it (with the default OUT_DIR, into
+nex-ios/appstore/screenshots/): `6.3/`, the set to upload without captions (both Agents shots,
+inside an agent, the shell, and nex's connect screen, which a second `nex --remote=` with no
+saved server shows), and `source/`, the two Agents shots as PNG.
+
 What isn't the iPhone app's: the status bar and home indicator are drawn here, and the
 on-screen keyboard and its button aren't shown.
 
-Needs Hyprland, grim, /usr/sbin/sshd, ssh-keygen, git, Pillow, and the
+Needs Hyprland, grim, wtype, /usr/sbin/sshd, ssh-keygen, git, Pillow, and the
 x86_64-unknown-linux-musl Rust target.
 Usage: tools/demo/appstore.py [OUT_DIR] [--plain] [--only NAME[,NAME...]] [--background IMAGE]
        (default OUT_DIR: nex-ios/appstore/screenshots/promo; --plain leaves out the captions)
-Writes OUT_DIR/NN-name.jpg (to upload) and OUT_DIR/screen/NN-name.png (the bare screens).
+Writes OUT_DIR/NN-name.jpg (captioned) and OUT_DIR/screen/NN-name.png (the bare screens),
+plus 6.3/ and source/ as above.
 """
 
 import argparse
@@ -38,7 +48,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
 from devhost import Server  # noqa: E402
-from record import CHAR_KEYS, find_window, hypr, hypr_json  # noqa: E402
+from record import find_window, focus, hypr, hypr_json, send_key, send_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 OUTPUT = "NEXSHOT"
@@ -70,16 +80,11 @@ class Phone:
         self.window, self.geometry, self.server = window, geometry, server
 
     def key(self, key: str, mods: str = "", after: float = 0.3) -> None:
-        hypr("dispatch", "sendshortcut", f"{mods},{key},{self.window}")
+        send_key(self.window, key, mods)
         time.sleep(after)
 
     def type(self, text: str, enter: bool = True, after: float = 0.5) -> None:
-        for ch in text:
-            shift, key = CHAR_KEYS.get(ch, (ch.isupper(), ch.lower()))
-            self.key(key, "SHIFT" if shift else "", after=0.05)
-        if enter:
-            time.sleep(0.2)
-            self.key("Return", after=0)
+        send_text(text, enter)
         time.sleep(after)
 
     def wait(self, seconds: float) -> None:
@@ -99,7 +104,7 @@ def add_output() -> tuple[int, int, int, int]:
     """The headless output, to the right of the real monitors. As in record.py, the window
     goes below every real monitor's height, where your pointer (which Hyprland draws on the
     headless output too) can't follow. Returns (workspace, x, y, top) in layout coordinates."""
-    top = max(round(m["height"] / m["scale"]) for m in hypr_json("monitors")) + MARGIN
+    top = max((round(m["height"] / m["scale"]) for m in hypr_json("monitors")), default=0) + MARGIN
     width, height = MIN_W + 2 * MARGIN, top + MAX_H + MARGIN
     hypr("output", "create", "headless", OUTPUT)
     hypr("keyword", "monitor", f"{OUTPUT},{width * SCALE}x{height * SCALE}@60,auto-right,{SCALE}")
@@ -201,6 +206,10 @@ SHOTS = [
     ("shell", "Your server,\nin your pocket", shell),
 ]
 RUN = [shell, changes, files, agents_pipeline, agents_review, agent]
+# The upload set in 6.3/, in order: (file name, shot name). "connect" is main()'s own.
+UPLOAD = [("01-agents-pipeline", "agents-pipeline"), ("02-agents-review", "agents-review"),
+          ("03-claude", "agent"), ("04-shell", "shell"), ("05-connect", "connect")]
+SOURCE = ["agents-pipeline", "agents-review"]  # also kept as PNG in source/
 
 
 # ── from a window grab to an App Store screenshot ───────────────────────────────────────────
@@ -296,6 +305,54 @@ def make_backdrop(image: str | None) -> Image.Image:
     return img
 
 
+# ── a nex window at the phone's shape ───────────────────────────────────────────────────────
+
+
+def open_nex(base: Path, config_home: Path, remote: str, ws: int, x: int, y: int) -> str:
+    """Start `nex --remote=REMOTE` with `config_home` on the headless output; its window."""
+    state = base / f"state-{config_home.name}"
+    state.mkdir()
+    rules = f"workspace {ws} silent; float; size {PT_W} {WIN_H}; move {x} {y}"
+    cmd = (f"env -C {base} XDG_CONFIG_HOME={config_home} XDG_STATE_HOME={state} NEX_HOST_DIR={base}/host "
+           f"{REPO}/target/release/nex --remote={remote}")
+    hypr("dispatch", "exec", f"[{rules}] {cmd}")
+    marker, client = f"XDG_CONFIG_HOME={config_home}", None
+    for _ in range(50):
+        client = find_window(marker)
+        if client:
+            break
+        time.sleep(0.2)
+    if not client:
+        raise SystemExit("nex window never appeared")
+    window = f"address:{client['address']}"
+    for prop in ("opaque", "no_blur", "noblur", "rounding 0", "no_rounding", "norounding", "no_border", "noborder",
+                 "no_shadow", "noshadow"):
+        name, _, value = prop.partition(" ")
+        subprocess.run(["hyprctl", "dispatch", "setprop", window, name, value or "1"], capture_output=True)
+    return window
+
+
+def fit(config_home: Path, window: str, x: int, y: int) -> str:
+    """The window came up as wide as nex lets it be: keep the phone's shape at that width.
+    Focuses it and returns its geometry for grim."""
+    marker = f"XDG_CONFIG_HOME={config_home}"
+    width = find_window(marker)["size"][0]
+    height = round(WIN_H * width / PT_W)
+    if not PT_W <= width <= MIN_W:
+        raise SystemExit(f"nex's window is {width} wide: expected {PT_W} to {MIN_W}")
+    hypr("dispatch", "resizewindowpixel", f"exact {width} {height},{window}")
+    hypr("dispatch", "movewindowpixel", f"exact {x} {y},{window}")
+    focus(window)
+    time.sleep(3.0)
+    client = find_window(marker)
+    cx, cy = client["at"]
+    cw, ch = client["size"]
+    if (cx, cy, cw, ch) != (x, y, width, height):
+        raise SystemExit(f"nex is {cw}x{ch} at {cx},{cy}, not {width}x{height} at {x},{y} on the headless "
+                         "output: the shots would show your own screen or pointer")
+    return f"{cx},{cy} {cw}x{ch}"
+
+
 # ── main ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -308,7 +365,7 @@ def main() -> None:
     args = ap.parse_args()
     out_dir = Path(args.out_dir).resolve()
     only = {s for s in args.only.split(",") if s}
-    unknown = only - {name for name, _, _ in SHOTS}
+    unknown = only - {name for name, _, _ in SHOTS} - {"connect"}
     if unknown:
         raise SystemExit(f"no shot called {', '.join(sorted(unknown))}: there are {', '.join(n for n, _, _ in SHOTS)}")
 
@@ -317,22 +374,25 @@ def main() -> None:
     subprocess.run([*cargo, "-p", "nex-host", "--target", HOST_TRIPLE], check=True)
 
     base = Path(tempfile.mkdtemp(prefix="nex-appstore-"))
-    config = base / "config" / "nex"
+    config_home, fresh_home = base / "config", base / "fresh"
     server = Server(base)
     grabs: dict[str, Image.Image] = {}
     warps = hypr_json("getoption", "cursor:no_warps")["int"]
     made_output = False
+    windows: list[str] = []
     try:
-        server.start(config)
-        (config / "config").write_text(
-            "font-size = 12\n"
-            "background-opacity = 1.0\n"
-            "window-decorations = false\n"
-            "window-controls = false\n"
-            "cursor-style-blink = false\n"
-            "agents-tab = icon\n"            # the phones' default: the dog alone
-            "ssh-agent-shim = off\n")
-        (base / "state").mkdir()
+        server.start(config_home / "nex")
+        (fresh_home / "nex").mkdir(parents=True)     # no saved server: the connect screen
+        for home in (config_home, fresh_home):
+            (home / "nex" / "config").write_text(
+                "font-size = 12\n"
+                "background-style = solid\n"         # the iPhone app keeps the flat look
+                "glass = false\n"
+                "window-decorations = false\n"
+                "window-controls = false\n"
+                "cursor-style-blink = false\n"
+                "agents-tab = icon\n"                # the phones' default: the dog alone
+                "ssh-agent-shim = off\n")
         (base / "host").mkdir()
         shutil.copy(REPO / "target" / HOST_TRIPLE / "release" / "nex-host", base / "host" / f"nex-host-{HOST_TRIPLE}")
 
@@ -340,23 +400,8 @@ def main() -> None:
         made_output = True
         hypr("keyword", "cursor:no_warps", "true")
         x, y = mon_x + MARGIN, mon_y + top
-        rules = f"workspace {ws} silent; float; size {PT_W} {WIN_H}; move {x} {y}"
-        cmd = (f"env XDG_CONFIG_HOME={base}/config XDG_STATE_HOME={base}/state NEX_HOST_DIR={base}/host "
-               f"{REPO}/target/release/nex --remote={server.user}@{server.host}:{server.port}")
-        hypr("dispatch", "exec", f"[{rules}] {cmd}")
-        marker, client = f"XDG_CONFIG_HOME={base}/config", None
-        for _ in range(50):
-            client = find_window(marker)
-            if client:
-                break
-            time.sleep(0.2)
-        if not client:
-            raise SystemExit("nex window never appeared")
-        window = f"address:{client['address']}"
-        for prop in ("opaque", "no_blur", "noblur", "rounding 0", "no_rounding", "norounding", "no_border", "noborder",
-                     "no_shadow", "noshadow"):
-            name, _, value = prop.partition(" ")
-            subprocess.run(["hyprctl", "dispatch", "setprop", window, name, value or "1"], capture_output=True)
+        window = open_nex(base, config_home, f"{server.user}@{server.host}:{server.port}", ws, x, y)
+        windows.append(window)
         # Logging in, installing nex-host in the throwaway home, the first shell.
         nex_host = server.home / ".nex/bin/nex-host"
         for _ in range(100):
@@ -365,29 +410,23 @@ def main() -> None:
             time.sleep(0.2)
         else:
             raise SystemExit("nex never connected to the private sshd (nex-host wasn't installed there)")
-        # The window came up as wide as nex lets it be: keep the phone's shape at that width.
-        width = find_window(marker)["size"][0]
-        height = round(WIN_H * width / PT_W)
-        if not PT_W <= width <= MIN_W:
-            raise SystemExit(f"nex's window is {width} wide: expected {PT_W} to {MIN_W}")
-        hypr("dispatch", "resizewindowpixel", f"exact {width} {height},{window}")
-        hypr("dispatch", "movewindowpixel", f"exact {x} {y},{window}")
-        time.sleep(3.0)
-        client = find_window(marker)
-        cx, cy = client["at"]
-        cw, ch = client["size"]
-        if (cx, cy, cw, ch) != (x, y, width, height):
-            raise SystemExit(f"nex is {cw}x{ch} at {cx},{cy}, not {width}x{height} at {x},{y} on the headless "
-                             "output: the shots would show your own screen or pointer")
-        phone = Phone(window, f"{cx},{cy} {cw}x{ch}", server)
+        phone = Phone(window, fit(config_home, window, x, y), server)
         names = {scene: name for name, _, scene in SHOTS}
         for scene in RUN:
             print(f"  {names[scene]}", flush=True)
             grabs[names[scene]] = scene(phone)
         hypr("dispatch", "closewindow", window)
+        time.sleep(1.0)
+
+        print("  connect", flush=True)
+        window = open_nex(base, fresh_home, "", ws, x, y)
+        windows.append(window)
+        time.sleep(1.5)
+        grabs["connect"] = Phone(window, fit(fresh_home, window, x, y), server).shot()
     finally:
         time.sleep(0.5)
-        subprocess.run(["pkill", "-f", f"XDG_CONFIG_HOME={base}/config"], capture_output=True)  # if a scene failed
+        for window in windows:  # the last is still open
+            subprocess.run(["hyprctl", "dispatch", "closewindow", window], capture_output=True)
         if made_output:
             hypr("output", "remove", OUTPUT)
         hypr("keyword", "cursor:no_warps", str(warps))
@@ -405,6 +444,18 @@ def main() -> None:
         # App Store Connect wants no alpha: JPEG has none.
         final.save(out_dir / f"{n:02}-{name}.jpg", quality=92)
         print(out_dir / f"{n:02}-{name}.jpg")
+
+    upload, source = out_dir.parent / "6.3", out_dir.parent / "source"
+    upload.mkdir(exist_ok=True)
+    source.mkdir(exist_ok=True)
+    for file, name in UPLOAD:
+        if not only or name in only:
+            screen(grabs[name]).save(upload / f"{file}.jpg", quality=90)
+            print(upload / f"{file}.jpg")
+    for name in SOURCE:
+        if not only or name in only:
+            screen(grabs[name]).save(source / f"{name}.png")
+            print(source / f"{name}.png")
 
 
 if __name__ == "__main__":

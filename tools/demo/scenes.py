@@ -8,13 +8,12 @@ make_gifs.py names each GIF after it.
 from pathlib import Path
 
 CTRL_SHIFT, CTRL_ALT = "CTRL_SHIFT", "CTRL_ALT"
-REPO = Path(__file__).resolve().parents[2]
 
 
-def folders_before(name: str) -> int:
+def folders_before(repo: Path, name: str) -> int:
     """How many rows the explorer lists above the repo's folder `name` (folders come first,
     by name, hidden ones left out): the Down presses that reach it from the top row."""
-    folders = sorted(p.name for p in REPO.iterdir() if p.is_dir() and not p.name.startswith("."))
+    folders = sorted(p.name for p in repo.iterdir() if p.is_dir() and not p.name.startswith("."))
     return folders.index(name)
 
 
@@ -71,10 +70,10 @@ def splits(d) -> None:
     d.type("git log --oneline --graph -12", after=0.8)
     d.key("O", CTRL_SHIFT, after=0.9)
     d.extra_panes += 1
-    d.type("ls -la src", after=0.9)
+    d.type("ls -lgG src", after=0.9)              # no owner: this is your account
     d.key("E", CTRL_SHIFT, after=0.9)
     d.extra_panes += 1
-    d.type("nvim src/layout.rs", after=1.6)
+    d.type("nvim src/config.rs", after=1.6)
     d.key("Return", CTRL_SHIFT, after=1.6)       # zoom it
     d.key("Return", CTRL_SHIFT, after=1.2)       # and back
     for _ in range(3):
@@ -99,17 +98,19 @@ def explorer(d) -> None:
     d.type("git status --short", after=0.8)
     d.key("E", "CTRL", after=1.4)                # explorer splits off, at the shell's folder
     d.extra_panes += 1
-    for _ in range(folders_before("src")):       # down the repo's folders to src
+    for _ in range(folders_before(d.repo, "src")):       # down the repo's folders to src
         d.key("Down", after=0.18)
     d.key("Return", after=1.0)                   # into src/
+    for _ in range(sum(p.is_dir() for p in (d.repo / "src").iterdir()) - 1):
+        d.key("Down", after=0.08)                # past its folders: the marks go on files
     d.key("Down", after=0.3)
     d.key("space", after=0.3)
     d.key("Down", after=0.3)
     d.key("space", after=0.3)
     d.key("Down", after=0.3)
     d.key("space", after=1.0)                    # three files marked
-    d.key("G", "CTRL", after=1.6)                # grid view
-    d.key("G", "CTRL", after=1.0)                # list view
+    d.key("G", CTRL_SHIFT, after=1.6)            # grid view
+    d.key("G", CTRL_SHIFT, after=1.0)            # list view
     d.key("E", CTRL_SHIFT, after=1.0)            # split a shell off the explorer, in src/
     d.extra_panes += 1
     d.type("ls --color=always", after=1.8)
@@ -149,35 +150,35 @@ def leave_ssh(d, panes: int) -> None:
 def agents(d) -> None:
     """Agents section: the stub pipeline starts over ssh (the promo's setup, see agents/),
     Ctrl+Shift+A opens the Agents pane, the run's team opens to show its stages, and Enter
-    jumps into one of its helpers, in a tab of its own. record.py makes the demo repo first,
-    and resets it afterwards so the promo starts from a clean run."""
-    from record import PROMO_RC, reset_promo
+    jumps into one of its helpers, in a tab of its own. The "server" is reset afterwards so the
+    promo starts from a clean run."""
     d.extra_panes = 0
-    # Off the clip: into the "server" (this machine, over ssh) with a tidy prompt.
-    d.type(f"ssh -t localhost bash --rcfile {PROMO_RC}", after=2.5)
+    # Off the clip: into the "server" (devhost.py's sshd, on this machine).
+    d.type("ssh devbox", after=2.5)
     d.mark("agents", "start")
     d.wait(0.3)
-    d.type('nex-host pipe demo "add stats, search and export"', after=1.2)
+    d.type("nex-host pipe demo 'add stats, search and export'", after=1.2)
     d.key("A", CTRL_SHIFT, after=2.0)            # the Agents pane splits off, focused
     d.key("Down", after=0.4)
     d.key("space", after=2.4)                    # open the team: plan, builders, merge
+    d.wait(6.5)                                  # until the merger joins them
     d.key("Down", after=0.8)                     # its first helper...
     d.key("Return", after=3.4)                   # ...and into that agent, in a new tab
     d.mark("agents", "end")
     d.key("W", CTRL_SHIFT, after=0.8)            # close the helper's tab (the agent runs on)
     leave_ssh(d, panes=1)                        # Ctrl+C stops `nex-host pipe`, then exit
-    reset_promo()
+    d.server.reset()
 
 
 def ssh(d) -> None:
-    """SSH section: `ssh localhost`, a split right that opens on the same host and folder,
-    then Files (Ctrl+E) and Changes (Ctrl+G) on the host. Uses the promo's demo repo, which
-    has an uncommitted change for Changes to show. The login itself is off the clip, as in
-    the promo: `ssh localhost` with the rc that gives the remote shell a tidy prompt and says
-    where it is (OSC 7), so the split follows to the same folder."""
-    from record import PROMO_RC
+    """SSH section: `ssh devbox`, a split right that opens on the same host and folder, then
+    Files (Ctrl+E) on the host with a file marked, its Properties (Alt+Enter), which on a host
+    offer Download (to Downloads here), then Changes (Ctrl+G) on the host.
+    The demo repo has an uncommitted change for Changes to show. The login itself is off the
+    clip, as in the promo: the remote shell's prompt is tidy and says where it is (OSC 7), so
+    the split follows to the same folder."""
     d.extra_panes = 0
-    d.type(f"ssh -t localhost bash --rcfile {PROMO_RC}", after=2.5)
+    d.type("ssh devbox", after=2.5)
     d.mark("ssh", "start")
     d.wait(0.4)
     d.type("git status --short", after=1.2)
@@ -187,6 +188,8 @@ def ssh(d) -> None:
     for k in ("Down", "Down", "space"):
         d.key(k, after=0.3)
     d.wait(0.8)
+    d.key("Return", "ALT", after=2.0)            # its Properties, with Download on an ssh host
+    d.key("Escape", after=0.6)                   # (the button takes a tap or click, not keys)
     d.key("Left", CTRL_ALT, after=0.3)           # back to the right-hand ssh pane...
     d.key("Left", CTRL_ALT, after=0.3)           # ...and the first one
     d.key("G", "CTRL", after=1.4)                # Changes, on the host
@@ -203,16 +206,15 @@ def promo(d) -> None:
     and opens the Changes pane; another splits off a file explorer; then, from the pinned
     pane (it is on every tab), the run's team opens and Enter on a helper jumps into that
     agent: its own prompt in a new tab, its row marked as the one on screen. The clip never
-    goes back to the shell `nex-host pipe` runs in. record.py makes the demo repo (with an
-    uncommitted change for Changes) and the remote shell's rc first."""
-    from record import PROMO_RC
+    goes back to the shell `nex-host pipe` runs in. The "server" has the demo repo (with an
+    uncommitted change for Changes)."""
     d.extra_panes = 0
-    # Off the clip: into the "server" (this machine, over ssh) with a tidy prompt.
-    d.type(f"ssh -t localhost bash --rcfile {PROMO_RC}", after=2.5)
+    # Off the clip: into the "server" (devhost.py's sshd, on this machine).
+    d.type("ssh devbox", after=2.5)
     d.mark("promo", "start")
     d.mark("hero", "start")                      # the same span, real time, for the site's hero
     d.wait(0.3)
-    d.type('nex-host pipe demo "add stats, search and export"', after=0.8)
+    d.type("nex-host pipe demo 'add stats, search and export'", after=0.8)
     d.key("A", CTRL_SHIFT, after=0.5)            # the Agents pane splits off, focused
     for _ in range(5):                           # narrow it to a quarter of the width
         d.key("Right", "CTRL_SHIFT_ALT", after=0.08)

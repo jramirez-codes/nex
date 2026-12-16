@@ -38,9 +38,6 @@ POSTER_AT = {"hero": 1.0, "agents": 1.0, "ssh": 1.0}
 DEFAULT_POSTER_AT = 0.6
 # Hyprland's window rounding in the take, plus its antialiased fringe, in take pixels.
 CORNER_RADIUS = 13
-# What the corner squares are painted before they go transparent: the window background near
-# each corner, so the pixels just inside the curve barely change.
-CORNER_COLORS = {"top": "0x151314", "bottom": "0x141213"}
 
 
 def clips(marks: list[dict]) -> dict[str, tuple[float, float]]:
@@ -56,13 +53,24 @@ def take_width(take: Path) -> int:
                               check=True, capture_output=True, text=True).stdout)
 
 
+def corner_color(take: Path, at: float, x: str, y: str) -> str:
+    """The window's color just inside one corner (`x`, `y`: crop expressions), in the clip's
+    first frame: see-through, so it is the wallpaper's there, different in every corner."""
+    rgb = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{at:.3f}", "-i", str(take), "-vf",
+                          f"format=rgb24,crop=1:1:{x}:{y}", "-frames:v", "1", "-f", "rawvideo", "-"],
+                         check=True, capture_output=True).stdout
+    return "0x" + rgb[:3].hex()
+
+
 def make_gif(take: Path, out: Path, start: float, end: float, width: int) -> None:
     radius = CORNER_RADIUS * width / take_width(take)
-    # Paint each corner square one flat color, so the corners never change from frame to frame.
-    n = math.ceil(radius)
-    corners = ",".join(f"drawbox=x={x}:y={y}:w={n}:h={n}:color={CORNER_COLORS[side]}:t=fill"
-                       for side, y in (("top", "0"), ("bottom", f"ih-{n}"))
-                       for x in ("0", f"iw-{n}"))
+    # Paint each corner square one flat color, so the corners never change from frame to frame:
+    # the window's own there, so the pixels just inside the curve barely change.
+    n, k = math.ceil(radius), CORNER_RADIUS
+    corners = ",".join(
+        f"drawbox=x={x}:y={y}:w={n}:h={n}:color={corner_color(take, start, cx, cy)}:t=fill"
+        for y, cy in (("0", f"{k}"), (f"ih-{n}", f"ih-{k + 1}"))
+        for x, cx in (("0", f"{k}"), (f"iw-{n}", f"iw-{k + 1}")))
     scale = f"fps={FPS},scale={width}:-1:flags=lanczos,{corners}"
     graph = (f"[0:v]{scale},split[a][b];[a]palettegen=max_colors=256:reserve_transparent=0:stats_mode=diff[p];"
              "[b][p]paletteuse=dither=none:diff_mode=rectangle")
