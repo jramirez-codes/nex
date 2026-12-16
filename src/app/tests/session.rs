@@ -129,14 +129,10 @@ fn file_policy(app: &mut App) -> (bool, bool) {
     policy
 }
 
-fn terminals(app: &App) -> Vec<crate::pane::PaneId> {
-    app.tabs.iter().flat_map(|t| t.root.panes()).filter(|id| app.panes.is_terminal(*id)).collect()
-}
-
 #[test]
 fn a_lone_shell_killed_keeps_the_session() {
     let mut win = restored(one_shell(&std::env::temp_dir()));
-    let id = terminals(&win.app)[0];
+    let id = win.terminals()[0];
     shell_exits(&mut win, id, false);
     assert!(win.app.tabs.is_empty());
     assert_eq!(file_policy(&mut win.app), (false, false));
@@ -150,7 +146,7 @@ fn staggered_shell_deaths_never_shrink_the_session() {
     s.tabs.push(s.tabs[0].clone());
     s.explorer = Some(files);
     let mut win = restored(s);
-    let ids = terminals(&win.app);
+    let ids = win.terminals();
     assert_eq!(ids.len(), 2);
     shell_exits(&mut win, ids[0], false);
     // Polls go by: the smaller layout is never written.
@@ -174,7 +170,7 @@ fn staggered_shell_deaths_never_shrink_the_session() {
 #[test]
 fn exit_typed_in_the_last_shell_starts_fresh() {
     let mut win = restored(one_shell(&std::env::temp_dir()));
-    let id = terminals(&win.app)[0];
+    let id = win.terminals()[0];
     shell_exits(&mut win, id, true);
     assert!(win.app.tabs.is_empty());
     assert_eq!(file_policy(&mut win.app), (true, true));
@@ -217,7 +213,7 @@ fn a_running_command_is_saved_and_run_again() {
     p.command = Some(cmd);
 
     let mut win = restored(s);
-    let id = terminals(&win.app)[0];
+    let id = win.terminals()[0];
     frames_until(&mut win, "the restored command to run", |_| marker.exists());
     assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "it's");
 

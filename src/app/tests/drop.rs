@@ -1,84 +1,33 @@
 //! Touch drag from the explorer onto a terminal, replayed through egui as egui-winit sends it.
 
-use egui::{Event, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase};
+use egui::{Event, Pos2, RawInput, Rect, TouchPhase};
 
 use std::path::Path;
 
-use crate::app::tests::{DESKTOP, TempDir, TestApp};
+use crate::app::tests::{DESKTOP, SETTLE, TempDir, TestApp, btn};
 use crate::pane::{Axis, PaneId};
 
-struct Sim {
-    s: TestApp,
-    /// Where the (hidden) mouse cursor sits: sway moves the pointer back there when a finger
-    /// lifts, in the same frame as the release.
-    mouse: Option<Pos2>,
-}
-
-impl std::ops::Deref for Sim {
-    type Target = TestApp;
-    fn deref(&self) -> &TestApp {
-        &self.s
-    }
-}
-
-impl std::ops::DerefMut for Sim {
-    fn deref_mut(&mut self) -> &mut TestApp {
-        &mut self.s
-    }
-}
-
-impl Sim {
-    fn frame(&mut self, events: Vec<Event>) {
-        self.s.frame(events);
-    }
-    fn frame_with(&mut self, mut input: RawInput) {
-        let next = self.s.input(Vec::new());
-        input.screen_rect = next.screen_rect;
-        input.time = next.time;
-        self.s.frame_with(input);
-    }
-    fn touch(&mut self, phase: TouchPhase, pos: Pos2) {
-        let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: None }];
-        match phase {
-            TouchPhase::Start => {
-                ev.push(Event::PointerMoved(pos));
-                ev.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-            }
-            TouchPhase::Move => ev.push(Event::PointerMoved(pos)),
-            _ => {
-                ev.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-                ev.push(Event::PointerGone);
-                if let Some(m) = self.mouse {
-                    ev.push(Event::PointerMoved(m));
-                }
-            }
-        }
-        self.frame(ev);
-    }
-}
-
 /// A window after its first frame, and a temporary folder with two files.
-fn setup() -> (Sim, TempDir) {
+fn setup() -> (TestApp, TempDir) {
     let dir = TempDir::new("drop");
     for f in ["alpha.txt", "beta.txt"] {
         std::fs::write(dir.join(f), "x").unwrap();
     }
-    let mut s = Sim { s: TestApp::new(crate::config::Config::default(), DESKTOP), mouse: None };
+    let mut s = TestApp::new(crate::config::Config::default(), DESKTOP);
     s.frame(vec![]);
     (s, dir)
 }
 
-impl Sim {
-    fn settle(&mut self) {
-        for _ in 0..40 {
-            self.frame(vec![]);
-        }
+impl TestApp {
+    /// One frame of `input`, at the next frame's time and with the window's rect.
+    fn frame_with_clock(&mut self, mut input: RawInput) {
+        let next = self.input(Vec::new());
+        input.screen_rect = next.screen_rect;
+        input.time = next.time;
+        self.frame_with(input);
     }
     fn card(&self, id: PaneId) -> Rect {
         self.app.card_rects.iter().find(|(p, _)| *p == id).expect("pane not shown").1
-    }
-    fn terminals(&self) -> Vec<PaneId> {
-        self.app.card_rects.iter().map(|(id, _)| *id).filter(|id| self.app.panes.is_terminal(*id)).collect()
     }
     fn explorer(&self) -> PaneId {
         *self.app.card_rects.iter().map(|(id, _)| id).find(|id| self.app.panes.explorer(**id).is_some()).unwrap()
@@ -86,29 +35,29 @@ impl Sim {
     /// Long-press a file in explorer `ex`, drag it onto `target` and lift; was it dropped there?
     fn touch_drop(&mut self, ex: PaneId, target: PaneId, dir: &Path) -> bool {
         self.app.panes.explorer_mut(ex).unwrap().navigate(dir.to_path_buf());
-        self.settle();
+        self.frames(SETTLE);
         let r = self.card(ex);
         let mut start = None;
         'find: for x in [60.0, 120.0] {
             for y in (r.top() as i32 + 40..r.bottom() as i32).step_by(10) {
                 let p = Pos2::new(r.left() + x, y as f32);
-                self.touch(TouchPhase::Start, p);
-                self.settle();
+                self.touch(0, TouchPhase::Start, p);
+                self.frames(SETTLE);
                 if !self.app.panes.explorer(ex).unwrap().marked.is_empty() {
                     start = Some(p);
                     break 'find;
                 }
-                self.touch(TouchPhase::End, p);
+                self.touch(0, TouchPhase::End, p);
                 self.frame(vec![]);
             }
         }
         let start = start.expect("long press never selected an item");
         let end = self.card(target).center();
         for k in 1..=20 {
-            self.touch(TouchPhase::Move, start + (end - start) * (k as f32 / 20.0));
+            self.touch(0, TouchPhase::Move, start + (end - start) * (k as f32 / 20.0));
             assert!(egui::DragAndDrop::has_any_payload(&self.ctx), "drag ended early at step {k}");
         }
-        self.touch(TouchPhase::End, end);
+        self.touch(0, TouchPhase::End, end);
         self.frame(vec![]);
         // A drop on a terminal types the paths there and focuses it.
         self.app.focused_pane() == Some(target)
@@ -118,40 +67,40 @@ impl Sim {
 #[test]
 fn touch_drop_files_tab_side_by_side() {
     let (mut s, dir) = setup();
-    s.s.app.toggle_explorer(&s.s.ctx);
-    s.settle();
+    s.app.toggle_explorer(&s.ctx);
+    s.frames(SETTLE);
     let ex = s.explorer();
     let c = s.ctx.clone();
     s.app.split(&c, ex, Axis::Horizontal);
-    s.settle();
-    let t = s.terminals()[0];
+    s.frames(SETTLE);
+    let t = s.shown_terminals()[0];
     assert!(s.touch_drop(ex, t, &dir));
 }
 
 #[test]
 fn touch_drop_files_tab_stacked() {
     let (mut s, dir) = setup();
-    s.s.app.toggle_explorer(&s.s.ctx);
-    s.settle();
+    s.app.toggle_explorer(&s.ctx);
+    s.frames(SETTLE);
     let ex = s.explorer();
     let c = s.ctx.clone();
     s.app.split(&c, ex, Axis::Vertical);
-    s.settle();
-    let t = s.terminals()[0];
+    s.frames(SETTLE);
+    let t = s.shown_terminals()[0];
     assert!(s.touch_drop(ex, t, &dir));
 }
 
 #[test]
 fn touch_drop_explorer_split_in_terminal_tab() {
     let (mut s, dir) = setup();
-    s.settle();
-    let t1 = s.terminals()[0];
+    s.frames(SETTLE);
+    let t1 = s.shown_terminals()[0];
     let c = s.ctx.clone();
     s.app.split(&c, t1, Axis::Vertical);
-    s.settle();
-    let t2 = *s.terminals().iter().find(|&&t| t != t1).unwrap();
+    s.frames(SETTLE);
+    let t2 = *s.shown_terminals().iter().find(|&&t| t != t1).unwrap();
     s.app.split_explorer(&c, t2, Axis::Horizontal);
-    s.settle();
+    s.frames(SETTLE);
     let ex = s.explorer();
     let ok1 = s.touch_drop(ex, t1, &dir);
     let ok2 = s.touch_drop(ex, t2, &dir);
@@ -163,13 +112,13 @@ fn touch_drop_explorer_split_in_terminal_tab() {
 #[test]
 fn touch_drop_ignores_parked_mouse_cursor() {
     let (mut s, dir) = setup();
-    s.s.app.toggle_explorer(&s.s.ctx);
-    s.settle();
+    s.app.toggle_explorer(&s.ctx);
+    s.frames(SETTLE);
     let ex = s.explorer();
     let c = s.ctx.clone();
     s.app.split(&c, ex, Axis::Horizontal);
-    s.settle();
-    let t = s.terminals()[0];
+    s.frames(SETTLE);
+    let t = s.shown_terminals()[0];
     s.mouse = Some(s.card(ex).center());
     assert!(s.touch_drop(ex, t, &dir));
 }
@@ -179,41 +128,41 @@ fn touch_drop_ignores_parked_mouse_cursor() {
 #[test]
 fn drop_outside_every_pane_does_nothing() {
     let (mut s, dir) = setup();
-    s.s.app.toggle_explorer(&s.s.ctx);
-    s.settle();
+    s.app.toggle_explorer(&s.ctx);
+    s.frames(SETTLE);
     let ex = s.explorer();
     s.app.panes.explorer_mut(ex).unwrap().navigate(dir.to_path_buf());
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.app.focused_pane(), Some(ex));
     let source = TempDir::new("drop-src");
     let elsewhere = source.join("elsewhere");
     std::fs::write(&elsewhere, "x").unwrap();
-    s.frame_with(RawInput {
+    s.frame_with_clock(RawInput {
         events: vec![Event::PointerMoved(Pos2::new(600.0, 10.0))],
         dropped_files: vec![egui::DroppedFile { path: Some(elsewhere.clone()), ..Default::default() }],
         ..Default::default()
     });
     std::thread::sleep(std::time::Duration::from_millis(300));
-    s.settle();
+    s.frames(SETTLE);
     let names: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names.len(), 2, "the drop was copied in: {names:?}");
 }
 
 /// Two terminals side by side, settled.
-fn two_terminals() -> (Sim, PaneId, PaneId) {
+fn two_terminals() -> (TestApp, PaneId, PaneId) {
     let (mut s, _dir) = setup();
-    s.settle();
-    let left = s.terminals()[0];
+    s.frames(SETTLE);
+    let left = s.shown_terminals()[0];
     let c = s.ctx.clone();
     s.app.split(&c, left, Axis::Horizontal);
-    s.settle();
-    let right = *s.terminals().iter().find(|&&t| t != left).unwrap();
+    s.frames(SETTLE);
+    let right = *s.shown_terminals().iter().find(|&&t| t != left).unwrap();
     s.app.cur_tab_mut().unwrap().focused = left;
-    s.settle();
+    s.frames(SETTLE);
     (s, left, right)
 }
 
-impl Sim {
+impl TestApp {
     /// The middle of pane `id`'s header, away from its buttons.
     fn header(&self, id: PaneId) -> Pos2 {
         let r = self.card(id);
@@ -238,7 +187,7 @@ impl Sim {
     /// Let go of the mouse at `at`, and let everything settle.
     fn release(&mut self, at: Pos2) {
         self.frame(vec![btn(at, false)]);
-        self.settle();
+        self.frames(SETTLE);
     }
     /// Drag from `from` to `to` with the mouse, then let go.
     fn mouse_drag(&mut self, from: Pos2, to: Pos2) {
@@ -254,7 +203,7 @@ impl Sim {
     fn escape(&mut self) {
         let key = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         self.frame(vec![key]);
-        self.settle();
+        self.frames(SETTLE);
     }
     /// Where tab `uid` is drawn in the title bar.
     fn tab_at(&self, uid: u64) -> Pos2 {
@@ -269,21 +218,17 @@ impl Sim {
     }
 }
 
-fn btn(pos: Pos2, pressed: bool) -> Event {
-    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
-}
-
 /// Two terminals side by side in the first tab (shown), and a second tab with one terminal.
 /// Returns `(sim, left, right, first tab, second tab, its pane)`.
-fn two_tabs() -> (Sim, PaneId, PaneId, u64, u64, PaneId) {
+fn two_tabs() -> (TestApp, PaneId, PaneId, u64, u64, PaneId) {
     let (mut s, left, right) = two_terminals();
     let first = s.shown_uid();
     let c = s.ctx.clone();
     s.app.new_tab(&c, None, None);
-    s.settle();
+    s.frames(SETTLE);
     let (second, lone) = (s.shown_uid(), s.order()[0]);
     s.app.show_tab(0);
-    s.settle();
+    s.frames(SETTLE);
     (s, left, right, first, second, lone)
 }
 
@@ -342,8 +287,8 @@ fn drag_header_onto_title_bar_opens_a_new_tab() {
 #[test]
 fn a_lone_pane_has_nowhere_new_to_go() {
     let (mut s, _dir) = setup();
-    s.settle();
-    let only = s.terminals()[0];
+    s.frames(SETTLE);
+    let only = s.shown_terminals()[0];
     let from = s.header(only);
     s.frame(vec![Event::PointerMoved(from)]);
     s.frame(vec![btn(from, true)]);
@@ -372,7 +317,7 @@ fn holding_over_a_tab_opens_it_to_place_the_pane() {
     assert_eq!(s.shown_uid(), first, "opened before the delay");
     s.hold(crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
     assert_eq!(s.shown_uid(), second);
-    s.settle();
+    s.frames(SETTLE);
     // Onto the left edge of the lone pane there.
     let r = s.card(lone);
     let to = Pos2::new(r.left() + 20.0, r.center().y);
@@ -402,12 +347,12 @@ fn escape_after_opening_another_tab_goes_back() {
 fn moving_a_tabs_last_pane_away_closes_the_tab_but_keeps_the_pane() {
     let (mut s, left, right, first, second, lone) = two_tabs();
     s.app.show_tab(1);
-    s.settle();
+    s.frames(SETTLE);
     let (from, tab) = (s.header(lone), s.tab_at(first));
     s.grab(from, tab);
     s.hold(crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
     assert_eq!(s.shown_uid(), first);
-    s.settle();
+    s.frames(SETTLE);
     let r = s.card(right);
     let to = Pos2::new(r.center().x, r.bottom() - 15.0);
     s.move_to(tab, to);
@@ -422,12 +367,12 @@ fn moving_a_tabs_last_pane_away_closes_the_tab_but_keeps_the_pane() {
 fn touch_drag_header_swaps() {
     let (mut s, left, right) = two_terminals();
     let (from, to) = (s.header(left), s.card(right).center());
-    s.touch(TouchPhase::Start, from);
+    s.touch(0, TouchPhase::Start, from);
     for k in 1..=20 {
-        s.touch(TouchPhase::Move, from + (to - from) * (k as f32 / 20.0));
+        s.touch(0, TouchPhase::Move, from + (to - from) * (k as f32 / 20.0));
     }
-    s.touch(TouchPhase::End, to);
-    s.settle();
+    s.touch(0, TouchPhase::End, to);
+    s.frames(SETTLE);
     assert_eq!(s.order(), vec![right, left]);
 }
 
@@ -436,22 +381,22 @@ fn keyboard_swap_with_neighbor() {
     let (mut s, left, right) = two_terminals();
     let c = s.ctx.clone();
     s.app.apply(&c, crate::app::actions::Action::Swap(crate::pane::Direction::Right));
-    s.settle();
+    s.frames(SETTLE);
     assert_eq!(s.order(), vec![right, left]);
     assert_eq!(s.app.focused_pane(), Some(left));
 }
 
 /// Two tabs of one terminal each (the first shown): `(sim, first, its pane, second, its pane)`.
-fn two_lone_tabs() -> (Sim, u64, PaneId, u64, PaneId) {
+fn two_lone_tabs() -> (TestApp, u64, PaneId, u64, PaneId) {
     let (mut s, _dir) = setup();
-    s.settle();
+    s.frames(SETTLE);
     let (first, a) = (s.shown_uid(), s.order()[0]);
     let c = s.ctx.clone();
     s.app.new_tab(&c, None, None);
-    s.settle();
+    s.frames(SETTLE);
     let (second, b) = (s.shown_uid(), s.order()[0]);
     s.app.show_tab(0);
-    s.settle();
+    s.frames(SETTLE);
     (s, first, a, second, b)
 }
 
@@ -472,7 +417,7 @@ fn lone_pane_placed_in_a_lone_tab_merges_them() {
     s.grab(from, tab);
     s.hold(crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
     assert_eq!(s.shown_uid(), second);
-    s.settle();
+    s.frames(SETTLE);
     let r = s.card(b);
     let to = Pos2::new(r.center().x, r.bottom() - 15.0);
     s.move_to(tab, to);
@@ -488,7 +433,7 @@ fn lone_pane_dropped_mid_pane_in_a_lone_tab_merges_them() {
     let (from, tab) = (s.header(a), s.tab_at(second));
     s.grab(from, tab);
     s.hold(crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
-    s.settle();
+    s.frames(SETTLE);
     let to = s.card(b).center();
     s.move_to(tab, to);
     s.release(to);

@@ -1,23 +1,24 @@
 //! Holding a pane header to read a title too long for it: the title scrolls sideways while
 //! the finger (or, on desktop, the secondary button) is held, snaps back when it lifts, and
 //! the hold never drags the pane. Replayed through egui with the touch helpers of
-//! `touch_scroll.rs`.
+//! `touch_scroll.rs` and the harness.
 
 use egui::{Event, PointerButton, Pos2, TouchPhase, Vec2};
 
-use super::touch_scroll::Sim;
+use crate::app::tests::{DESKTOP, SETTLE, TestApp};
+use crate::config::Config;
 use crate::pane::{Axis, PaneId};
 
 const LONG: &str = "cargo nextest run --workspace --profile ci -- a title much too long for half a window to show whole";
 
 /// Two panes side by side (so a header drag would have somewhere to go), the first one's
 /// terminal titled `title`. Returns that pane and a point on its header's title.
-fn split_with_title(title: &str) -> (Sim, PaneId, Pos2) {
-    let mut s = Sim::new(1);
+fn split_with_title(title: &str) -> (TestApp, PaneId, Pos2) {
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, _) = s.terminal();
     let c = s.ctx.clone();
     s.app.split(&c, id, Axis::Horizontal);
-    s.settle();
+    s.frames(SETTLE);
     s.app.panes.terminal_mut(id).unwrap().set_title(title);
     s.frame(vec![]);
     let card = s.app.card_rects.iter().find(|(p, _)| *p == id).expect("pane not shown").1;
@@ -26,7 +27,7 @@ fn split_with_title(title: &str) -> (Sim, PaneId, Pos2) {
 }
 
 /// Hold a finger at `at` for `frames` frames (16 ms each: a hold from about 22).
-fn hold(s: &mut Sim, at: Pos2, frames: usize) {
+fn hold(s: &mut TestApp, at: Pos2, frames: usize) {
     s.touch(0, TouchPhase::Start, at);
     for _ in 0..frames {
         s.frame(vec![]);
@@ -85,7 +86,7 @@ fn a_short_hold_then_a_slide_doesnt_drag_the_pane() {
         assert!(s.app.input.pane_drag.is_none(), "the hold started a pane drag");
     }
     s.touch(0, TouchPhase::End, at + Vec2::new(300.0, 0.0));
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.input.pane_drag.is_none());
     assert_eq!(s.app.card_rects.first().map(|r| r.0), Some(id), "the pane moved");
 }
@@ -111,7 +112,7 @@ fn the_hold_never_drags_the_pane() {
         assert!(s.app.input.pane_drag.is_none(), "the hold started a pane drag");
     }
     s.touch(0, TouchPhase::End, at + Vec2::new(300.0, 0.0));
-    s.settle();
+    s.frames(SETTLE);
     assert!(s.app.input.pane_drag.is_none());
     assert_eq!(s.app.card_rects.first().map(|r| r.0), Some(id), "the pane moved");
 }

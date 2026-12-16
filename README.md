@@ -568,7 +568,8 @@ cargo run --release
 nex reads `~/.config/nex/config` (or `$XDG_CONFIG_HOME/nex/config`), on macOS too. The
 syntax is Ghostty-style `key = value`, and `#` starts a comment. Changes apply as soon as you
 save the file, or press `Ctrl+Shift+,` (`Cmd+Shift+,` on macOS) to reload it by hand. `command` only affects shells started
-after the change.
+after the change. Lines nex can't read are skipped and shown in a toast when nex starts or
+reloads the config.
 
 ```ini
 font-family = JetBrainsMono Nerd Font Mono   # unset = auto-pick a Nerd Font Mono
@@ -586,7 +587,7 @@ glass = true                                 # Liquid Glass panes and chrome; fa
 unfocused-split-opacity = 0.90
 cursor-style = block                         # block | bar | underline
 window-controls = false                      # hide the close / minimize / maximize buttons
-copy-on-select = false
+copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell

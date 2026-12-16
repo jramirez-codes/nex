@@ -15,12 +15,50 @@ use std::time::SystemTime;
 pub const FONT_MIN: f32 = 6.0;
 pub const FONT_MAX: f32 = 72.0;
 
+/// A config value that is one of a few words.
+trait ConfigEnum: Sized {
+    /// The words it takes, each variant's main one, in order (aliases such as `true` aren't listed).
+    const VALUES: &'static [&'static str];
+    fn from_word(word: &str) -> Option<Self>;
+}
+
+/// Implements [`ConfigEnum`] for an enum: each arm is the words (the first is the main one, listed
+/// in errors) and the variant they mean.
+macro_rules! config_enum {
+    ($ty:ident { $($first:literal $(| $alias:literal)* => $variant:ident),+ $(,)? }) => {
+        impl ConfigEnum for $ty {
+            const VALUES: &'static [&'static str] = &[$($first),+];
+
+            fn from_word(word: &str) -> Option<Self> {
+                match word {
+                    $($first $(| $alias)* => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+/// `value` as `T`, or an error naming `key` and the words it takes:
+/// "invalid ssh-mic `loud` (off, manual or auto)".
+fn word<T: ConfigEnum>(key: &str, value: &str) -> Result<T, String> {
+    T::from_word(value).ok_or_else(|| {
+        let list = match T::VALUES {
+            [rest @ .., last] if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            values => values.concat(),
+        };
+        format!("invalid {key} `{value}` ({list})")
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CursorStyle {
     Block,
     Bar,
     Underline,
 }
+
+config_enum!(CursorStyle { "block" => Block, "bar" => Bar, "underline" => Underline });
 
 /// What is behind nex's panes (`background-style`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +71,8 @@ pub enum BackgroundStyle {
     Solid,
 }
 
+config_enum!(BackgroundStyle { "wallpaper" => Wallpaper, "solid" => Solid });
+
 /// Where the tabs are (`tab-bar`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabBar {
@@ -43,6 +83,8 @@ pub enum TabBar {
     Sidebar,
 }
 
+config_enum!(TabBar { "top" => Top, "sidebar" => Sidebar });
+
 /// How the file explorer lists a folder (`explorer-view`): rows, or a grid of tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
@@ -50,6 +92,8 @@ pub enum View {
     List,
     Grid,
 }
+
+config_enum!(View { "list" => List, "grid" => Grid });
 
 /// How the Agents tab at the start of the tab strip looks (`agents-tab`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +104,8 @@ pub enum AgentsTab {
     /// screens. The default on Android.
     Icon,
 }
+
+config_enum!(AgentsTab { "full" => Full, "icon" => Icon });
 
 /// How switching tabs animates (`tab-animation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +118,8 @@ pub enum TabAnimation {
     None,
 }
 
+config_enum!(TabAnimation { "ink" => Ink, "glide" => Glide, "none" => None });
+
 /// When a pane's ssh host gets this machine's microphone (`ssh-mic`, see `remote::mic`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SshMic {
@@ -82,6 +130,8 @@ pub enum SshMic {
     /// As soon as a pane is ssh'd into a host nex can log in to without a password.
     Auto,
 }
+
+config_enum!(SshMic { "off" | "false" => Off, "manual" | "true" => Manual, "auto" => Auto });
 
 /// Whether nex puts `nex-host`'s shim on ssh hosts (`ssh-agent-shim`), so `claude` and
 /// `codex` typed in its ssh panes keep running after the pane closes.
@@ -94,6 +144,8 @@ pub enum AgentShim {
     /// On every host, without asking.
     On,
 }
+
+config_enum!(AgentShim { "off" | "false" => Off, "ask" => Ask, "on" | "true" => On });
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -163,6 +215,9 @@ pub struct Config {
     /// How long the key nex puts on a host it connects to itself (the Android app, `--remote`)
     /// lasts before the password is asked for again (see `remote/ssh/device.rs`).
     pub device_key_days: u32,
+    /// What [`Config::load`] couldn't read in the config file, one line each (`path:line:
+    /// message`). The window shows them in a toast at launch and on each reload.
+    pub warnings: Vec<String>,
 }
 
 impl Default for Config {
@@ -226,6 +281,7 @@ impl Default for Config {
             restore_session: true,
             system_notifications: false,
             device_key_days: 30,
+            warnings: Vec::new(),
         }
     }
 }
@@ -261,22 +317,32 @@ impl Config {
         self.tab_attention_color.unwrap_or(self.palette[3])
     }
 
+    /// The config file read over the defaults. Lines it can't read are skipped, printed, and
+    /// kept in [`Config::warnings`].
     pub fn load() -> Self {
-        let mut cfg = Config::default();
         let path = config_path();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            for (n, line) in text.lines().enumerate() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let Some((key, value)) = line.split_once('=') else {
-                    eprintln!("nex: {}:{}: expected `key = value`", path.display(), n + 1);
-                    continue;
-                };
-                if let Err(e) = cfg.apply(key.trim(), unquote(strip_comment(value).trim())) {
-                    eprintln!("nex: {}:{}: {e}", path.display(), n + 1);
-                }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let cfg = Self::parse(&text, &path.display().to_string());
+        for w in &cfg.warnings {
+            eprintln!("nex: {w}");
+        }
+        cfg
+    }
+
+    /// Config `text` over the defaults; `path` names the file in [`Config::warnings`].
+    pub fn parse(text: &str, path: &str) -> Self {
+        let mut cfg = Config::default();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                cfg.warnings.push(format!("{path}:{}: expected `key = value`", n + 1));
+                continue;
+            };
+            if let Err(e) = cfg.apply(key.trim(), unquote(strip_comment(value).trim())) {
+                cfg.warnings.push(format!("{path}:{}: {e}", n + 1));
             }
         }
         cfg
@@ -315,13 +381,7 @@ impl Config {
                 self.palette[idx] = color(col.trim())?;
             }
             "background-opacity" => self.background_opacity = float(value)?.clamp(0.0, 1.0),
-            "background-style" => {
-                self.background_style = match value {
-                    "wallpaper" => BackgroundStyle::Wallpaper,
-                    "solid" => BackgroundStyle::Solid,
-                    _ => return Err(format!("invalid background-style `{value}`")),
-                }
-            }
+            "background-style" => self.background_style = word(key, value)?,
             "glass" => self.glass = boolean(value)?,
             "unfocused-split-opacity" => self.unfocused_split_opacity = float(value)?.clamp(0.15, 1.0),
             "window-padding" | "window-padding-x" => self.window_padding = float(value)?.max(0.0),
@@ -329,67 +389,27 @@ impl Config {
             "window-controls" => self.window_controls = boolean(value)?,
             "pane-headers" => self.pane_headers = boolean(value)?,
             "animations" => self.animations = boolean(value)?,
-            "tab-animation" => {
-                self.tab_animation = match value {
-                    "ink" => TabAnimation::Ink,
-                    "glide" => TabAnimation::Glide,
-                    "none" => TabAnimation::None,
-                    _ => return Err(format!("invalid tab-animation `{value}`")),
-                }
-            }
-            "explorer-view" => {
-                self.explorer_view = match value {
-                    "list" => View::List,
-                    "grid" => View::Grid,
-                    _ => return Err(format!("invalid explorer-view `{value}`")),
-                }
-            }
-            "tab-bar" => {
-                self.tab_bar = match value {
-                    "top" => TabBar::Top,
-                    "sidebar" => TabBar::Sidebar,
-                    _ => return Err(format!("invalid tab-bar `{value}`")),
-                }
-            }
-            "agents-tab" => {
-                self.agents_tab = match value {
-                    "full" => AgentsTab::Full,
-                    "icon" => AgentsTab::Icon,
-                    _ => return Err(format!("invalid agents-tab `{value}`")),
-                }
-            }
+            "tab-animation" => self.tab_animation = word(key, value)?,
+            "explorer-view" => self.explorer_view = word(key, value)?,
+            "tab-bar" => self.tab_bar = word(key, value)?,
+            "agents-tab" => self.agents_tab = word(key, value)?,
             // The old name of `tab-bar`, still read so existing configs keep working.
             "mobile" => self.tab_bar = if boolean(value)? { TabBar::Sidebar } else { TabBar::Top },
-            "cursor-style" => {
-                self.cursor_style = match value {
-                    "block" => CursorStyle::Block,
-                    "bar" => CursorStyle::Bar,
-                    "underline" => CursorStyle::Underline,
-                    _ => return Err(format!("invalid cursor-style `{value}`")),
+            "cursor-style" => self.cursor_style = word(key, value)?,
+            "cursor-style-blink" => self.cursor_blink = boolean(value)?,
+            // Ghostty's `clipboard` (copy to the clipboard too) is what nex's copy-on-select does.
+            "copy-on-select" => {
+                self.copy_on_select = match value {
+                    "clipboard" => true,
+                    _ => boolean(value).map_err(|_| format!("invalid copy-on-select `{value}` (true, false or clipboard)"))?,
                 }
             }
-            "cursor-style-blink" => self.cursor_blink = boolean(value)?,
-            "copy-on-select" => self.copy_on_select = value != "false",
             "clipboard-toasts" => self.clipboard_toasts = boolean(value)?,
             "ssh-upload" => self.ssh_upload = boolean(value)?,
             "ssh-follow" => self.ssh_follow = boolean(value)?,
             "ssh-agents" => self.ssh_agents = boolean(value)?,
-            "ssh-agent-shim" => {
-                self.ssh_agent_shim = match value {
-                    "off" | "false" => AgentShim::Off,
-                    "ask" => AgentShim::Ask,
-                    "on" | "true" => AgentShim::On,
-                    _ => return Err(format!("invalid ssh-agent-shim `{value}` (ask, on or off)")),
-                }
-            }
-            "ssh-mic" => {
-                self.ssh_mic = match value {
-                    "off" | "false" => SshMic::Off,
-                    "manual" | "true" => SshMic::Manual,
-                    "auto" => SshMic::Auto,
-                    _ => return Err(format!("invalid ssh-mic `{value}` (off, manual or auto)")),
-                }
-            }
+            "ssh-agent-shim" => self.ssh_agent_shim = word(key, value)?,
+            "ssh-mic" => self.ssh_mic = word(key, value)?,
             "scrollback-limit" => self.scrollback_limit = value.parse().map_err(|_| "invalid scrollback-limit")?,
             "restore-session" => self.restore_session = boolean(value)?,
             "system-notifications" => self.system_notifications = boolean(value)?,
@@ -548,5 +568,47 @@ mod tests {
         cfg.apply("system-notifications", "true").unwrap();
         assert!(cfg.system_notifications);
         assert!(cfg.apply("system-notifications", "loud").is_err());
+    }
+
+    #[test]
+    fn enum_errors_list_the_words() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.apply("ssh-mic", "loud"), Err("invalid ssh-mic `loud` (off, manual or auto)".into()));
+        assert_eq!(cfg.apply("tab-bar", "left"), Err("invalid tab-bar `left` (top or sidebar)".into()));
+        assert!(cfg.apply("cursor-style", "x").unwrap_err().contains("block, bar or underline"));
+    }
+
+    #[test]
+    fn enum_aliases_still_read() {
+        let mut cfg = Config::default();
+        cfg.apply("ssh-agent-shim", "true").unwrap();
+        assert_eq!(cfg.ssh_agent_shim, AgentShim::On);
+        cfg.apply("ssh-agent-shim", "false").unwrap();
+        assert_eq!(cfg.ssh_agent_shim, AgentShim::Off);
+        cfg.apply("ssh-mic", "true").unwrap();
+        assert_eq!(cfg.ssh_mic, SshMic::Manual);
+    }
+
+    #[test]
+    fn copy_on_select_is_a_boolean() {
+        let mut cfg = Config::default();
+        cfg.apply("copy-on-select", "false").unwrap();
+        assert!(!cfg.copy_on_select);
+        cfg.apply("copy-on-select", "true").unwrap();
+        assert!(cfg.copy_on_select);
+        assert_eq!(cfg.apply("copy-on-select", "flase").unwrap_err(), "invalid copy-on-select `flase` (true, false or clipboard)");
+        assert!(cfg.copy_on_select);
+        cfg.apply("copy-on-select", "false").unwrap();
+        // Ghostty's `clipboard` turns it on.
+        cfg.apply("copy-on-select", "clipboard").unwrap();
+        assert!(cfg.copy_on_select);
+        assert!(Config::parse("copy-on-select = clipboard\n", "config").warnings.is_empty());
+    }
+
+    #[test]
+    fn parse_collects_warnings_with_line_numbers() {
+        let cfg = Config::parse("font-size = 14\nnonsense\ncopy-on-select = flase\nglass = false\n", "nex.conf");
+        assert_eq!(cfg.warnings, ["nex.conf:2: expected `key = value`", "nex.conf:3: invalid copy-on-select `flase` (true, false or clipboard)"]);
+        assert!(!cfg.glass);
     }
 }

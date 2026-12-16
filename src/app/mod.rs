@@ -30,7 +30,6 @@ use crate::file_explorer;
 use crate::git_diff;
 use crate::pane::PaneId;
 use crate::render::CellMetrics;
-use crate::render::fonts;
 use crate::render::glyphs::GlyphCache;
 use crate::terminal::Terminal;
 use crate::ui::backdrop::Backdrop;
@@ -41,13 +40,11 @@ use crate::ui::widgets::is_maximized;
 use actions::Action;
 use animation::tab_switch::TabSwitch;
 use input::keymap::{Binding, keybindings};
+use workspace::header::HeaderMetrics;
 use workspace::panes::{Pane, PaneRequest, Panes};
 use workspace::tab::Tab;
 
 const TITLEBAR_HEIGHT: f32 = 46.0;
-const HEADER_HEIGHT: f32 = 34.0;
-/// Pane headers with the sidebar tab bar, tall enough for touch-sized buttons.
-const MOBILE_HEADER_HEIGHT: f32 = 44.0;
 const PANE_GAP: f32 = 8.0;
 const WINDOW_RADIUS: u8 = 14;
 const WINDOW_BORDER: Color32 = white_alpha(22);
@@ -157,6 +154,9 @@ struct Timers {
     trim_heap_at: Option<Instant>,
     /// Modification time of the config file when it was last read; a change triggers a reload.
     config_mtime: Option<SystemTime>,
+    /// The config's warnings are still to be shown: on the first frame, so the toast's clock
+    /// starts once the window is up, not during a slow start.
+    config_warnings_due: bool,
 }
 
 impl App {
@@ -171,11 +171,9 @@ impl App {
         let ctx = &cc.egui_ctx;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.set_visuals(egui::Visuals::dark());
-        fonts::install(ctx, &cfg);
-        crate::ui::glide::set_animations(ctx, cfg.animations);
         // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
         egui_glass::install(ctx, crate::platform::gl_context(cc));
-        egui_glass::set_enabled(ctx, cfg.glass);
+        reload::apply_to_ctx(ctx, &cfg, None);
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
         let repaint = ctx.clone();
@@ -204,7 +202,12 @@ impl App {
             input: input::InputState::default(),
             chrome: chrome::Chrome::default(),
             launch,
-            timers: Timers { last_proc_poll: Instant::now(), trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY), config_mtime: config::modified() },
+            timers: Timers {
+                last_proc_poll: Instant::now(),
+                trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
+                config_mtime: config::modified(),
+                config_warnings_due: true,
+            },
             term_rects: Vec::new(),
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
@@ -291,39 +294,10 @@ impl eframe::App for App {
                 raw_input.screen_rect = Some(free);
             }
         }
-        // The connect screen's text fields take what the on-screen keyboard typed or pasted (its
-        // takebacks as Backspace); terminals take it in `handle_keyboard`.
+        // The connect screen's text fields take what the on-screen keyboard typed; terminals
+        // take it in `handle_keyboard`.
         if self.connect.active && self.tabs.is_empty() {
-            for typed in crate::platform::typed_text() {
-                let text = match typed {
-                    crate::platform::Typed::Paste(text) => text,
-                    // The connect screen's fields take text only.
-                    crate::platform::Typed::Image(_) | crate::platform::Typed::ImageFailed(_) => continue,
-                    crate::platform::Typed::Enter => {
-                        for pressed in [true, false] {
-                            let modifiers = egui::Modifiers::NONE;
-                            raw_input.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers });
-                        }
-                        continue;
-                    }
-                    crate::platform::Typed::Text { delete, text } => {
-                        for pressed in std::iter::repeat_n([true, false], delete).flatten() {
-                            let modifiers = egui::Modifiers::NONE;
-                            raw_input.events.push(egui::Event::Key {
-                                key: egui::Key::Backspace,
-                                physical_key: None,
-                                pressed,
-                                repeat: false,
-                                modifiers,
-                            });
-                        }
-                        text
-                    }
-                };
-                if !text.is_empty() {
-                    raw_input.events.push(egui::Event::Text(text));
-                }
-            }
+            connect::take_typed(&mut raw_input.events);
         }
     }
 
@@ -337,6 +311,9 @@ impl eframe::App for App {
     /// the user asked for along the way.
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.update_backdrop(ctx, frame);
+        if std::mem::take(&mut self.timers.config_warnings_due) {
+            self.show_config_warnings(ctx);
+        }
         self.update_metrics(ctx);
         self.update_content_area(ctx);
         if !self.launch.started && !self.connect.active {
@@ -476,6 +453,8 @@ impl App {
         }
         let theme = Theme::from_config(&self.cfg);
         self.connect.show(ctx, &theme, &self.cfg);
+        // The workspace isn't drawn yet, so its toasts (the config's warnings at launch) show here.
+        self.paint_toast(ctx, ctx.content_rect(), &theme);
         crate::platform::mirror_copies(ctx);
         crate::platform::sync_soft_keyboard(ctx);
     }
@@ -512,7 +491,7 @@ impl App {
 
     /// Height of a pane's header (taller with the sidebar tab bar).
     fn header_height(&self) -> f32 {
-        header_height(self.cfg.sidebar())
+        HeaderMetrics::for_config(&self.cfg).height
     }
 
     /// Read PTY events; panes whose shell exited are closed (like Ghostty).
@@ -718,7 +697,12 @@ impl App {
         self.window_resize_edges(&ctx, full);
         self.sharing_dialog(&ctx, &theme);
         self.agent_dialog(&ctx, &theme);
-        if self.chrome.toast.as_ref().is_some_and(|t| !t.paint(&ctx, area, &theme)) {
+        self.paint_toast(&ctx, area, &theme);
+    }
+
+    /// The toast, if one is up, near the bottom of `area`; dropped once it has expired.
+    fn paint_toast(&mut self, ctx: &egui::Context, area: Rect, theme: &Theme) {
+        if self.chrome.toast.as_ref().is_some_and(|t| !t.paint(ctx, area, theme)) {
             self.chrome.toast = None;
         }
     }
@@ -745,7 +729,7 @@ impl App {
 /// Height of a pane's header (taller with the sidebar tab bar), shared with the connect
 /// screen's card.
 pub(in crate::app) fn header_height(sidebar: bool) -> f32 {
-    if sidebar { MOBILE_HEADER_HEIGHT } else { HEADER_HEIGHT }
+    HeaderMetrics::new(sidebar).height
 }
 
 /// A key press, click, touch or typed text: the user is at the window.
