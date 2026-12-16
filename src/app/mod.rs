@@ -154,6 +154,9 @@ struct Timers {
     trim_heap_at: Option<Instant>,
     /// Modification time of the config file when it was last read; a change triggers a reload.
     config_mtime: Option<SystemTime>,
+    /// The config's warnings are still to be shown: on the first frame, so the toast's clock
+    /// starts once the window is up, not during a slow start.
+    config_warnings_due: bool,
 }
 
 impl App {
@@ -186,7 +189,7 @@ impl App {
         let remote_window = !crate::platform::LOCAL_SHELLS || args.remote.is_some();
         let remote_arg = args.remote.clone();
         let launch = launch::LaunchState::new(args, early_terminal);
-        let mut app = Self {
+        Self {
             cfg,
             panes: Panes::default(),
             pane_requests: Vec::new(),
@@ -199,7 +202,12 @@ impl App {
             input: input::InputState::default(),
             chrome: chrome::Chrome::default(),
             launch,
-            timers: Timers { last_proc_poll: Instant::now(), trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY), config_mtime: config::modified() },
+            timers: Timers {
+                last_proc_poll: Instant::now(),
+                trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
+                config_mtime: config::modified(),
+                config_warnings_due: true,
+            },
             term_rects: Vec::new(),
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
@@ -246,9 +254,7 @@ impl App {
             connect: connect::Connect::new(remote_window, remote_arg.as_deref()),
             sub_views: std::collections::HashMap::new(),
             next_remote_cwd: None,
-        };
-        app.show_config_warnings(ctx);
-        app
+        }
     }
 }
 
@@ -305,6 +311,9 @@ impl eframe::App for App {
     /// the user asked for along the way.
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.update_backdrop(ctx, frame);
+        if std::mem::take(&mut self.timers.config_warnings_due) {
+            self.show_config_warnings(ctx);
+        }
         self.update_metrics(ctx);
         self.update_content_area(ctx);
         if !self.launch.started && !self.connect.active {

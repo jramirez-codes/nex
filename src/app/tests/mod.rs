@@ -302,12 +302,22 @@ fn touch_and_tap_reach_the_app_as_egui_winit_sends_them() {
 
 #[test]
 fn config_warnings_show_as_a_toast_at_launch() {
-    let s = TestApp::new(Config::default(), DESKTOP);
+    let mut s = TestApp::new(Config::default(), DESKTOP);
+    s.frames(1);
     assert!(s.app.chrome.toast.is_none(), "a clean config shows nothing");
     let cfg = Config::parse("copy-on-select = flase\n", "config");
     assert_eq!(cfg.warnings, ["config:1: invalid copy-on-select `flase` (true, false or clipboard)"]);
-    let s = TestApp::new(cfg, DESKTOP);
+    let mut s = TestApp::new(cfg, DESKTOP);
+    // A slow start: the first frame comes 30 s after egui's clock started. The toast's own
+    // clock starts there, so it's still up near the end of its time on screen.
+    let mut input = s.input(Vec::new());
+    input.time = Some(30.0);
+    s.frame_with(input);
     assert!(s.app.chrome.toast.is_some());
+    s.frames((4.5 / STEP) as usize);
+    assert!(s.app.chrome.toast.is_some(), "the toast's time starts at the first frame");
+    s.frames((1.0 / STEP) as usize);
+    assert!(s.app.chrome.toast.is_none(), "and it goes after its time");
 }
 
 #[test]
