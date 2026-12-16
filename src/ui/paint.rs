@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::epaint::Shadow;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
 
 pub const UI_BOLD: &str = "ui-bold";
 
@@ -29,20 +30,14 @@ pub fn tab_track(p: &Painter, r: Rect) {
     );
 }
 
-/// A raised glass pill: soft shadow, translucent fill, lighter upper half, hairline border and
-/// a bright highlight along the top edge.
+/// The material of [`glass_pill`]: clear glass, whose flat fallback is a translucent pill with
+/// a soft shadow, a hairline border and a highlight along the top edge.
+const PILL: Material = Material::REGULAR;
+
+/// A raised glass pill: Liquid Glass where [`egui_glass`] can draw it, else its flat
+/// fallback.
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
-    let shadow = Shadow { offset: [0, 1], blur: 6, spread: 0, color: Color32::from_black_alpha(110) };
-    p.add(shadow.as_shape(r, radius));
-    p.rect_filled(r, radius, Color32::from_rgba_unmultiplied(0x5a, 0x55, 0x5e, 150));
-    let upper = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
-    p.rect_filled(upper, top_radius(radius), Color32::from_white_alpha(9));
-    p.rect_stroke(r, radius, Stroke::new(1.0_f32, Color32::from_white_alpha(34)), StrokeKind::Inside);
-    let inset = radius as f32;
-    p.line_segment(
-        [Pos2::new(r.left() + inset, r.top() + 1.0), Pos2::new(r.right() - inset, r.top() + 1.0)],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(46)),
-    );
+    egui_glass::paint(p, r, radius as f32, &PILL);
 }
 
 /// A pane card: drop shadow, translucent fill, hairline border and a faint glass edge on top.

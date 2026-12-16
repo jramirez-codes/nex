@@ -1,7 +1,7 @@
 # Architecture
 
 nex is a single Rust crate (`src/`, a library with the `nex` program on top) plus `nex-host`
-(`nex-host/`), a small helper nex installs on ssh hosts, and `nex-android/` and `nex-ios/`, which
+(`nex-host/`), a small helper nex installs on ssh hosts, `egui-glass/` (its Liquid Glass), and `nex-android/` and `nex-ios/`, which
 wrap the same library as the Android and iPhone apps. The terminal engine is [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal);
 everything on screen is drawn with [egui](https://github.com/emilk/egui) on eframe, which nex
 runs on its own winit event loop (`src/platform/winit_app.rs`).
@@ -108,6 +108,8 @@ src/
     └── ios/              the same thin client: full-screen window with the safe area and
                           keyboard as the content rect, UIPasteboard, haptics
 
+egui-glass/           nex's Liquid Glass for egui: a GL glass shader ported from
+                      rust-glass, with a flat fallback (see egui-glass/README.md)
 nex-android/          the Android app: nex's library as NativeActivity's shared library
                       (see nex-android/README.md)
 nex-ios/              the iPhone app: nex's library as a static library, linked and signed by
