@@ -363,6 +363,44 @@ fn input_gets_through_while_output_is_backed_up() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Closing a held command whose output is backed up never freezes the connection, even
+/// while russh's queue of things to send is full (another command's input waiting on it):
+/// the closer lets go of the output before it signals.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn closing_a_backed_up_command_leaves_the_connection_working() {
+    const OUT: usize = 32 * 1024 * 1024;
+    let (dir, sshd, client) = connected("close-backed-up", 2294);
+    // Opened first: opening a channel takes russh's loop, which the backed-up output stops.
+    let other = client.exec_sh("cat >/dev/null").unwrap();
+    let script = format!("head -c {OUT} /dev/zero; sleep 60");
+    let held = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
+    let super::Exec { mut reader, closer, .. } = held;
+    reader.read_exact(&mut [0u8]).unwrap();
+    // The output backs up, and russh stops reading the connection.
+    std::thread::sleep(Duration::from_millis(500));
+    // Another command's input fills russh's queue meanwhile.
+    let mut input = other.writer.clone();
+    input.write_all(&vec![b'x'; 8 * 1024 * 1024]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+
+    closer.close();
+    let client = Arc::new(client);
+    let (tx, answered) = std::sync::mpsc::channel();
+    {
+        let client = client.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(client.run_sh("echo hi", b""));
+        });
+    }
+    let answer = answered.recv_timeout(Duration::from_secs(15)).expect("the connection still answers");
+    assert_eq!(answer.unwrap(), (0, b"hi\n".to_vec()));
+    drop((reader, other, input));
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn listed(remote: &host::RemoteHost, id: &str) -> bool {
     remote.ask(&nex_host::proto::Request::List).ok().and_then(|(r, _)| r.sessions).unwrap_or_default().iter().any(|s| s.id == id)
 }

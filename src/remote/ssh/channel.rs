@@ -91,14 +91,15 @@ impl Exec {
                 }
             };
             tokio::pin!(dead);
+            // The closer was used: the command is ended once the loop is left.
+            let mut closed = false;
             // A chunk of output waiting for room, the channel unread meanwhile.
             let mut pending: Option<Vec<u8>> = None;
             loop {
                 tokio::select! {
                     () = &mut dead => break,
                     () = closing.notified() => {
-                        let _ = write.signal(russh::Sig::TERM).await;
-                        let _ = write.close().await;
+                        closed = true;
                         break;
                     }
                     permit = out_tx.reserve(), if pending.is_some() => match permit {
@@ -121,6 +122,15 @@ impl Exec {
                 }
             }
             input.abort();
+            if closed {
+                // Let go of the output first: russh may be stuck handing this channel more of
+                // it (its loop waits while the channel's buffer is full), and until it moves on
+                // it takes nothing else, this signal included, once its own queue is full.
+                drop(read);
+                drop(pending);
+                let _ = write.signal(russh::Sig::TERM).await;
+                let _ = write.close().await;
+            }
             // Dropping `out_tx` ends the reader.
         });
         Exec { reader: ExecReader { rx: out_rx, pending: Vec::new(), at: 0 }, writer: ExecWriter { tx: in_tx }, status, closer: ExecCloser { close } }
