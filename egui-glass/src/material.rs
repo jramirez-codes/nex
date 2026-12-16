@@ -55,6 +55,10 @@ pub struct Material {
     pub rim_far: f32,
     /// How much the backdrop is magnified, about the glass's center: 1 leaves it as it is.
     pub magnify: f32,
+    /// Only the curved edge (the `depth` band inside the outline) and the rim are drawn;
+    /// further in, the glass leaves the pixels as they are. Painted over content (a pane's
+    /// text), it bends that content at the edge like a lens, without covering the middle.
+    pub edge_only: bool,
 }
 
 impl Material {
@@ -79,6 +83,7 @@ impl Material {
         highlight_height: 0.3,
         rim_far: 1.0,
         magnify: 1.0,
+        edge_only: false,
     };
 
     /// Clear glass that stays transparent, for controls over photos and video.
@@ -135,6 +140,28 @@ impl Material {
     /// two-tone rim of [`Material::CONTROL`].
     pub const SHEET: Material = Material { body: 0.06, glow: 0.12, highlight: 0.12, highlight_height: 0.25, rim_far: 0.45, ..Material::THICK };
 
+    /// The glass edge of a pane, painted over its content ([`Material::edge_only`]): it bends
+    /// the content near the outline, splits its colors a little and lights the rim, and leaves
+    /// the middle untouched (no tint, blur or body, so the text stays sharp). Goes with a
+    /// [`Material::PANEL`] face under the content.
+    pub const PANE_EDGE: Material = Material {
+        refraction: 22.0,
+        depth: 16.0,
+        blur: 0.0,
+        saturation: 1.0,
+        rim: 0.9,
+        rim_width: 1.0,
+        dispersion: 0.18,
+        tint: Color32::TRANSPARENT,
+        shadow: 0.0,
+        body: 0.0,
+        glow: 0.10,
+        highlight: 0.0,
+        rim_far: 0.4,
+        edge_only: true,
+        ..Material::REGULAR
+    };
+
     /// Returns the material colored with `color`. Its alpha is the strength.
     pub const fn tinted(mut self, color: Color32) -> Self {
         self.tint = color;
@@ -161,7 +188,7 @@ impl Material {
     /// - `[2]`: tint as unmultiplied r, g, b, a in 0..1 (sRGB, like egui's framebuffer)
     /// - `[3]`: shadow, shadow_radius, shadow_y, corner_smoothing
     /// - `[4]`: body, glow, highlight, highlight_height (all 0..1)
-    /// - `[5]`: rim_far (0..1), magnify (at least 1), 0, 0
+    /// - `[5]`: rim_far (0..1), magnify (at least 1), edge_only (1 or 0), 0
     pub fn to_uniforms(&self, ppp: f32) -> [[f32; 4]; 6] {
         let [r, g, b, a] = self.tint.to_srgba_unmultiplied().map(|c| c as f32 / 255.0);
         [
@@ -170,7 +197,7 @@ impl Material {
             [r, g, b, a],
             [self.shadow, self.shadow_radius * ppp, self.shadow_y * ppp, self.corner_smoothing.clamp(0.0, 1.0)],
             [self.body.clamp(0.0, 1.0), self.glow.clamp(0.0, 1.0), self.highlight.clamp(0.0, 1.0), self.highlight_height.clamp(0.0, 1.0)],
-            [self.rim_far.clamp(0.0, 1.0), self.magnify.max(1.0), 0.0, 0.0],
+            [self.rim_far.clamp(0.0, 1.0), self.magnify.max(1.0), if self.edge_only { 1.0 } else { 0.0 }, 0.0],
         ]
     }
 }

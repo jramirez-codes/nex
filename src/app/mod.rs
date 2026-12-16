@@ -429,16 +429,17 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// Asks the OS to blur behind the window when the wallpaper starts or stops showing
-    /// (first frame, `background-style` reloaded), and keeps this frame's [`Backdrop`] for
-    /// whatever paints a background. Whether the OS blurs can change while nex runs (Android's
-    /// battery saver), so it is read every frame, and a change repaints.
+    /// Sets up the window's backdrop on the first frame, and keeps this frame's [`Backdrop`]
+    /// for whatever paints a background. The wallpaper shows plainly behind the window: nex
+    /// asks the OS not to blur it (the panes are the glass), which on Android also makes the
+    /// window see-through.
     fn update_backdrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let want = Backdrop::new(&self.cfg, &crate::platform::WINDOW, false).wallpaper;
-        if self.backdrop_asked != Some(want) {
-            crate::platform::set_backdrop(ctx, frame, want);
-            self.backdrop_asked = Some(want);
+        const BLUR: bool = false;
+        if self.backdrop_asked != Some(BLUR) {
+            crate::platform::set_backdrop(ctx, frame, BLUR);
+            self.backdrop_asked = Some(BLUR);
         }
+        // Never blurred, as nex doesn't ask; read so a platform blurring anyway is still seen.
         let backdrop = Backdrop::new(&self.cfg, &crate::platform::WINDOW, crate::platform::backdrop_blurred(ctx));
         if Backdrop::get(ctx) != backdrop {
             ctx.request_repaint();
