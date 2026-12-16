@@ -6,6 +6,8 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-16
+
 ### Added
 
 - The wallpaper look: nex's window is see-through and your wallpaper shows behind it, blurred
@@ -44,6 +46,11 @@ All notable changes to nex are documented here. The format follows
   running ones.
 - Pipeline stages take an `env` table: environment variables for the stage's agent, on top
   of the runner's, and so for anything that agent spawns.
+
+- [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) (`pi`) is one of the agent
+  CLIs nex and nex-host know: the Agents pane lists its panes, `nex-host spawn` starts it, it
+  gets the nex manual as a skill, and a plain `pi` pane comes back with its conversation when
+  nex restores it.
 
 ### Changed
 
@@ -1045,7 +1052,8 @@ The first public release of nex, the nex-gen terminal.
 - Ghostty-style config file at `~/.config/nex/config`, with live reload.
 - Release builds for x86_64 and aarch64 Linux, as a tarball and a `.deb`.
 
-[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/jramirez-codes/nex/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/jramirez-codes/nex/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/jramirez-codes/nex/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/jramirez-codes/nex/compare/v0.14.1...v0.15.0
