@@ -128,8 +128,8 @@ impl Material {
     };
 
     /// A round lens (the keyboard button): more magnification and refraction, so what is
-    /// under it visibly bends, and a body of its own.
-    pub const LENS: Material = Material { refraction: 26.0, depth: 20.0, magnify: 1.18, dispersion: 0.16, ..Material::CONTROL };
+    /// under it visibly bends, and a body of its own. Little blur, so the bent text stays legible.
+    pub const LENS: Material = Material { refraction: 26.0, depth: 20.0, magnify: 1.22, blur: 1.2, dispersion: 0.16, ..Material::CONTROL };
 
     /// Alerts, dialogs and popups: [`Material::THICK`] with the luminous body, highlight and
     /// two-tone rim of [`Material::CONTROL`].
