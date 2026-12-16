@@ -1,8 +1,15 @@
 package io.github.jramirez_codes.nex;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Rect;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.View;
@@ -11,7 +18,12 @@ import android.view.ViewTreeObserver;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputContentInfo;
 import android.view.inputmethod.InputMethodManager;
+
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
+import java.io.InputStream;
 
 /**
  * The view the on-screen keyboard types into. NativeActivity's own view gives the keyboard no
@@ -29,10 +41,17 @@ import android.view.inputmethod.InputMethodManager;
  * never tries to edit text that is already in the terminal, and Backspace with nothing
  * composing arrives as a plain key event.
  *
+ * An image the keyboard commits (its suggestion of a just-copied screenshot) is read on a
+ * thread of its own and handed to nex as it is (`commitImage`). The same helpers read an image
+ * off the system clipboard for `platform/android/clipboard.rs`.
+ *
  * Loaded at run time from the dex built into nex (see `platform/android/keyboard.rs`).
  */
 public final class NexInput extends View {
     private static NexInput view;
+
+    /** The largest image read; the same as `MAX_IMAGE_BYTES` in `src/platform/pasted_image.rs`. */
+    static final int MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 
     /** Take back `delete` characters, then type `text` (typing, glide, a suggestion);
      *  `composing` when it's the word the keyboard is still composing. */
@@ -44,6 +63,12 @@ public final class NexInput extends View {
 
     /** Text the keyboard committed in one go that isn't typing: a paste from its clipboard. */
     static native void commit(String text);
+
+    /** An image the keyboard committed; `mime` and `name` may be null. */
+    static native void commitImage(byte[] bytes, String mime, String name);
+
+    /** An image the keyboard committed couldn't be read, and `why`. */
+    static native void imageFailed(String why);
 
     /** The on-screen keyboard came up or went away (including by the back gesture). */
     static native void imeVisible(boolean visible);
@@ -74,6 +99,9 @@ public final class NexInput extends View {
                 | EditorInfo.IME_ACTION_NONE;
         out.initialSelStart = 0;
         out.initialSelEnd = 0;
+        // So keyboards (Gboard's clipboard suggestion) offer images, which arrive in `commitContent`.
+        out.contentMimeTypes = new String[] {"image/png", "image/jpeg", "image/webp", "image/gif", "image/*"};
+        final Context context = getContext();
         sent = "";
         wordDone(false);
         return new BaseInputConnection(this, false) {
@@ -93,6 +121,42 @@ public final class NexInput extends View {
                 }
                 sent = "";
                 wordDone(true);
+                return true;
+            }
+
+            @Override
+            public boolean commitContent(final InputContentInfo info, int flags, Bundle opts) {
+                if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                    try {
+                        info.requestPermission();
+                    } catch (Exception e) {
+                        imageFailed("the keyboard didn't let nex read the image");
+                        return true;
+                    }
+                }
+                final String uri = info.getContentUri().toString();
+                ClipDescription description = info.getDescription();
+                final String mime = description.getMimeTypeCount() > 0 ? description.getMimeType(0) : null;
+                // Never on the UI thread: a big screenshot takes a while to read.
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            Object read = readImage(context, uri, MAX_IMAGE_BYTES);
+                            if (read instanceof byte[]) {
+                                commitImage((byte[]) read, mime, displayName(context, uri));
+                            } else {
+                                imageFailed((String) read);
+                            }
+                        } finally {
+                            try {
+                                info.releasePermission();
+                            } catch (Exception e) {
+                                // Nothing to give back.
+                            }
+                        }
+                    }
+                }, "nex-image").start();
                 return true;
             }
 
@@ -182,6 +246,93 @@ public final class NexInput extends View {
             return false;
         }
         return !t.matches("[\\p{L}\\p{N}'\u2019-]+ ?");
+    }
+
+    /** Whether the clipboard holds an image. Only the clip's description is read, so it's cheap
+     *  and Android shows no "pasted from your clipboard" notice for asking. */
+    public static boolean clipboardHasImage(Context c) {
+        try {
+            ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipDescription description = cm.getPrimaryClipDescription();
+            return description != null && description.hasMimeType("image/*");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The first image on the clipboard as `{uri, mime}`, or null when there is none. */
+    public static String[] clipboardImage(Context c) {
+        try {
+            ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null) {
+                return null;
+            }
+            String described = null;
+            ClipDescription description = clip.getDescription();
+            for (int i = 0; i < description.getMimeTypeCount() && described == null; i++) {
+                if (description.getMimeType(i).startsWith("image/")) {
+                    described = description.getMimeType(i);
+                }
+            }
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri == null) {
+                    continue;
+                }
+                String type = null;
+                try {
+                    type = c.getContentResolver().getType(uri);
+                } catch (Exception e) {
+                    // The description's type stands in.
+                }
+                if (type == null) {
+                    type = described;
+                }
+                if (type != null && type.startsWith("image/")) {
+                    return new String[] {uri.toString(), type};
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The file name the app that offers `uri` gives it, or null. */
+    public static String displayName(Context c, String uri) {
+        String[] columns = {OpenableColumns.DISPLAY_NAME};
+        try (Cursor cursor = c.getContentResolver().query(Uri.parse(uri), columns, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() ? cursor.getString(0) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The bytes at `uri` as a `byte[]`, or a `String` saying why they couldn't be read (they're
+     *  over `max` bytes, say). Blocks while it reads. */
+    public static Object readImage(Context c, String uri, int max) {
+        String gone = "the app that copied it no longer offers it";
+        try (InputStream in = c.getContentResolver().openInputStream(Uri.parse(uri))) {
+            if (in == null) {
+                return gone;
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] chunk = new byte[64 * 1024];
+            for (int n = in.read(chunk); n != -1; n = in.read(chunk)) {
+                if (n > max - bytes.size()) {
+                    return "the image is larger than " + max / (1024 * 1024) + " MB";
+                }
+                bytes.write(chunk, 0, n);
+            }
+            return bytes.toByteArray();
+        } catch (FileNotFoundException | SecurityException e) {
+            return gone;
+        } catch (Exception e) {
+            return e.getMessage() != null ? e.getMessage() : e.toString();
+        } catch (OutOfMemoryError e) {
+            return "there isn't enough memory for the image";
+        }
     }
 
     /** Haptic feedback (`HapticFeedbackConstants`), as Android's own keys and controls give. */

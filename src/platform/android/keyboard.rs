@@ -4,16 +4,17 @@
 //! the keyboard types into (`java/NexInput.java`, compiled to a dex by `build.rs` and loaded
 //! here): what the keyboard types (glide typing included, with a space after each glided word:
 //! see [`AutoSpace`]) or commits comes back through [`typed_text`]. Enter, and Backspace with
-//! nothing composing, still arrive as key events through winit.
+//! nothing composing, still arrive as key events through winit. An image the keyboard commits
+//! (its suggestion of a just-copied screenshot) comes back the same way, as [`Typed::Image`].
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, NativeMethod};
 
-use super::clipboard::with_context;
+use super::clipboard::{optional_string, pasted_image, with_context};
 use crate::platform::{AutoSpace, Haptic, Typed};
 
 /// The activity (ndk-context's context is the Application, which can't host a view).
@@ -30,6 +31,11 @@ const CLASS: &str = "io.github.jramirez_codes.nex.NexInput";
 
 /// `NexInput`, once loaded (a class from our own loader can't be found by name later).
 static INPUT_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+/// `NexInput`, for its static helpers ([`super::clipboard`] uses them).
+pub(super) fn input_class() -> Option<&'static GlobalRef> {
+    INPUT_CLASS.get()
+}
+
 /// The loader of the built-in dex, for the other classes in it ([`load_class`]).
 static LOADER: OnceLock<GlobalRef> = OnceLock::new();
 /// Text typed or committed since nex last asked, in order.
@@ -73,6 +79,24 @@ fn push(typed: Typed) {
 extern "system" fn commit(mut env: JNIEnv, _class: JClass, text: JString) {
     let Ok(text) = env.get_string(&text) else { return };
     push(Typed::Paste(text.into()));
+}
+
+/// `NexInput.commitImage`: the keyboard committed an image. Called on a thread of its own.
+extern "system" fn commit_image(mut env: JNIEnv, _class: JClass, bytes: JByteArray, mime: JString, name: JString) {
+    let Ok(bytes) = env.convert_byte_array(&bytes) else {
+        push(Typed::ImageFailed("couldn't read the image".into()));
+        return;
+    };
+    // The type and name only help to name the file, so the image goes on without them.
+    let mime = optional_string(&mut env, &mime).ok().flatten();
+    let name = optional_string(&mut env, &name).ok().flatten();
+    push(Typed::Image(pasted_image(bytes, name.as_deref(), mime.as_deref())));
+}
+
+/// `NexInput.imageFailed`: an image the keyboard committed couldn't be read. Called on any thread.
+extern "system" fn image_failed(mut env: JNIEnv, _class: JClass, why: JString) {
+    let Ok(why) = env.get_string(&why) else { return };
+    push(Typed::ImageFailed(why.into()));
 }
 
 /// `NexInput.type`: the keyboard took back `delete` characters and typed `text`, into the
@@ -128,6 +152,12 @@ pub fn install() {
             &class,
             &[
                 NativeMethod { name: "commit".into(), sig: "(Ljava/lang/String;)V".into(), fn_ptr: commit as *mut c_void },
+                NativeMethod {
+                    name: "commitImage".into(),
+                    sig: "([BLjava/lang/String;Ljava/lang/String;)V".into(),
+                    fn_ptr: commit_image as *mut c_void,
+                },
+                NativeMethod { name: "imageFailed".into(), sig: "(Ljava/lang/String;)V".into(), fn_ptr: image_failed as *mut c_void },
                 NativeMethod { name: "type".into(), sig: "(ILjava/lang/String;Z)V".into(), fn_ptr: type_text as *mut c_void },
                 NativeMethod { name: "wordDone".into(), sig: "(Z)V".into(), fn_ptr: word_done as *mut c_void },
                 NativeMethod { name: "imeVisible".into(), sig: "(Z)V".into(), fn_ptr: ime_visible as *mut c_void },
