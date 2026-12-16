@@ -1,16 +1,41 @@
 //! The GL renderer (egui_glow): per glass callback it captures the region behind the glass,
 //! blurs it into a chain of half-size levels and draws the glass over it.
 //!
-//! STUB: holds the interface the rest of the crate calls; nothing is drawn yet.
-#![allow(dead_code)] // STUB: goes once the renderer uses its shaders.
+//! In the paint callback [`Renderer::paint`] blits the region the glass reads
+//! ([`geometry::capture_region`]) from the framebuffer into level 0, halves it level by level
+//! with the blur shader, then draws one quad over the callback's rect with the glass shader,
+//! which samples the levels. A capture of the same region in the same pass is reused.
+//!
+//! [`Quality`] sets the chain's length and the capture's resolution. On `Mobile` (OpenGL ES)
+//! the capture is half size, and glass close together shares one capture: [`Renderer::plan`]
+//! collects the pass's glass while the UI is built, and each callback captures the merged
+//! region its own lies in.
+//!
+//! A lost GL context shows as a painter with another `Arc<glow::Context>`: the old objects are
+//! forgotten without deleting them (their handles belong to the dead context) and rebuilt on
+//! the new one. eframe 0.33 keeps the same context across suspend and resume on Android, so
+//! this is the only case to handle and the windowing code needs no hook. If rebuilding fails
+//! the renderer is broken and glass draws the fallback.
+//!
+//! The window's framebuffer must not be multisampled (eframe's default): a multisampled one
+//! can't be blitted this way.
+//!
+//! Files: `mod.rs` the renderer and its passes, `program.rs` compiling the shaders,
+//! `targets.rs` the chain's textures and framebuffers, `shaders/` the GLSL.
+
+mod program;
+mod targets;
 
 use std::sync::Arc;
 
 use egui::{PaintCallbackInfo, Rect};
 use egui_glow::ShaderVersion;
+use glow::HasContext as _;
 
 use crate::Quality;
+use crate::geometry::{self, PxRect};
 use crate::material::Material;
+use targets::Target;
 
 /// The shaders, without their `#version` line (see [`version_line`]).
 pub(crate) const QUAD_VERT: &str = include_str!("shaders/quad.vert");
@@ -27,20 +52,119 @@ pub(crate) fn version_line(version: ShaderVersion) -> Option<&'static str> {
     }
 }
 
+/// The most chain levels the glass shader samples (`u_l0`..`u_l5`).
+const MAX_LEVELS: usize = 6;
+
+/// How close (points) two glasses come before `Mobile` captures them together.
+const MERGE_GAP: f32 = 32.0;
+
+/// Corners of the quad covering the whole viewport, in normalized device coordinates.
+const FULL_QUAD: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
+
+struct BlurProgram {
+    program: glow::Program,
+    quad: Option<glow::UniformLocation>,
+    src: Option<glow::UniformLocation>,
+    texel: Option<glow::UniformLocation>,
+    src_scale: Option<glow::UniformLocation>,
+}
+
+struct GlassProgram {
+    program: glow::Program,
+    quad: Option<glow::UniformLocation>,
+    params: Option<glow::UniformLocation>,
+    shape0: Option<glow::UniformLocation>,
+    shape1: Option<glow::UniformLocation>,
+    region: Option<glow::UniformLocation>,
+    levels: Option<glow::UniformLocation>,
+    samplers: [Option<glow::UniformLocation>; MAX_LEVELS],
+    uv_scale: Option<glow::UniformLocation>,
+    texel_size: Option<glow::UniformLocation>,
+    level0_scale: Option<glow::UniformLocation>,
+    mobile: Option<glow::UniformLocation>,
+}
+
+/// Everything the renderer holds on one GL context.
+struct Objects {
+    blur: BlurProgram,
+    glass: GlassProgram,
+    /// Empty: the quads have no vertex attributes, but core profiles need one bound.
+    vao: glow::VertexArray,
+    /// Level 0 (the capture) first.
+    chain: Vec<Target>,
+}
+
+impl Objects {
+    /// On failure, what was already created stays with the context; this happens at most once
+    /// per context.
+    fn new(gl: &glow::Context, version: &str, quality: Quality) -> Result<Self, String> {
+        let blur = program::link(gl, version, QUAD_VERT, BLUR_FRAG)?;
+        let glass = program::link(gl, version, QUAD_VERT, GLASS_FRAG)?;
+        // SAFETY: `gl` is the current context and both programs were just linked on it.
+        let (blur, glass, vao) = unsafe {
+            let blur_at = |name: &str| gl.get_uniform_location(blur, name);
+            let glass_at = |name: &str| gl.get_uniform_location(glass, name);
+            let blur = BlurProgram {
+                program: blur,
+                quad: blur_at("u_quad"),
+                src: blur_at("u_src"),
+                texel: blur_at("u_texel"),
+                src_scale: blur_at("u_src_scale"),
+            };
+            let glass = GlassProgram {
+                program: glass,
+                quad: glass_at("u_quad"),
+                params: glass_at("u_params"),
+                shape0: glass_at("u_shape0"),
+                shape1: glass_at("u_shape1"),
+                region: glass_at("u_region"),
+                levels: glass_at("u_levels"),
+                samplers: std::array::from_fn(|i| glass_at(&format!("u_l{i}"))),
+                uv_scale: glass_at("u_uv_scale"),
+                texel_size: glass_at("u_texel_size"),
+                level0_scale: glass_at("u_level0_scale"),
+                mobile: glass_at("u_mobile"),
+            };
+            (blur, glass, gl.create_vertex_array()?)
+        };
+        let levels = (quality.blur_levels() as usize + 1).min(MAX_LEVELS);
+        let chain = (0..levels).map(|_| Target::new(gl)).collect::<Result<_, _>>()?;
+        Ok(Self { blur, glass, vao, chain })
+    }
+}
+
 pub(crate) struct Renderer {
     gl: Arc<glow::Context>,
     quality: Quality,
+    /// `None` only once broken.
+    objects: Option<Objects>,
     broken: bool,
+    logged: bool,
+    /// The pass being built and its glass.
+    planned: (u64, Vec<(Rect, Material)>),
+    /// The pass and region the chain holds.
+    last_capture: Option<(u64, PxRect)>,
 }
 
 impl Renderer {
     /// A renderer for `gl`, its programs compiled; `None` where glass can't draw (see
     /// [`version_line`]) or a shader fails to compile (logged once).
     pub(crate) fn new(gl: &Arc<glow::Context>) -> Option<Self> {
-        let version = ShaderVersion::get(gl);
-        version_line(version)?;
-        let quality = if matches!(version, ShaderVersion::Es300) { Quality::Mobile } else { Quality::Desktop };
-        Some(Self { gl: gl.clone(), quality, broken: false })
+        match build(gl)? {
+            (quality, Ok(objects)) => Some(Self {
+                gl: gl.clone(),
+                quality,
+                objects: Some(objects),
+                broken: false,
+                logged: false,
+                planned: (0, Vec::new()),
+                last_capture: None,
+            }),
+            (_, Err(err)) => {
+                log::error!("egui-glass: {err}");
+                None
+            }
+        }
     }
 
     pub(crate) fn quality(&self) -> Quality {
@@ -55,12 +179,292 @@ impl Renderer {
     /// Notes, while the UI is built, that glass at `rect` (points) will draw in pass `pass`,
     /// so `paint` can share one capture between glass close together on Quality::Mobile.
     pub(crate) fn plan(&mut self, pass: u64, rect: Rect, mat: &Material) {
-        let _ = (pass, rect, mat);
+        if self.planned.0 != pass {
+            self.planned = (pass, Vec::new());
+        }
+        self.planned.1.push((rect, *mat));
     }
 
     /// Draws the glass at `rect` (points) with corners of `radius` points, from inside its
     /// egui_glow paint callback.
     pub(crate) fn paint(&mut self, info: &PaintCallbackInfo, painter: &egui_glow::Painter, pass: u64, rect: Rect, radius: f32, mat: &Material) {
-        let _ = (info, painter, pass, rect, radius, mat, &self.gl);
+        if self.broken {
+            return;
+        }
+        if !Arc::ptr_eq(painter.gl(), &self.gl) {
+            self.rebuild(painter.gl());
+        }
+        let ppp = info.pixels_per_point;
+        let Some(region) = geometry::capture_region(rect, mat, ppp, info.screen_size_px) else { return };
+        let region = match self.quality {
+            Quality::Mobile => self.shared_region(pass, region, ppp, info.screen_size_px),
+            Quality::Desktop => region,
+        };
+        let Some(objects) = self.objects.as_mut() else { return };
+        let gl = &*self.gl;
+        let quality = self.quality;
+        let fbo = painter.intermediate_fbo();
+        let size0 = match quality {
+            Quality::Mobile => geometry::level_size([region.w, region.h], 1),
+            Quality::Desktop => [region.w, region.h],
+        };
+        let sizes: Vec<[i32; 2]> =
+            (0..objects.chain.len()).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect();
+
+        let mut drawable = true;
+        if self.last_capture != Some((pass, region)) {
+            match capture(gl, objects, fbo, region, &sizes) {
+                Ok(reallocated) => {
+                    self.last_capture = Some((pass, region));
+                    // A new size is when the blit or a texture can fail: look once.
+                    if reallocated && !self.logged {
+                        // SAFETY: only reads the current context's error flag.
+                        let error = unsafe { gl.get_error() };
+                        if error != glow::NO_ERROR {
+                            log::error!("egui-glass: GL error {error:#x} while capturing");
+                            self.logged = true;
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.last_capture = None;
+                    drawable = false;
+                    if !self.logged {
+                        log::error!("egui-glass: {err}");
+                        self.logged = true;
+                    }
+                }
+            }
+        }
+        if drawable {
+            let shape = Shape { rect, radius, ppp, screen: info.screen_size_px };
+            draw_glass(gl, objects, info, fbo, &shape, mat, region, quality, &sizes);
+        }
+        restore(gl, fbo, info.screen_size_px);
+    }
+
+    /// Moves to the context `gl` after the old one was lost.
+    fn rebuild(&mut self, gl: &Arc<glow::Context>) {
+        // Dropping the handles deletes nothing: they belong to the dead context.
+        self.objects = None;
+        self.last_capture = None;
+        self.gl = gl.clone();
+        match build(gl) {
+            Some((quality, Ok(objects))) => {
+                self.quality = quality;
+                self.objects = Some(objects);
+                return;
+            }
+            Some((_, Err(err))) if !self.logged => log::error!("egui-glass: {err}"),
+            None if !self.logged => log::error!("egui-glass: the new GL context is too old for glass"),
+            _ => {}
+        }
+        self.logged = true;
+        self.broken = true;
+    }
+
+    /// The region to capture for the glass reading `region`: the merged region of this pass's
+    /// glass that holds it.
+    fn shared_region(&self, pass: u64, region: PxRect, ppp: f32, screen: [u32; 2]) -> PxRect {
+        if self.planned.0 != pass {
+            return region;
+        }
+        let regions: Vec<PxRect> = self.planned.1.iter().filter_map(|(rect, mat)| geometry::capture_region(*rect, mat, ppp, screen)).collect();
+        pick_cluster(region, &geometry::merge_close(&regions, (MERGE_GAP * ppp) as i32))
+    }
+}
+
+/// The quality and GL objects for `gl`; `None` where glass can't draw.
+fn build(gl: &glow::Context) -> Option<(Quality, Result<Objects, String>)> {
+    let version = ShaderVersion::get(gl);
+    let line = version_line(version)?;
+    let quality = if matches!(version, ShaderVersion::Es300) { Quality::Mobile } else { Quality::Desktop };
+    Some((quality, Objects::new(gl, line, quality)))
+}
+
+/// The first of `clusters` that holds all of `region`, else `region` itself.
+fn pick_cluster(region: PxRect, clusters: &[PxRect]) -> PxRect {
+    clusters
+        .iter()
+        .copied()
+        .find(|c| c.x <= region.x && c.y <= region.y && c.x + c.w >= region.x + region.w && c.y + c.h >= region.y + region.h)
+        .unwrap_or(region)
+}
+
+/// The `u_uv_scale` and `u_texel_size` arrays for levels using `used` pixels of textures of
+/// `textures` pixels. Slots past the last level repeat level 0's.
+fn chain_uniforms(used: &[[i32; 2]], textures: &[[i32; 2]]) -> ([f32; 2 * MAX_LEVELS], [f32; 2 * MAX_LEVELS]) {
+    let mut uv_scale = [0.0; 2 * MAX_LEVELS];
+    let mut texel = [0.0; 2 * MAX_LEVELS];
+    let levels = used.len().min(textures.len());
+    for slot in 0..MAX_LEVELS {
+        let level = if slot < levels { slot } else { 0 };
+        let (Some(used), Some(texture)) = (used.get(level), textures.get(level)) else { break };
+        for axis in 0..2 {
+            let size = texture[axis].max(1) as f32;
+            uv_scale[2 * slot + axis] = used[axis] as f32 / size;
+            texel[2 * slot + axis] = 1.0 / size;
+        }
+    }
+    (uv_scale, texel)
+}
+
+/// Copies `region` of `fbo` into level 0 and blurs it down the chain, whose levels are
+/// `sizes`. Returns whether a texture was reallocated.
+fn capture(gl: &glow::Context, objects: &mut Objects, fbo: Option<glow::Framebuffer>, region: PxRect, sizes: &[[i32; 2]]) -> Result<bool, String> {
+    // SAFETY: egui_glow's context is current inside its paint callback.
+    unsafe { gl.active_texture(glow::TEXTURE0) };
+    // Before any binding below: reallocating rebinds the framebuffer and texture.
+    let mut reallocated = false;
+    for (target, size) in objects.chain.iter_mut().zip(sizes) {
+        reallocated |= target.ensure(gl, *size)?;
+    }
+    let (Some(first), Some(size0)) = (objects.chain.first(), sizes.first()) else { return Ok(reallocated) };
+    // SAFETY: the context is current and every object belongs to it. No level is sampled
+    // while it's the one being drawn to.
+    unsafe {
+        gl.disable(glow::SCISSOR_TEST);
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, fbo);
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(first.fbo));
+        let PxRect { x, y, w, h } = region;
+        gl.blit_framebuffer(x, y, x + w, y + h, 0, 0, size0[0], size0[1], glow::COLOR_BUFFER_BIT, glow::LINEAR);
+
+        let blur = &objects.blur;
+        gl.disable(glow::BLEND);
+        gl.use_program(Some(blur.program));
+        gl.bind_vertex_array(Some(objects.vao));
+        gl.uniform_1_i32(blur.src.as_ref(), 0);
+        gl.uniform_4_f32_slice(blur.quad.as_ref(), &FULL_QUAD);
+        for (pair, used) in objects.chain.windows(2).zip(sizes.windows(2)) {
+            let ([source, target], [source_used, target_used]) = (pair, used) else { continue };
+            let [tw, th] = source.size.map(|v| v.max(1) as f32);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            gl.viewport(0, 0, target_used[0], target_used[1]);
+            gl.bind_texture(glow::TEXTURE_2D, Some(source.texture));
+            gl.uniform_2_f32(blur.texel.as_ref(), 1.0 / tw, 1.0 / th);
+            gl.uniform_2_f32(blur.src_scale.as_ref(), source_used[0] as f32 / tw, source_used[1] as f32 / th);
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+    Ok(reallocated)
+}
+
+/// The glass element's outline, in points, and the framebuffer it's on.
+struct Shape {
+    rect: Rect,
+    radius: f32,
+    ppp: f32,
+    screen: [u32; 2],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_glass(
+    gl: &glow::Context,
+    objects: &Objects,
+    info: &PaintCallbackInfo,
+    fbo: Option<glow::Framebuffer>,
+    shape: &Shape,
+    mat: &Material,
+    region: PxRect,
+    quality: Quality,
+    sizes: &[[i32; 2]],
+) {
+    let Some(first) = objects.chain.first() else { return };
+    let Shape { rect, radius, ppp, screen } = *shape;
+    let squircle = geometry::squircle([rect.width() * ppp, rect.height() * ppp], radius * ppp, mat.corner_smoothing);
+    let center = rect.center();
+    let screen_h = screen[1] as i32;
+    let textures: Vec<[i32; 2]> = objects.chain.iter().map(|t| t.size).collect();
+    let (uv_scale, texel) = chain_uniforms(sizes, &textures);
+    let viewport = info.viewport_in_pixels();
+    let clip = info.clip_rect_in_pixels();
+    let glass = &objects.glass;
+    // SAFETY: the context is current and every object belongs to it. `fbo`, drawn to, is not
+    // one of the sampled levels' framebuffers.
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.viewport(viewport.left_px, viewport.from_bottom_px, viewport.width_px, viewport.height_px);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
+        gl.enable(glow::BLEND);
+        gl.blend_equation(glow::FUNC_ADD);
+        gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+        gl.use_program(Some(glass.program));
+        gl.bind_vertex_array(Some(objects.vao));
+
+        gl.uniform_4_f32_slice(glass.quad.as_ref(), &FULL_QUAD);
+        gl.uniform_4_f32_slice(glass.params.as_ref(), mat.to_uniforms(ppp).as_flattened());
+        gl.uniform_4_f32(glass.shape0.as_ref(), center.x * ppp, center.y * ppp, squircle.half[0], squircle.half[1]);
+        gl.uniform_4_f32(glass.shape1.as_ref(), squircle.radii[0], squircle.radii[1], squircle.power, screen_h as f32);
+        gl.uniform_4_f32(glass.region.as_ref(), region.x as f32, region.top(screen_h) as f32, region.w as f32, region.h as f32);
+        gl.uniform_1_i32(glass.levels.as_ref(), objects.chain.len() as i32);
+        gl.uniform_2_f32_slice(glass.uv_scale.as_ref(), &uv_scale);
+        gl.uniform_2_f32_slice(glass.texel_size.as_ref(), &texel);
+        gl.uniform_1_f32(glass.level0_scale.as_ref(), quality.capture_scale());
+        gl.uniform_1_f32(glass.mobile.as_ref(), if quality == Quality::Mobile { 1.0 } else { 0.0 });
+        for ((unit, sampler), slot) in (0u32..).zip(&glass.samplers).zip(0usize..) {
+            let level = objects.chain.get(slot).unwrap_or(first);
+            gl.active_texture(glow::TEXTURE0 + unit);
+            gl.bind_texture(glow::TEXTURE_2D, Some(level.texture));
+            gl.uniform_1_i32(sampler.as_ref(), unit as i32);
+        }
+        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+/// Puts back what egui_glow doesn't reset after a callback, and unbinds our objects.
+fn restore(gl: &glow::Context, fbo: Option<glow::Framebuffer>, screen: [u32; 2]) {
+    // SAFETY: the context is current inside the paint callback.
+    unsafe {
+        for unit in (0..MAX_LEVELS as u32).rev() {
+            gl.active_texture(glow::TEXTURE0 + unit);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.bind_vertex_array(None);
+        gl.use_program(None);
+        gl.viewport(0, 0, screen[0] as i32, screen[1] as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(x: i32, y: i32, w: i32, h: i32) -> PxRect {
+        PxRect { x, y, w, h }
+    }
+
+    #[test]
+    fn version_lines() {
+        assert_eq!(version_line(ShaderVersion::Es300), Some("#version 300 es\n"));
+        assert_eq!(version_line(ShaderVersion::Gl140), Some("#version 330 core\n"));
+        assert_eq!(version_line(ShaderVersion::Es100), None);
+        assert_eq!(version_line(ShaderVersion::Gl120), None);
+    }
+
+    #[test]
+    fn picks_the_cluster_holding_the_region() {
+        let clusters = [px(0, 0, 100, 50), px(200, 200, 300, 100)];
+        assert_eq!(pick_cluster(px(210, 220, 40, 40), &clusters), clusters[1]);
+        assert_eq!(pick_cluster(px(0, 0, 100, 50), &clusters), clusters[0]);
+        // Only partly inside one, and in none.
+        assert_eq!(pick_cluster(px(90, 0, 40, 40), &clusters), px(90, 0, 40, 40));
+        assert_eq!(pick_cluster(px(600, 0, 10, 10), &clusters), px(600, 0, 10, 10));
+        let alone = px(5, 6, 7, 8);
+        assert_eq!(pick_cluster(alone, &[alone]), alone);
+    }
+
+    #[test]
+    fn unused_chain_slots_repeat_level_0() {
+        let used = [[100, 60], [50, 30], [25, 15], [13, 8]];
+        let textures = [[200, 120], [100, 30], [25, 15], [16, 8]];
+        let (uv_scale, texel) = chain_uniforms(&used, &textures);
+        assert_eq!(uv_scale[..8], [0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 0.8125, 1.0]);
+        assert_eq!(texel[2..4], [0.01, 1.0 / 30.0]);
+        for slot in [4, 5] {
+            assert_eq!(uv_scale[2 * slot..2 * slot + 2], uv_scale[..2]);
+            assert_eq!(texel[2 * slot..2 * slot + 2], texel[..2]);
+        }
     }
 }
