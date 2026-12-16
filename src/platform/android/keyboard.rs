@@ -191,7 +191,7 @@ pub fn mic_allowed() -> bool {
     let activity = &activity;
     with_context(|env, _app| {
         let class: &JClass = class.as_obj().into();
-        Ok(env.call_static_method(class, "hasMic", "(Landroid/app/Activity;)Z", &[JValue::Object(activity)])?.z()?)
+        env.call_static_method(class, "hasMic", "(Landroid/app/Activity;)Z", &[JValue::Object(activity)])?.z()
     })
     .unwrap_or(false)
 }
