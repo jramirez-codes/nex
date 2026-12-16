@@ -145,8 +145,8 @@ impl Material {
     /// the middle untouched (no tint, blur or body, so the text stays sharp). Goes with a
     /// [`Material::PANEL`] face under the content.
     pub const PANE_EDGE: Material = Material {
-        refraction: 18.0,
-        depth: 20.0,
+        refraction: 10.0,
+        depth: 14.0,
         blur: 0.0,
         saturation: 1.0,
         rim: 1.3,

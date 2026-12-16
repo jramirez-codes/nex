@@ -442,24 +442,39 @@ fn terminal_lines() -> Vec<Vec<(&'static str, Color32)>> {
     ]
 }
 
-/// A process name and lines of terminal text inside `rect`, clipped to it. With `long`, every
-/// other line carries on past the right edge.
-fn terminal(painter: &Painter, rect: Rect, process: &str, long: bool) {
+/// A process name and lines of terminal text inside `rect`, clipped to it. With `padded`, the
+/// text sits as nex lays it out (window-padding 10: 10 points left and right, 6 below, the
+/// last line at the bottom) and every other line carries on past the right edge.
+fn terminal(painter: &Painter, rect: Rect, process: &str, padded: bool) {
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.text(pos2(rect.left() + 14.0, rect.top() + 14.0), Align2::LEFT_CENTER, process, FontId::proportional(13.0), DIM);
     let line = Stroke::new(1.0, Color32::from_white_alpha(18));
     painter.line_segment([pos2(rect.left(), rect.top() + 28.0), pos2(rect.right(), rect.top() + 28.0)], line);
+    let lines = terminal_lines();
     let mut y = rect.top() + 34.0;
+    let mut left = rect.left() + 12.0;
+    let mut first = 0;
+    let mut count = usize::MAX;
+    if padded {
+        left = rect.left() + 10.0;
+        let height = painter.layout_no_wrap("$".into(), FontId::monospace(13.0), TEXT).size().y;
+        let last = rect.bottom() - 6.0 - height;
+        let above = ((last - y) / 17.0).max(0.0) as usize;
+        y = last - above as f32 * 17.0;
+        count = above + 1;
+        // Start so that the last line shown is the last of `lines`, the prompt.
+        first = (lines.len() - count % lines.len()) % lines.len();
+    }
     // Repeated, so tall panes are full.
-    for (i, runs) in terminal_lines().iter().cycle().enumerate() {
-        if y > rect.bottom() - 8.0 {
+    for (i, runs) in lines.iter().cycle().skip(first).take(count).enumerate() {
+        if !padded && y > rect.bottom() - 8.0 {
             break;
         }
-        let mut x = rect.left() + 12.0;
+        let mut x = left;
         for &(text, color) in runs {
             x = painter.text(pos2(x, y), Align2::LEFT_TOP, text, FontId::monospace(13.0), color).right();
         }
-        if long && i % 2 == 0 {
+        if padded && i % 2 == 0 {
             let tail = " --all-features --workspace --message-format=human ".repeat(4);
             painter.text(pos2(x, y), Align2::LEFT_TOP, tail, FontId::monospace(13.0), TEXT);
         }
