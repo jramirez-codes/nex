@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use nex_host::clis;
 use nex_host::proto::{self, Status};
+use nex_host::sys;
 
 use crate::daemon::agent::Agent;
 use crate::daemon::log;
@@ -109,16 +110,13 @@ pub(super) fn rouse(a: &Arc<Agent>) {
 /// is work. A process that has left the tree (a daemon that double-forked) isn't seen, and one
 /// that has ended but not been waited for yet (a zombie) doesn't count.
 pub(super) fn working(pid: u32) -> bool {
-    let group = unsafe { libc::getpgid(pid as libc::pid_t) };
-    if group < 0 {
-        return false;
-    }
+    let Some(group) = sys::getpgid(pid) else { return false };
     let mut look = vec![pid];
     let mut seen = 0;
     while let Some(p) = look.pop() {
         for child in children(p).into_iter().filter(|&c| !ended(c)) {
             // On macOS a process in another session can't be asked: that's work too.
-            if unsafe { libc::getpgid(child as libc::pid_t) } != group {
+            if sys::getpgid(child) != Some(group) {
                 return true;
             }
             look.push(child);

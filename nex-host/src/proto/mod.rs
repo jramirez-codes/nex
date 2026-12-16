@@ -28,7 +28,42 @@
 //!               and the text it arrives as: [`render`], [`clip`], [`paste`]
 //!   frame.rs    the frames an attached client sends: [`frame`], [`resize_frame`]
 //!   tests.rs
+//!   fixtures/   every line, byte for byte: protocol-4.jsonl (now) and protocol-3.jsonl
 //! ```
+//!
+//! # Compatibility
+//!
+//! nex and `nex-host` are updated at different times, so either side may be the older one.
+//! A change here must keep all of this:
+//!
+//! - A new field is `#[serde(default)]` and skipped when empty (`skip_serializing_if`), so
+//!   an old peer's lines still parse and a new peer's look the same to an old one (the
+//!   fields of `request.rs`, `session.rs` and `message.rs`).
+//! - A status this version doesn't know reads as idle (`session.rs`, [`Status`]'s
+//!   `Deserialize`).
+//! - A sleeping session is sent as `idle` plus a `sleeping` flag, so older clients show it
+//!   idle (`session.rs`, [`Session`]'s `Serialize` and `Deserialize`).
+//! - A message kind or verdict this version doesn't know reads as `Unknown` (`message.rs`,
+//!   [`MessageKind`] and [`Verdict`]). `Unknown` is never sent: the daemon answers a `send`
+//!   or `recv` carrying one with `bad request: unknown …`, as daemons did before it existed
+//!   (`daemon/serve.rs`), and a pipeline drops such a message rather than repost it
+//!   (`pipeline/run.rs`).
+//! - A daemon that can't read a request answers `bad request: …` ([`BAD_REQUEST`],
+//!   `daemon/serve.rs`). A client that gets it for `version` takes the daemon for an older
+//!   one (`client::Daemon::judge`, through [`Failure::BadRequest`]).
+//! - A daemon handing over to a newer one answers `launch` and `spawn` with [`RESTARTING`]
+//!   (`daemon/serve.rs`, `daemon/state.rs`), and the client tries once more
+//!   (`client::retrying`).
+//! - A `recv` that finds nothing in time answers [`TIMED_OUT`] (`daemon/serve.rs`).
+//! - Error texts never change, as older peers match on them: [`Failure::of`] reads them
+//!   (by their start; [`RESTARTING`] anywhere in the text), for [`Response::failure`], and
+//!   [`Response::into_result`] turns them into [`std::io::ErrorKind`]s.
+//! - `nex-host watch` marks each line from an older daemon with `daemon_version`
+//!   (`client::mark_older`), and since protocol 4 sends a blank line whenever
+//!   [`KEEPALIVE_MS`] go by with nothing else to send (`client::watch`).
+//! - The files in `fixtures/` pin every line, and a test fails when one changes
+//!   (`tests.rs`). Changing a fixture means changing the wire: bump [`PROTOCOL`] only when
+//!   the other side would be confused.
 
 mod frame;
 mod message;
@@ -40,7 +75,7 @@ mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
 pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
-pub use request::{RECV_DEFAULT_MS, Request, Response, read_response, write_request};
+pub use request::{BAD_REQUEST, Failure, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, read_response, write_request};
 pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
 pub use status::{BUSY_WINDOW_MS, status, title_mark};
 

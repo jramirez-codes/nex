@@ -5,9 +5,57 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-use crate::proto::{Message, MessageKind, Payload, Session};
+use crate::proto::{Message, MessageKind, Payload, RESTARTING, Session};
 #[cfg(doc)]
 use crate::proto::{SHELL_KIND, USER, version_line};
+
+/// How the daemon's answer to a line it can't read starts (`bad request: <why>`). Every
+/// nex-host ever released answers so; a daemon from before a request was added answers it
+/// this way, which is how a client tells it's older (see `client::Daemon::judge`).
+pub const BAD_REQUEST: &str = "bad request";
+/// The daemon's answer to a `recv` that waited its whole timeout for nothing.
+pub const TIMED_OUT: &str = "timed out: no message yet";
+/// How [`TIMED_OUT`] is recognized: by its start, as clients always have.
+const TIMED_OUT_PREFIX: &str = "timed out";
+
+/// What a failed [`Response`] means, read from its error text (which goes over the wire
+/// unchanged: older clients match on it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The daemon couldn't read the request ([`BAD_REQUEST`]): from a client newer than it.
+    BadRequest,
+    /// The daemon is handing over to a newer nex-host ([`RESTARTING`]): ask again.
+    Restarting,
+    /// A `recv` found no message in time ([`TIMED_OUT`]).
+    TimedOut,
+    /// Anything else: its text says what.
+    Other,
+}
+
+impl Failure {
+    /// What error text `e` means.
+    pub fn of(e: &str) -> Failure {
+        if e.starts_with(BAD_REQUEST) {
+            Failure::BadRequest
+        } else if e.contains(RESTARTING) {
+            Failure::Restarting
+        } else if e.starts_with(TIMED_OUT_PREFIX) {
+            Failure::TimedOut
+        } else {
+            Failure::Other
+        }
+    }
+
+    /// The [`io::ErrorKind`] [`Response::into_result`] gives it, for callers to match on.
+    pub fn kind(self) -> io::ErrorKind {
+        match self {
+            Failure::BadRequest => io::ErrorKind::InvalidInput,
+            Failure::Restarting => io::ErrorKind::ResourceBusy,
+            Failure::TimedOut => io::ErrorKind::TimedOut,
+            Failure::Other => io::ErrorKind::Other,
+        }
+    }
+}
 
 /// How long a `recv` waits when it doesn't say.
 pub const RECV_DEFAULT_MS: u64 = 600 * 1000;
@@ -155,14 +203,38 @@ impl Response {
         Self { ok: false, error: Some(e.into()), ..Self::default() }
     }
 
+    /// With `id` (what was started, sent or read).
+    pub fn with_id(self, id: impl Into<String>) -> Self {
+        Self { id: Some(id.into()), ..self }
+    }
+
+    /// With `text` (a screen, a note for the sender, a version line).
+    pub fn with_text(self, text: impl Into<String>) -> Self {
+        Self { text: Some(text.into()), ..self }
+    }
+
+    /// With `messages` (what a `recv` took).
+    pub fn with_messages(self, messages: Vec<Message>) -> Self {
+        Self { messages: Some(messages), ..self }
+    }
+
     pub fn sessions(sessions: Vec<Session>) -> Self {
         let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
         Self { ok: true, sessions: Some(sessions), home, ..Self::default() }
     }
 
-    /// Itself when `ok`, else its error (`failed` when it gave none).
+    /// What it means when it failed; `None` when it's `ok`.
+    pub fn failure(&self) -> Option<Failure> {
+        (!self.ok).then(|| self.error.as_deref().map_or(Failure::Other, Failure::of))
+    }
+
+    /// Itself when `ok`, else its error (`failed` when it gave none), of the
+    /// [`io::ErrorKind`] its [`Failure`] maps to: callers match on `e.kind()`.
     pub fn into_result(self) -> io::Result<Response> {
-        if self.ok { Ok(self) } else { Err(io::Error::other(self.error.unwrap_or_else(|| "failed".into()))) }
+        match self.failure() {
+            None => Ok(self),
+            Some(f) => Err(io::Error::new(f.kind(), self.error.unwrap_or_else(|| "failed".into()))),
+        }
     }
 }
 

@@ -14,7 +14,8 @@
 //!   sleep/         idle agents put to sleep (their program ended), and woken when wanted
 //!   mail.rs        messages: sending, typing them in, reminders
 //!   retire.rs      handing over to a newer nex-host once nothing runs
-//!   agent.rs       one agent: its program in a pty, and the screen it has drawn
+//!   agent/         one agent: its program in a pty, and the screen it has drawn (mod.rs),
+//!                  sleeping and waking (sleep.rs), its pane (pane.rs), messages typed in (typer.rs)
 //!   status.rs      an agent's session as `list` and `watch` report it, from a short-lived cache
 //!   pty.rs         the pty and process an agent runs in, and the writer to its pane
 //!   redraw.rs      an agent's screen as escape sequences, for a pane attaching, and as text
@@ -22,7 +23,6 @@
 //! ```
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
@@ -74,7 +74,7 @@ pub fn run() -> io::Result<()> {
     let sock = dir.join("sock");
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock"))?;
     let waiting = Instant::now();
-    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    while !nex_host::sys::try_lock(&lock) {
         if UnixStream::connect(&sock).is_ok() || waiting.elapsed() >= LOCK_WAIT {
             return Ok(());
         }

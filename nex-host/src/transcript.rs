@@ -329,12 +329,9 @@ pub fn hold() {
 /// Turn off echo and line editing on the terminal, so typing doesn't look like input.
 #[cfg(unix)]
 pub fn quiet_stdin() {
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut t) == 0 {
-            t.c_lflag &= !(libc::ECHO | libc::ICANON);
-            let _ = libc::tcsetattr(0, libc::TCSANOW, &t);
-        }
+    if let Some(mut t) = crate::sys::termios(0) {
+        t.c_lflag &= !(libc::ECHO | libc::ICANON);
+        crate::sys::set_termios(0, &t);
     }
 }
 

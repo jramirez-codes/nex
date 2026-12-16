@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nex_host::proto::{self, Request};
+use nex_host::sys;
 
 use crate::client;
 use crate::util::Locked;
@@ -84,7 +85,7 @@ pub fn run(id: &str) -> io::Result<i32> {
 /// Put the terminal back and exit.
 fn leave(code: i32) -> ! {
     if let Some(t) = SAVED.get() {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
+        sys::set_termios(0, t);
     }
     let _ = io::stdout().write_all(proto::RESET_MODES.as_bytes());
     let _ = io::stdout().write_all(proto::agent_tag("").as_bytes());
@@ -93,20 +94,13 @@ fn leave(code: i32) -> ! {
 }
 
 fn raw_mode() {
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut t) != 0 {
-            return;
-        }
-        let _ = SAVED.set(t);
-        libc::cfmakeraw(&mut t);
-        libc::tcsetattr(0, libc::TCSANOW, &t);
-    }
+    let Some(mut t) = sys::termios(0) else { return };
+    let _ = SAVED.set(t);
+    sys::make_raw(&mut t);
+    sys::set_termios(0, &t);
 }
 
 /// The terminal's size, columns by rows.
 fn size() -> Option<(u16, u16)> {
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::ioctl(0, libc::TIOCGWINSZ as _, &mut ws) };
-    (r == 0 && ws.ws_col > 0 && ws.ws_row > 0).then_some((ws.ws_col, ws.ws_row))
+    sys::terminal_size(0)
 }

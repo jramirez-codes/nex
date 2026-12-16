@@ -112,11 +112,20 @@ impl Ctx<'_> {
 
     /// Give agent `id` a new task.
     fn task(&self, id: &str, body: String) -> io::Result<()> {
-        client::request(
-            &Request::Send { from: self.me.clone(), to: id.into(), kind: MessageKind::Task, payload: Payload::text(body), force: false },
-            true,
-        )?;
+        client::send(self.me.clone(), id, MessageKind::Task, Payload::text(body))?;
         Ok(())
+    }
+
+    /// Give stage `s`'s agent `body`: `id` gets it as a new task if it's still alive, else a
+    /// fresh agent is started on it. Returns the id of the one that has it.
+    fn assign(&mut self, s: &Stage, id: Option<&str>, body: String) -> io::Result<String> {
+        match id {
+            Some(id) if alive(id) => {
+                self.task(id, body)?;
+                Ok(id.into())
+            }
+            _ => self.spawn(s, body, false),
+        }
     }
 
     fn kind(&self, s: &Stage) -> Option<String> {
@@ -178,13 +187,7 @@ pub fn run(file: &Path, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
                     o.body.trim()
                 ));
             }
-            let id = match agents.get(&s.name) {
-                Some(id) if alive(id) => {
-                    ctx.task(id, body)?;
-                    id.clone()
-                }
-                _ => ctx.spawn(s, body, false)?,
-            };
+            let id = ctx.assign(s, agents.get(&s.name).map(String::as_str), body)?;
             let line = format!("▸ {} ({}) is on it: {id}", s.name, ctx.kind(s).as_deref().unwrap_or("claude"));
             println!("{line}");
             title.stage(&p, g, &line);
@@ -279,10 +282,7 @@ fn run_each(
                                 verdict: Some(Verdict::Failed),
                                 ..Payload::text(format!("The pipeline couldn't start {} on your task: {e}", s.name))
                             };
-                            let _ = client::request(
-                                &Request::Send { from: me.clone(), to: m.from.clone(), kind: MessageKind::Done, payload, force: false },
-                                true,
-                            );
+                            let _ = client::send(me.clone(), m.from.clone(), MessageKind::Done, payload);
                             continue;
                         }
                     };
@@ -304,19 +304,13 @@ fn run_each(
                 each::Action::Tell { to, body, verdict } => {
                     if me.is_some() {
                         let payload = Payload { verdict: Some(verdict), ..Payload::text(body) };
-                        let _ = client::request(&Request::Send { from: me.clone(), to, kind: MessageKind::Done, payload, force: false }, true);
+                        let _ = client::send(me.clone(), to, MessageKind::Done, payload);
                     }
                 }
                 each::Action::SendBack { to, body } => ctx.task(&to, body)?,
                 each::Action::Review { from, task, report, merged } => {
                     let body = fill_each(&fill(&each.task, &task, results), &from, &report, &merged);
-                    let id = match q.reviewer.clone() {
-                        Some(id) if alive(&id) => {
-                            ctx.task(&id, body)?;
-                            id
-                        }
-                        _ => ctx.spawn(each, body, false)?,
-                    };
+                    let id = ctx.assign(each, q.reviewer.as_deref(), body)?;
                     println!("  {} ({}) is on it: {id}", each.name, ctx.kind(each).as_deref().unwrap_or("claude"));
                     q.reviewer = Some(id);
                 }
@@ -332,10 +326,18 @@ fn run_each(
     Ok(if q.failed() { 1 } else { 0 })
 }
 
-/// What a `done` reported: its fields, and its whole body.
+/// What a `done` reported: its fields, and its whole body. A verdict this version doesn't
+/// know (from a newer nex-host) counts as failed: the run stops rather than take it for
+/// success.
 fn outcome(m: nex_host::proto::Message) -> Outcome {
     let body = message_body(&m.more, m.payload.body);
-    Outcome { body, reply_to: None, ..m.payload }
+    let verdict = m.payload.verdict.map(known_verdict);
+    Outcome { body, reply_to: None, verdict, ..m.payload }
+}
+
+/// `v`, or [`Verdict::Failed`] for one this version doesn't know.
+fn known_verdict(v: Verdict) -> Verdict {
+    if v == Verdict::Unknown { Verdict::Failed } else { v }
 }
 
 /// A message's whole body: what was cut short is in the file `more` names.
@@ -369,20 +371,17 @@ impl Inbox {
         let (who, stop) = (me.clone(), stopped.clone());
         std::thread::spawn(move || {
             loop {
-                let timeout_ms = Some(INBOX_WAIT.as_millis() as u64);
-                let r = client::request(&Request::Recv { me: who.clone(), from: None, reply_to: None, kind: None, timeout_ms }, true);
+                let r = client::recv(who.clone(), None, None, None, INBOX_WAIT);
                 let stopped = stop.locked();
                 match r {
-                    Ok(r) => {
-                        for m in r.messages.into_iter().flatten() {
-                            if *stopped {
-                                repost(who.as_deref(), m);
-                            } else {
-                                let _ = tx.send(Ok(m));
-                            }
+                    Ok(Some(m)) => {
+                        if *stopped {
+                            repost(who.as_deref(), m);
+                        } else {
+                            let _ = tx.send(Ok(m));
                         }
                     }
-                    Err(e) if e.to_string().starts_with("timed out") => {}
+                    Ok(None) => {}
                     Err(e) => {
                         if !*stopped {
                             let _ = tx.send(Err(e));
@@ -420,12 +419,24 @@ impl Drop for Inbox {
 
 /// Put `m`, taken by the inbox but never handled, back in the run's mailbox, from its
 /// sender, as it was (whole body, its `reply_to`). A pipeline's mail isn't typed in, so it
-/// waits there for the next `recv`.
+/// waits there for the next `recv`. One of a kind this version doesn't know is dropped
+/// (see [`repostable`]); a verdict it doesn't know goes back as failed, as the run would
+/// have taken it (see [`outcome`]): sent on as `unknown`, no daemon would take it.
 fn repost(me: Option<&str>, m: Message) {
+    if !repostable(&m) {
+        return;
+    }
     let body = message_body(&m.more, m.payload.body.clone());
     let to = me.unwrap_or(nex_host::proto::USER).to_string();
-    let payload = Payload { body, ..m.payload };
-    let _ = client::request(&Request::Send { from: Some(m.from), to, kind: m.kind, payload, force: false }, true);
+    let verdict = m.payload.verdict.map(known_verdict);
+    let payload = Payload { body, verdict, ..m.payload };
+    let _ = client::send(Some(m.from), to, m.kind, payload);
+}
+
+/// Whether `m` can be sent again: not when its kind is one this version read as `Unknown`,
+/// which would go as `unknown`, a word no daemon takes (and that the run never handles).
+fn repostable(m: &Message) -> bool {
+    m.kind != MessageKind::Unknown
 }
 
 /// The name agent `id` goes by.
@@ -446,23 +457,9 @@ fn wait_done(me: Option<&str>, id: &str, timeout: Duration) -> io::Result<Outcom
         if left.is_zero() {
             return Ok(Outcome { verdict: Some(Verdict::Failed), ..Outcome::text(format!("{id} didn't report in time")) });
         }
-        let r = client::request(
-            &Request::Recv {
-                me: me.map(Into::into),
-                from: Some(id.into()),
-                reply_to: None,
-                kind: Some(MessageKind::Done),
-                timeout_ms: Some(left.as_millis() as u64),
-            },
-            true,
-        );
-        match r {
-            Ok(r) => {
-                if let Some(m) = r.messages.and_then(|m| m.into_iter().next()) {
-                    return Ok(outcome(m));
-                }
-            }
-            Err(e) if e.to_string().starts_with("timed out") => {}
+        match client::recv(me.map(Into::into), Some(id.into()), None, Some(MessageKind::Done), left) {
+            Ok(Some(m)) => return Ok(outcome(m)),
+            Ok(None) => {}
             Err(e) => return Err(e),
         }
     }
@@ -471,16 +468,7 @@ fn wait_done(me: Option<&str>, id: &str, timeout: Duration) -> io::Result<Outcom
 /// Tell whoever gave this pipeline its task (if an agent did) how it went.
 fn report(me: Option<&str>, body: &str, verdict: Option<Verdict>) {
     if me.is_some() {
-        let _ = client::request(
-            &Request::Send {
-                from: me.map(Into::into),
-                to: "@task".into(),
-                kind: MessageKind::Done,
-                payload: Payload { verdict, ..Payload::text(body) },
-                force: false,
-            },
-            true,
-        );
+        let _ = client::send(me.map(Into::into), "@task", MessageKind::Done, Payload { verdict, ..Payload::text(body) });
     }
 }
 
@@ -499,6 +487,28 @@ mod tests {
             nex_host::proto::pipeline_title(&stage_counts(&p, 2), "✓ build [approved] (PR 7): done"),
             "stage 3 of 3: review — ✓ build [approved] (PR 7): done"
         );
+    }
+
+    fn message(kind: &str, verdict: &str) -> Message {
+        let line = format!(r#"{{"id":"m1","from":"a","from_name":"a","to":"b","to_name":"b","kind":"{kind}","body":"x"{verdict},"sent":0}}"#);
+        serde_json::from_str::<Message>(&line).unwrap()
+    }
+
+    #[test]
+    fn messages_of_unknown_kinds_are_not_reposted() {
+        assert!(repostable(&message("done", r#","verdict":"approved""#)));
+        assert!(repostable(&message("note", "")));
+        assert!(repostable(&message("done", r#","verdict":"maybe""#)), "its verdict goes back as failed");
+        assert!(!repostable(&message("handoff", "")), "a kind this version doesn't know");
+    }
+
+    #[test]
+    fn a_verdict_this_version_doesnt_know_is_a_failure() {
+        let o = outcome(message("done", r#","verdict":"maybe""#));
+        assert_eq!(o.verdict, Some(Verdict::Failed));
+        assert_eq!(o.body, "x");
+        assert_eq!(outcome(message("done", r#","verdict":"changes""#)).verdict, Some(Verdict::Changes));
+        assert_eq!(outcome(message("done", "")).verdict, None);
     }
 
     #[test]
