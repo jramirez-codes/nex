@@ -14,7 +14,8 @@
 //!   sleep/         idle agents put to sleep (their program ended), and woken when wanted
 //!   mail.rs        messages: sending, typing them in, reminders
 //!   retire.rs      handing over to a newer nex-host once nothing runs
-//!   agent.rs       one agent: its program in a pty, and the screen it has drawn
+//!   agent/         one agent: its program in a pty, and the screen it has drawn (mod.rs),
+//!                  sleeping and waking (sleep.rs), its pane (pane.rs), messages typed in (typer.rs)
 //!   status.rs      an agent's session as `list` and `watch` report it, from a short-lived cache
 //!   pty.rs         the pty and process an agent runs in, and the writer to its pane
 //!   redraw.rs      an agent's screen as escape sequences, for a pane attaching, and as text

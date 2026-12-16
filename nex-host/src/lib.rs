@@ -18,7 +18,8 @@
 //!
 //!   main.rs       the `nex-host` program: its subcommands (the modules below are its own)
 //!   daemon/       the background process that owns the agents:
-//!     agent.rs      one agent: its process, and the screen it has drawn
+//!     agent/        one agent: its process, and the screen it has drawn (mod.rs), sleeping and
+//!                   waking (sleep.rs), its pane (pane.rs), messages typed in (typer.rs)
 //!     pty.rs        the pty and process it runs in: login shell, environment, size
 //!     redraw.rs     that screen as escape sequences, for a pane attaching to it
 //!     broker.rs     the daemon's post office: addresses, mailboxes, `recv` waiting on one
