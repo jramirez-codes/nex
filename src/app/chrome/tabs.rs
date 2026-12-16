@@ -21,7 +21,7 @@ use crate::app::App;
 use crate::app::actions::Action;
 use crate::app::animation::tab_close::{GLYPH, TabDrawn, TabGhost};
 use crate::app::chrome::titlebar::{PLUS_SIZE, sidebar_tile_parts};
-use crate::app::input::press::LONG_PRESS;
+use crate::app::input::press::HOLD;
 use crate::app::workspace::pane_drag::{DropTarget, SPRING_DELAY};
 
 const TAB_HEIGHT: f32 = 30.0;
@@ -372,7 +372,7 @@ impl App {
         let scroll = slots.clip.is_some();
         if scroll && resp.drag_started_by(PointerButton::Primary) {
             let now = ctx.input(|i| i.time);
-            let held = ctx.input(|i| i.pointer.press_start_time()).is_some_and(|t| now - t >= LONG_PRESS);
+            let held = ctx.input(|i| i.pointer.press_start_time()).is_some_and(|t| now - t >= HOLD);
             self.chrome.strip.scroll.reordering = held;
             self.chrome.strip.scroll.swiping = !held;
         }

@@ -7,9 +7,9 @@
 
 use egui::Response;
 
-/// A finger down this long without moving off a click is a hold, in seconds: as long as the
-/// tab strip's long press (`app/input/press.rs`), well past a tap.
-pub const HOLD: f64 = 0.35;
+// A finger down this long without moving off a click is a hold: the tab strip's hold too
+// (`app/input/press.rs` keeps every press timing).
+use crate::app::press::HOLD;
 
 /// Whether a finger has been held still on `r` for [`HOLD`] or longer. True on every frame
 /// from then until egui stops counting it as a possible click (it moved, or egui's own long

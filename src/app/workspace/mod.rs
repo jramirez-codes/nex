@@ -1,7 +1,7 @@
 //! Tabs and panes: opening and closing them and finding the focused one (here), the pane
 //! store (`panes`: every pane as the kind it is), the split tree each tab arranges them in
 //! (`layout`), drawing them (`draw`, with each pane's header in `header`), their cell metrics, dragging panes around, and going back to the
-//! previous tab (`history`).
+//! previous tab (`history`). `tab_set` keeps the window's tabs and which one is shown.
 
 pub(super) mod agents;
 pub(super) mod draw;
@@ -13,6 +13,9 @@ pub(super) mod pane_drag;
 pub(super) mod panes;
 pub(super) mod sticky;
 pub(super) mod tab;
+// Used once run A2's part 1 moves `App` onto it.
+#[allow(dead_code)]
+pub(super) mod tab_set;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};

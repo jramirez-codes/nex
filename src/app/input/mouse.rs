@@ -17,7 +17,8 @@ use crate::terminal::search::Link;
 
 use crate::app::App;
 use crate::app::actions::Action;
-use crate::app::input::swipe::{LONG_PRESS, TOUCH_SLOP};
+use crate::app::input::press::LONG_PRESS;
+use crate::app::input::swipe::TOUCH_SLOP;
 use crate::ui::glide;
 
 /// Clicks closer together than this (in time and distance) count as a double/triple click.

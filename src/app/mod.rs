@@ -19,6 +19,9 @@ mod ssh;
 mod tests;
 pub(crate) mod workspace;
 
+/// The press and hold timings, for the touch controls outside `app` (the file explorer, `ui::hold`).
+pub(crate) use input::press;
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -34,7 +37,7 @@ use crate::render::glyphs::GlyphCache;
 use crate::terminal::Terminal;
 use crate::ui::backdrop::Backdrop;
 use crate::ui::theme::{Theme, white_alpha};
-use crate::ui::toast::{self, Toast};
+use crate::ui::toast;
 use crate::ui::widgets::is_maximized;
 
 use actions::Action;
@@ -353,7 +356,7 @@ impl eframe::App for App {
         self.ssh.remote_hosts.set_ctx(ctx);
         self.poll_agent_jobs(ctx);
         if let Some(n) = self.chrome.notice.take() {
-            self.chrome.toast = Some(Toast::new(ctx, n));
+            self.toast(ctx, n);
         }
         if self.close_if_empty(ctx) {
             return;
@@ -710,7 +713,7 @@ impl App {
     /// Confirm a terminal copy or paste with a toast (unless turned off in the config).
     fn clipboard_toast(&mut self, ctx: &egui::Context, verb: &str, text: &str) {
         if self.cfg.clipboard_toasts && !text.is_empty() {
-            self.chrome.toast = Some(Toast::new(ctx, toast::describe(verb, text)));
+            self.toast(ctx, toast::describe(verb, text));
         }
     }
 
