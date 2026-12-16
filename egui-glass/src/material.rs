@@ -118,3 +118,51 @@ impl Default for Material {
         Self::REGULAR
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_carry_rust_glass_values() {
+        assert_eq!(Material::REGULAR.refraction, 17.0);
+        assert_eq!(Material::REGULAR.blur, 4.2);
+        assert_eq!(Material::CLEAR.blur, 0.5);
+        assert_eq!(Material::THICK.shadow_radius, 34.0);
+        assert_eq!(Material::CLEAR.rim_width, Material::REGULAR.rim_width);
+        assert_eq!(Material::THICK.rim_width, Material::REGULAR.rim_width);
+        assert_eq!(Material::default(), Material::REGULAR);
+    }
+
+    #[test]
+    fn margins_cover_the_bend_the_blur_and_the_shadow() {
+        let regular = Material::REGULAR;
+        assert_eq!(regular.shadow_margin(), 22.0);
+        assert_eq!(regular.margin(), 17.0 + 22.0);
+        let blurry = Material { blur: 10.0, ..regular };
+        assert_eq!(blurry.margin(), 30.0 + 22.0);
+        let flat = Material { shadow: 0.0, ..regular };
+        assert_eq!(flat.shadow_margin(), 0.0);
+        assert_eq!(flat.margin(), 17.0);
+    }
+
+    #[test]
+    fn uniforms_scale_lengths_only() {
+        let m = Material::REGULAR.tinted(Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+        let [shape, look, tint, shadow] = m.to_uniforms(2.0);
+        assert_eq!(shape, [m.refraction * 2.0, m.depth * 2.0, m.dispersion, m.blur * 2.0]);
+        assert_eq!(look, [m.saturation, m.rim, m.rim_width * 2.0, 1.0]);
+        for (got, want) in tint.into_iter().zip([1.0, 0.0, 0.0, 128.0 / 255.0]) {
+            assert!((got - want).abs() < 0.005, "{tint:?}");
+        }
+        assert_eq!(shadow, [m.shadow, m.shadow_radius * 2.0, m.shadow_y * 2.0, 1.0]);
+    }
+
+    #[test]
+    fn uniforms_clamp_opacity_and_smoothing() {
+        let over = Material { opacity: 2.0, corner_smoothing: 2.0, ..Material::REGULAR }.to_uniforms(1.0);
+        assert_eq!((over[1][3], over[3][3]), (1.0, 1.0));
+        let under = Material { opacity: -1.0, corner_smoothing: -1.0, ..Material::REGULAR }.to_uniforms(1.0);
+        assert_eq!((under[1][3], under[3][3]), (0.0, 0.0));
+    }
+}

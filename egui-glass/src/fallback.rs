@@ -78,3 +78,72 @@ pub fn shapes(rect: Rect, radius: f32, mat: &Material) -> Shape {
         pill(rect, radius.round().clamp(0.0, 255.0) as u8, fill, mat.opacity.clamp(0.0, 1.0))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layers(shape: Shape) -> Vec<Shape> {
+        match shape {
+            Shape::Vec(layers) => layers,
+            other => panic!("not layered: {other:?}"),
+        }
+    }
+
+    fn fill(shape: &Shape) -> Color32 {
+        match shape {
+            Shape::Rect(r) => r.fill,
+            Shape::Circle(c) => c.fill,
+            other => panic!("not filled: {other:?}"),
+        }
+    }
+
+    /// The color a layer of a pill shows.
+    fn color(shape: &Shape) -> Color32 {
+        match shape {
+            Shape::Rect(r) if r.stroke.width > 0.0 => r.stroke.color,
+            Shape::LineSegment { stroke, .. } => stroke.color,
+            other => fill(other),
+        }
+    }
+
+    fn sized(w: f32, h: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(w, h))
+    }
+
+    #[test]
+    fn a_round_square_is_a_circle() {
+        let layers = layers(shapes(sized(40.0, 40.0), 20.0, &Material::CLEAR));
+        assert_eq!(layers.len(), 4);
+        assert!(matches!(layers[1], Shape::Circle(_)), "{:?}", layers[1]);
+    }
+
+    #[test]
+    fn other_shapes_are_pills_filled_by_the_tint() {
+        let tint = Color32::from_rgba_unmultiplied(20, 40, 200, 180);
+        for (mat, want) in [(Material::CLEAR, default_fill()), (Material::CLEAR.tinted(tint), tint)] {
+            let layers = layers(shapes(sized(100.0, 30.0), 15.0, &mat));
+            assert_eq!(layers.len(), 5);
+            assert!(matches!(layers[1], Shape::Rect(_)), "{:?}", layers[1]);
+            assert_eq!(fill(&layers[1]), want);
+        }
+    }
+
+    #[test]
+    fn pill_alpha_fades_every_layer() {
+        let full = layers(pill(sized(100.0, 30.0), 15, default_fill(), 1.0));
+        assert_eq!(color(&full[1]), default_fill());
+        assert_eq!(color(&full[3]), default_rim());
+        let half = layers(pill(sized(100.0, 30.0), 15, default_fill(), 0.5));
+        assert_eq!(full.len(), half.len());
+        for (full, half) in full.iter().zip(&half) {
+            assert!(color(half).a() < color(full).a(), "{half:?} is not fainter than {full:?}");
+        }
+    }
+
+    #[test]
+    fn circle_without_shadow_has_a_clear_shadow() {
+        let layers = layers(circle(Pos2::new(30.0, 30.0), 20.0, default_fill(), default_rim(), 0.0, 1.0));
+        assert_eq!(fill(&layers[0]), Color32::TRANSPARENT);
+    }
+}
