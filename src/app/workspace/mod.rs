@@ -2,6 +2,8 @@
 //! store (`panes`: every pane as the kind it is), the split tree each tab arranges them in
 //! (`layout`), drawing them (`draw`, with each pane's header in `header`), their cell metrics, dragging panes around, and going back to the
 //! previous tab (`history`). `tab_set` keeps the window's tabs and which one is shown.
+//! `agents/` is split in two: which agents run where (`tracking.rs`), and opening Agents
+//! panes and jumping to an agent (`mod.rs`).
 
 pub(super) mod agents;
 pub(super) mod draw;
