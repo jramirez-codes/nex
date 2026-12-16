@@ -188,7 +188,7 @@ impl AgentsPane {
             })
             .collect();
         order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        let backing = lighten(f.c.card.to_opaque(), 0.07);
+        let backing = lighten(f.theme.card.to_opaque(), 0.07);
         for ((over, _), _, id) in order {
             let m = &inside.rows[&id];
             let row = Rect::from_min_size(Pos2::new(list.left(), list.top() + m.y.get(now)), Vec2::new(list.width(), ROW_H));
@@ -257,7 +257,7 @@ impl AgentsPane {
 /// (`slide`: gliding there when the order changes); one going into the `+N` fades.
 /// Returns where the sub-agents' capsules are, which take clicks of their own.
 fn capsules(f: &Frame, p: &Painter, strip: Rect, card: &Card, inside: &mut TeamMotion, slide: bool) -> Vec<(AgentKey, Rect)> {
-    let c = f.c;
+    let c = f.theme;
     let now = f.time;
     let steps = &card.strip;
     let y = strip.center().y;
