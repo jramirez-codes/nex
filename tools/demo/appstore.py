@@ -84,7 +84,7 @@ class Phone:
         time.sleep(after)
 
     def type(self, text: str, enter: bool = True, after: float = 0.5) -> None:
-        send_text(text, enter)
+        send_text(self.window, text, enter)
         time.sleep(after)
 
     def wait(self, seconds: float) -> None:
@@ -427,6 +427,9 @@ def main() -> None:
         time.sleep(0.5)
         for window in windows:  # the last is still open
             subprocess.run(["hyprctl", "dispatch", "closewindow", window], capture_output=True)
+        # A nex that never showed a window, or ignored closewindow (a scene failed).
+        for home in (config_home, fresh_home):
+            subprocess.run(["pkill", "-f", f"XDG_CONFIG_HOME={home}"], capture_output=True)
         if made_output:
             hypr("output", "remove", OUTPUT)
         hypr("keyword", "cursor:no_warps", str(warps))

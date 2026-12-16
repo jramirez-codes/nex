@@ -16,6 +16,7 @@ Two ways in:
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -162,12 +163,21 @@ class Server:
 
     def reset(self) -> None:
         """A fresh home: whatever ran from the old one stopped (nex-host, its agents and
-        worktrees), the demo repo made again. The keys and sshd stay."""
+        worktrees), the demo repo made again. The keys and sshd stay, and so does the nex-host
+        nex installed: nex only reinstalls it after its host watch retries (3 s or more), and a
+        scene types `nex-host pipe` sooner than that."""
         self._kill_home()
         time.sleep(0.3)
+        nex_host = self.home / ".nex" / "bin" / "nex-host"
+        kept = self.base / "nex-host.kept"
+        if nex_host.exists():
+            shutil.copy2(nex_host, kept)
         subprocess.run(["rm", "-rf", str(self.home)], check=True)
         self.home.mkdir()
         self._make_home()
+        if kept.exists():
+            nex_host.parent.mkdir(parents=True)
+            shutil.move(kept, nex_host)
 
     def stop(self) -> None:
         self._kill_home()
