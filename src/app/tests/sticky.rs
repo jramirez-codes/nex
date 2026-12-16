@@ -89,9 +89,22 @@ fn pinned_pane_joins_every_tab_on_its_side_with_its_own_size_in_each() {
     assert_eq!(s.app.panes.ids(PaneKind::Terminal).filter(|&id| id == sticky).count(), 1);
 }
 
-/// The split a pane pinned in `cfg` makes in another tab: pinning a tab's only pane (nothing
-/// says where it goes), or with `split`, the second pane of a tab split that way.
-fn pinned_split(cfg: crate::config::Config, split: Option<Axis>) -> (Axis, f32) {
+/// Where pinned pane `sticky` sits in `root`, split in two: the axis, the share the pane
+/// takes, and whether it is the first half (left or top).
+fn sticky_half(root: &Node, sticky: PaneId) -> (Axis, f32, bool) {
+    let Node::Split { axis, ratio, a, b } = root else { panic!("not split") };
+    let leaf = |n: &Node| matches!(n, Node::Leaf(id) if *id == sticky);
+    match (leaf(a), leaf(b)) {
+        (true, _) => (*axis, *ratio, true),
+        (_, true) => (*axis, 1.0 - *ratio, false),
+        _ => panic!("the pinned pane isn't one half"),
+    }
+}
+
+/// Where a pane pinned in `cfg` goes in another tab: pinning a tab's only pane (nothing says
+/// where it goes), or with `split`, the second pane of a tab split that way. See
+/// [`sticky_half`].
+fn pinned_split(cfg: crate::config::Config, split: Option<Axis>) -> (Axis, f32, bool) {
     let mut s = Sim::with(cfg);
     s.act(Action::NewTab);
     s.act(Action::GotoTab(0));
@@ -101,26 +114,43 @@ fn pinned_split(cfg: crate::config::Config, split: Option<Axis>) -> (Axis, f32) 
     let sticky = s.focused();
     s.act(Action::ToggleSticky(sticky));
     assert_eq!(s.app.sticky, vec![sticky]);
-    let Node::Split { axis, ratio, b, .. } = &s.app.tabs[1].root else { panic!("not split") };
-    assert!(matches!(**b, Node::Leaf(id) if id == sticky), "pinned on the right or bottom");
-    (*axis, *ratio)
+    sticky_half(&s.app.tabs[1].root, sticky)
 }
 
 /// With nothing to go on, a pinned pane joins other tabs as a column on the right on desktop,
-/// and as a band along the bottom on mobile. Where it already sits beats either default.
+/// and as a band along the top on mobile. Where it already sits beats either default.
 #[test]
-fn a_pinned_pane_defaults_beside_on_desktop_and_below_on_mobile() {
+fn a_pinned_pane_defaults_beside_on_desktop_and_above_on_mobile() {
     use crate::config::{Config, TabBar};
     let mobile = || Config { tab_bar: TabBar::Sidebar, ..Config::default() };
-    let (axis, ratio) = pinned_split(Config::default(), None);
-    assert_eq!(axis, Axis::Horizontal, "desktop: side by side");
-    assert!((ratio - 0.6).abs() < 0.01, "ratio {ratio}");
-    let (axis, ratio) = pinned_split(mobile(), None);
-    assert_eq!(axis, Axis::Vertical, "mobile: stacked");
-    assert!((ratio - 0.6).abs() < 0.01, "ratio {ratio}");
-    // The user split the tab themselves: the pin keeps that layout, on mobile too.
-    assert_eq!(pinned_split(mobile(), Some(Axis::Horizontal)).0, Axis::Horizontal);
+    let (axis, share, first) = pinned_split(Config::default(), None);
+    assert_eq!((axis, first), (Axis::Horizontal, false), "desktop: on the right");
+    assert!((share - 0.4).abs() < 0.01, "share {share}");
+    let (axis, share, first) = pinned_split(mobile(), None);
+    assert_eq!((axis, first), (Axis::Vertical, true), "mobile: along the top");
+    assert!((share - 0.4).abs() < 0.01, "share {share}");
+    // The user split the tab themselves: the pin keeps that layout and its side, on mobile too.
+    let (axis, _, first) = pinned_split(mobile(), Some(Axis::Horizontal));
+    assert_eq!((axis, first), (Axis::Horizontal, false));
+    assert!(!pinned_split(mobile(), Some(Axis::Vertical)).2, "stays at the bottom it was split to");
     assert_eq!(pinned_split(Config::default(), Some(Axis::Vertical)).0, Axis::Vertical);
+}
+
+/// On mobile, a pane pinned from a tab it filled is on top in a tab made while it's pinned too.
+#[test]
+fn on_mobile_a_new_tab_has_the_pinned_pane_on_top() {
+    use crate::config::{Config, TabBar};
+    let mut s = Sim::with(Config { tab_bar: TabBar::Sidebar, ..Config::default() });
+    let sticky = s.focused();
+    s.act(Action::NewTab);
+    s.act(Action::GotoTab(0));
+    s.act(Action::ToggleSticky(sticky));
+    s.act(Action::NewTab);
+    assert_eq!(s.app.tabs.len(), 3);
+    for i in 1..3 {
+        let (axis, _, first) = sticky_half(&s.app.tabs[i].root, sticky);
+        assert_eq!((axis, first), (Axis::Vertical, true), "tab {i}");
+    }
 }
 
 #[test]
