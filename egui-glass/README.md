@@ -123,6 +123,25 @@ A moving backdrop, a pill of glass to drag around, and a slider for every settin
 cargo run -p egui-glass --example demo --release
 ```
 
+## Snapshots
+
+`snapshot` draws nex's glass look offscreen and writes PNGs, to see and tune it on a machine
+with no display. It needs Linux with Mesa's EGL (`libegl-mesa0`).
+
+```sh
+cargo run -p egui-glass --example snapshot -- <out-dir> [scene]
+```
+
+Each scene is drawn for a desktop (OpenGL 3.3) and a phone (OpenGL ES 3.0), over a generated
+wallpaper that the tool blurs as the OS would:
+
+| Scene           | Shows |
+|-----------------|-------|
+| `scene1`        | Tabs, sidebar, two panes and a toast over a blurred, colorful wallpaper. |
+| `scene2`        | The same over a dark, busy, sharp wallpaper: the worst case for reading. |
+| `scene3`        | The keyboard lens, plain, armed and talking. |
+| `before-scene1` | Scene 1 as nex looked before the panes were glass, to compare. |
+
 ## Credits
 
 The glass optics are ported from rust-glass by MasterKPG

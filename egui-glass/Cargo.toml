@@ -26,7 +26,14 @@ log = "0.4"
 
 [dev-dependencies]
 eframe = "0.33.3"
+# The `snapshot` example: an offscreen EGL context and PNG output.
+khronos-egl = { version = "6", features = ["dynamic"] }
+png = "0.18"
 
 [[example]]
 name = "demo"
+required-features = ["glow"]
+
+[[example]]
+name = "snapshot"
 required-features = ["glow"]
