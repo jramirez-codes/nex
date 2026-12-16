@@ -12,6 +12,7 @@ use crate::session::Session;
 
 mod agents;
 mod back;
+mod backdrop;
 mod drop;
 mod explorer_refresh;
 mod explorer_view;

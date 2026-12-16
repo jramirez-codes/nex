@@ -23,14 +23,17 @@ use std::sync::Arc;
 use egui::epaint::{ClippedShape, Shadow};
 use egui::layers::ShapeIdx;
 use egui::{Align, Align2, Color32, FontId, Id, Layout, Painter, Pos2, Rangef, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+use egui_glass::Material;
 
 use crate::app::header_height;
 use crate::app::workspace::draw::{PANE_RADIUS, header_glyph_rect, header_title};
+use crate::config::Config;
 use crate::jobs::Job;
 use crate::remote::ssh::Server;
 use crate::remote::ssh::device;
 use crate::remote::ssh::host::{self, LoginError, RemoteHost};
 use crate::ui::alert::{self, BLUE};
+use crate::ui::backdrop::Backdrop;
 use crate::ui::paint::{self, bold};
 use crate::ui::theme::{ERROR, HAIRLINE, Theme, white_alpha};
 use crate::ui::{dog, glide};
@@ -227,7 +230,8 @@ impl Connect {
 
     /// Draw the screen over the whole window, and act on what was tapped. `sidebar` is mobile
     /// mode (the sidebar tab bar): the panes' taller headers and touch-sized buttons.
-    pub(in crate::app) fn show(&mut self, ctx: &egui::Context, theme: &Theme, key_days: u32, sidebar: bool) {
+    pub(in crate::app) fn show(&mut self, ctx: &egui::Context, theme: &Theme, cfg: &Config) {
+        let (key_days, sidebar) = (cfg.device_key_days, cfg.sidebar());
         if std::mem::take(&mut self.auto) {
             self.start(ctx, key_days);
         }
@@ -240,7 +244,11 @@ impl Connect {
         }
         let scale = if sidebar { 1.15 } else { 1.0 };
         let mut action = None;
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme.window)).show(ctx, |ui| {
+        let backdrop = Backdrop::get(ctx);
+        let window_fill = theme.window_fill(backdrop);
+        // The card is a focused pane, so it is that pane's glass over the wallpaper.
+        let glass = backdrop.wallpaper.then(|| paint::pane_material(cfg.background, cfg.background_opacity, backdrop.blurred, 1.0));
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(window_fill)).show(ctx, |ui| {
             // Where the panel reaches under a status bar or notch, the card starts below it.
             let safe_top = (content.top() - ui.max_rect().top()).max(0.0);
             // Scrolls when the keyboard leaves too little room for the whole card.
@@ -255,7 +263,7 @@ impl Connect {
                         _ => None,
                     };
                     let title = if trust.is_some() { "Trust This Server?" } else { "Connect to Your Server" };
-                    let (a, card, dog, body) = pane_card(ui, theme, sidebar, title, dog_t, |ui| match trust {
+                    let (a, card, dog, body) = pane_card(ui, theme, glass, sidebar, title, dog_t, |ui| match trust {
                         Some(fingerprint) => self.trust_view(ui, theme, &fingerprint, scale),
                         None => self.form_view(ui, theme, self.step == Step::Connecting, scale),
                     });
@@ -469,6 +477,7 @@ fn card_span(content: Rect) -> Rangef {
 fn pane_card<R>(
     ui: &mut Ui,
     theme: &Theme,
+    glass: Option<Material>,
     sidebar: bool,
     title: &str,
     dog_t: f32,
@@ -492,7 +501,10 @@ fn pane_card<R>(
         None => Vec::new(),
     });
     let card = Rect::from_min_max(header.min, Pos2::new(header.right(), inner.response.rect.bottom()));
-    paint_under(ui, under, |p| paint::card(p, card, PANE_RADIUS, theme.card, 1.0, None));
+    paint_under(ui, under, |p| match &glass {
+        Some(mat) => paint::pane_glass(p, card, PANE_RADIUS, mat, None),
+        None => paint::card(p, card, PANE_RADIUS, theme.card, 1.0, None),
+    });
     (inner.inner, card, dog, body)
 }
 

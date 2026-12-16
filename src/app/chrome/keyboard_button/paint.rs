@@ -76,8 +76,8 @@ impl App {
         // The plain button's color (`from`) turning blue when armed and red while talking.
         let colored = |from: Color32| Color32::lerp(Color32::lerp(from, theme.blue.gamma_multiply(0.5), armed), theme.red.gamma_multiply(0.8), talk);
         let fill = colored(fill_color(press));
-        // Real glass stays clear until then.
-        let tint = colored(Color32::TRANSPARENT);
+        // Real glass is darkened like the flat disc until then, so it isn't a bare rim.
+        let tint = colored(Color32::from_black_alpha(70));
         let rim = Color32::lerp(Color32::lerp(Color32::from_white_alpha(34), theme.blue.gamma_multiply(0.85), armed), theme.red, talk);
         glass(&p, c, radius, Glass { fill, tint, rim, shadow: 1.0 }, 1.0);
 
@@ -139,7 +139,7 @@ fn glass(p: &Painter, c: Pos2, radius: f32, g: Glass, alpha: f32) {
         p.add(fallback::circle(c, radius, g.fill, g.rim, g.shadow, alpha));
         return;
     }
-    let mat = Material { shadow: Material::REGULAR.shadow * g.shadow, opacity: alpha, ..Material::REGULAR }.tinted(g.tint);
+    let mat = Material { shadow: Material::LENS.shadow * g.shadow, opacity: alpha, ..Material::LENS }.tinted(g.tint);
     egui_glass::paint(p, Rect::from_center_size(c, Vec2::splat(radius * 2.0)), radius, &mat);
     if g.rim != fallback::default_rim() {
         p.circle_stroke(c, radius - 0.5, Stroke::new(1.0_f32, g.rim.gamma_multiply(alpha)));

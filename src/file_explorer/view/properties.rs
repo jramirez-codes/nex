@@ -295,7 +295,7 @@ impl FileExplorer {
         let mut download_clicked = false;
         let rows = props.rows();
         let frame = egui::Frame::popup(&ctx.style()).fill(c.card).corner_radius(12).inner_margin(18.0);
-        let mat = Material::THICK.tinted(c.card.gamma_multiply(0.6));
+        let mat = Material::SHEET.tinted(c.card.gamma_multiply(0.6));
         let modal = egui::Modal::new(Id::new(("files-properties", pane))).frame(egui::Frame::NONE).show(ctx, |ui| {
             egui_glass::show(ui, frame, &mat, |ui| {
                 ui.set_width(380.0f32.min(ctx.content_rect().width() - 48.0));

@@ -109,7 +109,10 @@ src/
                           keyboard as the content rect, UIPasteboard, haptics
 
 egui-glass/           nex's Liquid Glass for egui: a GL glass shader ported from
-                      rust-glass, with a flat fallback (see egui-glass/README.md)
+                      rust-glass, with a flat fallback (see egui-glass/README.md).
+                      Layered bottom to top: wallpaper, the OS's blur, pane glass
+                      (`egui_glass::panel`), chrome glass (`egui_glass::paint`);
+                      `src/ui/backdrop.rs` says each frame whether the wallpaper shows
 nex-android/          the Android app: nex's library as NativeActivity's shared library
                       (see nex-android/README.md)
 nex-ios/              the iPhone app: nex's library as a static library, linked and signed by
