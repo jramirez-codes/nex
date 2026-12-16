@@ -264,6 +264,42 @@ fn the_closer_ends_a_command_blocked_on_a_fifo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A command whose output nobody reads is held back by the host (its writes wait) instead of
+/// being read into memory; once read, everything arrives.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_slow_reader_holds_the_command_back() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let dir = std::env::temp_dir().join(format!("nex-ssh-slow-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: this test runs alone (`--test-threads=1`), before any thread reads these.
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.join("config")) };
+    let sshd = Sshd::start(&dir, 2297);
+    let key = device::new_key("slow-test").unwrap();
+    sshd.authorize(&device::authorized_line(&key, "slow-test", None).unwrap());
+    let server = Server { host: "127.0.0.1".into(), port: sshd.port, user: user() };
+    let fingerprint = match Client::connect(&server, Login::Key(&key), None) {
+        Err(ConnectError::UnknownHost { fingerprint }) => fingerprint,
+        other => panic!("expected UnknownHost, got {:?}", other.err()),
+    };
+    let client = Client::connect(&server, Login::Key(&key), Some(&fingerprint)).expect("key login");
+
+    let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
+    let marker = dir.join("home/sent");
+    reader.read_exact(&mut [0u8]).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!marker.exists(), "the host was held back while nobody read");
+
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).unwrap();
+    assert_eq!(1 + rest.len(), SIZE);
+    assert!(marker.exists(), "the command ran to its end");
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn listed(remote: &host::RemoteHost, id: &str) -> bool {
     remote.ask(&nex_host::proto::Request::List).ok().and_then(|(r, _)| r.sessions).unwrap_or_default().iter().any(|s| s.id == id)
 }
