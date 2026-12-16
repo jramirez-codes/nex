@@ -22,7 +22,6 @@
 //! ```
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
@@ -74,7 +73,7 @@ pub fn run() -> io::Result<()> {
     let sock = dir.join("sock");
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock"))?;
     let waiting = Instant::now();
-    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    while !nex_host::sys::try_lock(&lock) {
         if UnixStream::connect(&sock).is_ok() || waiting.elapsed() >= LOCK_WAIT {
             return Ok(());
         }

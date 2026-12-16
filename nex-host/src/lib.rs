@@ -36,6 +36,8 @@
 //! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript`,
 //! `paths`, `sys` and `util` are built: that's what nex itself uses.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod clis;
 pub mod paths;
 pub mod proto;

@@ -43,24 +43,26 @@ pub fn spawn_in_pty(
     let (mut master, mut slave) = (-1, -1);
     let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     // Raw pointers: macOS declares these `*mut`, Linux `*const`.
+    // SAFETY: openpty writes a descriptor through each of the first two pointers, to `master`
+    // and `slave`, and only reads `size`; the name and modes pointers may be null.
     let r = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size) };
     if r != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: openpty succeeded, so `master` is an open descriptor nothing else owns.
     let master = unsafe { OwnedFd::from_raw_fd(master) };
+    // SAFETY: the same for `slave`.
     let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    // SAFETY: F_SETFD takes no pointers, and both descriptors are open, owned just above.
     unsafe {
         libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
         libc::fcntl(slave.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        // UTF-8 line editing (backspace over multi-byte characters), as terminals do.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(master.as_raw_fd(), &mut t) == 0 {
-                t.c_iflag |= libc::IUTF8;
-                libc::tcsetattr(master.as_raw_fd(), libc::TCSANOW, &t);
-            }
-        }
+    }
+    // UTF-8 line editing (backspace over multi-byte characters), as terminals do.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(mut t) = nex_host::sys::termios(master.as_raw_fd()) {
+        t.c_iflag |= libc::IUTF8;
+        nex_host::sys::set_termios(master.as_raw_fd(), &t);
     }
 
     let mut cmd = match env {
@@ -97,6 +99,9 @@ pub fn spawn_in_pty(
     for key in ["SSH_TTY", "TMUX", "TMUX_PANE", "STY"].into_iter().chain(PARENT_SESSION_VARS) {
         cmd.env_remove(key);
     }
+    // SAFETY: the closure runs in the forked child before exec, and only calls setsid, ioctl
+    // and signal and reads errno, all async-signal-safe: it allocates nothing and takes no
+    // locks.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -177,6 +182,8 @@ pub fn agent_env(id: &str, name: &str) -> HashMap<&'static str, String> {
 
 pub fn set_size(fd: i32, cols: u16, rows: u16) {
     let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: TIOCSWINSZ only reads the `winsize` the reference points at. A bad `fd` only
+    // makes it fail.
     unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &size) };
 }
 

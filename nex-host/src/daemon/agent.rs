@@ -500,7 +500,7 @@ impl Agent {
         let pgid = self.pid() as i32;
         let run = inner.run;
         drop(inner);
-        unsafe { libc::kill(-pgid, libc::SIGTERM) };
+        nex_host::sys::kill_group(pgid, libc::SIGTERM);
         let me = self.clone();
         std::thread::spawn(move || {
             let dozing = |inner: &Inner| matches!(inner.phase, Phase::Dozing(_)) && inner.run == run && inner.child.is_some();
@@ -508,7 +508,7 @@ impl Agent {
             if !dozing(&me.inner.locked()) {
                 return;
             }
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            nex_host::sys::kill_group(pgid, libc::SIGKILL);
             // Its pty's other side may stay open (a process outside its group holds it), so
             // its output never ends: once the program itself has, it's asleep regardless.
             let reaping = Instant::now();
@@ -757,12 +757,12 @@ impl Agent {
             }
         }
         let pgid = self.pid() as i32;
-        unsafe { libc::kill(-pgid, libc::SIGHUP) };
+        nex_host::sys::kill_group(pgid, libc::SIGHUP);
         let me = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(KILL_GRACE);
             if !me.exited() {
-                unsafe { libc::kill(-pgid, libc::SIGKILL) };
+                nex_host::sys::kill_group(pgid, libc::SIGKILL);
             }
         });
     }

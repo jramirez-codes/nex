@@ -2,6 +2,8 @@
 //! their options are listed in `unix::HELP` (what `nex-host help` prints); `commands/` holds
 //! the agents' commands.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 #[cfg(unix)]
 mod attach;
 #[cfg(unix)]
@@ -277,9 +279,7 @@ Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host
     }
 
     pub(crate) fn terminal_size() -> Option<(u16, u16)> {
-        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-        let r = unsafe { libc::ioctl(0, libc::TIOCGWINSZ as _, &mut ws) };
-        (r == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row))
+        nex_host::sys::terminal_size(0)
     }
 
     /// `launch` / `run`'s options, then the command (after `--`, or from the first word that
