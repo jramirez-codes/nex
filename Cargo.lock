@@ -2706,6 +2706,8 @@ dependencies = [
  "tokio",
  "two-face",
  "wayland-client",
+ "wayland-protocols-plasma",
+ "windows-sys 0.52.0",
  "winit",
 ]
 
