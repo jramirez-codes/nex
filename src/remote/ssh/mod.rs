@@ -173,7 +173,12 @@ impl Client {
             (Ok(Err(e)), _) => Err(ConnectError::Unreachable(e.to_string())),
             (Ok(Ok((_, false))), _) => Err(ConnectError::Denied),
             (Ok(Ok((handle, true))), _) => {
-                let conn = Arc::new(Live { handle, dead: AtomicBool::new(false), killed: tokio::sync::watch::Sender::new(false) });
+                let conn = Arc::new(Live {
+                    handle,
+                    dead: AtomicBool::new(false),
+                    killed: tokio::sync::watch::Sender::new(false),
+                    backed_up: Arc::default(),
+                });
                 let mut all = live().locked();
                 all.retain(|c| c.strong_count() > 0);
                 all.push(Arc::downgrade(&conn));
@@ -205,7 +210,7 @@ impl Client {
             Ok::<_, russh::Error>(channel)
         });
         let channel = channel.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e.to_string()))?;
-        Ok(Exec::start(channel, self.live.killed.subscribe(), output))
+        Ok(Exec::start(channel, self.live.killed.subscribe(), output, self.live.backed_up.clone()))
     }
 
     /// Run `script` under `sh`, whatever the user's shell on the host is (see [`sh_command`]):

@@ -25,6 +25,9 @@ pub use crate::remote::transport::Transport;
 /// How long a quick script (a listing, a `git status`) may take before it's given up on.
 pub const QUICK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How often an `ssh` whose output has ended is checked for having exited too.
+const EXIT_POLL: Duration = Duration::from_millis(20);
+
 /// How many chunks a script's reader thread reads ahead of whoever takes them.
 const AHEAD: usize = 8;
 
@@ -165,10 +168,25 @@ fn follow(process: Process) -> Result<Started, ExecError> {
     let (tx, done) = mpsc::channel();
     let (kept, waiter) = (out.clone(), running.clone());
     std::thread::spawn(move || {
-        // Its output to the end first (all a command on nex's own connection has to go by),
-        // then how it exited: `exit` waits for an `ssh` to end, without polling.
+        // Its output to the end first (all a command on nex's own connection has to go by).
         for chunk in chunks {
             kept.locked().extend_from_slice(&chunk);
+        }
+        // An `ssh` ends right after, unless the script closed its output and carries on: it
+        // stays in the slot until it has ended, so a timeout or a Cancel can still end it.
+        loop {
+            let exited = match waiter.locked().as_mut() {
+                Some(r) => r.exited(),
+                None => return,
+            };
+            match exited {
+                Ok(true) => break,
+                Ok(false) => std::thread::sleep(EXIT_POLL),
+                Err(e) => {
+                    let _ = tx.send(Err(RemoteError::Other(e.to_string()).into()));
+                    return;
+                }
+            }
         }
         let stderr = stderr.and_then(|r| r.recv().ok()).unwrap_or_default();
         let Some(running) = waiter.locked().take() else { return };
@@ -446,6 +464,29 @@ mod tests {
             Ok(())
         });
         assert!(seen == data, "got {} of {} bytes", seen.len(), data.len());
+    }
+
+    /// An `ssh` whose script closed its output but carries on can still be ended by a
+    /// timeout: it stays where the timeout can reach it until it has exited.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_timeout_ends_an_ssh_that_closed_its_output() {
+        use crate::remote::transport::Running;
+        use std::process::{Command, Stdio};
+        // `sh` stands in for the `ssh`: its output ends at once, and it runs on.
+        let mut child =
+            Command::new("sh").args(["-c", "exec >&-; sleep 30"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let proc = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        let stdout = child.stdout.take().unwrap();
+        let target = crate::remote::SshTarget { opts: vec![], destination: "host".into() };
+        let process = Process { stdin: None, stdout: Box::new(stdout), stderr: None, running: Running::Ssh { child, target } };
+        let started = follow(process).unwrap();
+        assert_eq!(wait(started, Some(Duration::from_millis(500)), None, &mut |_| {}).unwrap_err(), ExecError::Timeout);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc.exists() {
+            assert!(Instant::now() < deadline, "the timeout ended it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

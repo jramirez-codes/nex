@@ -2,6 +2,7 @@
 //! and from its channel by a task on the ssh runtime.
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nex_host::util::Locked;
@@ -23,7 +24,8 @@ pub enum Output {
     /// so the host is held back instead of output piling up in memory (a download). russh
     /// reads every channel of a connection in one loop, so while such a reader lags, the
     /// connection's other channels wait too: only for a reader that keeps up, such as one
-    /// writing to a file.
+    /// writing to a file. Nor can it answer the check after a wake ([`super::woke`]), which
+    /// then leaves it to its keepalives.
     Held,
 }
 
@@ -55,8 +57,14 @@ impl ExecCloser {
 impl Exec {
     /// Start the tasks that move the channel's data to `reader` (as `output` says) and
     /// `writer`'s data to it, until the channel closes, `killed` says the connection is dead,
-    /// or the closer is used.
-    pub(super) fn start(channel: russh::Channel<client::Msg>, mut killed: tokio::sync::watch::Receiver<bool>, output: Output) -> Exec {
+    /// or the closer is used. A held channel counts itself in `backed_up` (its connection's)
+    /// while it waits for its reader.
+    pub(super) fn start(
+        channel: russh::Channel<client::Msg>,
+        mut killed: tokio::sync::watch::Receiver<bool>,
+        output: Output,
+        backed_up: Arc<AtomicUsize>,
+    ) -> Exec {
         let ahead = match output {
             Output::Kept => tokio::sync::Semaphore::MAX_PERMITS,
             Output::Held => OUTPUT_AHEAD,
@@ -95,7 +103,9 @@ impl Exec {
             let mut closed = false;
             // A chunk of output waiting for room, the channel unread meanwhile.
             let mut pending: Option<Vec<u8>> = None;
+            let mut waiting = Waiting { count: backed_up, on: false };
             loop {
+                waiting.set(output == Output::Held && pending.is_some());
                 tokio::select! {
                     () = &mut dead => break,
                     () = closing.notified() => {
@@ -134,6 +144,32 @@ impl Exec {
             // Dropping `out_tx` ends the reader.
         });
         Exec { reader: ExecReader { rx: out_rx, pending: Vec::new(), at: 0 }, writer: ExecWriter { tx: in_tx }, status, closer: ExecCloser { close } }
+    }
+}
+
+/// Counts a held channel among its connection's backed-up ones while it waits for its
+/// reader (see [`Output::Held`]), and stops counting it when dropped.
+struct Waiting {
+    count: Arc<AtomicUsize>,
+    on: bool,
+}
+
+impl Waiting {
+    fn set(&mut self, on: bool) {
+        if on != self.on {
+            if on {
+                self.count.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.count.fetch_sub(1, Ordering::Relaxed);
+            }
+            self.on = on;
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.set(false);
     }
 }
 

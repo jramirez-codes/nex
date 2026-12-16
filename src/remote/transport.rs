@@ -198,6 +198,15 @@ impl Running {
         }
     }
 
+    /// Whether it has exited, once its stdout has ended. A command on nex's own connection has
+    /// nothing more to go by: it has.
+    pub(super) fn exited(&mut self) -> std::io::Result<bool> {
+        match self {
+            Running::Ssh { child, .. } => Ok(child.try_wait()?.is_some()),
+            Running::Nex { .. } => Ok(true),
+        }
+    }
+
     /// It's over `ssh`, whose own failure shows in its exit status (255).
     pub(super) fn over_ssh(&self) -> bool {
         matches!(self, Running::Ssh { .. })

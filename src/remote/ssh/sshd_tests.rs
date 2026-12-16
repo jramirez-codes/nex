@@ -401,6 +401,29 @@ fn closing_a_backed_up_command_leaves_the_connection_working() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A wake while a held download is backed up leaves the connection alone: it can't answer
+/// the check (russh isn't reading it), but it isn't gone, and the download goes on.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_wake_leaves_a_backed_up_download_alone() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("wake-backed-up", 2293);
+    let script = format!("head -c {SIZE} /dev/zero");
+    let super::Exec { mut reader, .. } = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
+    reader.read_exact(&mut [0u8]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = super::wake_count();
+    super::woke();
+    assert!(super::wake_count() > before, "the wake was checked, not debounced");
+    // Longer than the check waits for an answer.
+    std::thread::sleep(super::wake::WAKE_PING + Duration::from_secs(1));
+    assert!(!client.is_closed(), "the connection was left alone");
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), SIZE);
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn listed(remote: &host::RemoteHost, id: &str) -> bool {
     remote.ask(&nex_host::proto::Request::List).ok().and_then(|(r, _)| r.sessions).unwrap_or_default().iter().any(|s| s.id == id)
 }

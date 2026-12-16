@@ -1,7 +1,7 @@
 //! The runtime russh runs on, the connections that are up, and the check of each of them
 //! after the device wakes ([`woke`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use russh::client::Handle;
 use super::connect::Checker;
 
 /// How long a connection has to answer the check [`woke`] makes.
-const WAKE_PING: Duration = Duration::from_secs(3);
+pub(super) const WAKE_PING: Duration = Duration::from_secs(3);
 /// [`woke`] checks the connections at most this often (resume and focus both call it).
 const WAKE_DEBOUNCE: Duration = Duration::from_secs(2);
 
@@ -61,10 +61,18 @@ pub fn woke() {
         runtime().spawn(async move {
             let answered = tokio::time::timeout(WAKE_PING, c.handle.send_ping()).await;
             // A ping also "returns" when the session ended under it: check that too.
-            if !matches!(answered, Ok(Ok(()))) || c.handle.is_closed() {
-                eprintln!("nex: a connection didn't survive the sleep; reconnecting");
-                c.kill();
+            let answered = matches!(answered, Ok(Ok(()))) && !c.handle.is_closed();
+            if answered {
+                return;
             }
+            // One busy with a download its reader lags behind can't answer: it's left to its
+            // keepalives, which end it if it's gone, instead of failing the download here.
+            if !c.handle.is_closed() && c.backed_up.load(Ordering::Relaxed) > 0 {
+                eprintln!("nex: a connection busy with a download didn't answer after the sleep; leaving it to its keepalives");
+                return;
+            }
+            eprintln!("nex: a connection didn't survive the sleep; reconnecting");
+            c.kill();
         });
     }
 }
@@ -99,6 +107,9 @@ pub(super) struct Live {
     /// Found dead by [`woke`]: treated as closed, and its commands are ended.
     pub(super) dead: AtomicBool,
     pub(super) killed: tokio::sync::watch::Sender<bool>,
+    /// How many of its held channels (downloads) are waiting for their reader. While one is,
+    /// russh doesn't read the connection, so a ping goes unanswered however alive it is.
+    pub(super) backed_up: Arc<AtomicUsize>,
 }
 
 impl Live {
