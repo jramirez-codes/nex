@@ -4,6 +4,7 @@
 use egui::Color32;
 
 use crate::config::Config;
+use crate::ui::backdrop::Backdrop;
 
 /// `Color32::from_white_alpha`, usable in constants.
 pub const fn white_alpha(a: u8) -> Color32 {
@@ -56,6 +57,11 @@ impl Theme {
             magenta: soften(cfg.palette[5]),
             cyan: soften(cfg.palette[6]),
         }
+    }
+
+    /// What full-window backgrounds are filled with: nothing where the wallpaper shows.
+    pub fn window_fill(&self, backdrop: Backdrop) -> Color32 {
+        if backdrop.wallpaper { Color32::TRANSPARENT } else { self.window }
     }
 }
 

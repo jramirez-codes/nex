@@ -8,6 +8,13 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- The wallpaper look: nex's window is see-through and your wallpaper shows behind it, blurred
+  by the OS where it can, with the panes as frosted glass and the chrome as glass over them.
+  `background-style = wallpaper` is the default; `background-style = solid` keeps the old
+  window. `background-opacity` sets how strongly panes are tinted, and unfocused splits are
+  tinted more instead of dimmed. `glass = false` keeps panes and chrome flat. The keyboard
+  button, dialogs and popups have new glass of their own.
+
 - Liquid Glass: the tab pill, toasts, the sidebar pill, the keyboard button and the dialogs of
   the Files pane and of alerts are now glass that bends and blurs what is behind it, with
   colour fringes and a bright rim. It is drawn by the new `egui-glass` crate, a port of

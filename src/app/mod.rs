@@ -473,7 +473,7 @@ impl App {
             }
         }
         let theme = Theme::from_config(&self.cfg);
-        self.connect.show(ctx, &theme, self.cfg.device_key_days, self.cfg.sidebar());
+        self.connect.show(ctx, &theme, &self.cfg);
         crate::platform::mirror_copies(ctx);
         crate::platform::sync_soft_keyboard(ctx);
     }
@@ -692,7 +692,10 @@ impl App {
         let theme = Theme::from_config(&self.cfg);
         let full = ui.max_rect();
         let radius = if is_maximized(&ctx) || self.cfg.window_decorations { 0 } else { WINDOW_RADIUS };
-        ui.painter().rect_filled(full, radius, theme.window);
+        let backdrop = Backdrop::get(&ctx);
+        if !backdrop.wallpaper {
+            ui.painter().rect_filled(full, radius, theme.window);
+        }
         if radius > 0 {
             ui.painter().rect_stroke(full, radius, Stroke::new(1.0_f32, WINDOW_BORDER), StrokeKind::Inside);
         }

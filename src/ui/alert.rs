@@ -63,7 +63,7 @@ impl Alert<'_> {
             .stroke(Stroke::new(1.0_f32, white_alpha(26)))
             .shadow(Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(100) })
             .inner_margin(egui::Margin { left: 20, right: 20, top: 22, bottom: 18 });
-        let mat = Material::THICK.tinted(fill.gamma_multiply(0.6));
+        let mat = Material::SHEET.tinted(fill.gamma_multiply(0.6));
         let (enter, escape) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
         let mut choice = None;
         let modal = egui::Modal::new(self.id).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(84)).show(ctx, |ui| {

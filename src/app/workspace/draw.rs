@@ -10,12 +10,14 @@ use std::time::Duration;
 use egui::emath::TSTransform;
 use egui::epaint::Shadow;
 use egui::{Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui_glass::Material;
 
 use crate::app::workspace::layout::Divider;
 use crate::pane::{Axis, PaneId, PaneKind};
 use crate::render::{self, FrameKey, PaintOptions};
 use crate::terminal::GridSize;
 use crate::terminal::search::Search;
+use crate::ui::backdrop::Backdrop;
 use crate::ui::paint;
 use crate::ui::theme::{ERROR, Theme, darken};
 use crate::ui::widgets::pressed_in;
@@ -132,6 +134,9 @@ impl App {
         // Carried over from another tab: drawn over this one's panes, not laid out with them.
         let visitor = held.filter(|(id, _)| !rects.iter().any(|(r, _)| r == id));
         let sticky = self.sticky.clone();
+        // Closing panes are unfocused glass over the wallpaper.
+        let backdrop = Backdrop::get(&ctx);
+        let ghost_glass = backdrop.wallpaper.then(|| paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, 0.0));
         let Some(tab) = self.cur_tab_mut() else { return };
         let focused = tab.focused;
         let multi = rects.len() > 1;
@@ -161,7 +166,7 @@ impl App {
         // Closed panes fade out underneath the panes growing into their space.
         let now = ctx.input(|i| i.time);
         for g in tab.motion.ghosts() {
-            paint_ghost(ui.painter(), g, now, theme, headers);
+            paint_ghost(ui.painter(), g, now, theme, headers, ghost_glass);
         }
         self.pending.extend(dropped);
         for (id, t) in self.panes.terminals() {
@@ -175,8 +180,12 @@ impl App {
         };
         // Where the connect screen's card lands (`animation/handoff.rs`): the layout's rect,
         // not where the card is drawn mid-animation.
-        self.focused_card =
-            views.iter().find(|v| v.focused).map(|v| FocusedCard { rect: v.target, ring: if v.multi { v.focus } else { 0.0 }, label: None });
+        self.focused_card = views.iter().find(|v| v.focused).map(|v| FocusedCard {
+            rect: v.target,
+            ring: if v.multi { v.focus } else { 0.0 },
+            focus: glass_focus(v),
+            label: None,
+        });
         // Whether anything drawn blinks, and so needs the next frame on time.
         let mut blinks = false;
         for pane in views.iter() {
@@ -293,7 +302,13 @@ impl App {
             let shadow = Shadow { offset: [0, 10], blur: 36, spread: 2, color: Color32::from_black_alpha(130) };
             painter.add(shadow.as_shape(pane.card, PANE_RADIUS));
         }
-        paint::card(painter, pane.card, PANE_RADIUS, theme.card, ring, accent);
+        let backdrop = Backdrop::get(ui.ctx());
+        if backdrop.wallpaper {
+            let mat = paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, glass_focus(pane));
+            paint::pane_glass(painter, pane.card, PANE_RADIUS, &mat, accent);
+        } else {
+            paint::card(painter, pane.card, PANE_RADIUS, theme.card, ring, accent);
+        }
         if !self.cfg.pane_headers {
             return pane.card.top() + self.cfg.window_padding * 0.5;
         }
@@ -303,9 +318,10 @@ impl App {
     }
 
     /// Unfocused splits are dimmed (`unfocused-split-opacity`), fading in and out with focus.
+    /// Over the wallpaper their glass is tinted more instead.
     fn dim_unfocused(&self, painter: &Painter, pane: &PaneView) {
         let dim = (1.0 - self.cfg.unfocused_split_opacity) * (1.0 - pane.focus);
-        if pane.multi && dim > 0.0 {
+        if pane.multi && dim > 0.0 && !Backdrop::get(painter.ctx()).wallpaper {
             painter.rect_filled(pane.card, PANE_RADIUS, darken(self.cfg.background, 0.5).gamma_multiply(dim));
         }
     }
@@ -487,6 +503,11 @@ fn cursor_blinks(pane_focused: bool, window_focused: bool, style_blinks: bool) -
     pane_focused && window_focused && style_blinks
 }
 
+/// How focused a pane's glass looks: a single pane counts as focused.
+fn glass_focus(pane: &PaneView) -> f32 {
+    if pane.multi { pane.focus } else { 1.0 }
+}
+
 /// A closed pane on its way out: its last frame, collapsing toward its outer edge and fading.
 /// `header` is the pane-header height, if headers are shown.
 /// The painter for one pane, faded while it fades in.
@@ -496,11 +517,15 @@ pub(super) fn pane_painter(ui: &Ui, pane: &PaneView) -> Painter {
     p
 }
 
-fn paint_ghost(painter: &Painter, g: &Ghost, now: f64, theme: &Theme, header: Option<f32>) {
+fn paint_ghost(painter: &Painter, g: &Ghost, now: f64, theme: &Theme, header: Option<f32>, glass: Option<Material>) {
     let (card, shift, alpha) = g.at(now);
     let mut p = painter.clone();
     p.multiply_opacity(alpha);
-    paint::card(&p, card, PANE_RADIUS, theme.card, 0.0, None);
+    if let Some(mat) = glass {
+        paint::pane_glass(&p, card, PANE_RADIUS, &mat, None);
+    } else {
+        paint::card(&p, card, PANE_RADIUS, theme.card, 0.0, None);
+    }
     let clip = p.with_clip_rect(card.shrink(1.0));
     if let Some(h) = header {
         let header = Rect::from_min_size(card.min, Vec2::new(card.width(), h));

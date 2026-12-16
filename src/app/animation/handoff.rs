@@ -24,6 +24,7 @@ use egui::{Color32, Id, LayerId, Order, Pos2, Rect, Shape, Stroke, Vec2};
 use crate::app::connect::DrawnCard;
 use crate::app::workspace::draw::{PANE_RADIUS, header_label, header_title};
 use crate::app::{App, header_height};
+use crate::ui::backdrop::Backdrop;
 use crate::ui::glide::{Lerp, ease_in, ease_in_out, ease_out};
 use crate::ui::theme::{HAIRLINE, Theme};
 use crate::ui::{dog, paint};
@@ -61,6 +62,8 @@ pub(in crate::app) struct FocusedCard {
     pub rect: Rect,
     /// How lit its border is (`paint::card`'s `focus`).
     pub ring: f32,
+    /// How focused its glass is over the wallpaper.
+    pub focus: f32,
     /// Its header label, when pane headers are shown.
     pub label: Option<HeaderLabel>,
 }
@@ -118,9 +121,14 @@ fn morph_focus(ring: f32, morph: f32) -> f32 {
 /// The cover's and the card's fills. On an opaque surface (Android, iOS) they are flattened
 /// onto the black it clears to: what the connect screen's translucent fills came to there, and
 /// solid, so nothing of the workspace under the overlay shows before its phase. A see-through
-/// window keeps the translucent fills, which are what its connect screen showed.
-fn fills(theme: &Theme, transparent: bool) -> (Color32, Color32) {
-    if transparent {
+/// window keeps the translucent fills, which are what its connect screen showed. Over the
+/// wallpaper there is no cover, and the card is pane glass rather than its fill (which only
+/// shades the dog).
+fn fills(theme: &Theme, backdrop: Backdrop) -> (Color32, Color32) {
+    if backdrop.wallpaper {
+        return (theme.window_fill(backdrop), theme.card);
+    }
+    if backdrop.translucent {
         return (theme.window, theme.card);
     }
     let window = Color32::BLACK.blend(theme.window);
@@ -192,15 +200,16 @@ impl App {
         ctx.request_repaint();
         let theme = Theme::from_config(&self.cfg);
         let ph = phases(elapsed);
-        let (window_fill, card_fill) = fills(&theme, crate::platform::WINDOW.transparent);
+        let backdrop = Backdrop::get(ctx);
+        let (window_fill, card_fill) = fills(&theme, backdrop);
         let layer = LayerId::new(Order::Foreground, Id::new("connect-handoff"));
         ctx.move_to_top(layer);
         let painter = ctx.layer_painter(layer);
         let from = h.drawn.card;
         // Until the workspace has laid out a pane, the card stays where it was.
-        let (target, ring, label) = match &self.focused_card {
-            Some(f) => (f.rect, f.ring, f.label.as_ref()),
-            None => (from, 1.0, None),
+        let (target, ring, focus, label) = match &self.focused_card {
+            Some(f) => (f.rect, f.ring, f.focus, f.label.as_ref()),
+            None => (from, 1.0, 1.0, None),
         };
         let card = morph_rect(from, target, ph.morph);
 
@@ -209,12 +218,20 @@ impl App {
         let mut cover = painter.clone();
         cover.multiply_opacity(1.0 - ease_out(ph.chrome));
         cover.extend(frame_around(ctx.viewport_rect(), card, PANE_RADIUS as f32, window_fill));
-        paint::card_shadow(&cover, card, PANE_RADIUS);
+        // Pane glass brings its own shadow.
+        if !backdrop.wallpaper {
+            paint::card_shadow(&cover, card, PANE_RADIUS);
+        }
 
         // The card: opaque until it has landed, then fading over the identical pane under it.
         let mut over = painter.clone();
         over.multiply_opacity(1.0 - ease_out(ph.content));
-        over.rect_filled(card, PANE_RADIUS, card_fill);
+        if backdrop.wallpaper {
+            let mat = paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, morph_focus(focus, ph.morph));
+            paint::pane_glass(&over, card, PANE_RADIUS, &mat, None);
+        } else {
+            over.rect_filled(card, PANE_RADIUS, card_fill);
+        }
         let inside = over.with_clip_rect(card.shrink(1.0));
 
         // The connect card's body, riding along with the card's corner as it fades and drifts up.
@@ -245,7 +262,9 @@ impl App {
             new.multiply_opacity(title);
             header_label(&new, header, &l.process, &l.title, l.color, header.right() - l.right_inset, l.font);
         }
-        paint::card_edge(&over, card, PANE_RADIUS, morph_focus(ring, ph.morph), None);
+        if !backdrop.wallpaper {
+            paint::card_edge(&over, card, PANE_RADIUS, morph_focus(ring, ph.morph), None);
+        }
 
         // The dog stays opaque on the tile once it's there; without a tile it fades with the cover.
         let (to, dog_painter) = match self.chrome.strip.dog_rect {
@@ -256,7 +275,9 @@ impl App {
         let at = Rect::lerp(h.drawn.dog, to, glide);
         let dim = (if self.home_active { 0.0 } else { 0.3 }) * glide;
         // Dimmed toward what's behind it: the card it starts on, the window it lands on.
-        let bg = card_fill.lerp_to_gamma(window_fill, glide);
+        // Over the wallpaper the cover is clear, but the dog still dims as the chrome's does.
+        let window_dim = if backdrop.wallpaper { theme.window } else { window_fill };
+        let bg = card_fill.lerp_to_gamma(window_dim, glide);
         dog::paint(&dog_painter, at, dog::BLEP_START + elapsed, (bg, dim));
     }
 }
@@ -371,17 +392,26 @@ mod tests {
         let mut theme = Theme::from_config(&crate::config::Config::default());
         theme.window = Color32::from_rgba_unmultiplied(20, 20, 24, 230);
         theme.card = Color32::from_rgba_unmultiplied(30, 30, 36, 230);
+        let see_through = Backdrop { wallpaper: false, blurred: false, translucent: true };
+        let opaque = Backdrop::default();
         // A see-through window keeps what its connect screen showed.
-        assert_eq!(fills(&theme, true), (theme.window, theme.card));
+        assert_eq!(fills(&theme, see_through), (theme.window, theme.card));
         // An opaque one: the same fills as they came out over black, hiding what's under them.
-        let (window, card) = fills(&theme, false);
+        let (window, card) = fills(&theme, opaque);
         assert!(window.is_opaque() && card.is_opaque());
         assert_eq!(window, Color32::BLACK.blend(theme.window));
         assert_eq!(card, Color32::BLACK.blend(theme.window).blend(theme.card));
         // Already solid fills are left as they are.
         theme.window = Color32::from_rgb(20, 20, 24);
         theme.card = Color32::from_rgb(30, 30, 36);
-        assert_eq!(fills(&theme, false), (theme.window, theme.card));
+        assert_eq!(fills(&theme, opaque), (theme.window, theme.card));
+    }
+
+    #[test]
+    fn over_the_wallpaper_the_cover_is_clear() {
+        let theme = Theme::from_config(&crate::config::Config::default());
+        let wallpaper = Backdrop { wallpaper: true, blurred: true, translucent: true };
+        assert_eq!(fills(&theme, wallpaper), (Color32::TRANSPARENT, theme.card));
     }
 
     #[test]
