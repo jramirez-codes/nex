@@ -4,7 +4,9 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md) for the map of the code.
 
 ## Building and testing
 
-nex needs Rust 1.88 or newer. On Linux, also the development packages CI installs:
+[`rust-toolchain.toml`](rust-toolchain.toml) pins the toolchain CI and releases use (rustup
+installs it on first build); nex needs Rust 1.88 or newer. On Linux, also the development
+packages CI installs:
 
 ```sh
 sudo apt-get install libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev \
@@ -14,15 +16,20 @@ sudo apt-get install libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev 
 The checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
+cargo fmt --all --check
 cargo nextest run --locked --profile ci --workspace --exclude nex-ios --exclude nex-android
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo fmt --all --check
+cargo clippy --locked -p nex-host --no-default-features -- -D warnings
 shellcheck install.sh bench/*.sh packaging/macos/*.sh
 # nex-host ships to servers as a static binary:
-cargo build --locked -p nex-host --release --target x86_64-unknown-linux-musl
+cargo build --locked -p nex-host --target x86_64-unknown-linux-musl
 ```
 
 CI also runs clippy on Windows, so the Windows platform layer keeps compiling.
+
+CI also lints the nex library for `aarch64-linux-android` (needs the NDK's clang in
+`CC_aarch64_linux_android`, see `ci.yml`) and `aarch64-apple-ios` (macOS with Xcode), so the
+phone backends keep compiling.
 
 CI uses [cargo-nextest](https://nexte.st) (`cargo install cargo-nextest`), which runs the test
 binaries in parallel; plain `cargo test` runs the same tests locally. nextest skips doc-tests, so

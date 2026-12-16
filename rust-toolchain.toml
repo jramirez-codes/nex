@@ -1,0 +1,6 @@
+# The Rust CI and the release builds use; rustup picks it up in this folder. Raise it together
+# with `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.88.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
