@@ -444,6 +444,8 @@ impl App {
         }
         let theme = Theme::from_config(&self.cfg);
         self.connect.show(ctx, &theme, &self.cfg);
+        // The workspace isn't drawn yet, so its toasts (the config's warnings at launch) show here.
+        self.paint_toast(ctx, ctx.content_rect(), &theme);
         crate::platform::mirror_copies(ctx);
         crate::platform::sync_soft_keyboard(ctx);
     }
@@ -686,7 +688,12 @@ impl App {
         self.window_resize_edges(&ctx, full);
         self.sharing_dialog(&ctx, &theme);
         self.agent_dialog(&ctx, &theme);
-        if self.chrome.toast.as_ref().is_some_and(|t| !t.paint(&ctx, area, &theme)) {
+        self.paint_toast(&ctx, area, &theme);
+    }
+
+    /// The toast, if one is up, near the bottom of `area`; dropped once it has expired.
+    fn paint_toast(&mut self, ctx: &egui::Context, area: Rect, theme: &Theme) {
+        if self.chrome.toast.as_ref().is_some_and(|t| !t.paint(ctx, area, theme)) {
             self.chrome.toast = None;
         }
     }

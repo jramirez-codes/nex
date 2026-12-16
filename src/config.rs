@@ -397,7 +397,13 @@ impl Config {
             "mobile" => self.tab_bar = if boolean(value)? { TabBar::Sidebar } else { TabBar::Top },
             "cursor-style" => self.cursor_style = word(key, value)?,
             "cursor-style-blink" => self.cursor_blink = boolean(value)?,
-            "copy-on-select" => self.copy_on_select = boolean(value)?,
+            // Ghostty's `clipboard` (copy to the clipboard too) is what nex's copy-on-select does.
+            "copy-on-select" => {
+                self.copy_on_select = match value {
+                    "clipboard" => true,
+                    _ => boolean(value).map_err(|_| format!("invalid copy-on-select `{value}` (true, false or clipboard)"))?,
+                }
+            }
             "clipboard-toasts" => self.clipboard_toasts = boolean(value)?,
             "ssh-upload" => self.ssh_upload = boolean(value)?,
             "ssh-follow" => self.ssh_follow = boolean(value)?,
@@ -590,14 +596,19 @@ mod tests {
         assert!(!cfg.copy_on_select);
         cfg.apply("copy-on-select", "true").unwrap();
         assert!(cfg.copy_on_select);
-        assert!(cfg.apply("copy-on-select", "flase").is_err());
+        assert_eq!(cfg.apply("copy-on-select", "flase").unwrap_err(), "invalid copy-on-select `flase` (true, false or clipboard)");
         assert!(cfg.copy_on_select);
+        cfg.apply("copy-on-select", "false").unwrap();
+        // Ghostty's `clipboard` turns it on.
+        cfg.apply("copy-on-select", "clipboard").unwrap();
+        assert!(cfg.copy_on_select);
+        assert!(Config::parse("copy-on-select = clipboard\n", "config").warnings.is_empty());
     }
 
     #[test]
     fn parse_collects_warnings_with_line_numbers() {
         let cfg = Config::parse("font-size = 14\nnonsense\ncopy-on-select = flase\nglass = false\n", "nex.conf");
-        assert_eq!(cfg.warnings, ["nex.conf:2: expected `key = value`", "nex.conf:3: invalid boolean `flase`"]);
+        assert_eq!(cfg.warnings, ["nex.conf:2: expected `key = value`", "nex.conf:3: invalid copy-on-select `flase` (true, false or clipboard)"]);
         assert!(!cfg.glass);
     }
 }
