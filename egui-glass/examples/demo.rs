@@ -68,7 +68,6 @@ impl Demo {
                 ("CONTROL", Material::CONTROL),
                 ("LENS", Material::LENS),
                 ("SHEET", Material::SHEET),
-                ("SELECTED", Material::SELECTED),
             ] {
                 if ui.button(name).clicked() {
                     self.mat = preset;

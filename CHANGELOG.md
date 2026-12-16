@@ -13,9 +13,7 @@ All notable changes to nex are documented here. The format follows
   `background-style = wallpaper` is the default; `background-style = solid` keeps the old
   window. `background-opacity` sets how strongly panes are tinted, and unfocused splits are
   tinted more instead of dimmed. `glass = false` keeps panes and chrome flat. The keyboard
-  button, dialogs and popups have new glass of their own. The tab bar and the sidebar are made
-  of the panes' glass too, with the selected tab as a clear, lighter lens on it, and tabs show
-  their program as a colored glyph rather than a tile.
+  button, dialogs and popups have new glass of their own.
 
 - Liquid Glass: the tab pill, toasts, the sidebar pill, the keyboard button and the dialogs of
   the Files pane and of alerts are now glass that bends and blurs what is behind it, with
