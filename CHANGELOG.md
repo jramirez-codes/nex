@@ -47,6 +47,16 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- The demos, promo, site preview image and App Store screenshots are re-recorded on the new
+  look: the window see-through over a wallpaper, with Liquid Glass (the App Store set keeps
+  the iPhone's flat look). The demo pipeline runs Claude Code, Codex and Pi stages, and the
+  ssh demo shows a file's Properties offering Download. The website and README describe Pi,
+  the wallpaper look, desktop downloads from ssh hosts and sleeping agents.
+- `tools/demo/record.py` no longer needs `ssh localhost`: its ssh scenes connect as
+  `ssh devbox` to a private sshd with a throwaway home (`tools/demo/devhost.py`, shared with
+  `appstore.py`), and nex runs with a throwaway home in a clean clone of `main`. Keys go in
+  through `wtype`, and a wallpaper is put behind the window with `swaybg`.
+  `tools/demo/appstore.py` also writes the 6.3" upload set (`6.3/`) and `source/`.
 - The example `feature` pipeline builds each feature in parallel: its build agent leads,
   plans the feature, commits the code the parts share, and writes a spec per part (files,
   exact interfaces, steps, tests, commands); then it spawns one builder per part at once,
