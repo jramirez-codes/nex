@@ -4,7 +4,7 @@ import Chapter from '../components/Chapter'
 const POINTS = [
   {
     title: 'Drop it, paste it, done',
-    body: 'Files dropped or pasted into an ssh pane are uploaded to the host, and nex types the remote paths.',
+    body: 'Files dropped or pasted into an ssh pane are uploaded and their remote paths typed. Files on the host download from the Files pane.',
   },
   {
     title: 'One login',
@@ -26,7 +26,7 @@ export default function Ssh() {
       lede={<>Run plain <code>ssh</code>. Splits open on the same server, in the same folder, and Files and Changes work there too.</>}
       clip={{
         name: 'ssh',
-        label: 'ssh localhost, then a split right opens on the same host and folder; Ctrl+E opens the file explorer and Ctrl+G the git Changes pane, both on the host',
+        label: 'ssh devbox, then a split right opens on the same host and folder; the Files pane on the host shows a file’s Properties with Download, and Ctrl+G opens a file’s diff in the Changes pane',
       }}
       fallback={{
         name: 'hero',

@@ -13,7 +13,7 @@ const POINTS = [
   },
   {
     title: 'Agents outlive the pane',
-    body: 'On an ssh host, agents keep running when you close the pane, drop the connection or quit nex.',
+    body: 'On an ssh host, agents keep running when you close the pane, drop the connection or quit nex. Idle Claude Code ones sleep to save memory.',
   },
 ]
 
@@ -25,10 +25,10 @@ export default function Agents() {
       eyebrow="Agents"
       accent="violet"
       title={['Your agents.', 'All in view.']}
-      lede={<>Claude Code and Codex, in any tab or on any server. Press <kbd>{mod}+Shift+A</kbd> to see which one needs you, and jump straight to it.</>}
+      lede={<>Claude Code, Codex and Pi, in any tab or on any server. Press <kbd>{mod}+Shift+A</kbd> to see which one needs you, and jump straight to it.</>}
       clip={{
         name: 'agents',
-        label: 'A pipeline of agents starts over ssh; Ctrl+Shift+A opens the Agents pane, its team card opens to show every stage, and Enter jumps into one of the helpers',
+        label: 'A pipeline of agents starts over ssh; Ctrl+Shift+A opens the Agents pane, the team card opens to show its Claude Code, Codex and Pi stages, and Enter jumps into one of its helpers, in a tab of its own',
       }}
       fallback={{
         name: 'promo',

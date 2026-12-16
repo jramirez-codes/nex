@@ -21,7 +21,7 @@ const METHODS: Record<Platform, Method[]> = {
     {
       id: 'app',
       label: 'nex.app',
-      note: <>Unzip <code>nex-v*-macos-app.zip</code> from the <a href={RELEASES}>latest release</a> and drag <code>nex.app</code> to Applications. It isn’t notarized yet, so clear the download flag once:</>,
+      note: <>Open <code>nex-v*-macos.dmg</code> from the <a href={RELEASES}>latest release</a> and drag <code>nex.app</code> to Applications; it’s signed and notarized by Apple. A release without a DMG has <code>nex-v*-macos-app.zip</code>: unzip it, drag <code>nex.app</code> to Applications and clear the download flag once:</>,
       lines: ['xattr -dr com.apple.quarantine /Applications/nex.app'],
     },
     {
@@ -150,7 +150,7 @@ export default function Install() {
           <CopyCommand lines={method.lines} />
         </div>
         <p className="install-foot">
-          Each release ships a <code>SHA256SUMS</code> file to verify downloads. <a href={`${REPO}#installation`}>Full install guide <span aria-hidden="true">›</span></a>
+          Each release ships a <code>SHA256SUMS.txt</code> file to verify downloads. <a href={`${REPO}#installation`}>Full install guide <span aria-hidden="true">›</span></a>
         </p>
       </Reveal>
     </section>

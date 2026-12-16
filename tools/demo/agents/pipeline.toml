@@ -1,7 +1,8 @@
 # The promo's pipeline: a planner, three builders in parallel (each in a worktree of its
 # own), then one merger taking their PRs first come, first served. Every stage runs
 # stub-agent instead of a real agent (setup.sh fills in @STUB@), so a take is the same each
-# time, costs nothing and pushes nothing. The stages stay kind "claude" to look the part.
+# time, costs nothing and pushes nothing. search is kind "codex" and export kind "pi", the rest
+# "claude", so the Agents pane shows each CLI's icon.
 
 timeout = "10m"
 
@@ -18,6 +19,7 @@ task = "Add a `stats` command. The plan: {plan}"
 
 [[stage]]
 name = "search"
+kind = "codex"
 parallel = true
 worktree = true
 command = ["@STUB@", "search", "5"]
@@ -25,6 +27,7 @@ task = "Add a `search TEXT` command. The plan: {plan}"
 
 [[stage]]
 name = "export"
+kind = "pi"
 parallel = true
 worktree = true
 command = ["@STUB@", "export", "3"]

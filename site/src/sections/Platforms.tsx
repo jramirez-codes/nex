@@ -54,7 +54,6 @@ export default function Platforms() {
       </ul>
       <p className="note">
         The iPhone app is a beta with no download yet: <a href={IOS_SRC}>build it from nex-ios</a>.
-        nex.app isn’t notarized yet, so macOS asks you to clear the download flag once.
       </p>
     </section>
   )

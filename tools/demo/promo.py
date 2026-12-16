@@ -210,9 +210,17 @@ def main() -> None:
     sheet = Image.new("RGB", (win[0], win[1] * len(samples)))
     for k, im in enumerate(samples):
         sheet.paste(im, (0, k * win[1]))
-    win_q = sheet.quantize(256 - bg_colors - cap_colors, method=Image.Quantize.MEDIANCUT,
-                           dither=Image.Dither.NONE)
-    win_pal = [tuple(c) for _, c in win_q.convert("RGB").getcolors(256)]
+    # Half by how much of the window each color covers, half from the distinct colors alone:
+    # the see-through window is mostly dark gradient, which would otherwise take every slot and
+    # leave the small saturated things (selections, icons, diff lines) greyed.
+    half = (256 - bg_colors - cap_colors) // 2
+    distinct = list({(r >> 2, g >> 2, b >> 2): (r, g, b) for _, (r, g, b) in sheet.getcolors(sheet.width * sheet.height)}.values())
+    swatches = Image.new("RGB", (len(distinct), 1))
+    swatches.putdata(distinct)
+    win_pal = []
+    for source in (sheet, swatches):
+        q = source.quantize(half, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+        win_pal += [tuple(c) for _, c in q.convert("RGB").getcolors(256)]
     hills = bg.convert("RGB").getpixel((W // 2, cap_y))
     cap_pal = [lerp(hills, (255, 255, 255), (k + 1) / cap_colors) for k in range(cap_colors)]
     colors = (bg_pal + win_pal + cap_pal)[:256]
