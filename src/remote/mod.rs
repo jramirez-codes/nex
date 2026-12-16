@@ -37,8 +37,6 @@ pub mod exec;
 pub mod host;
 pub mod mic;
 mod mux;
-// Used by exec.rs, transport.rs and mic/ once run R's parts land.
-#[allow(dead_code)]
 mod pump;
 pub mod ssh;
 mod target;

@@ -7,9 +7,10 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
+use crate::remote::pump;
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::ssh::{Client, Exec, ExecCloser};
 use crate::remote::{RemoteError, SshTarget};
@@ -95,7 +96,7 @@ impl Transport {
                 Ok(Process {
                     stdin: input,
                     stdout: Box::new(stdout),
-                    stderr: Some(drain(stderr)),
+                    stderr: Some(pump::drain("ssh stderr", stderr)),
                     running: Running::Ssh { child, target: target.clone() },
                 })
             }
@@ -147,17 +148,6 @@ fn connect(host: &RemoteHost) -> Result<Arc<Client>, RemoteError> {
     host.client().map_err(|e| RemoteError::Other(format!("Not connected to {}: {e}", host.server.host)))
 }
 
-/// Read `from` to its end on a thread of its own: the receiver gets it all once it has ended.
-fn drain(mut from: impl Read + Send + 'static) -> Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = from.read_to_string(&mut text);
-        let _ = tx.send(text);
-    });
-    rx
-}
-
 impl Process {
     /// A command started on nex's own connection, as a [`Process`]. Without `stdin` its input
     /// is ended at once (there's nothing to send). `keep` is held until it's done.
@@ -193,15 +183,6 @@ impl Running {
         }
     }
 
-    /// Whether it has ended. `output_ended` says its stdout has been read to the end: all a
-    /// command on nex's own connection has to go by.
-    pub(super) fn ended(&mut self, output_ended: bool) -> std::io::Result<bool> {
-        match self {
-            Running::Ssh { child, .. } => Ok(child.try_wait()?.is_some()),
-            Running::Nex { .. } => Ok(output_ended),
-        }
-    }
-
     /// It's over `ssh`, whose own failure shows in its exit status (255).
     pub(super) fn over_ssh(&self) -> bool {
         matches!(self, Running::Ssh { .. })
@@ -227,6 +208,8 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -255,7 +238,6 @@ mod tests {
         }
         let mut p = Process::nex(Exec::hanging(b"hi\n"), false, Kept(tx));
         assert!(p.stdin.is_none() && p.stderr.is_none() && !p.running.over_ssh());
-        assert!(!p.running.ended(false).unwrap());
         p.running.end();
         let mut out = Vec::new();
         p.stdout.read_to_end(&mut out).unwrap();
@@ -275,7 +257,7 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let err = drain(child.stderr.take().unwrap());
+        let err = crate::remote::pump::drain("test", child.stderr.take().unwrap());
         let mut out = String::new();
         child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
         assert_eq!((out.as_str(), err.recv().unwrap().as_str()), ("out\n", "err\n"));

@@ -9,7 +9,6 @@
 //! their stdout and exit status come back, so scripts that want to explain a failure print
 //! the reason to stdout.
 
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -17,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::remote::RemoteError;
 use crate::remote::error::last_line;
+use crate::remote::pump;
 use crate::remote::transport::Process;
 use nex_host::util::Locked;
 
@@ -24,6 +24,9 @@ pub use crate::remote::transport::Transport;
 
 /// How long a quick script (a listing, a `git status`) may take before it's given up on.
 pub const QUICK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many chunks a script's reader thread reads ahead of whoever takes them.
+const AHEAD: usize = 8;
 
 /// Why a script didn't run to the end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,27 +154,16 @@ fn follow(process: Process) -> Started {
     let Process { stdout, stderr, running, .. } = process;
     let ssh = running.over_ssh();
     let out = Arc::new(Mutex::new(Vec::new()));
-    let reader = {
-        let out = out.clone();
-        let mut stdout = stdout;
-        std::thread::spawn(move || pump(&mut stdout, &out))
-    };
+    let chunks = pump::spawn_chunks("remote script", stdout, AHEAD);
     let running = Arc::new(Mutex::new(Some(running)));
     let (tx, done) = mpsc::channel();
-    let waiter = running.clone();
+    let (kept, waiter) = (out.clone(), running.clone());
     std::thread::spawn(move || {
-        loop {
-            let polled = waiter.locked().as_mut().map(|r| r.ended(reader.is_finished()));
-            match polled {
-                Some(Ok(false)) => std::thread::sleep(Duration::from_millis(5)),
-                Some(Ok(true)) | None => break,
-                Some(Err(e)) => {
-                    let _ = tx.send(Err(RemoteError::Other(e.to_string()).into()));
-                    return;
-                }
-            }
+        // Its output to the end first (all a command on nex's own connection has to go by),
+        // then how it exited: `exit` waits for an `ssh` to end, without polling.
+        for chunk in chunks {
+            kept.locked().extend_from_slice(&chunk);
         }
-        let _ = reader.join();
         let stderr = stderr.and_then(|r| r.recv().ok()).unwrap_or_default();
         let Some(running) = waiter.locked().take() else { return };
         // Let go of the connection (a command on nex's own) once the command is done with it.
@@ -195,23 +187,7 @@ fn follow(process: Process) -> Started {
 /// read rather than filling memory).
 fn stream_process(process: Process, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
     let Process { stdout, stderr, running, .. } = process;
-    let (tx, chunks) = mpsc::sync_channel::<Vec<u8>>(8);
-    let mut stdout = stdout;
-    std::thread::spawn(move || {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    });
+    let chunks = pump::spawn_chunks("remote stream", stdout, AHEAD);
     loop {
         if cancel.load(Ordering::Relaxed) {
             running.stop();
@@ -247,19 +223,6 @@ fn ssh_result(code: i32, failure: Option<RemoteError>, stderr: &str) -> Result<i
         _ => RemoteError::Other(last_line(stderr).unwrap_or_else(|| "ssh couldn't reach the host".into())),
     }
     .into())
-}
-
-/// Copy everything `from` gives into `to` as it arrives.
-fn pump(from: &mut dyn Read, to: &Mutex<Vec<u8>>) {
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match from.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => to.locked().extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
 }
 
 /// Wait for a started script: until it ends, `timeout` passes, or `cancel`'s flag is set
@@ -447,6 +410,25 @@ mod tests {
             Ok(())
         });
         assert_eq!(seen, b"all of it");
+    }
+
+    /// A sink that takes its time still gets all of the output, in order, through the bounded
+    /// reader.
+    #[test]
+    fn a_slow_sink_gets_every_byte() {
+        let data = (0..4u32 << 20).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+        let exec = Exec::hanging(&data);
+        exec.closer.close();
+        let (tx, _ended) = mpsc::channel();
+        let mut seen = Vec::new();
+        let _ = stream_process(Process::nex(exec, false, Ended(tx)), &AtomicBool::new(false), &mut |b| {
+            if seen.is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            seen.extend_from_slice(b);
+            Ok(())
+        });
+        assert!(seen == data, "got {} of {} bytes", seen.len(), data.len());
     }
 
     #[test]
