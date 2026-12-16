@@ -3,8 +3,8 @@
 // than blue), the face's vibrance and tint, the luminous body (a white lift), the inner glow,
 // the top highlight, the soft band where the surface curves away, and the specular rim, dimmer
 // on the side away from the light. With edge_only, only the curved edge band is drawn, fading
-// out where it ends, so the glass can lie over content it leaves untouched. The output is premultiplied; the renderer blends it with
-// ONE, ONE_MINUS_SRC_ALPHA.
+// out where it ends, so the glass can lie over content it leaves untouched. The output is
+// premultiplied; the renderer blends it with ONE, ONE_MINUS_SRC_ALPHA.
 //
 // The optics are ported from rust-glass's glass.wgsl and common.wgsl
 // (https://github.com/MasterKPG/rust-glass, MIT OR Apache-2.0).
