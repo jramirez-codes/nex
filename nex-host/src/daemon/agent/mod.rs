@@ -5,10 +5,24 @@
 //! An agent can be put to sleep (see `sleep.rs`): its program is ended, but the agent stays,
 //! with its screen, until [`Agent::wake`] starts its program again, resuming its conversation,
 //! in a new pty. So the program and its pty are the parts of an agent that can change.
+//!
+//! ```text
+//! agent/
+//!   mod.rs    this file: what an agent is; starting its program, reading it, ending it
+//!   sleep.rs  putting it to sleep and waking it
+//!   pane.rs   the pane attached to it: attaching, keys, size
+//!   typer.rs  messages typed in, and its screen as text
+//! ```
+
+mod pane;
+mod sleep;
+mod typer;
+
+pub use sleep::Rest;
+use sleep::WAKE_GRACE;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -23,37 +37,16 @@ use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
 use nex_host::clis;
-use nex_host::proto::{self, Session, Status};
+use nex_host::proto;
 
-use crate::daemon::{log, pty, redraw};
+use crate::daemon::{log, pty};
 use crate::util::{Locked, now_ms};
 
 /// Lines of scrollback kept for a pane that attaches later.
 const HISTORY: usize = 10_000;
+
 /// How long `kill` waits after SIGHUP before SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(3);
-/// How long going to sleep waits after SIGTERM before SIGKILL.
-const SLEEP_GRACE: Duration = Duration::from_secs(5);
-/// How many lines of its screen from before it woke are kept (see [`Agent::last_words`]).
-const BEFORE_WAKE_LINES: usize = 40;
-/// How long after waking messages wait for it to get back to idle, at most.
-const WAKE_SETTLE: Duration = Duration::from_secs(60);
-/// How long after SIGKILL a program going to sleep is waited for, and how often it's looked
-/// for meanwhile.
-const DOZE_REAP: Duration = Duration::from_secs(5);
-const DOZE_POLL: Duration = Duration::from_millis(100);
-/// A woken program that ends sooner than this didn't resume (no such conversation, …).
-const WAKE_GRACE: Duration = Duration::from_secs(5);
-/// What a pane that fell behind is reset with, after [`proto::RESET_MODES`], before its
-/// screen is drawn again: the scroll region, insert mode off, wrap on, origin mode off, and
-/// the G0/G1 character sets back to ASCII with G0 in use (the dropped output may have left
-/// it in DEC line drawing, which would draw letters as box pieces). The redraw that follows
-/// doesn't restore them: a program that had its own scroll region, insert mode or origin
-/// mode on finds them reset, and `RESET_MODES` doesn't touch them.
-const RESYNC_MODES: &str = "\x1b[r\x1b[4l\x1b[?7h\x1b[?6l\x1b(B\x1b)B\x0f";
-
-/// What a woken agent's screen says until its program draws.
-const WAKING: &[u8] = "\x1b[2J\x1b[H\r\n  waking\u{2026}\r\n".as_bytes();
 
 /// What a pane's connection is sent.
 pub enum Out {
@@ -139,13 +132,6 @@ enum Phase {
     Dozing(Rest),
     /// Its program has ended, and [`Agent::wake`] starts it again.
     Asleep(Rest),
-}
-
-/// What a sleeping agent wakes with: its conversation, and the command that resumes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rest {
-    pub session_id: Option<String>,
-    pub argv: Vec<String>,
 }
 
 pub struct Agent {
@@ -433,310 +419,14 @@ impl Agent {
         self.ended_at.store(now_ms(), Ordering::Relaxed);
     }
 
-    /// Its program, asked to end so it can sleep, has: it's asleep.
-    fn fall_asleep(&self, inner: &mut Inner, how: &str) {
-        let Phase::Dozing(rest) = &inner.phase else { return };
-        inner.phase = Phase::Asleep(rest.clone());
-        if let Some(c) = inner.client.take() {
-            let _ = c.tx.send(Out::Close(format!("[{} is asleep]", self.kind)));
-        }
-        self.attached.store(false, Ordering::Relaxed);
-        log(&format!("{} ({}) is asleep{how}", self.name, self.id));
-    }
-
     pub fn exited(&self) -> bool {
         self.exited.load(Ordering::Acquire)
-    }
-
-    /// Whether it's asleep, or on its way there: its program isn't taking anything in.
-    pub fn resting(&self) -> bool {
-        !matches!(self.inner.locked().phase, Phase::Awake)
-    }
-
-    /// Its exit code, and whether it's asleep or on its way there, as one look.
-    pub(super) fn exit_and_resting(&self) -> (Option<i32>, bool) {
-        let inner = self.inner.locked();
-        (inner.exit, inner.phase != Phase::Awake)
     }
 
     /// Its title and whether it rang the bell unattended.
     pub(super) fn title_and_bell(&self) -> (Option<String>, bool) {
         let m = self.meta.locked();
         (m.title.clone(), m.bell)
-    }
-
-    /// What it would wake with if it slept now, for a CLI that can resume a conversation
-    /// with every setting it was started with: the conversation its session file names, and
-    /// its command line rewritten to resume it.
-    pub fn rest(&self, now: u64) -> Option<Rest> {
-        let cli = clis::by_kind(&self.kind)?;
-        let session_id = self.session(now).claude.and_then(|c| c.session_id);
-        // A conversation that isn't saved (Claude Code started with saving off) can't be
-        // resumed: it would wake to nothing, and end.
-        if let Some(id) = &session_id {
-            let home = self.cli_home.clone().or_else(|| cli.home())?;
-            if !cli.saved(&home, &self.cwd, id) {
-                return None;
-            }
-        }
-        let argv = cli.resume_all(&self.argv, session_id.as_deref())?;
-        Some(Rest { session_id, argv })
-    }
-
-    /// Put it to sleep with `rest`, if nothing is attached and no message is on its way in:
-    /// end its program (SIGTERM, then SIGKILL if it lingers). Whether it was put to sleep.
-    pub fn doze(self: &Arc<Self>, rest: Rest) -> bool {
-        let mut inner = self.inner.locked();
-        if inner.exit.is_some()
-            || inner.phase != Phase::Awake
-            || inner.client.is_some()
-            || inner.child.is_none()
-            || self.typing.load(Ordering::Relaxed) > 0
-        {
-            return false;
-        }
-        log(&format!("{} ({}) going to sleep; it wakes with {}", self.name, self.id, rest.argv.join(" ")));
-        inner.phase = Phase::Dozing(rest);
-        let pgid = self.pid() as i32;
-        let run = inner.run;
-        drop(inner);
-        unsafe { libc::kill(-pgid, libc::SIGTERM) };
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let dozing = |inner: &Inner| matches!(inner.phase, Phase::Dozing(_)) && inner.run == run && inner.child.is_some();
-            std::thread::sleep(SLEEP_GRACE);
-            if !dozing(&me.inner.locked()) {
-                return;
-            }
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
-            // Its pty's other side may stay open (a process outside its group holds it), so
-            // its output never ends: once the program itself has, it's asleep regardless.
-            let reaping = Instant::now();
-            let (mut inner, status) = loop {
-                std::thread::sleep(DOZE_POLL);
-                let mut inner = me.inner.locked();
-                if !dozing(&inner) {
-                    return;
-                }
-                match inner.child.as_mut().map(|c| c.try_wait()) {
-                    Some(Ok(Some(status))) => break (inner, status),
-                    Some(Ok(None)) if reaping.elapsed() < DOZE_REAP => {}
-                    _ => {
-                        log(&format!("{} ({}) hasn't ended after SIGKILL", me.name, me.id));
-                        return;
-                    }
-                }
-            };
-            inner.child = None;
-            // The thread still reading that pty is ignored from now on.
-            inner.run += 1;
-            // Killed meanwhile: it has ended, not gone to sleep.
-            if me.killed.load(Ordering::Relaxed) {
-                me.finish(&mut inner, status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
-                drop(inner);
-                (me.on_end)(&me);
-            } else {
-                me.fall_asleep(&mut inner, " (its terminal is still held open)");
-            }
-        });
-        true
-    }
-
-    /// Wake it, if it's asleep (waiting for it to get there if it's on its way): start its
-    /// program again, resuming its conversation, in a new pty; if that ends at once, with
-    /// `--continue` (its folder's latest conversation) instead; if that does too, it has
-    /// exited. An error when it has exited, or can't be started.
-    pub fn wake(self: &Arc<Self>) -> io::Result<()> {
-        let waited = Instant::now();
-        loop {
-            let mut inner = self.inner.locked();
-            let rest = match &inner.phase {
-                Phase::Awake if inner.exit.is_some() => return Err(io::Error::other("it has exited")),
-                Phase::Awake => return Ok(()),
-                Phase::Dozing(_) => {
-                    drop(inner);
-                    if waited.elapsed() > SLEEP_GRACE * 2 {
-                        return Err(io::Error::other("it hasn't finished going to sleep"));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
-                }
-                Phase::Asleep(rest) => rest.clone(),
-            };
-            log(&format!("{} ({}) waking: {}", self.name, self.id, rest.argv.join(" ")));
-            inner.phase = Phase::Awake;
-            // What it showed before, for a report that it couldn't be woken.
-            inner.before_wake = Some(redraw::screen_text(&inner.screen.term, BEFORE_WAKE_LINES));
-            inner.failed_wake = false;
-            // A new program: none of the last one's modes (alternate screen, bracketed paste,
-            // mouse…), and a clean screen saying so until it draws.
-            let Screen { term, parser, .. } = &mut inner.screen;
-            parser.advance(term, proto::RESET_MODES.as_bytes());
-            parser.advance(term, WAKING);
-            self.idle_since.store(0, Ordering::Relaxed);
-            self.waking.store(true, Ordering::Relaxed);
-            let next = continue_argv(&rest.argv);
-            let mut tries = std::iter::once(rest.argv.clone()).chain(next);
-            let mut failed = None;
-            while let Some(argv) = tries.next() {
-                match self.run_locked(&mut inner, &argv) {
-                    Ok(()) => {
-                        inner.wake = Some((Instant::now(), tries.next()));
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        log(&format!("{} ({}) couldn't start {}: {e}", self.name, self.id, argv.join(" ")));
-                        failed = Some(e);
-                    }
-                }
-            }
-            // Nothing would start: it has exited.
-            inner.failed_wake = true;
-            self.finish(&mut inner, -1);
-            drop(inner);
-            (self.on_end)(self);
-            return Err(failed.unwrap_or_else(|| io::Error::other("it couldn't be started")));
-        }
-    }
-
-    /// Show this agent on a pane's connection, `cols` by `rows`: the pane it was on (if any)
-    /// is let go, `ack` (the reply to the pane's request) is sent, the screen is resized to
-    /// fit and sent, then output flows. Returns the token that identifies this attachment,
-    /// or `None` (with nothing sent) if the agent has ended.
-    ///
-    /// `ack` goes out under the same lock as the takeover, so once a pane has its reply it
-    /// is the one attached: a pane attaching after it takes over from it, never the reverse.
-    pub fn attach(self: &Arc<Self>, tx: &pty::Writer, ack: Vec<u8>, token: u64, cols: u16, rows: u16) -> Option<u64> {
-        let mut inner = self.inner.locked();
-        if inner.exit.is_some() || inner.phase != Phase::Awake {
-            return None;
-        }
-        self.idle_since.store(0, Ordering::Relaxed);
-        if let Some(old) = inner.client.take() {
-            let _ = old.tx.send(Out::Close("[attached in another pane]".into()));
-        }
-        let _ = tx.send(Out::Bytes(ack));
-        self.resize_locked(&mut inner, cols, rows);
-        let title = self.meta.locked().title.clone();
-        let _ = tx.send(Out::Bytes(redraw::screen(&inner.screen.term, title.as_deref())));
-        let me = Arc::downgrade(self);
-        tx.on_resync(move || me.upgrade()?.resync(token));
-        inner.client = Some(Client { token, tx: tx.clone() });
-        self.attached.store(true, Ordering::Relaxed);
-        self.meta.locked().bell = false;
-        Some(token)
-    }
-
-    /// What the pane attached with `token` is sent once it has caught up after its output was
-    /// dropped (see [`pty::Writer`]): modes reset (the dropped output may have turned some
-    /// off) and the scroll region, then the whole screen. `None` if it isn't attached any more.
-    fn resync(&self, token: u64) -> Option<Vec<u8>> {
-        let inner = self.inner.locked();
-        let c = inner.client.as_ref().filter(|c| c.token == token)?;
-        // Under the lock, so output queued after this goes out after it.
-        c.tx.caught_up();
-        let title = self.meta.locked().title.clone();
-        let mut out = format!("{}{RESYNC_MODES}", proto::RESET_MODES).into_bytes();
-        out.extend(redraw::screen(&inner.screen.term, title.as_deref()));
-        Some(out)
-    }
-
-    /// Let go of the pane attached with `token`, if it still is.
-    pub fn detach(&self, token: u64) {
-        let mut inner = self.inner.locked();
-        if inner.client.as_ref().is_some_and(|c| c.token == token) {
-            inner.client = None;
-            self.attached.store(false, Ordering::Relaxed);
-            self.idle_since.store(0, Ordering::Relaxed);
-        }
-    }
-
-    /// Keys from the pane attached with `token` (a pane that has been taken over is ignored).
-    pub fn input(&self, token: u64, bytes: &[u8]) {
-        if !self.is_current(token) {
-            return;
-        }
-        let _ = (&*self.pty()).write_all(bytes);
-        self.last_input.store(now_ms(), Ordering::Relaxed);
-        self.idle_since.store(0, Ordering::Relaxed);
-    }
-
-    /// Type `text` in as a message, whoever is attached (it's queued behind any before it).
-    /// It doesn't count as the user typing. While it's asleep (or going to sleep) nothing
-    /// can be typed in: `text` is handed back.
-    pub fn type_in(&self, text: String) -> Result<(), String> {
-        {
-            let inner = self.inner.locked();
-            if inner.phase != Phase::Awake {
-                return Err(text);
-            }
-            // Counted under the lock `doze` checks it under: it never sleeps on a message.
-            self.typing.fetch_add(1, Ordering::Relaxed);
-        }
-        if let Err(e) = self.typer.send(text) {
-            self.typing.fetch_sub(1, Ordering::Relaxed);
-            return Err(e.0);
-        }
-        self.last_message.store(now_ms(), Ordering::Relaxed);
-        // A message answered quickly mustn't leave it counted idle from before.
-        self.idle_since.store(0, Ordering::Relaxed);
-        Ok(())
-    }
-
-    /// Its last `lines` lines (scrollback included) as plain text, wrapped lines joined and
-    /// trailing blank lines left off.
-    pub fn text(&self, lines: usize) -> String {
-        redraw::screen_text(&self.inner.locked().screen.term, lines)
-    }
-
-    /// What its end is reported with: its last `lines` lines, or, when it ended because it
-    /// couldn't be woken, those from before it woke.
-    pub fn last_words(&self, lines: usize) -> String {
-        let inner = self.inner.locked();
-        match (&inner.before_wake, inner.failed_wake) {
-            (Some(before), true) => {
-                let all: Vec<&str> = before.lines().collect();
-                all[all.len().saturating_sub(lines)..].join("\n")
-            }
-            _ => redraw::screen_text(&inner.screen.term, lines),
-        }
-    }
-
-    /// Whether messages wait because it has just woken: until it's back to idle as its own
-    /// session file says (`s`, its session at `now`: a resumed conversation loading has
-    /// none yet), for up to [`WAKE_SETTLE`] after it started.
-    pub fn settling(&self, s: &Session, now: u64) -> bool {
-        if !self.waking.load(Ordering::Relaxed) {
-            return false;
-        }
-        let idle = s.status == Status::Idle && s.claude.as_ref().is_some_and(|c| c.status.is_some());
-        if idle || now.saturating_sub(self.launched()) >= WAKE_SETTLE.as_millis() as u64 {
-            self.waking.store(false, Ordering::Relaxed);
-            return false;
-        }
-        true
-    }
-
-    pub fn resize(&self, token: u64, cols: u16, rows: u16) {
-        let mut inner = self.inner.locked();
-        if inner.client.as_ref().is_some_and(|c| c.token == token) {
-            self.resize_locked(&mut inner, cols, rows);
-        }
-    }
-
-    fn is_current(&self, token: u64) -> bool {
-        self.inner.locked().client.as_ref().is_some_and(|c| c.token == token)
-    }
-
-    fn resize_locked(&self, inner: &mut Inner, cols: u16, rows: u16) {
-        let (cols, rows) = (cols.max(2), rows.max(1));
-        if (cols, rows) == (inner.screen.cols, inner.screen.rows) {
-            return;
-        }
-        inner.screen.term.resize(TermSize::new(cols as usize, rows as usize));
-        inner.screen.cols = cols;
-        inner.screen.rows = rows;
-        pty::set_size(self.pty().as_raw_fd(), cols, rows);
     }
 
     /// Hang up on its program (its whole process group), then kill it if it hasn't ended
@@ -757,25 +447,15 @@ impl Agent {
             }
         }
         let pgid = self.pid() as i32;
-        unsafe { libc::kill(-pgid, libc::SIGHUP) };
+        nex_host::sys::kill_group(pgid, libc::SIGHUP);
         let me = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(KILL_GRACE);
             if !me.exited() {
-                unsafe { libc::kill(-pgid, libc::SIGKILL) };
+                nex_host::sys::kill_group(pgid, libc::SIGKILL);
             }
         });
     }
-}
-
-/// `argv` (a resumed command line) with the conversation it names swapped for `--continue`
-/// (the folder's latest), when it names one: what waking tries when resuming it fails.
-fn continue_argv(argv: &[String]) -> Option<Vec<String>> {
-    let at = argv.iter().position(|a| a == "--resume")?;
-    let mut out = argv[..at].to_vec();
-    out.push("--continue".into());
-    out.extend(argv.iter().skip(at + 2).cloned());
-    Some(out)
 }
 
 /// The agent CLI's kind (`claude`, `codex`), when `argv` runs one (directly or under node /
@@ -787,21 +467,6 @@ pub fn detect_kind(argv: &[String]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alacritty_terminal::index::{Column, Line};
-
-    #[test]
-    fn a_resync_leaves_line_drawing_and_insert_mode() {
-        use alacritty_terminal::event::VoidListener;
-        // Output cut off in DEC line drawing (G0 directly, or G1 shifted in), and in insert mode.
-        for cut in ["\x1b(0", "\x1b)0\x0e", "\x1b[4h"] {
-            let mut term = Term::new(term::Config::default(), &TermSize::new(20, 5), VoidListener);
-            let mut parser: Processor<StdSyncHandler> = Processor::new();
-            parser.advance(&mut term, cut.as_bytes());
-            parser.advance(&mut term, format!("{}{RESYNC_MODES}\x1b[Hqx\x1b[Hy", proto::RESET_MODES).as_bytes());
-            let row = &term.grid()[Line(0)];
-            assert_eq!((row[Column(0)].c, row[Column(1)].c), ('y', 'x'), "{cut:?}");
-        }
-    }
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()
@@ -815,11 +480,5 @@ mod tests {
         assert_eq!(detect_kind(&v(&["codex"])), Some("codex"));
         assert_eq!(detect_kind(&v(&["bun", "/x/@openai/codex/bin/codex.js"])), Some("codex"));
         assert_eq!(detect_kind(&v(&["vim"])), None);
-    }
-
-    #[test]
-    fn a_resume_that_fails_continues_instead() {
-        assert_eq!(continue_argv(&v(&["claude", "--resume", "abc", "--model", "opus"])), Some(v(&["claude", "--continue", "--model", "opus"])));
-        assert_eq!(continue_argv(&v(&["claude", "--continue"])), None, "nothing else to try");
     }
 }

@@ -10,13 +10,16 @@
 //!   subagents.rs  sub-agents an agent runs inside its own process: what the CLIs share
 //!   transcript.rs a sub-agent's transcript as terminal text, followed live (its tab)
 //!   paths.rs      where nex-host keeps its socket and lock (~/.nex/run)
+//!   sys.rs        the raw system calls used in more than one place, each a safe function:
+//!                 terminal size and modes, file lock, signals, process groups
 //!   util.rs       small helpers for both sides: a lock a panicked thread left poisoned, the
 //!                 clock, shell quoting, durations, a file's first line, the home folder
 //!   testing.rs    what the tests share (lib, daemon and end-to-end): waiting, temp folders, messages
 //!
 //!   main.rs       the `nex-host` program: its subcommands (the modules below are its own)
 //!   daemon/       the background process that owns the agents:
-//!     agent.rs      one agent: its process, and the screen it has drawn
+//!     agent/        one agent: its process, and the screen it has drawn (mod.rs), sleeping and
+//!                   waking (sleep.rs), its pane (pane.rs), messages typed in (typer.rs)
 //!     pty.rs        the pty and process it runs in: login shell, environment, size
 //!     redraw.rs     that screen as escape sequences, for a pane attaching to it
 //!     broker.rs     the daemon's post office: addresses, mailboxes, `recv` waiting on one
@@ -32,12 +35,16 @@
 //! ```
 //!
 //! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript`,
-//! `paths` and `util` are built: that's what nex itself uses.
+//! `paths`, `sys` and `util` are built: that's what nex itself uses.
+
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod clis;
 pub mod paths;
 pub mod proto;
 pub mod subagents;
+#[cfg(unix)]
+pub mod sys;
 #[doc(hidden)]
 pub mod testing;
 pub mod transcript;

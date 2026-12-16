@@ -132,7 +132,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
 
     /// Whether `pid` is gone.
     fn gone(pid: u32) -> bool {
-        unsafe { libc::kill(pid as libc::pid_t, 0) != 0 }
+        !nex_host::sys::kill(pid as i32, 0)
     }
 
     /// Run the idle tick until `a` is asleep: its program ended, and it resting.
@@ -303,7 +303,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         a.wake().unwrap();
         wait_for("it to run again", WAKE, || fake.runs().len() == 2);
         // What the first program's reader sees from now on is nobody's business.
-        unsafe { libc::kill(orphan, libc::SIGKILL) };
+        nex_host::sys::kill(orphan, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(300));
         assert!(!a.exited() && !a.resting(), "the woken one runs on");
         kill_all(&state);
@@ -319,7 +319,7 @@ while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
         assert!(a.doze(a.rest(now_ms()).unwrap()));
         a.kill();
         wait_for("it to end and be forgotten", WAKE, || a.exited() && state.get("a1").is_none());
-        unsafe { libc::kill(orphan, libc::SIGKILL) };
+        nex_host::sys::kill(orphan, libc::SIGKILL);
     }
 
     #[test]
