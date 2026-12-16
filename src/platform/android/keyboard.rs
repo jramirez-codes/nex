@@ -17,7 +17,7 @@ use super::clipboard::with_context;
 use crate::platform::{AutoSpace, Haptic, Typed};
 
 /// The activity (ndk-context's context is the Application, which can't host a view).
-fn activity() -> Option<JObject<'static>> {
+pub(super) fn activity() -> Option<JObject<'static>> {
     let ptr = super::APP.get()?.activity_as_ptr();
     // SAFETY: a global reference android-activity holds for as long as the app runs; wrapping
     // it doesn't take ownership.
@@ -30,6 +30,8 @@ const CLASS: &str = "io.github.jramirez_codes.nex.NexInput";
 
 /// `NexInput`, once loaded (a class from our own loader can't be found by name later).
 static INPUT_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+/// The loader of the built-in dex, for the other classes in it ([`load_class`]).
+static LOADER: OnceLock<GlobalRef> = OnceLock::new();
 /// Text typed or committed since nex last asked, in order.
 static COMMITTED: Mutex<Vec<Typed>> = Mutex::new(Vec::new());
 /// The word the keyboard is composing, for the space after a glided one.
@@ -97,6 +99,13 @@ extern "system" fn word_done(_env: JNIEnv, _class: JClass, committed: jni::sys::
     }
 }
 
+/// The class `name` from the built-in dex, once [`install`] has loaded it.
+pub(super) fn load_class<'a>(env: &mut JNIEnv<'a>, name: &str) -> jni::errors::Result<JClass<'a>> {
+    let loader = LOADER.get().ok_or(jni::errors::Error::NullPtr("no dex class loader"))?;
+    let name = env.new_string(name)?;
+    Ok(env.call_method(loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?.into())
+}
+
 /// Load `NexInput` from the built-in dex, hook up its native method and add its view to the
 /// activity. Run once at start; on failure typing still works, only committed text is lost.
 pub fn install() {
@@ -113,8 +122,8 @@ pub fn install() {
             "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
             &[JValue::Object(&buffer), JValue::Object(&parent)],
         )?;
-        let name = env.new_string(CLASS)?;
-        let class: JClass = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?.into();
+        let _ = LOADER.set(env.new_global_ref(&loader)?);
+        let class = load_class(env, CLASS)?;
         env.register_native_methods(
             &class,
             &[

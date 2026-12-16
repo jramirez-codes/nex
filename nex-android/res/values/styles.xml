@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The home-screen wallpaper behind the window, and no action bar or title: NativeActivity's
+         default theme reserves room for one (invisible, under nex's surface), which would push
+         nex's content area 56dp below the status bar. Not windowIsTranslucent: that keeps the app
+         underneath visible too (the launcher's icons), and crashes a portrait-only activity on
+         Android 8.0. -->
+    <style name="Theme.Nex" parent="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

@@ -2,7 +2,8 @@
 //! pane works on an ssh host (`LOCAL_SHELLS` is false). Android also sets up none of a unix
 //! process's usual surroundings, so [`android_setup`] gives nex a `HOME` and a `TMPDIR` in the
 //! app's private storage, and sends stdout and stderr to logcat (see `log.rs`). Links open in
-//! the phone's browser through an intent (`browser.rs`).
+//! the phone's browser through an intent (`browser.rs`). The window shows the home-screen
+//! wallpaper behind it, blurred by Android 12+ (`backdrop.rs`).
 
 mod backdrop;
 mod browser;
