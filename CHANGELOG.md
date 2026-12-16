@@ -6,6 +6,8 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-16
+
 ### Added
 
 - Android: paste images into a terminal pane, as on desktops. With a screenshot or any image
@@ -1065,7 +1067,8 @@ The first public release of nex, the nex-gen terminal.
 - Ghostty-style config file at `~/.config/nex/config`, with live reload.
 - Release builds for x86_64 and aarch64 Linux, as a tarball and a `.deb`.
 
-[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/jramirez-codes/nex/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/jramirez-codes/nex/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/jramirez-codes/nex/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/jramirez-codes/nex/compare/v0.15.0...v0.16.0
