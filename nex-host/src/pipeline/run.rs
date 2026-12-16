@@ -326,10 +326,18 @@ fn run_each(
     Ok(if q.failed() { 1 } else { 0 })
 }
 
-/// What a `done` reported: its fields, and its whole body.
+/// What a `done` reported: its fields, and its whole body. A verdict this version doesn't
+/// know (from a newer nex-host) counts as failed: the run stops rather than take it for
+/// success.
 fn outcome(m: nex_host::proto::Message) -> Outcome {
     let body = message_body(&m.more, m.payload.body);
-    Outcome { body, reply_to: None, ..m.payload }
+    let verdict = m.payload.verdict.map(known_verdict);
+    Outcome { body, reply_to: None, verdict, ..m.payload }
+}
+
+/// `v`, or [`Verdict::Failed`] for one this version doesn't know.
+fn known_verdict(v: Verdict) -> Verdict {
+    if v == Verdict::Unknown { Verdict::Failed } else { v }
 }
 
 /// A message's whole body: what was cut short is in the file `more` names.
@@ -411,22 +419,24 @@ impl Drop for Inbox {
 
 /// Put `m`, taken by the inbox but never handled, back in the run's mailbox, from its
 /// sender, as it was (whole body, its `reply_to`). A pipeline's mail isn't typed in, so it
-/// waits there for the next `recv`. One of a kind or verdict this version doesn't know is
-/// dropped: sent on, it would go as `unknown`, a word no daemon takes (see [`repostable`]).
+/// waits there for the next `recv`. One of a kind this version doesn't know is dropped
+/// (see [`repostable`]); a verdict it doesn't know goes back as failed, as the run would
+/// have taken it (see [`outcome`]): sent on as `unknown`, no daemon would take it.
 fn repost(me: Option<&str>, m: Message) {
     if !repostable(&m) {
         return;
     }
     let body = message_body(&m.more, m.payload.body.clone());
     let to = me.unwrap_or(nex_host::proto::USER).to_string();
-    let payload = Payload { body, ..m.payload };
+    let verdict = m.payload.verdict.map(known_verdict);
+    let payload = Payload { body, verdict, ..m.payload };
     let _ = client::send(Some(m.from), to, m.kind, payload);
 }
 
-/// Whether `m` can be sent again as it came: not when its kind or verdict is one this version
-/// read as `Unknown` (the run ignores those anyway).
+/// Whether `m` can be sent again: not when its kind is one this version read as `Unknown`,
+/// which would go as `unknown`, a word no daemon takes (and that the run never handles).
 fn repostable(m: &Message) -> bool {
-    m.kind != MessageKind::Unknown && m.payload.verdict != Some(Verdict::Unknown)
+    m.kind != MessageKind::Unknown
 }
 
 /// The name agent `id` goes by.
@@ -479,16 +489,26 @@ mod tests {
         );
     }
 
+    fn message(kind: &str, verdict: &str) -> Message {
+        let line = format!(r#"{{"id":"m1","from":"a","from_name":"a","to":"b","to_name":"b","kind":"{kind}","body":"x"{verdict},"sent":0}}"#);
+        serde_json::from_str::<Message>(&line).unwrap()
+    }
+
     #[test]
-    fn messages_of_unknown_words_are_not_reposted() {
-        let m = |kind: &str, verdict: &str| {
-            let line = format!(r#"{{"id":"m1","from":"a","from_name":"a","to":"b","to_name":"b","kind":"{kind}","body":"x"{verdict},"sent":0}}"#);
-            serde_json::from_str::<Message>(&line).unwrap()
-        };
-        assert!(repostable(&m("done", r#","verdict":"approved""#)));
-        assert!(repostable(&m("note", "")));
-        assert!(!repostable(&m("handoff", "")), "a kind this version doesn't know");
-        assert!(!repostable(&m("done", r#","verdict":"maybe""#)), "a verdict this version doesn't know");
+    fn messages_of_unknown_kinds_are_not_reposted() {
+        assert!(repostable(&message("done", r#","verdict":"approved""#)));
+        assert!(repostable(&message("note", "")));
+        assert!(repostable(&message("done", r#","verdict":"maybe""#)), "its verdict goes back as failed");
+        assert!(!repostable(&message("handoff", "")), "a kind this version doesn't know");
+    }
+
+    #[test]
+    fn a_verdict_this_version_doesnt_know_is_a_failure() {
+        let o = outcome(message("done", r#","verdict":"maybe""#));
+        assert_eq!(o.verdict, Some(Verdict::Failed));
+        assert_eq!(o.body, "x");
+        assert_eq!(outcome(message("done", r#","verdict":"changes""#)).verdict, Some(Verdict::Changes));
+        assert_eq!(outcome(message("done", "")).verdict, None);
     }
 
     #[test]
