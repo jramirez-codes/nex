@@ -19,6 +19,15 @@ The port is happening in milestones (see the plan in the PR):
    above the keyboard, and drag to scroll.
 4. The Agents, Changes and Files panes over the same connection.
 
+## The wallpaper
+
+With `background-style = wallpaper` the home-screen wallpaper shows behind nex's panes. On
+Android 12 and newer the system also blurs it (40 dp), unless it has turned window blurs off:
+in battery saver, with Developer options → "Disable window blurs", or on a device that doesn't
+support them. Panes then take a stronger tint. To check: the wallpaper (not the launcher's
+icons) shows behind the window and is blurred; turning battery saver on makes it sharp at once,
+and turning it off blurs it again; `background-style = solid` hides it.
+
 ## Building
 
 Build on a computer with the Android SDK; you can't build it on the server the phone connects to.
