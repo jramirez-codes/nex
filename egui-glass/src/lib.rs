@@ -60,6 +60,7 @@ impl Quality {
 #[derive(Clone)]
 struct Installed(Arc<Mutex<gl::Renderer>>);
 
+#[cfg(feature = "glow")]
 fn renderer_id() -> Id {
     Id::new("egui_glass::renderer")
 }
@@ -153,6 +154,8 @@ pub fn shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material) -> Shap
         });
         return Shape::Callback(egui::PaintCallback { rect: geometry::draw_rect(rect, &mat), callback: Arc::new(callback) });
     }
+    #[cfg(not(feature = "glow"))]
+    let _ = painter;
     fallback::shapes(rect, radius, mat)
 }
 
