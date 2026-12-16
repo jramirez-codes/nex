@@ -80,14 +80,14 @@ impl App {
     fn files_tile(&mut self, ui: &Ui, r: Rect, theme: &Theme) {
         self.chrome.strip.files_rect = Some(r);
         let painter = ui.painter();
-        let active = self.home_active;
+        let active = self.tabs.home_shown();
         let resp = ui.interact(r, Id::new("workspace-label"), Sense::click());
         if !active && resp.hovered() {
             painter.rect_filled(r, 14, HOVER);
         }
         let files = self.home_is_files();
         let project = self.home_label(files);
-        let tip = if files { format!("Files: {project} on {}", self.hostname) } else { format!("Agents: {}", self.agent_tracker.summary()) };
+        let tip = if files { format!("Files: {project} on {}", self.hostname) } else { format!("Agents: {}", self.agents.tracker.summary()) };
         let resp = resp.on_hover_text(tip);
         if resp.clicked_by(PointerButton::Middle) {
             self.pending.push(Action::CloseExplorer);

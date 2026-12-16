@@ -96,7 +96,7 @@ fn a_changes_pane_zooms_within_the_font_limits() {
 
     h.app.apply(&h.ctx, Action::FontBigger);
     assert_eq!(h.app.pane_font(id), base + 1.0);
-    assert!(h.app.metrics.contains_key(&(base + 1.0).to_bits()));
+    assert!(h.app.frame.metrics.contains_key(&(base + 1.0).to_bits()));
     assert_eq!(h.app.pane_font(shell), base, "only the Changes pane zooms");
     h.app.apply(&h.ctx, Action::FontSmaller);
     assert_eq!(h.app.pane_font(id), base);

@@ -19,7 +19,7 @@ use crate::file_explorer::{Entry, FileExplorer, Request};
 use crate::ui::nav::NavKey;
 
 /// Holding a touch this long (without moving) starts selecting.
-pub(super) const LONG_PRESS: f64 = 0.45;
+pub(super) use crate::app::press::LONG_PRESS;
 pub(super) const DOUBLE_CLICK: f64 = 0.4;
 
 /// Drag-and-drop payload for files dragged out of an explorer.

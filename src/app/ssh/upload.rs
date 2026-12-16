@@ -14,7 +14,6 @@ use crate::platform::{self, ClipboardFiles, PastedImage};
 use crate::remote::exec::Transport;
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::{self, RemoteError, SshTarget};
-use crate::ui::toast::Toast;
 
 use crate::app::App;
 use crate::app::ssh::sharing::LoginHelp;
@@ -78,7 +77,7 @@ impl App {
     ) {
         let t = Transport::Nex(host);
         let label = t.label();
-        self.chrome.toast = Some(Toast::new(ctx, format!("Uploading image to {label}…")));
+        self.toast(ctx, format!("Uploading image to {label}…"));
         let up = Upload { pane, host: label, fallback: Vec::new(), temp: None };
         self.ssh.uploads.push("nex-upload", ctx.clone(), up, move || {
             let image = read()?;
@@ -101,7 +100,7 @@ impl App {
             ClipboardFiles::Paths(paths) => self.start_upload(ctx, id, target, paths.clone(), paths, None),
             ClipboardFiles::Png(png) => match remote::save_png(&png) {
                 Ok(path) => self.start_upload(ctx, id, target, vec![path.clone()], Vec::new(), Some(path)),
-                Err(e) => self.chrome.toast = Some(Toast::long(ctx, format!("Couldn't save the image: {e}"))),
+                Err(e) => self.toast_long(ctx, format!("Couldn't save the image: {e}")),
             },
         }
     }
@@ -121,7 +120,7 @@ impl App {
             (false, 1) => "1 file".to_string(),
             (false, n) => format!("{n} files"),
         };
-        self.chrome.toast = Some(Toast::new(ctx, format!("Uploading {what} to {host}…")));
+        self.toast(ctx, format!("Uploading {what} to {host}…"));
         let up = Upload { pane, host, fallback, temp };
         self.ssh.uploads.push("nex-upload", ctx.clone(), up, move || remote::upload(&target, &paths));
     }
@@ -141,7 +140,8 @@ impl App {
                     if let Some(t) = self.panes.terminal_mut(up.pane) {
                         t.paste(&format!("{} ", remote_paths.join(" ")));
                     }
-                    self.chrome.toast = Some(Toast::new(ctx, format!("Uploaded to {}", up.host)));
+                    let msg = format!("Uploaded to {}", up.host);
+                    self.toast(ctx, msg);
                 }
                 Err(e) => {
                     self.upload_failed(ctx, &up.host, e);
@@ -167,7 +167,7 @@ impl App {
                 LoginHelp::None => format!("Couldn't upload: {host} needs a password, and the upload can't type one."),
             },
         };
-        self.chrome.toast = Some(Toast::long(ctx, msg));
+        self.toast_long(ctx, msg);
     }
 }
 

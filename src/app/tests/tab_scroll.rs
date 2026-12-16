@@ -58,14 +58,14 @@ fn swipe_scrolls_and_tap_still_switches() {
     let mut s = phone_tabs(6, true);
     let before = s.app.chrome.strip.scroll.offset;
     assert!(before > 0.0);
-    let shown = s.app.active;
+    let shown = s.app.tabs.active();
     let at = s.rects()[shown].center();
     // Swipe right: back toward the first tabs, without switching or reordering.
     let order: Vec<u64> = s.app.tabs.iter().map(|t| t.uid).collect();
     s.drag(at, at + Vec2::new(120.0, 0.0), 10, 0);
     let after = s.app.chrome.strip.scroll.offset;
     assert!(after < before - 100.0, "swipe moved the strip: {before} -> {after}");
-    assert_eq!(s.app.active, shown);
+    assert_eq!(s.app.tabs.active(), shown);
     assert_eq!(order, s.app.tabs.iter().map(|t| t.uid).collect::<Vec<_>>());
     // It stops at the first tab.
     s.drag(at, at + Vec2::new(400.0, 0.0), 10, 0);
@@ -76,7 +76,7 @@ fn swipe_scrolls_and_tap_still_switches() {
     s.frame(vec![Event::PointerMoved(first), btn(first, true)]);
     s.frame(vec![btn(first, false)]);
     s.frames(STRIP_SETTLE);
-    assert_eq!(s.app.active, 0);
+    assert_eq!(s.app.tabs.active(), 0);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn active_tab_comes_into_view_once_the_window_has_its_size() {
     let rects = s.rects();
     let track = s.track();
     let right = track.left() + 2.5 * rects[0].width();
-    assert!(rects[s.app.active].right() <= right + 0.5, "active tab cut off: {:?} past {right}", rects[s.app.active]);
+    assert!(rects[s.app.tabs.active()].right() <= right + 0.5, "active tab cut off: {:?} past {right}", rects[s.app.tabs.active()]);
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn long_press_then_drag_reorders() {
 
 /// Taps the × spot on the active tab and reports whether its close button was there.
 fn tap_close_spot(s: &mut TestApp) -> bool {
-    let uid = s.app.tabs[s.app.active].uid;
+    let uid = s.app.tabs[s.app.tabs.active()].uid;
     let at = s.app.chrome.strip.tab_rects[&uid].close.center();
     s.frame(vec![Event::PointerMoved(at)]);
     s.frame(vec![]);

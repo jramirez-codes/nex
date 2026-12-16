@@ -33,7 +33,7 @@ fn only_explorers_on_screen_are_reread() {
 
     // Back on the terminal tab: files changing don't make the hidden explorer read its folder.
     s.app.toggle_explorer(&s.ctx);
-    assert!(!s.app.home_active);
+    assert!(!s.app.tabs.home_shown());
     std::fs::write(dir.join("two.txt"), "2").unwrap();
     crate::file_explorer::files_changed();
     poll(&mut s.app);
@@ -43,7 +43,7 @@ fn only_explorers_on_screen_are_reread() {
 
     // Shown again, it is re-read: in the background, so not by the time the poll returns.
     s.app.toggle_explorer(&s.ctx);
-    assert!(s.app.home_active);
+    assert!(s.app.tabs.home_shown());
     poll(&mut s.app);
     assert_eq!(names(&s.app), ["one.txt"]);
     let deadline = Instant::now() + Duration::from_secs(10);

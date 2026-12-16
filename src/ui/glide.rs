@@ -79,7 +79,6 @@ pub fn pulse(time: f64, hz: f32) -> f32 {
 
 /// How far through its current cycle of `period` seconds a repeating animation is at `time`:
 /// 0 at each start, rising to just under 1. The tab attention dot's ring.
-#[allow(dead_code)] // used by the titlebar / keyboard button once they move over
 pub fn cycle_phase(time: f64, period: f64) -> f32 {
     (time % period / period) as f32
 }
@@ -95,7 +94,6 @@ pub fn spring_pop(t: f32) -> f32 {
 
 /// A damped spring from 1 at `t` 0 seconds toward 0, overshooting a little either side
 /// (settled by about half a second). The keyboard button's knob springing back.
-#[allow(dead_code)] // used by the titlebar / keyboard button once they move over
 pub fn damped_spring(t: f64) -> f32 {
     let t = t as f32;
     (-9.0 * t).exp() * (14.0 * t).cos()

@@ -25,7 +25,7 @@ impl App {
         let painter = ui.painter();
         let (x, cy) = (label_r.left() + 7.0, label_r.center().y);
         let label = ui.interact(label_r, Id::new("workspace-label"), Sense::click());
-        let active = self.home_active;
+        let active = self.tabs.home_shown();
         if !active && label.hovered() {
             painter.rect_filled(label_r, 8, HOVER);
         }
@@ -57,7 +57,7 @@ impl App {
         let (detail, detail_color) = if files {
             (self.hostname.clone(), theme.text_dim)
         } else {
-            let counts = self.agent_tracker.counts();
+            let counts = self.agents.tracker.counts();
             let color = if counts.needs_you > 0 {
                 theme.yellow
             } else if counts.done > 0 {
@@ -65,7 +65,7 @@ impl App {
             } else {
                 theme.text_dim
             };
-            (self.agent_tracker.headline().to_string(), color)
+            (self.agents.tracker.headline().to_string(), color)
         };
         paint::faded_text(painter, Pos2::new(x, cy - 7.0), &title, paint::bold(13.0), title_color, LABEL_WIDTH, 16.0);
         paint::faded_text(painter, Pos2::new(x, cy + 8.0), &detail, FontId::proportional(11.0), detail_color, LABEL_WIDTH, 16.0);
@@ -82,7 +82,7 @@ impl App {
     /// a smaller, quieter blue one while any is done and not yet looked at. It scales and fades
     /// in and out, and keeps showing what it last showed while it goes.
     pub(in crate::app) fn agents_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter, center: Pos2, count: bool, theme: &Theme) {
-        let shown = notify::badge(self.agent_tracker.counts(), self.home_active);
+        let shown = notify::badge(self.agents.tracker.counts(), self.tabs.home_shown());
         if shown.is_some() {
             self.chrome.strip.badge = shown;
         }
@@ -106,7 +106,7 @@ impl App {
             let height = 14.0 * scale;
             let r = Rect::from_center_size(center, Vec2::new((galley.size().x + 7.0 * scale).max(height), height));
             if self.cfg.animations && t >= 1.0 {
-                let phase = (ctx.input(|i| i.time) % ATTENTION_PULSE / ATTENTION_PULSE) as f32;
+                let phase = glide::cycle_phase(ctx.input(|i| i.time), ATTENTION_PULSE);
                 painter.rect_filled(r.expand(5.0 * phase), 12, color.gamma_multiply(0.4 * (1.0 - phase)));
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -123,11 +123,11 @@ impl App {
     /// is hidden.
     pub(in crate::app) fn files_dog(&mut self, ctx: &egui::Context, painter: &egui::Painter, r: Rect, theme: &Theme) {
         let now = ctx.input(|i| i.time);
-        let active = self.home_active;
+        let active = self.tabs.home_shown();
         self.chrome.strip.dog_rect = Some(r);
         // The connect handoff's dog is on its way here: it paints the dog until it ends, and
         // the tile carries on from the same point of the blep.
-        if let Some(h) = self.handoff.as_ref().filter(|h| h.elapsed(now) < crate::app::animation::handoff::END) {
+        if let Some(h) = self.anim.handoff.as_ref().filter(|h| h.elapsed(now) < crate::app::animation::handoff::END) {
             self.chrome.strip.dog_wake = Some(h.dog_wake());
             self.chrome.strip.dog_was_active = active;
             ctx.request_repaint();
