@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::remote::error::last_line;
+use crate::remote::transport::Transport;
 use crate::remote::{RemoteError, SshTarget, posix_quote};
 
 /// Make a folder for the upload, unpack the stream into it, and print its path.
@@ -120,6 +121,17 @@ pub fn upload(target: &SshTarget, paths: &[PathBuf]) -> Result<Vec<String>, Remo
     let dir = String::from_utf8_lossy(&out.stdout).lines().next_back().map(str::trim).filter(|d| d.starts_with('/')).map(str::to_string);
     let dir = dir.ok_or("the remote host didn't say where it put the files")?;
     Ok(names.iter().map(|n| posix_quote(&format!("{dir}/{n}"))).collect())
+}
+
+/// Send one file's `bytes` to a new folder on the host over `t` (on Android, nex's own
+/// connection: no second login, and no `tar` needed on either side), as `name` (a plain file
+/// name, no `/`). Returns its remote path, quoted for a shell. Blocks until done: run it on a
+/// worker thread.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn upload_bytes(t: &Transport, name: &str, bytes: &[u8]) -> Result<String, RemoteError> {
+    // Placeholder until the upload lands (part 1).
+    let _ = (t, name, bytes);
+    Err("uploading an image isn't built yet".into())
 }
 
 /// Save clipboard image bytes to a local temp file, named like a screenshot, to upload.

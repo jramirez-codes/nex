@@ -44,6 +44,8 @@ pub use error::RemoteError;
 pub use target::{SshTarget, subagent_script};
 #[cfg(target_os = "linux")]
 pub use upload::save_image;
+#[allow(unused_imports)] // INTEGRATION: drop once the app calls it
+pub use upload::upload_bytes;
 pub use upload::{remove_saved, save_png, upload};
 
 use std::path::PathBuf;

@@ -49,6 +49,21 @@ pub fn clipboard_text() -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
+/// Whether the clipboard holds an image (a `content://` URI of an image type). Cheap: only
+/// the clip's description is read, so it can be asked on the UI thread.
+pub fn clipboard_has_image() -> bool {
+    // Placeholder until the clipboard read lands (part 2).
+    false
+}
+
+/// The image on the clipboard, read in full: `Ok(None)` when it holds none, `Err` when it
+/// couldn't be read (or is over [`crate::platform::MAX_IMAGE_BYTES`]). Blocks while it
+/// reads: call it on a worker thread, never in a frame.
+pub fn clipboard_image() -> Result<Option<crate::platform::PastedImage>, String> {
+    // Placeholder until the clipboard read lands (part 2).
+    Ok(None)
+}
+
 /// Put `text` on the system clipboard.
 pub fn set_clipboard_text(text: &str) {
     with_context(|env, context| {
