@@ -1,12 +1,28 @@
-//! Live config reload: on Ctrl+Shift+, or when the config file changes on disk.
+//! Live config reload: on Ctrl+Shift+, or when the config file changes on disk. Also what the
+//! config sets on the egui context ([`apply_to_ctx`]), which `App::new` shares, and the toast
+//! for lines the config file couldn't read.
 
 use egui::ViewportCommand;
 
 use crate::config::{self, Config};
 use crate::render::fonts;
 use crate::ui::glide;
+use crate::ui::toast::Toast;
 
 use crate::app::App;
+
+/// Set what `cfg` decides on the egui context: the fonts (only when `old`, the config before a
+/// reload, had another family; always at launch, `old` being `None`), animations and Liquid
+/// Glass. Returns whether the fonts were installed.
+pub(super) fn apply_to_ctx(ctx: &egui::Context, cfg: &Config, old: Option<&Config>) -> bool {
+    let fonts = old.is_none_or(|old| old.font_family != cfg.font_family);
+    if fonts {
+        fonts::install(ctx, cfg);
+    }
+    glide::set_animations(ctx, cfg.animations);
+    egui_glass::set_enabled(ctx, cfg.glass);
+    fonts
+}
 
 impl App {
     /// Re-read the config and apply it to the running window and terminals. Most settings are
@@ -16,8 +32,7 @@ impl App {
         self.timers.config_mtime = config::modified();
         let cfg = &self.cfg;
 
-        if cfg.font_family != old.font_family {
-            fonts::install(ctx, cfg);
+        if apply_to_ctx(ctx, cfg, Some(&old)) {
             self.timers.trim_heap_at = Some(std::time::Instant::now() + crate::app::TRIM_HEAP_DELAY);
         }
         // Per-pane zoom is kept unless the default size itself changed.
@@ -27,12 +42,19 @@ impl App {
         if cfg.window_decorations != old.window_decorations {
             ctx.send_viewport_cmd(ViewportCommand::Decorations(cfg.window_decorations));
         }
-        glide::set_animations(ctx, cfg.animations);
-        egui_glass::set_enabled(ctx, cfg.glass);
         for (_, t) in self.panes.terminals_mut() {
             t.apply_config(cfg);
         }
         self.update_metrics(ctx);
+        self.show_config_warnings(ctx);
         ctx.request_repaint();
+    }
+
+    /// A toast listing the lines the config file couldn't read, if any (see
+    /// [`Config::warnings`]), long enough to read.
+    pub(super) fn show_config_warnings(&mut self, ctx: &egui::Context) {
+        if !self.cfg.warnings.is_empty() {
+            self.chrome.toast = Some(Toast::long(ctx, self.cfg.warnings.join("\n")));
+        }
     }
 }

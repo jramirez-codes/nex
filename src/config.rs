@@ -163,6 +163,9 @@ pub struct Config {
     /// How long the key nex puts on a host it connects to itself (the Android app, `--remote`)
     /// lasts before the password is asked for again (see `remote/ssh/device.rs`).
     pub device_key_days: u32,
+    /// What [`Config::load`] couldn't read in the config file, one line each (`path:line:
+    /// message`). The window shows them in a toast at launch and on each reload.
+    pub warnings: Vec<String>,
 }
 
 impl Default for Config {
@@ -226,6 +229,7 @@ impl Default for Config {
             restore_session: true,
             system_notifications: false,
             device_key_days: 30,
+            warnings: Vec::new(),
         }
     }
 }
@@ -261,22 +265,32 @@ impl Config {
         self.tab_attention_color.unwrap_or(self.palette[3])
     }
 
+    /// The config file read over the defaults. Lines it can't read are skipped, printed, and
+    /// kept in [`Config::warnings`].
     pub fn load() -> Self {
-        let mut cfg = Config::default();
         let path = config_path();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            for (n, line) in text.lines().enumerate() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let Some((key, value)) = line.split_once('=') else {
-                    eprintln!("nex: {}:{}: expected `key = value`", path.display(), n + 1);
-                    continue;
-                };
-                if let Err(e) = cfg.apply(key.trim(), unquote(strip_comment(value).trim())) {
-                    eprintln!("nex: {}:{}: {e}", path.display(), n + 1);
-                }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let cfg = Self::parse(&text, &path.display().to_string());
+        for w in &cfg.warnings {
+            eprintln!("nex: {w}");
+        }
+        cfg
+    }
+
+    /// Config `text` over the defaults; `path` names the file in [`Config::warnings`].
+    pub fn parse(text: &str, path: &str) -> Self {
+        let mut cfg = Config::default();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                cfg.warnings.push(format!("{path}:{}: expected `key = value`", n + 1));
+                continue;
+            };
+            if let Err(e) = cfg.apply(key.trim(), unquote(strip_comment(value).trim())) {
+                cfg.warnings.push(format!("{path}:{}: {e}", n + 1));
             }
         }
         cfg

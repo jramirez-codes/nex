@@ -30,7 +30,6 @@ use crate::file_explorer;
 use crate::git_diff;
 use crate::pane::PaneId;
 use crate::render::CellMetrics;
-use crate::render::fonts;
 use crate::render::glyphs::GlyphCache;
 use crate::terminal::Terminal;
 use crate::ui::backdrop::Backdrop;
@@ -41,13 +40,11 @@ use crate::ui::widgets::is_maximized;
 use actions::Action;
 use animation::tab_switch::TabSwitch;
 use input::keymap::{Binding, keybindings};
+use workspace::header::HeaderMetrics;
 use workspace::panes::{Pane, PaneRequest, Panes};
 use workspace::tab::Tab;
 
 const TITLEBAR_HEIGHT: f32 = 46.0;
-const HEADER_HEIGHT: f32 = 34.0;
-/// Pane headers with the sidebar tab bar, tall enough for touch-sized buttons.
-const MOBILE_HEADER_HEIGHT: f32 = 44.0;
 const PANE_GAP: f32 = 8.0;
 const WINDOW_RADIUS: u8 = 14;
 const WINDOW_BORDER: Color32 = white_alpha(22);
@@ -171,11 +168,9 @@ impl App {
         let ctx = &cc.egui_ctx;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.set_visuals(egui::Visuals::dark());
-        fonts::install(ctx, &cfg);
-        crate::ui::glide::set_animations(ctx, cfg.animations);
         // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
         egui_glass::install(ctx, crate::platform::gl_context(cc));
-        egui_glass::set_enabled(ctx, cfg.glass);
+        reload::apply_to_ctx(ctx, &cfg, None);
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
         let repaint = ctx.clone();
@@ -191,7 +186,7 @@ impl App {
         let remote_window = !crate::platform::LOCAL_SHELLS || args.remote.is_some();
         let remote_arg = args.remote.clone();
         let launch = launch::LaunchState::new(args, early_terminal);
-        Self {
+        let mut app = Self {
             cfg,
             panes: Panes::default(),
             pane_requests: Vec::new(),
@@ -251,7 +246,9 @@ impl App {
             connect: connect::Connect::new(remote_window, remote_arg.as_deref()),
             sub_views: std::collections::HashMap::new(),
             next_remote_cwd: None,
-        }
+        };
+        app.show_config_warnings(ctx);
+        app
     }
 }
 
@@ -291,39 +288,10 @@ impl eframe::App for App {
                 raw_input.screen_rect = Some(free);
             }
         }
-        // The connect screen's text fields take what the on-screen keyboard typed or pasted (its
-        // takebacks as Backspace); terminals take it in `handle_keyboard`.
+        // The connect screen's text fields take what the on-screen keyboard typed; terminals
+        // take it in `handle_keyboard`.
         if self.connect.active && self.tabs.is_empty() {
-            for typed in crate::platform::typed_text() {
-                let text = match typed {
-                    crate::platform::Typed::Paste(text) => text,
-                    // The connect screen's fields take text only.
-                    crate::platform::Typed::Image(_) | crate::platform::Typed::ImageFailed(_) => continue,
-                    crate::platform::Typed::Enter => {
-                        for pressed in [true, false] {
-                            let modifiers = egui::Modifiers::NONE;
-                            raw_input.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers });
-                        }
-                        continue;
-                    }
-                    crate::platform::Typed::Text { delete, text } => {
-                        for pressed in std::iter::repeat_n([true, false], delete).flatten() {
-                            let modifiers = egui::Modifiers::NONE;
-                            raw_input.events.push(egui::Event::Key {
-                                key: egui::Key::Backspace,
-                                physical_key: None,
-                                pressed,
-                                repeat: false,
-                                modifiers,
-                            });
-                        }
-                        text
-                    }
-                };
-                if !text.is_empty() {
-                    raw_input.events.push(egui::Event::Text(text));
-                }
-            }
+            connect::take_typed(&mut raw_input.events);
         }
     }
 
@@ -512,7 +480,7 @@ impl App {
 
     /// Height of a pane's header (taller with the sidebar tab bar).
     fn header_height(&self) -> f32 {
-        header_height(self.cfg.sidebar())
+        HeaderMetrics::for_config(&self.cfg).height
     }
 
     /// Read PTY events; panes whose shell exited are closed (like Ghostty).
@@ -745,7 +713,7 @@ impl App {
 /// Height of a pane's header (taller with the sidebar tab bar), shared with the connect
 /// screen's card.
 pub(in crate::app) fn header_height(sidebar: bool) -> f32 {
-    if sidebar { MOBILE_HEADER_HEIGHT } else { HEADER_HEIGHT }
+    HeaderMetrics::new(sidebar).height
 }
 
 /// A key press, click, touch or typed text: the user is at the window.

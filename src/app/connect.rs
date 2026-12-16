@@ -587,6 +587,36 @@ fn paste_into(ctx: &egui::Context, id: Id, value: &mut String, text: &str) {
     state.store(ctx, id);
 }
 
+/// What the on-screen keyboard typed or pasted since the last frame, as events for the connect
+/// screen's text fields (called from `raw_input_hook` while the screen shows).
+pub(super) fn take_typed(events: &mut Vec<egui::Event>) {
+    typed_events(crate::platform::typed_text(), events);
+}
+
+/// `typed` as egui events: text as `Text`, its takebacks as Backspace presses, Enter as an
+/// Enter press. The fields take text only, so pasted images are dropped.
+fn typed_events(typed: impl IntoIterator<Item = crate::platform::Typed>, events: &mut Vec<egui::Event>) {
+    use crate::platform::Typed;
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    for typed in typed {
+        let text = match typed {
+            Typed::Paste(text) => text,
+            Typed::Image(_) | Typed::ImageFailed(_) => continue,
+            Typed::Enter => {
+                events.extend([true, false].map(|pressed| key(egui::Key::Enter, pressed)));
+                continue;
+            }
+            Typed::Text { delete, text } => {
+                events.extend(std::iter::repeat_n([true, false], delete).flatten().map(|pressed| key(egui::Key::Backspace, pressed)));
+                text
+            }
+        };
+        if !text.is_empty() {
+            events.push(egui::Event::Text(text));
+        }
+    }
+}
+
 /// `user@host`, `user@host:port`, or `user@[v6addr]:port`.
 fn parse_destination(dest: &str) -> Option<Server> {
     let (user, rest) = dest.trim().split_once('@')?;

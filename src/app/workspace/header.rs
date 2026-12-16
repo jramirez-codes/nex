@@ -21,6 +21,39 @@ use crate::app::workspace::draw::{PaneView, pane_painter};
 const DESKTOP_BUTTON: f32 = 28.0;
 const DESKTOP_INSET: f32 = 4.5;
 
+/// A pane header's sizes: desktop ones, or finger-sized ones with the sidebar tab bar (the
+/// phone layout). The connect screen's card and the handoff use the same header.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct HeaderMetrics {
+    /// The header's height.
+    pub(in crate::app) height: f32,
+    /// A button's side, the distance from one button's center to the next, and how far its
+    /// icon sits inside it.
+    pub(in crate::app) button: f32,
+    pub(in crate::app) step: f32,
+    pub(in crate::app) inset: f32,
+    /// From the header's right edge to the first (rightmost) button's center.
+    pub(in crate::app) first_button: f32,
+    /// The title's text size.
+    pub(in crate::app) font: f32,
+}
+
+impl HeaderMetrics {
+    /// The sizes for the sidebar tab bar (`sidebar`), or the desktop's.
+    pub(in crate::app) fn new(sidebar: bool) -> Self {
+        if sidebar {
+            Self { height: 44.0, button: 36.0, step: 38.0, inset: 7.0, first_button: 26.0, font: 15.0 }
+        } else {
+            Self { height: 34.0, button: DESKTOP_BUTTON, step: 30.0, inset: DESKTOP_INSET, first_button: 22.0, font: 13.5 }
+        }
+    }
+
+    /// The sizes `cfg`'s tab bar calls for.
+    pub(in crate::app) fn for_config(cfg: &crate::config::Config) -> Self {
+        Self::new(cfg.sidebar())
+    }
+}
+
 impl App {
     /// Process glyph, title, and (on the focused or hovered card only, keeping the other
     /// headers clean) close / zoom / split buttons. Clicking the header focuses the pane.
