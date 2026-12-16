@@ -40,7 +40,7 @@ mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
 pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
-pub use request::{RECV_DEFAULT_MS, Request, Response, read_response, write_request};
+pub use request::{BAD_REQUEST, Failure, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, read_response, write_request};
 pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
 pub use status::{BUSY_WINDOW_MS, status, title_mark};
 

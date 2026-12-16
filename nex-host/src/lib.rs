@@ -10,6 +10,8 @@
 //!   subagents.rs  sub-agents an agent runs inside its own process: what the CLIs share
 //!   transcript.rs a sub-agent's transcript as terminal text, followed live (its tab)
 //!   paths.rs      where nex-host keeps its socket and lock (~/.nex/run)
+//!   sys.rs        the raw system calls used in more than one place, each a safe function:
+//!                 terminal size and modes, file lock, signals, process groups
 //!   util.rs       small helpers for both sides: a lock a panicked thread left poisoned, the
 //!                 clock, shell quoting, durations, a file's first line, the home folder
 //!   testing.rs    what the tests share (lib, daemon and end-to-end): waiting, temp folders, messages
@@ -32,12 +34,14 @@
 //! ```
 //!
 //! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript`,
-//! `paths` and `util` are built: that's what nex itself uses.
+//! `paths`, `sys` and `util` are built: that's what nex itself uses.
 
 pub mod clis;
 pub mod paths;
 pub mod proto;
 pub mod subagents;
+#[cfg(unix)]
+pub mod sys;
 #[doc(hidden)]
 pub mod testing;
 pub mod transcript;

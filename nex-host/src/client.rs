@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nex_host::clis::{self, Running};
-use nex_host::proto::{self, RESTARTING, Request, Response, Session};
-use nex_host::{paths, transcript};
+use nex_host::proto::{self, Failure, Message, MessageKind, Payload, Request, Response, Session};
+use nex_host::{paths, sys, transcript};
 
 /// How long to wait between tries at connecting to a daemon that's starting.
 const START_RETRY: Duration = Duration::from_millis(60);
@@ -46,7 +46,7 @@ impl Daemon {
     pub fn judge(r: &Response) -> Daemon {
         match (&r.text, &r.error) {
             (Some(v), _) if r.ok && proto::older(v, &proto::version_line()) => Daemon::Older(v.clone()),
-            (_, Some(e)) if !r.ok && e.starts_with("bad request") => Daemon::Older(OLDER.into()),
+            _ if r.failure() == Some(Failure::BadRequest) => Daemon::Older(OLDER.into()),
             _ => Daemon::Current,
         }
     }
@@ -89,7 +89,7 @@ fn replace(old: &str) {
         return;
     }
     let Some(pid) = pid.filter(|&p| p > 1 && p != std::process::id() as i32) else { return };
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+    sys::kill(pid, libc::SIGTERM);
     if let Some(lock) = paths::lock() {
         wait_for_lock(&lock, RETIRE_WAIT);
     }
@@ -108,7 +108,7 @@ fn wait_for_lock(path: &Path, limit: Duration) {
     let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) else { return };
     let start = Instant::now();
     while start.elapsed() < limit {
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        if sys::try_lock(&f) {
             // Closing the file lets go of it again.
             return;
         }
@@ -119,8 +119,11 @@ fn wait_for_lock(path: &Path, limit: Duration) {
 /// The process at the other end of `s`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peer_pid(s: &UnixStream) -> Option<i32> {
+    // SAFETY: an all-zero `ucred` is a valid value of a plain C struct.
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes at most `len` bytes (one `ucred`) through the pointer, which
+    // points at `cred`; `s` keeps the socket open for the call.
     let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
     (r == 0 && cred.pid > 0).then_some(cred.pid)
 }
@@ -129,6 +132,8 @@ fn peer_pid(s: &UnixStream) -> Option<i32> {
 fn peer_pid(s: &UnixStream) -> Option<i32> {
     let mut pid: libc::pid_t = 0;
     let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: LOCAL_PEERPID writes at most `len` bytes (one `pid_t`) through the pointer,
+    // which points at `pid`; `s` keeps the socket open for the call.
     let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) };
     (r == 0 && pid > 0).then_some(pid)
 }
@@ -164,6 +169,8 @@ fn spawn_daemon() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).current_dir("/");
+    // SAFETY: the closure runs in the forked child before exec, and only calls setsid, which
+    // is async-signal-safe: it allocates nothing and takes no locks.
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -198,6 +205,33 @@ pub fn request(request: &Request, start: bool) -> io::Result<Response> {
     r.into_result()
 }
 
+/// Send `body` (and its fields) as a message of `kind` from `from` to `to`, starting the
+/// daemon if it isn't running. Not typed in while the recipient waits for the user (no
+/// `force`).
+#[allow(dead_code)] // TEMP: part 3 uses it and removes this line
+pub fn send(from: Option<String>, to: impl Into<String>, kind: MessageKind, payload: Payload) -> io::Result<Response> {
+    request(&Request::Send { from, to: to.into(), kind, payload, force: false }, true)
+}
+
+/// Take the next message for `me` (none: the user) that's from `from`, answers `reply_to`
+/// and is of `kind` (each when given), waiting up to `timeout` for one (starting the daemon
+/// if it isn't running). `None` when none came in time.
+#[allow(dead_code)] // TEMP: part 3 uses it and removes this line
+pub fn recv(
+    me: Option<String>,
+    from: Option<String>,
+    reply_to: Option<String>,
+    kind: Option<MessageKind>,
+    timeout: Duration,
+) -> io::Result<Option<Message>> {
+    let timeout_ms = Some(timeout.as_millis() as u64);
+    match request(&Request::Recv { me, from, reply_to, kind, timeout_ms }, true) {
+        Ok(r) => Ok(r.messages.and_then(|m| m.into_iter().next())),
+        Err(e) if e.kind() == ErrorKind::TimedOut => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Agent `id` as the running daemon lists it (exited ones too); none when it isn't
 /// listed or no daemon is running. Doesn't start one.
 pub fn session(id: &str) -> Option<Session> {
@@ -209,7 +243,7 @@ pub fn session(id: &str) -> Option<Session> {
 fn retrying(request: &Request, mut once: impl FnMut() -> io::Result<Response>) -> io::Result<Response> {
     let r = once()?;
     let starts = matches!(request, Request::Launch { .. } | Request::Spawn { .. });
-    if starts && !r.ok && r.error.as_deref().is_some_and(|e| e.contains(RESTARTING)) {
+    if starts && r.failure() == Some(Failure::Restarting) {
         return once();
     }
     Ok(r)
@@ -365,7 +399,11 @@ mod tests {
         let tries = Cell::new(0);
         let r = retrying(&launch, || {
             tries.set(tries.get() + 1);
-            Ok(if tries.get() == 1 { Response::error(RESTARTING) } else { Response { ok: true, id: Some("a1".into()), ..Response::default() } })
+            Ok(if tries.get() == 1 {
+                Response::error(proto::RESTARTING)
+            } else {
+                Response { ok: true, id: Some("a1".into()), ..Response::default() }
+            })
         })
         .unwrap();
         assert_eq!((tries.get(), r.id.as_deref()), (2, Some("a1")));
@@ -374,14 +412,14 @@ mod tests {
         tries.set(0);
         let r = retrying(&launch, || {
             tries.set(tries.get() + 1);
-            Ok(Response::error(RESTARTING))
+            Ok(Response::error(proto::RESTARTING))
         })
         .unwrap();
         assert_eq!((tries.get(), r.ok), (2, false));
         tries.set(0);
         let _ = retrying(&Request::List, || {
             tries.set(tries.get() + 1);
-            Ok(Response::error(RESTARTING))
+            Ok(Response::error(proto::RESTARTING))
         });
         assert_eq!(tries.get(), 1);
     }
