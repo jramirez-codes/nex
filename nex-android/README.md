@@ -33,7 +33,8 @@ and turning it off blurs it again; `background-style = solid` hides it.
 Build on a computer with the Android SDK; you can't build it on the server the phone connects to.
 You need:
 
-- Rust 1.88 or newer, with the Android target:
+- Rust, with the Android target. Run this in the repository folder, so the target goes to the
+  toolchain `rust-toolchain.toml` pins (1.88.0) rather than your default one:
   `rustup target add aarch64-linux-android`
 - The Android SDK, with a platform (API 34) and build-tools installed, plus the NDK (r26 or
   newer). Android Studio's SDK Manager can install all of these. Otherwise use
@@ -49,7 +50,7 @@ You need:
 
 The app installs `nex-host` on the server itself, so it has to carry a build of it for your
 server's kind of machine. Build that first. `build.rs` picks it up, and the APK build warns if
-it's missing:
+it's missing (again run in the repository folder, so the target goes to the pinned toolchain):
 
 ```sh
 rustup target add x86_64-unknown-linux-musl            # an x86_64 server; aarch64-… for ARM

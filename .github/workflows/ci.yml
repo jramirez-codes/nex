@@ -86,7 +86,17 @@ jobs:
 
       # The toolchain rust-toolchain.toml names, with its components.
       - name: Install Rust
-        run: rustup toolchain install
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
 
       - uses: taiki-e/install-action@nextest
 
@@ -157,7 +167,17 @@ jobs:
 
       # The toolchain rust-toolchain.toml names, with its components.
       - name: Install Rust
-        run: rustup toolchain install
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
 
       - uses: Swatinem/rust-cache@v2
 
@@ -183,8 +203,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust
+        shell: bash
         run: |
-          rustup toolchain install
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
           rustup target add aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
       # ring compiles C, so this needs the NDK's clang (preinstalled on the runner). The
@@ -207,8 +236,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust
+        shell: bash
         run: |
-          rustup toolchain install
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
           rustup target add aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
