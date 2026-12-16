@@ -6,6 +6,19 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Android: paste images into a terminal pane, as on desktops. With a screenshot or any image
+  copied (from Photos, Chrome or another app), paste it from Gboard's clipboard suggestion,
+  or press `Ctrl+V` / `Ctrl+Shift+V` on a hardware keyboard: nex reads it off the clipboard on
+  a worker thread, keeping its bytes and format (PNG, JPEG, WebP…), sends it to a new folder
+  under the host's `$TMPDIR` (or `/tmp`) over the app's own connection, and types its path so
+  a program there such as Claude Code can open it. It is named after the source when the app
+  gives a name, else `paste-<time>.<ext>`. An image on the clipboard wins over text, as it
+  does on desktops, toasts show the upload and any failure, and `ssh-upload = false` turns it
+  off. Nothing new runs on the host but `sh`, `mktemp` and `cat`, so any nex-host version
+  works.
+
 ## [0.18.0] - 2026-12-16
 
 ### Added

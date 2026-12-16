@@ -448,6 +448,12 @@ your home server, and nothing else runs on the device.
   `^C`; with Ctrl armed, tap a link to open it in the phone's browser), and feel a light haptic tick on taps, arrows and Ctrl.
 - **Download to the phone.** Long-press a file in Files and pick **Download**; it's
   saved to the phone's Downloads (Android 11 or newer).
+- **Paste a screenshot for Claude Code.** Copy an image (a screenshot, a photo from Photos, an
+  image from Chrome) and paste it into a terminal from the keyboard's clipboard suggestion (or
+  with `Ctrl+V` on a hardware keyboard): nex sends it to a fresh folder under the host's
+  `$TMPDIR` over the app's own connection and types its path, so a program there can open it.
+  An image on the clipboard wins over text there, as on desktops; `ssh-upload = false` turns
+  it off.
 - **Talk to Claude Code.** Hold the keyboard button to use Claude Code's voice mode: the
   phone's microphone is shared with the host while Space is held for you (see
   [Sharing your microphone](#sharing-your-microphone-experimental)).

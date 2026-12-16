@@ -138,4 +138,22 @@ cargo apk run -p nex-android --release
 The same thing runs on a desktop with `nex --remote=you@server`, which is quicker for checking
 the server side.
 
+## What to check on the phone: pasting an image
+
+1. Take a screenshot, open a terminal pane and bring up Gboard. Its clipboard suggestion
+   offers the screenshot: tap it. A toast says "Uploading image to …", then "Uploaded to …",
+   and a path like `/tmp/nex.Ab12Cd/Screenshot_….png` is typed. `file` on it there says PNG,
+   and its size matches the phone's copy.
+2. In Photos, copy a photo (Share → Copy, or the copy button) and paste it the same way: a
+   `.jpg` arrives, named as in Photos.
+3. In Chrome, long-press an image and pick **Copy image**, then paste it: it arrives with its
+   own format (often `.webp` or `.png`).
+4. Copy text and an image together (or copy an image right after text in an app that offers
+   both): the image is uploaded, not the text, as on desktops.
+5. A large image (a 20+ MB photo): the app keeps drawing and taking input while it uploads.
+6. With Claude Code running in the pane, paste a screenshot: Claude Code reads the path.
+7. Against a host with an older nex-host: pasting works the same (nothing new runs there but
+   `sh`, `mktemp` and `cat`).
+8. With `ssh-upload = false` in the config, pasting an image says it's off.
+
 If a step fails, send the `adb logcat` output from around that moment.
