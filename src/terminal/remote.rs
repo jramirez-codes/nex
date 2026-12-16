@@ -3,9 +3,10 @@
 //!
 //! alacritty's event loop wants a PTY: something it can poll, read, write and resize, that
 //! says when its child exits. [`RemotePty`] is one end of a socket pair for that, plus a
-//! second pair whose only byte says "the shell exited". A thread ([`pump`]) holds the other
-//! ends and carries them to the host over `nex-host connect`: the shell's output as it
-//! comes, keys as input frames, resizes as resize frames.
+//! second pair whose only byte says "the shell exited". Threads ([`run_session`] for the
+//! session, plus one for keys and one for resizes) hold the other ends and carry them to the
+//! host over `nex-host connect`: the shell's output as it comes, keys as input frames,
+//! resizes as resize frames.
 //!
 //! The session outlives the connection. When the connection drops (the phone slept, the
 //! network changed), the pump says so in the pane, waits for the host to come back, and
@@ -90,7 +91,7 @@ impl EventedPty for RemotePty {
         let mut code = [0u8; 1];
         match self.exited.read(&mut code) {
             Ok(1) => Some(ChildEvent::Exited(Some(std::process::ExitStatus::from_raw(i32::from(code[0]) << 8)))),
-            // The pump is gone without a word: the shell is as good as ended.
+            // The session thread is gone without a word: the shell is as good as ended.
             Ok(_) => Some(ChildEvent::Exited(None)),
             Err(_) => None,
         }
@@ -103,7 +104,7 @@ impl OnResize for RemotePty {
     }
 }
 
-/// What the pump needs to start or find the session.
+/// What [`run_session`] needs to start or find the session.
 pub struct Start {
     pub host: Arc<RemoteHost>,
     /// The session to attach to; `None` starts a new shell.
@@ -118,7 +119,7 @@ pub struct Start {
     pub rows: u16,
 }
 
-/// The PTY for a new remote pane, and the pump thread behind it. `osc7`, `alert` and `agent`
+/// The PTY for a new remote pane, and the threads behind it. `osc7`, `alert` and `agent`
 /// pick up what the shell reports, as for a local pane.
 pub fn open(start: Start, osc7: Slot, alert: Alert, agent: AgentSlot) -> io::Result<RemotePty> {
     let (io, peer) = UnixStream::pair()?;
@@ -127,51 +128,63 @@ pub fn open(start: Start, osc7: Slot, alert: Alert, agent: AgentSlot) -> io::Res
     exited.set_nonblocking(true)?;
     let reader = ScanReader::new(io.try_clone()?, osc7, alert, agent);
     let (resize, resizes) = mpsc::channel();
-    std::thread::Builder::new().name("remote pane".into()).spawn(move || pump(start, peer, exit_tx, resizes))?;
+    let link = Link { to_host: Arc::default(), size: Arc::new(Mutex::new((start.cols, start.rows))), pane_closed: Arc::default() };
+    // If a later spawn fails, the threads already started end by themselves: the error drops
+    // the pane's socket and the resize sender.
+    spawn_keys(peer.try_clone()?, link.clone())?;
+    spawn_resizes(resizes, link.clone())?;
+    std::thread::Builder::new().name("remote pane".into()).spawn(move || run_session(start, peer, exit_tx, link))?;
     Ok(RemotePty { io, reader, exited, resize })
 }
 
-/// Carry one pane to its session on the host until one of them ends.
-fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiver<(u16, u16)>) {
-    let Start { host, session, keep, command, cwd, cols, rows } = start;
-    let size = Arc::new(Mutex::new((cols, rows)));
-    // Where keys and resizes go: the attached connection's input, while there is one.
-    let to_host: Arc<Mutex<Option<ExecWriter>>> = Arc::default();
-    let pane_closed = Arc::new(AtomicBool::new(false));
+/// What the pane's threads share: the attached connection's input, while there is one; the
+/// pane's last size, for attaching again; and whether the pane has closed.
+#[derive(Clone)]
+struct Link {
+    to_host: Arc<Mutex<Option<ExecWriter>>>,
+    size: Arc<Mutex<(u16, u16)>>,
+    pane_closed: Arc<AtomicBool>,
+}
 
-    // Keys: everything the pane writes, framed, to whichever connection is attached.
-    let keys = {
-        let (mut pane, to_host, closed) = (pane.try_clone(), to_host.clone(), pane_closed.clone());
-        std::thread::Builder::new().name("remote pane keys".into()).spawn(move || {
-            let Ok(pane) = pane.as_mut() else { return };
-            let mut buf = vec![0u8; 16 * 1024];
-            loop {
-                match pane.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if let Some(w) = to_host.locked().as_mut() {
-                            let _ = w.write_all(&proto::frame(proto::FRAME_INPUT, &buf[..n]));
-                        }
+/// Keys: everything the pane writes, framed, to whichever connection is attached. When the
+/// pane is gone, marks it closed and drops the input, which ends the attached connection.
+fn spawn_keys(mut pane: UnixStream, link: Link) -> io::Result<()> {
+    std::thread::Builder::new().name("remote pane keys".into()).spawn(move || {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match pane.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Some(w) = link.to_host.locked().as_mut() {
+                        let _ = w.write_all(&proto::frame(proto::FRAME_INPUT, &buf[..n]));
                     }
                 }
             }
-            // The pane is gone: dropping the input ends the attached connection.
-            closed.store(true, Ordering::Relaxed);
-            to_host.locked().take();
-        })
-    };
-    // Resizes, framed the same way; the last size is kept for attaching again.
-    {
-        let (to_host, size) = (to_host.clone(), size.clone());
-        let _ = std::thread::Builder::new().name("remote pane resize".into()).spawn(move || {
-            for (cols, rows) in resizes {
-                *size.locked() = (cols, rows);
-                if let Some(w) = to_host.locked().as_mut() {
-                    let _ = w.write_all(&proto::resize_frame(cols, rows));
-                }
+        }
+        // The pane is gone: dropping the input ends the attached connection.
+        link.pane_closed.store(true, Ordering::Relaxed);
+        link.to_host.locked().take();
+    })?;
+    Ok(())
+}
+
+/// Resizes, framed the same way; the last size is kept for attaching again.
+fn spawn_resizes(resizes: Receiver<(u16, u16)>, link: Link) -> io::Result<()> {
+    std::thread::Builder::new().name("remote pane resize".into()).spawn(move || {
+        for (cols, rows) in resizes {
+            *link.size.locked() = (cols, rows);
+            if let Some(w) = link.to_host.locked().as_mut() {
+                let _ = w.write_all(&proto::resize_frame(cols, rows));
             }
-        });
-    }
+        }
+    })?;
+    Ok(())
+}
+
+/// Carry one pane to its session on the host until one of them ends.
+fn run_session(start: Start, pane: UnixStream, mut exit_tx: UnixStream, link: Link) {
+    let Start { host, session, keep, command, cwd, .. } = start;
+    let Link { to_host, size, pane_closed } = link;
 
     let mut out = pane;
     let say = |out: &mut UnixStream, line: &str| {
@@ -246,7 +259,6 @@ fn pump(start: Start, pane: UnixStream, mut exit_tx: UnixStream, resizes: Receiv
     {
         let _ = crate::remote::host::kill(crate::remote::host::Reach::Direct(&host), &id);
     }
-    let _ = keys;
 }
 
 /// A line the pane says itself (between the shell's output), set apart quietly: on a line of
@@ -282,7 +294,7 @@ enum Attach {
     Unreachable(String),
 }
 
-/// [`RemoteHost::ask`], with its errors sorted for the pump.
+/// [`RemoteHost::ask`], with its errors sorted for [`run_session`].
 fn request(host: &RemoteHost, request: &Request) -> Result<(Response, crate::remote::ssh::Exec), Attach> {
     host.ask(request).map_err(|e| match e.kind() {
         io::ErrorKind::Other => Attach::Gone(e.to_string()),
