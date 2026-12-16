@@ -11,6 +11,7 @@
 //! unpacked by `sh` on the remote side, whatever the login shell is. The stream is gzipped
 //! (quickly) when the files are mostly ones that shrink, such as text and source code; a
 //! pasted screenshot or other already-compressed files go as they are.
+//! A phone's pasted image goes as plain bytes over nex's own connection ([`upload_bytes`]), with no `tar`.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -129,9 +130,23 @@ pub fn upload(target: &SshTarget, paths: &[PathBuf]) -> Result<Vec<String>, Remo
 /// worker thread.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn upload_bytes(t: &Transport, name: &str, bytes: &[u8]) -> Result<String, RemoteError> {
-    // Placeholder until the upload lands (part 1).
-    let _ = (t, name, bytes);
-    Err("uploading an image isn't built yet".into())
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
+        return Err(format!("not a file name: {name:?}").into());
+    }
+    let out = t.output(&bytes_script(name), Some(bytes))?;
+    remote_file(&out, name)
+}
+
+/// Make a folder for the upload, write stdin to `name` in it, and print the folder's path.
+fn bytes_script(name: &str) -> String {
+    format!(r#"d=$(mktemp -d "${{TMPDIR:-/tmp}}/nex.XXXXXX") && cat > "$d"/{} && printf '%s\n' "$d""#, posix_quote(name))
+}
+
+/// The quoted remote path of `name`, in the folder [`bytes_script`] printed.
+fn remote_file(stdout: &[u8], name: &str) -> Result<String, RemoteError> {
+    let dir = String::from_utf8_lossy(stdout).lines().next_back().map(str::trim).filter(|d| d.starts_with('/')).map(str::to_string);
+    let dir = dir.ok_or("the remote host didn't say where it put the image")?;
+    Ok(posix_quote(&format!("{dir}/{name}")))
 }
 
 /// Save clipboard image bytes to a local temp file, named like a screenshot, to upload.
@@ -227,5 +242,40 @@ mod tests {
         let got = std::fs::read_to_string(Path::new(dir.trim()).join("a b.txt")).unwrap();
         assert_eq!(got, "hello");
         std::fs::remove_dir_all(&src).unwrap();
+    }
+
+    /// The image's remote half, run here with a local `sh`.
+    #[test]
+    fn bytes_script_writes_the_bytes() {
+        let tmp = std::env::temp_dir().join(format!("nex-remote-bytes-test-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let name = "it's a shot.png";
+        let bytes = b"\x00\xff\nimage\n\x00";
+        let mut sh =
+            Command::new("sh").args(["-c", &bytes_script(name)]).env("TMPDIR", &tmp).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = sh.wait_with_output().unwrap();
+        assert!(out.status.success());
+        remote_file(&out.stdout, name).unwrap();
+        let dir = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(std::fs::read(Path::new(dir.trim()).join(name)).unwrap(), bytes);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn remote_file_needs_a_folder() {
+        assert!(remote_file(b"", "x y.png").is_err());
+        assert!(remote_file(b"oops\n", "x y.png").is_err());
+        assert_eq!(remote_file(b"/tmp/nex.ab\n", "x y.png").unwrap(), posix_quote("/tmp/nex.ab/x y.png"));
+    }
+
+    #[test]
+    fn refuses_names_that_arent_file_names() {
+        let argv = ["ssh".to_string(), "nowhere.invalid".to_string()];
+        let t = Transport::Ssh(SshTarget::from_argv(&argv).unwrap());
+        for name in ["", ".", "..", "a/b", "a\0b"] {
+            let err = upload_bytes(&t, name, b"x").unwrap_err();
+            assert!(matches!(&err, RemoteError::Other(m) if m.starts_with("not a file name")), "{err:?}");
+        }
     }
 }
