@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "nex"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "alacritty_terminal",
  "block2 0.6.2",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "nex-android"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "nex",
  "winit",
@@ -2723,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "nex-host"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "nex-ios"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "nex",
 ]
