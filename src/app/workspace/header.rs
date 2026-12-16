@@ -2,7 +2,7 @@
 //! The header is also the handle for dragging its pane. The label and title painters are
 //! shared with closing panes' ghosts and the connect screen's handoff.
 
-use egui::{Color32, CursorIcon, Id, Painter, PointerButton, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{Color32, CursorIcon, Id, Painter, PointerButton, Pos2, Rect, Response, Sense, Ui, Vec2};
 
 use crate::pane::Axis;
 use crate::ui::theme::{ERROR, HOVER, Theme};
@@ -58,22 +58,38 @@ impl App {
     /// Process glyph, title, and (on the focused or hovered card only, keeping the other
     /// headers clean) close / zoom / split buttons. Clicking the header focuses the pane.
     pub(super) fn pane_header(&mut self, ui: &Ui, header: Rect, pane: &PaneView, theme: &Theme) {
+        let m = HeaderMetrics::for_config(&self.cfg);
         // Clipped to the card, which may still be growing out of a split.
         let painter = &pane_painter(ui, pane).with_clip_rect(pane.card);
-        let id = pane.id;
-        let zoomed = self.cur_tab().is_some_and(|t| t.zoomed);
         let show_buttons = !pane.lifted && (pane.focused || ui.rect_contains_pointer(pane.card));
+        let handle = self.header_drag_handle(ui, header, pane);
+        let cy = header.center().y + 1.0;
+        let title_color = theme.text.gamma_multiply(0.85).lerp_to_gamma(theme.text_bright, pane.focus);
 
-        // The header is the handle for dragging the pane: onto another pane, or to the tabs
-        // (see `pane_drag`). It is registered before the buttons, so they stay on top and
-        // keep their clicks. A tab's only pane can still be dragged to another tab.
+        // Buttons, laid out right to left: 28px buttons like the tab bar's +, with smaller (~12px)
+        // glyphs so the header stays quiet. Mobile mode makes them finger-sized.
+        let bx = header.right() - m.first_button;
+        let bx = self.header_buttons(ui, painter, pane, theme, &m, cy, bx, show_buttons);
+        let bx = self.header_mic_button(ui, painter, pane, theme, &m, cy, bx, show_buttons);
+
+        self.header_title_text(ui, painter, header, pane, &handle, title_color, bx - 4.0, m.font);
+        if pressed_in(ui, header) {
+            self.pending.push(Action::FocusPane(pane.id));
+        }
+    }
+
+    /// The header is the handle for dragging the pane: onto another pane, or to the tabs
+    /// (see `pane_drag`). It is registered before the buttons, so they stay on top and
+    /// keep their clicks. A tab's only pane can still be dragged to another tab.
+    fn header_drag_handle(&mut self, ui: &Ui, header: Rect, pane: &PaneView) -> Response {
+        let id = pane.id;
         let handle = ui.interact(header, Id::new(("pane-drag", id)), Sense::click_and_drag());
         if pane.multi || (self.tabs.len() > 1 && !self.home_active) {
             if handle.hovered() && !handle.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
             // A finger holding the header to read its title doesn't pick the pane up as it
-            // slides (see below).
+            // slides (see `header_title_text`).
             if handle.drag_started_by(PointerButton::Primary)
                 && !self.title_scroll.held(id)
                 && let Some(at) = ui.input(|i| i.pointer.press_origin()).or(handle.interact_pointer_pos())
@@ -81,14 +97,25 @@ impl App {
                 self.start_pane_drag(id, at, pane.target);
             }
         }
+        handle
+    }
 
-        let cy = header.center().y + 1.0;
-        let title_color = theme.text.gamma_multiply(0.85).lerp_to_gamma(theme.text_bright, pane.focus);
-
-        // Buttons, laid out right to left: 28px buttons like the tab bar's +, with smaller (~12px)
-        // glyphs so the header stays quiet. Mobile mode makes them finger-sized.
-        let (size, step, inset) = if self.cfg.sidebar() { (36.0, 38.0, 7.0) } else { (DESKTOP_BUTTON, 30.0, DESKTOP_INSET) };
-        let mut bx = header.right() - if self.cfg.sidebar() { 26.0 } else { 22.0 };
+    /// The close (or pin) / zoom / split buttons, right to left from `bx`. Returns where the
+    /// next button would go.
+    #[allow(clippy::too_many_arguments)]
+    fn header_buttons(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        pane: &PaneView,
+        theme: &Theme,
+        m: &HeaderMetrics,
+        cy: f32,
+        mut bx: f32,
+        show_buttons: bool,
+    ) -> f32 {
+        let id = pane.id;
+        let zoomed = self.cur_tab().is_some_and(|t| t.zoomed);
         let pinned = self.is_sticky(id);
         // Holding Shift turns the × into a pin: the pane follows the user to every tab. On
         // the pinned pane that slot is the pin (click to unpin, back to the ×), and Shift
@@ -127,13 +154,13 @@ impl App {
                     None => label.to_string(),
                 };
                 let tip = tip.as_str();
-                let r = Rect::from_center_size(Pos2::new(bx, cy), Vec2::splat(size));
-                bx -= step;
+                let r = Rect::from_center_size(Pos2::new(bx, cy), Vec2::splat(m.button));
+                bx -= m.step;
                 // Keyed by slot, so the × turning into a pin keeps its hover.
                 // The pin stands out a little: it's a state, not just a button.
                 let normal = if i == 0 && pinned && !shift { theme.text_bright.gamma_multiply(0.85) } else { theme.text_dim };
                 if IconButton::new(r, Id::new(("pane-btn", id, i)), normal, theme.text_bright)
-                    .icon_rect(r.shrink(inset))
+                    .icon_rect(r.shrink(m.inset))
                     .hover(HoverShape::Rounded(8), HOVER)
                     .tooltip(tip)
                     .show(ui, painter, draw)
@@ -145,7 +172,24 @@ impl App {
                 }
             }
         }
+        bx
+    }
 
+    /// The mic button at `bx`, when there is one to show. Returns where the next button
+    /// would go.
+    #[allow(clippy::too_many_arguments)]
+    fn header_mic_button(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        pane: &PaneView,
+        theme: &Theme,
+        m: &HeaderMetrics,
+        cy: f32,
+        mut bx: f32,
+        show_buttons: bool,
+    ) -> f32 {
+        let id = pane.id;
         // The mic button, for a pane running ssh: on hover like the others, but always while
         // the mic is shared, so it's never on without showing it.
         if let Some(mic) = self.mic_state(id).filter(|&m| show_buttons || m != MicState::Off) {
@@ -164,10 +208,10 @@ impl App {
                 MicState::Shared => (theme.text_bright, theme.text_bright),
                 MicState::Off => (theme.text_dim, theme.text_bright),
             };
-            let r = Rect::from_center_size(Pos2::new(bx, cy), Vec2::splat(size));
-            bx -= step;
+            let r = Rect::from_center_size(Pos2::new(bx, cy), Vec2::splat(m.button));
+            bx -= m.step;
             if IconButton::new(r, Id::new(("pane-mic", id)), normal, hover)
-                .icon_rect(r.shrink(inset))
+                .icon_rect(r.shrink(m.inset))
                 .hover(HoverShape::Rounded(8), HOVER)
                 .tooltip(&tip)
                 .show(ui, painter, |p: &Painter, r: Rect, c: Color32| icons::icon_mic(p, r, c, mic != MicState::Off))
@@ -175,8 +219,24 @@ impl App {
                 self.pending.push(Action::ToggleMic(id));
             }
         }
+        bx
+    }
 
-        let font = if self.cfg.sidebar() { 15.0 } else { 13.5 };
+    /// The process glyph and the title, faded out before `right`: rolling over when an
+    /// agent's title changes, or scrolled while `handle` is held.
+    #[allow(clippy::too_many_arguments)]
+    fn header_title_text(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        header: Rect,
+        pane: &PaneView,
+        handle: &Response,
+        title_color: Color32,
+        right: f32,
+        font: f32,
+    ) {
+        let id = pane.id;
         // Borrowed from the pane, so read here, once the buttons are done changing things.
         let mut rolls = std::mem::take(&mut self.title_rolls);
         let mut scroll = std::mem::take(&mut self.title_scroll);
@@ -199,10 +259,9 @@ impl App {
         // held still (`ui::hold`; once held, the header doesn't drag the pane, above), or the
         // secondary button held on desktop. One that fits ignores the hold.
         let now = ui.input(|i| i.time);
-        let right = bx - 4.0;
         let overflow = || header_title_width(painter, text, title_color, font) - (right - title_left(header));
         let secondary = handle.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_down(PointerButton::Secondary));
-        if (crate::ui::hold::held_still(&handle) || handle.long_touched() || secondary) && !scroll.held(id) && overflow() > 0.5 {
+        if (crate::ui::hold::held_still(handle) || handle.long_touched() || secondary) && !scroll.held(id) && overflow() > 0.5 {
             scroll.hold(id, now);
         }
         if !ui.input(|i| i.pointer.any_down()) {
@@ -222,22 +281,19 @@ impl App {
         // The connect handoff draws the same label on its card as it lands here: a copy it
         // keeps, made only while it plays.
         if self.handoff.is_some() && self.focused_card.as_ref().is_some_and(|f| pane.focused && f.rect == pane.target) {
-            let label = HeaderLabel {
-                process: process.to_string(),
-                title: title.into_owned(),
-                color: title_color,
-                right_inset: header.right() - (bx - 4.0),
-                font,
-            };
-            if let Some(f) = self.focused_card.as_mut() {
-                f.label = Some(label);
-            }
-        }
-        if pressed_in(ui, header) {
-            self.pending.push(Action::FocusPane(id));
+            let (process, title) = (process.to_string(), title.into_owned());
+            self.capture_handoff_label(header, process, title, title_color, right, font);
         }
         self.title_rolls = rolls;
         self.title_scroll = scroll;
+    }
+
+    /// Keeps a copy of the header's label on the focused card, for the connect handoff.
+    fn capture_handoff_label(&mut self, header: Rect, process: String, title: String, color: Color32, right: f32, font: f32) {
+        let label = HeaderLabel { process, title, color, right_inset: header.right() - right, font };
+        if let Some(f) = self.focused_card.as_mut() {
+            f.label = Some(label);
+        }
     }
 }
 
@@ -303,5 +359,24 @@ fn header_title_rolling(painter: &Painter, header: Rect, frame: RollFrame<'_>, c
             let at = Pos2::new(left + x, y + layer.dy);
             paint::faded_text(painter, at, layer.text, font.clone(), color.gamma_multiply(layer.alpha), max, 24.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, TabBar};
+
+    #[test]
+    fn metrics_follow_the_tab_bar() {
+        let mut cfg = Config::default();
+        assert_eq!(HeaderMetrics::for_config(&cfg), HeaderMetrics::new(false));
+        assert_eq!(HeaderMetrics::for_config(&cfg).height, 34.0);
+        cfg.tab_bar = TabBar::Sidebar;
+        let m = HeaderMetrics::for_config(&cfg);
+        assert_eq!(m, HeaderMetrics::new(true));
+        assert_eq!((m.height, m.button), (44.0, 36.0));
+        assert_eq!(crate::app::header_height(true), 44.0);
+        assert_eq!(crate::app::header_height(false), 34.0);
     }
 }
