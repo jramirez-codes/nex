@@ -2,8 +2,8 @@
 
 use std::f32::consts::{PI, TAU};
 
-use egui::epaint::{PathShape, PathStroke, Shadow};
 use egui::{Color32, Id, Key, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui_glass::{Material, fallback};
 
 use crate::app::App;
 use crate::app::chrome::keyboard_button::gesture::{SPRING_TIME, unit};
@@ -50,7 +50,9 @@ impl App {
         // The joystick's track, opening out from under the button.
         if track > 0.0 {
             let radius = SIZE / 2.0 + (TRACK - SIZE) / 2.0 * track;
-            glass(&p, center, radius, Glass { fill: fill_color(0.0).gamma_multiply(0.55), rim: Color32::from_white_alpha(26), shadow: 0.5 }, track);
+            let fill = fill_color(0.0).gamma_multiply(0.55);
+            let plain = Glass { fill, tint: Color32::TRANSPARENT, rim: Color32::from_white_alpha(26), shadow: 0.5 };
+            glass(&p, center, radius, plain, track);
             let active = kb.press.as_ref().and_then(|p| p.stick.as_ref()).and_then(|s| s.dir);
             let tick = if anim { (1.0 - (now - kb.tick_at) as f32 / 0.12).clamp(0.0, 1.0) } else { 0.0 };
             for dir in [Key::ArrowUp, Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft] {
@@ -71,10 +73,13 @@ impl App {
         let swell = if anim { 1.0 + 0.05 * talk * (0.5 + 0.5 * (TAU * (now / 1.1) as f32).sin()) } else { 1.0 };
         let radius = SIZE / 2.0 * (1.0 - 0.08 * press) * pulse * swell;
         let c = center + knob;
-        let tint = theme.blue.gamma_multiply(0.5);
-        let fill = Color32::lerp(Color32::lerp(fill_color(press), tint, armed), theme.red.gamma_multiply(0.8), talk);
+        // The plain button's color (`from`) turning blue when armed and red while talking.
+        let colored = |from: Color32| Color32::lerp(Color32::lerp(from, theme.blue.gamma_multiply(0.5), armed), theme.red.gamma_multiply(0.8), talk);
+        let fill = colored(fill_color(press));
+        // Real glass stays clear until then.
+        let tint = colored(Color32::TRANSPARENT);
         let rim = Color32::lerp(Color32::lerp(Color32::from_white_alpha(34), theme.blue.gamma_multiply(0.85), armed), theme.red, talk);
-        glass(&p, c, radius, Glass { fill, rim, shadow: 1.0 }, 1.0);
+        glass(&p, c, radius, Glass { fill, tint, rim, shadow: 1.0 }, 1.0);
 
         // Armed: a hairline ring that breathes while it waits for the key.
         if armed > 0.0 {
@@ -117,29 +122,28 @@ fn fill_color(press: f32) -> Color32 {
 }
 
 struct Glass {
+    /// The flat disc's fill.
     fill: Color32,
+    /// The color of the real glass; transparent is clear.
+    tint: Color32,
     rim: Color32,
     /// How much of the drop shadow to draw (0 to 1).
     shadow: f32,
 }
 
-/// A round glass shape, like [`glass_pill`](crate::ui::paint::glass_pill) for a circle: soft
-/// shadow, translucent fill, hairline rim and a bright arc along the top edge, all faded by
-/// `alpha`.
+/// A round glass shape, like [`glass_pill`](crate::ui::paint::glass_pill) for a circle, faded
+/// by `alpha`: Liquid Glass tinted with `g.tint` (with `g.rim` drawn on it unless it is the
+/// plain rim), or without it the flat [`fallback::circle`].
 fn glass(p: &Painter, c: Pos2, radius: f32, g: Glass, alpha: f32) {
-    let r = Rect::from_center_size(c, Vec2::splat(radius * 2.0));
-    let shadow = Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha((120.0 * g.shadow * alpha) as u8) };
-    p.add(shadow.as_shape(r, radius.min(255.0) as u8));
-    p.circle_filled(c, radius, g.fill.gamma_multiply(alpha));
-    p.circle_stroke(c, radius - 0.5, Stroke::new(1.0_f32, g.rim.gamma_multiply(alpha)));
-    // The top highlight: an arc over the upper third, just inside the rim.
-    let arc: Vec<Pos2> = (0..=24)
-        .map(|i| {
-            let a = PI * (1.25 + 0.5 * i as f32 / 24.0);
-            c + Vec2::angled(a) * (radius - 1.5)
-        })
-        .collect();
-    p.add(Shape::Path(PathShape::line(arc, PathStroke::new(1.0, Color32::from_white_alpha((50.0 * alpha) as u8)))));
+    if !egui_glass::is_active(p.ctx()) {
+        p.add(fallback::circle(c, radius, g.fill, g.rim, g.shadow, alpha));
+        return;
+    }
+    let mat = Material { shadow: Material::REGULAR.shadow * g.shadow, opacity: alpha, ..Material::REGULAR }.tinted(g.tint);
+    egui_glass::paint(p, Rect::from_center_size(c, Vec2::splat(radius * 2.0)), radius, &mat);
+    if g.rim != fallback::default_rim() {
+        p.circle_stroke(c, radius - 0.5, Stroke::new(1.0_f32, g.rim.gamma_multiply(alpha)));
+    }
 }
 
 /// A small chevron at `at` pointing along `dir`, `k` long on each arm.

@@ -28,6 +28,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Decorations(cfg.window_decorations));
         }
         glide::set_animations(ctx, cfg.animations);
+        egui_glass::set_enabled(ctx, cfg.glass);
         for (_, t) in self.panes.terminals_mut() {
             t.apply_config(cfg);
         }

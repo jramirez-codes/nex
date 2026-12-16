@@ -8,6 +8,12 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- Liquid Glass: the tab pill, toasts, the sidebar pill, the keyboard button and the dialogs of
+  the Files pane and of alerts are now glass that bends and blurs what is behind it, with
+  colour fringes and a bright rim. It is drawn by the new `egui-glass` crate, a port of
+  [rust-glass](https://github.com/MasterKPG/rust-glass)'s shader, on Android too. The new
+  `glass` setting (default `true`) turns it off; iOS keeps the flat look.
+
 - The Files pane downloads files from an ssh host on desktops too, as it already did on
   Android: right-click a file there (or open its Properties) and pick **Download** to save it
   in your Downloads folder (on Linux the one `XDG_DOWNLOAD_DIR` names in `user-dirs.dirs`,

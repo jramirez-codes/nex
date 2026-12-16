@@ -172,6 +172,7 @@ impl App {
         // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
         #[cfg(not(target_os = "ios"))]
         egui_glass::install(ctx, cc.gl.clone());
+        egui_glass::set_enabled(ctx, cfg.glass);
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
         let repaint = ctx.clone();

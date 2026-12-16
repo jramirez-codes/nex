@@ -101,6 +101,9 @@ pub struct Config {
     pub tab_attention_color: Option<Color32>,
 
     pub background_opacity: f32,
+    /// Liquid Glass behind the tab pill, toasts, the keyboard button and dialogs; off draws them
+    /// flat.
+    pub glass: bool,
     pub unfocused_split_opacity: f32,
     pub window_padding: f32,
     pub window_decorations: bool,
@@ -183,6 +186,7 @@ impl Default for Config {
             ],
 
             background_opacity: 0.90,
+            glass: true,
             unfocused_split_opacity: 0.90,
             window_padding: 10.0,
             window_decorations: crate::platform::WINDOW.decorations,
@@ -297,6 +301,7 @@ impl Config {
                 self.palette[idx] = color(col.trim())?;
             }
             "background-opacity" => self.background_opacity = float(value)?.clamp(0.0, 1.0),
+            "glass" => self.glass = boolean(value)?,
             "unfocused-split-opacity" => self.unfocused_split_opacity = float(value)?.clamp(0.15, 1.0),
             "window-padding" | "window-padding-x" => self.window_padding = float(value)?.max(0.0),
             "window-decorations" => self.window_decorations = boolean(value)?,
@@ -470,6 +475,15 @@ mod tests {
         cfg.apply("explorer-view", "list").unwrap();
         assert_eq!(cfg.explorer_view, View::List);
         assert!(cfg.apply("explorer-view", "icons").is_err());
+    }
+
+    #[test]
+    fn glass_is_on_unless_turned_off() {
+        let mut cfg = Config::default();
+        assert!(cfg.glass);
+        cfg.apply("glass", "false").unwrap();
+        assert!(!cfg.glass);
+        assert!(cfg.apply("glass", "maybe").is_err());
     }
 
     #[test]
