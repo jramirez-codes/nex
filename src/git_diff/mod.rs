@@ -25,6 +25,8 @@ use egui::{Key, Modifiers};
 use crate::jobs::{Job, Sender};
 use crate::pane::PaneId;
 use crate::remote::exec::Transport;
+use crate::ui::nav::NavKey;
+use crate::ui::scroll::ScrollView;
 
 use crate::git_diff::git::backend::GitBackend;
 use crate::git_diff::git::diff::FileDiff;
@@ -89,43 +91,6 @@ impl Sel {
     }
 }
 
-/// A scroll position that eases toward its target (keyboard jumps), or follows it at once
-/// (the wheel, which egui already smooths).
-#[derive(Clone, Copy, Debug, Default)]
-struct Scroll {
-    pos: f32,
-    target: f32,
-}
-
-impl Scroll {
-    fn set(&mut self, v: f32) {
-        self.pos = v;
-        self.target = v;
-    }
-
-    fn by(&mut self, d: f32) {
-        self.set(self.target + d);
-    }
-
-    fn clamp(&mut self, max: f32) {
-        let max = max.max(0.0);
-        self.pos = self.pos.clamp(0.0, max);
-        self.target = self.target.clamp(0.0, max);
-    }
-
-    /// Move toward the target; true while still moving.
-    fn step(&mut self, ctx: &egui::Context) -> bool {
-        if (self.target - self.pos).abs() < 0.5 || !crate::ui::glide::animations(ctx) {
-            self.pos = self.target;
-            return false;
-        }
-        let dt = ctx.input(|i| i.stable_dt).min(0.05);
-        self.pos += (self.target - self.pos) * (dt * 16.0).min(1.0);
-        ctx.request_repaint();
-        true
-    }
-}
-
 pub struct GitDiff {
     /// The folder whose repository is shown (the followed pane's working directory).
     pub dir: PathBuf,
@@ -153,8 +118,8 @@ pub struct GitDiff {
     /// Collapsed list sections: staged, unstaged.
     collapsed: [bool; 2],
     focus: Column,
-    list_scroll: f32,
-    diff_scroll: Scroll,
+    list_scroll: ScrollView,
+    diff_scroll: ScrollView,
     diff_scroll_x: f32,
     /// Scroll the selected row into view on the next frame.
     reveal: bool,
@@ -189,8 +154,8 @@ impl GitDiff {
             filter: Filter::All,
             collapsed: [false; 2],
             focus: Column::List,
-            list_scroll: 0.0,
-            diff_scroll: Scroll::default(),
+            list_scroll: ScrollView::default(),
+            diff_scroll: ScrollView::default(),
             diff_scroll_x: 0.0,
             reveal: false,
             show_detail: false,
@@ -372,7 +337,7 @@ impl GitDiff {
         if new_repo {
             self.selected = None;
             self.diff = None;
-            self.list_scroll = 0.0;
+            self.list_scroll.set(0.0);
             self.show_detail = false;
         }
         let files = self.visible_files();
@@ -440,7 +405,7 @@ impl GitDiff {
             return;
         }
         self.filter = filter;
-        self.list_scroll = 0.0;
+        self.list_scroll.set(0.0);
         let files = self.visible_files();
         if !self.selected.as_ref().is_some_and(|s| files.contains(s)) {
             self.selected = None;
@@ -480,7 +445,7 @@ impl GitDiff {
         let tops = &self.view.hunk_tops;
         let next = if forward { tops.iter().copied().find(|&t| t > at + 1.0) } else { tops.iter().rev().copied().find(|&t| t < at - 1.0) };
         if let Some(t) = next.or(if forward { None } else { Some(0.0) }) {
-            self.diff_scroll.target = t;
+            self.diff_scroll.ease_to(t);
             self.focus = Column::Diff;
         }
     }
@@ -499,17 +464,48 @@ impl GitDiff {
         let line = self.view.line_height.max(1.0);
         let page = (self.view.diff_view_height - line * 2.0).max(line);
         let narrow = self.view.narrow;
+        if let Some(nav) = NavKey::from(key, mods) {
+            match nav {
+                NavKey::Down if self.focus == Column::List => self.step_selection(1),
+                NavKey::Up if self.focus == Column::List => self.step_selection(-1),
+                NavKey::Down => self.diff_scroll.ease_to(self.diff_scroll.target + line * 3.0),
+                NavKey::Up => self.diff_scroll.ease_to(self.diff_scroll.target - line * 3.0),
+                NavKey::PageDown => self.diff_scroll.ease_to(self.diff_scroll.target + page),
+                NavKey::PageUp => self.diff_scroll.ease_to(self.diff_scroll.target - page),
+                NavKey::Home => self.diff_scroll.ease_to(0.0),
+                NavKey::End => self.diff_scroll.ease_to(f32::MAX),
+                NavKey::Right => {
+                    if self.focus == Column::Diff {
+                        self.diff_scroll_x += 40.0;
+                    }
+                    self.focus = Column::Diff;
+                    self.show_detail = true;
+                }
+                NavKey::Left => {
+                    if self.focus == Column::Diff && self.diff_scroll_x > 0.0 {
+                        self.diff_scroll_x = (self.diff_scroll_x - 40.0).max(0.0);
+                    } else {
+                        self.focus = Column::List;
+                        self.show_detail = false;
+                    }
+                }
+                NavKey::Activate if narrow && !self.show_detail => {
+                    self.show_detail = true;
+                    self.focus = Column::Diff;
+                }
+                NavKey::Activate => self.reveal_selected(),
+                NavKey::Back if narrow && self.show_detail => {
+                    self.show_detail = false;
+                    self.focus = Column::List;
+                }
+                NavKey::Back => return false,
+            }
+            return true;
+        }
         match key {
-            Key::ArrowDown | Key::J if self.focus == Column::List => self.step_selection(1),
-            Key::ArrowUp | Key::K if self.focus == Column::List => self.step_selection(-1),
-            Key::ArrowDown | Key::J => self.diff_scroll.target += line * 3.0,
-            Key::ArrowUp | Key::K => self.diff_scroll.target -= line * 3.0,
-            Key::PageDown | Key::Space => self.diff_scroll.target += page,
-            Key::PageUp => self.diff_scroll.target -= page,
-            Key::Home => self.diff_scroll.target = 0.0,
-            Key::End => self.diff_scroll.target = f32::MAX,
-            Key::G if mods.shift => self.diff_scroll.target = f32::MAX,
-            Key::G => self.diff_scroll.target = 0.0,
+            Key::Space => self.diff_scroll.ease_to(self.diff_scroll.target + page),
+            Key::G if mods.shift => self.diff_scroll.ease_to(f32::MAX),
+            Key::G => self.diff_scroll.ease_to(0.0),
             Key::N if mods.shift => self.jump_hunk(false),
             Key::N => self.jump_hunk(true),
             Key::P => self.jump_hunk(false),
@@ -523,30 +519,7 @@ impl GitDiff {
                     self.show_detail = self.focus == Column::Diff;
                 }
             }
-            Key::ArrowRight | Key::L => {
-                if self.focus == Column::Diff {
-                    self.diff_scroll_x += 40.0;
-                }
-                self.focus = Column::Diff;
-                self.show_detail = true;
-            }
-            Key::ArrowLeft | Key::H => {
-                if self.focus == Column::Diff && self.diff_scroll_x > 0.0 {
-                    self.diff_scroll_x = (self.diff_scroll_x - 40.0).max(0.0);
-                } else {
-                    self.focus = Column::List;
-                    self.show_detail = false;
-                }
-            }
-            Key::Enter if narrow && !self.show_detail => {
-                self.show_detail = true;
-                self.focus = Column::Diff;
-            }
-            Key::Escape if narrow && self.show_detail => {
-                self.show_detail = false;
-                self.focus = Column::List;
-            }
-            Key::Enter | Key::O => self.reveal_selected(),
+            Key::O => self.reveal_selected(),
             _ => return false,
         }
         true

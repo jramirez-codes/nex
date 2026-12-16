@@ -17,13 +17,13 @@ use crate::git_diff::view::{
 use crate::git_diff::{Column, GitDiff, Sel};
 use crate::ui::file_icons::{file_glyph, paint_glyph};
 use crate::ui::theme::{HAIRLINE, HOVER, Theme, white_alpha};
-use crate::ui::widgets::{HoverShape, IconButton, ScrollSpan, overlay_scrollbar};
+use crate::ui::widgets::{HoverShape, IconButton};
 use crate::ui::{icons, paint};
 
 impl GitDiff {
     /// The selected file's header and diff.
     pub(super) fn diff_column(&mut self, f: &Frame, p: &Painter, area: Rect, snap: &Snapshot, back: bool) {
-        let c = f.c;
+        let c = f.theme;
         let ui = f.ui;
         let ctx = ui.ctx().clone();
         let Some(file) = self.selected.as_ref().and_then(|s| crate::git_diff::find(snap, s)).cloned() else {
@@ -123,7 +123,7 @@ impl GitDiff {
     /// Hunk cards, only the visible lines laid out.
     /// `key` identifies the diff, to remember its widest line; `diff_gen` to keep its lines.
     fn diff_body(&mut self, f: &Frame, p: &Painter, view: Rect, d: &FileDiff, key: usize, diff_gen: u64) {
-        let c = f.c;
+        let c = f.theme;
         let ui = f.ui;
         let fade = self.view.fade.value(ui.ctx(), 1.0);
         let mut p = p.with_clip_rect(view.intersect(f.clip));
@@ -159,10 +159,7 @@ impl GitDiff {
                 c.text_dim,
             );
         }
-        let span = ScrollSpan { offset: self.diff_scroll.pos, content: l.content_h, view: view.height() };
-        if let Some(to) = overlay_scrollbar(ui, &p, view, f.id("diff-bar"), span, &mut self.view.diff_active) {
-            self.diff_scroll.set(to);
-        }
+        self.diff_scroll.scrollbar(ui, &p, view, f.id("diff-bar"), l.content_h);
     }
 
     /// Measure the diff, place its hunk cards and apply this frame's scrolling (the wheel,
@@ -173,8 +170,8 @@ impl GitDiff {
         let code = mono(size);
         let small = mono((size - 1.5).max(7.0));
         let line_h = (size * 1.6).round();
-        let char_w = p.layout_no_wrap("0".into(), code.clone(), f.c.text).size().x;
-        let num_w = p.layout_no_wrap("0".into(), small.clone(), f.c.text).size().x;
+        let char_w = p.layout_no_wrap("0".into(), code.clone(), f.theme.text).size().x;
+        let num_w = p.layout_no_wrap("0".into(), small.clone(), f.theme.text).size().x;
         self.view.line_height = line_h;
         self.view.diff_view_height = view.height();
 
@@ -212,29 +209,15 @@ impl GitDiff {
         self.view.hunk_tops.clear();
         self.view.hunk_tops.extend(l.tops.iter().map(|t| t - HUNK_GAP));
 
-        // Scrolling: the wheel, keys (eased), the scrollbar.
-        let hovered = ui.rect_contains_pointer(view);
-        if hovered && !ui.input(|i| i.modifiers.command) {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            if d != Vec2::ZERO {
-                self.diff_scroll.by(-d.y);
-                self.diff_scroll_x -= d.x;
-                self.view.diff_active = ui.input(|i| i.time);
+        // Scrolling: sideways with the wheel here; the rest is the ScrollView's.
+        if ui.rect_contains_pointer(view) && !ui.input(|i| i.modifiers.command) {
+            let dx = ui.input(|i| i.smooth_scroll_delta.x);
+            if dx != 0.0 {
+                self.diff_scroll_x -= dx;
+                self.diff_scroll.active_at = ui.input(|i| i.time);
             }
         }
-        let pan = self.view.diff_pan.delta(ui, view);
-        if pan != 0.0 {
-            self.diff_scroll.by(pan);
-            self.view.diff_active = ui.input(|i| i.time);
-        }
-        let max = (l.content_h - view.height()).max(0.0);
-        if self.diff_scroll.target < 0.0 || self.diff_scroll.target > max {
-            self.view.diff_pan.stop();
-        }
-        self.diff_scroll.clamp(max);
-        if self.diff_scroll.step(ui.ctx()) {
-            self.view.diff_active = ui.input(|i| i.time);
-        }
+        self.diff_scroll.update(ui, view, l.content_h, None);
         let widest = match self.view.widest {
             Some((k, w)) if k == key => w,
             _ => {

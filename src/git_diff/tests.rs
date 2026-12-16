@@ -4,8 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use egui::{Key, Modifiers};
+
 use crate::git_diff::git::diff::{FileDiff, LineKind, load_diff, parse_diff};
-use crate::git_diff::git::status::{Change, Status, load_status};
+use crate::git_diff::git::status::{Change, FileChange, Snapshot, Status, load_status};
 use crate::git_diff::syntax::Token;
 
 /// A fresh repository in the temp folder, with one commit of `a.txt`.
@@ -227,4 +229,57 @@ fn big_diffs_show_first_and_color_in_chunks() {
     }
     assert!(saw_partial, "the diff showed before it was fully colored");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pane on a folder of its own, for keys: nothing has to load.
+fn pane() -> super::GitDiff {
+    super::GitDiff::new(&egui::Context::default(), std::env::temp_dir())
+}
+
+#[test]
+fn keys_scroll_the_diff_and_move_the_list() {
+    let mut g = pane();
+    g.focus = super::Column::Diff;
+    let step = g.view.line_height * 3.0;
+    for (n, key) in [Key::ArrowDown, Key::J].into_iter().enumerate() {
+        assert!(g.key(key, Modifiers::NONE));
+        assert_eq!(g.diff_scroll.target, step * (n + 1) as f32);
+    }
+    assert!(g.key(Key::End, Modifiers::NONE));
+    assert_eq!(g.diff_scroll.target, f32::MAX);
+    assert!(g.key(Key::Home, Modifiers::NONE));
+    assert_eq!(g.diff_scroll.target, 0.0);
+    for mods in [Modifiers::CTRL, Modifiers::ALT] {
+        for key in [Key::ArrowDown, Key::J, Key::End] {
+            assert!(!g.key(key, mods));
+        }
+    }
+    assert_eq!(g.diff_scroll.target, 0.0);
+
+    // On the list the same keys pick files.
+    let file = |path: &str| FileChange { path: path.into(), orig: None, change: Change::Modified, staged: false, counts: None };
+    let files = vec![file("a.txt"), file("b.txt")];
+    let snap = Snapshot { root: std::env::temp_dir(), branch: "main".into(), ahead: 0, behind: 0, staged: Vec::new(), unstaged: files };
+    g.set_status(Status::Ready(snap));
+    g.focus = super::Column::List;
+    let path = |g: &super::GitDiff| g.selected.as_ref().map(|s| s.path.clone());
+    assert_eq!(path(&g).as_deref(), Some("a.txt"));
+    assert!(g.key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(path(&g).as_deref(), Some("b.txt"));
+    assert!(g.key(Key::K, Modifiers::NONE));
+    assert_eq!(path(&g).as_deref(), Some("a.txt"));
+    assert_eq!(g.diff_scroll.target, 0.0);
+}
+
+#[test]
+fn escape_goes_back_only_on_a_narrow_screen() {
+    let mut g = pane();
+    g.view.narrow = true;
+    g.show_detail = true;
+    assert!(g.key(Key::Escape, Modifiers::NONE));
+    assert!(!g.show_detail);
+    g.view.narrow = false;
+    g.show_detail = true;
+    assert!(!g.key(Key::Escape, Modifiers::NONE));
+    assert!(g.show_detail);
 }
