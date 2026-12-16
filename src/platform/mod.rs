@@ -13,6 +13,10 @@
 //!   downloads.rs  the Downloads folder on desktops (XDG user dirs on Linux), for the explorer's downloads
 //!   no_dnd.rs     drag-and-drop stub for OSes where winit already handles it
 //!   no_watch.rs   folder-watching stub (explorers re-read their folder every few seconds)
+//!   phone.rs      stubs shared by Android and iOS: the thin client's missing local processes,
+//!                 apps and window
+//!   desktop.rs    stubs shared by Linux, macOS and Windows: no soft keyboard, haptics, mic
+//!                 prompt or system bars
 //!   winit_app.rs  eframe's winit app on nex's own event loop, noting paste keys
 //!   bundled.rs    the `nex-host` builds compiled into the phone apps ([`bundled_nex_host`])
 //!   autospace.rs  the space typed after a glided (swiped) word (`AutoSpace`, Android)
@@ -73,6 +77,8 @@
 //! | `MIC_PERMISSION_HINT` | where to allow microphone access, after the OS refused it |
 //! | `mic_allowed()` / `ask_mic()` | whether nex may record from the microphone, and asking the user (phones; desktops ask when the mic opens) |
 //! | `prepare_mic()` | get the OS ready to record, just before the mic opens (iOS: the audio session; [`MicRefused`]) |
+//! | `set_backdrop(ctx, frame, on)` / `backdrop_blurred(ctx)` | blurring what is behind the window, and whether it is |
+//! | `downloads_dir()` | where the explorer saves a file downloaded from an ssh host: the user's Downloads on desktops (`downloads.rs`), the phone's on Android (`android/downloads.rs`), none on iOS |
 //! | `app_icon()` | the window icon, where the OS takes it from the window |
 //! | `set_window_title(..)` / `align_window_buttons(..)` | the window title; centering native title-bar buttons (macOS) |
 //!
@@ -85,9 +91,13 @@
 //! | `bundled_nex_host(triple)` | the `nex-host` build compiled into the app (phones; `None` elsewhere), from `bundled.rs` |
 //! | `save_image(bytes, prefix, ext)` | image bytes saved to a fresh temp folder as `<prefix>-<local time>.<ext>`, to upload (`pasted_image.rs`) |
 //! | `gl_context(cc)` | eframe's GL context for `egui_glass::install` (none on iOS: wgpu) |
-//! | `downloads_dir()` | where the explorer saves a file downloaded from an ssh host: the user's Downloads on desktops (`downloads.rs`), the phone's on Android (`android/downloads.rs`), none on iOS |
+//!
+//! The `const _` pins below enforce the backend table: a backend that lacks an item, or changes
+//! its signature, fails to compile on its own target.
 
-use std::path::PathBuf;
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[cfg(unix)]
 mod unix;
@@ -101,8 +111,12 @@ mod no_watch;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod downloads;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod phone;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub use downloads::downloads_dir;
+mod desktop;
 
 mod winit_app;
 pub use winit_app::{WinitApp, vsync};
@@ -155,6 +169,85 @@ compile_error!("nex has no platform backend for this OS yet: add one under src/p
 
 pub use backend::*;
 
+// The backend contract: every item of the table above, with its signature. A backend that
+// lacks one, or changes its type, fails to compile on its own target.
+const _: ShortcutStyle = backend::SHORTCUTS;
+const _: WindowDefaults = backend::WINDOW;
+const _: bool = backend::SOFT_KEYBOARD;
+const _: bool = backend::SYSTEM_BACK;
+const _: bool = backend::LOCAL_SHELLS;
+const _: bool = backend::REMOTE_PANES;
+const _: bool = backend::LOGIN_SHELL;
+const _: bool = backend::SMALL_SCREEN;
+const _: &[&str] = backend::FALLBACK_FAMILIES;
+const _: fn(u32) -> ProcInfo = backend::proc_info;
+const _: fn(u32) -> Option<u32> = backend::foreground_job;
+const _: fn(u32) -> Option<String> = backend::process_start;
+const _: fn() -> Option<[f32; 4]> = backend::content_rect_px;
+const _: fn() -> Vec<Typed> = backend::typed_text;
+const _: fn(&egui::Context) = backend::sync_soft_keyboard;
+const _: fn() -> Option<bool> = backend::soft_keyboard_visible;
+const _: fn(Haptic) = backend::haptic;
+const _: fn() -> Option<String> = backend::clipboard_text;
+const _: fn(&egui::Context) = backend::mirror_copies;
+const _: fn() -> Option<ClipboardFiles> = backend::clipboard_files;
+const _: fn() -> bool = backend::clipboard_has_image;
+const _: fn() -> Result<Option<PastedImage>, String> = backend::clipboard_image;
+const _: fn(Option<alacritty_terminal::tty::Shell>, Option<PathBuf>, std::collections::HashMap<String, String>) -> alacritty_terminal::tty::Options =
+    backend::pty_options;
+const _: fn(&alacritty_terminal::tty::Pty) -> u32 = backend::pty_pid;
+const _: fn() -> Vec<(String, String)> = backend::shell_env;
+const _: fn() -> bool = backend::opened_from_desktop;
+const _: fn(&std::ffi::OsStr) = backend::open_uri;
+const _: fn(&str, &str) = backend::notify;
+const _: fn(&[String]) -> Result<(), String> = backend::file_manager_service;
+const _: fn(&Path) -> Vec<AppChoice> = backend::apps_for;
+const _: fn(&AppChoice, &Path) = backend::open_with;
+const _: fn(&Path) -> Option<String> = backend::mime_type;
+const _: fn(&Metadata) -> Option<u32> = backend::file_mode;
+const _: fn(&Metadata) -> bool = backend::is_executable;
+const _: fn(&Metadata) -> Option<(String, String)> = backend::owner_names;
+const _: fn(SystemTime) -> Option<String> = backend::format_local_time;
+const _: fn() -> Option<PathBuf> = backend::config_dir;
+const _: fn() -> Option<PathBuf> = backend::state_dir;
+const _: fn() -> Option<PathBuf> = backend::home_dir;
+const _: fn() -> String = backend::hostname;
+const _: fn(&Path) -> std::io::Result<()> = backend::create_private_dir;
+const _: fn() -> std::fs::OpenOptions = backend::private_file_options;
+const _: fn(&Path) -> Result<backend::FileLock, LockFailed> = backend::lock_file;
+const _: fn(&Path, &Path) -> std::io::Result<()> = backend::symlink;
+const _: fn(&Path) -> String = backend::shell_quote;
+const _: fn(Family<'_>, Weight, bool) -> Option<FontFace> = backend::find_font;
+const _: fn() -> Vec<String> = backend::nerd_mono_families;
+const _: fn(&eframe::CreationContext<'_>) -> Option<backend::Dnd> = backend::Dnd::new;
+const _: fn() = backend::Dnd::note_paste_key;
+const _: fn(&mut backend::Dnd, &[PathBuf], egui::Pos2, Option<DragImage>) -> bool = backend::Dnd::start_drag;
+const _: fn(&backend::Dnd) = backend::Dnd::focus_window;
+const _: fn(&backend::Dnd) -> bool = backend::Dnd::drop_moves;
+const _: fn(&Path) -> Option<backend::DirWatch> = backend::DirWatch::new;
+const _: fn() = backend::tune_allocator;
+const _: fn() = backend::trim_heap;
+const _: &str = backend::MIC_PERMISSION_HINT;
+const _: fn() -> bool = backend::mic_allowed;
+const _: fn() = backend::ask_mic;
+const _: fn() -> Result<(), MicRefused> = backend::prepare_mic;
+const _: fn() -> Option<egui::IconData> = backend::app_icon;
+const _: fn(&egui::Context, &eframe::Frame, &str, Option<f32>) = backend::set_window_title;
+const _: fn(&eframe::Frame, f32) = backend::align_window_buttons;
+const _: fn(&egui::Context, &eframe::Frame, bool) = backend::set_backdrop;
+const _: fn(&egui::Context) -> bool = backend::backdrop_blurred;
+const _: fn() -> Option<PathBuf> = backend::downloads_dir;
+
+/// The backend items that can't be fn pointers: generic ones, and `Dnd::clipboard_files`,
+/// which takes `&mut self` on Linux and `&self` elsewhere. `Dnd::prepare` is left unpinned:
+/// each backend bounds its argument differently.
+#[allow(dead_code)] // never called: it only has to compile
+fn generic_contract(dnd: &mut backend::Dnd, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    backend::on_dir_change(|| {});
+    dnd.feed(ctx, raw, || false);
+    let _: Option<ClipboardFiles> = dnd.clipboard_files();
+}
+
 /// eframe's GL context, for Liquid Glass (`egui_glass::install`); none on iOS, where eframe
 /// draws with wgpu.
 #[cfg(not(target_os = "ios"))]
@@ -200,12 +293,6 @@ pub fn scan_pty(
     Ok(pty)
 }
 
-/// Desktop windows have no system bars or on-screen keyboard drawn over them.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn content_rect_px() -> Option<[f32; 4]> {
-    None
-}
-
 /// Text the on-screen keyboard sent outside of key events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
@@ -241,54 +328,6 @@ pub enum Haptic {
     Release,
 }
 
-/// Only the phones have an on-screen keyboard that types outside of key events.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn typed_text() -> Vec<Typed> {
-    Vec::new()
-}
-
-/// Only Android reads images off the clipboard this way (desktops read them with
-/// [`ClipboardFiles`]).
-#[cfg(not(target_os = "android"))]
-pub fn clipboard_has_image() -> bool {
-    false
-}
-
-/// See [`clipboard_has_image`].
-#[cfg(not(target_os = "android"))]
-pub fn clipboard_image() -> Result<Option<PastedImage>, String> {
-    Ok(None)
-}
-
-/// Desktops have no haptics to play.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn haptic(_kind: Haptic) {}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn sync_soft_keyboard(_ctx: &egui::Context) {}
-
-/// Whether the on-screen keyboard is up, as far as the system has said.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn soft_keyboard_visible() -> Option<bool> {
-    None
-}
-
-/// The iPhone app doesn't download files to the device yet: its Files pane only works on the
-/// host.
-#[cfg(target_os = "ios")]
-pub fn downloads_dir() -> Option<PathBuf> {
-    None
-}
-
-/// Desktops ask for the microphone themselves when it's opened, or don't ask at all.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn mic_allowed() -> bool {
-    true
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn ask_mic() {}
-
 /// Why the OS couldn't be made ready to record ([`prepare_mic`]).
 #[derive(Debug)]
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -296,12 +335,6 @@ pub enum MicRefused {
     /// The user said no (or turned it off in Settings).
     Denied,
     Failed(String),
-}
-
-/// Elsewhere opening the mic is all it takes.
-#[cfg(not(target_os = "ios"))]
-pub fn prepare_mic() -> Result<(), MicRefused> {
-    Ok(())
 }
 
 /// Why [`lock_file`] didn't take its lock.

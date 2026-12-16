@@ -8,6 +8,10 @@ mod proc;
 
 use std::path::{Path, PathBuf};
 
+pub use super::desktop::{
+    LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text, content_rect_px,
+    downloads_dir, haptic, mic_allowed, mirror_copies, prepare_mic, soft_keyboard_visible, sync_soft_keyboard, typed_text,
+};
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
@@ -16,23 +20,11 @@ pub use proc::{foreground_job, proc_info, process_start};
 use super::{ShortcutStyle, WindowDefaults};
 pub use backdrop::{backdrop_blurred, set_backdrop};
 
-/// Panes run shells on this machine.
-pub const LOCAL_SHELLS: bool = true;
-
 /// No unix socket pair or POSIX shell for `nex-host` panes, the explorer or diffs on a host.
 pub const REMOTE_PANES: bool = false;
 
 /// Terminals start the shell as it is, not as a login shell.
 pub const LOGIN_SHELL: bool = false;
-
-/// A desktop screen: settings default to their full forms.
-pub const SMALL_SCREEN: bool = false;
-
-/// A physical keyboard.
-pub const SOFT_KEYBOARD: bool = false;
-
-/// No system Back key: a keyboard's Browser Back key does nothing.
-pub const SYSTEM_BACK: bool = false;
 
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
@@ -203,12 +195,3 @@ pub fn pty_pid(pty: &alacritty_terminal::tty::Pty) -> u32 {
 
 /// Where to let nex use the microphone, after the OS refused it.
 pub const MIC_PERMISSION_HINT: &str = "Allow it in Settings → Privacy & security → Microphone, then share again.";
-
-/// egui reads and writes the system clipboard itself here (Ctrl+V reaches text fields), so
-/// nex never needs to.
-pub fn clipboard_text() -> Option<String> {
-    None
-}
-
-/// egui already puts what nex copies on the system clipboard.
-pub fn mirror_copies(_ctx: &egui::Context) {}

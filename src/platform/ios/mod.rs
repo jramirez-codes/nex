@@ -15,11 +15,16 @@ mod keyboard;
 mod mic;
 mod screen;
 
-use std::path::Path;
+use std::path::PathBuf;
 
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
+pub use super::phone::{
+    LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
+    file_manager_service, foreground_job, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start, set_window_title, shell_env,
+    trim_heap, tune_allocator,
+};
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
     private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
@@ -31,7 +36,7 @@ pub use keyboard::{sync_soft_keyboard, typed_text};
 pub use mic::{ask_mic, mic_allowed, prepare_mic};
 pub use screen::{content_rect_px, soft_keyboard_visible};
 
-use super::{ProcInfo, ShortcutStyle, WindowDefaults};
+use super::WindowDefaults;
 
 /// iOS apps can't show the home-screen wallpaper: nothing to blur.
 pub fn set_backdrop(_ctx: &egui::Context, _frame: &eframe::Frame, _on: bool) {}
@@ -41,26 +46,8 @@ pub fn backdrop_blurred(_ctx: &egui::Context) -> bool {
     false
 }
 
-/// No shells on the phone: panes are ssh sessions to a host.
-pub const LOCAL_SHELLS: bool = false;
-
-/// Panes on a `nex-host` session on an ssh host, and the explorer and diffs following a pane
-/// there (a unix socket pair and POSIX shell).
-pub const REMOTE_PANES: bool = true;
-
-/// Terminals start the shell as it is, not as a login shell.
-pub const LOGIN_SHELL: bool = false;
-
-/// A phone's screen: settings default to their compact forms.
-pub const SMALL_SCREEN: bool = true;
-
-/// The on-screen keyboard: nex asks for it while a terminal has focus.
-pub const SOFT_KEYBOARD: bool = true;
-
 /// No system Back key: a keyboard's Browser Back key does nothing.
 pub const SYSTEM_BACK: bool = false;
-
-pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
 /// Full screen, as on Android: no decorations or window buttons, and title-bar tabs that swipe.
 pub const WINDOW: WindowDefaults = WindowDefaults {
@@ -100,66 +87,20 @@ pub fn ios_setup() {
     }
 }
 
-/// The window keeps eframe's default icon; the home-screen icon comes from the app bundle.
-pub fn app_icon() -> Option<egui::IconData> {
-    None
+/// Only Android reads images off the clipboard this way (desktops read them with
+/// [`ClipboardFiles`](super::ClipboardFiles)).
+pub fn clipboard_has_image() -> bool {
+    false
 }
 
-/// No window buttons to align (macOS only).
-pub fn align_window_buttons(_frame: &eframe::Frame, _height: f32) {}
-
-/// iOS shows the app's name, not a window title.
-pub fn set_window_title(_ctx: &egui::Context, _frame: &eframe::Frame, _title: &str, _buttons_height: Option<f32>) {}
-
-/// Started from the home screen, always.
-pub fn opened_from_desktop() -> bool {
-    true
+/// See [`clipboard_has_image`].
+pub fn clipboard_image() -> Result<Option<super::PastedImage>, String> {
+    Ok(None)
 }
 
-/// No local shells, so nothing to pass them.
-pub fn shell_env() -> Vec<(String, String)> {
-    Vec::new()
-}
-
-/// There are no local processes to look at.
-pub fn proc_info(_pid: u32) -> ProcInfo {
-    ProcInfo::default()
-}
-
-pub fn foreground_job(_pid: u32) -> Option<u32> {
-    None
-}
-
-pub fn process_start(_pid: u32) -> Option<String> {
-    None
-}
-
-/// Files and images on the clipboard aren't read here (text goes through [`clipboard_text`]).
-pub fn clipboard_files() -> Option<super::ClipboardFiles> {
-    None
-}
-
-/// iOS's allocator needs no tuning.
-pub fn tune_allocator() {}
-pub fn trim_heap() {}
-
-/// Showing files for other apps over D-Bus is Linux-only (see `platform/linux/file_manager/`).
-pub fn file_manager_service(_window_args: &[String]) -> Result<(), String> {
-    Err("--file-manager-service is only available on Linux".into())
-}
-
-/// System notifications aren't sent on iOS yet (they need UNUserNotificationCenter and the
-/// user's permission).
-pub fn notify(_title: &str, _body: &str) {}
-
-/// Files live on the ssh host, so there are no local apps to open them with.
-pub fn apps_for(_path: &Path) -> Vec<super::AppChoice> {
-    Vec::new()
-}
-
-pub fn open_with(_app: &super::AppChoice, _path: &Path) {}
-
-pub fn mime_type(_path: &Path) -> Option<String> {
+/// The iPhone app doesn't download files to the device yet: its Files pane only works on the
+/// host.
+pub fn downloads_dir() -> Option<PathBuf> {
     None
 }
 
