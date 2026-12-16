@@ -169,6 +169,9 @@ impl App {
         ctx.set_visuals(egui::Visuals::dark());
         fonts::install(ctx, &cfg);
         crate::ui::glide::set_animations(ctx, cfg.animations);
+        // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
+        #[cfg(not(target_os = "ios"))]
+        egui_glass::install(ctx, cc.gl.clone());
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
         let repaint = ctx.clone();

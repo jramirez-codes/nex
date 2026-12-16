@@ -1,0 +1,171 @@
+//! Apple-style "Liquid Glass" for egui: glass that bends, blurs and tints what is behind it,
+//! with dispersion at its edge, a specular rim and a soft shadow. The optics are ported from
+//! rust-glass (<https://github.com/MasterKPG/rust-glass>, MIT OR Apache-2.0).
+//!
+//! Call [`install`] once with the app's GL context, then [`paint`] glass behind your content,
+//! or wrap a frame's content in [`show`]. Without a GL renderer (iOS's wgpu, tests, GLES 2,
+//! [`set_enabled`] off) the same calls draw a flat [`fallback`].
+//!
+//! - `material.rs`: [`Material`], its presets and its shader uniforms.
+//! - `geometry.rs`: pure geometry the renderer uses (regions, squircles, blur levels).
+//! - `fallback.rs`: the flat look.
+//! - `gl/`: the egui_glow renderer and its GLSL shaders (feature `glow`).
+
+pub mod fallback;
+pub mod geometry;
+mod material;
+
+#[cfg(feature = "glow")]
+mod gl;
+
+#[cfg(feature = "glow")]
+use std::sync::{Arc, Mutex};
+
+use egui::{Color32, Context, Frame, Id, InnerResponse, Painter, Rect, Shape, Ui};
+
+pub use material::Material;
+
+/// How much work the renderer does per glass element. Chosen by [`install`]: `Mobile` on
+/// OpenGL ES, `Desktop` on desktop OpenGL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    /// Half-resolution capture, 3 blur levels, single-tap dispersion, and one capture shared
+    /// by glass close together.
+    Mobile,
+    /// Full-resolution capture and 5 blur levels.
+    Desktop,
+}
+
+impl Quality {
+    /// How many times the capture is halved into the blur chain (the chain has one more
+    /// level: the capture itself).
+    pub const fn blur_levels(self) -> u32 {
+        match self {
+            Quality::Mobile => 3,
+            Quality::Desktop => 5,
+        }
+    }
+
+    /// The capture's resolution against the framebuffer.
+    pub const fn capture_scale(self) -> f32 {
+        match self {
+            Quality::Mobile => 0.5,
+            Quality::Desktop => 1.0,
+        }
+    }
+}
+
+/// The renderer as kept in the context's data.
+#[cfg(feature = "glow")]
+#[derive(Clone)]
+struct Installed(Arc<Mutex<gl::Renderer>>);
+
+fn renderer_id() -> Id {
+    Id::new("egui_glass::renderer")
+}
+
+fn enabled_id() -> Id {
+    Id::new("egui_glass::enabled")
+}
+
+/// Builds the glass renderer for `gl` and keeps it in `ctx`'s data. With no GL context, or
+/// one too old for it (GLES 2), or shaders that fail to compile, it keeps nothing and glass
+/// draws the [`fallback`].
+#[cfg(feature = "glow")]
+pub fn install(ctx: &Context, gl: Option<Arc<glow::Context>>) {
+    let Some(gl) = gl else { return };
+    if let Some(renderer) = gl::Renderer::new(&gl) {
+        ctx.data_mut(|d| d.insert_temp(renderer_id(), Installed(Arc::new(Mutex::new(renderer)))));
+    }
+}
+
+/// Turns real glass on or off (on by default). Off, glass draws the [`fallback`].
+pub fn set_enabled(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(enabled_id(), on));
+}
+
+/// Whether glass is turned on (see [`set_enabled`]); it draws only if [`is_active`] too.
+pub fn is_enabled(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(enabled_id())).unwrap_or(true)
+}
+
+#[cfg(feature = "glow")]
+fn renderer(ctx: &Context) -> Option<Installed> {
+    if !is_enabled(ctx) {
+        return None;
+    }
+    let installed: Installed = ctx.data(|d| d.get_temp(renderer_id()))?;
+    let broken = installed.0.lock().map_or(true, |r| r.is_broken());
+    (!broken).then_some(installed)
+}
+
+/// Whether real glass draws: a renderer is installed and working, and glass is enabled.
+/// Otherwise [`paint`] and [`show`] draw the [`fallback`].
+pub fn is_active(ctx: &Context) -> bool {
+    #[cfg(feature = "glow")]
+    {
+        renderer(ctx).is_some()
+    }
+    #[cfg(not(feature = "glow"))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
+/// The quality the installed renderer runs at; `None` when glass isn't active.
+pub fn quality(ctx: &Context) -> Option<Quality> {
+    #[cfg(feature = "glow")]
+    {
+        renderer(ctx).and_then(|r| r.0.lock().ok().map(|r| r.quality()))
+    }
+    #[cfg(not(feature = "glow"))]
+    {
+        let _ = ctx;
+        None
+    }
+}
+
+/// Paints glass at `rect` with corners of `radius` points. Paint the content on it after.
+pub fn paint(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
+    painter.add(shape(painter, rect, radius, mat));
+}
+
+/// The shape [`paint`] adds: the glass's paint callback, or the [`fallback`] shapes.
+pub fn shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material) -> Shape {
+    #[cfg(feature = "glow")]
+    if let Some(installed) = renderer(painter.ctx()) {
+        // A callback is drawn as it is, so the painter's fade goes into the material.
+        let mut mat = *mat;
+        mat.opacity *= painter.opacity();
+        if mat.opacity <= 0.0 {
+            return Shape::Noop;
+        }
+        let pass = painter.ctx().cumulative_pass_nr();
+        if let Ok(mut r) = installed.0.lock() {
+            r.plan(pass, rect, &mat);
+        }
+        let renderer = installed.0;
+        let callback = egui_glow::CallbackFn::new(move |info, p| {
+            if let Ok(mut r) = renderer.lock() {
+                r.paint(&info, p, pass, rect, radius, &mat);
+            }
+        });
+        return Shape::Callback(egui::PaintCallback { rect: geometry::draw_rect(rect, &mat), callback: Arc::new(callback) });
+    }
+    fallback::shapes(rect, radius, mat)
+}
+
+/// Shows `add` in `frame` on glass of `mat`, its corners the frame's. The frame's fill and
+/// shadow give way to the glass; its stroke and margins stay. Without real glass (see
+/// [`is_active`]) the frame shows as it is.
+pub fn show<R>(ui: &mut Ui, frame: Frame, mat: &Material, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    if !is_active(ui.ctx()) {
+        return frame.show(ui, add);
+    }
+    let behind = ui.painter().add(Shape::Noop);
+    let inner = frame.fill(Color32::TRANSPARENT).shadow(egui::Shadow::NONE).show(ui, add);
+    let glass = shape(ui.painter(), inner.response.rect, frame.corner_radius.average(), mat);
+    ui.painter().set(behind, glass);
+    inner
+}

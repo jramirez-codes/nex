@@ -50,6 +50,9 @@ two-face = { version = "0.5.2", default-features = false, features = ["syntect-f
 # Per-OS dependencies, used only by src/platform/<os>/ (and eframe, picked per OS).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 eframe = "0.33.3"
+# Liquid Glass behind the tab pill, toasts, the keyboard button and dialogs, drawn with
+# egui_glow (see egui-glass/).
+egui-glass = { path = "egui-glass" }
 
 # The Android app (see nex-android/): NativeActivity, so the APK needs no Java. eframe's
 # accesskit can't be built with NativeActivity, so its default features are spelled out.
@@ -59,6 +62,7 @@ winit = { workspace = true, features = ["android-native-activity"] }
 # The system clipboard, through ClipboardManager (see src/platform/android/clipboard.rs).
 jni = "0.21"
 ndk-context = "0.1"
+egui-glass = { path = "egui-glass" }
 
 # The iPhone app (see nex-ios/): eframe's OpenGL backend has no iOS support, so it draws
 # with wgpu (Metal) there.
@@ -66,6 +70,8 @@ ndk-context = "0.1"
 eframe = { version = "0.33.3", default-features = false, features = ["wgpu", "default_fonts"] }
 # Only for its default features, which give wgpu its Metal backend (eframe's are off).
 egui-wgpu = "0.33.3"
+# No GL here: glass draws its flat fallback.
+egui-glass = { path = "egui-glass", default-features = false }
 objc2 = { workspace = true }
 # The safe area and keyboard (platform/ios/screen.rs), the clipboard, haptics and links.
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSNotification", "NSValue", "NSGeometry", "NSDictionary", "block2", "NSOperation", "NSURL"] }
@@ -100,8 +106,9 @@ raw-window-handle = "0.6"
 # `nex-host`, the helper nex installs on ssh hosts to keep agents running after their pane
 # closes (see nex-host/README.md).
 # `nex-android` and `nex-ios` build the phone apps around this crate (see their README.md).
+# `egui-glass` is nex's Liquid Glass for egui (see egui-glass/README.md).
 [workspace]
-members = ["nex-host", "nex-android", "nex-ios"]
+members = ["nex-host", "nex-android", "nex-ios", "egui-glass"]
 # `cargo build` / `cargo test` at the root: nex and nex-host. `--workspace` adds the rest.
 default-members = [".", "nex-host"]
 
