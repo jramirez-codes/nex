@@ -12,6 +12,7 @@ use egui::{Color32, FontId, Id, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
 use crate::agents::model::{AgentKind, Status, tile_phase};
 use crate::agents::notify;
 use crate::pane::PaneId;
+use crate::ui::backdrop::Backdrop;
 use crate::ui::glide::Glide;
 use crate::ui::theme::{HOVER, HOVER_STRONG, Theme, white_alpha};
 use crate::ui::widgets::{HoverShape, IconButton};
@@ -236,7 +237,7 @@ impl App {
                 if f.content > 0.0 {
                     let mut p = painter.clone();
                     p.multiply_opacity(f.content);
-                    icons::app_tile(&p, d.icon, &g.process, g.mark.as_deref(), None);
+                    icons::app_glyph(&p, d.icon, &g.process, g.mark.as_deref(), None);
                     let color = if d.active { theme.text_bright } else { theme.text_dim };
                     let right = if self.chrome.strip.scroll.on { d.rect.right() - 10.0 } else { d.close.left() - 2.0 };
                     let width = right - d.text_left;
@@ -297,15 +298,28 @@ impl App {
         let mut slots = self.tab_track(ui, track, Vec2::new(width, TAB_HEIGHT), n, false);
         slots.origin.x -= offset;
         slots.gaps = gaps;
+        // The capsule's round ends cut into the clip's corners, but text (half its height)
+        // stays inside them all but the last pixel or two.
         slots.clip = Some(track.shrink(1.0));
         slots
     }
 
-    /// Paints `track` (holding `visible` slots of `size`) and advances the pill toward the
-    /// active tab, or the Files label.
+    /// Paints the window's surface (the panes' material) as a track at `track`: see
+    /// [`paint::tab_track`].
+    pub(in crate::app) fn paint_track(&self, ui: &Ui, track: Rect) {
+        let backdrop = Backdrop::get(ui.ctx());
+        let glass = backdrop.wallpaper.then(|| paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, 1.0));
+        paint::tab_track(ui.painter(), track, glass.as_ref(), Theme::from_config(&self.cfg).card);
+    }
+
+    /// Lays out `track` (holding `visible` slots of `size`) and advances the pill toward the
+    /// active tab, or the Files label. The title bar's track is painted here; the sidebar
+    /// (`vertical`) paints one strip around its Files tile and the track itself.
     pub(in crate::app) fn tab_track(&mut self, ui: &Ui, track: Rect, size: Vec2, visible: usize, vertical: bool) -> TabSlots {
         let ctx = ui.ctx().clone();
-        paint::tab_track(ui.painter(), track);
+        if !vertical {
+            self.paint_track(ui, track);
+        }
         let shown = visible.min(self.tabs.len());
         let target = if self.home_active { Some(-1.0) } else { (self.active < shown).then_some(self.active as f32) };
         // While the active tab closes, the pill's path is the close animation's: be at the
@@ -517,7 +531,7 @@ impl App {
             cards.iter().any(|c| c.2.is_some())
         } else {
             let (process, mark, phase) = tile;
-            icons::app_tile(painter, icon, process, mark, phase);
+            icons::app_glyph(painter, icon, process, mark, phase);
             phase.is_some()
         };
         if moving {

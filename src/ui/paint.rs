@@ -22,21 +22,27 @@ pub(super) fn top_radius(r: u8) -> CornerRadius {
     CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
 }
 
-/// The recessed track that holds the tabs (like an iOS segmented control).
-pub fn tab_track(p: &Painter, r: Rect) {
-    // Over a sharp wallpaper the track is darker, so the tab titles stay readable on it.
-    let b = Backdrop::get(p.ctx());
-    let fill = if b.wallpaper && !b.blurred { SHARP_TRACK_FILL } else { Color32::from_black_alpha(70) };
-    p.rect_filled(r, 11, fill);
-    p.rect_stroke(r, 11, Stroke::new(1.0_f32, Color32::from_white_alpha(12)), StrokeKind::Inside);
-    // Inner shadow along the top edge sells the "recessed" look.
-    p.line_segment(
-        [Pos2::new(r.left() + 10.0, r.top() + 1.5), Pos2::new(r.right() - 10.0, r.top() + 1.5)],
-        Stroke::new(1.0_f32, Color32::from_black_alpha(60)),
-    );
+/// The track that holds the tabs (the title bar's capsule, the sidebar's strip): a piece of
+/// the window's one surface, the panes'. Over the wallpaper it is pane glass of `glass` (see
+/// [`pane_material`]); on a solid background a flat card of `fill`, as the panes are. Its
+/// ends are round.
+pub fn tab_track(p: &Painter, r: Rect, glass: Option<&Material>, fill: Color32) {
+    let radius = (r.width().min(r.height()) / 2.0).round().clamp(0.0, 255.0) as u8;
+    match glass {
+        Some(mat) => pane_glass(p, r, radius, mat, None),
+        None => card(p, r, radius, fill, 0.0, None),
+    }
 }
 
-/// A raised glass pill: Liquid Glass where [`egui_glass`] can draw it, else its flat fallback
+/// The selected item on a [`tab_track`] (the active tab, the sidebar's selection): a clear,
+/// lighter glass lens ([`Material::SELECTED`]) the track bends under; without real glass the
+/// flat fallback pill.
+pub fn selection_lens(p: &Painter, r: Rect, radius: u8) {
+    let mat = if egui_glass::is_active(p.ctx()) { Material::SELECTED } else { Material::REGULAR };
+    egui_glass::paint(p, r, radius as f32, &mat);
+}
+
+/// A raised glass pill (toasts): Liquid Glass where [`egui_glass`] can draw it, else its flat fallback
 /// (a translucent pill with a soft shadow, a hairline border and a highlight along the top
 /// edge). The fallback gets clear glass: a tint would become its fill.
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
@@ -53,9 +59,6 @@ pub fn pill_material(backdrop: Backdrop) -> Material {
 
 /// [`pill_material`]'s tint over a sharp wallpaper.
 const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
-
-/// [`tab_track`]'s fill over a sharp wallpaper.
-const SHARP_TRACK_FILL: Color32 = Color32::from_black_alpha(170);
 
 /// The glass of a pane over the wallpaper. `bg` is the config's `background` color,
 /// `opacity` its `background-opacity` (0..1), `blurred` whether the OS blurs the wallpaper,

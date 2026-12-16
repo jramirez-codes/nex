@@ -117,7 +117,7 @@ impl App {
                 Some(clip) if slots.pill.is_some_and(|p| p < 0.0) => ui.painter().with_clip_rect(clip.union(label_r)),
                 _ => tabs_ui.painter().clone(),
             };
-            paint::glass_pill(&painter, r, radius.round() as u8);
+            paint::selection_lens(&painter, r, radius.round() as u8);
         }
         self.workspace_label(ui, label_r, theme);
         self.tab_strip(tabs_ui, &slots, theme);

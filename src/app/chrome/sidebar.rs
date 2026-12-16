@@ -58,10 +58,12 @@ impl App {
             Pos2::new(cx - TILE.x / 2.0 - TRACK_PAD, top),
             Vec2::new(TILE.x + 2.0 * TRACK_PAD, TILE.y * visible as f32 + 2.0 * TRACK_PAD),
         );
+        // One strip of the window's surface holds the Files tile and the tabs.
+        self.paint_track(ui, Rect::from_min_max(Pos2::new(track.left(), files.top() - TRACK_PAD), track.max));
         let slots = self.tab_track(ui, track, TILE, visible, true);
-        // The pill glides between the Files tile and the tabs, as in the title bar.
+        // The selection glides between the Files tile and the tabs, as in the title bar.
         if let Some(pill) = slots.pill_rect(files) {
-            paint::glass_pill(ui.painter(), pill, 14);
+            paint::selection_lens(ui.painter(), pill, 14);
         }
         self.files_tile(ui, files, theme);
         self.tab_strip(ui, &slots, theme);

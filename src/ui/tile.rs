@@ -48,8 +48,13 @@ fn tile_color(process: &str) -> Color32 {
     }
 }
 
+/// Perceived brightness, 0 to 255.
+fn luma(c: Color32) -> u32 {
+    (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000
+}
+
 fn is_light(c: Color32) -> bool {
-    (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000 > 170
+    luma(c) > 170
 }
 
 /// A glossy, iOS-style app tile representing the process running in a tab.
@@ -84,6 +89,30 @@ pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: 
     let r = Rect::from_center_size(r.center(), Vec2::splat(r.width().min(r.height())));
 
     let fg = if is_light(base) { Color32::from_rgb(0x1c, 0x1c, 0x1e) } else { Color32::WHITE };
+    glyph(&p, r, process, k, mark, phase, fg);
+}
+
+/// [`app_tile`]'s glyph alone, with no tile behind it, in the process' color: how tabs show
+/// their process on the window's glass surface. The color still says which program it is.
+pub fn app_glyph(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f32>) {
+    let k = kind(process);
+    let r = Rect::from_center_size(r.center(), Vec2::splat(r.width().min(r.height())));
+    glyph(p, r, process, k, mark, phase, glyph_color(process, k));
+}
+
+/// The color of [`app_glyph`]: the tile's color, lifted enough to read on dark glass; white for
+/// tiles too dark to carry one.
+fn glyph_color(process: &str, k: Kind) -> Color32 {
+    let base = match k {
+        Kind::Shell => return Color32::WHITE,
+        Kind::Folder => Color32::from_rgb(0x2f, 0x7c, 0xf6),
+        _ => tile_color(process),
+    };
+    if luma(base) < 70 { Color32::from_rgb(0xe8, 0xe6, 0xec) } else { crate::ui::theme::lighten(base, 0.3) }
+}
+
+/// The glyph of process kind `k` (or its `mark`) in the square `r`, in `fg`.
+fn glyph(p: &Painter, r: Rect, process: &str, k: Kind, mark: Option<&str>, phase: Option<f32>, fg: Color32) {
     if let Some(mark) = mark {
         p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, mark, bold(r.height() * 0.58), fg);
         return;
@@ -100,11 +129,11 @@ pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: 
                 Stroke::new((s * 0.09).max(1.3), Color32::from_white_alpha(230)),
             );
         }
-        Kind::Node => hexagon(&p, r.center(), r.width() * 0.3, Stroke::new((r.width() * 0.08).max(1.2), fg), None),
-        Kind::Folder => icon_folder(&p, Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.6, r.height() * 0.48)), fg),
-        Kind::Diff => paint_glyph(&p, r.center(), r.width() * 0.56, GIT_LOGO, fg),
-        Kind::Agents => sparkles(&p, r, fg),
-        Kind::Pipeline => steps(&p, r, fg, phase),
+        Kind::Node => hexagon(p, r.center(), r.width() * 0.3, Stroke::new((r.width() * 0.08).max(1.2), fg), None),
+        Kind::Folder => icon_folder(p, Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.6, r.height() * 0.48)), fg),
+        Kind::Diff => paint_glyph(p, r.center(), r.width() * 0.56, GIT_LOGO, fg),
+        Kind::Agents => sparkles(p, r, fg),
+        Kind::Pipeline => steps(p, r, fg, phase),
         Kind::Other => {
             p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, initial(process), bold(r.height() * 0.58), fg);
         }
@@ -425,6 +454,17 @@ fn hexagon(p: &Painter, c: Pos2, radius: f32, stroke: Stroke, fill: Option<Color
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyphs_keep_their_programs_color_and_stay_readable() {
+        // A program's color stays its own, lifted for dark glass.
+        let cargo = glyph_color("cargo", kind("cargo"));
+        assert!(luma(cargo) > luma(tile_color("cargo")));
+        assert!(cargo.r() > cargo.b(), "cargo stays orange: {cargo:?}");
+        // Tiles too dark to carry a color (deno, a shell) give a light glyph.
+        assert!(luma(glyph_color("deno", kind("deno"))) > 200);
+        assert_eq!(glyph_color("zsh", Kind::Shell), Color32::WHITE);
+    }
 
     #[test]
     fn a_polyline_is_cut_by_length() {

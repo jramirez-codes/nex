@@ -476,7 +476,29 @@ fn pane(painter: &Painter, rect: Rect, look: Look, focused: bool, process: &str)
     terminal(painter, rect, process);
 }
 
-/// The tab pill, sidebar pill and toast.
+/// The tab track and the sidebar strip: the window's one surface, as nex's `paint::tab_track`
+/// (the panes' material, its ends round).
+fn surface(painter: &Painter, rect: Rect, look: Look) {
+    match look {
+        Look::Glass { blurred } => {
+            egui_glass::panel(painter, rect, rect.width().min(rect.height()) / 2.0, &pane_material(BG, OPACITY, blurred, 1.0));
+        }
+        Look::Before => {
+            painter.rect_filled(rect, rect.height() / 2.0, Color32::from_black_alpha(70));
+        }
+    }
+}
+
+/// The active tab and the sidebar's selection: a clear, lighter lens, as nex's
+/// `paint::selection_lens`.
+fn selection(painter: &Painter, rect: Rect, radius: f32, look: Look) {
+    match look {
+        Look::Glass { .. } => egui_glass::paint(painter, rect, radius, &Material::SELECTED),
+        Look::Before => control(painter, rect, radius, look),
+    }
+}
+
+/// The toast (and, before, the tab and sidebar pills).
 fn control(painter: &Painter, rect: Rect, radius: f32, look: Look) {
     let mat = match look {
         // As nex's `paint::pill_material`: darker over a sharp wallpaper.
@@ -497,28 +519,41 @@ fn window_scene(painter: &Painter, screen: Rect, look: Look) {
     }
 
     let track_width = (screen.width() - 2.0 * GAP).min(480.0);
-    let track = Rect::from_min_size(pos2(screen.center().x - track_width / 2.0, screen.top() + 7.0), vec2(track_width, 30.0));
-    // As nex's `paint::tab_track`: darker over a sharp wallpaper.
-    let track_fill = if look == (Look::Glass { blurred: false }) { 170 } else { 70 };
-    painter.rect_filled(track, track.height() / 2.0, Color32::from_black_alpha(track_fill));
+    let track = Rect::from_min_size(pos2(screen.center().x - track_width / 2.0, screen.top() + 4.0), vec2(track_width, 36.0));
+    surface(painter, track, look);
     for (i, title) in ["nex — zsh", "cargo watch", "logs"].into_iter().enumerate() {
         let width = track.width() / 3.0;
-        let tab = Rect::from_min_size(pos2(track.left() + i as f32 * width, track.top()), vec2(width, track.height())).shrink(2.0);
+        let tab = Rect::from_min_size(pos2(track.left() + i as f32 * width, track.top()), vec2(width, track.height())).shrink(3.0);
         if i == 0 {
-            control(painter, tab, tab.height() / 2.0, look);
+            selection(painter, tab, tab.height() / 2.0, look);
         }
         let color = if i == 0 { Color32::WHITE } else { DIM };
         painter.text(tab.center(), Align2::CENTER_CENTER, title, FontId::proportional(13.0), color);
     }
 
+    // The sidebar: Files and three tabs, each its glyph in its process' color, on one strip.
     let body = Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE), screen.max);
-    for (i, letter) in ["T", "F", "G", "S"].into_iter().enumerate() {
-        let center = pos2(body.left() + SIDEBAR / 2.0, body.top() + 30.0 + i as f32 * 52.0);
-        if i == 0 {
-            control(painter, Rect::from_center_size(center, Vec2::splat(46.0)), 14.0, look);
+    let items = [
+        ("T", Color32::WHITE),
+        ("F", Color32::from_rgb(0x6d, 0xa4, 0xf9)),
+        ("G", Color32::from_rgb(0xef, 0x83, 0x6f)),
+        ("S", Color32::from_rgb(0xa9, 0x8d, 0xff)),
+    ];
+    let center = |i: usize| pos2(body.left() + SIDEBAR / 2.0, body.top() + 26.0 + i as f32 * 50.0);
+    let strip = Rect::from_min_max(center(0) - vec2(25.0, 25.0), center(items.len() - 1) + vec2(25.0, 25.0));
+    if look == Look::Before {
+        control(painter, Rect::from_center_size(center(0), Vec2::splat(46.0)), 14.0, look);
+    } else {
+        surface(painter, strip, look);
+        selection(painter, Rect::from_center_size(center(0), Vec2::splat(44.0)), 14.0, look);
+    }
+    for (i, (letter, color)) in items.into_iter().enumerate() {
+        if look == Look::Before {
+            painter.circle_filled(center(i), 15.0, Color32::from_black_alpha(if i == 0 { 70 } else { 120 }));
+            painter.text(center(i), Align2::CENTER_CENTER, letter, FontId::proportional(14.0), Color32::WHITE);
+        } else {
+            painter.text(center(i), Align2::CENTER_CENTER, letter, FontId::proportional(17.0), color);
         }
-        painter.circle_filled(center, 15.0, Color32::from_black_alpha(if i == 0 { 70 } else { 120 }));
-        painter.text(center, Align2::CENTER_CENTER, letter, FontId::proportional(14.0), Color32::WHITE);
     }
 
     let area = Rect::from_min_max(pos2(body.left() + SIDEBAR, body.top()), body.max - Vec2::splat(GAP));

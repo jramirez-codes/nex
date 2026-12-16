@@ -65,6 +65,7 @@ A `Material` holds the optical settings. These are the presets:
 | `CONTROL` | Controls over panes: thinner and clearer, with a luminous body. |
 | `LENS`    | Round buttons: `CONTROL` that magnifies and bends more. |
 | `SHEET`   | Dialogs and popups: `THICK` with the body, highlight and two-tone rim. |
+| `SELECTED` | The selected item of a segmented control on a `PANEL` surface: clear and lighter, with a crisp rim. |
 
 Over dark content, clear glass shows little but its rim. These fields make it read as glass:
 

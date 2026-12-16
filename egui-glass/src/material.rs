@@ -131,6 +131,27 @@ impl Material {
     /// under it visibly bends, and a body of its own. Little blur, so the bent text stays legible.
     pub const LENS: Material = Material { refraction: 26.0, depth: 20.0, magnify: 1.22, blur: 1.2, dispersion: 0.16, ..Material::CONTROL };
 
+    /// The selected item in a segmented control (the active tab, the sidebar's selection),
+    /// lying on a [`Material::PANEL`] surface: clear and lighter than it, with no color of its
+    /// own, a crisp rim and enough refraction that the surface bends visibly under it.
+    pub const SELECTED: Material = Material {
+        tint: Color32::TRANSPARENT,
+        refraction: 20.0,
+        depth: 14.0,
+        blur: 1.5,
+        body: 0.12,
+        glow: 0.18,
+        highlight: 0.22,
+        highlight_height: 0.45,
+        rim: 0.95,
+        rim_width: 1.0,
+        rim_far: 0.5,
+        shadow: 0.12,
+        shadow_radius: 8.0,
+        shadow_y: 2.0,
+        ..Material::CONTROL
+    };
+
     /// Alerts, dialogs and popups: [`Material::THICK`] with the luminous body, highlight and
     /// two-tone rim of [`Material::CONTROL`].
     pub const SHEET: Material = Material { body: 0.06, glow: 0.12, highlight: 0.12, highlight_height: 0.25, rim_far: 0.45, ..Material::THICK };
@@ -237,8 +258,13 @@ mod tests {
         assert!(lens.magnify > 1.0);
         assert!(lens.refraction > control.refraction);
         assert!(control.body > 0.0);
-        for preset in [panel, control, lens, sheet] {
+        for preset in [panel, control, lens, sheet, Material::SELECTED] {
             assert!(preset.rim_far < 1.0 && preset.highlight > 0.0, "{preset:?}");
         }
+        // The selection is clear and lighter than the surface it lies on.
+        let selected = Material::SELECTED;
+        assert_eq!(selected.tint.a(), 0);
+        assert!(selected.body > panel.body && selected.highlight > panel.highlight);
+        assert!(selected.refraction > 0.0);
     }
 }
