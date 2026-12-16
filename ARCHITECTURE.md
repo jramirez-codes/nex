@@ -98,6 +98,10 @@ src/
     ├── downloads.rs      the desktops' Downloads folder (XDG user dirs on Linux)
     ├── no_dnd.rs         drag and drop stub where winit handles it
     ├── no_watch.rs       folder-watch stub where there is no inotify
+    ├── phone.rs          stubs shared by Android and iOS (no local processes, apps or window title)
+    ├── desktop.rs        stubs shared by Linux, macOS and Windows (no soft keyboard, haptics,
+    │                     mic prompt or system bars)
+    ├── bundled.rs        the nex-host builds in the phone apps (build.rs lists the targets)
     ├── linux/            /proc process info, fontconfig, Wayland drag and drop, inotify,
     │                     clipboard, Open With, the FileManager1 D-Bus service
     ├── macos/            libproc process info, traffic lights, app menu, clipboard,
@@ -130,12 +134,16 @@ Outside the Rust code:
 | `packaging/macos/` | `nex.app`'s `Info.plist`, icon and `make-app.sh` (used by `install.sh` and the release workflow) |
 | `site/` | the website (Vite + React, prerendered), deployed by `.github/workflows/pages.yml` |
 | `bench/` | latency and memory benchmarks against other terminals (see `bench/README.md`) |
+| `build.rs` | for the phone apps: bundles the nex-host builds (its `TRIPLES` is the one list of them) and compiles the Android Java to a dex (skipped, with a warning, without an Android SDK) |
+| `rust-toolchain.toml` | the Rust toolchain CI and the release builds use |
+| `.github/workflows/` | `ci.yml` (tests, fmt, clippy on Linux, macOS, Windows, Android and iOS), `release.yml` (the release builds) |
 | `tools/demo/` | scripts that record the demo GIFs, and the App Store's iPhone screenshots (`appstore.py`) |
 
 ## Rules the code follows
 
 - **Nothing outside `platform/` checks the OS.** Porting nex to another OS means adding a folder
-  there that provides the same items (`platform/mod.rs` lists them). Code elsewhere asks a
+  there that provides the same items (`platform/mod.rs` lists them, and pins each one's
+  signature, so a backend that lacks one fails to compile on its target). Code elsewhere asks a
   platform item instead (`platform::REMOTE_PANES`, `platform::state_dir()`,
   `platform::private_file_options()`, …). The sanctioned exceptions: the crate-root entry points
   in `lib.rs` (`android_main`, `ios_main`), and eframe's `on_exit` in `app/mod.rs`, whose
