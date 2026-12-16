@@ -50,7 +50,7 @@ export const DETAILS: { title: string; body: string }[] = [
   { title: 'Diffs in your colors', body: 'The Changes pane highlights each diff for its language, in your terminal palette, with changed words tinted.' },
   { title: 'Tabs that tap your shoulder', body: 'A bell or a desktop notification in a tab you aren’t looking at lights a dot on it.' },
   { title: 'Drag panes around', body: 'Drag a pane by its header onto another to swap them, onto an edge to move it, or onto the title bar for a tab of its own.' },
-  { title: 'Drawn by the GPU', body: 'Each pane is one mesh of cached glyphs, and idle panes reuse their last frame.' },
+  { title: 'Glass over your wallpaper', body: 'On desktops and Android the window is see-through, with frosted panes and Liquid Glass tabs. Or set it solid or flat.' },
   { title: 'Nerd Font included', body: 'JetBrains Mono Nerd Font is embedded, and box-drawing glyphs are drawn as geometry, so TUIs line up.' },
   { title: 'Config that just applies', body: 'A Ghostty-style key = value file. Save it and the running window updates, no restart.' },
   { title: 'Mac keys, done right', body: 'Cmd shortcuts follow Ghostty’s macOS defaults. Ctrl+C always reaches the shell, and Option types accents.' },

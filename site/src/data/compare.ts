@@ -8,7 +8,7 @@ export const ROWS: { label: string; cells: Cell[] }[] = [
   { label: 'GPU-rendered', cells: [true, true, true, true, false] },
   { label: 'Tabs', cells: [true, false, true, true, true] },
   { label: 'Split panes', cells: [true, false, true, true, false] },
-  { label: 'Agents pane (Claude Code, Codex)', cells: [true, false, false, false, false] },
+  { label: 'Agents pane (Claude Code, Codex, Pi)', cells: [true, false, false, false, false] },
   { label: 'Agent pipelines and teams', cells: [true, false, false, false, false] },
   { label: 'Pin a pane to every tab', cells: [true, false, false, false, false] },
   { label: 'Built-in file explorer', cells: [true, false, false, false, false] },

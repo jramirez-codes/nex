@@ -42,7 +42,7 @@
 </p>
 
 <p align="center">
-  <img src="site/public/demo/promo.gif" alt="nex over ssh: a pipeline of coding agents starts and the Agents pane is pinned beside it; a new tab opens on the same server with the git Changes pane showing a diff, another with a file explorer, and from the pinned Agents pane the run's team opens and one of its agents is jumped into, its row marked as the one on screen" width="900">
+  <img src="site/public/demo/promo.gif" alt="nex, see-through over a wallpaper, on an ssh host: a pipeline of agents starts and the Agents pane is narrowed and pinned beside it; new tabs on the same server show a git diff and a file explorer, then the pipeline's team opens, with Claude Code, Codex and Pi stages, and one agent is jumped into in its own tab" width="900">
 </p>
 
 ## About
@@ -53,11 +53,12 @@ modern desktop app. Tabs live in the title bar, and every split pane is a rounde
 own header showing what's running and where. A file explorer opens right next to your shell,
 and a Changes pane shows what git sees as changed. `ssh` sessions get the same treatment:
 splits stay on the server, and files you drop or paste land on the remote host. Running
-Claude Code or Codex? An Agents pane keeps every one in view, says which one needs you, and
+Claude Code, Codex or Pi? An Agents pane keeps every one in view, says which one needs you, and
 can be pinned to every tab; on a server, agents keep running after their pane closes, and
 pipelines chain them into a plan, build, review and merge run.
 On a phone, the same window runs with every pane on your server.
-The UI is drawn with the GPU, so typing, scrolling and resizing stay smooth even under heavy
+By default the window is see-through, with your wallpaper behind frosted glass panes and
+Liquid Glass tabs. The UI is drawn with the GPU, so typing, scrolling and resizing stay smooth even under heavy
 TUIs like `btop`, `nvim` and `lazygit`.
 
 It is built on [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal), the same
@@ -104,7 +105,7 @@ tar xzf nex-v*-x86_64-linux.tar.gz && ./nex-v*-x86_64-linux/install.sh   # any L
   kitty and launched 25× faster than GNOME Terminal.
 - **Works out of the box.** A Nerd Font is embedded, config applies on save, and the defaults
   are sensible.
-- **Native-feeling.** Glass tab pills, per-pane headers with app icons, smooth animations, and
+- **Native-feeling.** Liquid Glass over your wallpaper, per-pane headers with app icons, smooth animations, and
   touch and pinch support.
 
 ## How does nex compare?
@@ -114,7 +115,7 @@ tar xzf nex-v*-x86_64-linux.tar.gz && ./nex-v*-x86_64-linux/install.sh   # any L
 | GPU-rendered                            | ✅  | ✅        | ✅       | ✅       | ❌             |
 | Tabs                                    | ✅  | ❌        | ✅       | ✅       | ✅             |
 | Split panes                             | ✅  | ❌        | ✅       | ✅       | ❌             |
-| Agents pane (Claude Code, Codex)        | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Agents pane (Claude Code, Codex, Pi)    | ✅  | ❌        | ❌       | ❌       | ❌             |
 | Agent pipelines and teams               | ✅  | ❌        | ❌       | ❌       | ❌             |
 | Pin a pane to every tab                 | ✅  | ❌        | ❌       | ❌       | ❌             |
 | Built-in file explorer                  | ✅  | ❌        | ❌       | ❌       | ❌             |
@@ -158,7 +159,8 @@ nothing installed on the server; for [agents](#agents-on-ssh-hosts) nex puts a s
 | Click its header's mic button (`Ctrl/Cmd+Shift+M`) | Makes **your microphone the host's default mic** (experimental)               |
 
 Right-click a file in Files on the host (or open its Properties) and pick **Download** to save a
-copy in your Downloads folder.
+copy in your Downloads folder, on desktops and Android (on the phone the menu item is
+**Download to phone**).
 
 This is what makes a remote [Claude Code](https://claude.com/claude-code) (or any program
 that takes file paths) feel local: paste a screenshot into the pane and the remote program
@@ -266,7 +268,12 @@ ssh-mic = off        # no mic button in ssh panes
   palette. It works on ssh hosts too (git runs there). It follows the pane you're on, so
   focusing a terminal in another repository shows that one, and it refreshes as you work.
   `Ctrl+G` again closes it.
-- **Agents at a glance.** Running Claude Code or Codex in a few panes? `Ctrl+Shift+A` opens an
+- **Glass over your wallpaper.** On desktops and Android the window is see-through: your
+  wallpaper shows behind it (blurred by the OS where it can), panes are frosted glass, and
+  the tab pill, toasts, sidebar pill, keyboard button and dialogs are Liquid Glass that bends
+  and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
+  opaque window, and `glass = false` draws everything flat.
+- **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
   Agents pane: one card per agent with its task, folder and tab, and whether it needs you, is
   working, done or idle (and for how long). The label in the title bar opens it as a tab of
   its own and tells you at a glance when an agent is waiting. Click a card to jump to its pane.
@@ -299,8 +306,9 @@ ssh-mic = off        # no mic button in ssh panes
   scroll (a quick swipe flings on), long-press to select a word and drag to extend it, and tap
   to focus. The Changes and Agents panes scroll with a finger too. Swipe sideways on any pane
   to go to the next or previous tab.
-- **Native-feeling chrome.** Tabs sit in a segmented track with a raised "glass" active pill,
-  glossy per-app icons and titles that fade out instead of being cut off.
+- **Native-feeling chrome.** Tabs sit in a segmented track with a glass pill on the active
+  one, glossy per-app icons and titles that fade out instead of being cut off. Press and hold
+  a pane's header to scroll a title too long to fit.
 - **Smart titles.** Every tab and pane shows the foreground program and its directory, such as
   `Node ~/code/nex`, or the title the program sets itself.
 - **GPU rendering.** Text is batched into styled runs. Box-drawing, block, braille and
@@ -340,7 +348,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 
 | Command                                         | What it does                                                    |
 | ----------------------------------------------- | --------------------------------------------------------------- |
-| `nex-host spawn NAME [--kind claude\|codex] [--worktree] TASK` | Start an agent on a task; it reports back with `done` |
+| `nex-host spawn NAME [--kind claude\|codex\|pi] [--worktree] TASK` | Start an agent on a task; it reports back with `done` |
 | `nex-host send TO TEXT [--ask \| --task]`        | Message an agent; it's typed into its input                     |
 | `nex-host done TEXT [--verdict approved\|changes\|failed] [--pr N]` | Report on your task to whoever gave it        |
 | `nex-host recv [--from WHO] [--timeout 10m]`    | Wait for a message (for scripts)                                |
@@ -411,10 +419,13 @@ retry = { stage = "build", max = 3 }   # back to "build" unless approved
   pipeline again from the repository joins the run instead of starting another, so several
   features share one reviewer and one line of PRs.
 - `command = ["claude", "--dangerously-skip-permissions"]` runs a stage with your own program
-  and flags; `kind` (`claude` or `codex`) picks the agent otherwise.
+  and flags; `kind` (`claude`, `codex` or `pi`) picks the agent otherwise.
+- `env = { NAME = "value" }` sets environment variables for a stage's agent, and so for
+  anything it spawns.
 
 Three ready-made examples: [`nex-host/examples/feature`](nex-host/examples/feature/pipeline.toml)
-builds each feature in a worktree, opens a PR and has one reviewer merge them one at a time;
+has a lead plan each feature and fan it out to parallel builders, each in a worktree, then
+opens one PR, which a reviewer audits before merging, one PR at a time;
 [`nex-host/examples/mockups`](nex-host/examples/mockups/pipeline.toml) has three designers
 sketch a brief as HTML mockups in different directions and a critic rank them;
 [`nex-host/examples/pr-team`](nex-host/examples/pr-team/README.md) sets up a toy repository
@@ -436,6 +447,8 @@ your home server, and nothing else runs on the device.
   hides or shows the keyboard. Drag it as a joystick for the arrow keys (they repeat faster
   the further you push), spin it round in a full circle for Esc, double-tap it to arm Ctrl for the next key (double-tap, then `c`, is
   `^C`; with Ctrl armed, tap a link to open it in the phone's browser), and feel a light haptic tick on taps, arrows and Ctrl.
+- **Download to the phone.** Long-press a file in Files and pick **Download to phone**; it's
+  saved to the phone's Downloads (Android 11 or newer).
 - **Talk to Claude Code.** Hold the keyboard button to use Claude Code's voice mode: the
   phone's microphone is shared with the host while Space is held for you (see
   [Sharing your microphone](#sharing-your-microphone-experimental)).
@@ -453,7 +466,7 @@ Get the APK from [Releases](#android-apk) or build it from source: see
 
 The iPhone app works the same way: nex's window on the phone, every pane on an ssh host. It
 draws with wgpu on Metal. There is no download yet; you build and sign it yourself (see
-[iOS (beta)](#ios-beta)). Some things don't work yet, such as opening links in Safari.
+[iOS (beta)](#ios-beta)).
 
 ## Installation
 
@@ -511,8 +524,7 @@ To build it yourself, see [`nex-android/README.md`](nex-android/README.md). See
 There's no download yet. Build it yourself with
 [`nex-ios/build-ipa.sh`](nex-ios/build-ipa.sh) on a Mac with Xcode 15 or newer; installing on
 a real iPhone needs an Apple Developer Program membership. Steps, the Simulator and TestFlight
-are in [`nex-ios/README.md`](nex-ios/README.md). It's a beta: links don't open in Safari yet,
-among other gaps listed there.
+are in [`nex-ios/README.md`](nex-ios/README.md). It's a beta, with gaps listed there.
 
 ### From source
 
@@ -563,7 +575,9 @@ foreground = #d9d4dd
 palette = 4=#6cb6ff                          # override any of the 16 ANSI colors
 tab-attention-color = #ffcc66                # dot on a tab waiting for input (unset = palette 3)
 
-background-opacity = 0.90
+background-style = wallpaper                 # see-through window over your wallpaper; solid: opaque
+background-opacity = 0.90                    # wallpaper: how strong the panes' tint is; solid: window opacity
+glass = true                                 # Liquid Glass panes and chrome; false draws them flat
 unfocused-split-opacity = 0.90
 cursor-style = block                         # block | bar | underline
 window-controls = false                      # hide the close / minimize / maximize buttons
@@ -615,8 +629,9 @@ tab makes the next launch start fresh; `-e`, a folder, `--working-directory`, `-
 new windows never restore, nor does a second `nex` while one is already running. Turn it off with `restore-session = false`.
 
 > [!TIP]
-> Translucent backgrounds look best with compositor blur. On Hyprland, set
-> `decoration { blur { enabled = true } }`.
+> The wallpaper look is best with blur. macOS, KDE Wayland, Windows 11 and Android 12+ (with
+> blur on) blur it for you; on Hyprland, set `decoration { blur { enabled = true } }`. On
+> X11, GNOME and older systems the wallpaper shows sharp, and panes take a stronger tint.
 
 ## Keybindings
 
@@ -692,13 +707,15 @@ in any tab, most urgent first:
 
 - **Needs you**: it rang the bell or sent a notification you haven't looked at, or Claude
   Code says it is waiting on you (a permission prompt).
-- **Working**: Claude Code says it's busy (or its title spinner is turning); Codex is printing.
+- **Working**: Claude Code says it's busy (or its title spinner is turning); Codex or Pi is
+  printing.
 - **Done**: it finished while you weren't looking at its pane. It becomes Idle once you look.
 - **Idle**: waiting at its prompt.
 
 Claude Code's status and session name come from its own session file
 (`~/.claude/sessions/<pid>.json`); a card is titled with the task Claude Code puts in the
-terminal title when there is one.
+terminal title when there is one. Press and hold a card (right-click on a desktop) to scroll
+a task or folder that's cut off.
 
 An agent running sub-agents (Claude Code's Task tool, or threads Codex spawns) gets a team
 card: each sub-agent is a capsule saying what it was asked to do, open the card to list them.
@@ -725,7 +742,7 @@ conversation (`~/.claude/projects/<folder>/<session>/subagents/`); Codex's from 
 
 Agents on your servers can keep running after their pane closes. When a pane connects to a host
 with `ssh`, nex installs its small helper, `nex-host`, in `~/.nex` there. It needs no root, and
-`rm -rf ~/.nex` removes it. nex then offers, once per host, to make `claude` and `codex` typed
+`rm -rf ~/.nex` removes it. nex then offers, once per host, to make `claude`, `codex` and `pi` typed
 in its ssh panes start through the helper. It adds a few marked lines to the host's `~/.bashrc`
 or `~/.zshrc` (fish: a file in `~/.config/fish/conf.d`) that only act in nex. `command claude`
 skips them, and `~/.nex/bin/nex-host shim remove` takes them out. Set `ssh-agent-shim` to `on`
@@ -738,6 +755,11 @@ live status, marked **Detached**. Click the card to open a tab attached to it, w
 redrawn where it left off. Closing that tab only detaches it again. An agent whose program
 ends drops off the list. `Delete` on a running one stops it, after asking. Hosts with agents are remembered, so their cards come back when nex restarts. A host nex
 can't reach gets a line at the top of the pane saying why.
+
+To save memory (about 200 MB each), `nex-host` puts an idle Claude Code agent to sleep: one
+with no pane attached and nothing running in the background, for 10 minutes by default
+(`NEX_HOST_SLEEP_AFTER`; `0` turns it off). Its card is dimmed and says **Asleep**. Opening
+it or sending it a message wakes it in the same conversation. Codex and Pi agents never sleep.
 
 The shim knows it's in nex from `LC_TERMINAL=nex`, which ssh passes on to servers that accept
 `LC_*` variables (Debian and Ubuntu do). On other servers, add `SendEnv LC_TERMINAL` to the host
@@ -772,7 +794,7 @@ On macOS, use Cmd where this table says Ctrl.
 | Zoom the listing             | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, `Ctrl+wheel`, pinch   |
 
 - Right-click an item for Open, Open With, Open Terminal Here (folders), Copy, Cut, Paste into
-  folder, Rename, Copy path, Properties and Delete. Right-click empty space for Paste here,
+  folder, Rename, Copy path, Properties and Delete, plus Download for a file on an ssh host. Right-click empty space for Paste here,
   Create Folder, Create Empty File, Open Terminal Here, the view options and the folder's
   Properties.
 - Copies, moves and deletes run in the background: a progress bar along the action bar shows
@@ -899,6 +921,10 @@ How the code is laid out, the rules it follows, and where to start for common ch
 - [x] Android: send Esc by spinning the joystick in a full circle
 - [x] Clean up the agent code so each agent CLI (Claude Code, Codex, and any added later, such as Gemini CLI) is a self-contained module behind one shared interface
 - [x] Android: download a file from the file explorer of an `ssh` session to the phone
+- [x] Download files from an `ssh` host on desktops
+- [x] Pi in the Agents pane and `nex-host`
+- [x] See-through window over your wallpaper, with Liquid Glass
+- [x] Idle agents on servers sleep to save memory
 
 ### Next
 

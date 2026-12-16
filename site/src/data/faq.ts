@@ -6,11 +6,11 @@
 export const FAQ: { q: string; a: string }[] = [
   {
     q: 'What is nex?',
-    a: 'nex is a free, open-source, GPU-accelerated terminal emulator for Linux and macOS, written in Rust, with an Android app and an iPhone beta. Tabs, split panes, a file explorer and a git Changes pane are built in, so you get a tmux-style layout, a file manager and a diff viewer in one native-feeling window. ssh sessions come along too: splits stay on the server, and files you drop or paste are uploaded. And an Agents pane keeps every Claude Code and Codex agent you run in view, saying which one needs you.',
+    a: 'nex is a free, open-source, GPU-accelerated terminal emulator for Linux and macOS, written in Rust, with an Android app and an iPhone beta. Tabs, split panes, a file explorer and a git Changes pane are built in, so you get a tmux-style layout, a file manager and a diff viewer in one native-feeling window. ssh sessions come along too: splits stay on the server, and files you drop or paste are uploaded. And an Agents pane keeps every Claude Code, Codex and Pi agent you run in view, saying which one needs you.',
   },
   {
     q: 'Which coding agents does nex work with?',
-    a: 'Claude Code and Codex. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab, sorted as needs you, done, working or idle. Enter or a click jumps to its pane.',
+    a: 'Claude Code, Codex and Pi. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab, sorted as needs you, done, working or idle. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output.',
   },
   {
     q: 'What is an agent pipeline?',
@@ -18,7 +18,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Do agents keep running if I close the pane or lose ssh?',
-    a: 'On an ssh host, yes. nex installs a small helper, nex-host, in ~/.nex on the server (no root needed), and agents started through it keep running when you close their pane, lose the connection or quit nex. Their cards stay in the Agents pane marked Detached; click one to open a tab attached to it, with the screen where it left off.',
+    a: 'On an ssh host, yes. nex installs a small helper, nex-host, in ~/.nex on the server (no root needed), and agents started through it keep running when you close their pane, lose the connection or quit nex. Their cards stay in the Agents pane marked Detached; click one to open a tab attached to it, with the screen where it left off. An idle, detached Claude Code agent is put to sleep to save memory (about 200 MB each) and wakes when you open it or message it.',
   },
   {
     q: 'Does nex run on macOS?',
@@ -26,7 +26,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'How do I install nex on a Mac?',
-    a: 'Download nex-<version>-macos-app.zip from the latest GitHub release, unzip it and drag nex.app to Applications. nex is not notarized yet, so run "xattr -dr com.apple.quarantine /Applications/nex.app" once before opening it. There is also a tarball that installs nex.app plus the nex command, or you can build from source with the Xcode command line tools.',
+    a: 'Download nex-<version>-macos.dmg from the latest GitHub release, open it and drag nex.app to Applications. It is signed and notarized by Apple. There is also a tarball that installs nex.app plus the nex command (clear its download flag once with "xattr -dr com.apple.quarantine"), or you can build from source with the Xcode command line tools.',
   },
   {
     q: 'Is nex a tmux alternative?',
@@ -54,23 +54,23 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'How do I configure nex?',
-    a: 'Edit ~/.config/nex/config, a Ghostty-style key = value file. Fonts, colors, opacity, cursor style, the shell command and more apply as soon as you save, with no restart.',
+    a: 'Edit ~/.config/nex/config, a Ghostty-style key = value file. Fonts, colors, the wallpaper look and glass, opacity, cursor style, the shell command and more apply as soon as you save, with no restart.',
   },
   {
     q: 'Is nex available on Windows?',
-    a: 'Not yet. nex runs on Linux (Wayland and X11) and macOS, and on phones: an Android app ships with every release, and an iPhone app is in beta (build it yourself from nex-ios). Next on the roadmap: custom keybindings, shell integration, themes, a command palette, color emoji and a signed, notarized Mac app.',
+    a: 'Not yet. nex runs on Linux (Wayland and X11) and macOS, and on phones: an Android app ships with every release, and an iPhone app is in beta (build it yourself from nex-ios). Next on the roadmap: custom keybindings, shell integration, themes, a command palette and color emoji.',
   },
   {
     q: 'Is there a phone app?',
-    a: 'Yes. Every release includes nex-v<version>-android-arm64.apk: install it on the phone, or with adb install -r. The phone runs only nex\'s window and every pane works on your ssh host. You type your password once; the app then adds a key for the phone that expires after 30 days. Panes survive network drops, the keyboard button doubles as an arrow-key joystick and a Ctrl key (double-tap), swipe typing works, holding the button talks to Claude Code\'s voice mode, and the Agents pane lists the agents on the server. An iPhone app is in beta with no download yet: build it with nex-ios/build-ipa.sh on a Mac with Xcode 15 or newer and an Apple Developer account.',
+    a: 'Yes. Every release includes nex-v<version>-android-arm64.apk: install it on the phone, or with adb install -r. The phone runs only nex\'s window and every pane works on your ssh host. You type your password once; the app then adds a key for the phone that expires after 30 days. Panes survive network drops, the keyboard button doubles as an arrow-key joystick a Ctrl key (double-tap) and Esc (spin it in a circle), swipe typing works, Files can download to the phone, holding the button talks to Claude Code\'s voice mode, and the Agents pane lists the agents on the server. An iPhone app is in beta with no download yet: build it with nex-ios/build-ipa.sh on a Mac with Xcode 15 or newer and an Apple Developer account.',
   },
   {
     q: 'Does nex install anything on my servers?',
-    a: 'Only a small helper, and you can turn it off. With ssh-agents = true (the default), nex installs nex-host, one static binary, in ~/.nex on hosts its panes connect to, with no root needed, so agents can keep running after their pane closes. rm -rf ~/.nex removes it. With ssh-agents = false nothing is installed, and splits that follow ssh, uploads and pastes still work with plain sh and tar on the server. nex also offers, once per host, to add a few marked lines to your shell config so claude and codex start through the helper; that is up to you.',
+    a: 'Only a small helper, and you can turn it off. With ssh-agents = true (the default), nex installs nex-host, one static binary, in ~/.nex on hosts its panes connect to, with no root needed, so agents can keep running after their pane closes. rm -rf ~/.nex removes it. With ssh-agents = false nothing is installed, and splits that follow ssh, uploads and pastes still work with plain sh and tar on the server. nex also offers, once per host, to add a few marked lines to your shell config so claude, codex and pi start through the helper; that is up to you.',
   },
   {
     q: 'What are nex-host pipelines?',
-    a: 'nex-host is the helper that runs agents on a host. A pipeline is a TOML file in .nex/pipelines/ listing stages, each an agent with a task whose done report feeds the stages after it. nex-host pipe NAME "task" runs it. Stages can run in parallel in their own git worktrees, retry until a reviewer approves, or queue behind one merger that takes pull requests first come, first served. Agents can also message each other directly with nex-host spawn, send, read, done and ls. Two examples ship with it: feature (build, open a PR, review, merge) and pr-team (three builders, one merger).',
+    a: 'nex-host is the helper that runs agents on a host. A pipeline is a TOML file in .nex/pipelines/ listing stages, each an agent with a task whose done report feeds the stages after it. nex-host pipe NAME "task" runs it. Stages can run in parallel in their own git worktrees, retry until a reviewer approves, or queue behind one merger that takes pull requests first come, first served. Agents can also message each other directly with nex-host spawn, send, read, done and ls. Three examples ship with it: feature (a lead plans, builders work in parallel, one PR that a reviewer audits and merges), mockups (three designers and a critic) and pr-team (three builders, one merger).',
   },
   {
     q: 'Is nex free?',
