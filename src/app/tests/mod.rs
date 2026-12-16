@@ -299,3 +299,13 @@ fn touch_and_tap_reach_the_app_as_egui_winit_sends_them() {
     s.touch(0, TouchPhase::End, rect.center());
     assert_eq!(s.ctx.input(|i| i.pointer.latest_pos()), Some(mouse));
 }
+
+#[test]
+fn config_warnings_show_as_a_toast_at_launch() {
+    let s = TestApp::new(Config::default(), DESKTOP);
+    assert!(s.app.chrome.toast.is_none(), "a clean config shows nothing");
+    let cfg = Config::parse("copy-on-select = flase\n", "config");
+    assert_eq!(cfg.warnings, ["config:1: invalid boolean `flase`"]);
+    let s = TestApp::new(cfg, DESKTOP);
+    assert!(s.app.chrome.toast.is_some());
+}
