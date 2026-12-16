@@ -63,25 +63,14 @@ pub fn recv(args: &[String]) -> io::Result<i32> {
         Some(t) => crate::util::parse_duration(t).ok_or_else(|| bad("--timeout: like 30s, 10m or 1h"))?,
         None => std::time::Duration::from_millis(proto::RECV_DEFAULT_MS),
     };
-    let r = client::request(
-        &Request::Recv {
-            me: me(),
-            from: a.value("--from").map(Into::into),
-            reply_to: a.value("--reply-to").map(Into::into),
-            kind,
-            timeout_ms: Some(timeout.as_millis() as u64),
-        },
-        true,
-    );
-    let m = match r {
-        Ok(r) => r.messages.and_then(|m| m.into_iter().next()),
-        Err(e) if e.to_string().starts_with("timed out") => {
-            eprintln!("nex-host: nothing yet ({e})");
+    let m = match client::recv(me(), a.value("--from").map(Into::into), a.value("--reply-to").map(Into::into), kind, timeout) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            eprintln!("nex-host: nothing yet ({})", proto::TIMED_OUT);
             return Ok(3);
         }
         Err(e) => return Err(e),
     };
-    let Some(m) = m else { return Ok(3) };
     if a.flag("--json") {
         println!("{}", serde_json::to_string(&m).map_err(io::Error::other)?);
     } else {

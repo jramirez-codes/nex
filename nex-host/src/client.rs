@@ -208,7 +208,6 @@ pub fn request(request: &Request, start: bool) -> io::Result<Response> {
 /// Send `body` (and its fields) as a message of `kind` from `from` to `to`, starting the
 /// daemon if it isn't running. Not typed in while the recipient waits for the user (no
 /// `force`).
-#[allow(dead_code)] // TEMP: part 3 uses it and removes this line
 pub fn send(from: Option<String>, to: impl Into<String>, kind: MessageKind, payload: Payload) -> io::Result<Response> {
     request(&Request::Send { from, to: to.into(), kind, payload, force: false }, true)
 }
@@ -216,7 +215,6 @@ pub fn send(from: Option<String>, to: impl Into<String>, kind: MessageKind, payl
 /// Take the next message for `me` (none: the user) that's from `from`, answers `reply_to`
 /// and is of `kind` (each when given), waiting up to `timeout` for one (starting the daemon
 /// if it isn't running). `None` when none came in time.
-#[allow(dead_code)] // TEMP: part 3 uses it and removes this line
 pub fn recv(
     me: Option<String>,
     from: Option<String>,
