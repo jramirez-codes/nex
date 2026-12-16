@@ -13,6 +13,7 @@ use crate::session::{self, PaneNode, PaneState, Session, TabState};
 use crate::app::workspace::Location;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tab_set::TabSet;
 use crate::app::{App, PANE_GAP};
 
 /// How soon after the user typed into a pane its shell exiting counts as the user's.
@@ -89,11 +90,11 @@ impl App {
     /// The window as it is now, or `None` once every tab is closed.
     pub(in crate::app) fn snapshot_session(&self) -> Option<Session> {
         let tabs: Vec<TabState> = self.tabs.iter().map(|t| self.tab_state(t)).collect();
-        let explorer = self.home_tab.as_ref().map(|t| self.tab_state(t));
+        let explorer = self.tabs.home().map(|t| self.tab_state(t));
         if tabs.is_empty() && explorer.is_none() {
             return None;
         }
-        Some(Session { tabs, active: self.active, explorer, explorer_active: self.home_active })
+        Some(Session { tabs, active: self.tabs.active(), explorer, explorer_active: self.tabs.home_shown() })
     }
 
     fn tab_state(&self, tab: &Tab) -> TabState {
@@ -119,20 +120,20 @@ impl App {
     /// Rebuild the tabs of `s`. Panes that fail to spawn are left out (their sibling takes
     /// their place). Returns `false` if nothing at all could be opened.
     pub(in crate::app) fn restore_session(&mut self, ctx: &egui::Context, s: Session) -> bool {
+        let mut tabs = Vec::new();
         let mut active = None;
         // The pinned panes opened so far, by their saved number.
         let mut pins = Vec::new();
         for (i, t) in s.tabs.iter().enumerate() {
             if let Some(tab) = self.restore_tab(ctx, t, &mut pins) {
                 if i <= s.active {
-                    active = Some(self.tabs.len());
+                    active = Some(tabs.len());
                 }
-                self.tabs.push(tab);
+                tabs.push(tab);
             }
         }
-        if let Some(t) = &s.explorer {
-            self.home_tab = self.restore_tab(ctx, t, &mut pins);
-        }
+        let home = s.explorer.as_ref().and_then(|t| self.restore_tab(ctx, t, &mut pins));
+        self.tabs = TabSet::restored(tabs, home, active.unwrap_or(0), s.explorer_active);
         pins.sort_by_key(|&(n, _)| n);
         self.sticky = pins.into_iter().map(|(_, id)| id).collect();
         // Only an Agents tab came back: there's nothing to watch without a terminal, so start
@@ -140,8 +141,6 @@ impl App {
         if self.tabs.is_empty() && !self.home_keeps_window() {
             return false;
         }
-        self.active = active.unwrap_or(0);
-        self.home_active = self.home_tab.is_some() && (s.explorer_active || self.tabs.is_empty());
         self.prune_sticky_tabs();
         true
     }

@@ -12,6 +12,7 @@ use crate::app::App;
 use crate::app::input::zoom::EXPLORER_ZOOM_STEP;
 use crate::app::ssh::follow::Place;
 use crate::app::workspace::panes::Pane;
+use crate::app::workspace::tab_set::Shown;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
@@ -243,15 +244,21 @@ impl App {
     /// the cycle.
     fn cycle_tab(&mut self, forward: bool) {
         let n = self.tabs.len();
-        let at_edge = if forward { self.active + 1 == n } else { self.active == 0 };
-        if self.home_active {
-            if n > 0 {
-                self.show_tab(if forward { 0 } else { n - 1 });
+        match self.tabs.shown() {
+            Some(Shown::Home) => {
+                if n > 0 {
+                    self.show_tab(if forward { 0 } else { n - 1 });
+                }
             }
-        } else if at_edge && self.home_tab.is_some() {
-            self.home_active = true;
-        } else if n > 0 {
-            self.show_tab(if forward { (self.active + 1) % n } else { (self.active + n - 1) % n });
+            Some(Shown::Tab(i)) => {
+                let at_edge = if forward { i + 1 == n } else { i == 0 };
+                if at_edge && self.tabs.home().is_some() {
+                    self.tabs.show_home();
+                } else {
+                    self.show_tab(if forward { (i + 1) % n } else { (i + n - 1) % n });
+                }
+            }
+            None => {}
         }
     }
 

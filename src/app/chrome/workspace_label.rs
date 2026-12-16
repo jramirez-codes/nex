@@ -25,7 +25,7 @@ impl App {
         let painter = ui.painter();
         let (x, cy) = (label_r.left() + 7.0, label_r.center().y);
         let label = ui.interact(label_r, Id::new("workspace-label"), Sense::click());
-        let active = self.home_active;
+        let active = self.tabs.home_shown();
         if !active && label.hovered() {
             painter.rect_filled(label_r, 8, HOVER);
         }
@@ -82,7 +82,7 @@ impl App {
     /// a smaller, quieter blue one while any is done and not yet looked at. It scales and fades
     /// in and out, and keeps showing what it last showed while it goes.
     pub(in crate::app) fn agents_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter, center: Pos2, count: bool, theme: &Theme) {
-        let shown = notify::badge(self.agent_tracker.counts(), self.home_active);
+        let shown = notify::badge(self.agent_tracker.counts(), self.tabs.home_shown());
         if shown.is_some() {
             self.chrome.strip.badge = shown;
         }
@@ -123,7 +123,7 @@ impl App {
     /// is hidden.
     pub(in crate::app) fn files_dog(&mut self, ctx: &egui::Context, painter: &egui::Painter, r: Rect, theme: &Theme) {
         let now = ctx.input(|i| i.time);
-        let active = self.home_active;
+        let active = self.tabs.home_shown();
         self.chrome.strip.dog_rect = Some(r);
         // The connect handoff's dog is on its way here: it paints the dog until it ends, and
         // the tile carries on from the same point of the blep.

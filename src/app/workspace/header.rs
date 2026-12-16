@@ -84,7 +84,7 @@ impl App {
     fn header_drag_handle(&mut self, ui: &Ui, header: Rect, pane: &PaneView) -> Response {
         let id = pane.id;
         let handle = ui.interact(header, Id::new(("pane-drag", id)), Sense::click_and_drag());
-        if pane.multi || (self.tabs.len() > 1 && !self.home_active) {
+        if pane.multi || (self.tabs.len() > 1 && !self.tabs.home_shown()) {
             if handle.hovered() && !handle.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }

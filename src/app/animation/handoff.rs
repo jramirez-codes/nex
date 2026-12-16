@@ -304,7 +304,7 @@ impl App {
         };
         let glide = ease_in_out(ph.morph);
         let at = Rect::lerp(h.drawn.dog, to, glide);
-        let dim = (if self.home_active { 0.0 } else { 0.3 }) * glide;
+        let dim = (if self.tabs.home_shown() { 0.0 } else { 0.3 }) * glide;
         // Dimmed toward what's behind it: the card it starts on, the window it lands on.
         // Over the wallpaper the cover is clear, but the dog still dims as the chrome's does.
         let window_dim = if backdrop.wallpaper { theme.window } else { window_fill };

@@ -45,7 +45,6 @@ use animation::tab_switch::TabSwitch;
 use input::keymap::{Binding, keybindings};
 use workspace::header::HeaderMetrics;
 use workspace::panes::{Pane, PaneRequest, Panes};
-use workspace::tab::Tab;
 
 const TITLEBAR_HEIGHT: f32 = 46.0;
 const PANE_GAP: f32 = 8.0;
@@ -68,8 +67,9 @@ pub struct App {
     panes: Panes,
     /// What panes asked for while painting, applied with the pending actions.
     pane_requests: Vec<(PaneId, PaneRequest)>,
-    tabs: Vec<Tab>,
-    active: usize,
+    /// The terminal tabs, the home tab (Files or Agents, saved in the session as `explorer`)
+    /// and which one is shown (see `workspace/tab_set.rs`).
+    tabs: workspace::tab_set::TabSet,
     next_id: PaneId,
     /// Per-pane font size overrides (zoom is per pane); panes not listed use the config size.
     pane_fonts: HashMap<PaneId, f32>,
@@ -112,12 +112,6 @@ pub struct App {
     local_reads: workspace::agents::LocalReads,
     /// Which agent changes get a system notification (`system-notifications`).
     agent_notifier: agents::notify::Notifier,
-    /// The home tab, outside `tabs`: the Files tab (the title-bar directory label is its
-    /// tab), or the Agents tab when it holds an Agents pane (see `home_is_files`). Saved in
-    /// the session as `explorer`.
-    home_tab: Option<Tab>,
-    /// Whether the home tab is showing (`active` keeps the last terminal tab).
-    home_active: bool,
     /// The tabs shown before this one, for Back (see `workspace/history.rs`).
     history: workspace::history::TabHistory,
     /// The system Back key goes back a tab (`platform::SYSTEM_BACK`; tests turn it on).
@@ -196,8 +190,7 @@ impl App {
             cfg,
             panes: Panes::default(),
             pane_requests: Vec::new(),
-            tabs: Vec::new(),
-            active: 0,
+            tabs: Default::default(),
             next_id: 1,
             pane_fonts: HashMap::new(),
             metrics: HashMap::new(),
@@ -225,8 +218,6 @@ impl App {
             agent_tracker: agents::model::Tracker::default(),
             local_reads: workspace::agents::LocalReads::new(ctx.clone()),
             agent_notifier: agents::notify::Notifier::default(),
-            home_tab: None,
-            home_active: false,
             history: Default::default(),
             system_back: crate::platform::SYSTEM_BACK,
             sticky: Vec::new(),
@@ -562,7 +553,7 @@ impl App {
         if !self.agent_notifier.started() && !self.local_reads.caught_up() {
             return;
         }
-        let looking = agents::notify::Looking { focused, agents_tab: self.home_active && !self.home_is_files(), pane };
+        let looking = agents::notify::Looking { focused, agents_tab: self.tabs.home_shown() && !self.home_is_files(), pane };
         let list = self.agent_tracker.agents();
         for note in self.agent_notifier.update(list, list.generation(), looking) {
             crate::platform::notify(&note.title, &note.body);
@@ -584,9 +575,6 @@ impl App {
             return true;
         }
         self.session.had_tabs = true;
-        if self.tabs.is_empty() {
-            self.home_active = true;
-        }
         false
     }
 

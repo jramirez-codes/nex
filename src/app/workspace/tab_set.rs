@@ -46,23 +46,8 @@ impl TabSet {
     // ---- Reading ----
 
     /// The terminal tabs, in strip order.
-    pub(in crate::app) fn tabs(&self) -> &[Tab] {
-        &self.tabs
-    }
-
-    /// The terminal tabs, to change in place (not to add or remove: see [`TabSet::push`],
-    /// [`TabSet::insert`], [`TabSet::remove`]).
-    pub(in crate::app) fn tabs_mut(&mut self) -> &mut [Tab] {
-        &mut self.tabs
-    }
-
-    /// The terminal tabs, in strip order.
     pub(in crate::app) fn iter(&self) -> std::slice::Iter<'_, Tab> {
         self.tabs.iter()
-    }
-
-    pub(in crate::app) fn iter_mut(&mut self) -> std::slice::IterMut<'_, Tab> {
-        self.tabs.iter_mut()
     }
 
     /// How many terminal tabs there are (the home tab isn't counted).
@@ -73,11 +58,6 @@ impl TabSet {
     /// Whether there are no terminal tabs (there may still be a home tab).
     pub(in crate::app) fn is_empty(&self) -> bool {
         self.tabs.is_empty()
-    }
-
-    /// Terminal tab `i`.
-    pub(in crate::app) fn get(&self, i: usize) -> Option<&Tab> {
-        self.tabs.get(i)
     }
 
     pub(in crate::app) fn get_mut(&mut self, i: usize) -> Option<&mut Tab> {
