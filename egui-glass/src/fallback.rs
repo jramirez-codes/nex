@@ -79,6 +79,22 @@ pub fn shapes(rect: Rect, radius: f32, mat: &Material) -> Shape {
     }
 }
 
+/// Flat pane glass for [`panel`](crate::panel) with glass turned off: the shadow, `mat`'s
+/// tint as the fill and a hairline rim, faded by `mat.opacity`.
+pub fn panel(rect: Rect, radius: f32, mat: &Material) -> Shape {
+    let alpha = mat.opacity.clamp(0.0, 1.0);
+    let r = radius.round().clamp(0.0, 255.0) as u8;
+    let mut shapes = Vec::new();
+    if mat.shadow > 0.0 {
+        let color = fade(Color32::from_black_alpha((mat.shadow.clamp(0.0, 1.0) * 255.0) as u8), alpha);
+        let shadow = Shadow { offset: [0, mat.shadow_y.round() as i8], blur: mat.shadow_radius.round().clamp(0.0, 255.0) as u8, spread: 0, color };
+        shapes.push(shadow.as_shape(rect, r).into());
+    }
+    shapes.push(Shape::rect_filled(rect, r, fade(mat.tint, alpha)));
+    shapes.push(Shape::rect_stroke(rect, r, Stroke::new(1.0_f32, fade(default_rim(), alpha)), StrokeKind::Inside));
+    Shape::Vec(shapes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

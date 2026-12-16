@@ -391,6 +391,10 @@ pub struct WindowDefaults {
     pub min_size: [f32; 2],
     /// Ask for a window with an alpha channel (for `background-opacity`).
     pub transparent: bool,
+    /// The OS can show its wallpaper through the window (`background-style = wallpaper`):
+    /// the window gets an alpha channel for it. The blur behind it is [`set_backdrop`] and
+    /// [`backdrop_blurred`].
+    pub wallpaper: bool,
     /// Title-bar tabs keep one width (two and a half to a screen) and the strip swipes sideways,
     /// rather than shrinking to fit (phones).
     pub scroll_tabs: bool,

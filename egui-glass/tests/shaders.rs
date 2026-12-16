@@ -34,7 +34,7 @@ fn glass_declares_its_uniforms() {
     assert_declares(
         GLASS,
         &[
-            "vec4 u_params[4]",
+            "vec4 u_params[6]",
             "vec4 u_shape0",
             "vec4 u_shape1",
             "vec4 u_region",

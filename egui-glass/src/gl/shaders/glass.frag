@@ -12,7 +12,7 @@ precision highp float;
 precision highp sampler2D;
 
 // The material, see Material::to_uniforms.
-uniform vec4 u_params[4];
+uniform vec4 u_params[6];
 // The shape in framebuffer pixels, y down: center.xy, half.xy; then radii.xy, power, and the
 // framebuffer's height (to turn gl_FragCoord y down).
 uniform vec4 u_shape0;

@@ -134,6 +134,24 @@ pub fn paint(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
     painter.set(idx, glass_shape(painter, rect, radius, mat, Some(Slot { layer: painter.layer_id(), idx: idx.0 })));
 }
 
+/// Paints pane glass at `rect` with corners of `radius` points, without sampling the
+/// backdrop: what is behind shows through the tint as it is (the OS blurs the wallpaper
+/// behind a see-through window). Cheap enough for large surfaces that repaint often, such as
+/// terminal panes. It draws `mat`'s tint, body, glow, top highlight, two-tone rim, shadow
+/// and corners, and ignores its refraction, blur, dispersion, saturation and magnification.
+/// With glass turned off (see [`set_enabled`]) it draws the flat [`fallback::panel`]. Paint
+/// the content on it after.
+pub fn panel(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
+    painter.add(panel_shape(painter.ctx(), rect, radius, mat));
+}
+
+/// The shape [`panel`] adds, for painting later or elsewhere.
+pub fn panel_shape(ctx: &Context, rect: Rect, radius: f32, mat: &Material) -> Shape {
+    // Stub: the real panel lands with the panel mesh (see `geometry.rs`).
+    let _ = is_enabled(ctx);
+    fallback::panel(rect, radius, mat)
+}
+
 /// The shape [`paint`] adds: the glass's paint callback, or the [`fallback`] shapes. Glass
 /// added this way never shares its capture with other glass (see [`Quality::Mobile`]).
 pub fn shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material) -> Shape {

@@ -3,6 +3,7 @@
 //! What's left for a real port: foreground-process info (`proc.rs`), quoting for cmd /
 //! PowerShell instead of POSIX `shell_quote`, and testing with ConPTY.
 
+mod backdrop;
 mod proc;
 
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ pub use super::no_watch::{DirWatch, on_dir_change};
 pub use proc::{foreground_job, proc_info, process_start};
 
 use super::{ShortcutStyle, WindowDefaults};
+pub use backdrop::{backdrop_blurred, set_backdrop};
 
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
@@ -25,8 +27,15 @@ pub const SYSTEM_BACK: bool = false;
 
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
-pub const WINDOW: WindowDefaults =
-    WindowDefaults { decorations: false, controls: true, titlebar_inset: 0.0, min_size: [420.0, 260.0], transparent: true, scroll_tabs: false };
+pub const WINDOW: WindowDefaults = WindowDefaults {
+    decorations: false,
+    controls: true,
+    titlebar_inset: 0.0,
+    min_size: [420.0, 260.0],
+    transparent: true,
+    wallpaper: true,
+    scroll_tabs: false,
+};
 
 pub const FALLBACK_FAMILIES: &[&str] = &["Consolas", "Segoe UI Symbol", "Cambria Math", "Microsoft YaHei"];
 

@@ -4,6 +4,7 @@
 //! app's private storage, and sends stdout and stderr to logcat (see `log.rs`). Links open in
 //! the phone's browser through an intent (`browser.rs`).
 
+mod backdrop;
 mod browser;
 mod clipboard;
 mod downloads;
@@ -26,6 +27,7 @@ pub use downloads::downloads_dir;
 pub use keyboard::{ask_mic, haptic, mic_allowed, soft_keyboard_visible, sync_soft_keyboard, typed_text};
 
 use super::{ProcInfo, ShortcutStyle, WindowDefaults};
+pub use backdrop::{backdrop_blurred, set_backdrop};
 
 /// No shells on the phone: panes are ssh sessions to a host.
 pub const LOCAL_SHELLS: bool = false;
@@ -42,8 +44,15 @@ pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
 /// Full screen: no OS decorations, no window buttons, any size the screen is, and tabs
 /// two and a half to a screen that swipe sideways.
-pub const WINDOW: WindowDefaults =
-    WindowDefaults { decorations: false, controls: false, titlebar_inset: 0.0, min_size: [0.0, 0.0], transparent: false, scroll_tabs: true };
+pub const WINDOW: WindowDefaults = WindowDefaults {
+    decorations: false,
+    controls: false,
+    titlebar_inset: 0.0,
+    min_size: [0.0, 0.0],
+    transparent: false,
+    wallpaper: true,
+    scroll_tabs: true,
+};
 
 /// Android's own fonts cover symbols, emoji and CJK.
 pub const FALLBACK_FAMILIES: &[&str] = &["Droid Sans Mono", "Noto Sans Symbols", "Noto Sans Symbols 2", "Noto Color Emoji", "Noto Sans CJK JP"];
