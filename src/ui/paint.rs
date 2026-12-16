@@ -22,12 +22,10 @@ pub(super) fn top_radius(r: u8) -> CornerRadius {
     CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
 }
 
-/// The recessed track that holds the tabs (like an iOS segmented control).
-pub fn tab_track(p: &Painter, r: Rect) {
-    // Over a sharp wallpaper the track is darker, so the tab titles stay readable on it.
-    let b = Backdrop::get(p.ctx());
-    let fill = if b.wallpaper && !b.blurred { SHARP_TRACK_FILL } else { Color32::from_black_alpha(70) };
-    p.rect_filled(r, 11, fill);
+/// The recessed track that holds the tabs (like an iOS segmented control). `bg` and `opacity`
+/// are the config's `background` and `background-opacity` (see [`track_fill`]).
+pub fn tab_track(p: &Painter, r: Rect, bg: Color32, opacity: f32) {
+    p.rect_filled(r, 11, track_fill(Backdrop::get(p.ctx()), bg, opacity));
     p.rect_stroke(r, 11, Stroke::new(1.0_f32, Color32::from_white_alpha(12)), StrokeKind::Inside);
     // Inner shadow along the top edge sells the "recessed" look.
     p.line_segment(
@@ -54,8 +52,12 @@ pub fn pill_material(backdrop: Backdrop) -> Material {
 /// [`pill_material`]'s tint over a sharp wallpaper.
 const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
 
-/// [`tab_track`]'s fill over a sharp wallpaper.
-const SHARP_TRACK_FILL: Color32 = Color32::from_black_alpha(170);
+/// [`tab_track`]'s fill. Over the wallpaper, the tint a focused pane gets (see
+/// [`pane_material`]), so the track reads as the panes' color, sharp wallpaper or blurred; on
+/// a solid background a dark recess, as before.
+pub fn track_fill(backdrop: Backdrop, bg: Color32, opacity: f32) -> Color32 {
+    if backdrop.wallpaper { pane_material(bg, opacity, backdrop.blurred, 1.0).tint } else { Color32::from_black_alpha(70) }
+}
 
 /// The glass of a pane over the wallpaper. `bg` is the config's `background` color,
 /// `opacity` its `background-opacity` (0..1), `blurred` whether the OS blurs the wallpaper,
@@ -256,6 +258,16 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_track_is_the_focused_panes_color_over_the_wallpaper() {
+        let bg = Color32::from_rgb(0x1f, 0x1b, 0x1e);
+        for blurred in [false, true] {
+            let backdrop = Backdrop { wallpaper: true, blurred, translucent: true };
+            assert_eq!(track_fill(backdrop, bg, 0.9), pane_material(bg, 0.9, blurred, 1.0).tint);
+        }
+        assert_eq!(track_fill(Backdrop::default(), bg, 0.9), Color32::from_black_alpha(70));
     }
 
     #[test]

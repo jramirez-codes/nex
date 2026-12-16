@@ -405,6 +405,12 @@ impl WindowDefaults {
     pub fn overlays_titlebar(&self) -> bool {
         self.titlebar_inset > 0.0
     }
+
+    /// The window is the whole screen (phones): no OS decorations and no window buttons, so it
+    /// has no edge of its own to round or outline.
+    pub fn fills_screen(&self) -> bool {
+        !self.decorations && !self.controls
+    }
 }
 
 /// `NEX_DEBUG_DND=1` logs each step of a drag between windows to stderr.
@@ -429,4 +435,25 @@ pub struct DragImage {
     pub scale: i32,
     /// Where the pointer is on the image, in logical pixels from its top-left corner.
     pub hotspot: [i32; 2],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_window_without_decorations_or_buttons_fills_the_screen() {
+        let phone = WindowDefaults {
+            decorations: false,
+            controls: false,
+            titlebar_inset: 0.0,
+            min_size: [0.0; 2],
+            transparent: false,
+            wallpaper: true,
+            scroll_tabs: true,
+        };
+        assert!(phone.fills_screen());
+        assert!(!WindowDefaults { controls: true, ..phone }.fills_screen(), "Linux and Windows draw their own buttons");
+        assert!(!WindowDefaults { decorations: true, ..phone }.fills_screen(), "macOS has OS decorations");
+    }
 }

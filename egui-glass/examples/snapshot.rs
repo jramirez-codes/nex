@@ -498,9 +498,12 @@ fn window_scene(painter: &Painter, screen: Rect, look: Look) {
 
     let track_width = (screen.width() - 2.0 * GAP).min(480.0);
     let track = Rect::from_min_size(pos2(screen.center().x - track_width / 2.0, screen.top() + 7.0), vec2(track_width, 30.0));
-    // As nex's `paint::tab_track`: darker over a sharp wallpaper.
-    let track_fill = if look == (Look::Glass { blurred: false }) { 170 } else { 70 };
-    painter.rect_filled(track, track.height() / 2.0, Color32::from_black_alpha(track_fill));
+    // As nex's `paint::track_fill`: the focused pane's tint.
+    let track_fill = match look {
+        Look::Glass { blurred } => pane_material(BG, OPACITY, blurred, 1.0).tint,
+        Look::Before => Color32::from_black_alpha(70),
+    };
+    painter.rect_filled(track, track.height() / 2.0, track_fill);
     for (i, title) in ["nex — zsh", "cargo watch", "logs"].into_iter().enumerate() {
         let width = track.width() / 3.0;
         let tab = Rect::from_min_size(pos2(track.left() + i as f32 * width, track.top()), vec2(width, track.height())).shrink(2.0);

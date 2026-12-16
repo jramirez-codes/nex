@@ -691,7 +691,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let theme = Theme::from_config(&self.cfg);
         let full = ui.max_rect();
-        let radius = if is_maximized(&ctx) || self.cfg.window_decorations { 0 } else { WINDOW_RADIUS };
+        // A phone's window is the screen: no rounded edge or border, which would draw a line
+        // where nex's area meets the status and navigation bars.
+        let edgeless = is_maximized(&ctx) || self.cfg.window_decorations || crate::platform::WINDOW.fills_screen();
+        let radius = if edgeless { 0 } else { WINDOW_RADIUS };
         // Over the wallpaper, a fill that is invisible but keeps the window's clicks (see
         // `WALLPAPER_FILL`).
         ui.painter().rect_filled(full, radius, theme.window_fill(Backdrop::get(&ctx)));

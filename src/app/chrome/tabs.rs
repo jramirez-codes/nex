@@ -305,7 +305,7 @@ impl App {
     /// active tab, or the Files label.
     pub(in crate::app) fn tab_track(&mut self, ui: &Ui, track: Rect, size: Vec2, visible: usize, vertical: bool) -> TabSlots {
         let ctx = ui.ctx().clone();
-        paint::tab_track(ui.painter(), track);
+        paint::tab_track(ui.painter(), track, self.cfg.background, self.cfg.background_opacity);
         let shown = visible.min(self.tabs.len());
         let target = if self.home_active { Some(-1.0) } else { (self.active < shown).then_some(self.active as f32) };
         // While the active tab closes, the pill's path is the close animation's: be at the
