@@ -1,16 +1,16 @@
 //! The `nex-host` builds compiled into the app, for the phones: they have no folder of builds
 //! beside them to install from (see `build.rs`, which bundles them, and `remote::host`).
+//!
+//! `build.rs`'s `TRIPLES` is the one list of bundled triples; it is generated into
+//! `OUT_DIR/bundled_nex_host.rs` as the `match` included below.
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+include!(concat!(env!("OUT_DIR"), "/bundled_nex_host.rs"));
 
 /// The bundled `nex-host` for `triple`, if this app carries one.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn bundled_nex_host(triple: &str) -> Option<&'static [u8]> {
-    let bytes: &'static [u8] = match triple {
-        "x86_64-unknown-linux-musl" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-x86_64-unknown-linux-musl")),
-        "aarch64-unknown-linux-musl" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-aarch64-unknown-linux-musl")),
-        "aarch64-apple-darwin" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-aarch64-apple-darwin")),
-        "x86_64-apple-darwin" => include_bytes!(concat!(env!("OUT_DIR"), "/nex-host-x86_64-apple-darwin")),
-        _ => return None,
-    };
+    let bytes = bundled_bytes(triple);
     // `build.rs` leaves the file empty when there was no build to bundle.
     (!bytes.is_empty()).then_some(bytes)
 }
