@@ -30,14 +30,16 @@ pub fn tab_track(p: &Painter, r: Rect) {
     );
 }
 
-/// The material of [`glass_pill`]: clear glass, whose flat fallback is a translucent pill with
-/// a soft shadow, a hairline border and a highlight along the top edge.
-const PILL: Material = Material::REGULAR;
+/// The material of [`glass_pill`]: glass darkened a little, so the tab's or toast's text keeps
+/// its contrast over light content.
+const PILL: Material = Material::REGULAR.tinted(Color32::from_black_alpha(56));
 
-/// A raised glass pill: Liquid Glass where [`egui_glass`] can draw it, else its flat
-/// fallback.
+/// A raised glass pill: Liquid Glass where [`egui_glass`] can draw it, else its flat fallback
+/// (a translucent pill with a soft shadow, a hairline border and a highlight along the top
+/// edge). The fallback gets clear glass: a tint would become its fill.
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
-    egui_glass::paint(p, r, radius as f32, &PILL);
+    let mat = if egui_glass::is_active(p.ctx()) { PILL } else { Material::REGULAR };
+    egui_glass::paint(p, r, radius as f32, &mat);
 }
 
 /// A pane card: drop shadow, translucent fill, hairline border and a faint glass edge on top.

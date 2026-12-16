@@ -7,9 +7,10 @@
 //! which samples the levels. A capture of the same region in the same pass is reused.
 //!
 //! [`Quality`] sets the chain's length and the capture's resolution. On `Mobile` (OpenGL ES)
-//! the capture is half size, and glass close together shares one capture: [`Renderer::plan`]
-//! collects the pass's glass while the UI is built, and each callback captures the merged
-//! region its own lies in.
+//! the capture is half size, and glass close together that is painted one right after another
+//! in the same layer shares one capture: [`Renderer::plan`] collects the pass's glass, with
+//! where in its layer each goes, while the UI is built, and [`share_runs`] groups them. Glass
+//! with anything painted between them never shares, so no capture misses what it should show.
 //!
 //! A lost GL context shows as a painter with another `Arc<glow::Context>`: the old objects are
 //! forgotten without deleting them (their handles belong to the dead context) and rebuilt on
@@ -17,8 +18,9 @@
 //! this is the only case to handle and the windowing code needs no hook. If rebuilding fails
 //! the renderer is broken and glass draws the fallback.
 //!
-//! The window's framebuffer must not be multisampled (eframe's default): a multisampled one
-//! can't be blitted this way.
+//! A multisampled window framebuffer can't be blitted this way: building checks for one, and
+//! the first capture on each context is checked for GL errors. Either failure, or any capture
+//! error later, marks the renderer broken, and glass draws the fallback.
 //!
 //! Files: `mod.rs` the renderer and its passes, `program.rs` compiling the shaders,
 //! `targets.rs` the chain's textures and framebuffers, `shaders/` the GLSL.
@@ -32,9 +34,9 @@ use egui::{PaintCallbackInfo, Rect};
 use egui_glow::ShaderVersion;
 use glow::HasContext as _;
 
-use crate::Quality;
 use crate::geometry::{self, PxRect};
 use crate::material::Material;
+use crate::{Quality, Slot};
 use targets::Target;
 
 /// The shaders, without their `#version` line (see [`version_line`]).
@@ -141,9 +143,13 @@ pub(crate) struct Renderer {
     broken: bool,
     logged: bool,
     /// The pass being built and its glass.
-    planned: (u64, Vec<(Rect, Material)>),
-    /// The pass and region the chain holds.
-    last_capture: Option<(u64, PxRect)>,
+    planned: (u64, Vec<(Rect, Material, Option<Slot>)>),
+    /// The pass [`share_runs`] last ran for, and its result.
+    runs: (u64, Vec<(usize, Option<PxRect>)>),
+    /// The pass and run (its first glass) whose capture the chain holds.
+    last_capture: Option<(u64, usize)>,
+    /// Whether the first capture on this context was checked for GL errors.
+    checked: bool,
 }
 
 impl Renderer {
@@ -158,7 +164,9 @@ impl Renderer {
                 broken: false,
                 logged: false,
                 planned: (0, Vec::new()),
+                runs: (0, Vec::new()),
                 last_capture: None,
+                checked: false,
             }),
             (_, Err(err)) => {
                 log::error!("egui-glass: {err}");
@@ -176,18 +184,30 @@ impl Renderer {
         self.broken
     }
 
-    /// Notes, while the UI is built, that glass at `rect` (points) will draw in pass `pass`,
-    /// so `paint` can share one capture between glass close together on Quality::Mobile.
-    pub(crate) fn plan(&mut self, pass: u64, rect: Rect, mat: &Material) {
+    /// Notes, while the UI is built, that glass at `rect` (points) will draw in pass `pass`
+    /// at `slot`, so `paint` can share one capture between glass painted one right after
+    /// another on Quality::Mobile. Returns the number `paint` gets for it.
+    pub(crate) fn plan(&mut self, pass: u64, rect: Rect, mat: &Material, slot: Option<Slot>) -> usize {
         if self.planned.0 != pass {
             self.planned = (pass, Vec::new());
         }
-        self.planned.1.push((rect, *mat));
+        self.planned.1.push((rect, *mat, slot));
+        self.planned.1.len() - 1
     }
 
     /// Draws the glass at `rect` (points) with corners of `radius` points, from inside its
-    /// egui_glow paint callback.
-    pub(crate) fn paint(&mut self, info: &PaintCallbackInfo, painter: &egui_glow::Painter, pass: u64, rect: Rect, radius: f32, mat: &Material) {
+    /// egui_glow paint callback. `planned` is what [`Renderer::plan`] returned for it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint(
+        &mut self,
+        info: &PaintCallbackInfo,
+        painter: &egui_glow::Painter,
+        pass: u64,
+        planned: usize,
+        rect: Rect,
+        radius: f32,
+        mat: &Material,
+    ) {
         if self.broken {
             return;
         }
@@ -196,9 +216,10 @@ impl Renderer {
         }
         let ppp = info.pixels_per_point;
         let Some(region) = geometry::capture_region(rect, mat, ppp, info.screen_size_px) else { return };
-        let region = match self.quality {
-            Quality::Mobile => self.shared_region(pass, region, ppp, info.screen_size_px),
-            Quality::Desktop => region,
+        // The capture this glass reads, and the key under which glass after it may reuse it.
+        let (region, key) = match self.quality {
+            Quality::Mobile => self.shared_region(pass, planned, ppp, info.screen_size_px).unwrap_or((region, None)),
+            Quality::Desktop => (region, None),
         };
         let Some(objects) = self.objects.as_mut() else { return };
         let gl = &*self.gl;
@@ -211,35 +232,39 @@ impl Renderer {
         let sizes: Vec<[i32; 2]> =
             (0..objects.chain.len()).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect();
 
-        let mut drawable = true;
-        if self.last_capture != Some((pass, region)) {
-            match capture(gl, objects, fbo, region, &sizes) {
-                Ok(reallocated) => {
-                    self.last_capture = Some((pass, region));
-                    // A new size is when the blit or a texture can fail: look once.
-                    if reallocated && !self.logged {
-                        // SAFETY: only reads the current context's error flag.
-                        let error = unsafe { gl.get_error() };
-                        if error != glow::NO_ERROR {
-                            log::error!("egui-glass: GL error {error:#x} while capturing");
-                            self.logged = true;
-                        }
-                    }
-                }
-                Err(err) => {
-                    self.last_capture = None;
-                    drawable = false;
-                    if !self.logged {
-                        log::error!("egui-glass: {err}");
-                        self.logged = true;
+        if key.is_none() || self.last_capture != key {
+            let first = !self.checked;
+            if first {
+                // Errors left by earlier drawing would be taken for the capture's.
+                // SAFETY: only reads and clears the current context's error flags.
+                for _ in 0..16 {
+                    if unsafe { gl.get_error() } == glow::NO_ERROR {
+                        break;
                     }
                 }
             }
+            let result = capture(gl, objects, fbo, region, &sizes).and_then(|_| {
+                // The first blit on a context is where an unsupported framebuffer shows.
+                // SAFETY: only reads the current context's error flag.
+                let error = if first { unsafe { gl.get_error() } } else { glow::NO_ERROR };
+                if error == glow::NO_ERROR { Ok(()) } else { Err(format!("GL error {error:#x} while capturing the backdrop")) }
+            });
+            self.checked = true;
+            if let Err(err) = result {
+                // Glass that can't capture would draw nothing every frame: give the fallback.
+                self.last_capture = None;
+                self.broken = true;
+                if !self.logged {
+                    log::error!("egui-glass: {err}; drawing the flat fallback");
+                    self.logged = true;
+                }
+                restore(gl, fbo, info.screen_size_px);
+                return;
+            }
+            self.last_capture = key;
         }
-        if drawable {
-            let shape = Shape { rect, radius, ppp, screen: info.screen_size_px };
-            draw_glass(gl, objects, info, fbo, &shape, mat, region, quality, &sizes);
-        }
+        let shape = Shape { rect, radius, ppp, screen: info.screen_size_px };
+        draw_glass(gl, objects, info, fbo, &shape, mat, region, quality, &sizes);
         restore(gl, fbo, info.screen_size_px);
     }
 
@@ -248,6 +273,7 @@ impl Renderer {
         // Dropping the handles deletes nothing: they belong to the dead context.
         self.objects = None;
         self.last_capture = None;
+        self.checked = false;
         self.gl = gl.clone();
         match build(gl) {
             Some((quality, Ok(objects))) => {
@@ -263,14 +289,19 @@ impl Renderer {
         self.broken = true;
     }
 
-    /// The region to capture for the glass reading `region`: the merged region of this pass's
-    /// glass that holds it.
-    fn shared_region(&self, pass: u64, region: PxRect, ppp: f32, screen: [u32; 2]) -> PxRect {
+    /// The region of the run (see [`share_runs`]) that planned glass `planned` of `pass` is
+    /// in, and its key: the pass and the run's first glass. `None` when it wasn't planned.
+    fn shared_region(&mut self, pass: u64, planned: usize, ppp: f32, screen: [u32; 2]) -> Option<(PxRect, Option<(u64, usize)>)> {
         if self.planned.0 != pass {
-            return region;
+            return None;
         }
-        let regions: Vec<PxRect> = self.planned.1.iter().filter_map(|(rect, mat)| geometry::capture_region(*rect, mat, ppp, screen)).collect();
-        pick_cluster(region, &geometry::merge_close(&regions, (MERGE_GAP * ppp) as i32))
+        if self.runs.0 != pass || self.runs.1.len() != self.planned.1.len() {
+            let entries: Vec<(Option<Slot>, Option<PxRect>)> =
+                self.planned.1.iter().map(|(rect, mat, slot)| (*slot, geometry::capture_region(*rect, mat, ppp, screen))).collect();
+            self.runs = (pass, share_runs(&entries, (MERGE_GAP * ppp) as i32));
+        }
+        let (start, region) = *self.runs.1.get(planned)?;
+        Some((region?, Some((pass, start))))
     }
 }
 
@@ -279,16 +310,45 @@ fn build(gl: &glow::Context) -> Option<(Quality, Result<Objects, String>)> {
     let version = ShaderVersion::get(gl);
     let line = version_line(version)?;
     let quality = if matches!(version, ShaderVersion::Es300) { Quality::Mobile } else { Quality::Desktop };
+    // SAFETY: only queries the current context's bound framebuffer.
+    let samples = unsafe { gl.get_parameter_i32(glow::SAMPLE_BUFFERS) };
+    if samples > 0 {
+        return Some((quality, Err("the window's framebuffer is multisampled, which glass can't capture".into())));
+    }
     Some((quality, Objects::new(gl, line, quality)))
 }
 
-/// The first of `clusters` that holds all of `region`, else `region` itself.
-fn pick_cluster(region: PxRect, clusters: &[PxRect]) -> PxRect {
-    clusters
-        .iter()
-        .copied()
-        .find(|c| c.x <= region.x && c.y <= region.y && c.x + c.w >= region.x + region.w && c.y + c.h >= region.y + region.h)
-        .unwrap_or(region)
+/// For each planned glass (its slot and capture region), the first glass of the run it is
+/// in and the run's region. A glass joins the run of the glass planned just before it when it
+/// is painted right after that glass in the same layer, so nothing is drawn between them, and
+/// its region comes within `gap` of the run's: then the run's one capture, taken at its first
+/// glass, holds everything each of them reads. Every other glass starts a run of its own.
+fn share_runs(planned: &[(Option<Slot>, Option<PxRect>)], gap: i32) -> Vec<(usize, Option<PxRect>)> {
+    let mut runs: Vec<(usize, Option<PxRect>)> = Vec::with_capacity(planned.len());
+    for (i, &(slot, region)) in planned.iter().enumerate() {
+        let joined = i.checked_sub(1).and_then(|prev| {
+            let (prev_slot, _) = planned[prev];
+            let (start, run) = runs[prev];
+            let (Some(a), Some(b), Some(run), Some(region)) = (prev_slot, slot, run, region) else { return None };
+            if a.layer != b.layer || b.idx != a.idx + 1 {
+                return None;
+            }
+            match geometry::merge_close(&[run, region], gap)[..] {
+                [merged] => Some((start, merged)),
+                _ => None,
+            }
+        });
+        match joined {
+            Some((start, merged)) => {
+                for run in &mut runs[start..] {
+                    run.1 = Some(merged);
+                }
+                runs.push((start, Some(merged)));
+            }
+            None => runs.push((i, region)),
+        }
+    }
+    runs
 }
 
 /// The `u_uv_scale` and `u_texel_size` arrays for levels using `used` pixels of textures of
@@ -443,16 +503,34 @@ mod tests {
         assert_eq!(version_line(ShaderVersion::Gl120), None);
     }
 
+    fn slot(layer: &str, idx: usize) -> Option<Slot> {
+        Some(Slot { layer: egui::LayerId::new(egui::Order::Middle, egui::Id::new(layer)), idx })
+    }
+
     #[test]
-    fn picks_the_cluster_holding_the_region() {
-        let clusters = [px(0, 0, 100, 50), px(200, 200, 300, 100)];
-        assert_eq!(pick_cluster(px(210, 220, 40, 40), &clusters), clusters[1]);
-        assert_eq!(pick_cluster(px(0, 0, 100, 50), &clusters), clusters[0]);
-        // Only partly inside one, and in none.
-        assert_eq!(pick_cluster(px(90, 0, 40, 40), &clusters), px(90, 0, 40, 40));
-        assert_eq!(pick_cluster(px(600, 0, 10, 10), &clusters), px(600, 0, 10, 10));
-        let alone = px(5, 6, 7, 8);
-        assert_eq!(pick_cluster(alone, &[alone]), alone);
+    fn glass_painted_back_to_back_shares_one_capture() {
+        let (a, b, c) = (px(0, 0, 100, 40), px(0, 50, 100, 40), px(0, 100, 100, 40));
+        let runs = share_runs(&[(slot("l", 3), Some(a)), (slot("l", 4), Some(b)), (slot("l", 5), Some(c))], 16);
+        let all = px(0, 0, 100, 140);
+        assert_eq!(runs, vec![(0, Some(all)); 3]);
+    }
+
+    #[test]
+    fn anything_painted_between_glass_splits_the_run() {
+        let (a, b) = (px(0, 0, 100, 40), px(0, 50, 100, 40));
+        // Something (a label) at index 4 of the layer.
+        assert_eq!(share_runs(&[(slot("l", 3), Some(a)), (slot("l", 5), Some(b))], 16), vec![(0, Some(a)), (1, Some(b))]);
+        // Another layer.
+        assert_eq!(share_runs(&[(slot("l", 3), Some(a)), (slot("m", 4), Some(b))], 16), vec![(0, Some(a)), (1, Some(b))]);
+        // Glass from `shape`, whose place isn't known.
+        assert_eq!(share_runs(&[(slot("l", 3), Some(a)), (None, Some(b))], 16), vec![(0, Some(a)), (1, Some(b))]);
+    }
+
+    #[test]
+    fn far_apart_or_off_screen_glass_captures_alone() {
+        let (a, far) = (px(0, 0, 100, 40), px(500, 0, 100, 40));
+        assert_eq!(share_runs(&[(slot("l", 3), Some(a)), (slot("l", 4), Some(far))], 16), vec![(0, Some(a)), (1, Some(far))]);
+        assert_eq!(share_runs(&[(slot("l", 3), None), (slot("l", 4), Some(a))], 16), vec![(0, None), (1, Some(a))]);
     }
 
     #[test]

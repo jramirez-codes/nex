@@ -30,7 +30,8 @@ pub use material::Material;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
     /// Half-resolution capture, 3 blur levels, single-tap dispersion, and one capture shared
-    /// by glass close together.
+    /// by glass close together that is painted one right after another in the same layer
+    /// (nothing between them, so the shared capture misses nothing).
     Mobile,
     /// Full-resolution capture and 5 blur levels.
     Desktop,
@@ -129,11 +130,27 @@ pub fn quality(ctx: &Context) -> Option<Quality> {
 
 /// Paints glass at `rect` with corners of `radius` points. Paint the content on it after.
 pub fn paint(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
-    painter.add(shape(painter, rect, radius, mat));
+    let idx = painter.add(Shape::Noop);
+    painter.set(idx, glass_shape(painter, rect, radius, mat, Some(Slot { layer: painter.layer_id(), idx: idx.0 })));
 }
 
-/// The shape [`paint`] adds: the glass's paint callback, or the [`fallback`] shapes.
+/// The shape [`paint`] adds: the glass's paint callback, or the [`fallback`] shapes. Glass
+/// added this way never shares its capture with other glass (see [`Quality::Mobile`]).
 pub fn shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material) -> Shape {
+    glass_shape(painter, rect, radius, mat, None)
+}
+
+/// Where in its layer a glass shape goes: glass right after other glass in the same layer
+/// (nothing painted between them) can share that glass's capture on [`Quality::Mobile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Slot {
+    pub(crate) layer: egui::LayerId,
+    pub(crate) idx: usize,
+}
+
+fn glass_shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material, slot: Option<Slot>) -> Shape {
+    #[cfg(not(feature = "glow"))]
+    let _ = slot;
     #[cfg(feature = "glow")]
     if let Some(installed) = renderer(painter.ctx()) {
         // A callback is drawn as it is, so the painter's fade goes into the material.
@@ -143,13 +160,13 @@ pub fn shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material) -> Shap
             return Shape::Noop;
         }
         let pass = painter.ctx().cumulative_pass_nr();
-        if let Ok(mut r) = installed.0.lock() {
-            r.plan(pass, rect, &mat);
-        }
+        let Ok(planned) = installed.0.lock().map(|mut r| r.plan(pass, rect, &mat, slot)) else {
+            return fallback::shapes(rect, radius, &mat);
+        };
         let renderer = installed.0;
         let callback = egui_glow::CallbackFn::new(move |info, p| {
             if let Ok(mut r) = renderer.lock() {
-                r.paint(&info, p, pass, rect, radius, &mat);
+                r.paint(&info, p, pass, planned, rect, radius, &mat);
             }
         });
         return Shape::Callback(egui::PaintCallback { rect: geometry::draw_rect(rect, &mat), callback: Arc::new(callback) });
@@ -168,7 +185,8 @@ pub fn show<R>(ui: &mut Ui, frame: Frame, mat: &Material, add: impl FnOnce(&mut 
     }
     let behind = ui.painter().add(Shape::Noop);
     let inner = frame.fill(Color32::TRANSPARENT).shadow(egui::Shadow::NONE).show(ui, add);
-    let glass = shape(ui.painter(), inner.response.rect, frame.corner_radius.average(), mat);
+    let slot = Slot { layer: ui.painter().layer_id(), idx: behind.0 };
+    let glass = glass_shape(ui.painter(), inner.response.rect, frame.corner_radius.average(), mat, Some(slot));
     ui.painter().set(behind, glass);
     inner
 }
