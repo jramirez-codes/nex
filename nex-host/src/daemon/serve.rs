@@ -1,5 +1,5 @@
-//! One connection: its request, and the answer (or, for `watch` and `attach`, the stream
-//! that follows).
+//! One connection. `serve` reads its request line and sends back what `answer` gives for a
+//! one-shot request, or runs the stream that `watch` or `attach` turns the connection into.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -42,14 +42,23 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
     let mut stream = stream;
     let request: Request = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
-        Err(e) => return send(&mut stream, &Response::error(format!("bad request: {e}"))),
+        Err(e) => return send(&mut stream, &Response::error(format!("{}: {e}", proto::BAD_REQUEST))),
     };
+    match request {
+        Request::Watch => watch(state, &mut stream),
+        Request::Attach { id, cols, rows } => attach(state, &mut stream, &mut reader, id, cols, rows),
+        other => send(&mut stream, &answer(state, other)),
+    }
+}
+
+/// The answer to a one-shot request.
+fn answer(state: &Arc<State>, request: Request) -> Response {
     let starts = matches!(request, Request::Launch { .. } | Request::Spawn { .. });
     if starts && state.retiring() {
-        return send(&mut stream, &Response::error(proto::RESTARTING));
+        return Response::error(proto::RESTARTING);
     }
     match request {
-        Request::Version => send(&mut stream, &Response { ok: true, text: Some(own_version()), ..Response::default() }),
+        Request::Version => Response::ok().with_text(own_version()),
         Request::Launch { mut argv, kind, name, cwd, cols, rows, env, parent } => {
             let id = new_id(state);
             if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), false) {
@@ -68,26 +77,23 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
                 cli_home: None,
             };
             match launch(state, id.clone(), spec) {
-                Ok(()) => send(&mut stream, &Response { ok: true, id: Some(id), ..Response::default() }),
-                Err(e) => send(&mut stream, &Response::error(format!("couldn't start it: {e}"))),
+                Ok(()) => Response::ok().with_id(id),
+                Err(e) => Response::error(format!("couldn't start it: {e}")),
             }
         }
         Request::Spawn { name, kind, argv, cwd, env, parent, role, task } => {
             match spawn(state, Hire { name, kind, argv, cwd, env, parent, role, task }) {
-                Ok(id) => send(&mut stream, &Response { ok: true, id: Some(id), ..Response::default() }),
-                Err(e) => send(&mut stream, &Response::error(e)),
+                Ok(id) => Response::ok().with_id(id),
+                Err(e) => Response::error(e),
             }
         }
-        Request::Send { from, to, kind, payload, force } => {
-            let out = post(state, Draft { from, to, kind, payload }, force);
-            match out {
-                Ok((ids, notes)) => {
-                    let text = (!notes.is_empty()).then(|| notes.join("\n"));
-                    send(&mut stream, &Response { ok: true, id: Some(ids.join(",")), text, ..Response::default() })
-                }
-                Err(e) => send(&mut stream, &Response::error(e)),
+        Request::Send { from, to, kind, payload, force } => match post(state, Draft { from, to, kind, payload }, force) {
+            Ok((ids, notes)) => {
+                let r = Response::ok().with_id(ids.join(","));
+                if notes.is_empty() { r } else { r.with_text(notes.join("\n")) }
             }
-        }
+            Err(e) => Response::error(e),
+        },
         Request::Recv { me, from, reply_to, kind, timeout_ms } => {
             let me = me.filter(|m| state.get(m).is_some()).unwrap_or_else(|| USER.into());
             // Exited agents count: one that ended without reporting still sends its `done`.
@@ -96,71 +102,73 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
             let filter = Filter { from, reply_to, kind };
             let timeout = Duration::from_millis(timeout_ms.unwrap_or(proto::RECV_DEFAULT_MS).min(RECV_MAX_MS));
             match state.broker().take(&me, &filter, timeout) {
-                Some(m) => send(&mut stream, &Response { ok: true, messages: Some(vec![m]), ..Response::default() }),
-                None => send(&mut stream, &Response::error("timed out: no message yet")),
+                Some(m) => Response::ok().with_messages(vec![m]),
+                None => Response::error(proto::TIMED_OUT),
             }
         }
         Request::Read { id, lines } => match broker::lookup(&state.peers(), None, &id).and_then(|i| state.get(&i)) {
-            Some(a) => {
-                send(&mut stream, &Response { ok: true, id: Some(a.id.clone()), text: Some(a.text(lines.unwrap_or(60))), ..Response::default() })
-            }
-            None => send(&mut stream, &Response::error(format!("no session {id}"))),
+            Some(a) => Response::ok().with_id(a.id.clone()).with_text(a.text(lines.unwrap_or(60))),
+            None => Response::error(format!("no session {id}")),
         },
-        Request::List => send(&mut stream, &Response::sessions(state.sessions())),
-        Request::Watch => watch(state, &mut stream),
+        Request::List => Response::sessions(state.sessions()),
         Request::Kill { id } => match state.get(&id) {
             Some(a) if a.exited() => {
                 state.remove(&id);
-                send(&mut stream, &Response::ok())
+                Response::ok()
             }
             Some(a) => {
                 a.kill();
-                send(&mut stream, &Response::ok())
+                Response::ok()
             }
-            None => send(&mut stream, &Response::error(format!("no session {id}"))),
+            None => Response::error(format!("no session {id}")),
         },
         Request::Forget { id } => match state.get(&id) {
             Some(a) if a.exited() => {
                 state.remove(&id);
-                send(&mut stream, &Response::ok())
+                Response::ok()
             }
-            Some(_) => send(&mut stream, &Response::error("it's still running: kill it first")),
-            None => send(&mut stream, &Response::error(format!("no session {id}"))),
+            Some(_) => Response::error("it's still running: kill it first"),
+            None => Response::error(format!("no session {id}")),
         },
-        Request::Attach { id, cols, rows } => {
-            let Some(agent) = state.get(&id) else {
-                return send(&mut stream, &Response::error(format!("no session {id}")));
-            };
-            if agent.exited() {
-                return send(&mut stream, &Response::error("it has exited"));
-            }
-            let token = state.next_token();
-            let tx = crate::daemon::pty::spawn_writer(stream.try_clone()?);
-            // Asleep: wake it first (its screen says so until its program draws). It can go
-            // back to sleep before the pane is on it (nothing was attached): wake it again.
-            // The reply goes out through the writer, as the agent takes the pane over.
-            let mut tries = 0;
-            loop {
-                if let Err(e) = agent.wake() {
-                    let _ = tx.send(agent::Out::Bytes(response_line(&Response::error(format!("couldn't wake it: {e}")))?));
-                    return Ok(());
-                }
-                if agent.attach(&tx, response_line(&Response::ok())?, token, cols, rows).is_some() {
-                    break;
-                }
-                tries += 1;
-                if agent.exited() || tries >= ATTACH_TRIES {
-                    let _ = tx.send(agent::Out::Bytes(response_line(&Response::error("it has exited"))?));
-                    return Ok(());
-                }
-            }
-            drop(tx);
-            // Read through the buffer: a client may send keys right behind its request.
-            let result = pump(&agent, token, &mut reader);
-            agent.detach(token);
-            result
+        // `serve` streams these itself; they never get here.
+        Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
+        Request::Attach { .. } => Response::error(format!("{}: attach is a stream", proto::BAD_REQUEST)),
+    }
+}
+
+/// Make the connection agent `id`'s terminal, `cols` by `rows`, until the pane hangs up.
+fn attach(state: &Arc<State>, stream: &mut UnixStream, reader: &mut BufReader<UnixStream>, id: String, cols: u16, rows: u16) -> io::Result<()> {
+    let Some(agent) = state.get(&id) else {
+        return send(stream, &Response::error(format!("no session {id}")));
+    };
+    if agent.exited() {
+        return send(stream, &Response::error("it has exited"));
+    }
+    let token = state.next_token();
+    let tx = crate::daemon::pty::spawn_writer(stream.try_clone()?);
+    // Asleep: wake it first (its screen says so until its program draws). It can go
+    // back to sleep before the pane is on it (nothing was attached): wake it again.
+    // The reply goes out through the writer, as the agent takes the pane over.
+    let mut tries = 0;
+    loop {
+        if let Err(e) = agent.wake() {
+            let _ = tx.send(agent::Out::Bytes(response_line(&Response::error(format!("couldn't wake it: {e}")))?));
+            return Ok(());
+        }
+        if agent.attach(&tx, response_line(&Response::ok())?, token, cols, rows).is_some() {
+            break;
+        }
+        tries += 1;
+        if agent.exited() || tries >= ATTACH_TRIES {
+            let _ = tx.send(agent::Out::Bytes(response_line(&Response::error("it has exited"))?));
+            return Ok(());
         }
     }
+    drop(tx);
+    // Read through the buffer: a client may send keys right behind its request.
+    let result = pump(&agent, token, reader);
+    agent.detach(token);
+    result
 }
 
 /// Frames from an attached pane, until it hangs up.
@@ -203,5 +211,110 @@ fn watch(state: &State, stream: &mut UnixStream) -> io::Result<()> {
             sent = Instant::now();
         }
         std::thread::sleep(WATCH_TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::testing::{WAIT, kill_all, start, start_kind, state, wait_for};
+    use nex_host::proto::{Failure, MessageKind, Payload};
+
+    fn recv(me: &str) -> Request {
+        Request::Recv { me: Some(me.into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10) }
+    }
+
+    #[test]
+    fn version_is_answered_with_the_version_line() {
+        let r = answer(&state(), Request::Version);
+        assert!(r.ok);
+        assert_eq!(r.text, Some(own_version()));
+    }
+
+    #[test]
+    fn launch_and_spawn_wait_while_retiring() {
+        let state = state();
+        state.set_retiring();
+        let launch = Request::Launch {
+            argv: vec!["sleep".into(), "30".into()],
+            kind: None,
+            name: None,
+            cwd: None,
+            cols: None,
+            rows: None,
+            env: None,
+            parent: None,
+        };
+        let spawn = Request::Spawn {
+            name: "helper".into(),
+            kind: None,
+            argv: Vec::new(),
+            cwd: None,
+            env: None,
+            parent: None,
+            role: None,
+            task: "nothing".into(),
+        };
+        for request in [launch, spawn] {
+            let r = answer(&state, request);
+            assert_eq!(r.error.as_deref(), Some(proto::RESTARTING));
+            assert_eq!(r.failure(), Some(Failure::Restarting));
+        }
+        assert!(answer(&state, Request::List).ok);
+    }
+
+    #[test]
+    fn recv_with_nothing_times_out() {
+        let r = answer(&state(), recv("nobody"));
+        assert_eq!(r.error, Some(proto::TIMED_OUT.into()));
+    }
+
+    #[test]
+    fn read_kill_and_forget_an_unknown_session() {
+        let state = state();
+        let id = || "nope".to_string();
+        for request in [Request::Read { id: id(), lines: None }, Request::Kill { id: id() }, Request::Forget { id: id() }] {
+            assert_eq!(answer(&state, request).error.as_deref(), Some("no session nope"));
+        }
+        let agent = start(&state, "a1", "sleeper", &["sleep", "30"], None);
+        let r = answer(&state, Request::Forget { id: "a1".into() });
+        assert_eq!(r.error.as_deref(), Some("it's still running: kill it first"));
+        assert!(answer(&state, Request::Kill { id: "a1".into() }).ok);
+        wait_for("the killed agent to exit", WAIT, || agent.exited());
+        kill_all(&state);
+    }
+
+    #[test]
+    fn send_answers_with_the_message_id() {
+        let state = state();
+        // A pipeline takes its mail by `recv`: nothing is typed in, so there's nothing to note.
+        start_kind(&state, "p1", "pipeline", &["sleep", "30"], None, proto::PIPELINE_KIND);
+        let note = Request::Send {
+            from: None,
+            to: "p1".into(),
+            kind: MessageKind::Note,
+            payload: Payload { body: "hello".into(), ..Payload::default() },
+            force: false,
+        };
+        let sent = answer(&state, note);
+        let got = answer(&state, recv("p1"));
+        kill_all(&state);
+        assert!(sent.ok);
+        assert!(sent.id.as_deref().is_some_and(|id| id.starts_with('m')));
+        assert_eq!(sent.text, None);
+        assert_eq!(got.messages.and_then(|m| m.into_iter().next()).map(|m| m.id), sent.id);
+    }
+
+    #[test]
+    fn a_bad_line_is_a_bad_request() {
+        let state = state();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(WAIT)).unwrap();
+        let served = std::thread::spawn(move || serve(&state, server));
+        client.write_all(b"{\"op\":\"nope\"}\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        assert!(line.starts_with(r#"{"ok":false,"error":"bad request: "#), "{line}");
+        served.join().unwrap().unwrap();
     }
 }
