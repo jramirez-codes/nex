@@ -11,6 +11,10 @@ mod memory;
 mod proc;
 mod watch;
 
+pub use super::desktop::{
+    LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text, content_rect_px,
+    downloads_dir, haptic, mic_allowed, mirror_copies, prepare_mic, soft_keyboard_visible, sync_soft_keyboard, typed_text,
+};
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
     private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
@@ -27,24 +31,12 @@ pub use watch::{DirWatch, on_dir_change};
 use super::{ShortcutStyle, WindowDefaults};
 pub use backdrop::{backdrop_blurred, set_backdrop};
 
-/// Panes run shells on this machine.
-pub const LOCAL_SHELLS: bool = true;
-
 /// Panes on a `nex-host` session on an ssh host, and the explorer and diffs following a pane
 /// there (a unix socket pair and POSIX shell).
 pub const REMOTE_PANES: bool = true;
 
 /// Terminals start the shell as it is, not as a login shell.
 pub const LOGIN_SHELL: bool = false;
-
-/// A desktop screen: settings default to their full forms.
-pub const SMALL_SCREEN: bool = false;
-
-/// A physical keyboard.
-pub const SOFT_KEYBOARD: bool = false;
-
-/// No system Back key: a keyboard's Browser Back key does nothing.
-pub const SYSTEM_BACK: bool = false;
 
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
@@ -95,12 +87,3 @@ pub fn notify(title: &str, body: &str) {
 
 /// Where to let nex use the microphone, after the OS refused it.
 pub const MIC_PERMISSION_HINT: &str = "Check that your user can open audio devices (the `audio` group), and that no other app has the microphone.";
-
-/// egui reads and writes the system clipboard itself here (Ctrl+V reaches text fields), so
-/// nex never needs to.
-pub fn clipboard_text() -> Option<String> {
-    None
-}
-
-/// egui already puts what nex copies on the system clipboard.
-pub fn mirror_copies(_ctx: &egui::Context) {}
