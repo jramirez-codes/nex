@@ -10,6 +10,10 @@ mod menu;
 mod proc;
 mod window;
 
+pub use super::desktop::{
+    LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text, content_rect_px,
+    downloads_dir, haptic, mic_allowed, mirror_copies, prepare_mic, soft_keyboard_visible, sync_soft_keyboard, typed_text,
+};
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
@@ -27,24 +31,12 @@ pub use window::{align_window_buttons, set_window_title};
 use super::{ShortcutStyle, WindowDefaults};
 pub use backdrop::{backdrop_blurred, set_backdrop};
 
-/// Panes run shells on this machine.
-pub const LOCAL_SHELLS: bool = true;
-
 /// Panes on a `nex-host` session on an ssh host, and the explorer and diffs following a pane
 /// there (a unix socket pair and POSIX shell).
 pub const REMOTE_PANES: bool = true;
 
 /// Terminals start a login shell, as Terminal.app and iTerm do.
 pub const LOGIN_SHELL: bool = true;
-
-/// A desktop screen: settings default to their full forms.
-pub const SMALL_SCREEN: bool = false;
-
-/// A physical keyboard.
-pub const SOFT_KEYBOARD: bool = false;
-
-/// No system Back key: a keyboard's Browser Back key does nothing.
-pub const SYSTEM_BACK: bool = false;
 
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Cmd;
 
@@ -94,12 +86,3 @@ pub fn notify(title: &str, body: &str) {
 
 /// Where to let nex use the microphone, after the OS refused it.
 pub const MIC_PERMISSION_HINT: &str = "Allow it in System Settings → Privacy & Security → Microphone, then share again.";
-
-/// egui reads and writes the system clipboard itself here (Ctrl+V reaches text fields), so
-/// nex never needs to.
-pub fn clipboard_text() -> Option<String> {
-    None
-}
-
-/// egui already puts what nex copies on the system clipboard.
-pub fn mirror_copies(_ctx: &egui::Context) {}

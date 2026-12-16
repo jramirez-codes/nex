@@ -34,9 +34,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: ${{ matrix.target }}
+      # The toolchain rust-toolchain.toml names, with its components.
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
+          rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -88,7 +99,19 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libasound2-dev fontconfig dpkg-dev
 
-      - uses: dtolnay/rust-toolchain@1.88.0
+      # The toolchain rust-toolchain.toml names, with its components.
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -194,9 +217,20 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" > /dev/null
 
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: aarch64-linux-android
+      # The toolchain rust-toolchain.toml names, with its components.
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
+          rustup target add aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -260,9 +294,20 @@ jobs:
             exit 1
           fi
 
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      # The toolchain rust-toolchain.toml names, with its components.
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:

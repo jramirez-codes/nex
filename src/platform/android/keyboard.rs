@@ -133,6 +133,10 @@ pub(super) fn load_class<'a>(env: &mut JNIEnv<'a>, name: &str) -> jni::errors::R
 /// Load `NexInput` from the built-in dex, hook up its native method and add its view to the
 /// activity. Run once at start; on failure typing still works, only committed text is lost.
 pub fn install() {
+    if DEX.is_empty() {
+        eprintln!("nex: built without the Android SDK, so there's no keyboard input view; pastes from the keyboard won't arrive");
+        return;
+    }
     let Some(activity) = activity() else { return };
     let activity = &activity;
     let loaded = with_context(|env, _app| {

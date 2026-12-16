@@ -12,12 +12,16 @@ mod downloads;
 mod keyboard;
 mod log;
 
-use std::path::Path;
 use std::sync::OnceLock;
 
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
+pub use super::phone::{
+    LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
+    file_manager_service, foreground_job, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start, set_window_title, shell_env,
+    trim_heap, tune_allocator,
+};
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
     private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
@@ -27,31 +31,13 @@ pub use clipboard::{clipboard_has_image, clipboard_image, clipboard_text, mirror
 pub use downloads::downloads_dir;
 pub use keyboard::{ask_mic, haptic, mic_allowed, soft_keyboard_visible, sync_soft_keyboard, typed_text};
 
-use super::{ProcInfo, ShortcutStyle, WindowDefaults};
+use super::WindowDefaults;
 pub use backdrop::{backdrop_blurred, set_backdrop};
-
-/// No shells on the phone: panes are ssh sessions to a host.
-pub const LOCAL_SHELLS: bool = false;
-
-/// Panes on a `nex-host` session on an ssh host, and the explorer and diffs following a pane
-/// there (a unix socket pair and POSIX shell).
-pub const REMOTE_PANES: bool = true;
-
-/// Terminals start the shell as it is, not as a login shell.
-pub const LOGIN_SHELL: bool = false;
-
-/// A phone's screen: settings default to their compact forms.
-pub const SMALL_SCREEN: bool = true;
-
-/// The on-screen keyboard: nex asks for it while a terminal has focus.
-pub const SOFT_KEYBOARD: bool = true;
 
 /// The system Back button and back gesture, which arrive as `Key::BrowserBack` (winit maps
 /// `KEYCODE_BACK` to it, and reports the key as handled, so Android never closes the app on
 /// it): Back closes what Escape would, else goes back to the previous tab.
 pub const SYSTEM_BACK: bool = true;
-
-pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
 /// Full screen: no OS decorations, no window buttons, any size the screen is, and tabs
 /// two and a half to a screen that swipe sideways.
@@ -104,67 +90,9 @@ pub fn content_rect_px() -> Option<[f32; 4]> {
     (r.right > r.left && r.bottom > r.top).then_some([r.left as f32, r.top as f32, r.right as f32, r.bottom as f32])
 }
 
-/// The window keeps eframe's default icon; the launcher icon comes from the APK.
-pub fn app_icon() -> Option<egui::IconData> {
-    None
-}
-
-/// No window buttons to align (macOS only).
-pub fn align_window_buttons(_frame: &eframe::Frame, _height: f32) {}
-
-/// Android shows the app's name, not a window title.
-pub fn set_window_title(_ctx: &egui::Context, _frame: &eframe::Frame, _title: &str, _buttons_height: Option<f32>) {}
-
-/// Started from the launcher, always.
-pub fn opened_from_desktop() -> bool {
-    true
-}
-
-/// No local shells, so nothing to pass them.
-pub fn shell_env() -> Vec<(String, String)> {
-    Vec::new()
-}
-
-/// There are no local processes to look at.
-pub fn proc_info(_pid: u32) -> ProcInfo {
-    ProcInfo::default()
-}
-
-pub fn foreground_job(_pid: u32) -> Option<u32> {
-    None
-}
-
-pub fn process_start(_pid: u32) -> Option<String> {
-    None
-}
-
-/// Files and images on the clipboard aren't read here (text goes through egui).
-pub fn clipboard_files() -> Option<super::ClipboardFiles> {
-    None
-}
-
-/// Android's allocator needs no tuning.
-pub fn tune_allocator() {}
-pub fn trim_heap() {}
-
-/// Showing files for other apps over D-Bus is Linux-only (see `platform/linux/file_manager/`).
-pub fn file_manager_service(_window_args: &[String]) -> Result<(), String> {
-    Err("--file-manager-service is only available on Linux".into())
-}
-
-/// System notifications aren't sent on Android yet (they need NotificationManager through
-/// JNI, a channel, and the POST_NOTIFICATIONS permission).
-pub fn notify(_title: &str, _body: &str) {}
-
-/// Files live on the ssh host, so there are no local apps to open them with.
-pub fn apps_for(_path: &Path) -> Vec<super::AppChoice> {
-    Vec::new()
-}
-
-pub fn open_with(_app: &super::AppChoice, _path: &Path) {}
-
-pub fn mime_type(_path: &Path) -> Option<String> {
-    None
+/// Opening the mic is all it takes here: the permission was asked for by `ask_mic`.
+pub fn prepare_mic() -> Result<(), super::MicRefused> {
+    Ok(())
 }
 
 /// Where to let nex use the microphone, after the OS refused it.

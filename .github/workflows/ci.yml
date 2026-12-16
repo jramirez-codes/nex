@@ -50,12 +50,14 @@ jobs:
               - 'Cargo.lock'
               - 'assets/fonts/**'
               - '.config/nextest.toml'
+              - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
             host:
               - 'nex-host/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.config/nextest.toml'
+              - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
             shell:
               - 'install.sh'
@@ -82,13 +84,26 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libasound2-dev fontconfig
 
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          components: clippy, rustfmt
+      # The toolchain rust-toolchain.toml names, with its components.
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
 
       - uses: taiki-e/install-action@nextest
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
 
       # nextest runs the test binaries side by side (cargo test runs them one after another).
       # The phone crates are left out: they have no tests here and only add link time.
@@ -99,23 +114,22 @@ jobs:
           --exclude nex-ios --exclude nex-android
           ${{ needs.changes.outputs.host != 'true' && '--exclude nex-host' || '' }}
 
-      - name: Format
-        run: cargo fmt --all --check
-
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      # nex links nex-host without its `daemon` feature: make sure that library still builds alone.
-      - name: Build nex-host library (no default features)
+      # nex links nex-host without its `daemon` feature: make sure that library still builds,
+      # lint-free, alone.
+      - name: Clippy nex-host library (no default features)
         if: needs.changes.outputs.host == 'true'
-        run: cargo build --locked -p nex-host --no-default-features --lib
+        run: cargo clippy --locked -p nex-host --no-default-features -- -D warnings
 
-      # nex-host ships to servers as a static binary: make sure it still builds as one.
+      # nex-host ships to servers as a static binary: make sure it still builds as one. The dev
+      # profile is enough here: release.yml builds the real release binaries.
       - name: Build nex-host (static, musl)
         if: runner.os == 'Linux' && needs.changes.outputs.host == 'true'
         run: |
           rustup target add x86_64-unknown-linux-musl
-          cargo build --locked -p nex-host --release --target x86_64-unknown-linux-musl
+          cargo build --locked -p nex-host --target x86_64-unknown-linux-musl
 
   # Branch protection requires the checks above by name. When a pull request touches no Rust
   # (assets, docs, the site), they're skipped, and a skipped matrix job reports under its
@@ -151,9 +165,19 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          components: clippy
+      # The toolchain rust-toolchain.toml names, with its components.
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
 
       - uses: Swatinem/rust-cache@v2
 
@@ -168,3 +192,62 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: echo "No Rust changes in this pull request; nothing to check."
+
+  # The phone apps' platform backends (src/platform/android/, src/platform/ios/) only compile
+  # for their targets: lint the nex library there so they stay honest.
+  android-check:
+    name: Clippy (aarch64-linux-android)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
+          rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      # ring compiles C, so this needs the NDK's clang (preinstalled on the runner). The
+      # Android SDK is left out: build.rs then skips compiling the Java to a dex.
+      - name: Clippy
+        env:
+          ANDROID_HOME: ""
+          ANDROID_SDK_ROOT: ""
+        run: |
+          ndk="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$ndk/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$ndk/llvm-ar"
+          cargo clippy --locked -p nex --lib --target aarch64-linux-android -- -D warnings
+
+  ios-check:
+    name: Clippy (aarch64-apple-ios)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        shell: bash
+        run: |
+          # rustup 1.28+ installs rust-toolchain.toml's toolchain with `toolchain install`;
+          # older ones fail that and install it on `rustup show`. Install rustup itself where the
+          # runner image has none (the ARM images aren't the x86 ones).
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
+          rustup target add aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --locked -p nex --lib --target aarch64-apple-ios -- -D warnings
