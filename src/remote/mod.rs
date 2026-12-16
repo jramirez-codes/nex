@@ -13,6 +13,8 @@
 //!              the script started (or run to its end) there that exec, host and mic share
 //!   exec.rs    shell scripts run on the host, for Files and Changes panes opened from an
 //!              ssh pane
+//!   pump.rs    reader threads for a pipe or a command's output (lines, chunks, all of it),
+//!              that transport, exec, host and mic share
 //!   host/      nex-host on the host: installing it (install.rs), watching the agents it keeps
 //!              running there (watch.rs)
 //!   mic/       the local microphone shared with the remote host, as its default mic: the
@@ -35,6 +37,9 @@ pub mod exec;
 pub mod host;
 pub mod mic;
 mod mux;
+// Used by exec.rs, transport.rs and mic/ once run R's parts land.
+#[allow(dead_code)]
+mod pump;
 pub mod ssh;
 mod target;
 mod transport;
