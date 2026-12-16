@@ -2,6 +2,7 @@
 //! glibc heap tuning.
 
 mod apps;
+mod backdrop;
 mod clipboard;
 mod dnd;
 mod file_manager;
@@ -24,6 +25,7 @@ pub use proc::{foreground_job, proc_info, process_start};
 pub use watch::{DirWatch, on_dir_change};
 
 use super::{ShortcutStyle, WindowDefaults};
+pub use backdrop::{backdrop_blurred, set_backdrop};
 
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
@@ -37,8 +39,15 @@ pub const SYSTEM_BACK: bool = false;
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
 /// nex draws its own title bar and window buttons.
-pub const WINDOW: WindowDefaults =
-    WindowDefaults { decorations: false, controls: true, titlebar_inset: 0.0, min_size: [420.0, 260.0], transparent: true, scroll_tabs: false };
+pub const WINDOW: WindowDefaults = WindowDefaults {
+    decorations: false,
+    controls: true,
+    titlebar_inset: 0.0,
+    min_size: [420.0, 260.0],
+    transparent: true,
+    wallpaper: true,
+    scroll_tabs: false,
+};
 
 /// Desktop launchers start nex in the home folder already, so there is nothing to detect.
 /// The window keeps eframe's default icon (on macOS, the bundle's own icon wins).

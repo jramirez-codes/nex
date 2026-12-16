@@ -127,7 +127,7 @@ fn run(args: cli::Args, event_loop: impl FnOnce(&mut EventLoopBuilder) -> &mut E
         .with_app_id(args.app_id.as_deref().unwrap_or("nex"))
         .with_inner_size([1100.0, 700.0])
         .with_min_inner_size(platform::WINDOW.min_size)
-        .with_transparent(platform::WINDOW.transparent)
+        .with_transparent(platform::WINDOW.transparent || platform::WINDOW.wallpaper)
         .with_decorations(cfg.window_decorations)
         .with_fullsize_content_view(overlay)
         .with_titlebar_shown(!overlay)

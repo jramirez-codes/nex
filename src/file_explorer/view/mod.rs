@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use egui::{
     Align2, Color32, DragAndDrop, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use egui_glass::Material;
 
 use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
@@ -174,23 +175,27 @@ impl FileExplorer {
         let (mut confirm, mut cancel) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
         let touch = self.touch;
         let frame = egui::Frame::popup(&ctx.style()).fill(c.card).corner_radius(12).inner_margin(18.0);
-        let modal = egui::Modal::new(Id::new(("files-delete", pane))).frame(frame).show(ctx, |ui| {
-            ui.set_width(340.0f32.min(ctx.content_rect().width() - 48.0));
-            ui.label(RichText::new(title).size(s.font + 3.0).strong().color(c.text_bright));
-            ui.add_space(8.0);
-            ui.label(RichText::new(body).size(s.font).color(c.text));
-            ui.add_space(16.0);
-            let button = |label: &str, fill: Color32, text: Color32| {
-                egui::Button::new(RichText::new(label).size(s.font).color(text))
-                    .fill(fill)
-                    .corner_radius(s.button / 2.0)
-                    .min_size(Vec2::new(if touch { 110.0 } else { 88.0 }, s.button))
-            };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                confirm |= ui.add(button("Delete", ERROR, Color32::WHITE)).clicked();
-                ui.add_space(6.0);
-                cancel |= ui.add(button("Cancel", Color32::from_white_alpha(18), c.text_bright)).clicked();
-            });
+        let mat = Material::SHEET.tinted(c.card.gamma_multiply(0.6));
+        let modal = egui::Modal::new(Id::new(("files-delete", pane))).frame(egui::Frame::NONE).show(ctx, |ui| {
+            egui_glass::show(ui, frame, &mat, |ui| {
+                ui.set_width(340.0f32.min(ctx.content_rect().width() - 48.0));
+                ui.label(RichText::new(title).size(s.font + 3.0).strong().color(c.text_bright));
+                ui.add_space(8.0);
+                ui.label(RichText::new(body).size(s.font).color(c.text));
+                ui.add_space(16.0);
+                let button = |label: &str, fill: Color32, text: Color32| {
+                    egui::Button::new(RichText::new(label).size(s.font).color(text))
+                        .fill(fill)
+                        .corner_radius(s.button / 2.0)
+                        .min_size(Vec2::new(if touch { 110.0 } else { 88.0 }, s.button))
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    confirm |= ui.add(button("Delete", ERROR, Color32::WHITE)).clicked();
+                    ui.add_space(6.0);
+                    cancel |= ui.add(button("Cancel", Color32::from_white_alpha(18), c.text_bright)).clicked();
+                });
+            })
+            .inner
         });
         cancel |= modal.backdrop_response.clicked();
         if cancel {

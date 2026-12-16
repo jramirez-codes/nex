@@ -14,9 +14,9 @@ use crate::app::{App, PANE_GAP};
 /// Where a newly sticky pane goes in a tab when there's nothing better to go on (it filled
 /// its tab): a column on the right, beside the tab's panes.
 const DEFAULT_PLACE: (Direction, f32) = (Direction::Right, 0.4);
-/// The same on mobile (Android, iOS, or `tab-bar = sidebar`): a band along the bottom,
-/// under the tab's panes, since a phone's screen is too narrow for two columns.
-const MOBILE_PLACE: (Direction, f32) = (Direction::Down, 0.4);
+/// The same on mobile (Android, iOS, or `tab-bar = sidebar`): a band along the top, above
+/// the tab's panes, since a phone's screen is too narrow for two columns.
+const MOBILE_PLACE: (Direction, f32) = (Direction::Up, 0.4);
 
 impl App {
     pub(in crate::app) fn is_sticky(&self, id: PaneId) -> bool {

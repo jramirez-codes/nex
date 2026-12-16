@@ -1330,6 +1330,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-glass"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_glow",
+ "glow",
+ "khronos-egl",
+ "log",
+ "png",
+]
+
+[[package]]
 name = "egui-wgpu"
 version = "0.33.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2671,6 +2684,7 @@ dependencies = [
  "cpal",
  "eframe",
  "egui",
+ "egui-glass",
  "egui-wgpu",
  "flate2",
  "fontdb",
@@ -2694,6 +2708,8 @@ dependencies = [
  "tokio",
  "two-face",
  "wayland-client",
+ "wayland-protocols-plasma",
+ "windows-sys 0.52.0",
  "winit",
 ]
 

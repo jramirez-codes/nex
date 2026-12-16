@@ -2,6 +2,7 @@
 //! nex.app.
 
 mod apps;
+mod backdrop;
 mod clipboard;
 mod launch;
 mod memory;
@@ -24,6 +25,7 @@ pub use proc::{foreground_job, proc_info, process_start};
 pub use window::{align_window_buttons, set_window_title};
 
 use super::{ShortcutStyle, WindowDefaults};
+pub use backdrop::{backdrop_blurred, set_backdrop};
 
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
@@ -37,8 +39,15 @@ pub const SYSTEM_BACK: bool = false;
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Cmd;
 
 /// The system's own traffic lights, drawn over nex's title bar (see `main.rs`).
-pub const WINDOW: WindowDefaults =
-    WindowDefaults { decorations: true, controls: false, titlebar_inset: 72.0, min_size: [420.0, 260.0], transparent: true, scroll_tabs: false };
+pub const WINDOW: WindowDefaults = WindowDefaults {
+    decorations: true,
+    controls: false,
+    titlebar_inset: 72.0,
+    min_size: [420.0, 260.0],
+    transparent: true,
+    wallpaper: true,
+    scroll_tabs: false,
+};
 
 /// An empty icon: eframe then leaves the Dock icon alone, so nex.app keeps its own `nex.icns`
 /// (with no icon set, eframe swaps in the egui logo once the app is running).

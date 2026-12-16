@@ -1,11 +1,15 @@
 //! Painting primitives for the macOS / iOS-style chrome: the segmented tab track, glass
-//! pills, pane cards, bold UI font and text that fades out instead of clipping.
+//! pills, pane cards (flat over a solid background, frosted glass over the wallpaper), bold
+//! UI font and text that fades out instead of clipping.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use egui::epaint::Shadow;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
+
+use crate::ui::backdrop::Backdrop;
 
 pub const UI_BOLD: &str = "ui-bold";
 
@@ -18,9 +22,10 @@ pub(super) fn top_radius(r: u8) -> CornerRadius {
     CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
 }
 
-/// The recessed track that holds the tabs (like an iOS segmented control).
-pub fn tab_track(p: &Painter, r: Rect) {
-    p.rect_filled(r, 11, Color32::from_black_alpha(70));
+/// The recessed track that holds the tabs (like an iOS segmented control). `bg` and `opacity`
+/// are the config's `background` and `background-opacity` (see [`track_fill`]).
+pub fn tab_track(p: &Painter, r: Rect, bg: Color32, opacity: f32) {
+    p.rect_filled(r, 11, track_fill(Backdrop::get(p.ctx()), bg, opacity));
     p.rect_stroke(r, 11, Stroke::new(1.0_f32, Color32::from_white_alpha(12)), StrokeKind::Inside);
     // Inner shadow along the top edge sells the "recessed" look.
     p.line_segment(
@@ -29,20 +34,54 @@ pub fn tab_track(p: &Painter, r: Rect) {
     );
 }
 
-/// A raised glass pill: soft shadow, translucent fill, lighter upper half, hairline border and
-/// a bright highlight along the top edge.
+/// A raised glass pill: Liquid Glass where [`egui_glass`] can draw it, else its flat fallback
+/// (a translucent pill with a soft shadow, a hairline border and a highlight along the top
+/// edge). The fallback gets clear glass: a tint would become its fill.
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
-    let shadow = Shadow { offset: [0, 1], blur: 6, spread: 0, color: Color32::from_black_alpha(110) };
-    p.add(shadow.as_shape(r, radius));
-    p.rect_filled(r, radius, Color32::from_rgba_unmultiplied(0x5a, 0x55, 0x5e, 150));
-    let upper = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
-    p.rect_filled(upper, top_radius(radius), Color32::from_white_alpha(9));
-    p.rect_stroke(r, radius, Stroke::new(1.0_f32, Color32::from_white_alpha(34)), StrokeKind::Inside);
-    let inset = radius as f32;
-    p.line_segment(
-        [Pos2::new(r.left() + inset, r.top() + 1.0), Pos2::new(r.right() - inset, r.top() + 1.0)],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(46)),
-    );
+    let mat = if egui_glass::is_active(p.ctx()) { pill_material(Backdrop::get(p.ctx())) } else { Material::REGULAR };
+    egui_glass::paint(p, r, radius as f32, &mat);
+}
+
+/// The glass of [`glass_pill`]. Over a sharp wallpaper (no OS blur) the glass can't blur what
+/// shows through it from behind the window, so it is darker, to keep the tab's or toast's
+/// text readable over a busy wallpaper.
+pub fn pill_material(backdrop: Backdrop) -> Material {
+    if backdrop.wallpaper && !backdrop.blurred { Material::CONTROL.tinted(SHARP_PILL_TINT) } else { Material::CONTROL }
+}
+
+/// [`pill_material`]'s tint over a sharp wallpaper.
+const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
+
+/// [`tab_track`]'s fill. Over the wallpaper, the tint a focused pane gets (see
+/// [`pane_material`]), so the track reads as the panes' color, sharp wallpaper or blurred; on
+/// a solid background a dark recess, as before.
+pub fn track_fill(backdrop: Backdrop, bg: Color32, opacity: f32) -> Color32 {
+    if backdrop.wallpaper { pane_material(bg, opacity, backdrop.blurred, 1.0).tint } else { Color32::from_black_alpha(70) }
+}
+
+/// The glass of a pane over the wallpaper. `bg` is the config's `background` color,
+/// `opacity` its `background-opacity` (0..1), `blurred` whether the OS blurs the wallpaper,
+/// `focus` 0 (unfocused) to 1 (focused; single panes count as focused).
+pub fn pane_material(bg: Color32, opacity: f32, blurred: bool, focus: f32) -> Material {
+    let focus = focus.clamp(0.0, 1.0);
+    // Sharp wallpaper behind (no OS blur) needs a stronger tint to keep text readable.
+    let base = if blurred { 0.35 + 0.40 * opacity } else { 0.60 + 0.38 * opacity };
+    // Unfocused panes get a little more tint (what unfocused-split-opacity did).
+    let a = (base + 0.10 * (1.0 - focus)).clamp(0.0, 0.98);
+    Material {
+        tint: Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), (a * 255.0).round() as u8),
+        rim: Material::PANEL.rim * (0.7 + 0.5 * focus),
+        ..Material::PANEL
+    }
+}
+
+/// A pane over the wallpaper: a sheet of `mat` glass, outlined in `accent` if given (the
+/// bell flash). It takes the place of [`card`].
+pub fn pane_glass(p: &Painter, r: Rect, radius: u8, mat: &Material, accent: Option<Color32>) {
+    egui_glass::panel(p, r, radius as f32, mat);
+    if let Some(accent) = accent {
+        p.rect_stroke(r, radius, Stroke::new(1.0_f32, accent), StrokeKind::Inside);
+    }
 }
 
 /// A pane card: drop shadow, translucent fill, hairline border and a faint glass edge on top.
@@ -219,6 +258,39 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_track_is_the_focused_panes_color_over_the_wallpaper() {
+        let bg = Color32::from_rgb(0x1f, 0x1b, 0x1e);
+        for blurred in [false, true] {
+            let backdrop = Backdrop { wallpaper: true, blurred, translucent: true };
+            assert_eq!(track_fill(backdrop, bg, 0.9), pane_material(bg, 0.9, blurred, 1.0).tint);
+        }
+        assert_eq!(track_fill(Backdrop::default(), bg, 0.9), Color32::from_black_alpha(70));
+    }
+
+    #[test]
+    fn pills_darken_over_a_sharp_wallpaper() {
+        let sharp = Backdrop { wallpaper: true, blurred: false, translucent: true };
+        let blurred = Backdrop { blurred: true, ..sharp };
+        assert!(pill_material(sharp).tint.a() > pill_material(blurred).tint.a());
+        assert_eq!(pill_material(blurred), Material::CONTROL);
+        assert_eq!(pill_material(Backdrop::default()), Material::CONTROL);
+    }
+
+    #[test]
+    fn pane_glass_is_tinted_for_readability_and_focus() {
+        let bg = Color32::from_rgb(30, 20, 40);
+        let mat = |opacity, blurred, focus| pane_material(bg, opacity, blurred, focus);
+        let alpha = |m: Material| m.tint.a();
+        assert!(alpha(mat(0.8, false, 1.0)) > alpha(mat(0.8, true, 1.0)));
+        assert!(alpha(mat(0.8, true, 0.0)) > alpha(mat(0.8, true, 1.0)));
+        assert!(alpha(mat(0.9, true, 1.0)) > alpha(mat(0.5, true, 1.0)));
+        let tint = mat(1.0, true, 1.0).tint;
+        let want = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), tint.a());
+        assert_eq!(tint, want);
+        assert!(mat(0.8, true, 1.0).rim > mat(0.8, true, 0.0).rim);
     }
 
     #[test]

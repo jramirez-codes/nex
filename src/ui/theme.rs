@@ -4,6 +4,7 @@
 use egui::Color32;
 
 use crate::config::Config;
+use crate::ui::backdrop::Backdrop;
 
 /// `Color32::from_white_alpha`, usable in constants.
 pub const fn white_alpha(a: u8) -> Color32 {
@@ -20,6 +21,11 @@ pub const HOVER: Color32 = white_alpha(16);
 pub const HOVER_STRONG: Color32 = white_alpha(28);
 /// Thin separator lines.
 pub const HAIRLINE: Color32 = white_alpha(14);
+
+/// The window's fill over the wallpaper: invisible, but not alpha 0. macOS passes clicks on
+/// fully transparent pixels of a see-through window to the window behind it, so the title
+/// bar, the margins and the gaps between panes would stop being nex's.
+pub const WALLPAPER_FILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 1);
 
 /// Colors derived from the user's config.
 pub struct Theme {
@@ -56,6 +62,12 @@ impl Theme {
             magenta: soften(cfg.palette[5]),
             cyan: soften(cfg.palette[6]),
         }
+    }
+
+    /// What full-window backgrounds are filled with: next to nothing where the wallpaper shows
+    /// ([`WALLPAPER_FILL`]).
+    pub fn window_fill(&self, backdrop: Backdrop) -> Color32 {
+        if backdrop.wallpaper { WALLPAPER_FILL } else { self.window }
     }
 }
 

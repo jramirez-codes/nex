@@ -7,6 +7,7 @@
 use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, CursorIcon, FontId, Id, Key, Layout, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui_glass::Material;
 
 use super::paint::bold;
 use super::theme::{ACCENT, Theme, lighten, white_alpha};
@@ -62,26 +63,30 @@ impl Alert<'_> {
             .stroke(Stroke::new(1.0_f32, white_alpha(26)))
             .shadow(Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(100) })
             .inner_margin(egui::Margin { left: 20, right: 20, top: 22, bottom: 18 });
+        let mat = Material::SHEET.tinted(fill.gamma_multiply(0.6));
         let (enter, escape) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
         let mut choice = None;
-        let modal = egui::Modal::new(self.id).frame(frame).backdrop_color(Color32::from_black_alpha(84)).show(ctx, |ui| {
-            ui.set_width((WIDTH * scale).min(ctx.content_rect().width() - 48.0));
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let modal = egui::Modal::new(self.id).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(84)).show(ctx, |ui| {
+            egui_glass::show(ui, frame, &mat, |ui| {
+                ui.set_width((WIDTH * scale).min(ctx.content_rect().width() - 48.0));
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON * scale), Sense::hover());
-                icon_tile(ui.painter(), rect, self.icon);
-                ui.add_space(14.0);
-                ui.label(RichText::new(self.title).font(bold(TITLE_SIZE * scale)).color(theme.text_bright));
-                ui.add_space(6.0);
-                ui.label(RichText::new(self.body).size(BODY_SIZE * scale).color(theme.text_bright.gamma_multiply(0.62)));
-            });
-            if !self.steps.is_empty() {
-                ui.add_space(14.0);
-                steps(ui, self.steps, scale, theme);
-            }
-            ui.add_space(20.0);
-            choice = buttons(ui, self, scale, theme);
+                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON * scale), Sense::hover());
+                    icon_tile(ui.painter(), rect, self.icon);
+                    ui.add_space(14.0);
+                    ui.label(RichText::new(self.title).font(bold(TITLE_SIZE * scale)).color(theme.text_bright));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(self.body).size(BODY_SIZE * scale).color(theme.text_bright.gamma_multiply(0.62)));
+                });
+                if !self.steps.is_empty() {
+                    ui.add_space(14.0);
+                    steps(ui, self.steps, scale, theme);
+                }
+                ui.add_space(20.0);
+                choice = buttons(ui, self, scale, theme);
+            })
+            .inner
         });
         let dismissed = escape || modal.backdrop_response.clicked();
         choice.or(if enter {

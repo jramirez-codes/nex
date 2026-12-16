@@ -391,6 +391,10 @@ pub struct WindowDefaults {
     pub min_size: [f32; 2],
     /// Ask for a window with an alpha channel (for `background-opacity`).
     pub transparent: bool,
+    /// The OS can show its wallpaper through the window (`background-style = wallpaper`):
+    /// the window gets an alpha channel for it. The blur behind it is [`set_backdrop`] and
+    /// [`backdrop_blurred`].
+    pub wallpaper: bool,
     /// Title-bar tabs keep one width (two and a half to a screen) and the strip swipes sideways,
     /// rather than shrinking to fit (phones).
     pub scroll_tabs: bool,
@@ -400,6 +404,12 @@ impl WindowDefaults {
     /// The OS draws its window buttons on top of nex's title bar (instead of a title bar of its own).
     pub fn overlays_titlebar(&self) -> bool {
         self.titlebar_inset > 0.0
+    }
+
+    /// The window is the whole screen (phones): no OS decorations and no window buttons, so it
+    /// has no edge of its own to round or outline.
+    pub fn fills_screen(&self) -> bool {
+        !self.decorations && !self.controls
     }
 }
 
@@ -425,4 +435,25 @@ pub struct DragImage {
     pub scale: i32,
     /// Where the pointer is on the image, in logical pixels from its top-left corner.
     pub hotspot: [i32; 2],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_window_without_decorations_or_buttons_fills_the_screen() {
+        let phone = WindowDefaults {
+            decorations: false,
+            controls: false,
+            titlebar_inset: 0.0,
+            min_size: [0.0; 2],
+            transparent: false,
+            wallpaper: true,
+            scroll_tabs: true,
+        };
+        assert!(phone.fills_screen());
+        assert!(!WindowDefaults { controls: true, ..phone }.fills_screen(), "Linux and Windows draw their own buttons");
+        assert!(!WindowDefaults { decorations: true, ..phone }.fills_screen(), "macOS has OS decorations");
+    }
 }

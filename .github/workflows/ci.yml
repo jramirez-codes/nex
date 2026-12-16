@@ -44,6 +44,7 @@ jobs:
             rust:
               - 'src/**'
               - 'nex-host/**'
+              - 'egui-glass/**'
               - 'build.rs'
               - 'Cargo.toml'
               - 'Cargo.lock'

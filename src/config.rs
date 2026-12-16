@@ -22,6 +22,17 @@ pub enum CursorStyle {
     Underline,
 }
 
+/// What is behind nex's panes (`background-style`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundStyle {
+    /// The OS wallpaper, through a see-through window the OS blurs where it can; panes are
+    /// frosted glass over it, `background-opacity` their tint's strength.
+    #[default]
+    Wallpaper,
+    /// An opaque window in the `background` color, `background-opacity` as its alpha.
+    Solid,
+}
+
 /// Where the tabs are (`tab-bar`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabBar {
@@ -101,6 +112,11 @@ pub struct Config {
     pub tab_attention_color: Option<Color32>,
 
     pub background_opacity: f32,
+    /// The wallpaper behind the window, or a solid background.
+    pub background_style: BackgroundStyle,
+    /// Liquid Glass behind the tab pill, toasts, the keyboard button and dialogs; off draws them
+    /// flat.
+    pub glass: bool,
     pub unfocused_split_opacity: f32,
     pub window_padding: f32,
     pub window_decorations: bool,
@@ -183,6 +199,8 @@ impl Default for Config {
             ],
 
             background_opacity: 0.90,
+            background_style: BackgroundStyle::Wallpaper,
+            glass: true,
             unfocused_split_opacity: 0.90,
             window_padding: 10.0,
             window_decorations: crate::platform::WINDOW.decorations,
@@ -297,6 +315,14 @@ impl Config {
                 self.palette[idx] = color(col.trim())?;
             }
             "background-opacity" => self.background_opacity = float(value)?.clamp(0.0, 1.0),
+            "background-style" => {
+                self.background_style = match value {
+                    "wallpaper" => BackgroundStyle::Wallpaper,
+                    "solid" => BackgroundStyle::Solid,
+                    _ => return Err(format!("invalid background-style `{value}`")),
+                }
+            }
+            "glass" => self.glass = boolean(value)?,
             "unfocused-split-opacity" => self.unfocused_split_opacity = float(value)?.clamp(0.15, 1.0),
             "window-padding" | "window-padding-x" => self.window_padding = float(value)?.max(0.0),
             "window-decorations" => self.window_decorations = boolean(value)?,
@@ -470,6 +496,29 @@ mod tests {
         cfg.apply("explorer-view", "list").unwrap();
         assert_eq!(cfg.explorer_view, View::List);
         assert!(cfg.apply("explorer-view", "icons").is_err());
+    }
+
+    #[test]
+    fn background_style_defaults_to_the_wallpaper() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.background_style, BackgroundStyle::Wallpaper);
+        cfg.apply("background-style", "solid").unwrap();
+        assert_eq!(cfg.background_style, BackgroundStyle::Solid);
+        cfg.apply("background-style", "wallpaper").unwrap();
+        assert_eq!(cfg.background_style, BackgroundStyle::Wallpaper);
+        assert!(cfg.apply("background-style", "#000000").is_err());
+        // The color stays its own key.
+        cfg.apply("background", "#102030").unwrap();
+        assert_eq!(cfg.background_style, BackgroundStyle::Wallpaper);
+    }
+
+    #[test]
+    fn glass_is_on_unless_turned_off() {
+        let mut cfg = Config::default();
+        assert!(cfg.glass);
+        cfg.apply("glass", "false").unwrap();
+        assert!(!cfg.glass);
+        assert!(cfg.apply("glass", "maybe").is_err());
     }
 
     #[test]

@@ -33,6 +33,7 @@ use crate::render::CellMetrics;
 use crate::render::fonts;
 use crate::render::glyphs::GlyphCache;
 use crate::terminal::Terminal;
+use crate::ui::backdrop::Backdrop;
 use crate::ui::theme::{Theme, white_alpha};
 use crate::ui::toast::{self, Toast};
 use crate::ui::widgets::is_maximized;
@@ -93,6 +94,9 @@ pub struct App {
     focused_card: Option<animation::handoff::FocusedCard>,
     /// The connect screen handing over to the panes, while it plays (`animation/handoff.rs`).
     handoff: Option<animation::handoff::Handoff>,
+    /// Whether the OS was last asked to blur behind the window (`platform::set_backdrop`);
+    /// `None` before the first frame.
+    backdrop_asked: Option<bool>,
     hostname: String,
     bindings: Vec<Binding>,
     /// Area available for panes in the current window (used to size new terminals).
@@ -169,6 +173,10 @@ impl App {
         ctx.set_visuals(egui::Visuals::dark());
         fonts::install(ctx, &cfg);
         crate::ui::glide::set_animations(ctx, cfg.animations);
+        // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
+        #[cfg(not(target_os = "ios"))]
+        egui_glass::install(ctx, cc.gl.clone());
+        egui_glass::set_enabled(ctx, cfg.glass);
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
         let repaint = ctx.clone();
@@ -202,6 +210,7 @@ impl App {
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
             focused_card: None,
+            backdrop_asked: None,
             handoff: None,
             hostname,
             bindings: keybindings(),
@@ -317,12 +326,15 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
+        // Clear where the window is see-through; black under what is flattened onto it.
+        let translucent = Backdrop::new(&self.cfg, &crate::platform::WINDOW, false).translucent;
+        if translucent { [0.0, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, 1.0] }
     }
 
     /// One frame: read PTY output, handle keys, draw, handle the mouse, then apply whatever
     /// the user asked for along the way.
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.update_backdrop(ctx, frame);
         self.update_metrics(ctx);
         self.update_content_area(ctx);
         if !self.launch.started && !self.connect.active {
@@ -417,6 +429,25 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Asks the OS to blur behind the window when the wallpaper starts or stops showing
+    /// (first frame, `background-style` reloaded), and keeps this frame's [`Backdrop`] for
+    /// whatever paints a background. Whether the OS blurs can change while nex runs (Android's
+    /// battery saver), so it is read every frame, and a change repaints.
+    fn update_backdrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let want = Backdrop::new(&self.cfg, &crate::platform::WINDOW, false).wallpaper;
+        if self.backdrop_asked != Some(want) {
+            crate::platform::set_backdrop(ctx, frame, want);
+            self.backdrop_asked = Some(want);
+        }
+        let backdrop = Backdrop::new(&self.cfg, &crate::platform::WINDOW, crate::platform::backdrop_blurred(ctx));
+        if Backdrop::get(ctx) != backdrop {
+            ctx.request_repaint();
+        }
+        backdrop.set(ctx);
+    }
+}
+
+impl App {
     /// Draw the connect screen; once connected, open a tab for each shell this device left on
     /// the host, or one new shell.
     fn connect_screen(&mut self, ctx: &egui::Context) {
@@ -442,7 +473,7 @@ impl App {
             }
         }
         let theme = Theme::from_config(&self.cfg);
-        self.connect.show(ctx, &theme, self.cfg.device_key_days, self.cfg.sidebar());
+        self.connect.show(ctx, &theme, &self.cfg);
         crate::platform::mirror_copies(ctx);
         crate::platform::sync_soft_keyboard(ctx);
     }
@@ -660,8 +691,13 @@ impl App {
         let ctx = ui.ctx().clone();
         let theme = Theme::from_config(&self.cfg);
         let full = ui.max_rect();
-        let radius = if is_maximized(&ctx) || self.cfg.window_decorations { 0 } else { WINDOW_RADIUS };
-        ui.painter().rect_filled(full, radius, theme.window);
+        // A phone's window is the screen: no rounded edge or border, which would draw a line
+        // where nex's area meets the status and navigation bars.
+        let edgeless = is_maximized(&ctx) || self.cfg.window_decorations || crate::platform::WINDOW.fills_screen();
+        let radius = if edgeless { 0 } else { WINDOW_RADIUS };
+        // Over the wallpaper, a fill that is invisible but keeps the window's clicks (see
+        // `WALLPAPER_FILL`).
+        ui.painter().rect_filled(full, radius, theme.window_fill(Backdrop::get(&ctx)));
         if radius > 0 {
             ui.painter().rect_stroke(full, radius, Stroke::new(1.0_f32, WINDOW_BORDER), StrokeKind::Inside);
         }

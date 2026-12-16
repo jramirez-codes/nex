@@ -33,6 +33,14 @@ pub use screen::{content_rect_px, soft_keyboard_visible};
 
 use super::{ProcInfo, ShortcutStyle, WindowDefaults};
 
+/// iOS apps can't show the home-screen wallpaper: nothing to blur.
+pub fn set_backdrop(_ctx: &egui::Context, _frame: &eframe::Frame, _on: bool) {}
+
+/// No wallpaper behind the window, so never blurred.
+pub fn backdrop_blurred(_ctx: &egui::Context) -> bool {
+    false
+}
+
 /// No shells on the phone: panes are ssh sessions to a host.
 pub const LOCAL_SHELLS: bool = false;
 
@@ -45,8 +53,15 @@ pub const SYSTEM_BACK: bool = false;
 pub const SHORTCUTS: ShortcutStyle = ShortcutStyle::Ctrl;
 
 /// Full screen, as on Android: no decorations or window buttons, and title-bar tabs that swipe.
-pub const WINDOW: WindowDefaults =
-    WindowDefaults { decorations: false, controls: false, titlebar_inset: 0.0, min_size: [0.0, 0.0], transparent: false, scroll_tabs: true };
+pub const WINDOW: WindowDefaults = WindowDefaults {
+    decorations: false,
+    controls: false,
+    titlebar_inset: 0.0,
+    min_size: [0.0, 0.0],
+    transparent: false,
+    wallpaper: false,
+    scroll_tabs: true,
+};
 
 /// iOS's own fonts cover symbols, emoji and CJK.
 pub const FALLBACK_FAMILIES: &[&str] = &["Menlo", "Apple Symbols", "Apple Color Emoji", "PingFang SC", "Hiragino Sans"];

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use egui::{Color32, Id, Key, RichText, Sense, Vec2};
+use egui_glass::Material;
 
 use crate::pane::PaneId;
 use crate::terminal::tilde;
@@ -294,52 +295,56 @@ impl FileExplorer {
         let mut download_clicked = false;
         let rows = props.rows();
         let frame = egui::Frame::popup(&ctx.style()).fill(c.card).corner_radius(12).inner_margin(18.0);
-        let modal = egui::Modal::new(Id::new(("files-properties", pane))).frame(frame).show(ctx, |ui| {
-            ui.set_width(380.0f32.min(ctx.content_rect().width() - 48.0));
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 36.0), Sense::hover());
-                let size = if props.entry.is_dir { Vec2::new(36.0, 29.0) } else { Vec2::splat(34.0) };
-                paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), size), &props.entry, 1.0, c, true, false);
-                ui.add_space(6.0);
-                let field = egui::TextEdit::singleline(&mut props.name)
-                    .font(egui::FontId::proportional(s.font + 2.0))
-                    .text_color(c.text_bright)
-                    .desired_width(f32::INFINITY)
-                    .margin(Vec2::new(8.0, 6.0))
-                    .interactive(editable);
-                ui.add(field);
-            });
-            ui.add_space(12.0);
-            egui::Grid::new(("files-properties-grid", pane)).num_columns(2).spacing([16.0, 7.0]).show(ui, |ui| {
-                for (label, value) in &rows {
-                    ui.label(RichText::new(*label).size(s.font).color(c.text_dim));
-                    ui.add(egui::Label::new(RichText::new(value).size(s.font).color(c.text)).wrap());
-                    ui.end_row();
-                }
-            });
-            ui.add_space(16.0);
-            let button = |label: &str, fill: Color32, text: Color32| {
-                egui::Button::new(RichText::new(label).size(s.font).color(text))
-                    .fill(fill)
-                    .corner_radius(s.button / 2.0)
-                    .min_size(Vec2::new(if touch { 110.0 } else { 88.0 }, s.button))
-            };
-            // A row just as tall as the buttons (a bare right-to-left layout would take all
-            // the height the modal offers, and the modal would grow to fill the window).
-            let row = Vec2::new(ui.available_width(), s.button);
-            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if changed {
-                    confirm |= ui.add(button("Rename", ACCENT, Color32::WHITE)).clicked();
+        let mat = Material::SHEET.tinted(c.card.gamma_multiply(0.6));
+        let modal = egui::Modal::new(Id::new(("files-properties", pane))).frame(egui::Frame::NONE).show(ctx, |ui| {
+            egui_glass::show(ui, frame, &mat, |ui| {
+                ui.set_width(380.0f32.min(ctx.content_rect().width() - 48.0));
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 36.0), Sense::hover());
+                    let size = if props.entry.is_dir { Vec2::new(36.0, 29.0) } else { Vec2::splat(34.0) };
+                    paint_icon(ui.painter(), egui::Rect::from_center_size(r.center(), size), &props.entry, 1.0, c, true, false);
                     ui.add_space(6.0);
-                    cancel |= ui.add(button("Cancel", Color32::from_white_alpha(18), c.text_bright)).clicked();
-                } else {
-                    cancel |= ui.add(button("Close", Color32::from_white_alpha(18), c.text_bright)).clicked();
-                    if download.is_some() {
-                        ui.add_space(6.0);
-                        download_clicked = ui.add(button("Download", ACCENT, Color32::WHITE)).clicked();
+                    let field = egui::TextEdit::singleline(&mut props.name)
+                        .font(egui::FontId::proportional(s.font + 2.0))
+                        .text_color(c.text_bright)
+                        .desired_width(f32::INFINITY)
+                        .margin(Vec2::new(8.0, 6.0))
+                        .interactive(editable);
+                    ui.add(field);
+                });
+                ui.add_space(12.0);
+                egui::Grid::new(("files-properties-grid", pane)).num_columns(2).spacing([16.0, 7.0]).show(ui, |ui| {
+                    for (label, value) in &rows {
+                        ui.label(RichText::new(*label).size(s.font).color(c.text_dim));
+                        ui.add(egui::Label::new(RichText::new(value).size(s.font).color(c.text)).wrap());
+                        ui.end_row();
                     }
-                }
-            });
+                });
+                ui.add_space(16.0);
+                let button = |label: &str, fill: Color32, text: Color32| {
+                    egui::Button::new(RichText::new(label).size(s.font).color(text))
+                        .fill(fill)
+                        .corner_radius(s.button / 2.0)
+                        .min_size(Vec2::new(if touch { 110.0 } else { 88.0 }, s.button))
+                };
+                // A row just as tall as the buttons (a bare right-to-left layout would take all
+                // the height the modal offers, and the modal would grow to fill the window).
+                let row = Vec2::new(ui.available_width(), s.button);
+                ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if changed {
+                        confirm |= ui.add(button("Rename", ACCENT, Color32::WHITE)).clicked();
+                        ui.add_space(6.0);
+                        cancel |= ui.add(button("Cancel", Color32::from_white_alpha(18), c.text_bright)).clicked();
+                    } else {
+                        cancel |= ui.add(button("Close", Color32::from_white_alpha(18), c.text_bright)).clicked();
+                        if download.is_some() {
+                            ui.add_space(6.0);
+                            download_clicked = ui.add(button("Download", ACCENT, Color32::WHITE)).clicked();
+                        }
+                    }
+                });
+            })
+            .inner
         });
         cancel |= modal.backdrop_response.clicked();
         if cancel {

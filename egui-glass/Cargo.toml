@@ -1,0 +1,39 @@
+[package]
+name = "egui-glass"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Apple-style Liquid Glass for egui: refraction, blur, dispersion and a specular rim, drawn with egui_glow."
+license = "MIT"
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["glow"]
+# The GL renderer. Without it (iOS's wgpu build, tests) only the flat fallback draws.
+glow = ["dep:egui_glow", "dep:glow"]
+
+[dependencies]
+egui = "0.33.3"
+egui_glow = { version = "0.33.3", optional = true }
+# The version egui_glow 0.33.3 and eframe 0.33.3 use.
+glow = { version = "0.16", optional = true }
+log = "0.4"
+
+[dev-dependencies]
+eframe = "0.33.3"
+# The `snapshot` example: an offscreen EGL context and PNG output.
+khronos-egl = { version = "6", features = ["dynamic"] }
+png = "0.18"
+
+[[example]]
+name = "demo"
+required-features = ["glow"]
+
+[[example]]
+name = "snapshot"
+required-features = ["glow"]
