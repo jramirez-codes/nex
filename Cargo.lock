@@ -1337,7 +1337,9 @@ dependencies = [
  "egui",
  "egui_glow",
  "glow",
+ "khronos-egl",
  "log",
+ "png",
 ]
 
 [[package]]
