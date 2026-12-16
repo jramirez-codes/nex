@@ -153,7 +153,7 @@ impl GitDiff {
                 return;
             }
             Some(Status::NotRepo) => {
-                message(painter, body, c, Glyph::Branch, "Not a Git Repository", &crate::terminal::tilde(&self.dir));
+                message(painter, body, c, Glyph::Branch, "Not a Git Repository", &crate::uri::tilde(&self.dir));
                 return;
             }
             Some(Status::NeedsLogin) => {

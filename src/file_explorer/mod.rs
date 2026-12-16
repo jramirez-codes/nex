@@ -46,8 +46,8 @@ use crate::config::View;
 use crate::jobs::{Job, Jobs};
 use crate::remote::RemoteError;
 use crate::remote::exec::{ExecError, Transport};
-use crate::terminal::tilde;
 use crate::ui::file_icons::file_glyph;
+use crate::uri::tilde;
 
 use fs::backend::{Answer, FsBackend};
 use fs::ops::human_size;

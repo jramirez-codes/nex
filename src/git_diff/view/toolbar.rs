@@ -91,7 +91,7 @@ impl GitDiff {
         let mut x = bar.left() + SIDE;
         let (label, ahead, behind) = match self.snapshot() {
             Some(s) => (s.branch.clone(), s.ahead, s.behind),
-            None => (crate::terminal::tilde(&self.dir), 0, 0),
+            None => (crate::uri::tilde(&self.dir), 0, 0),
         };
         paint_glyph(p, Pos2::new(x + 6.0, cy), 12.0, BRANCH_GLYPH, c.text_dim);
         x += 20.0;

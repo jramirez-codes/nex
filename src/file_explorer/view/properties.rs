@@ -12,8 +12,8 @@ use egui::{Color32, Id, Key, RichText, Sense, Vec2};
 use egui_glass::Material;
 
 use crate::pane::PaneId;
-use crate::terminal::tilde;
 use crate::ui::theme::{ACCENT, Theme};
+use crate::uri::tilde;
 
 use crate::file_explorer::fs::backend::FsBackend;
 use crate::file_explorer::fs::ops::{human_size, thousands};
