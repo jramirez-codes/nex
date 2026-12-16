@@ -1,6 +1,8 @@
 //! The `nex-host` program end to end, in a home folder of its own: agents start in the
 //! background, panes attach, see what was drawn, type, leave and come back, and agents end.
 #![cfg(unix)]
+// Test helpers outside `#[test]` fns, which clippy.toml's allow-unwrap-in-tests doesn't reach.
+#![allow(clippy::unwrap_used)]
 
 mod common;
 

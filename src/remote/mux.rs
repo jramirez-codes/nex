@@ -242,11 +242,7 @@ fn start(target: &SshTarget, path: &str) -> bool {
         let _ = std::fs::remove_file(socket);
     }
     if let Some(dir) = socket.parent().filter(|d| !d.as_os_str().is_empty() && !d.exists()) {
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        if b.create(dir).is_err() {
+        if crate::platform::create_private_dir(dir).is_err() {
             return false;
         }
     }

@@ -2,6 +2,8 @@
 //! builders each open a "PR" and tell a merger about it, worktrees keep them apart, and
 //! `worktree prune` cleans up only what can't lose work.
 #![cfg(unix)]
+// Test helpers outside `#[test]` fns, which clippy.toml's allow-unwrap-in-tests doesn't reach.
+#![allow(clippy::unwrap_used)]
 
 mod common;
 

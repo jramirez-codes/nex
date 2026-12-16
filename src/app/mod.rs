@@ -174,8 +174,7 @@ impl App {
         fonts::install(ctx, &cfg);
         crate::ui::glide::set_animations(ctx, cfg.animations);
         // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
-        #[cfg(not(target_os = "ios"))]
-        egui_glass::install(ctx, cc.gl.clone());
+        egui_glass::install(ctx, crate::platform::gl_context(cc));
         egui_glass::set_enabled(ctx, cfg.glass);
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
@@ -257,6 +256,7 @@ impl App {
 }
 
 impl eframe::App for App {
+    // The one sanctioned OS check outside platform/: eframe's `on_exit` has a different signature per renderer.
     /// Stop sharing the microphone, so hosts get their own `~/.asoundrc` back.
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

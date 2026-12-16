@@ -72,16 +72,28 @@ fn enabled_id() -> Id {
     Id::new("egui_glass::enabled")
 }
 
+/// The GL context [`install`] takes: eframe's `CreationContext::gl`. Without the `glow`
+/// feature there is none to have, so it can only be `None`.
+#[cfg(feature = "glow")]
+pub type Gl = Arc<glow::Context>;
+/// The GL context [`install`] takes; without the `glow` feature there is none.
+#[cfg(not(feature = "glow"))]
+pub type Gl = std::convert::Infallible;
+
 /// Builds the glass renderer for `gl` and keeps it in `ctx`'s data. With no GL context, or
 /// one too old for it (GLES 2), or shaders that fail to compile, it keeps nothing and glass
 /// draws the [`fallback`].
 #[cfg(feature = "glow")]
-pub fn install(ctx: &Context, gl: Option<Arc<glow::Context>>) {
+pub fn install(ctx: &Context, gl: Option<Gl>) {
     let Some(gl) = gl else { return };
     if let Some(renderer) = gl::Renderer::new(&gl, ctx.clone()) {
         ctx.data_mut(|d| d.insert_temp(renderer_id(), Installed(Arc::new(Mutex::new(renderer)))));
     }
 }
+
+/// Without the `glow` feature there is no renderer to build: glass draws the [`fallback`].
+#[cfg(not(feature = "glow"))]
+pub fn install(_ctx: &Context, _gl: Option<Gl>) {}
 
 /// Turns real glass on or off (on by default). Off, glass draws the [`fallback`].
 pub fn set_enabled(ctx: &Context, on: bool) {

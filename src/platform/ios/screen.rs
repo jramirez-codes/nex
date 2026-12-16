@@ -12,6 +12,8 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
+use nex_host::util::Locked;
+
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObjectProtocol, Sel};
@@ -82,15 +84,15 @@ fn observe_keyboard() {
         });
         let screen_h = MainThreadMarker::new().and_then(winit_window).map(|w| w.bounds().size.height);
         let up = matches!((top, screen_h), (Some(r), Some(h)) if r.origin.y < h && r.size.height > 0.0);
-        *KEYBOARD_TOP.lock().unwrap() = if up { top.map(|r| r.origin.y) } else { None };
-        *KEYBOARD_UP.lock().unwrap() = Some(up);
+        *KEYBOARD_TOP.locked() = if up { top.map(|r| r.origin.y) } else { None };
+        *KEYBOARD_UP.locked() = Some(up);
         if let Some(ctx) = CTX.get() {
             ctx.request_repaint();
         }
     });
     let hidden = RcBlock::new(|_note: NonNull<NSNotification>| {
-        *KEYBOARD_TOP.lock().unwrap() = None;
-        *KEYBOARD_UP.lock().unwrap() = Some(false);
+        *KEYBOARD_TOP.locked() = None;
+        *KEYBOARD_UP.locked() = Some(false);
         if let Some(ctx) = CTX.get() {
             ctx.request_repaint();
         }
@@ -125,7 +127,7 @@ pub fn content_rect_px() -> Option<[f32; 4]> {
     // window's own `contentScaleFactor` stays 1).
     let scale = window.screen().scale();
     let mut bottom = bounds.size.height - insets.bottom;
-    if let Some(top) = *KEYBOARD_TOP.lock().unwrap() {
+    if let Some(top) = *KEYBOARD_TOP.locked() {
         bottom = bottom.min(top);
     }
     let (l, t, r) = (insets.left, insets.top, bounds.size.width - insets.right);
@@ -134,7 +136,7 @@ pub fn content_rect_px() -> Option<[f32; 4]> {
 
 /// Whether the on-screen keyboard is up, as far as the system has said (`None` before it has).
 pub fn soft_keyboard_visible() -> Option<bool> {
-    *KEYBOARD_UP.lock().unwrap()
+    *KEYBOARD_UP.locked()
 }
 
 /// Keep the context, to wake a frame when the keyboard moves or types.

@@ -40,6 +40,9 @@
 //! | `SOFT_KEYBOARD` | typing goes through an on-screen keyboard, shown while a terminal has focus |
 //! | `SYSTEM_BACK` | the OS has a Back button or gesture (Android), which nex sees as `Key::BrowserBack`: it closes what Escape would, else goes back a tab |
 //! | `LOCAL_SHELLS` | whether panes can run shells on this machine (not on Android: every pane works on an ssh host) |
+//! | `REMOTE_PANES` | whether panes can run on a `nex-host` session on an ssh host, and the explorer and diffs follow a pane there (they need a unix socket pair and shell: not on Windows) |
+//! | `LOGIN_SHELL` | terminals start the user's shell as a login shell (`-l`, macOS) |
+//! | `SMALL_SCREEN` | a phone's screen: settings default to their compact forms (the Agents tab as an icon) |
 //! | `FALLBACK_FAMILIES` | system fonts tried for glyphs the grid font lacks |
 //! | `proc_info(pid)` | a shell's foreground process name, arguments and cwd ([`ProcInfo`]) |
 //! | `foreground_job(pid)` | just [`ProcInfo::job`], cheaply: whether the foreground process changed |
@@ -59,7 +62,8 @@
 //! | `mime_type(path)` | a file's MIME type, for Properties |
 //! | `file_mode(meta)` / `is_executable(meta)` / `owner_names(meta)` | permission bits and owner |
 //! | `format_local_time(t)` | a timestamp as local `YYYY-MM-DD HH:MM` |
-//! | `config_dir()` / `home_dir()` / `hostname()` | where things are, who we are |
+//! | `config_dir()` / `state_dir()` / `home_dir()` / `hostname()` | where things are (settings; the saved session), who we are |
+//! | `create_private_dir(path)` / `private_file_options()` | a folder (and its parents) only this user can open, and `OpenOptions` making a file only this user can read (0700 / 0600 on unix; plain elsewhere) |
 //! | `FileLock` / `lock_file(path)` | an exclusive advisory lock on a file, held until dropped ([`LockFailed`]) |
 //! | `symlink(src, dst)` / `shell_quote(path)` | file explorer helpers |
 //! | `find_font(..)` / `nerd_mono_families()` | system font lookup ([`FontFace`]) |
@@ -79,6 +83,8 @@
 //! | `WinitApp` / `vsync(..)` | eframe on nex's own winit event loop (`winit_app.rs`) |
 //! | `paste_key_pressed(..)` / `take_paste_key()` | the paste shortcut, noted by `winit_app.rs` before egui sees it |
 //! | `bundled_nex_host(triple)` | the `nex-host` build compiled into the app (phones; `None` elsewhere), from `bundled.rs` |
+//! | `save_image(bytes, prefix, ext)` | image bytes saved to a fresh temp folder as `<prefix>-<local time>.<ext>`, to upload (`pasted_image.rs`) |
+//! | `gl_context(cc)` | eframe's GL context for `egui_glass::install` (none on iOS: wgpu) |
 //! | `downloads_dir()` | where the explorer saves a file downloaded from an ssh host: the user's Downloads on desktops (`downloads.rs`), the phone's on Android (`android/downloads.rs`), none on iOS |
 
 use std::path::PathBuf;
@@ -105,9 +111,9 @@ mod bundled;
 pub use bundled::bundled_nex_host;
 
 mod pasted_image;
-pub use pasted_image::PastedImage;
 #[cfg(target_os = "android")]
 pub use pasted_image::{MAX_IMAGE_BYTES, image_file_name};
+pub use pasted_image::{PastedImage, save_image};
 
 #[cfg(any(target_os = "android", test))]
 mod autospace;
@@ -148,6 +154,28 @@ use ios as backend;
 compile_error!("nex has no platform backend for this OS yet: add one under src/platform/");
 
 pub use backend::*;
+
+/// eframe's GL context, for Liquid Glass (`egui_glass::install`); none on iOS, where eframe
+/// draws with wgpu.
+#[cfg(not(target_os = "ios"))]
+pub fn gl_context(cc: &eframe::CreationContext<'_>) -> Option<egui_glass::Gl> {
+    cc.gl.clone()
+}
+
+#[cfg(target_os = "ios")]
+pub fn gl_context(_cc: &eframe::CreationContext<'_>) -> Option<egui_glass::Gl> {
+    None
+}
+
+/// `$XDG_STATE_HOME/nex` when that is an absolute path (a relative one is invalid per the XDG
+/// spec), else `<home>/.local/state/nex`: `state_dir()` everywhere but macOS.
+fn xdg_state_dir(xdg_state: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let base = match xdg_state.filter(|p| p.is_absolute()) {
+        Some(p) => p,
+        None => home?.join(".local").join("state"),
+    };
+    Some(base.join("nex"))
+}
 
 /// `pty` with its output scanned for OSC 7 directories, notifications and agent tags (see
 /// `terminal::osc7`). Unix reads a second handle on the pty; elsewhere there's none to read,
@@ -467,6 +495,33 @@ pub struct DragImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdg_state_dir_honors_xdg_state_home() {
+        let home = Some(PathBuf::from("/home/u"));
+        assert_eq!(xdg_state_dir(Some("/st".into()), home.clone()), Some(PathBuf::from("/st/nex")));
+        assert_eq!(xdg_state_dir(None, home.clone()), Some(PathBuf::from("/home/u/.local/state/nex")));
+        // A relative XDG_STATE_HOME is invalid per the spec and ignored.
+        assert_eq!(xdg_state_dir(Some("rel".into()), home), Some(PathBuf::from("/home/u/.local/state/nex")));
+        assert_eq!(xdg_state_dir(None, None), None);
+    }
+
+    #[test]
+    fn private_dir_and_file_are_this_users_only() {
+        let dir = std::env::temp_dir().join(format!("nex-private-test-{}", std::process::id()));
+        let inner = dir.join("a").join("b");
+        create_private_dir(&inner).unwrap();
+        create_private_dir(&inner).unwrap(); // already there: fine
+        let file = inner.join("f");
+        private_file_options().write(true).create(true).truncate(true).open(&file).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&inner).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_a_window_without_decorations_or_buttons_fills_the_screen() {

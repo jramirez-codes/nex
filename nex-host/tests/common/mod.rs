@@ -1,5 +1,7 @@
 //! What the end-to-end tests share: `nex-host` in a home folder of its own.
 #![allow(dead_code)]
+// Test helpers outside `#[test]` fns, which clippy.toml's allow-unwrap-in-tests doesn't reach.
+#![allow(clippy::unwrap_used)]
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

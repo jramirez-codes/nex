@@ -322,7 +322,7 @@ impl Reader<'_> {
     fn u32(&mut self) -> io::Result<u32> {
         self.align(4)?;
         let big_endian = self.big_endian;
-        let b: [u8; 4] = self.take(4)?.try_into().unwrap();
+        let b: [u8; 4] = self.take(4)?.try_into().expect("take(4) gives 4 bytes");
         Ok(if big_endian { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
     }
 

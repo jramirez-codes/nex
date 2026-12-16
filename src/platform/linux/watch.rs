@@ -11,6 +11,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use nex_host::util::Locked;
+
 /// Created, deleted, renamed or moved in or out, finished writing, or permissions changed. Not
 /// every write: a file being copied in would wake the app thousands of times.
 const MASK: u32 = libc::IN_CREATE
@@ -34,7 +36,7 @@ static ON_CHANGE: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
 
 /// Call `f` (on a background thread) whenever a watched folder changes, from now on.
 pub fn on_dir_change(f: impl Fn() + Send + Sync + 'static) {
-    ON_CHANGE.lock().unwrap().push(Box::new(f));
+    ON_CHANGE.locked().push(Box::new(f));
 }
 
 fn watcher() -> Option<&'static Watcher> {
@@ -63,7 +65,7 @@ fn read_events(fd: i32) {
         if n <= 0 {
             return;
         }
-        for f in ON_CHANGE.lock().unwrap().iter() {
+        for f in ON_CHANGE.locked().iter() {
             f();
         }
         // Let a burst of changes (a build, an archive unpacking) pile up into the next read.
@@ -82,7 +84,7 @@ impl DirWatch {
         let w = watcher()?;
         let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
         // Holding the lock keeps a concurrent drop from removing the shared watch in between.
-        let mut counts = w.counts.lock().unwrap();
+        let mut counts = w.counts.locked();
         // SAFETY: a valid fd and C string.
         let wd = unsafe { libc::inotify_add_watch(w.fd, path.as_ptr(), MASK) };
         if wd < 0 {
@@ -96,7 +98,7 @@ impl DirWatch {
 impl Drop for DirWatch {
     fn drop(&mut self) {
         let Some(w) = watcher() else { return };
-        let mut counts = w.counts.lock().unwrap();
+        let mut counts = w.counts.locked();
         let Some(n) = counts.get_mut(&self.wd) else { return };
         *n -= 1;
         if *n == 0 {

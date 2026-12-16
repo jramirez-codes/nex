@@ -2,6 +2,8 @@
 //! agents nex-host starts get it as an MCP server only when it's on the PATH, and `nex-host
 //! savings` runs its dashboard, or says it isn't installed.
 #![cfg(unix)]
+// Test helpers outside `#[test]` fns, which clippy.toml's allow-unwrap-in-tests doesn't reach.
+#![allow(clippy::unwrap_used)]
 
 mod common;
 

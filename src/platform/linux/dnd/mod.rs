@@ -745,7 +745,7 @@ impl State {
     }
 }
 
-/// Read a drop's image as `mime` and save it to a temp file (see `remote::save_image`).
+/// Read a drop's image as `mime` and save it to a temp file (see `platform::save_image`).
 fn receive_image(conn: &Connection, offer: &WlDataOffer, mime: &str, ext: &str) -> Option<PathBuf> {
     let (reader, writer) = std::io::pipe().ok()?;
     offer.receive(mime.into(), writer.as_fd());
@@ -753,7 +753,7 @@ fn receive_image(conn: &Connection, offer: &WlDataOffer, mime: &str, ext: &str) 
     conn.flush().ok()?;
     let bytes = read_until_closed(reader, IMAGE_TIMEOUT).filter(|b| !b.is_empty())?;
     trace!("received {} bytes of {mime}", bytes.len());
-    match crate::remote::save_image(&bytes, "dropped", ext) {
+    match crate::platform::save_image(&bytes, "dropped", ext) {
         Ok(path) => Some(path),
         Err(e) => {
             trace!("couldn't save the dropped image: {e}");

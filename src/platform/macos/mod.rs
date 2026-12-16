@@ -14,8 +14,8 @@ pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
 pub use super::unix::{
-    FileLock, config_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names, pty_options, pty_pid, shell_quote,
-    symlink,
+    FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
+    private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
 };
 pub use apps::{apps_for, mime_type, open_with};
 pub use clipboard::clipboard_files;
@@ -29,6 +29,16 @@ pub use backdrop::{backdrop_blurred, set_backdrop};
 
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
+
+/// Panes on a `nex-host` session on an ssh host, and the explorer and diffs following a pane
+/// there (a unix socket pair and POSIX shell).
+pub const REMOTE_PANES: bool = true;
+
+/// Terminals start a login shell, as Terminal.app and iTerm do.
+pub const LOGIN_SHELL: bool = true;
+
+/// A desktop screen: settings default to their full forms.
+pub const SMALL_SCREEN: bool = false;
 
 /// A physical keyboard.
 pub const SOFT_KEYBOARD: bool = false;
