@@ -38,20 +38,25 @@ impl Default for ScrollView {
 }
 
 impl ScrollView {
-    /// Jump straight to `offset` (the wheel, a drag of the scrollbar, a new list).
+    /// Jump straight to `offset` (a drag of the scrollbar, a new list, a selection brought
+    /// into view). A fling under way stops: it would carry the view off again.
     pub fn set(&mut self, offset: f32) {
+        self.pan.stop();
         self.pos = offset;
         self.target = offset;
     }
 
-    /// Scroll by `d` points from where it's heading, at once.
+    /// Scroll by `d` points from where it's heading, at once (the wheel, a finger, a fling:
+    /// unlike a jump, this keeps a fling going).
     pub fn by(&mut self, d: f32) {
-        self.set(self.target + d);
+        self.target += d;
+        self.pos = self.target;
     }
 
-    /// Ease toward `offset` over the next frames (a key: a page down, the next hunk). It is
-    /// kept in range by [`ScrollView::update`], so `f32::MAX` means the end.
+    /// Ease toward `offset` over the next frames (a key: a page down, the next hunk), stopping
+    /// a fling. It is kept in range by [`ScrollView::update`], so `f32::MAX` means the end.
     pub fn ease_to(&mut self, offset: f32) {
+        self.pan.stop();
         self.target = offset;
     }
 
@@ -264,6 +269,50 @@ mod tests {
         s.settle();
         assert!(s.view.pos > lifted + 20.0, "no fling: {lifted} -> {}", s.view.pos);
         assert_eq!(s.view.pos, s.view.target);
+    }
+
+    /// Fling the view down from the top: returns once the finger has lifted, the view still
+    /// moving.
+    fn fling(s: &mut Sim) {
+        let p = Pos2::new(200.0, 500.0);
+        s.swipe(p, p - Vec2::new(0.0, 300.0), 4);
+        s.frame(vec![]);
+        assert!(s.view.pan.flinging(), "no fling");
+    }
+
+    #[test]
+    fn a_jump_stops_a_fling() {
+        // A new list: back to the top, and it stays there.
+        let mut s = Sim::new();
+        fling(&mut s);
+        s.view.set(0.0);
+        s.settle();
+        assert_eq!(s.view.pos, 0.0, "the fling carried on after the jump");
+        // A key's jump: it ends where the key sent it.
+        let mut s = Sim::new();
+        fling(&mut s);
+        s.view.ease_to(50.0);
+        s.settle();
+        assert_eq!(s.view.pos, 50.0, "the fling carried on after the key");
+    }
+
+    #[test]
+    fn a_reveal_stops_a_fling() {
+        let mut s = Sim::new();
+        fling(&mut s);
+        // The selection is above the view: brought back into view, and kept there.
+        s.reveal = Some(10.0..50.0);
+        s.frame(vec![]);
+        s.settle();
+        assert_eq!(s.view.pos, 10.0, "the fling carried the selection off screen");
+    }
+
+    #[test]
+    fn the_wheel_and_a_finger_keep_a_fling_going() {
+        let mut s = Sim::new();
+        fling(&mut s);
+        s.view.by(1.0);
+        assert!(s.view.pan.flinging());
     }
 
     #[test]

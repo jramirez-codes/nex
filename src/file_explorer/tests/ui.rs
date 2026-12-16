@@ -590,3 +590,37 @@ fn ctrl_home_and_end_still_move() {
     assert!(!h.b.key(egui::Key::ArrowDown, Modifiers::CTRL));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Fling the listing down from the top; returns with the fling still going.
+fn fling(h: &mut Harness) {
+    let from = Pos2::new(200.0, 400.0);
+    swipe(h, from, from - Vec2::new(0.0, 200.0), 4);
+    h.frame(vec![]);
+    assert!(h.b.scroll.pan.flinging(), "no fling");
+}
+
+/// Going to another folder during a fling shows the new folder from the top: the fling stops.
+#[test]
+fn a_new_folder_during_a_fling_starts_at_the_top() {
+    let (dir, mut h) = long_folder("ui-fling-navigate");
+    for i in 0..40 {
+        std::fs::write(dir.join("Alpha").join(format!("f{i:02}")), "x").unwrap();
+    }
+    fling(&mut h);
+    h.b.navigate(dir.join("Alpha"));
+    settle(&mut h);
+    assert_eq!(h.b.scroll.pos, 0.0, "the fling scrolled the new folder");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A key moving the selection during a fling brings it into view, and the fling doesn't carry
+/// it off again.
+#[test]
+fn a_key_during_a_fling_keeps_the_selection_in_view() {
+    let (dir, mut h) = long_folder("ui-fling-key");
+    fling(&mut h);
+    assert!(h.b.key(egui::Key::Home, Modifiers::NONE));
+    settle(&mut h);
+    assert_eq!((h.b.selected, h.b.scroll.pos), (0, 0.0), "the fling carried the selection off screen");
+    std::fs::remove_dir_all(dir).unwrap();
+}
