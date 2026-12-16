@@ -69,6 +69,8 @@ pub(super) struct Press {
     pub(super) at: f64,
     pub(super) touch: bool,
     pub(super) gesture: Gesture,
+    /// It landed while the listing was flinging: it stopped the fling, so lifting it is no tap.
+    pub(super) stopped_fling: bool,
 }
 
 /// Things the right-click menu, the path bar or the action bar asked for (applied after
@@ -156,11 +158,13 @@ impl PointerInput {
 
 impl FileExplorer {
     /// Whether a finger on the listing mustn't scroll it now: a finger dragging files, holding
-    /// to select, pinching, or on a menu or dialog doesn't scroll the listing.
+    /// to select, pinching, in the rename field, or on a menu, dialog or anything else drawn
+    /// over the listing doesn't scroll the listing.
     pub(in crate::file_explorer) fn pan_blocked(&self, ctx: &egui::Context) -> bool {
         egui::Popup::is_any_open(ctx)
             || ctx.memory(|m| m.top_modal_layer()).is_some()
             || self.modal_open()
+            || self.press_refused
             || self.press.as_ref().is_some_and(|p| !p.touch || matches!(p.gesture, Gesture::Dragging | Gesture::LongPressed | Gesture::Idle))
     }
 
@@ -172,6 +176,11 @@ impl FileExplorer {
         if ctx.memory(|m| m.top_modal_layer()).is_some() || self.modal_open() {
             self.press = None;
             return;
+        }
+        if input.pressed {
+            // A press in the listing that isn't one on it (on a menu or anything else drawn
+            // over it, or in the rename field) doesn't scroll it either; see `pan_blocked`.
+            self.press_refused = input.pos.is_some_and(|p| list.contains(p));
         }
         // A press on a menu, or anything else drawn over the listing, isn't a press on the
         // item underneath; and while a menu is open, a press elsewhere only closes it.
@@ -189,9 +198,11 @@ impl FileExplorer {
                 }
                 self.commit_rename();
             }
+            self.press_refused = false;
             self.touch = input.touches;
             let item = layout.item_at(p, self.scroll.pos, self.entries.len());
-            self.press = Some(Press { item, origin: p, at: input.now, touch: input.touches, gesture: Gesture::Pending });
+            let stopped_fling = self.scroll.pan.flinging();
+            self.press = Some(Press { item, origin: p, at: input.now, touch: input.touches, gesture: Gesture::Pending, stopped_fling });
         }
         if input.pinching {
             // The first finger of a pinch also arrives as a press; it must not pan, open,
@@ -206,6 +217,7 @@ impl FileExplorer {
         if input.released
             && let Some(press) = self.press.take()
             && press.gesture == Gesture::Pending
+            && !press.stopped_fling
         {
             self.click(press.item, press.touch, input.mods, input.now);
         }
@@ -326,29 +338,8 @@ impl FileExplorer {
                 }
             }
         }
-        let cols = self.cols.max(1) as isize;
-        let page = self.page_items.max(1) as isize;
         if let Some(nav) = NavKey::arrows(key, mods) {
-            match nav {
-                NavKey::Up => self.move_selection(-cols),
-                NavKey::Down => self.move_selection(cols),
-                NavKey::Left if self.view == View::Grid => self.move_selection(-1),
-                NavKey::Right if self.view == View::Grid => self.move_selection(1),
-                NavKey::Left | NavKey::Right => return false,
-                NavKey::PageUp => self.move_selection(-page),
-                NavKey::PageDown => self.move_selection(page),
-                NavKey::Home => self.move_selection(isize::MIN / 2),
-                NavKey::End => self.move_selection(isize::MAX / 2),
-                NavKey::Activate => self.activate(self.selected),
-                NavKey::Back => {
-                    if !self.marked.is_empty() || self.selecting {
-                        self.clear_selection();
-                    } else {
-                        set_clipboard(None);
-                    }
-                }
-            }
-            return true;
+            return self.nav(nav);
         }
         match key {
             Key::ArrowUp if mods.alt => self.up(),
@@ -360,6 +351,11 @@ impl FileExplorer {
             // Properties: Alt+Enter (Thunar), Cmd+I (Finder).
             Key::Enter if mods.alt => self.show_properties(false),
             Key::I if mods.command => self.show_properties(false),
+            // With a modifier these still navigate, as in other file managers (Ctrl+Home goes
+            // to the first item); only the arrows with Ctrl are left to shortcuts.
+            Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Escape => {
+                return NavKey::arrows(key, Modifiers::NONE).is_some_and(|nav| self.nav(nav));
+            }
             Key::Backspace => self.up(),
             Key::Space => self.toggle_mark(self.selected),
             Key::Delete => self.request_delete(),
@@ -371,6 +367,33 @@ impl FileExplorer {
             Key::G if mods.command => self.toggle_view(),
             Key::H if mods.command => self.toggle_hidden(),
             _ => return false,
+        }
+        true
+    }
+
+    /// Move the keyboard cursor (or open, or clear the selection) for `nav`. Returns whether
+    /// it was used: Left and Right move only in grid view.
+    fn nav(&mut self, nav: NavKey) -> bool {
+        let cols = self.cols.max(1) as isize;
+        let page = self.page_items.max(1) as isize;
+        match nav {
+            NavKey::Up => self.move_selection(-cols),
+            NavKey::Down => self.move_selection(cols),
+            NavKey::Left if self.view == View::Grid => self.move_selection(-1),
+            NavKey::Right if self.view == View::Grid => self.move_selection(1),
+            NavKey::Left | NavKey::Right => return false,
+            NavKey::PageUp => self.move_selection(-page),
+            NavKey::PageDown => self.move_selection(page),
+            NavKey::Home => self.move_selection(isize::MIN / 2),
+            NavKey::End => self.move_selection(isize::MAX / 2),
+            NavKey::Activate => self.activate(self.selected),
+            NavKey::Back => {
+                if !self.marked.is_empty() || self.selecting {
+                    self.clear_selection();
+                } else {
+                    set_clipboard(None);
+                }
+            }
         }
         true
     }

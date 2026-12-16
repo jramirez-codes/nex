@@ -17,6 +17,7 @@ use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
 use crate::ui::file_icons::paint_glyph;
 use crate::ui::theme::{ACCENT, ERROR, Theme};
+use crate::ui::widgets::scrollbar_held;
 
 use crate::config::View;
 use crate::file_explorer::FileExplorer;
@@ -95,9 +96,9 @@ impl FileExplorer {
         let layout = self.update_layout(&f.s, list);
         self.apply_zoom_anchor(&layout);
         let resp = f.ui.interact(list, Id::new(("files-list", f.pane)), Sense::click_and_drag());
-        // The scrollbar's thumb lies over the items: while it is held, the press isn't one on
-        // them, and a finger on it scrolls by the thumb alone.
-        if f.ui.ctx().is_being_dragged(scrollbar_id(f.pane)) {
+        // The scrollbar's thumb lies over the items: while the mouse holds it, the press isn't
+        // one on them, and the listing scrolls by the thumb alone.
+        if scrollbar_held(f.ui, scrollbar_id(f.pane)) {
             self.press = None;
             self.scroll.pan.ignore();
         } else {

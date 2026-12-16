@@ -142,9 +142,12 @@ pub struct ScrollSpan {
     pub view: f32,
 }
 
-/// A thin macOS-style overlay scrollbar along the right edge of `track`, for a view at `span`. It fades in while the pointer is over the
-/// view or it was scrolled in the last second (`active_at`, the last time it was), and widens
-/// when hovered. Dragging the thumb returns the new offset.
+/// A thin macOS-style overlay scrollbar along the right edge of `track`, for a view at `span`.
+/// It fades in while the pointer is over the view or it was scrolled in the last second
+/// (`active_at`, the last time it was), and widens when its thumb is hovered. Only the thumb
+/// takes presses, from a mouse and while it shows: a click or a drag anywhere else, and a
+/// finger anywhere, are left to the view under it (a finger scrolls the view itself). Dragging
+/// the thumb returns the new offset.
 pub fn overlay_scrollbar(ui: &Ui, painter: &Painter, track: Rect, id: Id, span: ScrollSpan, active_at: &mut f64) -> Option<f32> {
     let ScrollSpan { offset, content, view } = span;
     if content <= view + 0.5 || track.height() < 24.0 {
@@ -152,9 +155,21 @@ pub fn overlay_scrollbar(ui: &Ui, painter: &Painter, track: Rect, id: Id, span: 
     }
     let ctx = ui.ctx();
     let now = ui.input(|i| i.time);
-    let hit = Rect::from_min_max(Pos2::new(track.right() - 14.0, track.top()), track.max);
-    let resp = ui.interact(hit, id, Sense::drag());
-    let near = resp.hovered() || resp.dragged();
+    let inner = track.shrink2(Vec2::new(0.0, 4.0));
+    let thumb_h = (inner.height() * view / content).max(28.0).min(inner.height());
+    let max_offset = content - view;
+    let t = (offset / max_offset).clamp(0.0, 1.0);
+    let top = inner.top() + (inner.height() - thumb_h) * t;
+    // The thumb's rows of a strip along the edge, wider than the thumb to be easy to grab.
+    let grab = Rect::from_min_max(Pos2::new(track.right() - 14.0, top), Pos2::new(track.right(), top + thumb_h));
+    // egui hands out a press by the last frame's widgets, so a finger landing on a thumb the
+    // mouse could grab is given to it all the same: a touch never moves it.
+    let touch = ui.input(|i| i.any_touches());
+    let shown = now - *active_at < 0.9 || ui.rect_contains_pointer(track);
+    let grabbable = !touch && (shown || ctx.is_being_dragged(id));
+    let resp = ui.interact(grab, id, if grabbable { Sense::drag() } else { Sense::hover() });
+    let held = !touch && resp.dragged();
+    let near = (grabbable && resp.hovered()) || held;
     if near || ui.rect_contains_pointer(track) {
         *active_at = now;
     }
@@ -165,21 +180,22 @@ pub fn overlay_scrollbar(ui: &Ui, painter: &Painter, track: Rect, id: Id, span: 
     if idle < 1.4 {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    let inner = track.shrink2(Vec2::new(0.0, 4.0));
-    let thumb_h = (inner.height() * view / content).max(28.0).min(inner.height());
-    let max_offset = content - view;
-    let t = (offset / max_offset).clamp(0.0, 1.0);
-    let top = inner.top() + (inner.height() - thumb_h) * t;
     let thumb = Rect::from_min_size(Pos2::new(track.right() - width - 3.0, top), Vec2::new(width, thumb_h));
     if alpha > 0.01 {
         let fill = if near { Color32::from_white_alpha(110) } else { Color32::from_white_alpha(70) };
         painter.rect_filled(thumb, (width / 2.0) as u8, fill.gamma_multiply(alpha));
     }
-    if resp.dragged() {
+    if held {
         let per_point = max_offset / (inner.height() - thumb_h).max(1.0);
         return Some((offset + resp.drag_delta().y * per_point).clamp(0.0, max_offset));
     }
     None
+}
+
+/// Whether the mouse holds the thumb of the [`overlay_scrollbar`] with id `id` (a press there
+/// isn't one on the view under it).
+pub fn scrollbar_held(ui: &Ui, id: Id) -> bool {
+    ui.ctx().is_being_dragged(id) && !ui.input(|i| i.any_touches())
 }
 
 /// What a pane's drawing shares each frame, for panes that draw their own content (Agents,

@@ -112,6 +112,11 @@ impl TouchPan {
         }
     }
 
+    /// Whether it's scrolling on after a finger lifted (a press now stops it, and is no tap).
+    pub fn flinging(&self) -> bool {
+        matches!(self.phase, Phase::Flinging(_))
+    }
+
     /// Stop a fling (the content reached its end).
     pub fn stop(&mut self) {
         if matches!(self.phase, Phase::Flinging(_)) {

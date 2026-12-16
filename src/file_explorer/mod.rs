@@ -194,6 +194,9 @@ pub struct FileExplorer {
     /// Watching `dir` (the folder it was made for), so changes show up right away.
     watch: Option<(PathBuf, crate::platform::DirWatch)>,
     press: Option<Press>,
+    /// The latest press in the listing wasn't one on it (it landed on a menu or something else
+    /// drawn over the listing, or in the rename field): that finger doesn't scroll it.
+    press_refused: bool,
     /// Last known pointer position: a touch release also reports the pointer as gone, so the
     /// release frame needs this to know where a drop landed.
     last_pos: Option<Pos2>,
@@ -277,6 +280,7 @@ impl FileExplorer {
             repaint,
             watch: None,
             press: None,
+            press_refused: false,
             last_pos: None,
             last_click: None,
             jobs: Jobs::new(),
