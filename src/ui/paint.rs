@@ -1,6 +1,7 @@
 //! Painting primitives for the macOS / iOS-style chrome: the segmented tab track, glass
-//! pills, pane cards (flat over a solid background, frosted glass over the wallpaper), bold
-//! UI font and text that fades out instead of clipping.
+//! pills, pane cards (flat over a solid background, frosted glass over the wallpaper, with a
+//! Liquid Glass edge over their content with `pane-glass`), bold UI font and text that fades
+//! out instead of clipping.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -81,6 +82,22 @@ pub fn pane_glass(p: &Painter, r: Rect, radius: u8, mat: &Material, accent: Opti
     egui_glass::panel(p, r, radius as f32, mat);
     if let Some(accent) = accent {
         p.rect_stroke(r, radius, Stroke::new(1.0_f32, accent), StrokeKind::Inside);
+    }
+}
+
+/// The glass edge of a pane (`pane-glass`): [`Material::PANE_EDGE`], its rim brighter on a
+/// focused pane. `focus` 0 to 1, as in [`pane_material`].
+pub fn pane_edge_material(focus: f32) -> Material {
+    let focus = focus.clamp(0.0, 1.0);
+    Material { rim: Material::PANE_EDGE.rim * (0.7 + 0.5 * focus), ..Material::PANE_EDGE }
+}
+
+/// Paints a pane's glass edge over its content, once the content is drawn: the content at
+/// the outline bends like a lens and the rim catches the light. Only with `pane-glass` over
+/// the wallpaper ([`Backdrop::liquid`]) and real glass active; otherwise nothing.
+pub fn pane_edge(p: &Painter, r: Rect, radius: u8, focus: f32) {
+    if Backdrop::get(p.ctx()).liquid && egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, radius as f32, &pane_edge_material(focus));
     }
 }
 
@@ -291,6 +308,39 @@ mod tests {
         let want = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), tint.a());
         assert_eq!(tint, want);
         assert!(mat(0.8, true, 1.0).rim > mat(0.8, true, 0.0).rim);
+    }
+
+    #[test]
+    fn the_pane_edge_is_brighter_when_focused() {
+        let (unfocused, focused) = (pane_edge_material(0.0), pane_edge_material(1.0));
+        assert!(focused.rim > unfocused.rim);
+        for m in [unfocused, focused] {
+            assert!(m.edge_only);
+            assert_eq!(m.tint, Color32::TRANSPARENT);
+        }
+        assert_eq!(pane_edge_material(2.0), focused);
+        assert_eq!(pane_edge_material(-1.0), unfocused);
+    }
+
+    /// The shapes [`pane_edge`] adds on a context with no renderer, so glass isn't active.
+    fn pane_edge_shapes(liquid: bool) -> usize {
+        let ctx = Context::default();
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 100.0));
+        let output = ctx.run(Default::default(), |ctx| {
+            Backdrop { wallpaper: true, blurred: false, translucent: true, liquid }.set(ctx);
+            pane_edge(&ctx.layer_painter(LayerId::background()), rect, 12, 1.0);
+        });
+        output.shapes.len()
+    }
+
+    #[test]
+    fn no_pane_edge_without_real_glass() {
+        assert_eq!(pane_edge_shapes(true), 0);
+    }
+
+    #[test]
+    fn no_pane_edge_without_liquid() {
+        assert_eq!(pane_edge_shapes(false), 0);
     }
 
     #[test]
