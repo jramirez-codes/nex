@@ -21,8 +21,8 @@ pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
 pub use super::unix::{
-    FileLock, config_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names, pty_options, pty_pid, shell_quote,
-    symlink,
+    FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
+    private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
 };
 pub use browser::open_uri;
 pub use clipboard::{clipboard_text, mirror_copies};
@@ -43,6 +43,16 @@ pub fn backdrop_blurred(_ctx: &egui::Context) -> bool {
 
 /// No shells on the phone: panes are ssh sessions to a host.
 pub const LOCAL_SHELLS: bool = false;
+
+/// Panes on a `nex-host` session on an ssh host, and the explorer and diffs following a pane
+/// there (a unix socket pair and POSIX shell).
+pub const REMOTE_PANES: bool = true;
+
+/// Terminals start the shell as it is, not as a login shell.
+pub const LOGIN_SHELL: bool = false;
+
+/// A phone's screen: settings default to their compact forms.
+pub const SMALL_SCREEN: bool = true;
 
 /// The on-screen keyboard: nex asks for it while a terminal has focus.
 pub const SOFT_KEYBOARD: bool = true;

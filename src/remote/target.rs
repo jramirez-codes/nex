@@ -139,7 +139,7 @@ impl SshTarget {
 
         let ssh = self.interactive_argv(remote).iter().map(|a| posix_quote(a)).collect::<Vec<_>>().join(" ");
         // The local shell to come back to: a login shell on macOS, where terminals start one.
-        let login = if cfg!(target_os = "macos") { " -l" } else { "" };
+        let login = if crate::platform::LOGIN_SHELL { " -l" } else { "" };
         // `set -m` runs ssh as the terminal's foreground job, so the pane sees `ssh` (for its
         // title, uploads, and splitting it again) rather than `sh`.
         vec!["/bin/sh".into(), "-c".into(), format!("set -m; {ssh}; exec \"${{SHELL:-/bin/sh}}\"{login}")]

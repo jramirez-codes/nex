@@ -9,6 +9,29 @@ pub fn config_dir() -> Option<PathBuf> {
     Some(base.join("nex"))
 }
 
+/// Where nex keeps state it writes itself (the saved session): `~/Library/Application
+/// Support/nex` on macOS, else `$XDG_STATE_HOME/nex` or `~/.local/state/nex`.
+pub fn state_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return home_dir().map(|h| h.join("Library").join("Application Support").join("nex"));
+    }
+    super::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
+}
+
+/// Make `path` and any missing parents; the ones made are readable by this user only (0700).
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// `OpenOptions` whose newly created file is readable by this user only (0600).
+pub fn private_file_options() -> std::fs::OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.mode(0o600);
+    options
+}
+
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
 }

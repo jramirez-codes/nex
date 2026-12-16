@@ -210,7 +210,7 @@ impl Default for Config {
             tab_animation: TabAnimation::Glide,
             explorer_view: View::List,
             tab_bar: TabBar::Top,
-            agents_tab: if cfg!(any(target_os = "android", target_os = "ios")) { AgentsTab::Icon } else { AgentsTab::Full },
+            agents_tab: if crate::platform::SMALL_SCREEN { AgentsTab::Icon } else { AgentsTab::Full },
 
             cursor_style: CursorStyle::Block,
             cursor_blink: true,

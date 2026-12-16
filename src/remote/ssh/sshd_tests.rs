@@ -9,6 +9,9 @@
 //! cargo test -p nex remote::ssh::sshd_tests -- --ignored --test-threads=1
 //! ```
 
+// Helpers outside `#[test]` fns, which clippy.toml's allow-unwrap-in-tests doesn't reach.
+#![allow(clippy::unwrap_used)]
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

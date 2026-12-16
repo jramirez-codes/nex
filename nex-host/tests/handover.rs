@@ -1,6 +1,8 @@
 //! A newer nex-host installed while an older daemon runs: the old one is replaced at once
 //! when nothing runs on it, and otherwise kept (its agents with it) until they finish.
 #![cfg(unix)]
+// Test helpers outside `#[test]` fns, which clippy.toml's allow-unwrap-in-tests doesn't reach.
+#![allow(clippy::unwrap_used)]
 
 mod common;
 

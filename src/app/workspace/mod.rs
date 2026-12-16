@@ -95,7 +95,8 @@ impl App {
     }
 
     /// A pane on the host the window is connected to: a shell it left there (see
-    /// `App::adopt`), else a new one in the focused pane's folder there.
+    /// `App::adopt`), else a new one in the focused pane's folder there. `RemotePane` and
+    /// `Terminal::spawn_remote` exist on unix only, so this keeps its type gate.
     #[cfg(unix)]
     fn spawn_remote_pane(&mut self, ctx: &egui::Context, card: Rect, font_size: Option<f32>) -> Option<PaneId> {
         let host = self.connect.host.clone()?;
@@ -175,7 +176,7 @@ impl App {
     /// every frame).
     pub(in crate::app) fn pane_location(&mut self, id: PaneId, fresh: bool) -> Option<Location> {
         // Panes elsewhere need a Unix shell to run their scripts (see `remote::exec`).
-        if cfg!(unix)
+        if crate::platform::REMOTE_PANES
             && let Some(t) = self.panes.terminal_mut(id)
             && let Some(transport) = match &t.remote {
                 Some(r) => Some(Transport::Nex(r.host.clone())),

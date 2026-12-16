@@ -1,0 +1,2 @@
+# Tests may unwrap: a panic there is a failed test (see `unwrap_used` in Cargo.toml).
+allow-unwrap-in-tests = true

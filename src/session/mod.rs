@@ -238,19 +238,7 @@ fn command_from_value(v: &Value) -> Option<Vec<String>> {
 
 /// Where the session file lives, or `None` with no home directory.
 pub fn path() -> Option<PathBuf> {
-    path_from(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), crate::platform::home_dir())
-}
-
-fn path_from(xdg_state: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
-    let dir = if cfg!(target_os = "macos") {
-        home?.join("Library").join("Application Support")
-    } else {
-        match xdg_state.filter(|p| p.is_absolute()) {
-            Some(p) => p,
-            None => home?.join(".local").join("state"),
-        }
-    };
-    Some(dir.join("nex").join("session.json"))
+    Some(crate::platform::state_dir()?.join("session.json"))
 }
 
 /// The saved session; `None` if there is none or it can't be used (logged to stderr).
@@ -612,20 +600,6 @@ mod tests {
         drop(first);
         assert!(try_lock_at(&path).unwrap()._file.is_some());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn path_honors_xdg_state_home() {
-        let home = Some(PathBuf::from("/home/u"));
-        if cfg!(target_os = "macos") {
-            assert_eq!(path_from(None, home), Some(PathBuf::from("/home/u/Library/Application Support/nex/session.json")));
-        } else {
-            assert_eq!(path_from(Some("/st".into()), home.clone()), Some(PathBuf::from("/st/nex/session.json")));
-            assert_eq!(path_from(None, home.clone()), Some(PathBuf::from("/home/u/.local/state/nex/session.json")));
-            // A relative XDG_STATE_HOME is invalid per the spec and ignored.
-            assert_eq!(path_from(Some("rel".into()), home), Some(PathBuf::from("/home/u/.local/state/nex/session.json")));
-            assert_eq!(path_from(None, None), None);
-        }
     }
 
     #[test]

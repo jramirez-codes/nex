@@ -135,7 +135,15 @@ Outside the Rust code:
 ## Rules the code follows
 
 - **Nothing outside `platform/` checks the OS.** Porting nex to another OS means adding a folder
-  there that provides the same items (`platform/mod.rs` lists them).
+  there that provides the same items (`platform/mod.rs` lists them). Code elsewhere asks a
+  platform item instead (`platform::REMOTE_PANES`, `platform::state_dir()`,
+  `platform::private_file_options()`, …). The sanctioned exceptions: the crate-root entry points
+  in `lib.rs` (`android_main`, `ios_main`), and eframe's `on_exit` in `app/mod.rs`, whose
+  signature differs per renderer. Code using a type that exists on one OS only (`terminal/remote.rs`'s
+  `RemotePane`, unix-only) keeps its `cfg(unix)` gate.
+- **No `.unwrap()` outside tests** (clippy's `unwrap_used`; `clippy.toml` allows it in tests):
+  handle the error, take a poisoned lock with `nex_host::util::Locked::locked()`, or `expect`
+  a true invariant with the reason.
 - **Panes live in the split tree** (`app/workspace/layout.rs`), keyed by `PaneId` (`pane.rs`).
   A pane is a terminal, a file explorer, a Changes pane or an Agents pane (`pane::PaneKind`);
   `App::panes` keeps them all in one store, each as a `Pane` (`app/workspace/panes.rs`). Code

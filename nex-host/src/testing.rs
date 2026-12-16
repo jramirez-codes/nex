@@ -20,7 +20,7 @@ pub fn wait_for(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
 pub fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("nex-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    std::fs::create_dir_all(&d).expect("making a test folder");
     d
 }
 

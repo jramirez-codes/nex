@@ -118,7 +118,7 @@ pub fn claude_args(file: &Path, allow: bool) -> Vec<String> {
 /// `-c mcp_servers.symdex.args=["serve"]` (each `-c` and its value two words; the
 /// path a TOML string).
 pub fn codex_args(bin: &Path) -> Vec<String> {
-    let command = serde_json::to_string(&*bin.to_string_lossy()).unwrap();
+    let command = serde_json::to_string(&*bin.to_string_lossy()).expect("a string always serializes");
     vec!["-c".to_string(), format!("mcp_servers.{SERVER}.command={command}"), "-c".to_string(), format!("mcp_servers.{SERVER}.args=[\"serve\"]")]
 }
 

@@ -42,8 +42,6 @@ mod upload;
 
 pub use error::RemoteError;
 pub use target::{SshTarget, subagent_script};
-#[cfg(target_os = "linux")]
-pub use upload::save_image;
 pub use upload::{remove_saved, save_png, upload, upload_bytes};
 
 use std::path::PathBuf;
@@ -122,17 +120,9 @@ pub fn enable_sharing() -> std::io::Result<()> {
         return Ok(());
     }
     if let Some(dir) = path.parent() {
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(dir)?;
+        crate::platform::create_private_dir(dir)?;
     }
-    let mut open = std::fs::OpenOptions::new();
-    open.append(true).create(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    open.open(&path)?.write_all(sharing_addition(&existing).as_bytes())
+    crate::platform::private_file_options().append(true).create(true).open(&path)?.write_all(sharing_addition(&existing).as_bytes())
 }
 
 /// What to append to a config file holding `existing`: the block, set off by a blank line.

@@ -172,3 +172,5 @@ unsafe_op_in_unsafe_fn = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+# `.unwrap()` only in tests (clippy.toml allows it there); elsewhere handle the error or `expect` an invariant.
+unwrap_used = "warn"

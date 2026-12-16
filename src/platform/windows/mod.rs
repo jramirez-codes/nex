@@ -19,6 +19,15 @@ pub use backdrop::{backdrop_blurred, set_backdrop};
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
 
+/// No unix socket pair or POSIX shell for `nex-host` panes, the explorer or diffs on a host.
+pub const REMOTE_PANES: bool = false;
+
+/// Terminals start the shell as it is, not as a login shell.
+pub const LOGIN_SHELL: bool = false;
+
+/// A desktop screen: settings default to their full forms.
+pub const SMALL_SCREEN: bool = false;
+
 /// A physical keyboard.
 pub const SOFT_KEYBOARD: bool = false;
 
@@ -76,6 +85,22 @@ pub fn shell_env() -> Vec<(String, String)> {
 /// `%APPDATA%\nex`.
 pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(|d| PathBuf::from(d).join("nex"))
+}
+
+/// `$XDG_STATE_HOME/nex`, else `%USERPROFILE%\.local\state\nex` (as nex has always kept it).
+pub fn state_dir() -> Option<PathBuf> {
+    super::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
+}
+
+/// Make `path` and any missing parents. Windows' default ACLs already keep a profile's
+/// folders to their user.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+/// Plain `OpenOptions` (see [`create_private_dir`]).
+pub fn private_file_options() -> std::fs::OpenOptions {
+    std::fs::OpenOptions::new()
 }
 
 pub fn home_dir() -> Option<PathBuf> {

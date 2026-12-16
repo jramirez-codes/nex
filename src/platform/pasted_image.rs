@@ -1,8 +1,9 @@
 //! An image pasted on a phone (from the clipboard, or committed by the on-screen keyboard),
 //! kept as the app it came from gave it, and the name it gets on the host. Shared by every OS
-//! so the naming is tested on desktops; only Android makes one today.
+//! so the naming is tested on desktops; only Android makes one today. Also [`save_image`]:
+//! image bytes saved to a temp file on this machine, for a desktop paste or drop to upload.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// The most bytes of an image nex reads to paste: more is refused rather than held in memory.
@@ -40,6 +41,21 @@ pub fn image_file_name(display_name: Option<&str>, mime: Option<&str>, head: &[u
         None => now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().to_string(),
     };
     format!("paste-{stamp}.{ext}")
+}
+
+/// Save image bytes to a fresh temp folder as `<prefix>-<local time>.<ext>`
+/// ("pasted-2026-11-17-1405.png"), for a paste or a drop that carried an image but no file.
+pub fn save_image(bytes: &[u8], prefix: &str, ext: &str) -> std::io::Result<PathBuf> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("nex-paste-{}-{}", std::process::id(), stamp.as_nanos()));
+    std::fs::create_dir_all(&dir)?;
+    let name = match crate::platform::format_local_time(std::time::SystemTime::now()) {
+        Some(t) => format!("{prefix}-{}.{ext}", t.replace(' ', "-").replace(':', "")),
+        None => format!("{prefix}-{}.{ext}", stamp.as_secs()),
+    };
+    let path = dir.join(name);
+    std::fs::write(&path, bytes)?;
+    Ok(path)
 }
 
 /// The longest name taken from the source, in bytes.
