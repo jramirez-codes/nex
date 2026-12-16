@@ -29,7 +29,9 @@ src/
 │   ├── actions.rs        the actions and carrying them out
 │   ├── reload.rs         live config reload
 │   ├── restore.rs        saving the window into a session and restoring one at launch
-│   ├── connect.rs        the connect screen, where panes can't run local shells (Android)
+│   ├── connect/          the connect screen, where panes can't run local shells (Android):
+│   │                     logging in (model.rs), drawing the card (view.rs), the on-screen
+│   │                     keyboard's typing (keys.rs)
 │   ├── launch.rs         one-shot state from the command line for the first panes
 │   ├── input/            keyboard, keymap (shortcut tables per OS), mouse, zoom, and the
 │   │                     press/hold timings the touch controls share (press.rs)

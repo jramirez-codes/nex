@@ -1,37 +1,16 @@
-//! Connecting to the host every pane works on, where nex is a thin client: the Android app
-//! (no local shells) and `nex --remote`. Until a host is connected, this screen fills the
-//! window and asks where to connect. Then:
-//!
-//! 1. With a valid device key for that host, it logs in at once, so a returning user
-//!    doesn't see the form at all (it is filled from `remote.json`).
-//! 2. A host nex hasn't seen shows its key's fingerprint and waits for the user to trust it.
-//! 3. Without a key (first time, or it expired) it asks for the password once, puts a new
-//!    key on the host and logs in with that (see `remote/ssh/device.rs`).
-//!
-//! Logging in runs on a thread; the screen polls it each frame. Once connected, the window
-//! opens a tab for each shell this device left open on the host, or a new shell.
-//!
-//! The screen is one card drawn as a focused terminal pane (the pane's card and header, from
-//! `workspace/draw.rs`), with the desktop alert's buttons and recessed panels in it. It is the
-//! same egui on every phone: it places the card in `content_rect` (the safe area) and asks
-//! `crate::platform` only for the soft keyboard and the clipboard. The card's header shows
-//! the nex dog, which wakes up when the screen first shows; once connected, the card and the
-//! dog hand over to the panes (`animation/handoff.rs`).
-
-use std::sync::Arc;
+//! The connect screen's card, drawn as a focused pane over the whole window: the form, the
+//! new host's fingerprint, the Paste callout, and acting on what was tapped.
 
 use egui::epaint::{ClippedShape, Shadow};
 use egui::layers::ShapeIdx;
 use egui::{Align, Align2, Color32, FontId, Id, Layout, Painter, Pos2, Rangef, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use egui_glass::Material;
 
+use crate::app::connect::model::{FINGERPRINT_COMMAND, Step};
+use crate::app::connect::{Connect, DrawnCard};
 use crate::app::header_height;
 use crate::app::workspace::draw::{PANE_RADIUS, header_glyph_rect, header_title};
 use crate::config::Config;
-use crate::jobs::Job;
-use crate::remote::ssh::Server;
-use crate::remote::ssh::device;
-use crate::remote::ssh::host::{self, LoginError, RemoteHost};
 use crate::ui::alert::{self, BLUE};
 use crate::ui::backdrop::Backdrop;
 use crate::ui::paint::{self, bold};
@@ -53,184 +32,11 @@ const BODY: egui::Margin = egui::Margin { left: 16, right: 16, top: 12, bottom: 
 const BUTTON: f32 = 42.0;
 /// The header dog's side: the glyph's 13pt plus the margin around the dog in its square.
 const DOG: f32 = 17.0;
-/// What shows a host's key fingerprint, run on the host.
-const FINGERPRINT_COMMAND: &str = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
-
-/// A login that worked: the host, and the shells it has that no pane shows.
-struct Connected {
-    host: RemoteHost,
-    shells: Vec<String>,
-}
-
-/// Where in connecting the screen is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Step {
-    /// Filling in the form.
-    Form,
-    /// Logging in, on a thread.
-    Connecting,
-    /// A new host: its fingerprint is shown, to trust or not.
-    Trust(String),
-}
-
-pub(in crate::app) struct Connect {
-    /// This window works on a host rather than here (Android, `--remote`).
-    pub active: bool,
-    host_field: String,
-    port: String,
-    user: String,
-    /// Only asked for when there is no usable key; cleared once the login is over.
-    password: String,
-    needs_password: bool,
-    /// The fingerprint the user trusted for this host, kept for the rest of the login.
-    trusted: Option<String>,
-    step: Step,
-    /// A line under the fields, and whether it's an error (else it's a hint).
-    message: Option<(String, bool)>,
-    /// The field whose Paste callout is open (see `field_row`).
-    paste_menu: Option<Field>,
-    job: Job<Result<Connected, LoginError>>,
-    /// Connect on the first frame, without waiting for the button (the form came filled in).
-    auto: bool,
-    /// The host the panes are on, once connected.
-    pub host: Option<Arc<RemoteHost>>,
-    /// When the screen first showed: the header dog's intro plays from then.
-    shown_at: Option<f64>,
-    /// The card as drawn on the last frame (where the handoff starts).
-    drawn: Option<DrawnCard>,
-    /// When the window last opened a new shell in place of a last tab that ended on the host
-    /// on its own (see `App::replace_ended_tab`).
-    pub(in crate::app) replaced_at: Option<std::time::Instant>,
-}
-
-/// The connect card as a frame drew it: where the handoff to the workspace starts from.
-#[derive(Clone)]
-pub(in crate::app) struct DrawnCard {
-    pub card: Rect,
-    /// The header dog.
-    pub dog: Rect,
-    pub title: &'static str,
-    /// What the body (below the header) painted: the handoff fades it out of the card.
-    pub body: Vec<ClippedShape>,
-}
 
 impl Connect {
-    /// `remote` is `--remote`'s `user@host[:port]`; without it the form is filled from the
-    /// host this device last connected to, if any.
-    pub(in crate::app) fn new(active: bool, remote: Option<&str>) -> Self {
-        let server = remote.and_then(parse_destination).or_else(|| device::load_profile().map(|p| p.server));
-        let mut c = Connect {
-            active,
-            host_field: String::new(),
-            port: "22".into(),
-            user: String::new(),
-            password: String::new(),
-            needs_password: false,
-            trusted: None,
-            step: Step::Form,
-            message: None,
-            paste_menu: None,
-            job: Job::new(),
-            auto: false,
-            host: None,
-            shown_at: None,
-            drawn: None,
-            replaced_at: None,
-        };
-        if active && let Some(s) = server {
-            c.host_field = s.host;
-            c.port = s.port.to_string();
-            c.user = s.user;
-            c.auto = true;
-        }
-        c
-    }
-
-    /// The server typed in, or why it isn't one yet.
-    fn server(&self) -> Result<Server, &'static str> {
-        let host = self.host_field.trim();
-        let user = self.user.trim();
-        if host.is_empty() {
-            return Err("Enter the server's address.");
-        }
-        if user.is_empty() {
-            return Err("Enter your user name on the server.");
-        }
-        let port = self.port.trim().parse::<u16>().ok().filter(|&p| p != 0).ok_or("The port is a number from 1 to 65535.")?;
-        Ok(Server { host: host.into(), port, user: user.into() })
-    }
-
-    /// Start logging in, on a thread.
-    fn start(&mut self, ctx: &egui::Context, key_days: u32) {
-        let server = match self.server() {
-            Ok(s) => s,
-            Err(why) => {
-                self.message = Some((why.into(), true));
-                return;
-            }
-        };
-        if self.needs_password && self.password.is_empty() {
-            self.message = Some(("Enter your password.".into(), true));
-            return;
-        }
-        // Kept until the login is done with it: a new host asks to be trusted first.
-        let password = (!self.password.is_empty()).then(|| self.password.clone());
-        let trust = self.trusted.clone();
-        let spawned = self.job.start("ssh login", ctx.clone(), move || {
-            host::login(&server, password.as_deref(), trust.as_deref(), key_days).map(|host| {
-                let shells = host.idle_shells();
-                Connected { host, shells }
-            })
-        });
-        if spawned {
-            self.step = Step::Connecting;
-            self.message = None;
-        }
-    }
-
-    /// Show `line` under the fields, as an error: the screen is back after the panes went away.
-    pub(in crate::app) fn say(&mut self, line: String) {
-        self.message = Some((line, true));
-    }
-
-    /// The card as the last frame drew it.
-    pub(in crate::app) fn last_card(&self) -> Option<&DrawnCard> {
-        self.drawn.as_ref()
-    }
-
-    /// Pick up the login's result. Returns the shells to open tabs for when it just worked.
-    pub(in crate::app) fn poll(&mut self) -> Option<Vec<String>> {
-        let result = self.job.poll()?;
-        self.step = Step::Form;
-        match result {
-            Ok(Connected { host, shells }) => {
-                self.needs_password = false;
-                self.password.clear();
-                self.message = None;
-                self.host = Some(Arc::new(host));
-                Some(shells)
-            }
-            Err(LoginError::UnknownHost { fingerprint }) => {
-                self.step = Step::Trust(fingerprint);
-                None
-            }
-            Err(e) => {
-                if matches!(e, LoginError::NeedsPassword | LoginError::WrongPassword) {
-                    self.needs_password = true;
-                }
-                if e == LoginError::WrongPassword {
-                    self.password.clear();
-                }
-                // Being asked for the password isn't an error; everything else is.
-                self.message = Some((e.to_string(), e != LoginError::NeedsPassword));
-                None
-            }
-        }
-    }
-
     /// Draw the screen over the whole window, and act on what was tapped. `sidebar` is mobile
     /// mode (the sidebar tab bar): the panes' taller headers and touch-sized buttons.
-    pub(in crate::app) fn show(&mut self, ctx: &egui::Context, theme: &Theme, cfg: &Config) {
+    pub(super) fn draw(&mut self, ctx: &egui::Context, theme: &Theme, cfg: &Config) {
         let (key_days, sidebar) = (cfg.device_key_days, cfg.sidebar());
         if std::mem::take(&mut self.auto) {
             self.start(ctx, key_days);
@@ -452,7 +258,7 @@ enum ConnectAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Field {
+pub(super) enum Field {
     Server,
     User,
     Port,
@@ -587,86 +393,9 @@ fn paste_into(ctx: &egui::Context, id: Id, value: &mut String, text: &str) {
     state.store(ctx, id);
 }
 
-/// What the on-screen keyboard typed or pasted since the last frame, as events for the connect
-/// screen's text fields (called from `raw_input_hook` while the screen shows).
-pub(super) fn take_typed(events: &mut Vec<egui::Event>) {
-    typed_events(crate::platform::typed_text(), events);
-}
-
-/// `typed` as egui events: text as `Text`, its takebacks as Backspace presses, Enter as an
-/// Enter press. The fields take text only, so pasted images are dropped.
-fn typed_events(typed: impl IntoIterator<Item = crate::platform::Typed>, events: &mut Vec<egui::Event>) {
-    use crate::platform::Typed;
-    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-    for typed in typed {
-        let text = match typed {
-            Typed::Paste(text) => text,
-            Typed::Image(_) | Typed::ImageFailed(_) => continue,
-            Typed::Enter => {
-                events.extend([true, false].map(|pressed| key(egui::Key::Enter, pressed)));
-                continue;
-            }
-            Typed::Text { delete, text } => {
-                events.extend(std::iter::repeat_n([true, false], delete).flatten().map(|pressed| key(egui::Key::Backspace, pressed)));
-                text
-            }
-        };
-        if !text.is_empty() {
-            events.push(egui::Event::Text(text));
-        }
-    }
-}
-
-/// `user@host`, `user@host:port`, or `user@[v6addr]:port`.
-fn parse_destination(dest: &str) -> Option<Server> {
-    let (user, rest) = dest.trim().split_once('@')?;
-    let (host, port) = match rest.strip_prefix('[') {
-        Some(v6) => {
-            let (host, after) = v6.split_once(']')?;
-            (host, after.strip_prefix(':').map_or(Some(22), |p| p.parse().ok())?)
-        }
-        None => match rest.rsplit_once(':') {
-            Some((h, p)) => (h, p.parse().ok()?),
-            None => (rest, 22),
-        },
-    };
-    (!user.is_empty() && !host.is_empty() && port != 0).then(|| Server { host: host.into(), port, user: user.into() })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn connect(host: &str, port: &str, user: &str) -> Connect {
-        let mut c = Connect::new(true, Some("x@y"));
-        (c.host_field, c.port, c.user) = (host.into(), port.into(), user.into());
-        c
-    }
-
-    #[test]
-    fn reads_a_server() {
-        let s = connect(" home.lan ", "2222", "jr").server().unwrap();
-        assert_eq!(s, Server { host: "home.lan".into(), port: 2222, user: "jr".into() });
-    }
-
-    #[test]
-    fn rejects_missing_or_bad_fields() {
-        assert!(connect("", "22", "jr").server().is_err());
-        assert!(connect("home", "22", " ").server().is_err());
-        assert!(connect("home", "0", "jr").server().is_err());
-        assert!(connect("home", "ssh", "jr").server().is_err());
-    }
-
-    #[test]
-    fn destinations() {
-        let s = |h: &str, p, u: &str| Some(Server { host: h.into(), port: p, user: u.into() });
-        assert_eq!(parse_destination("jr@home.lan"), s("home.lan", 22, "jr"));
-        assert_eq!(parse_destination("jr@home.lan:2222"), s("home.lan", 2222, "jr"));
-        assert_eq!(parse_destination("jr@[::1]:2222"), s("::1", 2222, "jr"));
-        assert_eq!(parse_destination("jr@[::1]"), s("::1", 22, "jr"));
-        assert_eq!(parse_destination("home.lan"), None);
-        assert_eq!(parse_destination("jr@home:x"), None);
-    }
 
     #[test]
     fn the_card_is_centered_in_the_safe_area() {
@@ -678,13 +407,5 @@ mod tests {
         // A phone in landscape, its notch on the left: a gutter either side of the safe area.
         assert_eq!(span(30.0, 390.0), (50.0, 370.0));
         assert_eq!(span(0.0, 30.0), (15.0, 15.0), "never inside out");
-    }
-
-    #[test]
-    fn a_remote_argument_connects_at_once() {
-        let c = Connect::new(true, Some("jr@home.lan:2222"));
-        assert!(c.auto);
-        assert_eq!((c.host_field.as_str(), c.port.as_str(), c.user.as_str()), ("home.lan", "2222", "jr"));
-        assert!(!Connect::new(false, Some("jr@home")).auto, "only where the window works on a host");
     }
 }
