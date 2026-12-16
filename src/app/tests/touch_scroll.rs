@@ -158,18 +158,18 @@ fn sideways_swipes_switch_tabs_without_wrapping() {
     let c = r.center();
     s.swipe(c, c - Vec2::new(200.0, 10.0), 10);
     s.frames(SETTLE);
-    assert_eq!(s.app.active, 1, "a left swipe goes to the next tab");
+    assert_eq!(s.app.tabs.active(), 1, "a left swipe goes to the next tab");
     s.swipe(c, c + Vec2::new(200.0, 10.0), 10);
     s.frames(SETTLE);
-    assert_eq!(s.app.active, 0, "a right swipe goes to the previous tab");
+    assert_eq!(s.app.tabs.active(), 0, "a right swipe goes to the previous tab");
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(s.app.home_active, "swiping right on the first tab didn't reach the Agents tab");
+    assert!(s.app.tabs.home_shown(), "swiping right on the first tab didn't reach the Agents tab");
     let c = s.other_pane_body().center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(s.app.home_active, "swiping right on the Agents tab wrapped around");
-    assert_eq!(s.app.active, 0, "swiping right on the Agents tab wrapped to the last");
+    assert!(s.app.tabs.home_shown(), "swiping right on the Agents tab wrapped around");
+    assert_eq!(s.app.tabs.active(), 0, "swiping right on the Agents tab wrapped to the last");
 }
 
 #[test]
@@ -177,22 +177,22 @@ fn swiping_right_on_the_first_tab_opens_agents_before_it_was_ever_opened() {
     let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 2);
     s.app.show_tab(0);
     s.frames(SETTLE);
-    assert!(s.app.home_tab.is_none() && !s.app.panes.has(PaneKind::Agents));
+    assert!(s.app.tabs.home().is_none() && !s.app.panes.has(PaneKind::Agents));
     let c = s.terminal().1.center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(s.app.home_active, "a right swipe on the first tab didn't open the Agents tab");
+    assert!(s.app.tabs.home_shown(), "a right swipe on the first tab didn't open the Agents tab");
     assert!(s.app.shows_agents_label());
     assert_eq!(s.app.panes.ids(PaneKind::Agents).count(), 1, "no Agents pane");
     let a = s.other_pane_body().center();
     s.swipe(a, a - Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(!s.app.home_active, "a left swipe on Agents didn't leave it");
-    assert_eq!(s.app.active, 0);
+    assert!(!s.app.tabs.home_shown(), "a left swipe on Agents didn't leave it");
+    assert_eq!(s.app.tabs.active(), 0);
     // Again: the same Agents tab, not a second one.
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(s.app.home_active);
+    assert!(s.app.tabs.home_shown());
     assert_eq!(s.app.panes.ids(PaneKind::Agents).count(), 1, "a second swipe opened another Agents pane");
 }
 
@@ -205,7 +205,7 @@ fn short_or_vertical_drags_keep_the_tab() {
     // Too short (and slow) to be a swipe.
     s.swipe(c, c - Vec2::new(25.0, 0.0), 20);
     s.frames(SETTLE);
-    assert_eq!(s.app.active, 1);
+    assert_eq!(s.app.tabs.active(), 1);
     // Starts mostly vertical: a scroll, however far it drifts sideways after.
     s.touch(0, TouchPhase::Start, c);
     s.touch(0, TouchPhase::Move, c + Vec2::new(2.0, 30.0));
@@ -214,7 +214,7 @@ fn short_or_vertical_drags_keep_the_tab() {
     }
     s.touch(0, TouchPhase::End, c + Vec2::new(-300.0, 30.0));
     s.frames(SETTLE);
-    assert_eq!(s.app.active, 1, "a scroll that drifted sideways switched tabs");
+    assert_eq!(s.app.tabs.active(), 1, "a scroll that drifted sideways switched tabs");
 }
 
 #[test]
@@ -250,7 +250,7 @@ impl TestApp {
             self.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
         }
         self.frames(SETTLE);
-        assert!(self.app.home_active, "the Files tab didn't open");
+        assert!(self.app.tabs.home_shown(), "the Files tab didn't open");
         dir
     }
 
@@ -269,18 +269,18 @@ fn sideways_swipes_on_files_reach_the_home_tab_and_back() {
     // Left from the home tab: the first terminal tab.
     s.swipe(c, c - Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(!s.app.home_active, "a left swipe on Files didn't leave it");
-    assert_eq!(s.app.active, 0);
+    assert!(!s.app.tabs.home_shown(), "a left swipe on Files didn't leave it");
+    assert_eq!(s.app.tabs.active(), 0);
     // Right from the first tab: back to Files, which is the first of all (no wrapping past it).
     let c = s.terminal().1.center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(s.app.home_active, "a right swipe on the first tab didn't go to Files");
+    assert!(s.app.tabs.home_shown(), "a right swipe on the first tab didn't go to Files");
     assert!(s.app.home_is_files() && !s.app.panes.has(PaneKind::Agents), "a right swipe opened Agents over Files");
     let c = s.other_pane_body().center();
     s.swipe(c, c + Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert!(s.app.home_active, "swiping right on the home tab wrapped around");
+    assert!(s.app.tabs.home_shown(), "swiping right on the home tab wrapped around");
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn long_press_on_files_then_sideways_drag_keeps_the_tab() {
     }
     s.touch(0, TouchPhase::End, c - Vec2::new(200.0, 0.0));
     s.frames(SETTLE);
-    assert!(s.app.home_active, "a long press then drag switched tabs");
+    assert!(s.app.tabs.home_shown(), "a long press then drag switched tabs");
 }
 
 #[test]
@@ -309,5 +309,5 @@ fn sideways_drag_on_a_pane_header_doesnt_switch_tabs() {
     let p = Pos2::new(card.center().x, card.top() + 10.0);
     s.swipe(p, p - Vec2::new(200.0, 0.0), 10);
     s.frames(SETTLE);
-    assert_eq!(s.app.active, 1);
+    assert_eq!(s.app.tabs.active(), 1);
 }

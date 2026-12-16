@@ -112,7 +112,7 @@ impl App {
         // A newly shown tab takes over from the last one (`tab-animation`).
         let shown = Shown {
             uid: tab_uid,
-            pos: if self.home_active { -1 } else { self.active as isize },
+            pos: if self.tabs.home_shown() { -1 } else { self.tabs.active() as isize },
             area,
             origin: self.drop_origin(tab_uid, area),
             vertical: self.cfg.sidebar(),
@@ -251,7 +251,7 @@ impl App {
     /// Where tab `uid` is in the strip (its tab, or the Files label), brought onto the
     /// nearest edge of the pane area: where the ink drops when it is shown.
     fn drop_origin(&self, uid: u64, area: Rect) -> Pos2 {
-        let at = if self.home_active { self.chrome.strip.files_rect } else { self.chrome.strip.tab_rects.get(&uid).map(|d| d.rect) };
+        let at = if self.tabs.home_shown() { self.chrome.strip.files_rect } else { self.chrome.strip.tab_rects.get(&uid).map(|d| d.rect) };
         at.map_or(area.center_top(), |r| area.clamp(r.center()))
     }
 
@@ -480,7 +480,7 @@ impl App {
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let viewing = app.viewing(id);
             if let Some(a) = app.panes.agents_mut(id) {
-                let shown_tab = (!app.home_active).then_some(app.active);
+                let shown_tab = app.tabs.shown_tab();
                 let args = crate::agents::PaintArgs {
                     pane: id,
                     focused,

@@ -10,6 +10,7 @@ use egui::{Event, PointerButton, Pos2, Vec2};
 use crate::app::App;
 use crate::app::actions::Action;
 use crate::app::input::press::LONG_PRESS;
+use crate::app::workspace::tab_set::Shown;
 
 /// A finger moving further than this (in points) is a swipe, not a tap or a long press.
 pub(in crate::app) const TOUCH_SLOP: f32 = crate::ui::touch_pan::SLOP;
@@ -103,14 +104,16 @@ impl App {
     /// label does. The ends don't wrap around.
     pub(in crate::app) fn swipe_tab(&mut self, forward: bool) {
         let n = self.tabs.len();
-        match (self.home_active, forward) {
-            (true, true) if n > 0 => self.show_tab(0),
-            (true, _) => {}
-            (false, true) if self.active + 1 < n => self.show_tab(self.active + 1),
-            (false, false) if self.active > 0 => self.show_tab(self.active - 1),
-            (false, false) if self.home_tab.is_some() => self.home_active = true,
-            (false, false) => self.toggle_agents_tab(),
-            (false, true) => {}
+        match (self.tabs.shown(), forward) {
+            (Some(Shown::Home), true) if n > 0 => self.show_tab(0),
+            (Some(Shown::Home), _) => {}
+            (Some(Shown::Tab(i)), true) if i + 1 < n => self.show_tab(i + 1),
+            (Some(Shown::Tab(i)), false) if i > 0 => self.show_tab(i - 1),
+            (_, false) if self.tabs.home().is_some() => {
+                self.tabs.show_home();
+            }
+            (_, false) => self.toggle_agents_tab(),
+            (_, true) => {}
         }
     }
 }

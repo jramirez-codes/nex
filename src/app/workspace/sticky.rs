@@ -30,7 +30,7 @@ impl App {
 
     /// Every tab: the terminal tabs and the Files tab.
     fn every_tab_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.tabs.iter_mut().chain(self.home_tab.iter_mut())
+        self.tabs.all_mut()
     }
 
     /// Pin pane `id` (of the shown tab) so it follows the user to every tab, or unpin it.
@@ -91,11 +91,7 @@ impl App {
     pub(in crate::app) fn unstick(&mut self, id: PaneId) {
         let Some(i) = self.sticky.iter().position(|&p| p == id) else { return };
         self.sticky.remove(i);
-        let keep = self
-            .cur_tab()
-            .filter(|t| t.contains(id))
-            .or_else(|| self.tabs.iter().chain(self.home_tab.iter()).find(|t| t.contains(id)))
-            .map(|t| t.uid);
+        let keep = self.cur_tab().filter(|t| t.contains(id)).or_else(|| self.tabs.all().find(|t| t.contains(id))).map(|t| t.uid);
         let mut lone = Vec::new();
         for t in self.every_tab_mut().filter(|t| Some(t.uid) != keep) {
             if !t.drop_leaf(id) {
@@ -114,11 +110,11 @@ impl App {
         if self.sticky.is_empty() {
             return;
         }
-        let lone: Vec<u64> = self.tabs.iter().chain(self.home_tab.iter()).filter(|t| self.only_pinned(t)).map(|t| t.uid).collect();
+        let lone: Vec<u64> = self.tabs.all().filter(|t| self.only_pinned(t)).map(|t| t.uid).collect();
         if lone.is_empty() {
             return;
         }
-        let total = self.tabs.len() + usize::from(self.home_tab.is_some());
+        let total = self.tabs.len() + usize::from(self.tabs.home().is_some());
         if lone.len() < total {
             self.drop_tabs(&lone);
             return;
@@ -131,9 +127,8 @@ impl App {
 
     /// Take the tabs with these uids out of the window, keeping their panes alive.
     fn drop_tabs(&mut self, uids: &[u64]) {
-        if self.home_tab.as_ref().is_some_and(|t| uids.contains(&t.uid)) {
-            self.home_tab = None;
-            self.home_active = false;
+        if self.tabs.home().is_some_and(|t| uids.contains(&t.uid)) {
+            self.tabs.take_home();
         }
         while let Some(i) = self.tabs.iter().position(|t| uids.contains(&t.uid)) {
             self.take_tab(i);
@@ -169,7 +164,7 @@ impl App {
 
     /// After closing tab panes: the pinned panes outlive a tab, unless no tab is left.
     pub(in crate::app) fn forget_sticky_if_alone(&mut self) {
-        if self.tabs.is_empty() && self.home_tab.is_none() {
+        if self.tabs.is_empty() && self.tabs.home().is_none() {
             self.sticky_glide.clear();
             for id in std::mem::take(&mut self.sticky) {
                 self.forget_pane(id);

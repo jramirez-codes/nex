@@ -23,6 +23,7 @@ use crate::app::animation::tab_close::{GLYPH, TabDrawn, TabGhost};
 use crate::app::chrome::titlebar::{PLUS_SIZE, sidebar_tile_parts};
 use crate::app::input::press::HOLD;
 use crate::app::workspace::pane_drag::{DropTarget, SPRING_DELAY};
+use crate::app::workspace::tab_set::Shown;
 
 const TAB_HEIGHT: f32 = 30.0;
 /// Padding between the tab track's edge and the tabs inside it.
@@ -287,7 +288,7 @@ impl App {
         let n = self.tabs.len();
         let width = avail / SCROLL_TABS_ACROSS;
         let max = (width * (n as f32 + held) - avail).max(0.0);
-        let active = (!self.home_active && self.active < n).then(|| (self.active, self.tabs[self.active].uid));
+        let active = self.tabs.shown_tab().map(|i| (i, self.tabs[i].uid));
         let offset = self.chrome.strip.scroll.advance(ui.ctx(), width, avail, max, n, active);
         let across = (n as f32 + held).clamp(1.0, SCROLL_TABS_ACROSS);
         let track = Rect::from_min_size(
@@ -307,7 +308,11 @@ impl App {
         let ctx = ui.ctx().clone();
         paint::tab_track(ui.painter(), track, self.cfg.background, self.cfg.background_opacity);
         let shown = visible.min(self.tabs.len());
-        let target = if self.home_active { Some(-1.0) } else { (self.active < shown).then_some(self.active as f32) };
+        let target = match self.tabs.shown() {
+            Some(Shown::Home) => Some(-1.0),
+            Some(Shown::Tab(i)) => (i < shown).then_some(i as f32),
+            None => None,
+        };
         // While the active tab closes, the pill's path is the close animation's: be at the
         // new tab already when it hands back.
         let folding = self.chrome.strip.tab_ghosts.iter().any(|g| g.drawn.active);
@@ -383,9 +388,7 @@ impl App {
         {
             let target = slots.slot_at(pos);
             if target != i {
-                let tab = self.tabs.remove(i);
-                self.tabs.insert(target, tab);
-                self.show_tab(target);
+                self.tabs.move_tab(i, target);
                 ctx.request_repaint();
                 return true;
             }
@@ -394,7 +397,7 @@ impl App {
             self.show_tab(i);
         }
         self.chrome.strip.tab_hits.push((uid, slots.clip.map_or(r, |c| r.intersect(c))));
-        let active = i == self.active && !self.home_active;
+        let active = self.tabs.shown_tab() == Some(i);
         let hovered = resp.hovered();
         if !active && hovered {
             painter.rect_filled(r.shrink(1.0), 8, TAB_HOVER);

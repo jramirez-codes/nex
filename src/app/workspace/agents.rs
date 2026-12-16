@@ -145,7 +145,7 @@ impl App {
     fn scan_panes(&self) -> LocalScan {
         let mut seen = HashSet::new();
         let mut scan = LocalScan::default();
-        let tabs = self.tabs.iter().enumerate().map(|(i, t)| (Some(i), t)).chain(self.home_tab.iter().map(|t| (None, t)));
+        let tabs = self.tabs.iter().enumerate().map(|(i, t)| (Some(i), t)).chain(self.tabs.home().into_iter().map(|t| (None, t)));
         for (index, tab) in tabs {
             for id in tab.root.iter() {
                 if !seen.insert(id) {
@@ -253,14 +253,14 @@ impl App {
     /// Whether the special tab holds a file explorer rather than an Agents pane.
     pub(in crate::app) fn home_is_files(&self) -> bool {
         let has = |t: &Tab, kind| t.root.iter().any(|id| self.pane_kind(id) == Some(kind));
-        self.home_tab.as_ref().is_some_and(|t| has(t, PaneKind::Explorer) && !has(t, PaneKind::Agents))
+        self.tabs.home().is_some_and(|t| has(t, PaneKind::Explorer) && !has(t, PaneKind::Agents))
     }
 
     /// Whether the special tab is worth keeping the window open for once the terminal tabs
     /// are gone: it has a terminal or a file explorer (an Agents pane alone has nothing
     /// left to watch).
     pub(in crate::app) fn home_keeps_window(&self) -> bool {
-        self.home_tab.as_ref().is_some_and(|t| t.root.iter().any(|id| matches!(self.pane_kind(id), Some(PaneKind::Terminal | PaneKind::Explorer))))
+        self.tabs.home().is_some_and(|t| t.root.iter().any(|id| matches!(self.pane_kind(id), Some(PaneKind::Terminal | PaneKind::Explorer))))
     }
 
     /// What the Agents pane `id` marks "Viewing": the terminals of the tab on screen (only
@@ -272,7 +272,7 @@ impl App {
     /// it's pinned beside the Agents pane.
     pub(in crate::app) fn viewing(&self, id: PaneId) -> Viewing {
         let Some(tab) = self.cur_tab() else { return Viewing::default() };
-        let marked = |p: &PaneId| self.panes.is_terminal(*p) && !(self.home_active && self.is_sticky(*p));
+        let marked = |p: &PaneId| self.panes.is_terminal(*p) && !(self.tabs.home_shown() && self.is_sticky(*p));
         let mut panes = if tab.zoomed { vec![tab.focused] } else { tab.root.panes() };
         panes.retain(marked);
         let primary = if tab.focused == id {
@@ -313,13 +313,11 @@ impl App {
     /// first time: the pinned one if that's an Agents pane, else a new one), or from it, go
     /// back to the terminal tab that was showing.
     pub(in crate::app) fn toggle_agents_tab(&mut self) {
-        if self.home_active {
-            if !self.tabs.is_empty() {
-                self.home_active = false;
-            }
+        if self.tabs.home_shown() {
+            self.tabs.leave_home();
             return;
         }
-        if self.home_tab.is_none() {
+        if self.tabs.home().is_none() {
             let tab = match self.sticky.iter().copied().find(|&id| self.panes.agents(id).is_some()) {
                 // The pinned Agents pane already shows every agent: a second one would repeat it.
                 Some(pinned) => self.with_sticky(Tab::new(pinned, pinned)),
@@ -328,10 +326,10 @@ impl App {
                     self.with_sticky(Tab::new(id, id))
                 }
             };
-            self.home_tab = Some(tab);
+            self.tabs.set_home(tab);
             self.track_agents();
         }
-        self.home_active = true;
+        self.tabs.show_home();
     }
 
     /// The status of the pipeline terminal pane `id` shows, if it shows one (`nex-host pipe`
@@ -490,8 +488,8 @@ impl App {
             if !self.cur_tab().is_some_and(|t| t.contains(pane)) {
                 self.show_tab(i);
             }
-        } else if self.home_tab.as_ref().is_some_and(|t| t.contains(pane)) {
-            self.home_active = true;
+        } else if self.tabs.home().is_some_and(|t| t.contains(pane)) {
+            self.tabs.show_home();
         } else {
             return;
         }
