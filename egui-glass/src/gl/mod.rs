@@ -44,14 +44,28 @@ pub(crate) const QUAD_VERT: &str = include_str!("shaders/quad.vert");
 pub(crate) const BLUR_FRAG: &str = include_str!("shaders/blur.frag");
 pub(crate) const GLASS_FRAG: &str = include_str!("shaders/glass.frag");
 
-/// The `#version` line the shaders get for `version`; `None` where glass can't draw
-/// (GLES 2, GL 2.1).
-pub(crate) fn version_line(version: ShaderVersion) -> Option<&'static str> {
+/// The `#version` line the shaders get for `version`, on a driver whose
+/// `SHADING_LANGUAGE_VERSION` is `glsl`; `None` where glass can't draw (GLES 2, GL 2.1).
+pub(crate) fn version_line(version: ShaderVersion, glsl: &str) -> Option<&'static str> {
     match version {
         ShaderVersion::Es300 => Some("#version 300 es\n"),
-        ShaderVersion::Gl140 => Some("#version 330 core\n"),
+        // egui_glow calls everything from GLSL 1.40 up `Gl140`. The shaders are valid 1.40.
+        ShaderVersion::Gl140 => Some(match glsl_version(glsl) {
+            Some(v) if v >= (3, 30) => "#version 330 core\n",
+            Some(v) if v >= (1, 50) => "#version 150\n",
+            _ => "#version 140\n",
+        }),
         ShaderVersion::Es100 | ShaderVersion::Gl120 => None,
     }
+}
+
+/// The major and minor version in a `SHADING_LANGUAGE_VERSION` string, such as
+/// `"4.60 NVIDIA"` or `"OpenGL ES GLSL ES 3.00"`.
+fn glsl_version(s: &str) -> Option<(u32, u32)> {
+    let from = &s[s.find(|c: char| c.is_ascii_digit())?..];
+    let (major, rest) = from.split_once('.')?;
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    Some((major.parse().ok()?, rest[..end].parse().ok()?))
 }
 
 /// The most chain levels the glass shader samples (`u_l0`..`u_l5`).
@@ -137,6 +151,8 @@ impl Objects {
 
 pub(crate) struct Renderer {
     gl: Arc<glow::Context>,
+    /// To repaint with the fallback as soon as the renderer breaks.
+    ctx: egui::Context,
     quality: Quality,
     /// `None` only once broken.
     objects: Option<Objects>,
@@ -155,10 +171,11 @@ pub(crate) struct Renderer {
 impl Renderer {
     /// A renderer for `gl`, its programs compiled; `None` where glass can't draw (see
     /// [`version_line`]) or a shader fails to compile (logged once).
-    pub(crate) fn new(gl: &Arc<glow::Context>) -> Option<Self> {
+    pub(crate) fn new(gl: &Arc<glow::Context>, ctx: egui::Context) -> Option<Self> {
         match build(gl)? {
             (quality, Ok(objects)) => Some(Self {
                 gl: gl.clone(),
+                ctx,
                 quality,
                 objects: Some(objects),
                 broken: false,
@@ -254,6 +271,7 @@ impl Renderer {
                 // Glass that can't capture would draw nothing every frame: give the fallback.
                 self.last_capture = None;
                 self.broken = true;
+                self.ctx.request_repaint();
                 if !self.logged {
                     log::error!("egui-glass: {err}; drawing the flat fallback");
                     self.logged = true;
@@ -287,6 +305,7 @@ impl Renderer {
         }
         self.logged = true;
         self.broken = true;
+        self.ctx.request_repaint();
     }
 
     /// The region of the run (see [`share_runs`]) that planned glass `planned` of `pass` is
@@ -308,7 +327,9 @@ impl Renderer {
 /// The quality and GL objects for `gl`; `None` where glass can't draw.
 fn build(gl: &glow::Context) -> Option<(Quality, Result<Objects, String>)> {
     let version = ShaderVersion::get(gl);
-    let line = version_line(version)?;
+    // SAFETY: only queries a string of the current context.
+    let glsl = unsafe { gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION) };
+    let line = version_line(version, &glsl)?;
     let quality = if matches!(version, ShaderVersion::Es300) { Quality::Mobile } else { Quality::Desktop };
     // SAFETY: only queries the current context's bound framebuffer.
     let samples = unsafe { gl.get_parameter_i32(glow::SAMPLE_BUFFERS) };
@@ -496,11 +517,25 @@ mod tests {
     }
 
     #[test]
+    fn glsl_versions_are_read_from_driver_strings() {
+        assert_eq!(glsl_version("4.60 NVIDIA"), Some((4, 60)));
+        assert_eq!(glsl_version("1.50"), Some((1, 50)));
+        assert_eq!(glsl_version("3.30 - Build 31.0"), Some((3, 30)));
+        assert_eq!(glsl_version("OpenGL ES GLSL ES 3.00"), Some((3, 0)));
+        assert_eq!(glsl_version("4.10"), Some((4, 10)));
+        assert_eq!(glsl_version(""), None);
+    }
+
+    #[test]
     fn version_lines() {
-        assert_eq!(version_line(ShaderVersion::Es300), Some("#version 300 es\n"));
-        assert_eq!(version_line(ShaderVersion::Gl140), Some("#version 330 core\n"));
-        assert_eq!(version_line(ShaderVersion::Es100), None);
-        assert_eq!(version_line(ShaderVersion::Gl120), None);
+        let line = |v, glsl| version_line(v, glsl);
+        assert_eq!(line(ShaderVersion::Es300, "OpenGL ES GLSL ES 3.00"), Some("#version 300 es\n"));
+        assert_eq!(line(ShaderVersion::Gl140, "1.40"), Some("#version 140\n"));
+        assert_eq!(line(ShaderVersion::Gl140, "1.50"), Some("#version 150\n"));
+        assert_eq!(line(ShaderVersion::Gl140, "3.30"), Some("#version 330 core\n"));
+        assert_eq!(line(ShaderVersion::Gl140, "4.60 NVIDIA"), Some("#version 330 core\n"));
+        assert_eq!(line(ShaderVersion::Es100, "OpenGL ES GLSL ES 1.00"), None);
+        assert_eq!(line(ShaderVersion::Gl120, "1.20"), None);
     }
 
     fn slot(layer: &str, idx: usize) -> Option<Slot> {

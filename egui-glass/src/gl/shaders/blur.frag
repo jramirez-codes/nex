@@ -1,8 +1,11 @@
 // The dual-Kawase downsample: one level of the blur chain from the one above it (the weights of
 // rust-glass's blur.wgsl). The renderer prepends the version line.
 precision highp float;
-// ES samplers default to lowp, which the weighted sum would overflow.
+// ES samplers default to lowp, which the weighted sum would overflow. Desktop GLSL 1.40 only
+// takes float and int here.
+#ifdef GL_ES
 precision highp sampler2D;
+#endif
 
 // The level above: its texture, the size of one of its texels in uv (1 / texture size), and
 // the part of the texture the level uses (used size / texture size).

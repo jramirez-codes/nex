@@ -44,13 +44,38 @@ egui::Window::new("Settings").frame(Frame::NONE).show(ctx, |ui| {
 `set_enabled(ctx, false)` turns real glass off. `is_active` says whether it draws, and
 `quality` how.
 
-A `Material` holds the optical settings. There are three presets:
+`panel` is glass for large surfaces that repaint often, such as terminal panes. It is a plain
+mesh: it never reads the framebuffer, so what is behind shows through its tint unblurred (let
+the OS blur a see-through window). It draws the tint, body, glow, top highlight, two-tone rim,
+shadow and corners, and ignores refraction, blur, dispersion, saturation and magnification. It
+needs no GL, and draws a flat look after `set_enabled(ctx, false)`:
+
+```rust,ignore
+egui_glass::panel(ui.painter(), rect, radius, &Material::PANEL);
+```
+
+A `Material` holds the optical settings. These are the presets:
 
 | Preset    | For |
 |-----------|-----|
 | `REGULAR` | Controls and bars. Readable over any content. |
 | `CLEAR`   | Controls over photos and video. Stays transparent. |
 | `THICK`   | Menus, sheets, windows and panels. Deeper shadow. |
+| `PANEL`   | Panes, drawn with `panel`: a dark frosted tint that keeps text readable. |
+| `CONTROL` | Controls over panes: thinner and clearer, with a luminous body. |
+| `LENS`    | Round buttons: `CONTROL` that magnifies and bends more. |
+| `SHEET`   | Dialogs and popups: `THICK` with the body, highlight and two-tone rim. |
+
+Over dark content, clear glass shows little but its rim. These fields make it read as glass:
+
+| Field              | Adds |
+|--------------------|------|
+| `body`             | A white lift over the whole face. |
+| `glow`             | A soft glow just inside the outline. |
+| `highlight`        | A white gradient from the top edge. |
+| `highlight_height` | The fraction of the height where the highlight is gone. |
+| `rim_far`          | The rim's strength away from the light: below 1, a two-tone rim. |
+| `magnify`          | Magnification of the backdrop (`paint` and `show` only). |
 
 Every field is public, so start from a preset and change what you need. `tinted` colors it:
 
@@ -74,7 +99,8 @@ There are two quality levels:
   dispersion, and one capture shared by glass that is close together.
 - `Quality::Desktop`: full-resolution capture and 5 levels.
 
-The shaders are GLSL ES 3.00, prefixed with `#version 300 es` or `#version 330 core`. If the
+The shaders are GLSL ES 3.00, prefixed with `#version 300 es`, or on desktop `#version 140`,
+`150` or `330 core` after the driver's GLSL version. If the
 GL context is lost, the new one is noticed and the GL objects are rebuilt.
 
 It draws the flat fallback when:

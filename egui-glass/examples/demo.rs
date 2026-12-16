@@ -35,6 +35,7 @@ impl eframe::App for Demo {
         egui::CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
             let area = ui.max_rect();
             backdrop(ui.painter(), area, ctx.input(|i| i.time) as f32);
+            pane(ui.painter(), area);
 
             let mut center = self.center.unwrap_or_else(|| area.center());
             let response = ui.interact(Rect::from_center_size(center, GLASS), egui::Id::new("glass"), Sense::drag());
@@ -58,8 +59,16 @@ impl eframe::App for Demo {
 impl Demo {
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("Material");
-        ui.horizontal(|ui| {
-            for (name, preset) in [("REGULAR", Material::REGULAR), ("CLEAR", Material::CLEAR), ("THICK", Material::THICK)] {
+        ui.horizontal_wrapped(|ui| {
+            for (name, preset) in [
+                ("REGULAR", Material::REGULAR),
+                ("CLEAR", Material::CLEAR),
+                ("THICK", Material::THICK),
+                ("PANEL", Material::PANEL),
+                ("CONTROL", Material::CONTROL),
+                ("LENS", Material::LENS),
+                ("SHEET", Material::SHEET),
+            ] {
                 if ui.button(name).clicked() {
                     self.mat = preset;
                 }
@@ -80,6 +89,12 @@ impl Demo {
             ("shadow_y", &mut m.shadow_y, -30.0..=30.0),
             ("corner_smoothing", &mut m.corner_smoothing, 0.0..=1.0),
             ("opacity", &mut m.opacity, 0.0..=1.0),
+            ("body", &mut m.body, 0.0..=1.0),
+            ("glow", &mut m.glow, 0.0..=1.0),
+            ("highlight", &mut m.highlight, 0.0..=1.0),
+            ("highlight_height", &mut m.highlight_height, 0.0..=1.0),
+            ("rim_far", &mut m.rim_far, 0.0..=1.0),
+            ("magnify", &mut m.magnify, 1.0..=2.0),
         ] {
             ui.add(Slider::new(value, range).text(name));
         }
@@ -100,6 +115,26 @@ impl Demo {
             None => "fallback".to_owned(),
         };
         ui.label(format!("active: {active}, quality: {quality}"));
+    }
+}
+
+/// Paints a pane of glass with fake terminal text in the lower middle of `area`.
+fn pane(painter: &egui::Painter, area: Rect) {
+    let rect = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.18), area.size() * vec2(0.7, 0.55));
+    egui_glass::panel(painter, rect, 16.0, &Material::PANEL);
+    let lines = [
+        "$ cargo test -p egui-glass",
+        "   Compiling egui-glass v0.1.0",
+        "    Finished `test` profile in 4.21s",
+        "     Running unittests src/lib.rs",
+        "test result: ok. 0 failed",
+        "$ git log --oneline",
+        "$ _",
+    ];
+    let text = painter.with_clip_rect(rect);
+    for (i, line) in lines.into_iter().enumerate() {
+        let pos = rect.left_top() + vec2(18.0, 16.0 + 22.0 * i as f32);
+        text.text(pos, Align2::LEFT_TOP, line, FontId::monospace(15.0), Color32::from_gray(220));
     }
 }
 

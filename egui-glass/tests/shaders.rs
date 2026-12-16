@@ -59,6 +59,14 @@ fn blur_declares_its_uniforms() {
 }
 
 #[test]
+fn glass_reads_the_body_and_lens_params() {
+    for param in ["u_params[4]", "u_params[5]"] {
+        let read = GLASS.lines().any(|l| l.trim_start().starts_with("float ") && l.contains(param));
+        assert!(read, "{param} is never read");
+    }
+}
+
+#[test]
 fn glass_credits_rust_glass() {
     let header: String = GLASS.lines().take_while(|line| line.starts_with("//")).collect();
     assert!(header.contains("MasterKPG/rust-glass"));

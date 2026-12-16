@@ -229,4 +229,16 @@ mod tests {
         let under = Material { opacity: -1.0, corner_smoothing: -1.0, ..Material::REGULAR }.to_uniforms(1.0);
         assert_eq!((under[1][3], under[3][3]), (0.0, 0.0));
     }
+
+    #[test]
+    fn glass_presets_keep_their_roles() {
+        let (panel, control, lens, sheet) = (Material::PANEL, Material::CONTROL, Material::LENS, Material::SHEET);
+        assert!(control.tint.a() < panel.tint.a());
+        assert!(lens.magnify > 1.0);
+        assert!(lens.refraction > control.refraction);
+        assert!(control.body > 0.0);
+        for preset in [panel, control, lens, sheet] {
+            assert!(preset.rim_far < 1.0 && preset.highlight > 0.0, "{preset:?}");
+        }
+    }
 }

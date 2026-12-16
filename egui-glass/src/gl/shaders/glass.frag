@@ -1,15 +1,19 @@
-// The glass material, one draw per shape: the drop shadow, the lens (the backdrop bent towards
-// the middle near the outline, blurred, with red bending more than blue), the face's vibrance
-// and tint, the soft band where the surface curves away, and the specular rim. The output is
-// premultiplied; the renderer blends it with ONE, ONE_MINUS_SRC_ALPHA.
+// The glass material, one draw per shape: the drop shadow, the lens (the backdrop magnified
+// about the center, bent towards the middle near the outline, blurred, with red bending more
+// than blue), the face's vibrance and tint, the luminous body (a white lift), the inner glow,
+// the top highlight, the soft band where the surface curves away, and the specular rim, dimmer
+// on the side away from the light. The output is premultiplied; the renderer blends it with
+// ONE, ONE_MINUS_SRC_ALPHA.
 //
 // The optics are ported from rust-glass's glass.wgsl and common.wgsl
 // (https://github.com/MasterKPG/rust-glass, MIT OR Apache-2.0).
 //
 // The renderer prepends the version line.
 precision highp float;
-// ES samplers default to lowp.
+// ES samplers default to lowp. Desktop GLSL 1.40 only takes float and int here.
+#ifdef GL_ES
 precision highp sampler2D;
+#endif
 
 // The material, see Material::to_uniforms.
 uniform vec4 u_params[6];
@@ -133,6 +137,12 @@ void main() {
     float shadow = u_params[3].x;
     float shadow_radius = u_params[3].y;
     float shadow_y = u_params[3].z;
+    float body = u_params[4].x;
+    float glow = u_params[4].y;
+    float highlight = u_params[4].z;
+    float hl_h = u_params[4].w;
+    float rim_far = u_params[5].x;
+    float magnify = u_params[5].y;
 
     vec2 center = u_shape0.xy;
     vec2 half_size = u_shape0.zw;
@@ -166,15 +176,18 @@ void main() {
     // The rim of real glass stays clearer than its body.
     float blur_r = blur * mix(0.45, 1.0, smoothstep(0.0, max(depth_param, 1.0), depth));
 
+    // Magnification, about the center.
+    vec2 m = center + (p - center) / magnify;
+
     vec4 bg;
     if (u_mobile < 0.5 && abs(shift * dispersion) > 0.35) {
-        vec4 mid = sample_bg(p + n * shift, blur_r);
-        bg.r = sample_bg(p + n * shift * (1.0 + dispersion), blur_r).r;
+        vec4 mid = sample_bg(m + n * shift, blur_r);
+        bg.r = sample_bg(m + n * shift * (1.0 + dispersion), blur_r).r;
         bg.g = mid.g;
-        bg.b = sample_bg(p + n * shift * (1.0 - dispersion), blur_r).b;
+        bg.b = sample_bg(m + n * shift * (1.0 - dispersion), blur_r).b;
         bg.a = mid.a;
     } else {
-        bg = sample_bg(p + n * shift, blur_r);
+        bg = sample_bg(m + n * shift, blur_r);
     }
     float back_a = bg.a;
     vec3 c = bg.rgb / max(back_a, 1e-4);
@@ -185,6 +198,18 @@ void main() {
     float ta = tint.a * op;
     vec3 toned = tint.rgb * (0.86 + 0.26 * lum) + vec3(0.05 * lum);
     c = mix(c, toned, ta);
+
+    // The luminous body: white lifted over the whole face.
+    c = mix(c, vec3(1.0), body * op);
+
+    // The inner glow, strongest just inside the outline.
+    float g = glow * op * exp(-depth / max(depth_param * 0.6, 1.0));
+    c = mix(c, vec3(1.0), g * 0.5);
+
+    // The top highlight, gone at hl_h of the height (t is 0 at the top edge).
+    float t = (p.y - (center.y - half_size.y)) / max(2.0 * half_size.y, 1.0);
+    float h = highlight * op * pow(max(1.0 - t / max(hl_h, 0.01), 0.0), 2.0);
+    c = mix(c, vec3(1.0), h);
 
     // The end of the glass: a soft band where the surface curves away.
     float band_w = max(min(depth_param * 0.55, min(half_size.x, half_size.y) * 0.5), 2.0);
@@ -203,14 +228,15 @@ void main() {
     float line = gauss((sd - rw * 0.55) / (rw * 0.68));
     float soft = exp(-max(sd, 0.0) / (rw * 3.2));
     float profile = 0.55 * line + 0.45 * soft;
-    float dir = pow(near, 1.6) + pow(far, 1.2);
-    float key = 0.34 + 0.66 * min(dir, 1.0);
+    float dir = pow(near, 1.6) + rim_far * pow(far, 1.2);
+    // The constant part dims with the far side too.
+    float key = 0.34 * mix(rim_far, 1.0, near) + 0.66 * min(dir, 1.0);
     vec3 rim_rgb = mix(vec3(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3(1.0)), 0.25);
     float rim_a = clamp(rim * key * profile, 0.0, 1.0) * op;
     c = mix(c, rim_rgb, rim_a);
 
-    // The glass stays as transparent as what is behind it, except where tint or rim add to it.
-    float body_a = back_a + (1.0 - back_a) * max(ta, rim_a);
+    // The glass stays as transparent as what is behind it, except where its layers add to it.
+    float body_a = back_a + (1.0 - back_a) * max(max(ta, rim_a), max(body * op, max(h, g * 0.5)));
     float a = cov * smoothstep(0.0, 0.25, op) * body_a;
     vec4 glass = vec4(clamp(c, 0.0, 1.0) * a, a);
     o_color = glass + under * (1.0 - a);

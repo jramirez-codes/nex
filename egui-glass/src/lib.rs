@@ -9,11 +9,13 @@
 //! - `material.rs`: [`Material`], its presets and its shader uniforms.
 //! - `geometry.rs`: pure geometry the renderer uses (regions, squircles, blur levels).
 //! - `fallback.rs`: the flat look.
+//! - `panel.rs`: the capture-free pane glass mesh.
 //! - `gl/`: the egui_glow renderer and its GLSL shaders (feature `glow`).
 
 pub mod fallback;
 pub mod geometry;
 mod material;
+mod panel;
 
 #[cfg(feature = "glow")]
 mod gl;
@@ -76,7 +78,7 @@ fn enabled_id() -> Id {
 #[cfg(feature = "glow")]
 pub fn install(ctx: &Context, gl: Option<Arc<glow::Context>>) {
     let Some(gl) = gl else { return };
-    if let Some(renderer) = gl::Renderer::new(&gl) {
+    if let Some(renderer) = gl::Renderer::new(&gl, ctx.clone()) {
         ctx.data_mut(|d| d.insert_temp(renderer_id(), Installed(Arc::new(Mutex::new(renderer)))));
     }
 }
@@ -142,14 +144,17 @@ pub fn paint(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
 /// With glass turned off (see [`set_enabled`]) it draws the flat [`fallback::panel`]. Paint
 /// the content on it after.
 pub fn panel(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
+    // `add` applies the painter's opacity to these shapes, unlike a paint callback's, so it
+    // doesn't go into the material too.
     painter.add(panel_shape(painter.ctx(), rect, radius, mat));
 }
 
 /// The shape [`panel`] adds, for painting later or elsewhere.
 pub fn panel_shape(ctx: &Context, rect: Rect, radius: f32, mat: &Material) -> Shape {
-    // Stub: the real panel lands with the panel mesh (see `geometry.rs`).
-    let _ = is_enabled(ctx);
-    fallback::panel(rect, radius, mat)
+    if !is_enabled(ctx) {
+        return fallback::panel(rect, radius, mat);
+    }
+    panel::shape(rect, radius, mat, ctx.pixels_per_point())
 }
 
 /// The shape [`paint`] adds: the glass's paint callback, or the [`fallback`] shapes. Glass
@@ -207,4 +212,37 @@ pub fn show<R>(ui: &mut Ui, frame: Frame, mat: &Material, add: impl FnOnce(&mut 
     let glass = glass_shape(ui.painter(), inner.response.rect, frame.corner_radius.average(), mat, Some(slot));
     ui.painter().set(behind, glass);
     inner
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{pos2, vec2};
+
+    use super::*;
+
+    fn rect() -> Rect {
+        Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 100.0))
+    }
+
+    #[test]
+    fn panel_is_flat_with_glass_off() {
+        let ctx = Context::default();
+        set_enabled(&ctx, false);
+        assert_eq!(panel_shape(&ctx, rect(), 12.0, &Material::PANEL), fallback::panel(rect(), 12.0, &Material::PANEL));
+    }
+
+    #[test]
+    fn panel_takes_the_painters_opacity_once() {
+        let ctx = Context::default();
+        let mut shapes = Vec::new();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            let mut painter = ctx.layer_painter(egui::LayerId::background());
+            painter.set_opacity(0.5);
+            panel(&painter, rect(), 12.0, &Material::PANEL);
+        });
+        shapes.extend(output.shapes.into_iter().map(|s| s.shape));
+        let mut want = panel_shape(&ctx, rect(), 12.0, &Material::PANEL);
+        egui::epaint::shape_transform::adjust_colors(&mut want, |c| *c = c.gamma_multiply(0.5));
+        assert_eq!(shapes, [want]);
+    }
 }
