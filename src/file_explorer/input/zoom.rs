@@ -40,7 +40,7 @@ impl FileExplorer {
         self.zoom = zoom;
         // Keep an anchor from earlier in the same frame (several zoom events in one frame).
         if self.zoom_anchor.is_none() {
-            self.zoom_anchor = self.layout.map(|l| anchor(&l, self.scroll, at));
+            self.zoom_anchor = self.layout.map(|l| anchor(&l, self.scroll.pos, at));
         }
         if at.is_none() {
             // Keyboard zoom: keep the cursor visible.
@@ -53,7 +53,7 @@ impl FileExplorer {
     pub(in crate::file_explorer) fn apply_zoom_anchor(&mut self, layout: &Layout) {
         let Some(a) = self.zoom_anchor.take() else { return };
         let row = (a.item / layout.cols) as f32;
-        self.scroll = (row + a.frac) * layout.item.y - a.y;
+        self.scroll.set((row + a.frac) * layout.item.y - a.y);
     }
 }
 
@@ -106,14 +106,14 @@ mod tests {
         let mut b = FileExplorer::new(dir.clone());
         let before = list_layout(24.0);
         b.layout = Some(before);
-        b.scroll = 30.0;
+        b.scroll.set(30.0);
         // Pinch at 150: content y 80 → row 3, a third of the way down.
         let at = Pos2::new(10.0, 150.0);
         b.zoom_by(2.0, Some(at));
         let after = list_layout(48.0);
         b.apply_zoom_anchor(&after);
         // The same content point is still at y 150.
-        let content = (150.0 - after.list.top() + b.scroll) / after.item.y;
+        let content = (150.0 - after.list.top() + b.scroll.pos) / after.item.y;
         assert!((content - 80.0 / 24.0).abs() < 1e-4, "{content}");
         std::fs::remove_dir_all(dir).unwrap();
     }
