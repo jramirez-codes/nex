@@ -39,7 +39,8 @@ import java.io.InputStream;
  * a revision changed (`sent` is what is on the terminal so far), and nex types a space after
  * it once it's committed (`wordDone`). The field itself is always left empty, so the keyboard
  * never tries to edit text that is already in the terminal, and Backspace with nothing
- * composing arrives as a plain key event.
+ * composing arrives as a plain key event. The field shows the keyboard's suggestion strip, for
+ * its clipboard chip, but asks for no autocorrection (see `onCreateInputConnection`).
  *
  * An image the keyboard commits (its suggestion of a just-copied screenshot) is read on a
  * thread of its own and handed to nex as it is (`commitImage`). The same helpers read an image
@@ -92,15 +93,37 @@ public final class NexInput extends View {
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo out) {
-        // A text field, so keyboards offer glide typing; no suggestions (and, by leaving out
-        // AUTO_CORRECT, no autocorrect), which only get in the way of typing commands.
-        out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        // A plain single-line text field. Keyboards offer glide typing only in a text field.
+        //
+        // Suggestions stay ON (no TYPE_TEXT_FLAG_NO_SUGGESTIONS): Gboard hides its suggestion
+        // strip in a no-suggestions field, and the strip is where its clipboard chip (the
+        // thumbnail of a just-copied screenshot, or the text just copied) appears. Tapping that
+        // chip is how an image reaches `commitContent` and a copied text reaches `commit`.
+        //
+        // Autocorrect stays OFF by leaving out TYPE_TEXT_FLAG_AUTO_CORRECT and
+        // TYPE_TEXT_FLAG_MULTI_LINE: keyboards built on AOSP's LatinIME, Gboard among them, turn
+        // autocorrection off in a single-line field that doesn't ask for it, while still showing
+        // suggestions. So what is typed reaches the terminal as typed; a suggestion only replaces
+        // the composing word when the user taps it, which comes back through setComposingText /
+        // commitText and is retyped (`retype`) like any other revision of that word.
+        //
+        // No IME_FLAG_NO_PERSONALIZED_LEARNING: Gboard reads it as incognito, which can hide
+        // the clipboard chip too.
+        out.inputType = InputType.TYPE_CLASS_TEXT;
         out.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_ACTION_NONE;
         out.initialSelStart = 0;
         out.initialSelEnd = 0;
-        // So keyboards (Gboard's clipboard suggestion) offer images, which arrive in `commitContent`.
-        out.contentMimeTypes = new String[] {"image/png", "image/jpeg", "image/webp", "image/gif", "image/*"};
+        // So keyboards (Gboard's clipboard chip) offer images, which arrive in `commitContent`.
+        // Also under the keys androidx's (and the old support library's) EditorInfoCompat
+        // reads, for keyboards that look there rather than at the field.
+        String[] images = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/*"};
+        out.contentMimeTypes = images;
+        if (out.extras == null) {
+            out.extras = new Bundle();
+        }
+        out.extras.putStringArray("androidx.core.view.inputmethod.EditorInfoCompat.CONTENT_MIME_TYPES", images);
+        out.extras.putStringArray("android.support.v13.view.inputmethod.EditorInfoCompat.CONTENT_MIME_TYPES", images);
         final Context context = getContext();
         sent = "";
         wordDone(false);
