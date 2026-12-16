@@ -19,17 +19,10 @@ use crate::app::App;
 use crate::app::actions::Action;
 use crate::app::input::press::LONG_PRESS;
 use crate::app::input::swipe::TOUCH_SLOP;
-use crate::ui::glide;
 
 /// Clicks closer together than this (in time and distance) count as a double/triple click.
 const MULTI_CLICK_TIME: Duration = Duration::from_millis(400);
 const MULTI_CLICK_DISTANCE: f32 = 6.0;
-
-/// A fling starts above this speed and stops below [`FLING_STOP`] (points a second).
-const FLING_START: f32 = 300.0;
-const FLING_STOP: f32 = 5.0;
-/// How quickly a fling slows down (the same as the title-bar tabs').
-const FLING_DECAY: f32 = 4.0;
 
 /// A finger down on a terminal.
 struct TouchPress {
@@ -56,13 +49,12 @@ enum TouchGesture {
     Selecting,
 }
 
-/// Scrolling on after a swipe, slowing down.
-struct Fling {
+/// A terminal scrolling on after a swipe: which pane, where, and the fling moving it.
+struct TouchFling {
     id: PaneId,
     rect: Rect,
     pos: Pos2,
-    /// Points a second; positive shows older lines.
-    velocity: f32,
+    fling: crate::ui::Fling,
 }
 
 #[derive(Default)]
@@ -81,7 +73,7 @@ pub(in crate::app) struct MouseState {
     /// A finger down on a terminal (touch screens).
     touch: Option<TouchPress>,
     /// Scrolling on after a swipe.
-    fling: Option<Fling>,
+    fling: Option<TouchFling>,
 }
 
 impl MouseState {
@@ -393,13 +385,11 @@ impl App {
             }
         }
         if let Some(f) = self.input.mouse.fling.as_mut() {
-            let (id, rect, pos, dy) = (f.id, f.rect, f.pos, f.velocity * dt);
-            f.velocity *= (-dt * FLING_DECAY).exp();
-            let going = f.velocity.abs() > FLING_STOP;
+            let (id, rect, pos) = (f.id, f.rect, f.pos);
+            let dy = f.fling.step(ctx, dt);
+            let going = !f.fling.done();
             let lines_f = dy / self.pane_metrics(id).height;
-            if going && self.scroll_pane(id, rect, pos, lines_f, Modifiers::NONE) {
-                ctx.request_repaint();
-            } else {
+            if !(going && self.scroll_pane(id, rect, pos, lines_f, Modifiers::NONE)) {
                 self.input.mouse.fling = None;
             }
         }
@@ -471,9 +461,8 @@ impl App {
             }
             TouchGesture::Scrolling => {
                 let v = press.velocity.y;
-                if glide::animations(ctx) && v.abs() > FLING_START {
-                    self.input.mouse.fling = Some(Fling { id: press.id, rect: press.rect, pos, velocity: v });
-                    ctx.request_repaint();
+                if let Some(fling) = crate::ui::Fling::start(ctx, v) {
+                    self.input.mouse.fling = Some(TouchFling { id: press.id, rect: press.rect, pos, fling });
                 }
             }
             TouchGesture::Swiping | TouchGesture::Selecting => {}

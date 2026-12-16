@@ -41,12 +41,12 @@ use egui::{Id, Key, Modifiers, Order, Pos2, Rect, Vec2};
 
 use crate::app::App;
 use crate::app::chrome::keyboard_button::gesture::{
-    DEAD_ZONE, Lift, SPRING_TIME, Settle, Spin, Talk, direction, hold_turns_to_talk, knob_travel, lift, nudge, repeat_interval, spring, tap_due,
+    DEAD_ZONE, Lift, SPRING_TIME, Settle, Spin, Talk, direction, hold_turns_to_talk, knob_travel, lift, nudge, repeat_interval, tap_due,
 };
 use crate::app::input::press::{DOUBLE_TAP, FIRST_REPEAT, HOLD_TO_TALK};
 use crate::pane::{PaneId, PaneKind};
 use crate::platform::{self, Haptic};
-use crate::ui::glide::animations;
+use crate::ui::glide::{animations, damped_spring};
 
 pub(in crate::app) use crate::app::chrome::keyboard_button::gesture::SETTLE;
 
@@ -162,7 +162,7 @@ impl KeyboardButton {
     fn knob(&self, now: f64) -> Vec2 {
         match (&self.press, self.spring) {
             (Some(p), _) if p.stick.is_some() => knob_travel(p.offset),
-            (_, Some((from, at))) if now - at < SPRING_TIME => from * spring(now - at),
+            (_, Some((from, at))) if now - at < SPRING_TIME => from * damped_spring(now - at),
             _ => Vec2::ZERO,
         }
     }

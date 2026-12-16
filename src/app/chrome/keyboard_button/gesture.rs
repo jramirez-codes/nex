@@ -229,12 +229,6 @@ pub(super) fn knob_travel(offset: Vec2) -> Vec2 {
     offset * ((FREE_TRAVEL + extra) / d)
 }
 
-/// A damped spring from 1 to 0 over `SPRING_TIME`, overshooting a little.
-pub(super) fn spring(t: f64) -> f32 {
-    let t = t as f32;
-    (-9.0 * t).exp() * (14.0 * t).cos()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

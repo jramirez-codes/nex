@@ -24,7 +24,6 @@ use crate::remote::{self, RemoteError, SshTarget};
 use crate::ui::alert::{Alert, AlertChoice, AlertIcon};
 use crate::ui::notice::{Notice, Tone};
 use crate::ui::theme::Theme;
-use crate::ui::toast::Toast;
 
 use crate::app::App;
 
@@ -290,7 +289,7 @@ impl App {
                         w.set_shim(true);
                     }
                     let msg = format!("claude, codex and pi on {} now keep running after their pane closes", target.host());
-                    self.chrome.toast = Some(Toast::long(ctx, msg));
+                    self.toast_long(ctx, msg);
                 }
                 Done::Shim(target, Err(e)) => {
                     let title = format!("Couldn't set it up on {}", target.host());
