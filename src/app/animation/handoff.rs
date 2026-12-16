@@ -449,7 +449,7 @@ mod tests {
     fn over_the_wallpaper_the_cover_is_clear() {
         let theme = Theme::from_config(&crate::config::Config::default());
         let wallpaper = Backdrop { wallpaper: true, blurred: true, translucent: true };
-        assert_eq!(fills(&theme, wallpaper), (Color32::TRANSPARENT, theme.card));
+        assert_eq!(fills(&theme, wallpaper), (crate::ui::theme::WALLPAPER_FILL, theme.card));
     }
 
     #[test]

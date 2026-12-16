@@ -7,7 +7,7 @@ use crate::app::tests::{DESKTOP, TestApp};
 use crate::config::{BackgroundStyle, Config};
 use crate::ui::backdrop::Backdrop;
 use crate::ui::paint::pane_material;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, WALLPAPER_FILL};
 
 /// Every rect in `shape`, with its fill; meshes (pane glass) as their bounds and their most
 /// opaque vertex's color (the body, not the anti-aliased edge).
@@ -45,7 +45,9 @@ fn the_wallpaper_shows_between_frosted_panes() {
     let (backdrop, theme, rects) = painted(BackgroundStyle::Wallpaper);
     assert!(backdrop.wallpaper);
     let window = Rect::from_min_size(egui::Pos2::ZERO, DESKTOP);
-    assert!(!rects.iter().any(|&(r, fill)| r.contains_rect(window) && fill != Color32::TRANSPARENT), "{rects:?}");
+    // Only the invisible fill that keeps clicks on the window on macOS covers it all.
+    assert!(rects.iter().any(|&(r, fill)| r.contains_rect(window) && fill == WALLPAPER_FILL), "no click-catching fill: {rects:?}");
+    assert!(!rects.iter().any(|&(r, fill)| r.contains_rect(window) && fill.a() > WALLPAPER_FILL.a()), "{rects:?}");
     // The pane: a glass mesh about as big as the window's content area, in the tint's hue.
     let cfg = Config::default();
     let tint = pane_material(cfg.background, cfg.background_opacity, backdrop.blurred, 1.0).tint;

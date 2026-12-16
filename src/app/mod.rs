@@ -692,10 +692,9 @@ impl App {
         let theme = Theme::from_config(&self.cfg);
         let full = ui.max_rect();
         let radius = if is_maximized(&ctx) || self.cfg.window_decorations { 0 } else { WINDOW_RADIUS };
-        let backdrop = Backdrop::get(&ctx);
-        if !backdrop.wallpaper {
-            ui.painter().rect_filled(full, radius, theme.window);
-        }
+        // Over the wallpaper, a fill that is invisible but keeps the window's clicks (see
+        // `WALLPAPER_FILL`).
+        ui.painter().rect_filled(full, radius, theme.window_fill(Backdrop::get(&ctx)));
         if radius > 0 {
             ui.painter().rect_stroke(full, radius, Stroke::new(1.0_f32, WINDOW_BORDER), StrokeKind::Inside);
         }
