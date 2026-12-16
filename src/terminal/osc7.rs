@@ -16,8 +16,6 @@ use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::uri::percent_decode;
-
 /// A directory reported with OSC 7.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -185,10 +183,8 @@ fn is_notification(body: &[u8]) -> bool {
 
 /// `file://host/path` (or another scheme, such as kitty's `kitty-shell-cwd://`).
 fn parse(uri: &str) -> Option<Report> {
-    let (_, rest) = uri.split_once("://")?;
-    let slash = rest.find('/')?;
-    let (host, path) = rest.split_at(slash);
-    Some(Report { host: host.to_string(), path: percent_decode(path) })
+    let (host, path) = crate::uri::host_path(uri)?;
+    Some(Report { host: host.to_string(), path })
 }
 
 /// A reader that passes everything through, stores each OSC 7 report in `slot` and raises
@@ -374,6 +370,7 @@ pub fn title_dir(title: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::uri::percent_decode;
 
     fn report(host: &str, path: &str) -> Option<Report> {
         Some(Report { host: host.into(), path: path.into() })

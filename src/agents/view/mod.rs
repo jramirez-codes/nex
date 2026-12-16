@@ -48,7 +48,8 @@
 //! everything goes), `paint` (the leaf painters), `viewing` (the "Viewing" mark), `reveal`
 //! (a press and hold scrolling cut-off lines), `team` (a team's card, its helper list and its
 //! capsules), and here the state kept between frames ([`ViewState`]), what a frame shares
-//! (`Frame`), and the orchestration: `paint`, scrolling and the cards. Tests are in `tests`.
+//! (`Frame`), and the orchestration: `paint`, scrolling and the cards. Tests are in `tests`,
+//! a file for each of these.
 //!
 //! A frame does as little as it can: the cards (`card::Cards`) are made again only when the
 //! list's generation changes, the layout and what the keys move through only when the
@@ -59,7 +60,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Color32, FontId, Id, Painter, Rect, Sense, Ui, Vec2};
+use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
 
 use crate::agents::AgentsPane;
 use crate::agents::model::{Agent, AgentKey, Agents, Status, Viewing};
@@ -72,8 +73,7 @@ use crate::agents::view::text::header_text;
 use crate::ui::glide::animations;
 use crate::ui::notice::{Notice, Notices};
 use crate::ui::theme::Theme;
-use crate::ui::touch_pan::TouchPan;
-use crate::ui::widgets::{ScrollSpan, overlay_scrollbar};
+use crate::ui::widgets::PaneFrame;
 
 mod card;
 mod layout;
@@ -125,9 +125,6 @@ pub(super) struct ViewState {
     /// highlight isn't drawn, so coming back from that agent's tab no card is ringed for
     /// it. It's still where Enter goes.
     pub(super) jumped: bool,
-    scroll_active: f64,
-    /// Scrolling the cards with a finger.
-    pan: TouchPan,
     /// Where each card and section header is on its way to.
     motion: Motion,
     /// The terminal tab shown when it was last drawn (`None` inside: the Agents / Files
@@ -154,8 +151,6 @@ impl ViewState {
         ViewState {
             reveal_selection: false,
             jumped: false,
-            scroll_active: -10.0,
-            pan: TouchPan::default(),
             motion: Motion::new(),
             shown_tab: None,
             cards: HashMap::new(),
@@ -234,29 +229,21 @@ pub struct PaintArgs<'a> {
 
 /// Everything a frame's drawing shares.
 struct Frame<'a> {
-    ui: &'a Ui,
-    c: &'a Theme,
-    focused: bool,
-    pane: u64,
+    /// What every pane's frame has; `clip` is the pane's visible content.
+    base: PaneFrame<'a>,
     /// Which agents are on screen, for their cards' "Viewing" mark.
     viewing: &'a Viewing,
-    /// Where interaction is allowed (the pane's visible content).
-    clip: Rect,
     now: Instant,
     /// Seconds, for the breathing dots.
     time: f64,
     animate: bool,
 }
 
-impl Frame<'_> {
-    fn id(&self, what: impl std::hash::Hash) -> Id {
-        Id::new(("agents", self.pane, what))
-    }
+impl<'a> std::ops::Deref for Frame<'a> {
+    type Target = PaneFrame<'a>;
 
-    /// A click target, cut to the visible area so off-screen cards never take clicks.
-    fn interact(&self, r: Rect, what: impl std::hash::Hash) -> Option<egui::Response> {
-        let r = r.intersect(self.clip);
-        r.is_positive().then(|| self.ui.interact(r, self.id(what), Sense::click()))
+    fn deref(&self) -> &PaneFrame<'a> {
+        &self.base
     }
 }
 
@@ -282,12 +269,8 @@ impl AgentsPane {
         let PaintArgs { pane, focused, c, agents, notes, shown_tab, viewing } = args;
         let ctx = ui.ctx().clone();
         let f = Frame {
-            ui,
-            c,
-            focused,
-            pane,
+            base: PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused },
             viewing,
-            clip: rect.intersect(painter.clip_rect()),
             now: Instant::now(),
             time: ctx.input(|i| i.time),
             animate: animations(&ctx),
@@ -352,10 +335,7 @@ impl AgentsPane {
             ui.ctx().request_repaint();
         }
 
-        let span = ScrollSpan { offset: self.scroll, content: content_h, view: body.height() };
-        if let Some(offset) = overlay_scrollbar(ui, painter, body, f.id("scrollbar"), span, &mut self.view.scroll_active) {
-            self.scroll = offset;
-        }
+        self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), content_h);
 
         // Elapsed times tick by the second; the working dots breathe smoothly.
         let next = if breathing && f.animate { Duration::from_millis(50) } else { Duration::from_secs(1) };
@@ -391,43 +371,23 @@ impl AgentsPane {
         }
     }
 
-    /// Scroll with the wheel or a finger over `body`, then keep a card moved to with the
+    /// Scroll with the wheel or a finger over `body`, keeping a card moved to with the
     /// keyboard in view.
     fn scroll_to(&mut self, f: &Frame, body: Rect, content_h: f32) {
-        let ui = f.ui;
-        let view_h = body.height();
-        if ui.rect_contains_pointer(body) && !ui.input(|i| i.modifiers.command) {
-            let d = ui.input(|i| i.smooth_scroll_delta.y);
-            if d != 0.0 {
-                self.scroll -= d;
-                self.view.scroll_active = f.time;
-            }
-        }
         // A finger holding a card to read it doesn't scroll the list as it lets go.
         if self.view.reveal.is_some_and(|r| r.touch) {
-            self.view.pan.ignore();
+            self.scroll.pan.ignore();
         }
-        let d = self.view.pan.delta(ui, body);
-        if d != 0.0 {
-            self.scroll += d;
-            self.view.scroll_active = f.time;
-        }
-        if std::mem::take(&mut self.view.reveal_selection)
-            && let Some(&(id, r)) = self.targets.iter().find(|(t, _)| Some(*t) == self.selected)
-        {
-            // A card's section header comes along when it's the first one.
-            let top = if self.team_of.get(&id).is_none_or(|lead| *lead == id) { r.top() - SECTION_H } else { r.top() };
-            if top < self.scroll {
-                self.scroll = top.max(0.0);
-            } else if r.bottom() + GAP > self.scroll + view_h {
-                self.scroll = r.bottom() + GAP - view_h;
-            }
-        }
-        let clamped = self.scroll.clamp(0.0, (content_h - view_h).max(0.0));
-        if clamped != self.scroll {
-            self.view.pan.stop();
-        }
-        self.scroll = clamped;
+        let reveal = if std::mem::take(&mut self.view.reveal_selection) {
+            self.targets.iter().find(|(t, _)| Some(*t) == self.selected).map(|&(id, r)| {
+                // A card's section header comes along when it's the first one.
+                let top = if self.team_of.get(&id).is_none_or(|lead| *lead == id) { r.top() - SECTION_H } else { r.top() };
+                top..r.bottom() + GAP
+            })
+        } else {
+            None
+        };
+        self.scroll.update(f.ui, body, content_h, reveal);
     }
 
     /// The section headers and cards where `motion` has them now, scrolled, with clicks on
@@ -436,7 +396,7 @@ impl AgentsPane {
     fn paint_cards(&mut self, f: &Frame, painter: &Painter, body: Rect, motion: &mut Motion, shown_tab: Option<usize>) -> (bool, bool) {
         let ui = f.ui;
         let now = f.time;
-        let origin = body.min.to_vec2() - Vec2::new(0.0, self.scroll);
+        let origin = body.min.to_vec2() - Vec2::new(0.0, self.scroll.pos);
         let bp = painter.with_clip_rect(body.intersect(f.clip));
         // A hold under way when this frame began: its release is no tap.
         let holding = self.view.reveal.is_some();
@@ -452,7 +412,7 @@ impl AgentsPane {
             busy |= sec.busy(now);
             let mut p = bp.clone();
             p.multiply_opacity(sec.opacity.get(now));
-            section_header(&p, sec.rect.get(now).translate(origin), *status, sec.count, f.c);
+            section_header(&p, sec.rect.get(now).translate(origin), *status, sec.count, f.theme);
         }
         // Lifted cards are drawn last, over the ones they pass.
         let mut ids = std::mem::take(&mut self.view.draw_order);
@@ -505,8 +465,8 @@ impl AgentsPane {
             };
             // The selected card in the focused pane keeps the keyboard's ring over the viewed one.
             let ring = if selected && f.focused { None } else { seen };
-            let (border, border_width) = border_for(card.agent.status, selected, f.focused, hovered, f.c);
-            card.set_colors(now, border, border_width, status_color(card.agent.status, f.c), seen, ring, f.animate);
+            let (border, border_width) = border_for(card.agent.status, selected, f.focused, hovered, f.theme);
+            card.set_colors(now, border, border_width, status_color(card.agent.status, f.theme), seen, ring, f.animate);
             let (border, border_width) =
                 viewing::ring_over((card.border.get(now), card.border_width.get(now)), card.ring.shown(now), card.ring.primary(now));
             let (shown, primary) = (card.seen.shown(now), card.seen.primary(now));

@@ -27,7 +27,6 @@ use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle as AnsiCursorStyle, Rgb};
 
 use crate::config::{Config, CursorStyle};
-use crate::platform;
 use crate::render::{self, FrameKey};
 use crate::terminal::snapshot::Snapshot;
 
@@ -382,7 +381,7 @@ fn compose_title(osc_title: Option<&str>, osc_title_owner: &str, process: &str, 
         first.make_ascii_uppercase();
     }
     match cwd {
-        Some(cwd) => format!("{name} {}", tilde(cwd)),
+        Some(cwd) => format!("{name} {}", crate::uri::tilde(cwd)),
         None => name,
     }
 }
@@ -396,15 +395,6 @@ impl Drop for Terminal {
 
 fn window_size(size: GridSize, cell_px: (u16, u16)) -> WindowSize {
     WindowSize { num_lines: size.lines as u16, num_cols: size.cols as u16, cell_width: cell_px.0, cell_height: cell_px.1 }
-}
-
-pub fn tilde(path: &std::path::Path) -> String {
-    if let Some(home) = platform::home_dir()
-        && let Ok(rest) = path.strip_prefix(&home)
-    {
-        return if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", rest.display()) };
-    }
-    path.display().to_string()
 }
 
 /// The emulator settings that come from the user's config.
@@ -494,14 +484,14 @@ mod tests {
         // A change to what the label is made of does: the program's title going away...
         t.osc_title = None;
         t.rebuild_title();
-        assert_eq!(t.title(), format!("Spinner {}", super::tilde(t.cwd.as_deref().unwrap())));
+        assert_eq!(t.title(), format!("Spinner {}", crate::uri::tilde(t.cwd.as_deref().unwrap())));
         // ...and the poll noticing another directory.
         t.cwd = Some("/nonexistent".into());
         let builds = t.title_builds;
         t.refresh_process_info();
         assert_eq!(t.title_builds, builds + 1);
         assert_ne!(t.cwd.as_deref(), Some(std::path::Path::new("/nonexistent")));
-        assert_eq!(t.title(), format!("Spinner {}", super::tilde(t.cwd.as_deref().unwrap())));
+        assert_eq!(t.title(), format!("Spinner {}", crate::uri::tilde(t.cwd.as_deref().unwrap())));
         drop(t);
         let _ = std::fs::remove_dir_all(dir);
     }

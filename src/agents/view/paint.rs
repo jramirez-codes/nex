@@ -100,8 +100,8 @@ pub(super) fn pipeline_tile(f: &Frame, p: &Painter, tile: Rect, agent: &Agent, l
     icons::tile_ring(p, tile, look.ring, ACCENT, look.glow);
     icons::app_tile(p, tile, agent.kind.process(), agent.mark.as_deref(), phase);
     match look.badge {
-        Some((Badge::NeedsYou, scale, opacity)) => icons::badge_alert(p, tile, f.c.yellow, scale, opacity, look.breath),
-        Some((Badge::Done, scale, opacity)) => icons::badge_done(p, tile, f.c.green, scale, opacity),
+        Some((Badge::NeedsYou, scale, opacity)) => icons::badge_alert(p, tile, f.theme.yellow, scale, opacity, look.breath),
+        Some((Badge::Done, scale, opacity)) => icons::badge_done(p, tile, f.theme.green, scale, opacity),
         None => {}
     }
 }
@@ -161,7 +161,7 @@ pub(super) fn card_body(p: &Painter, r: Rect, look: &Look) {
 /// Returns the pill's rect (a team's chevron sits left of it: [`chevron_hit`](crate::agents::view::layout::chevron_hit)),
 /// and how far along its lines were drawn while it's held (`look.held`; 0 while they fit).
 pub(super) fn agent_header(f: &Frame, p: &Painter, r: Rect, agent: &Agent, look: &Look, text: &Header, open: Option<f32>) -> (Rect, f32) {
-    let c = f.c;
+    let c = f.theme;
     let tile = Rect::from_center_size(Pos2::new(r.left() + 14.0 + TILE / 2.0, r.top() + CARD_H / 2.0), Vec2::splat(TILE));
     pipeline_tile(f, p, tile, agent, look.tile.as_ref());
 
@@ -291,7 +291,7 @@ pub(super) fn helper_row(
     (tick, tile_look): (f32, Option<TileLook>),
     held: Option<f64>,
 ) -> f32 {
-    let c = f.c;
+    let c = f.theme;
     let a = &m.agent;
     let tile = Rect::from_center_size(Pos2::new(row.left() + 12.0 + row_indent(level) + 13.0, row.center().y), Vec2::splat(26.0));
     pipeline_tile(f, p, tile, a, tile_look.as_ref());
@@ -360,7 +360,7 @@ pub(super) fn member_glyph(f: &Frame, p: &Painter, at: Pos2, status: Status, col
 /// A Needs-you capsule's fill: amber, breathing slowly (steady with animations off).
 pub(super) fn needs_you_tint(f: &Frame) -> Color32 {
     let strength = if f.animate { 0.09 + 0.1 * breath(f.time) } else { 0.14 };
-    f.c.yellow.gamma_multiply(strength)
+    f.theme.yellow.gamma_multiply(strength)
 }
 
 /// Whether anything on a team's card moves, so the pane keeps repainting: its lead's dot, a
@@ -392,9 +392,9 @@ pub(super) fn host_notes(f: &Frame, p: &Painter, area: Rect, notices: &[(&Notice
     let width = (area.width() - 2.0 * SIDE).max(0.0);
     let mut y = area.top() + 6.0;
     for &(n, presence) in notices {
-        let laid = notice::layout(p, n, width, f.c);
+        let laid = notice::layout(p, n, width, f.theme);
         let r = Rect::from_min_size(Pos2::new(area.left() + SIDE, y), Vec2::new(width, laid.height));
-        notice::paint(p, r, n, &laid, f.c, presence);
+        notice::paint(p, r, n, &laid, f.theme, presence);
         y += (laid.height + GAP) * presence;
     }
     if notices.iter().any(|&(_, presence)| presence < 1.0) {
@@ -405,7 +405,7 @@ pub(super) fn host_notes(f: &Frame, p: &Painter, area: Rect, notices: &[(&Notice
 
 /// Nothing to show: no agents running.
 pub(super) fn empty_state(f: &Frame, p: &Painter, area: Rect) {
-    let c = f.c;
+    let c = f.theme;
     let center = area.center() - Vec2::new(0.0, (area.height() * 0.08).min(36.0));
     let g = center - Vec2::new(0.0, 40.0);
     p.circle_filled(g, 28.0, white_alpha(10));

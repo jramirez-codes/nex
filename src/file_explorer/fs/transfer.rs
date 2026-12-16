@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use egui::Pos2;
 
 use crate::file_explorer::fs::ops::{count, human_size};
-use crate::file_explorer::{After, FileExplorer};
+use crate::file_explorer::{After, FileExplorer, StatusLine};
 use crate::uri::parse_paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +180,7 @@ impl FileExplorer {
     /// The folder entry under `pos`, unless it's one of the files being dragged.
     pub(in crate::file_explorer) fn folder_at(&self, pos: Pos2, dragged: &[PathBuf]) -> Option<PathBuf> {
         let layout = self.layout?;
-        let i = layout.item_at(pos, self.scroll, self.entries.len())?;
+        let i = layout.item_at(pos, self.scroll.pos, self.entries.len())?;
         let e = &self.entries[i];
         (e.is_dir && !dragged.contains(&e.path)).then(|| e.path.clone())
     }
@@ -280,7 +280,7 @@ impl FileExplorer {
     }
 
     pub(in crate::file_explorer) fn set_status(&mut self, text: String, error: bool) {
-        self.status = Some((text, error, Instant::now()));
+        self.status = Some(StatusLine { text, is_error: error, at: Instant::now() });
     }
 
     pub(in crate::file_explorer) fn poll_jobs(&mut self, ctx: &egui::Context) {

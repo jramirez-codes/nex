@@ -258,7 +258,7 @@ fn menu_open_with_over_other_rows() {
         h.frame(vec![]);
     }
     h.click_label("Stand-in  (default)");
-    let status = h.b.status.as_ref().map(|s| s.0.clone());
+    let status = h.b.status.as_ref().map(|s| s.text.clone());
     assert_eq!(status.as_deref(), Some("Opening with Stand-in…"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -387,5 +387,240 @@ fn drag_onto_folder_moves_and_updates_listing() {
     }
     assert!(dir.join("beta/zeta.txt").exists() && !dir.join("zeta.txt").exists());
     assert!(!h.b.entries.iter().any(|e| e.name == "zeta.txt"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A folder with enough files to overflow the pane.
+fn long_folder(name: &str) -> (PathBuf, Harness) {
+    let dir = fixture(name);
+    for i in 0..40 {
+        std::fs::write(dir.join(format!("file{i:02}.txt")), "x").unwrap();
+    }
+    let h = Harness::new(dir.clone());
+    (dir, h)
+}
+
+/// Run frames until scrolling (a smoothed wheel, a fling) has stopped.
+fn settle(h: &mut Harness) {
+    for _ in 0..120 {
+        h.frame(vec![]);
+    }
+}
+
+/// One finger at `pos`, with the pointer events a touch screen also sends.
+fn touch(h: &mut Harness, phase: TouchPhase, pos: Pos2) {
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: None }];
+    match phase {
+        TouchPhase::Start => ev.extend([Event::PointerMoved(pos), button(true)]),
+        TouchPhase::Move => ev.push(Event::PointerMoved(pos)),
+        _ => ev.extend([button(false), Event::PointerGone]),
+    }
+    h.frame(ev);
+}
+
+fn swipe(h: &mut Harness, from: Pos2, to: Pos2, steps: usize) {
+    touch(h, TouchPhase::Start, from);
+    for k in 1..=steps {
+        touch(h, TouchPhase::Move, from + (to - from) * (k as f32 / steps as f32));
+    }
+    touch(h, TouchPhase::End, to);
+}
+
+#[test]
+fn the_wheel_scrolls_and_ctrl_wheel_does_not() {
+    let (dir, mut h) = long_folder("ui-wheel");
+    let wheel = |h: &mut Harness, modifiers: Modifiers| {
+        h.mods = modifiers;
+        let delta = Vec2::new(0.0, -120.0);
+        h.frame(vec![Event::PointerMoved(h.row(3)), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers }]);
+        settle(h);
+    };
+    wheel(&mut h, Modifiers::NONE);
+    let at = h.b.scroll.pos;
+    assert!(at > 0.0, "the wheel didn't scroll");
+    wheel(&mut h, Modifiers::COMMAND);
+    assert_eq!(h.b.scroll.pos, at, "Ctrl+wheel (zoom) scrolled");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_finger_swipe_scrolls_and_flings_on() {
+    let (dir, mut h) = long_folder("ui-swipe");
+    let from = Pos2::new(200.0, 400.0);
+    swipe(&mut h, from, from - Vec2::new(0.0, 200.0), 4);
+    let lifted = h.b.scroll.pos;
+    assert!(lifted > 100.0, "the finger moved it only {lifted}");
+    settle(&mut h);
+    assert!(h.b.scroll.pos > lifted + 20.0, "no fling: {lifted} -> {}", h.b.scroll.pos);
+
+    h.b.scroll.set(0.0);
+    swipe(&mut h, from, from - Vec2::new(0.0, 100.0), 20);
+    settle(&mut h);
+    assert!((h.b.scroll.pos - 100.0).abs() < 15.0, "a slow 100pt swipe scrolled {}", h.b.scroll.pos);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_touch_drag_of_selected_items_does_not_scroll() {
+    let (dir, mut h) = long_folder("ui-drag-marked");
+    h.b.selecting = true;
+    h.b.toggle_mark(8);
+    h.frame(vec![]);
+    let from = h.row(8);
+    touch(&mut h, TouchPhase::Start, from);
+    for k in 1..=5 {
+        touch(&mut h, TouchPhase::Move, from - Vec2::new(0.0, 20.0 * k as f32));
+    }
+    assert!(egui::DragAndDrop::payload::<crate::file_explorer::ExplorerDrag>(&h.ctx).is_some(), "not dragging");
+    assert_eq!(h.b.scroll.pos, 0.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The scrollbar's thumb lies over the rows: dragging it with the mouse scrolls, and leaves the
+/// files under it alone; a finger there just scrolls the listing.
+#[test]
+fn dragging_the_scrollbar_does_not_drag_files() {
+    let (dir, mut h) = long_folder("ui-scrollbar");
+    let (list, ..) = layout_of(&h);
+    let from = Pos2::new(list.right() - 6.0, list.top() + 20.0);
+    let to = from + Vec2::new(0.0, 100.0);
+    let button = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let dragging = |h: &Harness| egui::DragAndDrop::payload::<crate::file_explorer::ExplorerDrag>(&h.ctx).is_some();
+    h.frame(vec![Event::PointerMoved(from)]);
+    h.frame(vec![button(true, from)]);
+    for k in 1..=5 {
+        h.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 5.0))]);
+        assert!(!dragging(&h), "the mouse picked up a file");
+    }
+    h.frame(vec![button(false, to)]);
+    assert!(h.b.scroll.pos > 50.0, "the thumb didn't scroll: {}", h.b.scroll.pos);
+
+    // A finger on the thumb scrolls the listing as anywhere else: it follows the finger (a
+    // swipe up scrolls down), not the thumb.
+    h.b.scroll.set(0.0);
+    settle(&mut h);
+    let edge = Pos2::new(list.right() - 6.0, list.top() + 200.0);
+    swipe(&mut h, edge, edge - Vec2::new(0.0, 100.0), 20);
+    settle(&mut h);
+    assert!((h.b.scroll.pos - 100.0).abs() < 15.0 && !dragging(&h), "a finger on the thumb: {}", h.b.scroll.pos);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn arrow_keys_navigate_but_letters_type_to_find() {
+    let (dir, mut h) = long_folder("ui-keys");
+    h.b.view = crate::config::View::Grid;
+    h.frame(vec![]);
+    let cols = h.b.cols;
+    assert!(cols > 1);
+    h.b.selected = 0;
+    assert!(h.b.key(egui::Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(h.b.selected, cols);
+    assert!(!h.b.key(egui::Key::J, Modifiers::NONE), "letters are text here");
+    assert!(!h.b.key(egui::Key::ArrowDown, Modifiers::CTRL));
+    assert_eq!(h.b.selected, cols);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Only the scrollbar's thumb takes the mouse: a click on a row's right edge below it, where the
+/// sizes and dates are, still selects the row.
+#[test]
+fn a_rows_right_edge_below_the_thumb_is_the_rows() {
+    let (dir, mut h) = long_folder("ui-scrollbar-edge");
+    let (list, ..) = layout_of(&h);
+    h.b.selected = 0;
+    let at = Pos2::new(list.right() - 5.0, h.row(20).y);
+    h.click_at(at, PointerButton::Primary);
+    assert_eq!(h.b.selected, 20, "the click went to the scrollbar");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A tap that stops a fling only stops it: it doesn't open what's under the finger. A tap once
+/// the listing is still opens as ever.
+#[test]
+fn a_tap_that_stops_a_fling_opens_nothing() {
+    let dir = fixture("ui-stop-fling");
+    for i in 0..40 {
+        std::fs::create_dir_all(dir.join(format!("d{i:02}"))).unwrap();
+    }
+    let mut h = Harness::new(dir.clone());
+    let from = Pos2::new(200.0, 400.0);
+    swipe(&mut h, from, from - Vec2::new(0.0, 200.0), 4);
+    h.frame(vec![]);
+    assert!(h.b.scroll.pan.flinging(), "no fling to stop");
+    let at = Pos2::new(200.0, 300.0);
+    touch(&mut h, TouchPhase::Start, at);
+    touch(&mut h, TouchPhase::End, at);
+    settle(&mut h);
+    assert_eq!(h.b.dir, dir, "the tap that stopped the fling opened a folder");
+    touch(&mut h, TouchPhase::Start, at);
+    touch(&mut h, TouchPhase::End, at);
+    settle(&mut h);
+    assert_ne!(h.b.dir, dir, "a tap on a still listing didn't open the folder");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A finger dragging in the rename field moves its caret; it doesn't scroll the listing.
+#[test]
+fn a_drag_in_the_rename_field_does_not_scroll() {
+    let (dir, mut h) = long_folder("ui-rename-drag");
+    h.b.selected = 5;
+    h.b.start_rename();
+    h.frame(vec![]);
+    let field = h.b.rename_rect.expect("the rename field is drawn");
+    swipe(&mut h, field.center(), field.center() - Vec2::new(0.0, 120.0), 10);
+    settle(&mut h);
+    assert_eq!(h.b.scroll.pos, 0.0, "the drag in the field scrolled the listing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Home / End / Page Up / Page Down still move with Ctrl or Cmd held (Ctrl+End goes to the last
+/// item, as in other file managers); the arrows with Ctrl are left to shortcuts.
+#[test]
+fn ctrl_home_and_end_still_move() {
+    let (dir, mut h) = long_folder("ui-ctrl-keys");
+    h.b.selected = 3;
+    assert!(h.b.key(egui::Key::End, Modifiers::COMMAND));
+    assert_eq!(h.b.selected, h.b.entries.len() - 1);
+    assert!(h.b.key(egui::Key::Home, Modifiers::CTRL));
+    assert_eq!(h.b.selected, 0);
+    assert!(h.b.key(egui::Key::PageDown, Modifiers::COMMAND));
+    assert!(h.b.selected > 0);
+    assert!(!h.b.key(egui::Key::ArrowDown, Modifiers::CTRL));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Fling the listing down from the top; returns with the fling still going.
+fn fling(h: &mut Harness) {
+    let from = Pos2::new(200.0, 400.0);
+    swipe(h, from, from - Vec2::new(0.0, 200.0), 4);
+    h.frame(vec![]);
+    assert!(h.b.scroll.pan.flinging(), "no fling");
+}
+
+/// Going to another folder during a fling shows the new folder from the top: the fling stops.
+#[test]
+fn a_new_folder_during_a_fling_starts_at_the_top() {
+    let (dir, mut h) = long_folder("ui-fling-navigate");
+    for i in 0..40 {
+        std::fs::write(dir.join("Alpha").join(format!("f{i:02}")), "x").unwrap();
+    }
+    fling(&mut h);
+    h.b.navigate(dir.join("Alpha"));
+    settle(&mut h);
+    assert_eq!(h.b.scroll.pos, 0.0, "the fling scrolled the new folder");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A key moving the selection during a fling brings it into view, and the fling doesn't carry
+/// it off again.
+#[test]
+fn a_key_during_a_fling_keeps_the_selection_in_view() {
+    let (dir, mut h) = long_folder("ui-fling-key");
+    fling(&mut h);
+    assert!(h.b.key(egui::Key::Home, Modifiers::NONE));
+    settle(&mut h);
+    assert_eq!((h.b.selected, h.b.scroll.pos), (0, 0.0), "the fling carried the selection off screen");
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -21,6 +21,9 @@ pub const HOVER: Color32 = white_alpha(16);
 pub const HOVER_STRONG: Color32 = white_alpha(28);
 /// Thin separator lines.
 pub const HAIRLINE: Color32 = white_alpha(14);
+/// A segmented control's recessed track, and its selected segment's pill.
+pub const SEGMENT_TRACK: Color32 = Color32::from_black_alpha(55);
+pub const SEGMENT_ON: Color32 = white_alpha(34);
 
 /// The window's fill over the wallpaper: invisible, but not alpha 0. macOS passes clicks on
 /// fully transparent pixels of a see-through window to the window behind it, so the title

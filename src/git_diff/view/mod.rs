@@ -8,14 +8,13 @@
 
 use egui::epaint::{CornerRadius, Shadow};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontFamily, FontId, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
 
 use crate::render::FONT_REGULAR;
 use crate::ui::file_icons::paint_glyph;
 use crate::ui::glide::Glide;
 use crate::ui::theme::{HAIRLINE, Theme, white_alpha};
-use crate::ui::touch_pan::TouchPan;
-use crate::ui::widgets::pressed_in;
+use crate::ui::widgets::{PaneFrame, pressed_in};
 use crate::ui::{icons, paint};
 
 use crate::git_diff::git::status::{Change, Status};
@@ -54,11 +53,6 @@ pub(super) struct ViewState {
     pub line_height: f32,
     pub diff_view_height: f32,
     pub narrow: bool,
-    list_active: f64,
-    diff_active: f64,
-    /// Scrolling the file list, and the diff, with a finger.
-    list_pan: TouchPan,
-    diff_pan: TouchPan,
     /// Longest line of the diff on screen, in chars, keyed by the diff's address.
     widest: Option<(usize, usize)>,
     /// The diff's lines as drawn, kept between frames (see `diff::LineCache`).
@@ -76,10 +70,6 @@ impl ViewState {
             line_height: 20.0,
             diff_view_height: 400.0,
             narrow: false,
-            list_active: -10.0,
-            diff_active: -10.0,
-            list_pan: TouchPan::default(),
-            diff_pan: TouchPan::default(),
             widest: None,
             lines: diff::LineCache::default(),
         }
@@ -92,25 +82,16 @@ impl ViewState {
 
 /// Everything a frame's drawing shares.
 struct Frame<'a> {
-    ui: &'a Ui,
-    c: &'a Theme,
-    /// The pane is focused (selection is drawn in the accent color only then).
-    focused: bool,
+    base: PaneFrame<'a>,
+    /// The diff's font size.
     code: f32,
-    pane: u64,
-    /// Where interaction is allowed (the pane's visible content).
-    clip: Rect,
 }
 
-impl Frame<'_> {
-    fn id(&self, what: impl std::hash::Hash) -> Id {
-        Id::new(("git-diff", self.pane, what))
-    }
+impl<'a> std::ops::Deref for Frame<'a> {
+    type Target = PaneFrame<'a>;
 
-    /// A click target, cut to the visible area so off-screen rows never take clicks.
-    fn interact(&self, r: Rect, what: impl std::hash::Hash) -> Option<egui::Response> {
-        let r = r.intersect(self.clip);
-        r.is_positive().then(|| self.ui.interact(r, self.id(what), Sense::click()))
+    fn deref(&self) -> &PaneFrame<'a> {
+        &self.base
     }
 }
 
@@ -136,7 +117,8 @@ impl GitDiff {
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, pane: u64, focused: bool, corner: u8, c: &Theme, code_size: f32) {
         self.poll();
         let ctx = ui.ctx().clone();
-        let f = Frame { ui, c, focused, code: code_size, pane, clip: rect.intersect(painter.clip_rect()) };
+        let base = PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused };
+        let f = Frame { base, code: code_size };
         let painter = &painter.with_clip_rect(f.clip);
 
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TOOLBAR_H));
@@ -153,7 +135,7 @@ impl GitDiff {
                 return;
             }
             Some(Status::NotRepo) => {
-                message(painter, body, c, Glyph::Branch, "Not a Git Repository", &crate::terminal::tilde(&self.dir));
+                message(painter, body, c, Glyph::Branch, "Not a Git Repository", &crate::uri::tilde(&self.dir));
                 return;
             }
             Some(Status::NeedsLogin) => {

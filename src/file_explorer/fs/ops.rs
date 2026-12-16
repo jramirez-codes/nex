@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use crate::terminal::tilde;
+use crate::uri::tilde;
 
 use crate::file_explorer::Entry;
 use crate::file_explorer::fs::transfer::{Op, Progress};
@@ -231,8 +231,8 @@ pub(in crate::file_explorer) fn expand_location(text: &str, cwd: &Path) -> PathB
         home()
     } else if let Some(rest) = text.strip_prefix("~/") {
         home().join(rest)
-    } else if let Some(rest) = text.strip_prefix("file://") {
-        PathBuf::from(crate::uri::percent_decode(rest))
+    } else if let Some(path) = crate::uri::file_path(text) {
+        path
     } else {
         cwd.join(text)
     };

@@ -5,15 +5,10 @@
 
 use egui::{Pos2, Rect, Ui};
 
-use crate::ui::glide;
+use crate::ui::Fling;
 
 /// A finger moving further than this (in points) is a swipe, not a tap or a long press.
 pub const SLOP: f32 = 10.0;
-/// A fling starts above this speed and stops below [`FLING_STOP`] (points a second).
-const FLING_START: f32 = 300.0;
-const FLING_STOP: f32 = 5.0;
-/// How quickly a fling slows down (the same as the terminals' and the title-bar tabs').
-const FLING_DECAY: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Phase {
@@ -27,7 +22,7 @@ enum Phase {
     /// The finger went sideways (or a second one landed): not ours.
     Ignored,
     /// Scrolling on after the finger lifted.
-    Flinging,
+    Flinging(Fling),
 }
 
 /// One scrollable area's finger scrolling. Keep it between frames.
@@ -68,11 +63,8 @@ impl TouchPan {
         }
         match self.phase {
             Phase::Pending | Phase::Panning if !down => {
-                let fling = self.phase == Phase::Panning && glide::animations(ui.ctx()) && self.velocity.abs() > FLING_START;
-                self.phase = if fling { Phase::Flinging } else { Phase::Idle };
-                if fling {
-                    ui.ctx().request_repaint();
-                }
+                let fling = if self.phase == Phase::Panning { Fling::start(ui.ctx(), self.velocity) } else { None };
+                self.phase = fling.map_or(Phase::Idle, Phase::Flinging);
                 0.0
             }
             Phase::Pending => {
@@ -95,14 +87,9 @@ impl TouchPan {
                 self.phase = Phase::Idle;
                 0.0
             }
-            Phase::Flinging => {
-                let d = self.velocity * dt;
-                self.velocity *= (-dt * FLING_DECAY).exp();
-                if self.velocity.abs() < FLING_STOP {
-                    self.phase = Phase::Idle;
-                } else {
-                    ui.ctx().request_repaint();
-                }
+            Phase::Flinging(mut fling) => {
+                let d = fling.step(ui.ctx(), dt);
+                self.phase = if fling.done() { Phase::Idle } else { Phase::Flinging(fling) };
                 d
             }
             Phase::Idle | Phase::Ignored => 0.0,
@@ -125,9 +112,14 @@ impl TouchPan {
         }
     }
 
+    /// Whether it's scrolling on after a finger lifted (a press now stops it, and is no tap).
+    pub fn flinging(&self) -> bool {
+        matches!(self.phase, Phase::Flinging(_))
+    }
+
     /// Stop a fling (the content reached its end).
     pub fn stop(&mut self) {
-        if self.phase == Phase::Flinging {
+        if matches!(self.phase, Phase::Flinging(_)) {
             self.phase = Phase::Idle;
         }
     }

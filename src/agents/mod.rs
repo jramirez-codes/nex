@@ -37,6 +37,8 @@ use egui::{Key, Modifiers, Rect};
 
 use crate::agents::model::AgentKey;
 use crate::pane::PaneId;
+use crate::ui::nav::NavKey;
+use crate::ui::scroll::ScrollView;
 
 /// What the pane asks the app for (it can't move focus itself).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub struct AgentsPane {
     pub requests: Vec<Request>,
     /// Where the pane was opened from, for focus to return to when it closes.
     pub origin: Option<PaneId>,
-    scroll: f32,
+    scroll: ScrollView,
     /// What the arrow keys move through, as drawn last frame in reading order: each card,
     /// and an open team's helpers after it (content coordinates).
     targets: Vec<(AgentKey, Rect)>,
@@ -78,7 +80,7 @@ impl AgentsPane {
             selected: None,
             requests: Vec::new(),
             origin: None,
-            scroll: 0.0,
+            scroll: ScrollView::default(),
             targets: Vec::new(),
             expanded: HashMap::new(),
             team_of: HashMap::new(),
@@ -99,19 +101,30 @@ impl AgentsPane {
             return false;
         }
         let selected = self.selected.filter(|p| self.targets.iter().any(|(t, _)| t == p));
+        if let Some(nav) = NavKey::from(key, modifiers) {
+            match nav {
+                NavKey::Down => self.move_vertically(true),
+                NavKey::Up => self.move_vertically(false),
+                NavKey::Right => self.move_by(1),
+                NavKey::Left => self.move_by(-1),
+                NavKey::Home => self.move_by(isize::MIN),
+                NavKey::End => self.move_by(isize::MAX),
+                NavKey::Activate => {
+                    if let Some(pane) = selected {
+                        self.jump(pane);
+                    }
+                }
+                NavKey::PageUp | NavKey::PageDown | NavKey::Back => return false,
+            }
+            return true;
+        }
         match key {
-            Key::ArrowDown | Key::J => self.move_vertically(true),
-            Key::ArrowUp | Key::K => self.move_vertically(false),
-            Key::ArrowRight | Key::L => self.move_by(1),
-            Key::ArrowLeft | Key::H => self.move_by(-1),
-            Key::Home => self.move_by(isize::MIN),
-            Key::End => self.move_by(isize::MAX),
             Key::Space if selected.is_some_and(|p| self.team_of.contains_key(&p) && !matches!(p, AgentKey::Sub(_))) => {
                 if let Some(lead) = selected.and_then(|p| self.team_of.get(&p).copied()) {
                     self.toggle_team(lead);
                 }
             }
-            Key::Enter | Key::Space => {
+            Key::Space => {
                 if let Some(pane) = selected {
                     self.jump(pane);
                 }

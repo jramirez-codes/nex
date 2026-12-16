@@ -18,7 +18,8 @@ src/
 ├── cli.rs            command-line flags
 ├── config.rs         config parsing and reloading
 ├── pane.rs           what names a pane and where it goes (PaneId, PaneKind, Axis, Direction)
-├── uri.rs            file:// URIs: percent decoding, uri-lists, writing a path as a URI
+├── uri.rs            paths as text: file:// URIs (percent decoding, `file_path`, uri-lists,
+│                     writing a path as a URI) and `tilde` (a path with `~` for home)
 ├── jobs.rs           background jobs: `Job` (one at a time; a superseded one's result is
 │                     dropped) and `Jobs` (many at once), each repainting when done
 ├── session/          the saved window layout (session.json): its format, saving and loading,
@@ -65,7 +66,9 @@ src/
 │   │                     remote.rs: the same on an ssh host, as shell scripts run there;
 │   │                     backend.rs: FsBackend (Local / Remote), which picks between them
 │   ├── input/            clicks, touch gestures, drags, keys; renaming, location bar, zoom
-│   ├── view/             path bar, listing rows and tiles, action bar, Properties dialog
+│   ├── view/             mod.rs (the listing), path_bar.rs (Back / Forward / Up, breadcrumbs),
+│   │                     items.rs (rows and tiles), action_bar.rs (status, progress, delete
+│   │                     dialog), properties.rs (the Properties dialog)
 │   └── tests/            the folder fixture, unit tests and egui-driven UI tests
 ├── git_diff/         the Changes pane (Ctrl+G): read-only git diff viewer
 │   ├── mod.rs            state, background loading, keys
@@ -84,14 +87,18 @@ src/
 │                         text.rs (what cards say), card.rs (what a card shows, worked out
 │                         once per change of the list), layout.rs (where things go), paint.rs
 │                         (leaf painters), viewing.rs (the "Viewing" mark), reveal.rs
-│                         (press and hold to scroll cut-off lines), tests.rs
+│                         (press and hold to scroll cut-off lines), tests/ (one file per
+│                         view file, shared fixtures in tests/mod.rs)
 ├── remote/           ssh: nex's own connections, uploads, mic sharing (+ audio capture),
 │                     installing and watching nex-host; ssh/ is nex's own ssh client (russh):
 │                     host keys, the one-time password and device key, reconnecting;
 │                     transport.rs is the one way a script reaches a host, over `ssh` or
 │                     nex's own connection, for exec.rs (shell scripts for Files and Changes
 │                     panes opened from an ssh pane), host/ and mic/
-├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices
+├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices;
+│                     for the panes that draw their own content: scroll.rs (ScrollView: wheel,
+│                     finger, fling, scrollbar), nav.rs (NavKey), sheet.rs (glass dialogs),
+│                     PaneFrame and Segmented in widgets.rs, fling.rs (`ui::Fling`)
 └── platform/         everything OS-specific, behind one API (see platform/mod.rs)
     ├── mod.rs            the shared types and the per-OS switch
     ├── unix.rs           POSIX pieces shared by Linux and macOS
@@ -162,7 +169,9 @@ Outside the Rust code:
   that wants one kind uses the store's typed lookups (`panes.terminal(id)`, `panes.explorer_mut(id)`, …).
 - **`ui/` is stateless and shared.** Colors shared across the chrome belong in `ui/theme.rs`;
   easing curves, `smoothstep`, `Lerp` and `Tween` in `ui/glide.rs`; font size limits in
-  `config.rs`.
+  `config.rs`. A pane that draws its own list scrolls it with `ui::scroll::ScrollView`, reads
+  its keys through `ui::nav::NavKey` and shows dialogs with `ui::sheet`, so every pane scrolls,
+  flings and navigates alike.
 - **Background work never blocks a frame.** Git, file copies, ssh jobs and process polls run on
   threads and hand results back; the frame loop picks them up (`App::poll_background`). New
   background work goes through `jobs.rs`: `Job` for one at a time (starting another drops

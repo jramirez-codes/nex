@@ -135,7 +135,7 @@ fn stale_listing_is_reread_in_the_background() {
     b.selected = 3;
     b.toggle_mark(1);
     b.selected = 3;
-    b.scroll = 17.0;
+    b.scroll.set(17.0);
     std::fs::write(dir.join("Banana.md"), "b").unwrap();
     std::fs::remove_file(dir.join("Apple.md")).unwrap();
 
@@ -144,13 +144,13 @@ fn stale_listing_is_reread_in_the_background() {
     assert!(b.listing.running(), "nothing is being read");
     assert!(!b.loading());
     assert_eq!(names(&b), ["Alpha", "beta", "Apple.md", "zeta.txt"]);
-    assert_eq!((b.selected, b.scroll), (3, 17.0));
+    assert_eq!((b.selected, b.scroll.pos), (3, 17.0));
 
     settle(&mut b);
     assert_eq!(names(&b), ["Alpha", "beta", "Banana.md", "zeta.txt"]);
     assert_eq!(b.entries[b.selected].name, "zeta.txt");
     assert_eq!(b.marked, BTreeSet::from([dir.join("beta")]));
-    assert_eq!(b.scroll, 17.0);
+    assert_eq!(b.scroll.pos, 17.0);
     assert_eq!(b.error, None);
     std::fs::remove_dir_all(dir).unwrap();
 }

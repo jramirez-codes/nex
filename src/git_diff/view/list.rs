@@ -10,12 +10,12 @@ use crate::git_diff::{Column, Filter, GitDiff, Sel};
 use crate::ui::file_icons::{file_glyph, paint_glyph};
 use crate::ui::paint;
 use crate::ui::theme::{ACCENT, Theme, white_alpha};
-use crate::ui::widgets::{ScrollSpan, overlay_scrollbar};
+use crate::ui::widgets::PaneFrame;
 
 impl GitDiff {
     /// The sidebar: Staged and Changes sections, one row per file.
     pub(super) fn list(&mut self, f: &Frame, p: &Painter, area: Rect, snap: &Snapshot, corner_sw: u8, corner_se: u8) {
-        let c = f.c;
+        let c = f.theme;
         let ui = f.ui;
         let ctx = ui.ctx();
         p.rect_filled(area, CornerRadius { nw: 0, ne: 0, sw: corner_sw, se: corner_se }, Color32::from_black_alpha(34));
@@ -44,33 +44,9 @@ impl GitDiff {
             _ => None,
         });
 
-        if ui.rect_contains_pointer(area) && !ui.input(|i| i.modifiers.command) {
-            let d = ui.input(|i| i.smooth_scroll_delta.y);
-            if d != 0.0 {
-                self.list_scroll -= d;
-                self.view.list_active = ui.input(|i| i.time);
-            }
-        }
-        let d = self.view.list_pan.delta(ui, area);
-        if d != 0.0 {
-            self.list_scroll += d;
-            self.view.list_active = ui.input(|i| i.time);
-        }
-        if std::mem::take(&mut self.reveal)
-            && let Some(sy) = sel_y
-        {
-            if sy < self.list_scroll {
-                self.list_scroll = sy - LIST_PAD;
-            } else if sy + ROW_H > self.list_scroll + area.height() {
-                self.list_scroll = sy + ROW_H + LIST_PAD - area.height();
-            }
-        }
-        let clamped = self.list_scroll.clamp(0.0, (content_h - area.height()).max(0.0));
-        if clamped != self.list_scroll {
-            self.view.list_pan.stop();
-        }
-        self.list_scroll = clamped;
-        let top = area.top() - self.list_scroll;
+        let reveal = std::mem::take(&mut self.reveal).then_some(sel_y).flatten().map(|sy| sy - LIST_PAD..sy + ROW_H + LIST_PAD);
+        self.list_scroll.update(ui, area, content_h, reveal);
+        let top = area.top() - self.list_scroll.pos;
         let clip = p.with_clip_rect(area.intersect(f.clip));
 
         // The selection highlight, gliding from row to row.
@@ -90,7 +66,7 @@ impl GitDiff {
             if r.bottom() < area.top() || r.top() > area.bottom() {
                 continue;
             }
-            let hit = Frame { clip: area.intersect(f.clip), ..*f };
+            let hit = PaneFrame { clip: area.intersect(f.clip), ..**f };
             match row {
                 Row::Header(staged, count) => {
                     let resp = hit.interact(r, ("section", *staged));
@@ -136,16 +112,7 @@ impl GitDiff {
         if reveal {
             self.reveal_selected();
         }
-        if let Some(to) = overlay_scrollbar(
-            ui,
-            p,
-            area,
-            f.id("list-bar"),
-            ScrollSpan { offset: self.list_scroll, content: content_h, view: area.height() },
-            &mut self.view.list_active,
-        ) {
-            self.list_scroll = to;
-        }
+        self.list_scroll.scrollbar(ui, p, area, f.id("list-bar"), content_h);
     }
 }
 

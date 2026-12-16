@@ -46,8 +46,10 @@ use crate::config::View;
 use crate::jobs::{Job, Jobs};
 use crate::remote::RemoteError;
 use crate::remote::exec::{ExecError, Transport};
-use crate::terminal::tilde;
 use crate::ui::file_icons::file_glyph;
+use crate::ui::glide::Glide;
+use crate::ui::scroll::ScrollView;
+use crate::uri::tilde;
 
 use fs::backend::{Answer, FsBackend};
 use fs::ops::human_size;
@@ -145,6 +147,15 @@ impl Entry {
     }
 }
 
+/// How the last file operation (or another action) went, shown in the action bar for a while.
+#[derive(Clone)]
+pub(in crate::file_explorer) struct StatusLine {
+    pub text: String,
+    pub is_error: bool,
+    /// When it was reported.
+    pub at: Instant,
+}
+
 pub struct FileExplorer {
     pub dir: PathBuf,
     pub entries: Vec<Entry>,
@@ -155,12 +166,14 @@ pub struct FileExplorer {
     /// Touch-style selection mode: taps toggle items instead of opening them.
     pub selecting: bool,
     pub view: View,
+    /// The list | grid control's sliding pill.
+    segment: Glide,
     pub show_hidden: bool,
     pub error: Option<String>,
     /// The last press came from a touch screen: use larger hit targets. Panes made on a phone
     /// start with it set (see `App::explorer_at`), so they're touch-sized before any input.
     pub touch: bool,
-    scroll: f32,
+    scroll: ScrollView,
     /// Zoom level of this pane (1.0 = normal); see `input/zoom.rs`.
     zoom: f32,
     /// What to keep in place while zooming, applied on the next paint; see `input/zoom.rs`.
@@ -181,12 +194,15 @@ pub struct FileExplorer {
     /// Watching `dir` (the folder it was made for), so changes show up right away.
     watch: Option<(PathBuf, crate::platform::DirWatch)>,
     press: Option<Press>,
+    /// The latest press in the listing wasn't one on it (it landed on a menu or something else
+    /// drawn over the listing, or in the rename field): that finger doesn't scroll it.
+    press_refused: bool,
     /// Last known pointer position: a touch release also reports the pointer as gone, so the
     /// release frame needs this to know where a drop landed.
     last_pos: Option<Pos2>,
     last_click: Option<(usize, f64)>,
     jobs: Jobs<Result<Done, String>, Transfer>,
-    status: Option<(String, bool, Instant)>,
+    status: Option<StatusLine>,
     /// Items waiting for the user to confirm they should be permanently deleted.
     confirm_delete: Option<Vec<PathBuf>>,
     /// One of them is a folder (not a link to one), worked out when the dialog was asked for.
@@ -247,10 +263,11 @@ impl FileExplorer {
             marked: BTreeSet::new(),
             selecting: false,
             view: View::default(),
+            segment: Glide::new(0.2),
             show_hidden: false,
             error: None,
             touch: false,
-            scroll: 0.0,
+            scroll: ScrollView::default(),
             zoom: 1.0,
             zoom_anchor: None,
             reveal: false,
@@ -263,6 +280,7 @@ impl FileExplorer {
             repaint,
             watch: None,
             press: None,
+            press_refused: false,
             last_pos: None,
             last_click: None,
             jobs: Jobs::new(),
@@ -480,7 +498,7 @@ impl FileExplorer {
         self.marked.clear();
         self.selecting = false;
         self.selected = 0;
-        self.scroll = 0.0;
+        self.scroll.set(0.0);
         self.location = None;
         self.rename = None;
         self.find = None;
