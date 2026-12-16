@@ -2,7 +2,8 @@
 // about the center, bent towards the middle near the outline, blurred, with red bending more
 // than blue), the face's vibrance and tint, the luminous body (a white lift), the inner glow,
 // the top highlight, the soft band where the surface curves away, and the specular rim, dimmer
-// on the side away from the light. The output is premultiplied; the renderer blends it with
+// on the side away from the light. With edge_only, only the curved edge band is drawn, fading
+// out where it ends, so the glass can lie over content it leaves untouched. The output is premultiplied; the renderer blends it with
 // ONE, ONE_MINUS_SRC_ALPHA.
 //
 // The optics are ported from rust-glass's glass.wgsl and common.wgsl
@@ -143,6 +144,7 @@ void main() {
     float hl_h = u_params[4].w;
     float rim_far = u_params[5].x;
     float magnify = u_params[5].y;
+    float edge_only = u_params[5].z;
 
     vec2 center = u_shape0.xy;
     vec2 half_size = u_shape0.zw;
@@ -170,6 +172,14 @@ void main() {
     }
 
     float depth = max(-d, 0.0);
+
+    // Edge-only glass leaves the middle untouched, and fades out before it gets there, which
+    // hides the seam where the capture (half size on Mobile) meets the untouched pixels.
+    if (edge_only > 0.5 && depth >= depth_param) {
+        o_color = vec4(0.0);
+        return;
+    }
+    float edge_fade = edge_only > 0.5 ? 1.0 - smoothstep(depth_param * 0.55, depth_param, depth) : 1.0;
 
     // Lens. The shift is negative: the edge shows the backdrop from further inside.
     float shift = -refraction * bevel(depth / max(depth_param, 0.5));
@@ -237,7 +247,7 @@ void main() {
 
     // The glass stays as transparent as what is behind it, except where its layers add to it.
     float body_a = back_a + (1.0 - back_a) * max(max(ta, rim_a), max(body * op, max(h, g * 0.5)));
-    float a = cov * smoothstep(0.0, 0.25, op) * body_a;
+    float a = cov * smoothstep(0.0, 0.25, op) * body_a * edge_fade;
     vec4 glass = vec4(clamp(c, 0.0, 1.0) * a, a);
     o_color = glass + under * (1.0 - a);
 }
