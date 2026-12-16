@@ -220,6 +220,7 @@ impl App {
     fn draw_pane(&mut self, ui: &mut Ui, pane: &PaneView, theme: &Theme, blink_on: bool) -> bool {
         let Some(kind) = self.pane_kind(pane.id) else { return false };
         let blinks = self.draw_content(ui, kind, pane, theme, blink_on);
+        paint::pane_edge(&pane_painter(ui, pane), pane.card, PANE_RADIUS, glass_focus(pane));
         self.card_rects.push((pane.id, pane.target));
         blinks
     }
@@ -244,6 +245,7 @@ impl App {
             PaneView { id, card, target: slot, focused: false, focus: 1.0, multi: true, lifted: true, alpha: 1.0, on_top: true, scale_content: mini };
         let Some(kind) = self.pane_kind(id) else { return };
         self.draw_content(ui, kind, &pane, theme, blink_on);
+        paint::pane_edge(&pane_painter(ui, &pane), pane.card, PANE_RADIUS, glass_focus(&pane));
         // It takes no part in this tab's mouse hit-testing.
         self.term_rects.retain(|(p, _)| *p != id);
     }
@@ -535,6 +537,9 @@ fn paint_ghost(painter: &Painter, g: &Ghost, now: f64, theme: &Theme, header: Op
         s.translate(shift);
         s
     }));
+    if glass.is_some() {
+        paint::pane_edge(&p, card, PANE_RADIUS, 0.0);
+    }
 }
 
 /// "↑ 42" in the top-right corner while scrolled back.
