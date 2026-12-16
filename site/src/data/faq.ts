@@ -26,7 +26,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'How do I install nex on a Mac?',
-    a: 'Download nex-<version>-macos.dmg from the latest GitHub release, open it and drag nex.app to Applications. It is signed and notarized by Apple. There is also a tarball that installs nex.app plus the nex command (clear its download flag once with "xattr -dr com.apple.quarantine"), or you can build from source with the Xcode command line tools.',
+    a: 'Download nex-<version>-macos.dmg from the latest GitHub release, open it and drag nex.app to Applications. It is signed and notarized by Apple. A release without a DMG has nex-<version>-macos-app.zip instead: unzip it, drag nex.app to Applications and run "xattr -dr com.apple.quarantine /Applications/nex.app" once. There is also a tarball that installs nex.app plus the nex command (clear its download flag once with "xattr -dr com.apple.quarantine"), or you can build from source with the Xcode command line tools.',
   },
   {
     q: 'Is nex a tmux alternative?',
@@ -62,7 +62,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Is there a phone app?',
-    a: 'Yes. Every release includes nex-v<version>-android-arm64.apk: install it on the phone, or with adb install -r. The phone runs only nex\'s window and every pane works on your ssh host. You type your password once; the app then adds a key for the phone that expires after 30 days. Panes survive network drops, the keyboard button doubles as an arrow-key joystick a Ctrl key (double-tap) and Esc (spin it in a circle), swipe typing works, Files can download to the phone, holding the button talks to Claude Code\'s voice mode, and the Agents pane lists the agents on the server. An iPhone app is in beta with no download yet: build it with nex-ios/build-ipa.sh on a Mac with Xcode 15 or newer and an Apple Developer account.',
+    a: 'Yes. Every release includes nex-v<version>-android-arm64.apk: install it on the phone, or with adb install -r. The phone runs only nex\'s window and every pane works on your ssh host. You type your password once; the app then adds a key for the phone that expires after 30 days. Panes survive network drops, the keyboard button doubles as an arrow-key joystick, a Ctrl key (double-tap) and Esc (spin it in a circle), swipe typing works, Files can download to the phone, holding the button talks to Claude Code\'s voice mode, and the Agents pane lists the agents on the server. An iPhone app is in beta with no download yet: build it with nex-ios/build-ipa.sh on a Mac with Xcode 15 or newer and an Apple Developer account.',
   },
   {
     q: 'Does nex install anything on my servers?',

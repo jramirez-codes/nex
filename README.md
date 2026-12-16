@@ -159,8 +159,7 @@ nothing installed on the server; for [agents](#agents-on-ssh-hosts) nex puts a s
 | Click its header's mic button (`Ctrl/Cmd+Shift+M`) | Makes **your microphone the host's default mic** (experimental)               |
 
 Right-click a file in Files on the host (or open its Properties) and pick **Download** to save a
-copy in your Downloads folder, on desktops and Android (on the phone the menu item is
-**Download to phone**).
+copy in your Downloads folder, on desktops and Android.
 
 This is what makes a remote [Claude Code](https://claude.com/claude-code) (or any program
 that takes file paths) feel local: paste a screenshot into the pane and the remote program
@@ -447,7 +446,7 @@ your home server, and nothing else runs on the device.
   hides or shows the keyboard. Drag it as a joystick for the arrow keys (they repeat faster
   the further you push), spin it round in a full circle for Esc, double-tap it to arm Ctrl for the next key (double-tap, then `c`, is
   `^C`; with Ctrl armed, tap a link to open it in the phone's browser), and feel a light haptic tick on taps, arrows and Ctrl.
-- **Download to the phone.** Long-press a file in Files and pick **Download to phone**; it's
+- **Download to the phone.** Long-press a file in Files and pick **Download**; it's
   saved to the phone's Downloads (Android 11 or newer).
 - **Talk to Claude Code.** Hold the keyboard button to use Claude Code's voice mode: the
   phone's microphone is shared with the host while Space is held for you (see

@@ -21,8 +21,8 @@ const METHODS: Record<Platform, Method[]> = {
     {
       id: 'app',
       label: 'nex.app',
-      note: <>Open <code>nex-v*-macos.dmg</code> from the <a href={RELEASES}>latest release</a> and drag <code>nex.app</code> to Applications. It’s signed and notarized by Apple. Check the download first:</>,
-      lines: ['shasum -a 256 nex-v*-macos.dmg'],
+      note: <>Open <code>nex-v*-macos.dmg</code> from the <a href={RELEASES}>latest release</a> and drag <code>nex.app</code> to Applications; it’s signed and notarized by Apple. A release without a DMG has <code>nex-v*-macos-app.zip</code>: unzip it, drag <code>nex.app</code> to Applications and clear the download flag once:</>,
+      lines: ['xattr -dr com.apple.quarantine /Applications/nex.app'],
     },
     {
       id: 'tar',
