@@ -192,6 +192,9 @@ pub enum Typed {
     /// pasted into a terminal pane by uploading it to the pane's host (Android).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     Image(PastedImage),
+    /// The keyboard committed an image that couldn't be read: why, for a toast (Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    ImageFailed(String),
     /// Return, where the keyboard types it as text rather than a key event (iOS).
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     Enter,

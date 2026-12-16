@@ -65,7 +65,7 @@ impl App {
                     }
                 }
                 // Placeholder until the image upload lands (part 3).
-                platform::Typed::Image(_) => {}
+                platform::Typed::Image(_) | platform::Typed::ImageFailed(_) => {}
                 platform::Typed::Enter => self.key_to_pane(Key::Enter, Modifiers::NONE),
                 platform::Typed::Text { delete, text } => {
                     for _ in 0..delete {

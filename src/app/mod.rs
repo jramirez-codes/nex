@@ -298,7 +298,7 @@ impl eframe::App for App {
                 let text = match typed {
                     crate::platform::Typed::Paste(text) => text,
                     // The connect screen's fields take text only.
-                    crate::platform::Typed::Image(_) => continue,
+                    crate::platform::Typed::Image(_) | crate::platform::Typed::ImageFailed(_) => continue,
                     crate::platform::Typed::Enter => {
                         for pressed in [true, false] {
                             let modifiers = egui::Modifiers::NONE;
