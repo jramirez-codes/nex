@@ -58,6 +58,8 @@ pub fn woke() {
     };
     // No connections, no runtime to start (a desktop window that never connected itself).
     for c in clients {
+        // From here on, the check notices any channel that falls behind.
+        c.backlog.start_check();
         runtime().spawn(async move {
             let answered = tokio::time::timeout(WAKE_PING, c.handle.send_ping()).await;
             // A ping also "returns" when the session ended under it: check that too.
@@ -65,10 +67,11 @@ pub fn woke() {
             if answered {
                 return;
             }
-            // One busy with a download its reader lags behind can't answer: it's left to its
-            // keepalives, which end it if it's gone, instead of failing the download here.
-            if !c.handle.is_closed() && c.backed_up.load(Ordering::Relaxed) > 0 {
-                eprintln!("nex: a connection busy with a download didn't answer after the sleep; leaving it to its keepalives");
+            // One with a channel whose reader was far behind during the check couldn't answer
+            // (russh wasn't reading it): it's left to its keepalives, which end it if it's
+            // gone, instead of failing what it was busy with here.
+            if !c.handle.is_closed() && c.backlog.busy() {
+                eprintln!("nex: a busy connection didn't answer after the sleep; leaving it to its keepalives");
                 return;
             }
             eprintln!("nex: a connection didn't survive the sleep; reconnecting");
@@ -107,9 +110,42 @@ pub(super) struct Live {
     /// Found dead by [`woke`]: treated as closed, and its commands are ended.
     pub(super) dead: AtomicBool,
     pub(super) killed: tokio::sync::watch::Sender<bool>,
-    /// How many of its held channels (downloads) are waiting for their reader. While one is,
-    /// russh doesn't read the connection, so a ping goes unanswered however alive it is.
-    pub(super) backed_up: Arc<AtomicUsize>,
+    /// Its channels whose readers are far behind (see `channel.rs`).
+    pub(super) backlog: Arc<Backlog>,
+}
+
+/// A connection's channels whose readers are more than their budget behind. While one is,
+/// russh doesn't read the connection, so a ping goes unanswered however alive it is.
+#[derive(Default)]
+pub(super) struct Backlog {
+    /// How many are behind now.
+    now: AtomicUsize,
+    /// One was, at some point since the last check began.
+    since_check: AtomicBool,
+}
+
+impl Backlog {
+    /// A channel fell behind.
+    pub(super) fn waiting(&self) {
+        self.now.fetch_add(1, Ordering::Relaxed);
+        self.since_check.store(true, Ordering::Relaxed);
+    }
+
+    /// A channel that had fallen behind caught up (or ended).
+    pub(super) fn caught_up(&self) {
+        self.now.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// A wake check begins: only what happens from now on counts for it.
+    fn start_check(&self) {
+        self.since_check.store(false, Ordering::Relaxed);
+    }
+
+    /// A channel was behind at some point during the check, or still is: an unanswered ping
+    /// says nothing about the connection then.
+    fn busy(&self) -> bool {
+        self.since_check.load(Ordering::Relaxed) || self.now.load(Ordering::Relaxed) > 0
+    }
 }
 
 impl Live {
@@ -129,5 +165,31 @@ impl Drop for Live {
         }
         let handle = &self.handle;
         let _ = runtime().block_on(async { tokio::time::timeout(WAKE_PING, handle.disconnect(russh::Disconnect::ByApplication, "", "en")).await });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A channel that fell behind during the check, even one that caught up before it ended,
+    /// keeps the connection from being judged by its ping; one that fell behind before the
+    /// check began and caught up doesn't.
+    #[test]
+    fn a_backlog_during_the_check_counts_even_if_it_caught_up() {
+        let b = Backlog::default();
+        b.waiting();
+        b.caught_up();
+        b.start_check();
+        assert!(!b.busy(), "caught up before the check began");
+        b.waiting();
+        assert!(b.busy());
+        b.caught_up();
+        assert!(b.busy(), "behind during the check, though caught up by its end");
+        b.start_check();
+        assert!(!b.busy());
+        b.waiting();
+        b.start_check();
+        assert!(b.busy(), "still behind when the check began");
     }
 }

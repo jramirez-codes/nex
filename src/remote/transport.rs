@@ -9,10 +9,12 @@ use std::io::{Read, Write};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use crate::remote::exec::ExecError;
 use crate::remote::pump;
 use crate::remote::ssh::host::RemoteHost;
-use crate::remote::ssh::{Client, Exec, ExecCloser, Output, sh_command};
+use crate::remote::ssh::{self, Client, Exec, ExecCloser};
 use crate::remote::{RemoteError, SshTarget};
 use nex_host::util::Locked;
 
@@ -78,19 +80,17 @@ impl Transport {
 
     /// Start `script` under `sh` on the host, with a pipe for its input if `stdin`, and its
     /// stdout to read. `ssh`'s stderr is drained on a thread of its own, so it never blocks.
-    /// On nex's own connection its output is kept until it's read ([`Output::Kept`]).
+    /// On nex's own connection, the host has [`ssh::OPEN_TIMEOUT`] to start it.
     pub(super) fn spawn(&self, script: &str, stdin: bool) -> Result<Process, RemoteError> {
-        self.spawn_with(script, stdin, Output::Kept)
+        self.spawn_within(script, stdin, ssh::OPEN_TIMEOUT).map_err(|e| match e {
+            ExecError::Remote(e) => e,
+            e => RemoteError::Other(e.to_string()),
+        })
     }
 
-    /// [`Self::spawn`], for a script whose output is read as fast as it can be taken (a
-    /// download): on nex's own connection, a reader that falls behind holds the host back
-    /// ([`Output::Held`]). An `ssh`'s pipe always does.
-    pub(super) fn spawn_held(&self, script: &str) -> Result<Process, RemoteError> {
-        self.spawn_with(script, false, Output::Held)
-    }
-
-    fn spawn_with(&self, script: &str, stdin: bool, output: Output) -> Result<Process, RemoteError> {
+    /// [`Self::spawn`], giving the host `within` to start it on nex's own connection (an
+    /// `ssh` is started here, at once), and [`ExecError::Timeout`] if it doesn't.
+    pub(super) fn spawn_within(&self, script: &str, stdin: bool, within: Duration) -> Result<Process, ExecError> {
         match self {
             Transport::Ssh(target) => {
                 let mut child = target
@@ -103,14 +103,14 @@ impl Transport {
                 let input = child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>);
                 let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
                     let _ = child.kill();
-                    return Err(RemoteError::from("couldn't talk to ssh"));
+                    return Err(RemoteError::from("couldn't talk to ssh").into());
                 };
                 let stderr = match pump::drain("ssh stderr", stderr) {
                     Ok(stderr) => stderr,
                     Err(e) => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(RemoteError::Other(format!("reading ssh's errors: {e}")));
+                        return Err(RemoteError::Other(format!("reading ssh's errors: {e}")).into());
                     }
                 };
                 Ok(Process { stdin: input, stdout: Box::new(stdout), stderr: Some(stderr), running: Running::Ssh { child, target: target.clone() } })
@@ -119,7 +119,10 @@ impl Transport {
                 let client = connect(host)?;
                 // The command goes through the user's login shell: hand the script to `sh`
                 // whatever that is.
-                let exec = client.exec_with(&sh_command(script), output).map_err(|e| RemoteError::Other(e.to_string()))?;
+                let exec = client.exec_with(&ssh::sh_command(script), within).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::TimedOut => ExecError::Timeout,
+                    _ => RemoteError::Other(e.to_string()).into(),
+                })?;
                 // The connection stays up until the command is done with it.
                 Ok(Process::nex(exec, stdin, client))
             }

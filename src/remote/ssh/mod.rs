@@ -47,7 +47,7 @@ use nex_host::util::Locked;
 use russh::client;
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
 
-pub use channel::{Exec, ExecCloser, Output};
+pub use channel::{Exec, ExecCloser};
 // Named only by remote panes, which open on unix only.
 #[cfg_attr(not(unix), allow(unused_imports))]
 pub use channel::ExecWriter;
@@ -61,6 +61,8 @@ use wake::{Live, live, runtime};
 #[cfg_attr(not(unix), allow(unused_imports))]
 pub use wake::{wait_for_wake, wake_count, woke_within};
 
+/// Give up on a command the host doesn't start within this long ([`Client::exec`]).
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Give up on a host that doesn't answer (or finish logging in) within this long.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// Ping a quiet connection this often, and drop it after this many pings go unanswered:
@@ -173,12 +175,8 @@ impl Client {
             (Ok(Err(e)), _) => Err(ConnectError::Unreachable(e.to_string())),
             (Ok(Ok((_, false))), _) => Err(ConnectError::Denied),
             (Ok(Ok((handle, true))), _) => {
-                let conn = Arc::new(Live {
-                    handle,
-                    dead: AtomicBool::new(false),
-                    killed: tokio::sync::watch::Sender::new(false),
-                    backed_up: Arc::default(),
-                });
+                let conn =
+                    Arc::new(Live { handle, dead: AtomicBool::new(false), killed: tokio::sync::watch::Sender::new(false), backlog: Arc::default() });
                 let mut all = live().locked();
                 all.retain(|c| c.strong_count() > 0);
                 all.push(Arc::downgrade(&conn));
@@ -194,23 +192,30 @@ impl Client {
     }
 
     /// Run `command` (through the user's shell on the host), with its stdin and stdout as
-    /// plain `Write` and `Read`. Blocks until the host has started it. Its output is kept
-    /// until it's read ([`Output::Kept`]).
+    /// plain `Write` and `Read`. Blocks until the host has started it, at most
+    /// [`OPEN_TIMEOUT`].
     pub fn exec(&self, command: &str) -> io::Result<Exec> {
-        self.exec_with(command, Output::Kept)
+        self.exec_with(command, OPEN_TIMEOUT)
     }
 
-    /// [`Self::exec`], with its output waiting for its reader as `output` says.
-    pub fn exec_with(&self, command: &str, output: Output) -> io::Result<Exec> {
+    /// [`Self::exec`], giving up on the host after `within` with an error of kind
+    /// [`io::ErrorKind::TimedOut`]: opening a channel waits for russh to read the connection,
+    /// which a channel whose reader is far behind stops (see `channel.rs`).
+    pub fn exec_with(&self, command: &str, within: Duration) -> io::Result<Exec> {
         let command = command.to_string();
         let handle = &self.live.handle;
         let channel = runtime().block_on(async {
-            let channel = handle.channel_open_session().await?;
-            channel.exec(true, command).await?;
-            Ok::<_, russh::Error>(channel)
+            let opening = async {
+                let channel = handle.channel_open_session().await?;
+                channel.exec(true, command).await?;
+                Ok::<_, russh::Error>(channel)
+            };
+            tokio::time::timeout(within, opening).await
         });
-        let channel = channel.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e.to_string()))?;
-        Ok(Exec::start(channel, self.live.killed.subscribe(), output, self.live.backed_up.clone()))
+        let channel = channel
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the host didn't start the command in time"))?
+            .map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e.to_string()))?;
+        Ok(Exec::start(channel, self.live.killed.subscribe(), self.live.backlog.clone()))
     }
 
     /// Run `script` under `sh`, whatever the user's shell on the host is (see [`sh_command`]):

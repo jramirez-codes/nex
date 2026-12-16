@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crate::remote::RemoteError;
 use crate::remote::error::last_line;
 use crate::remote::pump;
+use crate::remote::ssh;
 use crate::remote::transport::Process;
 use nex_host::util::Locked;
 
@@ -93,8 +94,9 @@ struct Started {
 impl Transport {
     /// Run a quick `script` and wait for it (at most [`QUICK_TIMEOUT`]).
     pub fn run(&self, script: &str) -> Result<Output, ExecError> {
-        let started = self.start(script)?;
-        wait(started, Some(QUICK_TIMEOUT), None, &mut |_| {})
+        let began = Instant::now();
+        let started = self.start(script, QUICK_TIMEOUT)?;
+        wait(started, Some(QUICK_TIMEOUT.saturating_sub(began.elapsed())), None, &mut |_| {})
     }
 
     /// Run a long `script` (a copy, a delete) until it ends or `cancel` is set, when it's
@@ -103,7 +105,7 @@ impl Transport {
         // The script runs in the background of a shell that prints its pid first, so a
         // Cancel can end it (and everything it started) from a second connection.
         let wrapped = format!("printf '%s\\n' \"$$\"\ntrap 'trap - TERM; kill 0 2>/dev/null; exit 143' TERM\n( {script}\n) &\nwait $!\n");
-        let started = self.start(&wrapped)?;
+        let started = self.start(&wrapped, ssh::OPEN_TIMEOUT)?;
         let out = started.out.clone();
         let pid = || {
             let out = out.locked();
@@ -143,11 +145,12 @@ impl Transport {
     /// arrives instead of keeping it (a file being downloaded). Returns its exit status. A
     /// `sink` error stops the script and comes back as the error.
     pub fn stream(&self, script: &str, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
-        stream_process(self.spawn_held(script)?, cancel, sink)
+        stream_process(self.spawn_within(script, false, ssh::OPEN_TIMEOUT)?, cancel, sink)
     }
 
-    fn start(&self, script: &str) -> Result<Started, ExecError> {
-        follow(self.spawn(script, false)?)
+    /// Start `script`, giving the host `within` to start it (see [`Transport::spawn_within`]).
+    fn start(&self, script: &str, within: Duration) -> Result<Started, ExecError> {
+        follow(self.spawn_within(script, false, within)?)
     }
 }
 
@@ -207,8 +210,10 @@ fn follow(process: Process) -> Result<Started, ExecError> {
 }
 
 /// [`Transport::stream`] for a started script: its stdout is read on a thread of its own and
-/// handed over a chunk at a time (a few chunks ahead at most, so a slow `sink` slows the
-/// read rather than filling memory).
+/// handed over a chunk at a time, at most [`AHEAD`] chunks ahead of `sink`. That only keeps
+/// the thread from reading far ahead: past it, a slow `sink` leaves the output where it
+/// already waits (an `ssh`'s pipe, or the channel's own budget on nex's own connection, see
+/// `ssh/channel.rs`), which holds the host back.
 fn stream_process(process: Process, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
     let Process { stdout, stderr, running, .. } = process;
     let chunks = match pump::spawn_chunks("remote stream", stdout, AHEAD) {

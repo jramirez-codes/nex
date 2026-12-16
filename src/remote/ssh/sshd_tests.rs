@@ -294,15 +294,16 @@ fn read_all_within(mut reader: super::ExecReader, limit: Duration) -> usize {
     rx.recv_timeout(limit).expect("the output ended in time")
 }
 
-/// A held command whose output nobody reads is held back by the host (its writes wait)
-/// instead of being read into memory; once read, everything arrives.
+/// A command whose output nobody reads is held back by the host (its writes wait) once it's
+/// past the channel's budget, instead of being read into memory; once read, everything
+/// arrives.
 #[test]
 #[ignore = "runs a private sshd; see the module doc"]
-fn a_slow_reader_holds_the_command_back() {
+fn a_reader_past_the_budget_holds_the_command_back() {
     const SIZE: usize = 64 * 1024 * 1024;
     let (dir, sshd, client) = connected("slow", 2297);
     let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
-    let super::Exec { mut reader, .. } = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
     let marker = dir.join("home/sent");
     reader.read_exact(&mut [0u8]).unwrap();
     std::thread::sleep(Duration::from_secs(2));
@@ -315,13 +316,13 @@ fn a_slow_reader_holds_the_command_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A plain command's output is kept until it's read: a reader that falls behind (a terminal
-/// pane) never holds the host, or the connection's other channels, back.
+/// A reader that lags less than the channel's budget holds nothing back: the command runs
+/// to its end unread, and the connection's other channels work meanwhile.
 #[test]
 #[ignore = "runs a private sshd; see the module doc"]
-fn a_plain_command_s_output_is_kept() {
-    const SIZE: usize = 16 * 1024 * 1024;
-    let (dir, sshd, client) = connected("kept", 2296);
+fn a_reader_within_the_budget_holds_nothing_back() {
+    const SIZE: usize = 8 * 1024 * 1024;
+    let (dir, sshd, client) = connected("within", 2296);
     let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
     let super::Exec { reader, .. } = client.exec_sh(&script).unwrap();
     let marker = dir.join("home/sent");
@@ -330,25 +331,51 @@ fn a_plain_command_s_output_is_kept() {
         assert!(Instant::now() < deadline, "the command ran to its end without a reader");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Another channel works meanwhile.
+    // Another channel works meanwhile, quickly.
+    let asked = Instant::now();
     assert_eq!(client.run_sh("echo hi", b"").unwrap(), (0, b"hi\n".to_vec()));
+    assert!(asked.elapsed() < Duration::from_secs(2), "answered at once");
     assert_eq!(read_all_within(reader, Duration::from_secs(30)), SIZE);
     drop(client);
     drop(sshd);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Input sent while a held command's output is backed up (more than the host's window, so
+/// Opening a channel while another is far past its budget (so russh isn't reading the
+/// connection) gives up at its deadline instead of hanging, and works again once the reader
+/// catches up.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn opening_a_channel_gives_up_at_its_deadline() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("open-deadline", 2292);
+    let script = format!("head -c {SIZE} /dev/zero");
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
+    reader.read_exact(&mut [0u8]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = Instant::now();
+    let opened = client.exec_with("true", Duration::from_millis(500));
+    assert_eq!(opened.err().map(|e| e.kind()), Some(std::io::ErrorKind::TimedOut));
+    assert!(asked.elapsed() < Duration::from_secs(3), "gave up at its deadline");
+
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), SIZE);
+    assert_eq!(client.run_sh("echo hi", b"").unwrap(), (0, b"hi\n".to_vec()));
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Input sent while a command's output is backed up past its budget (more than the host's window, so
 /// it waits for the window to open) gets there once the output is read: sending it never
 /// stops the output from being delivered.
 #[test]
 #[ignore = "runs a private sshd; see the module doc"]
 fn input_gets_through_while_output_is_backed_up() {
-    const OUT: usize = 32 * 1024 * 1024;
+    const OUT: usize = 64 * 1024 * 1024;
     const IN: usize = 8 * 1024 * 1024;
     let (dir, sshd, client) = connected("input", 2295);
     let script = format!(r#"head -c {OUT} /dev/zero & cat >"$HOME/got"; wait"#);
-    let super::Exec { mut reader, mut writer, .. } = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
+    let super::Exec { mut reader, mut writer, .. } = client.exec_sh(&script).unwrap();
     reader.read_exact(&mut [0u8]).unwrap();
     // The output backs up while this goes in.
     std::thread::sleep(Duration::from_millis(500));
@@ -363,19 +390,19 @@ fn input_gets_through_while_output_is_backed_up() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Closing a held command whose output is backed up never freezes the connection, even
+/// Closing a command whose output is backed up past its budget never freezes the connection, even
 /// while russh's queue of things to send is full (another command's input waiting on it):
 /// the closer lets go of the output before it signals.
 #[test]
 #[ignore = "runs a private sshd; see the module doc"]
 fn closing_a_backed_up_command_leaves_the_connection_working() {
-    const OUT: usize = 32 * 1024 * 1024;
+    const OUT: usize = 64 * 1024 * 1024;
     let (dir, sshd, client) = connected("close-backed-up", 2294);
     // Opened first: opening a channel takes russh's loop, which the backed-up output stops.
     let other = client.exec_sh("cat >/dev/null").unwrap();
     let script = format!("head -c {OUT} /dev/zero; sleep 60");
-    let held = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
-    let super::Exec { mut reader, closer, .. } = held;
+    let backed_up = client.exec_sh(&script).unwrap();
+    let super::Exec { mut reader, closer, .. } = backed_up;
     reader.read_exact(&mut [0u8]).unwrap();
     // The output backs up, and russh stops reading the connection.
     std::thread::sleep(Duration::from_millis(500));
@@ -401,15 +428,15 @@ fn closing_a_backed_up_command_leaves_the_connection_working() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A wake while a held download is backed up leaves the connection alone: it can't answer
-/// the check (russh isn't reading it), but it isn't gone, and the download goes on.
+/// A wake while a command is backed up past its budget leaves the connection alone: it can't answer
+/// the check (russh isn't reading it), but it isn't gone, and the command goes on.
 #[test]
 #[ignore = "runs a private sshd; see the module doc"]
-fn a_wake_leaves_a_backed_up_download_alone() {
+fn a_wake_leaves_a_backed_up_connection_alone() {
     const SIZE: usize = 64 * 1024 * 1024;
     let (dir, sshd, client) = connected("wake-backed-up", 2293);
     let script = format!("head -c {SIZE} /dev/zero");
-    let super::Exec { mut reader, .. } = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
     reader.read_exact(&mut [0u8]).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let before = super::wake_count();
