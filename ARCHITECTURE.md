@@ -64,7 +64,9 @@ src/
 │   │                     remote.rs: the same on an ssh host, as shell scripts run there;
 │   │                     backend.rs: FsBackend (Local / Remote), which picks between them
 │   ├── input/            clicks, touch gestures, drags, keys; renaming, location bar, zoom
-│   ├── view/             path bar, listing rows and tiles, action bar, Properties dialog
+│   ├── view/             mod.rs (the listing), path_bar.rs (Back / Forward / Up, breadcrumbs),
+│   │                     items.rs (rows and tiles), action_bar.rs (status, progress, delete
+│   │                     dialog), properties.rs (the Properties dialog)
 │   └── tests/            the folder fixture, unit tests and egui-driven UI tests
 ├── git_diff/         the Changes pane (Ctrl+G): read-only git diff viewer
 │   ├── mod.rs            state, background loading, keys
@@ -83,7 +85,8 @@ src/
 │                         text.rs (what cards say), card.rs (what a card shows, worked out
 │                         once per change of the list), layout.rs (where things go), paint.rs
 │                         (leaf painters), viewing.rs (the "Viewing" mark), reveal.rs
-│                         (press and hold to scroll cut-off lines), tests.rs
+│                         (press and hold to scroll cut-off lines), tests/ (one file per
+│                         view file, shared fixtures in tests/mod.rs)
 ├── remote/           ssh: nex's own connections, uploads, mic sharing (+ audio capture),
 │                     installing and watching nex-host; ssh/ is nex's own ssh client (russh):
 │                     host keys, the one-time password and device key, reconnecting;
