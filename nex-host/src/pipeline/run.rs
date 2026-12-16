@@ -411,12 +411,22 @@ impl Drop for Inbox {
 
 /// Put `m`, taken by the inbox but never handled, back in the run's mailbox, from its
 /// sender, as it was (whole body, its `reply_to`). A pipeline's mail isn't typed in, so it
-/// waits there for the next `recv`.
+/// waits there for the next `recv`. One of a kind or verdict this version doesn't know is
+/// dropped: sent on, it would go as `unknown`, a word no daemon takes (see [`repostable`]).
 fn repost(me: Option<&str>, m: Message) {
+    if !repostable(&m) {
+        return;
+    }
     let body = message_body(&m.more, m.payload.body.clone());
     let to = me.unwrap_or(nex_host::proto::USER).to_string();
     let payload = Payload { body, ..m.payload };
     let _ = client::send(Some(m.from), to, m.kind, payload);
+}
+
+/// Whether `m` can be sent again as it came: not when its kind or verdict is one this version
+/// read as `Unknown` (the run ignores those anyway).
+fn repostable(m: &Message) -> bool {
+    m.kind != MessageKind::Unknown && m.payload.verdict != Some(Verdict::Unknown)
 }
 
 /// The name agent `id` goes by.
@@ -467,6 +477,18 @@ mod tests {
             nex_host::proto::pipeline_title(&stage_counts(&p, 2), "✓ build [approved] (PR 7): done"),
             "stage 3 of 3: review — ✓ build [approved] (PR 7): done"
         );
+    }
+
+    #[test]
+    fn messages_of_unknown_words_are_not_reposted() {
+        let m = |kind: &str, verdict: &str| {
+            let line = format!(r#"{{"id":"m1","from":"a","from_name":"a","to":"b","to_name":"b","kind":"{kind}","body":"x"{verdict},"sent":0}}"#);
+            serde_json::from_str::<Message>(&line).unwrap()
+        };
+        assert!(repostable(&m("done", r#","verdict":"approved""#)));
+        assert!(repostable(&m("note", "")));
+        assert!(!repostable(&m("handoff", "")), "a kind this version doesn't know");
+        assert!(!repostable(&m("done", r#","verdict":"maybe""#)), "a verdict this version doesn't know");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nex_host::paths;
-use nex_host::proto::{self, Request, Response, USER};
+use nex_host::proto::{self, MessageKind, Payload, Request, Response, USER, Verdict};
 
 use crate::daemon::agent::{self, Agent, Spec};
 use crate::daemon::broker::{self, Filter};
@@ -56,6 +56,9 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
     let starts = matches!(request, Request::Launch { .. } | Request::Spawn { .. });
     if starts && state.retiring() {
         return Response::error(proto::RESTARTING);
+    }
+    if let Some(word) = unknown_word(&request) {
+        return Response::error(format!("{}: unknown {word}", proto::BAD_REQUEST));
     }
     match request {
         Request::Version => Response::ok().with_text(own_version()),
@@ -133,6 +136,18 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
         Request::Attach { .. } => Response::error(format!("{}: attach is a stream", proto::BAD_REQUEST)),
+    }
+}
+
+/// What in `request` is a word this daemon doesn't know: a message kind or verdict a newer
+/// client added (read as `Unknown`). Such a request is a bad request, as it was before
+/// `Unknown` existed, so the newer client hears it isn't understood rather than having its
+/// message delivered as `unknown`.
+fn unknown_word(request: &Request) -> Option<&'static str> {
+    match request {
+        Request::Send { kind: MessageKind::Unknown, .. } | Request::Recv { kind: Some(MessageKind::Unknown), .. } => Some("message kind"),
+        Request::Send { payload: Payload { verdict: Some(Verdict::Unknown), .. }, .. } => Some("verdict"),
+        _ => None,
     }
 }
 
@@ -218,7 +233,7 @@ fn watch(state: &State, stream: &mut UnixStream) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::daemon::testing::{WAIT, kill_all, start, start_kind, state, wait_for};
-    use nex_host::proto::{Failure, MessageKind, Payload};
+    use nex_host::proto::Failure;
 
     fn recv(me: &str) -> Request {
         Request::Recv { me: Some(me.into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10) }
@@ -303,6 +318,23 @@ mod tests {
         assert!(sent.id.as_deref().is_some_and(|id| id.starts_with('m')));
         assert_eq!(sent.text, None);
         assert_eq!(got.messages.and_then(|m| m.into_iter().next()).map(|m| m.id), sent.id);
+    }
+
+    #[test]
+    fn a_kind_or_verdict_this_daemon_doesnt_know_is_a_bad_request() {
+        let state = state();
+        start_kind(&state, "p1", "pipeline", &["sleep", "30"], None, proto::PIPELINE_KIND);
+        let line = |l: &str| answer(&state, serde_json::from_str(l).unwrap());
+        let kind = line(r#"{"op":"send","to":"p1","kind":"handoff","body":"x"}"#);
+        let verdict = line(r#"{"op":"send","to":"p1","kind":"done","body":"x","verdict":"maybe"}"#);
+        let taken = line(r#"{"op":"recv","me":"p1","kind":"handoff","timeout_ms":10}"#);
+        let nothing = answer(&state, recv("p1"));
+        kill_all(&state);
+        assert_eq!(kind.error.as_deref(), Some("bad request: unknown message kind"));
+        assert_eq!(verdict.error.as_deref(), Some("bad request: unknown verdict"));
+        assert_eq!(taken.error.as_deref(), Some("bad request: unknown message kind"));
+        assert_eq!(kind.failure(), Some(Failure::BadRequest));
+        assert_eq!(nothing.error.as_deref(), Some(proto::TIMED_OUT), "nothing was delivered");
     }
 
     #[test]

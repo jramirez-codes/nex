@@ -44,7 +44,10 @@
 //! - A sleeping session is sent as `idle` plus a `sleeping` flag, so older clients show it
 //!   idle (`session.rs`, [`Session`]'s `Serialize` and `Deserialize`).
 //! - A message kind or verdict this version doesn't know reads as `Unknown` (`message.rs`,
-//!   [`MessageKind`] and [`Verdict`]).
+//!   [`MessageKind`] and [`Verdict`]). `Unknown` is never sent: the daemon answers a `send`
+//!   or `recv` carrying one with `bad request: unknown …`, as daemons did before it existed
+//!   (`daemon/serve.rs`), and a pipeline drops such a message rather than repost it
+//!   (`pipeline/run.rs`).
 //! - A daemon that can't read a request answers `bad request: …` ([`BAD_REQUEST`],
 //!   `daemon/serve.rs`). A client that gets it for `version` takes the daemon for an older
 //!   one (`client::Daemon::judge`, through [`Failure::BadRequest`]).

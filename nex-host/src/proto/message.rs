@@ -49,8 +49,10 @@ pub enum MessageKind {
     Done,
     /// For the recipient to take into account; no answer expected.
     Note,
-    /// A kind a newer nex-host added that this one doesn't know: read as a note, so a newer
-    /// daemon can't break an older `nex-host recv` or pipeline. Never sent.
+    /// A kind a newer nex-host added that this one doesn't know, so a newer daemon can't
+    /// break an older `nex-host recv` or pipeline. Never sent: the daemon answers a `send`
+    /// or `recv` with it as a bad request (`daemon/serve.rs`), and a pipeline doesn't pass
+    /// such a message on (`pipeline/run.rs`, `repost`).
     #[serde(other)]
     Unknown,
 }
@@ -81,7 +83,8 @@ pub enum Verdict {
     Approved,
     Changes,
     Failed,
-    /// A verdict a newer nex-host added that this one doesn't know. Never sent.
+    /// A verdict a newer nex-host added that this one doesn't know. Never sent, as with
+    /// [`MessageKind::Unknown`].
     #[serde(other)]
     Unknown,
 }
