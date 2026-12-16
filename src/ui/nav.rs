@@ -3,8 +3,6 @@
 //! Escape. With Ctrl, Alt or Cmd held a key is a shortcut, never navigation; Shift is allowed
 //! (Shift+Down still moves down).
 
-#![allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
-
 use egui::{Key, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

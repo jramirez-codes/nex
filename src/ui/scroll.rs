@@ -10,8 +10,6 @@
 //! self.scroll.scrollbar(ui, painter, area, id, content_h);
 //! ```
 
-#![allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
-
 use std::ops::Range;
 
 use egui::{Id, Painter, Rect, Ui};

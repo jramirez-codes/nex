@@ -1,8 +1,6 @@
 //! A dialog on a glass sheet: a modal card over the window, its frame's fill tinting the
 //! frosted glass behind it. The alerts, and the explorer's delete and Properties dialogs.
 
-#![allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
-
 use egui::{Color32, Id, ModalResponse, Ui};
 use egui_glass::Material;
 

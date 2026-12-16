@@ -185,7 +185,6 @@ pub fn overlay_scrollbar(ui: &Ui, painter: &Painter, track: Rect, id: Id, span: 
 /// What a pane's drawing shares each frame, for panes that draw their own content (Agents,
 /// Changes): where it may take input, and ids unique to the pane. A pane's own frame struct
 /// holds one and derefs to it.
-#[allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
 #[derive(Clone, Copy)]
 pub struct PaneFrame<'a> {
     pub ui: &'a Ui,
@@ -198,7 +197,6 @@ pub struct PaneFrame<'a> {
     pub focused: bool,
 }
 
-#[allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
 impl PaneFrame<'_> {
     /// An id for `what`, unique to this pane.
     pub fn id(&self, what: impl std::hash::Hash) -> Id {
@@ -213,7 +211,6 @@ impl PaneFrame<'_> {
 }
 
 /// What a segment of a [`Segmented`] control shows.
-#[allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
 pub enum SegmentFace<'a> {
     Text(String),
     /// An icon, drawn `icon_size` points square in the segment's middle.
@@ -230,7 +227,6 @@ pub enum SegmentFace<'a> {
 ///     .text("Staged 3", 70.0)
 ///     .show(ui, painter, track, on, &mut self.view.segment, theme);
 /// ```
-#[allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
 pub struct Segmented<'a> {
     id: Id,
     segments: Vec<(SegmentFace<'a>, f32, Option<String>)>,
@@ -238,7 +234,6 @@ pub struct Segmented<'a> {
     icon_size: f32,
 }
 
-#[allow(dead_code)] // TEMP(run U): until the panes use it; removed when the parts are merged.
 impl<'a> Segmented<'a> {
     pub fn new(id: Id) -> Self {
         Segmented { id, segments: Vec::new(), font: FontId::proportional(12.0), icon_size: 12.0 }
