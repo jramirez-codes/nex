@@ -10,10 +10,22 @@ use russh::client;
 
 use super::wake::runtime;
 
-/// How many chunks of a command's output may wait for its reader; past that the task stops
-/// reading the channel, so the host is held back (russh stops reading the connection, and the
-/// server's window and TCP stop it sending) instead of output piling up in memory.
+/// How many chunks of a [`Output::Held`] command's output may wait for its reader.
 const OUTPUT_AHEAD: usize = 16;
+
+/// How a command's output waits for its reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// Kept until it's read, however much there is: a reader that falls behind never holds
+    /// anything else back (a terminal pane, which may print faster than it's drawn).
+    Kept,
+    /// At most [`OUTPUT_AHEAD`] chunks ahead of its reader; past that the channel isn't read,
+    /// so the host is held back instead of output piling up in memory (a download). russh
+    /// reads every channel of a connection in one loop, so while such a reader lags, the
+    /// connection's other channels wait too: only for a reader that keeps up, such as one
+    /// writing to a file.
+    Held,
+}
 
 /// A command running on the host: what it prints ([`ExecReader`]), what it reads
 /// ([`ExecWriter`]; dropping it ends its input), its exit status once it has ended, and a way
@@ -41,18 +53,37 @@ impl ExecCloser {
 }
 
 impl Exec {
-    /// Start the task that moves the channel's data to `reader` and `writer`'s data to it,
-    /// until the channel closes, `killed` says the connection is dead, or the closer is used.
-    pub(super) fn start(channel: russh::Channel<client::Msg>, mut killed: tokio::sync::watch::Receiver<bool>) -> Exec {
-        let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_AHEAD);
+    /// Start the tasks that move the channel's data to `reader` (as `output` says) and
+    /// `writer`'s data to it, until the channel closes, `killed` says the connection is dead,
+    /// or the closer is used.
+    pub(super) fn start(channel: russh::Channel<client::Msg>, mut killed: tokio::sync::watch::Receiver<bool>, output: Output) -> Exec {
+        let ahead = match output {
+            Output::Kept => tokio::sync::Semaphore::MAX_PERMITS,
+            Output::Held => OUTPUT_AHEAD,
+        };
+        let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(ahead);
         let (in_tx, mut in_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let status = Arc::new(Mutex::new(None));
         let exit = status.clone();
         let (mut read, write) = channel.split();
+        let write = Arc::new(write);
         let close = Arc::new(tokio::sync::Notify::new());
         let closing = close.clone();
+        // Input goes on a task of its own: sending it can wait for the host to open its window,
+        // which takes russh reading the connection, which may be waiting for the output task
+        // below to take this channel's output.
+        let input = {
+            let write = write.clone();
+            runtime().spawn(async move {
+                while let Some(bytes) = in_rx.recv().await {
+                    if write.data_bytes(bytes).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = write.eof().await;
+            })
+        };
         runtime().spawn(async move {
-            let mut input_open = true;
             // Ends only when the connection is found dead (not when the client is dropped).
             let dead = async move {
                 if killed.wait_for(|dead| *dead).await.is_err() {
@@ -87,19 +118,9 @@ impl Exec {
                         Some(ChannelMsg::Close) | None => break,
                         Some(_) => {}
                     },
-                    data = in_rx.recv(), if input_open => match data {
-                        Some(bytes) => {
-                            if write.data_bytes(bytes).await.is_err() {
-                                break;
-                            }
-                        }
-                        None => {
-                            input_open = false;
-                            let _ = write.eof().await;
-                        }
-                    },
                 }
             }
+            input.abort();
             // Dropping `out_tx` ends the reader.
         });
         Exec { reader: ExecReader { rx: out_rx, pending: Vec::new(), at: 0 }, writer: ExecWriter { tx: in_tx }, status, closer: ExecCloser { close } }

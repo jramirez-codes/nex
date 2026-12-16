@@ -305,7 +305,8 @@ impl Worker {
         let mut session = self.spawn(&pipewire_script())?;
         let started = Instant::now();
         let stdout = session.stdout.take().expect("spawn checks stdout");
-        let lines = pump::spawn_lines("mic pipewire", stdout);
+        // Dropping `session` (on this error) ends the script.
+        let lines = pump::spawn_lines("mic pipewire", stdout).map_err(|e| RemoteError::Other(format!("couldn't read the host's answers: {e}")))?;
         let fallback = "the host stopped sharing the microphone";
         let mut links = Links::default();
         let mut live = false;

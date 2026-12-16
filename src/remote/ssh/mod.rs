@@ -47,13 +47,19 @@ use nex_host::util::Locked;
 use russh::client;
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
 
-pub use channel::{Exec, ExecCloser, ExecWriter};
+pub use channel::{Exec, ExecCloser, Output};
+// Named only by remote panes, which open on unix only.
+#[cfg_attr(not(unix), allow(unused_imports))]
+pub use channel::ExecWriter;
 // Nothing names it: it's reached as `Exec`'s `reader` field.
 #[allow(unused_imports)]
 pub use channel::ExecReader;
 use connect::{Checker, KeyCheck, open_tcp};
+pub use wake::woke;
 use wake::{Live, live, runtime};
-pub use wake::{wait_for_wake, wake_count, woke, woke_within};
+// Remote panes (their only users) open on unix only.
+#[cfg_attr(not(unix), allow(unused_imports))]
+pub use wake::{wait_for_wake, wake_count, woke_within};
 
 /// Give up on a host that doesn't answer (or finish logging in) within this long.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -183,8 +189,14 @@ impl Client {
     }
 
     /// Run `command` (through the user's shell on the host), with its stdin and stdout as
-    /// plain `Write` and `Read`. Blocks until the host has started it.
+    /// plain `Write` and `Read`. Blocks until the host has started it. Its output is kept
+    /// until it's read ([`Output::Kept`]).
     pub fn exec(&self, command: &str) -> io::Result<Exec> {
+        self.exec_with(command, Output::Kept)
+    }
+
+    /// [`Self::exec`], with its output waiting for its reader as `output` says.
+    pub fn exec_with(&self, command: &str, output: Output) -> io::Result<Exec> {
         let command = command.to_string();
         let handle = &self.live.handle;
         let channel = runtime().block_on(async {
@@ -193,7 +205,7 @@ impl Client {
             Ok::<_, russh::Error>(channel)
         });
         let channel = channel.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e.to_string()))?;
-        Ok(Exec::start(channel, self.live.killed.subscribe()))
+        Ok(Exec::start(channel, self.live.killed.subscribe(), output))
     }
 
     /// Run `script` under `sh`, whatever the user's shell on the host is (see [`sh_command`]):

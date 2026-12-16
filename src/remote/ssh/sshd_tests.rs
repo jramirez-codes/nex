@@ -264,37 +264,100 @@ fn the_closer_ends_a_command_blocked_on_a_fifo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A command whose output nobody reads is held back by the host (its writes wait) instead of
-/// being read into memory; once read, everything arrives.
-#[test]
-#[ignore = "runs a private sshd; see the module doc"]
-fn a_slow_reader_holds_the_command_back() {
-    const SIZE: usize = 64 * 1024 * 1024;
-    let dir = std::env::temp_dir().join(format!("nex-ssh-slow-test-{}", std::process::id()));
+/// A private sshd on `port` and a client logged in to it with a fresh key, for `test`: its
+/// folder (the login's `HOME` is `home/` in it), the sshd, and the client.
+fn connected(test: &str, port: u16) -> (PathBuf, Sshd, Client) {
+    let dir = std::env::temp_dir().join(format!("nex-ssh-{test}-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: this test runs alone (`--test-threads=1`), before any thread reads these.
+    // SAFETY: these tests run alone (`--test-threads=1`), before any thread reads these.
     unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.join("config")) };
-    let sshd = Sshd::start(&dir, 2297);
-    let key = device::new_key("slow-test").unwrap();
-    sshd.authorize(&device::authorized_line(&key, "slow-test", None).unwrap());
+    let sshd = Sshd::start(&dir, port);
+    let key = device::new_key(test).unwrap();
+    sshd.authorize(&device::authorized_line(&key, test, None).unwrap());
     let server = Server { host: "127.0.0.1".into(), port: sshd.port, user: user() };
     let fingerprint = match Client::connect(&server, Login::Key(&key), None) {
         Err(ConnectError::UnknownHost { fingerprint }) => fingerprint,
         other => panic!("expected UnknownHost, got {:?}", other.err()),
     };
     let client = Client::connect(&server, Login::Key(&key), Some(&fingerprint)).expect("key login");
+    (dir, sshd, client)
+}
 
+/// Read `reader` to its end on a thread of its own, giving up after `limit`: how many bytes.
+fn read_all_within(mut reader: super::ExecReader, limit: Duration) -> usize {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+        let _ = tx.send(rest.len());
+    });
+    rx.recv_timeout(limit).expect("the output ended in time")
+}
+
+/// A held command whose output nobody reads is held back by the host (its writes wait)
+/// instead of being read into memory; once read, everything arrives.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_slow_reader_holds_the_command_back() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("slow", 2297);
     let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
-    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
+    let super::Exec { mut reader, .. } = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
     let marker = dir.join("home/sent");
     reader.read_exact(&mut [0u8]).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert!(!marker.exists(), "the host was held back while nobody read");
 
-    let mut rest = Vec::new();
-    reader.read_to_end(&mut rest).unwrap();
-    assert_eq!(1 + rest.len(), SIZE);
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), SIZE);
     assert!(marker.exists(), "the command ran to its end");
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A plain command's output is kept until it's read: a reader that falls behind (a terminal
+/// pane) never holds the host, or the connection's other channels, back.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_plain_command_s_output_is_kept() {
+    const SIZE: usize = 16 * 1024 * 1024;
+    let (dir, sshd, client) = connected("kept", 2296);
+    let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
+    let super::Exec { reader, .. } = client.exec_sh(&script).unwrap();
+    let marker = dir.join("home/sent");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "the command ran to its end without a reader");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Another channel works meanwhile.
+    assert_eq!(client.run_sh("echo hi", b"").unwrap(), (0, b"hi\n".to_vec()));
+    assert_eq!(read_all_within(reader, Duration::from_secs(30)), SIZE);
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Input sent while a held command's output is backed up (more than the host's window, so
+/// it waits for the window to open) gets there once the output is read: sending it never
+/// stops the output from being delivered.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn input_gets_through_while_output_is_backed_up() {
+    const OUT: usize = 32 * 1024 * 1024;
+    const IN: usize = 8 * 1024 * 1024;
+    let (dir, sshd, client) = connected("input", 2295);
+    let script = format!(r#"head -c {OUT} /dev/zero & cat >"$HOME/got"; wait"#);
+    let super::Exec { mut reader, mut writer, .. } = client.exec_with(&super::sh_command(&script), super::Output::Held).unwrap();
+    reader.read_exact(&mut [0u8]).unwrap();
+    // The output backs up while this goes in.
+    std::thread::sleep(Duration::from_millis(500));
+    writer.write_all(&vec![b'x'; IN]).unwrap();
+    drop(writer);
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), OUT);
+    assert_eq!(std::fs::metadata(dir.join("home/got")).unwrap().len(), IN as u64);
     drop(client);
     drop(sshd);
     let _ = std::fs::remove_dir_all(&dir);

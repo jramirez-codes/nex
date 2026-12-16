@@ -140,21 +140,27 @@ impl Transport {
     /// arrives instead of keeping it (a file being downloaded). Returns its exit status. A
     /// `sink` error stops the script and comes back as the error.
     pub fn stream(&self, script: &str, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
-        stream_process(self.spawn(script, false)?, cancel, sink)
+        stream_process(self.spawn_held(script)?, cancel, sink)
     }
 
     fn start(&self, script: &str) -> Result<Started, ExecError> {
-        Ok(follow(self.spawn(script, false)?))
+        follow(self.spawn(script, false)?)
     }
 }
 
 /// Read a started script to its end, on threads of its own: what it prints as it comes, then
 /// how it exited.
-fn follow(process: Process) -> Started {
+fn follow(process: Process) -> Result<Started, ExecError> {
     let Process { stdout, stderr, running, .. } = process;
     let ssh = running.over_ssh();
     let out = Arc::new(Mutex::new(Vec::new()));
-    let chunks = pump::spawn_chunks("remote script", stdout, AHEAD);
+    let chunks = match pump::spawn_chunks("remote script", stdout, AHEAD) {
+        Ok(chunks) => chunks,
+        Err(e) => {
+            running.stop();
+            return Err(reader_failed(e));
+        }
+    };
     let running = Arc::new(Mutex::new(Some(running)));
     let (tx, done) = mpsc::channel();
     let (kept, waiter) = (out.clone(), running.clone());
@@ -179,7 +185,7 @@ fn follow(process: Process) -> Started {
             r.end();
         }
     });
-    Started { out, done, abort }
+    Ok(Started { out, done, abort })
 }
 
 /// [`Transport::stream`] for a started script: its stdout is read on a thread of its own and
@@ -187,7 +193,13 @@ fn follow(process: Process) -> Started {
 /// read rather than filling memory).
 fn stream_process(process: Process, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
     let Process { stdout, stderr, running, .. } = process;
-    let chunks = pump::spawn_chunks("remote stream", stdout, AHEAD);
+    let chunks = match pump::spawn_chunks("remote stream", stdout, AHEAD) {
+        Ok(chunks) => chunks,
+        Err(e) => {
+            running.stop();
+            return Err(reader_failed(e));
+        }
+    };
     loop {
         if cancel.load(Ordering::Relaxed) {
             running.stop();
@@ -209,6 +221,11 @@ fn stream_process(process: Process, cancel: &AtomicBool, sink: &mut dyn FnMut(&[
     let (code, failure) = running.exit(&stderr);
     let code = code.unwrap_or(255);
     if ssh { ssh_result(code, failure, &stderr) } else { Ok(code) }
+}
+
+/// A script's output couldn't be read: its reader thread didn't start.
+fn reader_failed(e: std::io::Error) -> ExecError {
+    RemoteError::Other(format!("couldn't read the script's output: {e}")).into()
 }
 
 /// What an `ssh` that exited with `code` comes to: the script's own status is the caller's
@@ -333,7 +350,7 @@ mod tests {
     /// A command on nex's own connection that never ends by itself, and when it has ended.
     fn hanging() -> (Started, mpsc::Receiver<()>) {
         let (tx, ended) = mpsc::channel();
-        (follow(Process::nex(Exec::hanging(b"so far\n"), false, Ended(tx))), ended)
+        (follow(Process::nex(Exec::hanging(b"so far\n"), false, Ended(tx))).unwrap(), ended)
     }
 
     #[test]
@@ -366,7 +383,7 @@ mod tests {
         let exec = Exec::hanging(b"done\n");
         exec.closer.close();
         let (tx, ended) = mpsc::channel();
-        let out = wait(follow(Process::nex(exec, false, Ended(tx))), Some(Duration::from_secs(5)), None, &mut |_| {}).unwrap();
+        let out = wait(follow(Process::nex(exec, false, Ended(tx))).unwrap(), Some(Duration::from_secs(5)), None, &mut |_| {}).unwrap();
         assert_eq!(out.out, b"done\n");
         ended.recv_timeout(Duration::from_secs(5)).unwrap();
     }

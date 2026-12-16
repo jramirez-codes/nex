@@ -92,8 +92,8 @@ src/
 ├── remote/           ssh: nex's own connections, uploads, mic sharing (+ audio capture),
 │                     installing and watching nex-host; ssh/ is nex's own ssh client (russh):
 │                     host keys, the one-time password and device key, reconnecting (wake.rs,
-│                     connect.rs, channel.rs: a command's I/O, its output bounded so a slow
-│                     reader holds the host back); transport.rs is the one way a script
+│                     connect.rs, channel.rs: a command's I/O, a download's output bounded
+│                     so a slow reader holds the host back); transport.rs is the one way a script
 │                     reaches a host, over `ssh` or nex's own connection, for exec.rs (shell
 │                     scripts for Files and Changes panes opened from an ssh pane), host/ and
 │                     mic/; pump.rs: the reader threads they share
