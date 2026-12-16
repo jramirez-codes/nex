@@ -1,9 +1,15 @@
 //! The system clipboard, through Android's `ClipboardManager` (JNI). egui has no clipboard of
 //! its own on Android, only one inside the app, so nex reads and writes this one itself:
-//! text fields paste from it, and whatever nex copies is mirrored to it.
+//! text fields paste from it, and whatever nex copies is mirrored to it. An image on it is read
+//! through `NexInput`'s Java helpers, its bytes kept as they are.
+
+use std::time::SystemTime;
 
 use jni::JavaVM;
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
+
+use super::keyboard::input_class;
+use crate::platform::{MAX_IMAGE_BYTES, PastedImage, image_file_name};
 
 /// Run `f` with the JNI environment and the app's `Context`. `None` if anything along the way
 /// failed (a Java exception is cleared, not left pending).
@@ -52,16 +58,70 @@ pub fn clipboard_text() -> Option<String> {
 /// Whether the clipboard holds an image (a `content://` URI of an image type). Cheap: only
 /// the clip's description is read, so it can be asked on the UI thread.
 pub fn clipboard_has_image() -> bool {
-    // Placeholder until the clipboard read lands (part 2).
-    false
+    let Some(class) = input_class() else { return false };
+    with_context(|env, context| {
+        let class: &JClass = class.as_obj().into();
+        env.call_static_method(class, "clipboardHasImage", "(Landroid/content/Context;)Z", &[JValue::Object(context)])?.z()
+    })
+    .unwrap_or(false)
 }
 
 /// The image on the clipboard, read in full: `Ok(None)` when it holds none, `Err` when it
 /// couldn't be read (or is over [`crate::platform::MAX_IMAGE_BYTES`]). Blocks while it
 /// reads: call it on a worker thread, never in a frame.
-pub fn clipboard_image() -> Result<Option<crate::platform::PastedImage>, String> {
-    // Placeholder until the clipboard read lands (part 2).
-    Ok(None)
+pub fn clipboard_image() -> Result<Option<PastedImage>, String> {
+    let failed = || "couldn't read the clipboard".to_owned();
+    let class = input_class().ok_or_else(failed)?;
+    with_context(|env, context| {
+        let class: &JClass = class.as_obj().into();
+        let found =
+            env.call_static_method(class, "clipboardImage", "(Landroid/content/Context;)[Ljava/lang/String;", &[JValue::Object(context)])?.l()?;
+        if found.is_null() {
+            return Ok(Ok(None));
+        }
+        let found = JObjectArray::from(found);
+        let uri = env.get_object_array_element(&found, 0)?;
+        let mime = JString::from(env.get_object_array_element(&found, 1)?);
+        let mime = optional_string(env, &mime)?;
+        let name = env
+            .call_static_method(
+                class,
+                "displayName",
+                "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(context), JValue::Object(&uri)],
+            )?
+            .l()?;
+        let name = optional_string(env, &JString::from(name))?;
+        let read = env
+            .call_static_method(
+                class,
+                "readImage",
+                "(Landroid/content/Context;Ljava/lang/String;I)Ljava/lang/Object;",
+                &[JValue::Object(context), JValue::Object(&uri), JValue::Int(MAX_IMAGE_BYTES as i32)],
+            )?
+            .l()?;
+        if env.is_instance_of(&read, "[B")? {
+            let bytes = env.convert_byte_array(JByteArray::from(read))?;
+            Ok(Ok(Some(pasted_image(bytes, name.as_deref(), mime.as_deref()))))
+        } else {
+            Ok(Err(env.get_string(&JString::from(read))?.into()))
+        }
+    })
+    .unwrap_or_else(|| Err(failed()))
+}
+
+/// A Java string that may be null.
+pub(super) fn optional_string(env: &mut jni::JNIEnv, s: &JString) -> jni::errors::Result<Option<String>> {
+    if s.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(env.get_string(s)?.into()))
+}
+
+/// The image `bytes`, named after what the app offering it calls it and its type.
+pub(super) fn pasted_image(bytes: Vec<u8>, display_name: Option<&str>, mime: Option<&str>) -> PastedImage {
+    let name = image_file_name(display_name, mime, &bytes[..bytes.len().min(16)], SystemTime::now());
+    PastedImage { bytes, name }
 }
 
 /// Put `text` on the system clipboard.
