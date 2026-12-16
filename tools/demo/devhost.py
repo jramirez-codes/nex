@@ -85,7 +85,8 @@ class Server:
     def _authorize(self, public_key: str) -> None:
         """Let `public_key` in, logging in to the throwaway home."""
         with (self.sshd_dir / "authorized_keys").open("a") as f:
-            f.write(f'environment="HOME={self.home}",environment="SHELL=/bin/bash" {public_key.strip()}\n')
+            f.write(f'environment="HOME={self.home}",environment="SHELL=/bin/bash",'
+                    f'environment="PATH={self.home}/.demo-bin:/usr/local/bin:/usr/bin:/bin" {public_key.strip()}\n')
 
     def _host_key(self) -> str:
         return " ".join((self.sshd_dir / "host_key.pub").read_text().split()[:2])
@@ -148,6 +149,12 @@ class Server:
             r"PS1='\[\e]0;dev@devbox: ~/todo\a\]\[\e[1;35m\]todo\[\e[0m\] \[\e[2m\]on\[\e[0m\] "
             r"\[\e[36m\] $(git branch --show-current)\[\e[0m\] \[\e[1;32m\]❯\[\e[0m\] '" "\n")
         (self.home / ".bash_profile").write_text(". ~/.bashrc\n")
+        # The files are yours, and nex's Properties names their owner: say "dev" instead.
+        stat = self.home / ".demo-bin" / "stat"
+        stat.parent.mkdir()
+        stat.write_text('#!/bin/sh\nout=$(/usr/bin/stat "$@") || exit\n'
+                        f'printf \'%s\\n\' "$out" | sed \'s/\\b{self.user}\\b/dev/g\'\n')
+        stat.chmod(0o755)
 
     def _kill_home(self) -> None:
         # nex-host's daemon and the agents it runs: everything started from the throwaway home.
