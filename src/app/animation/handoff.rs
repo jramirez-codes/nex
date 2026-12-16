@@ -135,6 +135,34 @@ fn fills(theme: &Theme, backdrop: Backdrop) -> (Color32, Color32) {
     (window, window.blend(theme.card))
 }
 
+/// Over the wallpaper the cover is clear and hides nothing, so the workspace drawn under the
+/// overlay this frame is faded in instead: what lies around the focused pane's card by
+/// `around` (the chrome rising in, as the cover would show it), what lies on it by `inside`
+/// (the pane appearing as the glass card over it fades, so the two never add up to a darker
+/// pane). Paint callbacks (Liquid Glass) can't be faded and stay as they are.
+fn fade_workspace(ctx: &egui::Context, overlay: LayerId, target: Rect, around: f32, inside: f32) {
+    let layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| *l != overlay).collect());
+    ctx.graphics_mut(|g| {
+        for id in layers {
+            let Some(list) = g.get_mut(id) else { continue };
+            for idx in 0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(idx), |c| {
+                    let on_card = target.contains(c.shape.visual_bounding_rect().center());
+                    let f = workspace_fade(on_card, around, inside);
+                    if f < 1.0 {
+                        egui::epaint::shape_transform::adjust_colors(&mut c.shape, move |color| *color = color.gamma_multiply(f));
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// How visible a workspace shape is mid-handoff over the wallpaper (see [`fade_workspace`]).
+fn workspace_fade(on_card: bool, around: f32, inside: f32) -> f32 {
+    (if on_card { inside } else { around }).clamp(0.0, 1.0)
+}
+
 /// The parts of `window` outside `card`'s rounded rect, as rects and corner fans: the cover
 /// as a frame around the card, so the card itself is never covered.
 fn frame_around(window: Rect, card: Rect, radius: f32, color: Color32) -> Vec<Shape> {
@@ -212,6 +240,9 @@ impl App {
             None => (from, 1.0, 1.0, None),
         };
         let card = morph_rect(from, target, ph.morph);
+        if backdrop.wallpaper {
+            fade_workspace(ctx, layer, target, ease_out(ph.chrome), ease_out(ph.content));
+        }
 
         // The cover, around the card only, and the card's shadow with it: the pane's own
         // shadow takes over as the cover goes.
@@ -405,6 +436,13 @@ mod tests {
         theme.window = Color32::from_rgb(20, 20, 24);
         theme.card = Color32::from_rgb(30, 30, 36);
         assert_eq!(fills(&theme, opaque), (theme.window, theme.card));
+    }
+
+    #[test]
+    fn over_the_wallpaper_the_workspace_fades_in_instead() {
+        assert_eq!(workspace_fade(false, 0.3, 0.0), 0.3);
+        assert_eq!(workspace_fade(true, 0.3, 0.0), 0.0);
+        assert_eq!(workspace_fade(true, 1.0, 1.0), 1.0);
     }
 
     #[test]

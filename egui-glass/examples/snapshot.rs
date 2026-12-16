@@ -479,7 +479,9 @@ fn pane(painter: &Painter, rect: Rect, look: Look, focused: bool, process: &str)
 /// The tab pill, sidebar pill and toast.
 fn control(painter: &Painter, rect: Rect, radius: f32, look: Look) {
     let mat = match look {
-        Look::Glass { .. } => Material::CONTROL,
+        // As nex's `paint::pill_material`: darker over a sharp wallpaper.
+        Look::Glass { blurred: true } => Material::CONTROL,
+        Look::Glass { blurred: false } => Material::CONTROL.tinted(Color32::from_black_alpha(200)),
         Look::Before => Material::REGULAR.tinted(Color32::from_black_alpha(56)),
     };
     egui_glass::paint(painter, rect, radius, &mat);
@@ -496,7 +498,9 @@ fn window_scene(painter: &Painter, screen: Rect, look: Look) {
 
     let track_width = (screen.width() - 2.0 * GAP).min(480.0);
     let track = Rect::from_min_size(pos2(screen.center().x - track_width / 2.0, screen.top() + 7.0), vec2(track_width, 30.0));
-    painter.rect_filled(track, track.height() / 2.0, Color32::from_black_alpha(40));
+    // As nex's `paint::tab_track`: darker over a sharp wallpaper.
+    let track_fill = if look == (Look::Glass { blurred: false }) { 170 } else { 70 };
+    painter.rect_filled(track, track.height() / 2.0, Color32::from_black_alpha(track_fill));
     for (i, title) in ["nex — zsh", "cargo watch", "logs"].into_iter().enumerate() {
         let width = track.width() / 3.0;
         let tab = Rect::from_min_size(pos2(track.left() + i as f32 * width, track.top()), vec2(width, track.height())).shrink(2.0);

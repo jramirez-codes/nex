@@ -9,6 +9,8 @@ use egui::epaint::Shadow;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use egui_glass::Material;
 
+use crate::ui::backdrop::Backdrop;
+
 pub const UI_BOLD: &str = "ui-bold";
 
 pub fn bold(size: f32) -> FontId {
@@ -22,7 +24,10 @@ pub(super) fn top_radius(r: u8) -> CornerRadius {
 
 /// The recessed track that holds the tabs (like an iOS segmented control).
 pub fn tab_track(p: &Painter, r: Rect) {
-    p.rect_filled(r, 11, Color32::from_black_alpha(70));
+    // Over a sharp wallpaper the track is darker, so the tab titles stay readable on it.
+    let b = Backdrop::get(p.ctx());
+    let fill = if b.wallpaper && !b.blurred { SHARP_TRACK_FILL } else { Color32::from_black_alpha(70) };
+    p.rect_filled(r, 11, fill);
     p.rect_stroke(r, 11, Stroke::new(1.0_f32, Color32::from_white_alpha(12)), StrokeKind::Inside);
     // Inner shadow along the top edge sells the "recessed" look.
     p.line_segment(
@@ -35,9 +40,22 @@ pub fn tab_track(p: &Painter, r: Rect) {
 /// (a translucent pill with a soft shadow, a hairline border and a highlight along the top
 /// edge). The fallback gets clear glass: a tint would become its fill.
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
-    let mat = if egui_glass::is_active(p.ctx()) { Material::CONTROL } else { Material::REGULAR };
+    let mat = if egui_glass::is_active(p.ctx()) { pill_material(Backdrop::get(p.ctx())) } else { Material::REGULAR };
     egui_glass::paint(p, r, radius as f32, &mat);
 }
+
+/// The glass of [`glass_pill`]. Over a sharp wallpaper (no OS blur) the glass can't blur what
+/// shows through it from behind the window, so it is darker, to keep the tab's or toast's
+/// text readable over a busy wallpaper.
+pub fn pill_material(backdrop: Backdrop) -> Material {
+    if backdrop.wallpaper && !backdrop.blurred { Material::CONTROL.tinted(SHARP_PILL_TINT) } else { Material::CONTROL }
+}
+
+/// [`pill_material`]'s tint over a sharp wallpaper.
+const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
+
+/// [`tab_track`]'s fill over a sharp wallpaper.
+const SHARP_TRACK_FILL: Color32 = Color32::from_black_alpha(170);
 
 /// The glass of a pane over the wallpaper. `bg` is the config's `background` color,
 /// `opacity` its `background-opacity` (0..1), `blurred` whether the OS blurs the wallpaper,
@@ -238,6 +256,15 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn pills_darken_over_a_sharp_wallpaper() {
+        let sharp = Backdrop { wallpaper: true, blurred: false, translucent: true };
+        let blurred = Backdrop { blurred: true, ..sharp };
+        assert!(pill_material(sharp).tint.a() > pill_material(blurred).tint.a());
+        assert_eq!(pill_material(blurred), Material::CONTROL);
+        assert_eq!(pill_material(Backdrop::default()), Material::CONTROL);
     }
 
     #[test]
