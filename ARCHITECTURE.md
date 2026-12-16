@@ -91,10 +91,12 @@ src/
 │                         view file, shared fixtures in tests/mod.rs)
 ├── remote/           ssh: nex's own connections, uploads, mic sharing (+ audio capture),
 │                     installing and watching nex-host; ssh/ is nex's own ssh client (russh):
-│                     host keys, the one-time password and device key, reconnecting;
-│                     transport.rs is the one way a script reaches a host, over `ssh` or
-│                     nex's own connection, for exec.rs (shell scripts for Files and Changes
-│                     panes opened from an ssh pane), host/ and mic/
+│                     host keys, the one-time password and device key, reconnecting (wake.rs,
+│                     connect.rs, channel.rs: a command's I/O, its output bounded so a slow
+│                     reader holds the host back); transport.rs is the one way a script
+│                     reaches a host, over `ssh` or nex's own connection, for exec.rs (shell
+│                     scripts for Files and Changes panes opened from an ssh pane), host/ and
+│                     mic/; pump.rs: the reader threads they share
 ├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices;
 │                     for the panes that draw their own content: scroll.rs (ScrollView: wheel,
 │                     finger, fling, scrollbar), nav.rs (NavKey), sheet.rs (glass dialogs),
