@@ -268,8 +268,8 @@ ssh-mic = off        # no mic button in ssh panes
   focusing a terminal in another repository shows that one, and it refreshes as you work.
   `Ctrl+G` again closes it.
 - **Glass over your wallpaper.** On desktops and Android the window is see-through: your
-  wallpaper shows behind it (blurred by the OS where it can), panes are Liquid Glass with
-  bent, lit edges and a glossy top, and the tab pill, toasts, sidebar pill, keyboard button
+  wallpaper shows plainly behind it, panes are Liquid Glass whose edges bend the text under
+  them and catch the light, and the tab pill, toasts, sidebar pill, keyboard button
   and dialogs are Liquid Glass that bends and blurs what's behind. iOS keeps the flat look.
   `background-style = solid` brings back an opaque window, `pane-glass = false` makes the
   panes frosted glass, and `glass = false` draws everything flat.
@@ -578,7 +578,7 @@ tab-attention-color = #ffcc66                # dot on a tab waiting for input (u
 background-style = wallpaper                 # see-through window over your wallpaper; solid: opaque
 background-opacity = 0.90                    # wallpaper: how strong the panes' tint is; solid: window opacity
 glass = true                                 # Liquid Glass panes and chrome; false draws them flat
-pane-glass = true                            # panes as full Liquid Glass over the wallpaper; false: frosted
+pane-glass = true                            # panes' edges as Liquid Glass over the wallpaper; false: frosted
 unfocused-split-opacity = 0.90
 cursor-style = block                         # block | bar | underline
 window-controls = false                      # hide the close / minimize / maximize buttons
@@ -630,9 +630,9 @@ tab makes the next launch start fresh; `-e`, a folder, `--working-directory`, `-
 new windows never restore, nor does a second `nex` while one is already running. Turn it off with `restore-session = false`.
 
 > [!TIP]
-> The wallpaper look is best with blur. macOS, KDE Wayland, Windows 11 and Android 12+ (with
-> blur on) blur it for you; on Hyprland, set `decoration { blur { enabled = true } }`. On
-> X11, GNOME and older systems the wallpaper shows sharp, and panes take a stronger tint.
+> The wallpaper shows sharp behind nex: it doesn't ask the OS to blur it, and the panes take
+> a tint strong enough to read over it (`background-opacity`). On Hyprland, a
+> `decoration { blur { enabled = true } }` in your own config still blurs it.
 
 ## Keybindings
 

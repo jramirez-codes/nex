@@ -25,8 +25,8 @@ pub enum CursorStyle {
 /// What is behind nex's panes (`background-style`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackgroundStyle {
-    /// The OS wallpaper, through a see-through window the OS blurs where it can; panes are
-    /// frosted glass over it, `background-opacity` their tint's strength.
+    /// The OS wallpaper, through a see-through window (not blurred); panes are
+    /// glass over it (`pane-glass`), `background-opacity` their tint's strength.
     #[default]
     Wallpaper,
     /// An opaque window in the `background` color, `background-opacity` as its alpha.
@@ -117,8 +117,8 @@ pub struct Config {
     /// Liquid Glass behind the tab pill, toasts, the keyboard button and dialogs; off draws them
     /// flat.
     pub glass: bool,
-    /// Panes over the wallpaper are full Liquid Glass (refraction, blur, edge light) rather
-    /// than the frosted tint. On by default; `pane-glass = false` keeps the frosted panes.
+    /// Panes over the wallpaper get a Liquid Glass edge over their content, which bends it and
+    /// catches the light. On by default; `pane-glass = false` keeps the frosted panes.
     pub pane_glass: bool,
     pub unfocused_split_opacity: f32,
     pub window_padding: f32,

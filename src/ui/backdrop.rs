@@ -1,7 +1,7 @@
 //! What is behind nex's panes this frame: the OS wallpaper through a see-through window
-//! (`background-style = wallpaper`, where the platform can show it), blurred by the OS or
-//! not, or a solid background. The app works it out once a frame ([`Backdrop::set`]) and
-//! whatever paints a background reads it ([`Backdrop::get`]).
+//! (`background-style = wallpaper`, where the platform can show it), blurred by the OS or not
+//! (nex no longer asks for the blur), or a solid background. The app works it out once a
+//! frame ([`Backdrop::set`]) and whatever paints a background reads it ([`Backdrop::get`]).
 
 use egui::{Context, Id};
 
@@ -19,8 +19,8 @@ pub struct Backdrop {
     /// The window's own pixels may be translucent: the wallpaper, or `background-opacity`
     /// on a window with an alpha channel. Otherwise what nex paints is flattened onto black.
     pub translucent: bool,
-    /// Panes are full Liquid Glass over the wallpaper (`pane-glass`): refraction, blur and
-    /// edge light from the glass shader, rather than the frosted tint. Only with `wallpaper`.
+    /// Panes get a Liquid Glass edge over their content (`pane-glass`), which bends it and
+    /// catches the light. Only with `wallpaper`.
     pub liquid: bool,
 }
 

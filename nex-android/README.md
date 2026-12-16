@@ -21,18 +21,16 @@ The port is happening in milestones (see the plan in the PR):
 
 ## The wallpaper
 
-With `background-style = wallpaper` the home-screen wallpaper shows behind nex's panes. On
-Android 12 and newer the system also blurs it (40 dp), unless it has turned window blurs off:
-in battery saver, with Developer options → "Disable window blurs", or on a device that doesn't
-support them. Panes then take a stronger tint. To check: the wallpaper (not the launcher's
-icons) shows behind the window and is blurred; turning battery saver on makes it sharp at once,
-and turning it off blurs it again; `background-style = solid` hides it.
+With `background-style = wallpaper` the window is see-through and the home-screen wallpaper
+shows plainly behind nex's panes, not blurred. The panes are Liquid Glass (`pane-glass`, on by
+default): each pane's edge is a glass lens over its content, so the text at the edge bends and
+the rim catches the light, and the middle keeps a tint (`background-opacity`) to stay
+readable. The glass can only bend what nex draws itself: Android composites the wallpaper
+under nex's window, out of the app's reach, so it shows through the tint as it is.
 
-The panes are full Liquid Glass over the wallpaper (`pane-glass`, on by default): they keep
-their tint (`background-opacity`), and get glass edges that bend and catch the light, a glossy
-top and a deeper shadow.
-The glass can only bend what nex draws itself: Android composites the wallpaper under nex's
-window, out of the app's reach, so the wallpaper shows through the tint and the OS blurs it.
+To check: the wallpaper (not the launcher's icons) shows sharp behind the window and between
+the panes; text running to a pane's left or right edge bends there; `background-style = solid`
+hides the wallpaper, and `pane-glass = false` makes the panes' edges plain.
 
 ## Building
 

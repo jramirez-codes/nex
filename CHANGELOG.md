@@ -8,12 +8,17 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
-- Panes are full Liquid Glass over the wallpaper, on desktops and Android: bent, lit edges, a
-  luminous body, a glossy top and a deeper shadow, keeping the panes' tint
-  (`background-opacity`) so text stays readable. `pane-glass = false` brings back the frosted
-  panes; with `background-style = solid` or `glass = false` panes look as before. The glass bends and blurs what nex
-  draws behind a pane (another pane being dragged over it, for one); the wallpaper itself is
-  outside nex's window, so it shows through the tint as with the frosted panes.
+- Panes are Liquid Glass over the wallpaper, on desktops and Android: each pane's edge is a
+  glass lens painted over its content, so the text at the edge bends, splits a little into
+  colors and catches the light on a bright rim, while the middle stays sharp over the panes'
+  tint (`background-opacity`). `pane-glass = false` brings back the frosted panes; with
+  `background-style = solid` or `glass = false` panes look as before.
+
+### Changed
+
+- The wallpaper shows plainly behind the window: nex no longer asks the OS to blur it (macOS,
+  KDE Wayland, Windows 11, Android 12+), so only the panes and the chrome are glass. A
+  compositor that blurs every see-through window by its own settings (Hyprland) still does.
 
 ## [0.18.0] - 2026-12-16
 

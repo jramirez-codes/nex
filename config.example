@@ -22,18 +22,17 @@ selection-background = #4a4048
 # tab-attention-color = #ffcc66
 
 # wallpaper: the window is see-through and the OS wallpaper shows behind the panes, which are
-# glass (see pane-glass); the OS blurs it where it can (macOS, KDE Wayland, Windows 11, Android 12+ with
-# blur on); on X11, GNOME and older systems it shows sharp, and panes take a stronger tint.
+# glass (see pane-glass); it shows sharp, not blurred, and the panes are tinted to stay readable.
 # solid: an opaque window in the `background` color, as before.
 # On desktops the switch applies on reload. On Android the app's theme always lets the
 # wallpaper through; solid just paints over it.
 background-style = wallpaper
 background-opacity = 0.90   # solid: the window's opacity; wallpaper: how strong the panes' tint is
 glass = true                # Liquid Glass panes, tabs, toasts, the keyboard button and dialogs; false draws them flat
-# Panes as full Liquid Glass (bent, lit edges, a glossy top and a deeper shadow) over the
-# wallpaper. The tint stays (background-opacity), so text stays readable. Needs
-# background-style = wallpaper and glass = true. false keeps the lighter frosted panes, which
-# cost less GPU per frame.
+# Panes as Liquid Glass over the wallpaper: each pane's edge is a glass lens that bends the
+# text under it and catches the light; the middle keeps the tint (background-opacity). Needs
+# background-style = wallpaper and glass = true. false keeps the frosted panes, which cost
+# less GPU per frame.
 pane-glass = true
 unfocused-split-opacity = 0.90
 window-padding = 10
