@@ -56,6 +56,15 @@ impl TabSet {
         &mut self.tabs
     }
 
+    /// The terminal tabs, in strip order.
+    pub(in crate::app) fn iter(&self) -> std::slice::Iter<'_, Tab> {
+        self.tabs.iter()
+    }
+
+    pub(in crate::app) fn iter_mut(&mut self) -> std::slice::IterMut<'_, Tab> {
+        self.tabs.iter_mut()
+    }
+
     /// How many terminal tabs there are (the home tab isn't counted).
     pub(in crate::app) fn len(&self) -> usize {
         self.tabs.len()
@@ -287,6 +296,20 @@ impl TabSet {
     }
 }
 
+/// Terminal tab `i` (panics if there is none, as a slice does).
+impl std::ops::Index<usize> for TabSet {
+    type Output = Tab;
+    fn index(&self, i: usize) -> &Tab {
+        &self.tabs[i]
+    }
+}
+
+impl std::ops::IndexMut<usize> for TabSet {
+    fn index_mut(&mut self, i: usize) -> &mut Tab {
+        &mut self.tabs[i]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,7 +331,7 @@ mod tests {
     }
 
     fn uids(s: &TabSet) -> Vec<u64> {
-        s.tabs().iter().map(|t| t.uid).collect()
+        s.iter().map(|t| t.uid).collect()
     }
 
     fn current_uid(s: &TabSet) -> Option<u64> {
