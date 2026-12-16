@@ -222,14 +222,12 @@ pub fn typed_text() -> Vec<Typed> {
 /// Only Android reads images off the clipboard this way (desktops read them with
 /// [`ClipboardFiles`]).
 #[cfg(not(target_os = "android"))]
-#[allow(dead_code)] // INTEGRATION: drop once the app calls it
 pub fn clipboard_has_image() -> bool {
     false
 }
 
 /// See [`clipboard_has_image`].
 #[cfg(not(target_os = "android"))]
-#[allow(dead_code)] // INTEGRATION: drop once the app calls it
 pub fn clipboard_image() -> Result<Option<PastedImage>, String> {
     Ok(None)
 }
