@@ -264,7 +264,7 @@ mod tests {
     fn the_track_is_the_focused_panes_color_over_the_wallpaper() {
         let bg = Color32::from_rgb(0x1f, 0x1b, 0x1e);
         for blurred in [false, true] {
-            let backdrop = Backdrop { wallpaper: true, blurred, translucent: true };
+            let backdrop = Backdrop { wallpaper: true, blurred, translucent: true, liquid: false };
             assert_eq!(track_fill(backdrop, bg, 0.9), pane_material(bg, 0.9, blurred, 1.0).tint);
         }
         assert_eq!(track_fill(Backdrop::default(), bg, 0.9), Color32::from_black_alpha(70));
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn pills_darken_over_a_sharp_wallpaper() {
-        let sharp = Backdrop { wallpaper: true, blurred: false, translucent: true };
+        let sharp = Backdrop { wallpaper: true, blurred: false, translucent: true, liquid: false };
         let blurred = Backdrop { blurred: true, ..sharp };
         assert!(pill_material(sharp).tint.a() > pill_material(blurred).tint.a());
         assert_eq!(pill_material(blurred), Material::CONTROL);

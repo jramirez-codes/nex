@@ -117,6 +117,9 @@ pub struct Config {
     /// Liquid Glass behind the tab pill, toasts, the keyboard button and dialogs; off draws them
     /// flat.
     pub glass: bool,
+    /// Panes over the wallpaper are full Liquid Glass (refraction, blur, edge light) rather
+    /// than the frosted tint. Off by default: it is there to try.
+    pub pane_glass: bool,
     pub unfocused_split_opacity: f32,
     pub window_padding: f32,
     pub window_decorations: bool,
@@ -201,6 +204,7 @@ impl Default for Config {
             background_opacity: 0.90,
             background_style: BackgroundStyle::Wallpaper,
             glass: true,
+            pane_glass: false,
             unfocused_split_opacity: 0.90,
             window_padding: 10.0,
             window_decorations: crate::platform::WINDOW.decorations,
@@ -323,6 +327,7 @@ impl Config {
                 }
             }
             "glass" => self.glass = boolean(value)?,
+            "pane-glass" => self.pane_glass = boolean(value)?,
             "unfocused-split-opacity" => self.unfocused_split_opacity = float(value)?.clamp(0.15, 1.0),
             "window-padding" | "window-padding-x" => self.window_padding = float(value)?.max(0.0),
             "window-decorations" => self.window_decorations = boolean(value)?,
@@ -519,6 +524,17 @@ mod tests {
         cfg.apply("glass", "false").unwrap();
         assert!(!cfg.glass);
         assert!(cfg.apply("glass", "maybe").is_err());
+    }
+
+    #[test]
+    fn pane_glass_is_off_unless_turned_on() {
+        let mut cfg = Config::default();
+        assert!(!cfg.pane_glass);
+        cfg.apply("pane-glass", "true").unwrap();
+        assert!(cfg.pane_glass);
+        cfg.apply("pane-glass", "false").unwrap();
+        assert!(!cfg.pane_glass);
+        assert!(cfg.apply("pane-glass", "maybe").is_err());
     }
 
     #[test]

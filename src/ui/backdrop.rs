@@ -19,13 +19,16 @@ pub struct Backdrop {
     /// The window's own pixels may be translucent: the wallpaper, or `background-opacity`
     /// on a window with an alpha channel. Otherwise what nex paints is flattened onto black.
     pub translucent: bool,
+    /// Panes are full Liquid Glass over the wallpaper (`pane-glass`): refraction, blur and
+    /// edge light from the glass shader, rather than the frosted tint. Only with `wallpaper`.
+    pub liquid: bool,
 }
 
 impl Backdrop {
     /// The backdrop for `cfg` on a window like `window`, the OS blurring behind it or not.
     pub fn new(cfg: &Config, window: &WindowDefaults, os_blurs: bool) -> Self {
         let wallpaper = window.wallpaper && cfg.background_style == BackgroundStyle::Wallpaper;
-        Backdrop { wallpaper, blurred: wallpaper && os_blurs, translucent: wallpaper || window.transparent }
+        Backdrop { wallpaper, blurred: wallpaper && os_blurs, translucent: wallpaper || window.transparent, liquid: wallpaper && cfg.pane_glass }
     }
 
     fn id() -> Id {
@@ -67,7 +70,7 @@ mod tests {
     #[test]
     fn the_wallpaper_shows_where_the_platform_can_show_it() {
         let b = Backdrop::new(&style("wallpaper"), &DESKTOP, true);
-        assert_eq!(b, Backdrop { wallpaper: true, blurred: true, translucent: true });
+        assert_eq!(b, Backdrop { wallpaper: true, blurred: true, translucent: true, liquid: false });
         assert!(!Backdrop::new(&style("wallpaper"), &DESKTOP, false).blurred);
         assert_eq!(Backdrop::new(&style("wallpaper"), &NO_WALLPAPER, true), Backdrop::default());
     }
@@ -75,15 +78,25 @@ mod tests {
     #[test]
     fn solid_keeps_the_old_window() {
         // A desktop window keeps its alpha for `background-opacity`; a phone's is flattened.
-        assert_eq!(Backdrop::new(&style("solid"), &DESKTOP, true), Backdrop { wallpaper: false, blurred: false, translucent: true });
+        assert_eq!(Backdrop::new(&style("solid"), &DESKTOP, true), Backdrop { wallpaper: false, blurred: false, translucent: true, liquid: false });
         assert_eq!(Backdrop::new(&style("solid"), &PHONE, true), Backdrop::default());
+    }
+
+    #[test]
+    fn pane_glass_only_over_the_wallpaper() {
+        let cfg = |s: &str| Config { pane_glass: true, ..style(s) };
+        assert!(Backdrop::new(&cfg("wallpaper"), &DESKTOP, true).liquid);
+        assert!(Backdrop::new(&cfg("wallpaper"), &PHONE, false).liquid);
+        assert!(!Backdrop::new(&cfg("solid"), &DESKTOP, true).liquid);
+        assert!(!Backdrop::new(&cfg("wallpaper"), &NO_WALLPAPER, true).liquid);
+        assert!(!Backdrop::new(&style("wallpaper"), &DESKTOP, true).liquid);
     }
 
     #[test]
     fn a_context_without_one_is_solid() {
         let ctx = Context::default();
         assert_eq!(Backdrop::get(&ctx), Backdrop::default());
-        let b = Backdrop { wallpaper: true, blurred: false, translucent: true };
+        let b = Backdrop { wallpaper: true, blurred: false, translucent: true, liquid: true };
         b.set(&ctx);
         assert_eq!(Backdrop::get(&ctx), b);
     }

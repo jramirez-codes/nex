@@ -423,7 +423,7 @@ mod tests {
         let mut theme = Theme::from_config(&crate::config::Config::default());
         theme.window = Color32::from_rgba_unmultiplied(20, 20, 24, 230);
         theme.card = Color32::from_rgba_unmultiplied(30, 30, 36, 230);
-        let see_through = Backdrop { wallpaper: false, blurred: false, translucent: true };
+        let see_through = Backdrop { wallpaper: false, blurred: false, translucent: true, liquid: false };
         let opaque = Backdrop::default();
         // A see-through window keeps what its connect screen showed.
         assert_eq!(fills(&theme, see_through), (theme.window, theme.card));
@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn over_the_wallpaper_the_cover_is_clear() {
         let theme = Theme::from_config(&crate::config::Config::default());
-        let wallpaper = Backdrop { wallpaper: true, blurred: true, translucent: true };
+        let wallpaper = Backdrop { wallpaper: true, blurred: true, translucent: true, liquid: false };
         assert_eq!(fills(&theme, wallpaper), (crate::ui::theme::WALLPAPER_FILL, theme.card));
     }
 
