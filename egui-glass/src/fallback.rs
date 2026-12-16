@@ -67,8 +67,13 @@ pub fn circle(center: Pos2, radius: f32, fill: Color32, rim: Color32, shadow: f3
 
 /// The fallback for `mat` at `rect` with corners of `radius`: a [`circle`] for a square whose
 /// corners make it round, else a [`pill`]. The fill is the material's tint, or
-/// [`default_fill`] for clear glass; the material's opacity fades it.
+/// [`default_fill`] for clear glass; the material's opacity fades it. Edge-only glass lies
+/// over content, so it is only the hairline rim.
 pub fn shapes(rect: Rect, radius: f32, mat: &Material) -> Shape {
+    if mat.edge_only {
+        let stroke = Stroke::new(1.0_f32, fade(default_rim(), mat.opacity.clamp(0.0, 1.0)));
+        return Shape::rect_stroke(rect, radius.round().clamp(0.0, 255.0) as u8, stroke, StrokeKind::Inside);
+    }
     let fill = if mat.tint.a() == 0 { default_fill() } else { mat.tint };
     let round = (rect.width() - rect.height()).abs() < 0.5 && radius >= rect.width() * 0.5 - 0.5;
     if round {
@@ -143,6 +148,20 @@ mod tests {
             assert!(matches!(layers[1], Shape::Rect(_)), "{:?}", layers[1]);
             assert_eq!(fill(&layers[1]), want);
         }
+    }
+
+    #[test]
+    fn edge_only_fallback_has_no_fill() {
+        let rect = sized(200.0, 100.0);
+        match shapes(rect, 12.0, &Material::PANE_EDGE) {
+            Shape::Rect(r) => {
+                assert_eq!(r.fill, Color32::TRANSPARENT);
+                assert!(r.stroke.width > 0.0 && r.stroke.color.a() > 0);
+            }
+            other => panic!("more than the rim: {other:?}"),
+        }
+        let regular = layers(shapes(rect, 12.0, &Material::REGULAR));
+        assert!(fill(&regular[1]).a() > 0);
     }
 
     #[test]

@@ -9,8 +9,9 @@
 //!
 //! Every scene is written twice, `<scene>-desktop.png` (OpenGL 3.3, `Quality::Desktop`) and
 //! `<scene>-phone.png` (OpenGL ES 3.0, `Quality::Mobile`): `scene1` (panes over a blurred
-//! wallpaper), `scene2` (over a busy, sharp one), `scene3` (the keyboard lens) and
-//! `before-scene1` (the look before panes were glass).
+//! wallpaper), `scene2` (over a busy, sharp one), `scene3` (the keyboard lens), `scene4`
+//! (Liquid Glass panes over a sharp wallpaper, no OS blur) and `before-scene1` (the look
+//! before panes were glass).
 //!
 //! The file, top to bottom: EGL setup, drawing one frame, the wallpapers and compositing, the
 //! scenes, PNG writing and the command line.
@@ -398,11 +399,13 @@ fn pane_material(bg: Color32, opacity: f32, blurred: bool, focus: f32) -> Materi
     }
 }
 
-/// What draws the panes and chrome of scene 1.
+/// What draws the panes and chrome of the window scenes.
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     /// Glass panes; `blurred` is whether the wallpaper behind them is.
     Glass { blurred: bool },
+    /// Glass panes over a sharp wallpaper, with edge-only Liquid Glass over their text.
+    Liquid,
     /// nex before panes were glass.
     Before,
 }
@@ -439,15 +442,16 @@ fn terminal_lines() -> Vec<Vec<(&'static str, Color32)>> {
     ]
 }
 
-/// A process name and lines of terminal text inside `rect`, clipped to it.
-fn terminal(painter: &Painter, rect: Rect, process: &str) {
+/// A process name and lines of terminal text inside `rect`, clipped to it. With `long`, every
+/// other line carries on past the right edge.
+fn terminal(painter: &Painter, rect: Rect, process: &str, long: bool) {
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.text(pos2(rect.left() + 14.0, rect.top() + 14.0), Align2::LEFT_CENTER, process, FontId::proportional(13.0), DIM);
     let line = Stroke::new(1.0, Color32::from_white_alpha(18));
     painter.line_segment([pos2(rect.left(), rect.top() + 28.0), pos2(rect.right(), rect.top() + 28.0)], line);
     let mut y = rect.top() + 34.0;
     // Repeated, so tall panes are full.
-    for runs in terminal_lines().iter().cycle() {
+    for (i, runs) in terminal_lines().iter().cycle().enumerate() {
         if y > rect.bottom() - 8.0 {
             break;
         }
@@ -455,14 +459,19 @@ fn terminal(painter: &Painter, rect: Rect, process: &str) {
         for &(text, color) in runs {
             x = painter.text(pos2(x, y), Align2::LEFT_TOP, text, FontId::monospace(13.0), color).right();
         }
+        if long && i % 2 == 0 {
+            let tail = " --all-features --workspace --message-format=human ".repeat(4);
+            painter.text(pos2(x, y), Align2::LEFT_TOP, tail, FontId::monospace(13.0), TEXT);
+        }
         y += 17.0;
     }
 }
 
 fn pane(painter: &Painter, rect: Rect, look: Look, focused: bool, process: &str) {
+    let focus = if focused { 1.0 } else { 0.0 };
     match look {
+        Look::Liquid => egui_glass::panel(painter, rect, 14.0, &pane_material(BG, OPACITY, false, focus)),
         Look::Glass { blurred } => {
-            let focus = if focused { 1.0 } else { 0.0 };
             egui_glass::panel(painter, rect, 14.0, &pane_material(BG, OPACITY, blurred, focus));
         }
         Look::Before => {
@@ -473,7 +482,11 @@ fn pane(painter: &Painter, rect: Rect, look: Look, focused: bool, process: &str)
             painter.rect_stroke(rect, 14.0, stroke, StrokeKind::Inside);
         }
     }
-    terminal(painter, rect, process);
+    terminal(painter, rect, process, look == Look::Liquid);
+    if look == Look::Liquid {
+        let mat = Material { rim: Material::PANE_EDGE.rim * (0.7 + 0.5 * focus), ..Material::PANE_EDGE };
+        egui_glass::paint(painter, rect, 14.0, &mat);
+    }
 }
 
 /// The tab pill, sidebar pill and toast.
@@ -481,7 +494,7 @@ fn control(painter: &Painter, rect: Rect, radius: f32, look: Look) {
     let mat = match look {
         // As nex's `paint::pill_material`: darker over a sharp wallpaper.
         Look::Glass { blurred: true } => Material::CONTROL,
-        Look::Glass { blurred: false } => Material::CONTROL.tinted(Color32::from_black_alpha(200)),
+        Look::Glass { blurred: false } | Look::Liquid => Material::CONTROL.tinted(Color32::from_black_alpha(200)),
         Look::Before => Material::REGULAR.tinted(Color32::from_black_alpha(56)),
     };
     egui_glass::paint(painter, rect, radius, &mat);
@@ -501,6 +514,7 @@ fn window_scene(painter: &Painter, screen: Rect, look: Look) {
     // As nex's `paint::track_fill`: the focused pane's tint.
     let track_fill = match look {
         Look::Glass { blurred } => pane_material(BG, OPACITY, blurred, 1.0).tint,
+        Look::Liquid => pane_material(BG, OPACITY, false, 1.0).tint,
         Look::Before => Color32::from_black_alpha(70),
     };
     painter.rect_filled(track, track.height() / 2.0, track_fill);
@@ -570,10 +584,11 @@ struct Scene {
     draw: fn(&Painter, Rect),
 }
 
-const SCENES: [Scene; 4] = [
+const SCENES: [Scene; 5] = [
     Scene { name: "scene1", wallpaper: colorful, blurred: true, draw: |p, r| window_scene(p, r, Look::Glass { blurred: true }) },
     Scene { name: "scene2", wallpaper: dark_busy, blurred: false, draw: |p, r| window_scene(p, r, Look::Glass { blurred: false }) },
     Scene { name: "scene3", wallpaper: colorful, blurred: true, draw: lens_scene },
+    Scene { name: "scene4", wallpaper: dark_busy, blurred: false, draw: |p, r| window_scene(p, r, Look::Liquid) },
     Scene { name: "before-scene1", wallpaper: colorful, blurred: false, draw: |p, r| window_scene(p, r, Look::Before) },
 ];
 
