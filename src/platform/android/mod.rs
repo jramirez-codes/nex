@@ -23,7 +23,7 @@ pub use super::unix::{
     symlink,
 };
 pub use browser::open_uri;
-pub use clipboard::{clipboard_text, mirror_copies};
+pub use clipboard::{clipboard_has_image, clipboard_image, clipboard_text, mirror_copies};
 pub use downloads::downloads_dir;
 pub use keyboard::{ask_mic, haptic, mic_allowed, soft_keyboard_visible, sync_soft_keyboard, typed_text};
 

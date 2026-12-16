@@ -17,6 +17,7 @@
 //!   bundled.rs    the `nex-host` builds compiled into the phone apps ([`bundled_nex_host`])
 //!   autospace.rs  the space typed after a glided (swiped) word (`AutoSpace`, Android)
 //!   text_edit.rs  a text field's change as Backspaces and typing (`edit_between`, iOS)
+//!   pasted_image.rs  an image pasted on a phone ([`PastedImage`]) and its name on the host
 //!   linux/        mod.rs · proc.rs (/proc) · fonts.rs (fontconfig) · dnd/ (Wayland) · watch.rs (inotify)
 //!                 · file_manager/ (D-Bus FileManager1) · apps.rs (Open With, desktop entries)
 //!                 · clipboard.rs · memory.rs (glibc arenas, malloc_trim)
@@ -47,6 +48,7 @@
 //! | `typed_text()` / `sync_soft_keyboard(ctx)` / `soft_keyboard_visible()` / `haptic(kind)` | text the on-screen keyboard typed or pasted, showing or hiding it, whether it's up, and haptic feedback |
 //! | `clipboard_text()` / `mirror_copies(ctx)` | the system clipboard where egui has none (Android): pasting into text fields, and copies mirrored to it |
 //! | `clipboard_files()` | an image or copied files on the clipboard ([`ClipboardFiles`]), where `Dnd` can't read it |
+//! | `clipboard_has_image()` / `clipboard_image()` | whether the phone's clipboard holds an image, cheaply, and reading it ([`PastedImage`]) off the UI thread (Android; none elsewhere) |
 //! | `pty_options(..)` / `pty_pid(..)` | build the PTY options, read the child's pid |
 //! | `shell_env()` | variables the shell needs but may not inherit (`LANG` on macOS) |
 //! | `opened_from_desktop()` | started by Finder / a launcher rather than a shell |
@@ -101,6 +103,11 @@ pub use winit_app::{WinitApp, vsync};
 
 mod bundled;
 pub use bundled::bundled_nex_host;
+
+mod pasted_image;
+pub use pasted_image::PastedImage;
+#[cfg(target_os = "android")]
+pub use pasted_image::{MAX_IMAGE_BYTES, image_file_name};
 
 #[cfg(any(target_os = "android", test))]
 mod autospace;
@@ -181,6 +188,13 @@ pub enum Typed {
     Text { delete: usize, text: String },
     /// Several characters committed at once from the keyboard's clipboard: a paste.
     Paste(String),
+    /// An image the keyboard committed (Gboard's suggestion of a just-copied screenshot):
+    /// pasted into a terminal pane by uploading it to the pane's host (Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Image(PastedImage),
+    /// The keyboard committed an image that couldn't be read: why, for a toast (Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    ImageFailed(String),
     /// Return, where the keyboard types it as text rather than a key event (iOS).
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     Enter,
@@ -203,6 +217,19 @@ pub enum Haptic {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn typed_text() -> Vec<Typed> {
     Vec::new()
+}
+
+/// Only Android reads images off the clipboard this way (desktops read them with
+/// [`ClipboardFiles`]).
+#[cfg(not(target_os = "android"))]
+pub fn clipboard_has_image() -> bool {
+    false
+}
+
+/// See [`clipboard_has_image`].
+#[cfg(not(target_os = "android"))]
+pub fn clipboard_image() -> Result<Option<PastedImage>, String> {
+    Ok(None)
 }
 
 /// Desktops have no haptics to play.

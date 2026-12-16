@@ -1,14 +1,18 @@
 //! Files dropped or pasted into a pane running `ssh`: copied to the remote host on a worker
 //! thread (see `crate::remote`), then their remote paths typed into the pane. When the host
 //! wants a password, nex offers once to turn on connection sharing (see `sharing`), so later
-//! uploads reuse the pane's login.
+//! uploads reuse the pane's login. In a pane on a host nex connects to itself, a pasted image is
+//! uploaded over that connection.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::jobs::Jobs;
 use crate::pane::PaneId;
-use crate::platform::ClipboardFiles;
+use crate::platform::{self, ClipboardFiles, PastedImage};
+use crate::remote::exec::Transport;
+use crate::remote::ssh::host::RemoteHost;
 use crate::remote::{self, RemoteError, SshTarget};
 use crate::ui::toast::Toast;
 
@@ -29,6 +33,13 @@ pub(in crate::app) struct Upload {
     temp: Option<PathBuf>,
 }
 
+/// Whether a paste uploads the clipboard's image instead of pasting text: in a pane whose host
+/// nex can upload to, an image on the clipboard wins over text, as on the desktop (where copied
+/// files and images upload before any text is pasted).
+pub(in crate::app) fn paste_uploads_image(uploads_on: bool, on_host: bool, has_image: bool) -> bool {
+    uploads_on && on_host && has_image
+}
+
 impl App {
     /// The host pane `id` is connected to with `ssh`, if uploads are on and it is.
     pub(in crate::app) fn ssh_target(&mut self, id: PaneId) -> Option<SshTarget> {
@@ -36,6 +47,43 @@ impl App {
             return None;
         }
         self.panes.terminal_mut(id)?.ssh_target()
+    }
+
+    /// The host pane `id` is on, if it's a terminal on nex's own connection.
+    pub(in crate::app) fn pane_host(&mut self, id: PaneId) -> Option<Arc<RemoteHost>> {
+        self.panes.terminal_mut(id)?.remote.as_ref().map(|r| r.host.clone())
+    }
+
+    /// The clipboard's image pasted into a pane on a host: read and copied there.
+    pub(in crate::app) fn upload_clipboard_image(&mut self, ctx: &egui::Context, pane: PaneId, host: Arc<RemoteHost>) {
+        self.start_image_upload(ctx, pane, host, || match platform::clipboard_image() {
+            Ok(Some(image)) => Ok(image),
+            Ok(None) => Err("the clipboard no longer holds an image".into()),
+            Err(e) => Err(RemoteError::Other(format!("couldn't read the image: {e}"))),
+        });
+    }
+
+    /// An image already in hand (from the on-screen keyboard), copied to a pane's host.
+    pub(in crate::app) fn upload_image(&mut self, ctx: &egui::Context, pane: PaneId, host: Arc<RemoteHost>, image: PastedImage) {
+        self.start_image_upload(ctx, pane, host, move || Ok(image));
+    }
+
+    /// Upload the image `read` returns to `host`, both on a worker thread.
+    fn start_image_upload(
+        &mut self,
+        ctx: &egui::Context,
+        pane: PaneId,
+        host: Arc<RemoteHost>,
+        read: impl FnOnce() -> Result<PastedImage, RemoteError> + Send + 'static,
+    ) {
+        let t = Transport::Nex(host);
+        let label = t.label();
+        self.chrome.toast = Some(Toast::new(ctx, format!("Uploading image to {label}…")));
+        let up = Upload { pane, host: label, fallback: Vec::new(), temp: None };
+        self.ssh.uploads.push("nex-upload", ctx.clone(), up, move || {
+            let image = read()?;
+            remote::upload_bytes(&t, &image.name, &image.bytes).map(|path| vec![path])
+        });
     }
 
     /// Files dropped on a terminal: their paths typed, or, in an `ssh` session, copied to the
@@ -120,5 +168,22 @@ impl App {
             },
         };
         self.chrome.toast = Some(Toast::long(ctx, msg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_wins_over_text_on_a_host() {
+        assert!(paste_uploads_image(true, true, true));
+    }
+
+    #[test]
+    fn nothing_uploads_without_an_image_a_host_or_uploads_on() {
+        assert!(!paste_uploads_image(false, true, true));
+        assert!(!paste_uploads_image(true, false, true));
+        assert!(!paste_uploads_image(true, true, false));
     }
 }

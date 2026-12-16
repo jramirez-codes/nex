@@ -7,10 +7,12 @@ use crate::pane::PaneKind;
 use crate::platform;
 use crate::terminal::Terminal;
 use crate::terminal::input;
+use crate::ui::toast::Toast;
 
 use crate::app::App;
 use crate::app::actions::Action;
 use crate::app::input::keymap::{self, ClipboardKey};
+use crate::app::ssh::upload::paste_uploads_image;
 use crate::app::workspace::panes::Pane;
 
 impl App {
@@ -64,6 +66,10 @@ impl App {
                         t.paste(&text);
                     }
                 }
+                platform::Typed::Image(image) => self.on_typed_image(ctx, image),
+                platform::Typed::ImageFailed(why) => {
+                    self.chrome.toast = Some(Toast::long(ctx, format!("Couldn't paste the image: {why}")));
+                }
                 platform::Typed::Enter => self.key_to_pane(Key::Enter, Modifiers::NONE),
                 platform::Typed::Text { delete, text } => {
                     for _ in 0..delete {
@@ -74,6 +80,21 @@ impl App {
                 }
             }
         }
+    }
+
+    /// An image the on-screen keyboard committed: uploaded to the focused terminal's host, or a
+    /// toast saying why not.
+    fn on_typed_image(&mut self, ctx: &egui::Context, image: platform::PastedImage) {
+        let Some(id) = self.focused_pane().filter(|&id| self.panes.is_terminal(id)) else {
+            self.chrome.toast = Some(Toast::long(ctx, "Paste the image into a terminal".into()));
+            return;
+        };
+        let why = match self.pane_host(id) {
+            Some(host) if self.cfg.ssh_upload => return self.upload_image(ctx, id, host, image),
+            Some(_) => "Pasting images is off (ssh-upload in the config)",
+            None => "Images paste only into a pane on a host",
+        };
+        self.chrome.toast = Some(Toast::long(ctx, why.into()));
     }
 
     /// Text the on-screen keyboard typed (outside of key events): as typed text for a
@@ -135,7 +156,8 @@ impl App {
     }
 
     /// A paste key egui made no `Paste` event for: the clipboard holds no text (an image, say).
-    /// In an `ssh` session the image or files are uploaded to the remote host; otherwise a
+    /// In an `ssh` session the image or files are uploaded to the remote host, as is an image in a
+    /// pane on a host nex connects to itself (Android); otherwise a
     /// plain Ctrl+V still reaches the program as `^V` (Claude Code reads the image itself).
     fn on_textless_paste(&mut self, ctx: &egui::Context, shift: bool) {
         let Some(id) = self.focused_pane().filter(|&id| self.panes.is_terminal(id)) else { return };
@@ -151,8 +173,15 @@ impl App {
     }
 
     /// If pane `id` runs `ssh` and the clipboard holds copied files or an image, upload them
-    /// to the remote host (their remote paths are typed once there). Returns whether it did.
+    /// to the remote host (their remote paths are typed once there). The same for an image in a
+    /// pane on a host nex connects to itself (Android). Returns whether it did.
     fn upload_pasted_files(&mut self, ctx: &egui::Context, id: crate::pane::PaneId) -> bool {
+        if let Some(host) = self.pane_host(id)
+            && paste_uploads_image(self.cfg.ssh_upload, true, platform::clipboard_has_image())
+        {
+            self.upload_clipboard_image(ctx, id, host);
+            return true;
+        }
         let Some(target) = self.ssh_target(id) else { return false };
         let files = match &mut self.dnd {
             Some(dnd) => dnd.clipboard_files(),
