@@ -26,10 +26,8 @@ Writes OUT_DIR/NN-name.jpg (to upload) and OUT_DIR/screen/NN-name.png (the bare 
 
 import argparse
 import io
-import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -39,6 +37,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
+from devhost import Server  # noqa: E402
 from record import CHAR_KEYS, find_window, hypr, hypr_json  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -59,108 +58,6 @@ FONT = "/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf"
 TASK = "add stats, search and export"
 
 CTRL_SHIFT, CTRL_ALT = "CTRL_SHIFT", "CTRL_ALT"
-
-
-# ── the "server": a private sshd, a throwaway home, the demo repo ───────────────────────────
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def run(*cmd, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=True, **kw)
-
-
-class Server:
-    """sshd on a spare port of this machine (loopback only), run as you, letting in one key: the device key
-    written into nex's throwaway config folder. Whoever logs in with it gets `home` as HOME,
-    so the shells, the repo and nex-host all live under `base`."""
-
-    def __init__(self, base: Path):
-        self.base, self.home, self.port = base, base / "home", free_port()
-        self.repo = self.home / "todo"
-        self.user = os.environ.get("USER") or run("id", "-un").stdout.strip()
-        # What pane headers call the host. Any name under .localhost is this machine where
-        # the resolver follows RFC 6761 (systemd-resolved does); else the address has to do.
-        self.host = "127.0.0.1"
-        try:
-            if all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo("devbox.localhost", self.port)):
-                self.host = "devbox.localhost"
-        except OSError:
-            pass
-        self.sshd: subprocess.Popen | None = None
-
-    def start(self, config_dir: Path) -> None:
-        sshd_dir = self.base / "sshd"
-        sshd_dir.mkdir(parents=True)
-        self.home.mkdir()
-        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", sshd_dir / "host_key")
-        (sshd_dir / "sshd_config").write_text(
-            f"Port {self.port}\nListenAddress 127.0.0.1\nListenAddress ::1\nHostKey {sshd_dir}/host_key\n"
-            f"PidFile {sshd_dir}/sshd.pid\nAuthorizedKeysFile {sshd_dir}/authorized_keys\n"
-            "PasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\n"
-            "StrictModes no\nPermitUserEnvironment yes\n")
-        # nex's side, as if this device had connected before: its key (already let in by the
-        # host), the host it belongs to, and the host's own key as one nex has trusted.
-        config_dir.mkdir(parents=True, exist_ok=True)
-        comment = "nex-device-appstore"
-        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", config_dir / "device_key")
-        public = (config_dir / "device_key.pub").read_text().strip()
-        (sshd_dir / "authorized_keys").write_text(
-            f'environment="HOME={self.home}",environment="SHELL=/bin/bash" {public}\n')
-        (config_dir / "remote.json").write_text(json.dumps({
-            "server": {"host": self.host, "port": self.port, "user": self.user},
-            "comment": comment, "key_expires": int(time.time()) + 30 * 86_400}))
-        host_key = " ".join((sshd_dir / "host_key.pub").read_text().split()[:2])
-        (config_dir / "known_hosts").write_text(f"[{self.host}]:{self.port} {host_key}\n")
-
-        self.sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(sshd_dir / "sshd_config")],
-                                     stderr=subprocess.DEVNULL)
-        for _ in range(100):
-            try:
-                socket.create_connection((self.host, self.port), timeout=0.2).close()
-                break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            raise SystemExit("the private sshd didn't start (is /usr/sbin/sshd installed?)")
-        self._make_home()
-
-    def _make_home(self) -> None:
-        """The demo repo with something for Changes to show, and a shell with a tidy prompt
-        that starts in it."""
-        run(REPO / "tools/demo/agents/setup.sh", self.repo)
-        git = ["git", "-c", "user.name=demo", "-c", "user.email=demo@example.com", "commit", "-q", "--allow-empty", "-m"]
-        for subject in ("Keep todos in todos.json", "done: mark a todo by its id", "ls: show what's left first",
-                        "Tests for add, done and ls"):
-            run(*git, subject, cwd=self.repo)
-        for todo in ("review the stats PR", "write the export docs", "ship 0.2.0"):
-            run("python3", "-m", "app.cli", "add", todo, cwd=self.repo)
-        cli = self.repo / "app" / "cli.py"
-        if cli.exists():
-            cli.write_text(cli.read_text().rstrip("\n") + '\n\n\ndef version() -> str:\n'
-                           '    """The version `--version` prints."""\n    return "0.2.0"\n')
-        (self.repo / "NOTES.md").write_text("# Notes\n\n- stats, search and export: one PR each\n"
-                                            "- keep each command in its own file\n")
-        (self.home / ".gitconfig").write_text("[user]\n\tname = demo\n\temail = demo@example.com\n")
-        (self.home / ".bashrc").write_text(
-            f'cd "{self.repo}" 2>/dev/null\n'
-            'export HISTFILE=/dev/null PATH="$HOME/.nex/bin:$PATH"\n'
-            # The window title is the tab's name: a server's, not this machine's.
-            r"PS1='\[\e]0;dev@devbox: ~/todo\a\]\[\e[1;35m\]todo\[\e[0m\] \[\e[2m\]on\[\e[0m\] "
-            r"\[\e[36m\] $(git branch --show-current)\[\e[0m\] \[\e[1;32m\]❯\[\e[0m\] '" "\n")
-        (self.home / ".bash_profile").write_text(". ~/.bashrc\n")
-
-    def stop(self) -> None:
-        # nex-host's daemon and the agents it runs: everything started from the throwaway home.
-        subprocess.run(["pkill", "-KILL", "-f", str(self.home)], capture_output=True)
-        if self.sshd:
-            subprocess.run(["pkill", "-KILL", "-P", str(self.sshd.pid)], capture_output=True)
-            self.sshd.kill()
-            self.sshd.wait()
 
 
 # ── the phone: nex on a headless output, driven with keys ───────────────────────────────────
