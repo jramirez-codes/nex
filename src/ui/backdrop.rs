@@ -70,7 +70,7 @@ mod tests {
     #[test]
     fn the_wallpaper_shows_where_the_platform_can_show_it() {
         let b = Backdrop::new(&style("wallpaper"), &DESKTOP, true);
-        assert_eq!(b, Backdrop { wallpaper: true, blurred: true, translucent: true, liquid: false });
+        assert_eq!(b, Backdrop { wallpaper: true, blurred: true, translucent: true, liquid: true });
         assert!(!Backdrop::new(&style("wallpaper"), &DESKTOP, false).blurred);
         assert_eq!(Backdrop::new(&style("wallpaper"), &NO_WALLPAPER, true), Backdrop::default());
     }
@@ -89,7 +89,8 @@ mod tests {
         assert!(Backdrop::new(&cfg("wallpaper"), &PHONE, false).liquid);
         assert!(!Backdrop::new(&cfg("solid"), &DESKTOP, true).liquid);
         assert!(!Backdrop::new(&cfg("wallpaper"), &NO_WALLPAPER, true).liquid);
-        assert!(!Backdrop::new(&style("wallpaper"), &DESKTOP, true).liquid);
+        let off = Config { pane_glass: false, ..style("wallpaper") };
+        assert!(!Backdrop::new(&off, &DESKTOP, true).liquid);
     }
 
     #[test]

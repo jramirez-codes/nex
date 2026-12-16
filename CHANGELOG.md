@@ -6,6 +6,15 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Panes are full Liquid Glass over the wallpaper, on desktops and Android: bent, lit edges, a
+  luminous body, a glossy top and a deeper shadow, keeping the panes' tint
+  (`background-opacity`) so text stays readable. `pane-glass = false` brings back the frosted
+  panes; with `background-style = solid` or `glass = false` panes look as before. The glass bends and blurs what nex
+  draws behind a pane (another pane being dragged over it, for one); the wallpaper itself is
+  outside nex's window, so it shows through the tint as with the frosted panes.
+
 ## [0.18.0] - 2026-12-16
 
 ### Added

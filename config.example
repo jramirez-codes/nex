@@ -22,7 +22,7 @@ selection-background = #4a4048
 # tab-attention-color = #ffcc66
 
 # wallpaper: the window is see-through and the OS wallpaper shows behind the panes, which are
-# frosted glass; the OS blurs it where it can (macOS, KDE Wayland, Windows 11, Android 12+ with
+# glass (see pane-glass); the OS blurs it where it can (macOS, KDE Wayland, Windows 11, Android 12+ with
 # blur on); on X11, GNOME and older systems it shows sharp, and panes take a stronger tint.
 # solid: an opaque window in the `background` color, as before.
 # On desktops the switch applies on reload. On Android the app's theme always lets the
@@ -30,6 +30,11 @@ selection-background = #4a4048
 background-style = wallpaper
 background-opacity = 0.90   # solid: the window's opacity; wallpaper: how strong the panes' tint is
 glass = true                # Liquid Glass panes, tabs, toasts, the keyboard button and dialogs; false draws them flat
+# Panes as full Liquid Glass (bent, lit edges, a glossy top and a deeper shadow) over the
+# wallpaper. The tint stays (background-opacity), so text stays readable. Needs
+# background-style = wallpaper and glass = true. false keeps the lighter frosted panes, which
+# cost less GPU per frame.
+pane-glass = true
 unfocused-split-opacity = 0.90
 window-padding = 10
 # Defaults depend on the OS: Linux draws nex's own title bar and buttons (decorations off,

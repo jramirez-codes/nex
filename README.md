@@ -57,8 +57,8 @@ Claude Code, Codex or Pi? An Agents pane keeps every one in view, says which one
 can be pinned to every tab; on a server, agents keep running after their pane closes, and
 pipelines chain them into a plan, build, review and merge run.
 On a phone, the same window runs with every pane on your server.
-By default the window is see-through, with your wallpaper behind frosted glass panes and
-Liquid Glass tabs. The UI is drawn with the GPU, so typing, scrolling and resizing stay smooth even under heavy
+By default the window is see-through, with your wallpaper behind Liquid Glass panes and
+tabs. The UI is drawn with the GPU, so typing, scrolling and resizing stay smooth even under heavy
 TUIs like `btop`, `nvim` and `lazygit`.
 
 It is built on [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal), the same
@@ -268,10 +268,11 @@ ssh-mic = off        # no mic button in ssh panes
   focusing a terminal in another repository shows that one, and it refreshes as you work.
   `Ctrl+G` again closes it.
 - **Glass over your wallpaper.** On desktops and Android the window is see-through: your
-  wallpaper shows behind it (blurred by the OS where it can), panes are frosted glass, and
-  the tab pill, toasts, sidebar pill, keyboard button and dialogs are Liquid Glass that bends
-  and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
-  opaque window, and `glass = false` draws everything flat.
+  wallpaper shows behind it (blurred by the OS where it can), panes are Liquid Glass with
+  bent, lit edges and a glossy top, and the tab pill, toasts, sidebar pill, keyboard button
+  and dialogs are Liquid Glass that bends and blurs what's behind. iOS keeps the flat look.
+  `background-style = solid` brings back an opaque window, `pane-glass = false` makes the
+  panes frosted glass, and `glass = false` draws everything flat.
 - **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
   Agents pane: one card per agent with its task, folder and tab, and whether it needs you, is
   working, done or idle (and for how long). The label in the title bar opens it as a tab of
@@ -577,6 +578,7 @@ tab-attention-color = #ffcc66                # dot on a tab waiting for input (u
 background-style = wallpaper                 # see-through window over your wallpaper; solid: opaque
 background-opacity = 0.90                    # wallpaper: how strong the panes' tint is; solid: window opacity
 glass = true                                 # Liquid Glass panes and chrome; false draws them flat
+pane-glass = true                            # panes as full Liquid Glass over the wallpaper; false: frosted
 unfocused-split-opacity = 0.90
 cursor-style = block                         # block | bar | underline
 window-controls = false                      # hide the close / minimize / maximize buttons

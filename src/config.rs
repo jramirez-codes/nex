@@ -118,7 +118,7 @@ pub struct Config {
     /// flat.
     pub glass: bool,
     /// Panes over the wallpaper are full Liquid Glass (refraction, blur, edge light) rather
-    /// than the frosted tint. Off by default: it is there to try.
+    /// than the frosted tint. On by default; `pane-glass = false` keeps the frosted panes.
     pub pane_glass: bool,
     pub unfocused_split_opacity: f32,
     pub window_padding: f32,
@@ -204,7 +204,7 @@ impl Default for Config {
             background_opacity: 0.90,
             background_style: BackgroundStyle::Wallpaper,
             glass: true,
-            pane_glass: false,
+            pane_glass: true,
             unfocused_split_opacity: 0.90,
             window_padding: 10.0,
             window_decorations: crate::platform::WINDOW.decorations,
@@ -527,13 +527,13 @@ mod tests {
     }
 
     #[test]
-    fn pane_glass_is_off_unless_turned_on() {
+    fn pane_glass_is_on_unless_turned_off() {
         let mut cfg = Config::default();
-        assert!(!cfg.pane_glass);
-        cfg.apply("pane-glass", "true").unwrap();
         assert!(cfg.pane_glass);
         cfg.apply("pane-glass", "false").unwrap();
         assert!(!cfg.pane_glass);
+        cfg.apply("pane-glass", "true").unwrap();
+        assert!(cfg.pane_glass);
         assert!(cfg.apply("pane-glass", "maybe").is_err());
     }
 

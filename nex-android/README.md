@@ -28,6 +28,12 @@ support them. Panes then take a stronger tint. To check: the wallpaper (not the 
 icons) shows behind the window and is blurred; turning battery saver on makes it sharp at once,
 and turning it off blurs it again; `background-style = solid` hides it.
 
+The panes are full Liquid Glass over the wallpaper (`pane-glass`, on by default): they keep
+their tint (`background-opacity`), and get glass edges that bend and catch the light, a glossy
+top and a deeper shadow.
+The glass can only bend what nex draws itself: Android composites the wallpaper under nex's
+window, out of the app's reach, so the wallpaper shows through the tint and the OS blurs it.
+
 ## Building
 
 Build on a computer with the Android SDK; you can't build it on the server the phone connects to.
