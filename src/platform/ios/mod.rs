@@ -6,12 +6,14 @@
 //! iOS treats as a real text field (holding delete repeats); its typing reaches nex through
 //! [`typed_text`], as on Android. `screen.rs` makes the window cover the whole screen and
 //! reports the part the notch, home indicator and keyboard leave free, as on Android. Links
-//! open in Safari (`browser.rs`).
+//! open in Safari (`browser.rs`), and `nex://` links iOS opens nex with arrive through
+//! `links.rs`.
 
 mod browser;
 mod clipboard;
 mod haptics;
 mod keyboard;
+mod links;
 mod mic;
 mod screen;
 
@@ -22,17 +24,18 @@ pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
 pub use super::phone::{
     LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
-    file_manager_service, foreground_job, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start, set_window_title, shell_env,
-    trim_heap, tune_allocator,
+    file_manager_service, foreground_job, listen_for_links, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start,
+    set_window_title, shell_env, trim_heap, tune_allocator,
 };
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
     private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
 };
 pub use browser::open_uri;
-pub use clipboard::{clipboard_text, mirror_copies};
+pub use clipboard::{clipboard_has_image, clipboard_image, clipboard_text, mirror_copies};
 pub use haptics::haptic;
 pub use keyboard::{sync_soft_keyboard, typed_text};
+pub use links::{open_url as ios_open_url, opened_links};
 pub use mic::{ask_mic, mic_allowed, prepare_mic};
 pub use screen::{content_rect_px, soft_keyboard_visible};
 
@@ -77,6 +80,7 @@ pub fn ios_setup() {
         return;
     };
     screen::install();
+    let _ = CONTAINER.set(container.clone());
     let data = container.join("Library/Application Support/nex");
     let _ = std::fs::create_dir_all(&data);
     // SAFETY: called first thing in `ios_main`, before nex starts any thread of its own.
@@ -87,27 +91,21 @@ pub fn ios_setup() {
     }
 }
 
-/// Only Android reads images off the clipboard this way (desktops read them with
-/// [`ClipboardFiles`](super::ClipboardFiles)).
-pub fn clipboard_has_image() -> bool {
-    false
-}
-
-/// See [`clipboard_has_image`].
-pub fn clipboard_image() -> Result<Option<super::PastedImage>, String> {
-    Ok(None)
-}
-
-/// The iPhone app doesn't download files to the device yet: its Files pane only works on the
-/// host.
+/// The app's Documents folder, where the Files pane saves a file downloaded from the ssh
+/// host. `Info.plist` shares it (`UIFileSharingEnabled`, `LSSupportsOpeningDocumentsInPlace`),
+/// so the Files app shows it as On My iPhone › nex, and the files can be opened, shared or
+/// moved from there. Made if missing.
 pub fn downloads_dir() -> Option<PathBuf> {
-    None
+    let dir = CONTAINER.get()?.join("Documents");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
+
+/// What the user calls [`downloads_dir`], for "Saved … to Files".
+pub const DOWNLOADS_NAME: &str = "Files › On My iPhone › nex";
+
+/// The app's container, iOS's `HOME` before [`ios_setup`] moves it.
+static CONTAINER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Where to let nex use the microphone, after the OS refused it.
 pub const MIC_PERMISSION_HINT: &str = "Allow it in Settings → Privacy & Security → Microphone → nex, then share again.";
-
-/// `nex://` links aren't handed over on iOS yet (Android reads them, `android/links.rs`).
-pub fn opened_links(_ctx: &egui::Context) -> Vec<String> {
-    Vec::new()
-}

@@ -27,7 +27,7 @@
 //!                 · clipboard.rs · memory.rs (glibc arenas, malloc_trim)
 //!   macos/        mod.rs · proc.rs (libproc) · memory.rs (malloc pressure relief)
 //!                 · apps.rs (Open With) · clipboard.rs · launch.rs (started from nex.app)
-//!                 · menu.rs (app menu) · window.rs (traffic lights, title)
+//!                 · menu.rs (app menu) · window.rs (traffic lights, title) · links.rs (`nex://`)
 //!   windows/      mod.rs · proc.rs (not yet implemented)
 //!   android/      mod.rs (app folders, no local shells: a thin client to ssh hosts)
 //!   ios/          mod.rs (the same thin client) · screen.rs (safe area, keyboard frame)
@@ -53,10 +53,11 @@
 //! | `process_start(pid)` | when a process started, as Claude Code's session file records it |
 //! | `content_rect_px()` | the part of the window system bars leave free (Android: the window covers the whole screen) |
 //! | `typed_text()` / `sync_soft_keyboard(ctx)` / `soft_keyboard_visible()` / `haptic(kind)` | text the on-screen keyboard typed or pasted, showing or hiding it, whether it's up, and haptic feedback |
-//! | `opened_links(ctx)` | `nex://` links the OS opened nex with since last asked, oldest first, as text for `crate::link` (Android; on desktops only those fed in with the hidden `--link-feed=PATH`, `desktop.rs`); `ctx` is repainted when one arrives |
+//! | `listen_for_links()` | start taking the `nex://` links the OS opens nex with, once, before the event loop runs (macOS: Apple Events, `macos/links.rs`; the phones do it in their setup; a no-op elsewhere) |
+//! | `opened_links(ctx)` | `nex://` links the OS opened nex with since last asked, oldest first, as text for `crate::link` (Android, iOS and macOS; on Linux and Windows only those fed in with the hidden `--link-feed=PATH`, `desktop.rs`); `ctx` is repainted when one arrives |
 //! | `clipboard_text()` / `mirror_copies(ctx)` | the system clipboard where egui has none (Android): pasting into text fields, and copies mirrored to it |
 //! | `clipboard_files()` | an image or copied files on the clipboard ([`ClipboardFiles`]), where `Dnd` can't read it |
-//! | `clipboard_has_image()` / `clipboard_image()` | whether the phone's clipboard holds an image, cheaply, and reading it ([`PastedImage`]) off the UI thread (Android; none elsewhere) |
+//! | `clipboard_has_image()` / `clipboard_image()` | whether the phone's clipboard holds an image, cheaply, and reading it ([`PastedImage`]) off the UI thread (Android and iOS; none elsewhere) |
 //! | `pty_options(..)` / `pty_pid(..)` | build the PTY options, read the child's pid |
 //! | `shell_env()` | variables the shell needs but may not inherit (`LANG` on macOS) |
 //! | `opened_from_desktop()` | started by Finder / a launcher rather than a shell |
@@ -79,7 +80,7 @@
 //! | `mic_allowed()` / `ask_mic()` | whether nex may record from the microphone, and asking the user (phones; desktops ask when the mic opens) |
 //! | `prepare_mic()` | get the OS ready to record, just before the mic opens (iOS: the audio session; [`MicRefused`]) |
 //! | `set_backdrop(ctx, frame, on)` / `backdrop_blurred(ctx)` | blurring what is behind the window, and whether it is |
-//! | `downloads_dir()` | where the explorer saves a file downloaded from an ssh host: the user's Downloads on desktops (`downloads.rs`), the phone's on Android (`android/downloads.rs`), none on iOS |
+//! | `downloads_dir()` / `DOWNLOADS_NAME` | where the explorer saves a file downloaded from an ssh host, and what the user calls it: the user's Downloads on desktops (`downloads.rs`), the phone's on Android (`android/downloads.rs`), the app's Documents on iOS (shown in the Files app) |
 //! | `app_icon()` | the window icon, where the OS takes it from the window |
 //! | `set_window_title(..)` / `align_window_buttons(..)` | the window title; centering native title-bar buttons (macOS) |
 //!
@@ -126,7 +127,7 @@ mod bundled;
 pub use bundled::bundled_nex_host;
 
 mod pasted_image;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use pasted_image::{MAX_IMAGE_BYTES, image_file_name};
 pub use pasted_image::{PastedImage, save_image};
 
@@ -188,6 +189,7 @@ const _: fn() -> Option<[f32; 4]> = backend::content_rect_px;
 const _: fn() -> Vec<Typed> = backend::typed_text;
 const _: fn(&egui::Context) = backend::sync_soft_keyboard;
 const _: fn() -> Option<bool> = backend::soft_keyboard_visible;
+const _: fn() = backend::listen_for_links;
 const _: fn(&egui::Context) -> Vec<String> = backend::opened_links;
 const _: fn(Haptic) = backend::haptic;
 const _: fn() -> Option<String> = backend::clipboard_text;
@@ -238,6 +240,7 @@ const _: fn(&egui::Context, &eframe::Frame, &str, Option<f32>) = backend::set_wi
 const _: fn(&eframe::Frame, f32) = backend::align_window_buttons;
 const _: fn(&egui::Context, &eframe::Frame, bool) = backend::set_backdrop;
 const _: fn(&egui::Context) -> bool = backend::backdrop_blurred;
+const _: &str = backend::DOWNLOADS_NAME;
 const _: fn() -> Option<PathBuf> = backend::downloads_dir;
 
 /// The backend items that can't be fn pointers: generic ones, and `Dnd::clipboard_files`,

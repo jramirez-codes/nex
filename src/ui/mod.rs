@@ -8,6 +8,7 @@
 
 pub mod alert;
 pub mod backdrop;
+pub mod callout;
 pub mod dog;
 pub mod file_icons;
 pub mod fling;

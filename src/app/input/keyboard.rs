@@ -191,6 +191,26 @@ impl App {
         true
     }
 
+    /// Paste the system clipboard into terminal pane `id` (the edit callout's Paste on a
+    /// phone): an image is uploaded to the pane's host and its path typed, as a paste key does,
+    /// else the text goes in as a paste.
+    pub(in crate::app) fn paste_clipboard(&mut self, ctx: &egui::Context, id: crate::pane::PaneId) {
+        if let Some(host) = self.pane_host(id)
+            && paste_uploads_image(self.cfg.ssh_upload, true, platform::clipboard_has_image())
+        {
+            return self.upload_clipboard_image(ctx, id, host);
+        }
+        match platform::clipboard_text() {
+            Some(text) => {
+                if let Some(t) = self.panes.terminal_mut(id) {
+                    t.paste(&text);
+                }
+                self.clipboard_toast(ctx, "Pasted", &text);
+            }
+            None => self.toast(ctx, "Nothing to paste"),
+        }
+    }
+
     /// Whether a paste now would upload the clipboard's files or image (see
     /// `upload_pasted_files`): asked when a paste key goes down, by the `Dnd` that reads the
     /// clipboard off the UI thread, to know what to read for when the paste lands.

@@ -21,8 +21,8 @@ pub use super::no_dnd::Dnd;
 pub use super::no_watch::{DirWatch, on_dir_change};
 pub use super::phone::{
     LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
-    file_manager_service, foreground_job, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start, set_window_title, shell_env,
-    trim_heap, tune_allocator,
+    file_manager_service, foreground_job, listen_for_links, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start,
+    set_window_title, shell_env, trim_heap, tune_allocator,
 };
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
@@ -30,7 +30,7 @@ pub use super::unix::{
 };
 pub use browser::open_uri;
 pub use clipboard::{clipboard_has_image, clipboard_image, clipboard_text, mirror_copies};
-pub use downloads::downloads_dir;
+pub use downloads::{DOWNLOADS_NAME, downloads_dir};
 pub use keyboard::{ask_mic, haptic, mic_allowed, soft_keyboard_visible, sync_soft_keyboard, typed_text};
 pub use links::opened_links;
 

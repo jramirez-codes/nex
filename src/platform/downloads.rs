@@ -13,6 +13,9 @@ use std::path::PathBuf;
 
 /// The user's Downloads folder on this desktop, created if it's missing; `None` if there's
 /// no home folder to find it from, or it can't be made or isn't a folder.
+/// What the user calls [`downloads_dir`], for "Saved … to Downloads".
+pub const DOWNLOADS_NAME: &str = "Downloads";
+
 pub fn downloads_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     let dir = {

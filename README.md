@@ -448,6 +448,8 @@ your home server, and nothing else runs on the device.
   `^C`; with Ctrl armed, tap a link to open it in the phone's browser), and feel a light haptic tick on taps, arrows and Ctrl.
 - **Download to the phone.** Long-press a file in Files and pick **Download**; it's
   saved to the phone's Downloads (Android 11 or newer).
+- **Copy and paste in a terminal.** Long-press to select a word (drag on to select more), and
+  tap **Copy** or **Paste** in the callout when your finger lifts.
 - **Paste a screenshot for Claude Code.** Copy an image (a screenshot, a photo from Photos, an
   image from Chrome) and paste it into a terminal from the keyboard's clipboard suggestion (or
   with `Ctrl+V` on a hardware keyboard): nex sends it to a fresh folder under the host's
@@ -465,15 +467,30 @@ your home server, and nothing else runs on the device.
   Changes open on the server too.
 - **Links to an agent.** Tapping `nex://agent/<host>/<agent-id>` anywhere on the phone (a
   notification, a browser, a chat, a home-screen widget) opens nex on that agent's pane. See
-  [Links](nex-android/README.md#links).
+  [Links](nex-android/README.md#links). The iPhone app and nex.app on macOS take the same
+  links (`open nex://agent/devbox/81ed8fb6` on a Mac); on a Mac, the agent's host must be one
+  nex already has a pane on.
 
 Get the APK from [Releases](#android-apk) or build it from source: see
 [`nex-android/README.md`](nex-android/README.md).
 
 ### iPhone (beta)
 
-The iPhone app works the same way: nex's window on the phone, every pane on an ssh host. It
-draws with wgpu on Metal. There is no download yet; you build and sign it yourself (see
+The iPhone app works the same way: nex's window on the phone, every pane on an ssh host, with
+the same connect screen, keyboard button, Agents, Files and Changes panes, and voice for Claude
+Code. It draws with wgpu on Metal, so it keeps a flat look rather than Liquid Glass. What
+differs from Android:
+
+- **Copy and paste.** Long-press in a terminal to select, then tap **Copy** or **Paste** in
+  the callout (iOS's keyboard has no clipboard suggestions); `Cmd+V` works on a hardware
+  keyboard. A copied screenshot or photo pastes as on Android: it's uploaded to the host and
+  its path typed.
+- **Download to the phone.** Long-press a file in Files and pick **Download**; it's saved in
+  the Files app under On My iPhone › nex.
+- **Links to an agent.** `nex://agent/<host>/<agent-id>` links open nex on the agent from
+  Safari, Messages, Notes or a notification, as on Android.
+
+Get it on the [App Store](https://apps.apple.com/app/id6838822984), or build it yourself (see
 [iOS (beta)](#ios-beta)).
 
 ## Installation
@@ -529,7 +546,7 @@ To build it yourself, see [`nex-android/README.md`](nex-android/README.md). See
 
 ### iOS (beta)
 
-There's no download yet. Build it yourself with
+Install it from the [App Store](https://apps.apple.com/app/id6838822984). Or build it yourself with
 [`nex-ios/build-ipa.sh`](nex-ios/build-ipa.sh) on a Mac with Xcode 15 or newer; installing on
 a real iPhone needs an Apple Developer Program membership. Steps, the Simulator and TestFlight
 are in [`nex-ios/README.md`](nex-ios/README.md). It's a beta, with gaps listed there.

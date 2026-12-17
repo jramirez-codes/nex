@@ -88,3 +88,6 @@ pub fn open_with(_app: &super::AppChoice, _path: &Path) {}
 pub fn mime_type(_path: &Path) -> Option<String> {
     None
 }
+
+/// The phones take links from their own setup (`android/links.rs`, `ios/links.rs`).
+pub fn listen_for_links() {}

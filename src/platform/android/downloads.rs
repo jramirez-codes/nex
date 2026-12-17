@@ -11,6 +11,9 @@ use jni::objects::{JObject, JString, JValue};
 
 use super::clipboard::with_context;
 
+/// What the user calls [`downloads_dir`], for "Saved … to Downloads".
+pub const DOWNLOADS_NAME: &str = "Downloads";
+
 /// The shared Downloads folder (`/storage/emulated/0/Download` for the phone's main user),
 /// as Android names it. Asked once.
 pub fn downloads_dir() -> Option<PathBuf> {

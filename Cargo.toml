@@ -74,8 +74,8 @@ egui-wgpu = "0.33.3"
 egui-glass = { path = "egui-glass", default-features = false }
 objc2 = { workspace = true }
 # The safe area and keyboard (platform/ios/screen.rs), the clipboard, haptics and links.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSNotification", "NSValue", "NSGeometry", "NSDictionary", "block2", "NSOperation", "NSURL"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIPasteboard", "UIApplication", "UIResponder", "UIWindow", "UIView", "UIScreen", "UIGeometry", "UIFeedbackGenerator", "UIImpactFeedbackGenerator", "UISelectionFeedbackGenerator", "UINotificationFeedbackGenerator", "UITextView", "UIScrollView", "UITextInput", "UITextInputTraits", "UIColor", "objc2-core-foundation", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSNotification", "NSValue", "NSGeometry", "NSDictionary", "block2", "NSOperation", "NSURL", "NSData"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIPasteboard", "UIApplication", "UIResponder", "UIWindow", "UIView", "UIScreen", "UIGeometry", "UIFeedbackGenerator", "UIImpactFeedbackGenerator", "UISelectionFeedbackGenerator", "UINotificationFeedbackGenerator", "UITextView", "UIScrollView", "UITextInput", "UITextInputTraits", "UIColor", "UIImage", "objc2-core-foundation", "block2"] }
 block2 = "0.6"
 # The mic's permission and audio session (platform/ios/mic.rs); cpal's own version.
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes", "block2"] }
@@ -103,11 +103,11 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphic
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Centering the native traffic lights in nex's title bar and naming the app menu
-# (see src/platform/macos/window.rs and menu.rs).
+# Centering the native traffic lights in nex's title bar, naming the app menu and taking
+# `nex://` links (see src/platform/macos/window.rs, menu.rs and links.rs).
 objc2 = { workspace = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSControl", "NSButton", "NSApplication", "NSMenu", "NSMenuItem"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification"] }
 raw-window-handle = "0.6"
 
 # `nex-host`, the helper nex installs on ssh hosts to keep agents running after their pane
@@ -122,7 +122,7 @@ default-members = [".", "nex-host"]
 # What every crate shares. nex-host's version must stay equal to nex's: nex reinstalls the
 # helper on a host when they differ.
 [workspace.package]
-version = "0.19.0"
+version = "0.19.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
