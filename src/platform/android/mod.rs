@@ -14,7 +14,7 @@ mod keyboard;
 mod links;
 mod log;
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
@@ -62,13 +62,44 @@ pub(super) const MONOSPACE: &str = "Droid Sans Mono";
 /// fontdb has no list of Android's font folders.
 pub(super) const FONT_DIRS: &[&str] = &["/system/fonts", "/product/fonts"];
 
-/// The activity, for the screen area the system bars leave free ([`content_rect_px`]).
-static APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
+/// The activity, for the screen area the system bars leave free ([`content_rect_px`]). The
+/// newest one: Android may destroy the activity and make a new one in the same process (a
+/// configuration change, or nex's window closed and opened again), and `android_main` then
+/// runs again with it.
+static APP: Mutex<Option<winit::platform::android::activity::AndroidApp>> = Mutex::new(None);
 
-/// Run once by `android_main`, before anything reads a path or spawns a thread of its own.
+/// The running activity's app, if `android_main` has started.
+pub(super) fn app() -> Option<winit::platform::android::activity::AndroidApp> {
+    APP.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The window's egui context, for Android's threads to wake a frame with: the newest one, as
+/// a new activity brings a new window and context ([`APP`]).
+pub(super) struct Waker(Mutex<Option<egui::Context>>);
+
+impl Waker {
+    pub(super) const fn new() -> Self {
+        Waker(Mutex::new(None))
+    }
+
+    /// Remember `ctx`, the context of the frame being drawn.
+    pub(super) fn set(&self, ctx: &egui::Context) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
+    }
+
+    /// Ask for a frame, if a frame has been drawn yet.
+    pub(super) fn wake(&self) {
+        if let Some(ctx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Run by `android_main` each time it starts (once per activity), before anything reads a
+/// path or spawns a thread of its own.
 pub fn android_setup(app: &winit::platform::android::activity::AndroidApp) {
     log::to_logcat();
-    let _ = APP.set(app.clone());
+    *APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app.clone());
     keyboard::install();
     links::install();
     let Some(data) = app.internal_data_path() else {
@@ -90,7 +121,7 @@ pub fn android_setup(app: &winit::platform::android::activity::AndroidApp) {
 /// The part of the window, in pixels, that the status bar, navigation bar and keyboard leave
 /// free: `[left, top, right, bottom]`. The window itself covers the whole screen.
 pub fn content_rect_px() -> Option<[f32; 4]> {
-    let r = APP.get()?.content_rect();
+    let r = app()?.content_rect();
     (r.right > r.left && r.bottom > r.top).then_some([r.left as f32, r.top as f32, r.right as f32, r.bottom as f32])
 }
 

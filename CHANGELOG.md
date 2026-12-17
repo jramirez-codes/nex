@@ -12,7 +12,8 @@ All notable changes to nex are documented here. The format follows
   the phone (a notification, a browser, a chat app, a home-screen widget), whether or not nex
   is running: nex connects to the host if it isn't connected yet, with the usual login prompts,
   shows the Agents pane, then the agent's pane, as tapping its card does. `<host>` is the
-  host as nex names it (`devbox`, `jr@devbox` or `jr@devbox:2222`) and `<agent-id>` the id
+  machine by any of its names (`devbox`, `devbox.example.ts.net`, its hostname or an
+  address; `jr@devbox` or `jr@devbox:2222` with a user or port) and `<agent-id>` the id
   `nex-host ls` prints; both may be percent-encoded. A host or agent that isn't there, or a
   link nex can't read, says so in a toast. Links need `ssh-agents` on, as it is by default.
 

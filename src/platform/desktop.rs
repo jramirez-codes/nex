@@ -31,9 +31,53 @@ pub fn haptic(_kind: super::Haptic) {}
 
 pub fn sync_soft_keyboard(_ctx: &egui::Context) {}
 
-/// Desktops aren't handed `nex://` links yet.
-pub fn opened_links(_ctx: &egui::Context) -> Vec<String> {
-    Vec::new()
+/// Links fed in by `--link-feed` ([`feed_links`]), oldest first.
+static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Woken when a fed link arrives, so a frame reads it.
+static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// The `nex://` links fed in since the last call (desktops aren't handed links by the OS yet;
+/// only `--link-feed` gives them). Remembers `ctx` to wake a frame when a later one arrives.
+pub fn opened_links(ctx: &egui::Context) -> Vec<String> {
+    let _ = CTX.get_or_init(|| ctx.clone());
+    OPENED.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default()
+}
+
+/// `--link-feed=PATH`, for trying links on a desktop: every line written to `PATH` is a link
+/// opened, as a tap on one is on Android: queued from another thread for
+/// [`opened_links`], with a repaint. A FIFO (`mkfifo`) feeds a running nex
+/// (`echo nex://agent/devbox/1a2b3c4d > PATH`); a plain file's lines are read once, at start.
+pub fn feed_links(path: std::path::PathBuf) {
+    use std::io::BufRead;
+    let feed = move || {
+        loop {
+            // A FIFO's open waits for a writer; at its end, the next writer opens it again.
+            let file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => return eprintln!("nex: --link-feed {}: {e}", path.display()),
+            };
+            let once = file.metadata().is_ok_and(|m| m.is_file());
+            for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+                let link = line.trim();
+                if link.is_empty() {
+                    continue;
+                }
+                eprintln!("nex: links: fed: opening {link}");
+                if let Ok(mut queue) = OPENED.lock() {
+                    queue.push(link.to_string());
+                }
+                if let Some(ctx) = CTX.get() {
+                    ctx.request_repaint();
+                }
+            }
+            if once {
+                return;
+            }
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("link-feed".into()).spawn(feed) {
+        eprintln!("nex: --link-feed: {e}");
+    }
 }
 
 /// Whether the on-screen keyboard is up, as far as the system has said.

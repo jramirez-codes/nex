@@ -113,6 +113,30 @@ impl AgentLink {
     }
 }
 
+/// Whether `host` (a host name or address, without user or port) names the same machine as
+/// one of `names` (what nex knows the machine as: the name it connected to, the hostname the
+/// machine gives itself, its addresses). A machine has many names: `devbox`,
+/// `devbox.example.ts.net` (Tailscale's MagicDNS), `DevBox` (its hostname),
+/// `100.64.0.7`. Names match without regard to case, a short name matches a full one
+/// that starts with it (`devbox` and `devbox.lan`, as DNS search domains do), and addresses
+/// match only themselves (`::1` and `0:0::1` alike).
+pub fn same_machine<'a>(host: &str, names: impl IntoIterator<Item = &'a str>) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    names.into_iter().map(|n| n.trim_start_matches('[').trim_end_matches(']')).filter(|n| !n.is_empty()).any(|name| {
+        match (ip, name.parse::<std::net::IpAddr>().ok()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => host.eq_ignore_ascii_case(name) || first_label(host).eq_ignore_ascii_case(first_label(name)),
+            _ => false,
+        }
+    })
+}
+
+/// A host name's first label: `devbox` of `devbox.lan`.
+fn first_label(name: &str) -> &str {
+    name.split('.').next().unwrap_or(name)
+}
+
 /// The `nex://` link in what the OS opened nex with (on Android, an intent): `view` is whether
 /// it asks to view something (`ACTION_VIEW`), `data` its URI, and `from_history` whether it is
 /// only a reopen from the recent apps, which is never a new tap. Otherwise, why there is no
@@ -222,5 +246,20 @@ mod tests {
         for e in [LinkError::OtherScheme, LinkError::UnknownKind("pane".into()), LinkError::MissingAgent] {
             assert!(!e.to_string().is_empty());
         }
+    }
+
+    #[test]
+    fn one_machine_by_its_many_names() {
+        let names = ["devbox.example.ts.net", "DevBox", "100.64.0.7", "2001:db8::1"];
+        for host in ["devbox", "DEVBOX", "devbox.example.ts.net", "devbox.lan", "100.64.0.7", "2001:db8:0::1", "[2001:db8::1]"] {
+            assert!(same_machine(host, names), "{host}");
+        }
+        for host in ["dev", "devbox2", "box.example.ts.net", "100.64.0.70", "127.0.0.1"] {
+            assert!(!same_machine(host, names), "{host}");
+        }
+        // An address doesn't match a name (nor a name's first label an address's).
+        assert!(!same_machine("100", ["100.64.0.7"]));
+        assert!(!same_machine("100.64.0.7", ["devbox"]));
+        assert!(!same_machine("devbox", [""]));
     }
 }

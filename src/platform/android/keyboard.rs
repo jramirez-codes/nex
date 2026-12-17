@@ -19,9 +19,9 @@ use crate::platform::{AutoSpace, Haptic, Typed};
 
 /// The activity (ndk-context's context is the Application, which can't host a view).
 pub(super) fn activity() -> Option<JObject<'static>> {
-    let ptr = super::APP.get()?.activity_as_ptr();
-    // SAFETY: a global reference android-activity holds for as long as the app runs; wrapping
-    // it doesn't take ownership.
+    let ptr = super::app()?.activity_as_ptr();
+    // SAFETY: a global reference android-activity holds for as long as the activity runs
+    // (`super::APP` keeps its app); wrapping it doesn't take ownership.
     (!ptr.is_null()).then(|| unsafe { JObject::from_raw(ptr.cast()) })
 }
 
@@ -43,7 +43,7 @@ static COMMITTED: Mutex<Vec<Typed>> = Mutex::new(Vec::new());
 /// The word the keyboard is composing, for the space after a glided one.
 static WORD: Mutex<AutoSpace> = Mutex::new(AutoSpace::new());
 /// Woken when text arrives, so a frame reads it.
-static CTX: OnceLock<egui::Context> = OnceLock::new();
+static CTX: super::Waker = super::Waker::new();
 /// Whether nex last asked for the keyboard to be shown.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
@@ -53,9 +53,7 @@ static VISIBLE: AtomicU8 = AtomicU8::new(0);
 /// `NexInput.imeVisible`: the keyboard came up or went away. Called on Android's UI thread.
 extern "system" fn ime_visible(_env: JNIEnv, _class: JClass, visible: jni::sys::jboolean) {
     VISIBLE.store(if visible != 0 { 2 } else { 1 }, Ordering::Relaxed);
-    if let Some(ctx) = CTX.get() {
-        ctx.request_repaint();
-    }
+    CTX.wake();
 }
 
 /// Whether the on-screen keyboard is up, as far as the system has said (`None` before it has).
@@ -70,9 +68,7 @@ fn push(typed: Typed) {
     if let Ok(mut q) = COMMITTED.lock() {
         q.push(typed);
     }
-    if let Some(ctx) = CTX.get() {
-        ctx.request_repaint();
-    }
+    CTX.wake();
 }
 
 /// `NexInput.commit`: the keyboard pasted `text`. Called on Android's UI thread.
@@ -187,7 +183,7 @@ pub fn typed_text() -> Vec<Typed> {
 /// Show the keyboard while this frame says where text goes (egui's IME output), and hide it
 /// when nothing does. Called at the end of every frame.
 pub fn sync_soft_keyboard(ctx: &egui::Context) {
-    let _ = CTX.get_or_init(|| ctx.clone());
+    CTX.set(ctx);
     let want = ctx.output(|o| o.ime.is_some());
     if SHOWN.swap(want, Ordering::Relaxed) == want {
         return;

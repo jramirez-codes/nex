@@ -8,7 +8,7 @@
 //! [`opened_links`] hands to the app's next frame.
 
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use jni::objects::{JClass, JObject, JString};
 use jni::{JNIEnv, NativeMethod};
@@ -24,15 +24,13 @@ const ACTION_VIEW: &str = "android.intent.action.VIEW";
 /// Links opened since the app last asked, in order.
 static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Woken when a link arrives, so a frame reads it.
-static CTX: OnceLock<egui::Context> = OnceLock::new();
+static CTX: super::Waker = super::Waker::new();
 
 /// `NexActivity.newIntent`: Android handed the running activity `intent` (a link tapped while
 /// nex runs). Called on Android's UI thread.
 extern "system" fn new_intent(mut env: JNIEnv, _class: JClass, intent: JObject) {
     take(&mut env, &intent, "new intent");
-    if let Some(ctx) = CTX.get() {
-        ctx.request_repaint();
-    }
+    CTX.wake();
 }
 
 /// Queue the link `intent` carries, if it carries one; log what became of it (`when`: where it
@@ -74,7 +72,9 @@ fn read_intent(env: &mut JNIEnv, intent: &JObject) -> jni::errors::Result<(bool,
 /// at start. An activity that isn't `NexActivity` (an APK built without `build-apk.sh`) only
 /// opens the link it was started with, and says so on logcat.
 pub fn install() {
-    let Some(activity) = activity() else { return };
+    let Some(activity) = activity() else {
+        return eprintln!("nex: links: no activity to read the start intent from or to hand nex new links");
+    };
     let done = with_context(|env, _app| {
         let class = env.get_object_class(&activity)?;
         let method = NativeMethod { name: "newIntent".into(), sig: "(Landroid/content/Intent;)V".into(), fn_ptr: new_intent as *mut c_void };
@@ -96,6 +96,6 @@ pub fn install() {
 /// The links nex was opened with since the last call, oldest first. Remembers `ctx` to wake
 /// a frame when a later one arrives.
 pub fn opened_links(ctx: &egui::Context) -> Vec<String> {
-    let _ = CTX.get_or_init(|| ctx.clone());
+    CTX.set(ctx);
     OPENED.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default()
 }

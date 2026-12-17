@@ -33,8 +33,11 @@ and turning it off blurs it again; `background-style = solid` hides it.
 `nex://agent/<host>/<agent-id>` opens nex on an agent's pane. Android offers nex for these
 links anywhere on the phone: a notification, a browser, a chat app, a home-screen widget.
 
-- `<host>` is the host as nex names it: `devbox`, `jr@devbox`, or `jr@devbox:2222` off port 22.
-  It's matched to the host the app connects to, ignoring case.
+- `<host>` names the machine: `devbox`, `jr@devbox`, or `jr@devbox:2222` off port 22. Any of
+  its names works, whatever the connect screen says: its short name (`devbox` for
+  `devbox.example.ts.net`), its full name, the hostname it gives itself, or one of its
+  addresses, case aside. At login nex asks the host for its hostname and addresses
+  (`uname -n`, `hostname -I`) to know them. A user or port in the link must be the app's.
 - `<agent-id>` is the agent's `nex-host` id, as `nex-host ls` prints it (`81ed8fb6`).
 - Both parts may be percent-encoded (`jr%40devbox`).
 
@@ -214,6 +217,7 @@ Replace `<host>` and `<id>` with your host as the app names it and an agent id f
 5. **Bad links.** `nex://agent/<host>/nosuchid` says "No agent nosuchid on <host>".
    `nex://agent/otherhost/<id>` says nex is connected to another host. `nex://agent/<host>`
    says the link names no agent. None of them crash, and `adb logcat -s nex` shows no panic.
+   Each line of `adb logcat -s nex` starting `nex: links:` says what became of a link.
 6. **The launcher still works.** The app icon opens nex as before, and reopening from recents
    doesn't jump back to the last linked agent. In particular: start nex from its icon, open a
    link while it runs, put nex in the background, kill it
@@ -227,3 +231,6 @@ Replace `<host>` and `<id>` with your host as the app names it and an agent id f
    without jumping to A or B.
 9. **The same link twice.** With nex running, open a link, go to another tab, then open the same
    link again: nex goes back to that agent both times.
+10. **Any name of the host.** Connected as `devbox.example.ts.net` (or by address), open
+    `nex://agent/devbox/<id>`, then the same with the hostname the machine gives itself and
+    with its address: each opens the agent, as tapping its card does.

@@ -53,6 +53,9 @@ pub struct Args {
     /// in a sub-agent's tab, for an agent in a local pane (`nex_host::transcript`). An empty
     /// PATH: none was found, and the tab says so.
     pub follow_subagent: Option<PathBuf>,
+    /// `--link-feed=PATH` (hidden): open each line written to PATH (a FIFO, or a file read
+    /// once) as a `nex://` link, as Android does a tapped one (`platform::feed_links`).
+    pub link_feed: Option<PathBuf>,
     pub help: bool,
     pub version: bool,
 }
@@ -89,6 +92,7 @@ impl Args {
                 "--file-manager-service" => out.file_manager_service = true,
                 "--no-restore" => out.no_restore = true,
                 "--follow-subagent" => out.follow_subagent = Some(value()?.into()),
+                "--link-feed" => out.link_feed = Some(value()?.into()),
                 "-h" | "--help" => out.help = true,
                 "-V" | "--version" => out.version = true,
                 _ if !arg.starts_with('-') && folder.is_none() => folder = Some(folder_arg(&arg)),
@@ -250,6 +254,12 @@ mod tests {
         assert_eq!(a.follow_subagent.as_deref(), Some(std::path::Path::new("/c/agent-a1.jsonl")));
         assert_eq!(parse(&["--follow-subagent="]).unwrap().follow_subagent, Some(PathBuf::new()), "none found");
         assert!(!USAGE.contains("follow-subagent"), "hidden");
+    }
+
+    #[test]
+    fn links_can_be_fed_in() {
+        assert_eq!(parse(&["--remote=jr@devbox", "--link-feed", "/tmp/links"]).unwrap().link_feed, Some("/tmp/links".into()));
+        assert!(!USAGE.contains("link-feed"), "hidden");
     }
 
     #[test]

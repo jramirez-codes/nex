@@ -51,20 +51,21 @@ impl App {
     pub(in crate::app) fn open_link(&mut self, ctx: &egui::Context, text: &str) {
         let link = match AgentLink::parse(text) {
             Ok(link) => link,
-            Err(e) => return self.toast_long(ctx, format!("Can't open that link: {e}")),
+            Err(e) => return self.drop_link(ctx, format!("Can't open that link: {e}")),
         };
         if link.is_local() {
-            return self.toast_long(ctx, "nex links open agents on ssh hosts; this one names this device");
+            return self.drop_link(ctx, "nex links open agents on ssh hosts; this one names this device".into());
         }
         // Without watching the hosts' agents there is no list to find it in.
         if !self.cfg.ssh_agents {
             return self
-                .toast_long(ctx, format!("Can't open agent {}: watching agents on ssh hosts is off (ssh-agents = false in the config)", link.agent));
+                .drop_link(ctx, format!("Can't open agent {}: watching agents on ssh hosts is off (ssh-agents = false in the config)", link.agent));
         }
         // A destination (`user@host…`) that doesn't read as one can't be filled into the form.
         if link.host.contains('@') && crate::app::connect::parse_destination(&link.host).is_none() {
-            return self.toast_long(ctx, format!("Can't open that link: {}", crate::link::LinkError::BadHost));
+            return self.drop_link(ctx, format!("Can't open that link: {}", crate::link::LinkError::BadHost));
         }
+        eprintln!("nex: links: looking for agent {} on {}", link.agent, link.host);
         self.launch.link = Some(PendingLink { link, asked_connect: false, login_seen: false, waiting_since: None, arrived: Instant::now() });
     }
 
@@ -83,22 +84,26 @@ impl App {
             // Connected, with no tabs: the shell ended at once and the connect screen is back
             // (`App::replace_ended_tab`), waiting for a tap. Nothing to open the agent in.
             if self.tabs.is_empty() {
-                self.launch.link = None;
-                return self.toast_long(ctx, format!("The shell on {} ended, so agent {} wasn't opened", host.server.host, link.agent));
+                return self.drop_link(ctx, format!("The shell on {} ended, so agent {} wasn't opened", host.server.host, link.agent));
             }
             if !self.connect.is_connected_to(&link.host) {
-                self.launch.link = None;
-                return self.toast_long(ctx, format!("nex is connected to {}, not {}", host.server, link.host));
+                eprintln!("nex: links: {} also goes by: {}", host.server, host.names.join(" "));
+                return self.drop_link(ctx, format!("nex is connected to {}, not {}", host.server, link.host));
             }
             direct_target(&host)
         } else {
-            let found = self.ssh.remote_hosts.snapshots().into_iter().find(|(t, _)| link.names_host([t.host(), t.destination.as_str()]));
+            // The host by the name the link gives it, else by another of its names (a short
+            // one for a full one).
+            let hosts: Vec<SshTarget> = self.ssh.remote_hosts.snapshots().into_iter().map(|(t, _)| t).collect();
+            let found = hosts.iter().find(|t| link.names_host([t.host(), t.destination.as_str()])).or_else(|| {
+                hosts.iter().find(|t| {
+                    let bare = link.host.rsplit('@').next().unwrap_or(&link.host);
+                    crate::link::same_machine(bare, [t.host()]) && (!link.host.contains('@') || link.names_host([t.destination.as_str()]))
+                })
+            });
             match found {
-                Some((target, _)) => target,
-                None => {
-                    self.launch.link = None;
-                    return self.toast_long(ctx, format!("No host {} in nex: open a pane on it first", link.host));
-                }
+                Some(target) => target.clone(),
+                None => return self.drop_link(ctx, format!("No host {} in nex: open a pane on it first", link.host)),
             }
         };
 
@@ -120,6 +125,7 @@ impl App {
             _ => None,
         });
         if let Some(pane) = found {
+            eprintln!("nex: links: showing agent {} on {}", link.agent, link.host);
             self.launch.link = None;
             return self.focus_agent(ctx, pane);
         }
@@ -145,10 +151,7 @@ impl App {
             State::Connecting => None,
         };
         match failure {
-            Some(text) => {
-                self.launch.link = None;
-                self.toast_long(ctx, text);
-            }
+            Some(text) => self.drop_link(ctx, text),
             // Waiting for the host's (newer) list: look again soon.
             None => ctx.request_repaint_after(Duration::from_millis(250)),
         }
@@ -168,9 +171,15 @@ impl App {
             if self.connect.wants_password() && self.connect.form_names(&link.host) {
                 pending.login_seen = false;
             } else {
-                self.launch.link = None;
-                self.toast_long(ctx, format!("Couldn't connect to {}, so agent {} wasn't opened", link.host, link.agent));
+                self.drop_link(ctx, format!("Couldn't connect to {}, so agent {} wasn't opened", link.host, link.agent));
             }
         }
+    }
+
+    /// Give up on the link being opened, if any, saying why in a toast and on the log.
+    fn drop_link(&mut self, ctx: &egui::Context, why: String) {
+        eprintln!("nex: links: not opened: {why}");
+        self.launch.link = None;
+        self.toast_long(ctx, why);
     }
 }

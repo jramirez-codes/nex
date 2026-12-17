@@ -23,16 +23,14 @@ const CLASS: &str = "io.github.jramirez_codes.nex.NexBackdrop";
 /// `NexBackdrop`, once loaded and hooked up; `None` if that failed.
 static BACKDROP_CLASS: OnceLock<Option<GlobalRef>> = OnceLock::new();
 /// Woken when the blur comes or goes.
-static CTX: OnceLock<egui::Context> = OnceLock::new();
+static CTX: super::Waker = super::Waker::new();
 static BLURRED: AtomicBool = AtomicBool::new(false);
 
 /// `NexBackdrop.blurChanged`. Called on Android's UI thread.
 extern "system" fn blur_changed(_env: JNIEnv, _class: JClass, blurred: jni::sys::jboolean) {
     let blurred = blurred != 0;
-    if BLURRED.swap(blurred, Ordering::Relaxed) != blurred
-        && let Some(ctx) = CTX.get()
-    {
-        ctx.request_repaint();
+    if BLURRED.swap(blurred, Ordering::Relaxed) != blurred {
+        CTX.wake();
     }
 }
 
@@ -48,7 +46,7 @@ fn load() -> Option<GlobalRef> {
 /// Asks the OS to blur what is behind the window (`on`), or to stop. Called when the window
 /// first draws and whenever `background-style` changes.
 pub fn set_backdrop(ctx: &egui::Context, _frame: &eframe::Frame, on: bool) {
-    let _ = CTX.get_or_init(|| ctx.clone());
+    CTX.set(ctx);
     let class = BACKDROP_CLASS.get_or_init(|| {
         let class = load();
         if class.is_none() {

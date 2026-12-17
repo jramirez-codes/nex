@@ -75,13 +75,16 @@ pub(in crate::app) struct Connect {
     pub(in crate::app) replaced_at: Option<std::time::Instant>,
 }
 
-/// Whether the link host `host` names `s`: a bare name (a `[v6]` one without its brackets) by
-/// its host, ignoring case; a destination by host (ignoring case), user and port.
-fn names_server(host: &str, s: &Server) -> bool {
+/// Whether the link host `host` names `s`, which the machine also goes by `aliases` (its
+/// hostname and addresses, once connected): a bare name by its host as
+/// [`crate::link::same_machine`] matches one (any name of the machine, a short one for a full
+/// one, case aside); a destination by that, its user and port.
+fn names_server(host: &str, s: &Server, aliases: &[String]) -> bool {
+    let names = || std::iter::once(s.host.as_str()).chain(aliases.iter().map(String::as_str));
     if host.contains('@') {
-        return parse_destination(host).is_some_and(|d| d.host.eq_ignore_ascii_case(&s.host) && d.user == s.user && d.port == s.port);
+        return parse_destination(host).is_some_and(|d| crate::link::same_machine(&d.host, names()) && d.user == s.user && d.port == s.port);
     }
-    host.trim_start_matches('[').trim_end_matches(']').eq_ignore_ascii_case(&s.host)
+    crate::link::same_machine(host, names())
 }
 
 /// The connect card as a frame drew it: where the handoff to the workspace starts from.
@@ -145,10 +148,15 @@ impl Connect {
         }
         let changed = if host.contains('@') {
             let Some(s) = parse_destination(host) else { return false };
-            let changed = !s.host.eq_ignore_ascii_case(&self.host_field) || s.user != self.user || s.port.to_string() != self.port.trim();
-            (self.host_field, self.user, self.port) = (s.host, s.user, s.port.to_string());
+            let changed =
+                !crate::link::same_machine(&s.host, [self.host_field.trim()]) || s.user != self.user || s.port.to_string() != self.port.trim();
+            if changed {
+                (self.host_field, self.user, self.port) = (s.host, s.user, s.port.to_string());
+            }
             changed
-        } else if host.eq_ignore_ascii_case(&self.host_field) {
+        } else if crate::link::same_machine(host, [self.host_field.trim()]) {
+            // The form's host by another of its names (`devbox` for `devbox.lan`): the form, and
+            // the device key saved for it, stay as they are.
             false
         } else {
             self.host_field = host.into();
@@ -180,7 +188,7 @@ impl Connect {
 
     /// Whether the form names the link host `host` (see `is_connected_to` for what that is).
     pub(in crate::app) fn form_names(&self, host: &str) -> bool {
-        self.server().is_ok_and(|s| names_server(host, &s))
+        self.server().is_ok_and(|s| names_server(host, &s, &[]))
     }
 
     /// Pretend a login is under way, for tests that drive the screen's state.
@@ -220,11 +228,13 @@ impl Connect {
     }
 
     /// Whether the link host `host` (`host`, `user@host` or `user@host:port`) names the host
-    /// this window is connected to: a bare name by its host, ignoring case; a destination by
-    /// host (ignoring case), user and port, as `parse_destination` reads it (so `jr@devbox:22`
-    /// and `jr@[::1]:2222` match). False when not connected.
+    /// this window is connected to, by any of its names: the one in the form, the hostname it
+    /// gave and its addresses (`RemoteHost::names`), a short name for a full one, case aside
+    /// (see `crate::link::same_machine`). A destination must also have the same user and
+    /// port, as `parse_destination` reads it (so `jr@devbox:22` and `jr@[::1]:2222` match).
+    /// False when not connected.
     pub(in crate::app) fn is_connected_to(&self, host: &str) -> bool {
-        self.host.as_ref().is_some_and(|h| names_server(host, &h.server))
+        self.host.as_ref().is_some_and(|h| names_server(host, &h.server, &h.names))
     }
 
     /// The card as the last frame drew it.
@@ -348,15 +358,22 @@ mod tests {
     fn a_link_host_names_a_server_by_parsing() {
         let s = |host: &str, port, user: &str| Server { host: host.into(), port, user: user.into() };
         let home = s("home", 22, "jr");
-        for named in ["home", "HOME", "jr@home", "jr@home:22"] {
-            assert!(names_server(named, &home), "{named}");
+        for named in ["home", "HOME", "jr@home", "jr@home:22", "home.lan", "jr@home.lan"] {
+            assert!(names_server(named, &home, &[]), "{named}");
         }
-        for other in ["jr@home:2222", "root@home", "other", "jr@other"] {
-            assert!(!names_server(other, &home), "{other}");
+        for other in ["jr@home:2222", "root@home", "other", "jr@other", "192.168.1.5"] {
+            assert!(!names_server(other, &home, &[]), "{other}");
         }
         let v6 = s("::1", 2222, "jr");
-        assert!(names_server("jr@[::1]:2222", &v6));
-        assert!(!names_server("jr@[::1]", &v6));
+        assert!(names_server("jr@[::1]:2222", &v6, &[]));
+        assert!(!names_server("jr@[::1]", &v6, &[]));
+        // The machine's other names, as it gave them once connected.
+        let tailnet = s("devbox.example.ts.net", 22, "jr");
+        let aliases = ["DevBox".to_string(), "100.64.0.7".to_string()];
+        for named in ["devbox", "100.64.0.7", "jr@100.64.0.7", "DEVBOX"] {
+            assert!(names_server(named, &tailnet, &aliases), "{named}");
+        }
+        assert!(!names_server("100.64.0.7", &tailnet, &[]), "an address needs the machine to have given it");
     }
 
     #[test]

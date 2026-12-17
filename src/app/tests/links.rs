@@ -391,3 +391,62 @@ fn a_listed_session_the_tracker_lacks_is_waited_for() {
     h.frames(1);
     assert!(toast(&h).is_some_and(|t| t.contains("No agent 81ed8fb6")), "{:?}", toast(&h));
 }
+
+/// A thin client connected to `jr@devbox.example.ts.net`, which also calls itself `DevBox`
+/// and has the address `100.64.0.7`, with one shell open and the host's agents listed (the
+/// agent `AGENT` among them, in no pane).
+#[cfg(unix)]
+fn connected_thin_client() -> TestApp {
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.app.connect = crate::app::connect::Connect::new(true, None);
+    let server = crate::remote::ssh::Server { host: "devbox.example.ts.net".into(), port: 22, user: "jr".into() };
+    let mut host = crate::remote::ssh::host::RemoteHost::offline(server);
+    host.names = vec!["DevBox".into(), "100.64.0.7".into()];
+    let host = std::sync::Arc::new(host);
+    h.app.connect.host = Some(host.clone());
+    h.pass(|app, ctx| app.new_tab(ctx, None, None));
+    assert_eq!(h.app.tabs.len(), 1, "the shell's tab");
+    // The host's own watch, set up as the first tracking does, which a fake then stands in for.
+    h.app.ssh.remote_hosts.sync(&std::collections::HashSet::new(), Some(&host), true);
+    let target = crate::app::ssh::hosts::direct_target(&host);
+    let snapshot = Snapshot { state: State::Live, sessions: vec![session(AGENT)], updated: Some(Instant::now()), ..Default::default() };
+    std::mem::forget(h.app.ssh.remote_hosts.watch_fake(target, snapshot));
+    h.frames(2);
+    h
+}
+
+/// A link to an agent on the host a thin client is connected to, naming the host by any of
+/// its names, does what tapping the agent's card does: a new tab, focused, with a pane
+/// attached to the agent's session (kept running when the pane closes).
+#[cfg(unix)]
+#[test]
+fn a_thin_client_opens_the_agent_by_any_name_of_its_host() {
+    for host in ["devbox", "DEVBOX", "devbox.example.ts.net", "100.64.0.7", "jr@devbox", "jr@100.64.0.7"] {
+        let mut h = connected_thin_client();
+        let tabs = h.app.tabs.len();
+        open(&mut h, &format!("nex://agent/{host}/{AGENT}?from=widget"));
+        for _ in 0..5 {
+            if h.app.launch.link.is_some() {
+                h.frames(1);
+            }
+        }
+        assert_eq!(toast(&h), None, "{host}");
+        assert!(h.app.launch.link.is_none(), "{host}: still pending");
+        assert_eq!(h.app.tabs.len(), tabs + 1, "{host}: a tab for the agent");
+        let pane = h.app.focused_pane().expect("a focused pane");
+        let remote = h.app.panes.terminal(pane).and_then(|t| t.remote.as_ref()).expect("a pane on the host");
+        assert_eq!(remote.session.lock().unwrap().as_deref(), Some(AGENT), "{host}: attached to the agent");
+        assert!(remote.keep, "{host}: closing it only detaches");
+    }
+}
+
+/// A link naming another machine says so (and doesn't leave nex as it was, silently).
+#[cfg(unix)]
+#[test]
+fn a_thin_client_link_to_another_host_says_so() {
+    let mut h = connected_thin_client();
+    open(&mut h, &format!("nex://agent/otherbox/{AGENT}"));
+    h.frames(1);
+    assert!(h.app.launch.link.is_none());
+    assert!(toast(&h).is_some_and(|t| t.contains("not otherbox")), "{:?}", toast(&h));
+}
