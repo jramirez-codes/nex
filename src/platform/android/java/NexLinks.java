@@ -21,6 +21,9 @@ import android.view.ViewTreeObserver;
  *
  * Known limit: the same link tapped twice in a row while nex runs only opens the first time,
  * because the task's intent doesn't change.
+ *
+ * If Android recreates the activity in this process, `install` runs again: the cold link is
+ * only handed over the first time, and the old activity's lifecycle callback is replaced.
  */
 public final class NexLinks {
     private NexLinks() {}
@@ -30,16 +33,24 @@ public final class NexLinks {
 
     /** The task's link as last seen (may be null). */
     private static String last;
+    /** The lifecycle callback of the latest install, replaced when the activity is recreated. */
+    private static Application.ActivityLifecycleCallbacks callbacks;
+    /** Whether `install` has run before in this process. */
+    private static boolean installed;
 
     /** Reads the cold-start link and starts watching for later ones. */
     public static void install(final Activity activity) {
         try {
             String cold = link(activity.getIntent(), true);
             last = taskLink(activity);
-            if (cold != null) {
+            if (cold != null && !installed) {
                 opened(cold);
             }
-            activity.getApplication().registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            installed = true;
+            if (callbacks != null) {
+                activity.getApplication().unregisterActivityLifecycleCallbacks(callbacks);
+            }
+            callbacks = new Application.ActivityLifecycleCallbacks() {
                 @Override public void onActivityCreated(Activity a, Bundle state) {}
                 @Override public void onActivityStarted(Activity a) {}
                 @Override public void onActivityResumed(Activity a) {
@@ -51,7 +62,8 @@ public final class NexLinks {
                 @Override public void onActivityStopped(Activity a) {}
                 @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
                 @Override public void onActivityDestroyed(Activity a) {}
-            });
+            };
+            activity.getApplication().registerActivityLifecycleCallbacks(callbacks);
             activity.runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
