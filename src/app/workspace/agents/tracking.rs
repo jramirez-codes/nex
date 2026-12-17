@@ -137,7 +137,8 @@ impl App {
     /// local agents whose files to read (none while nothing shows or wants them).
     fn update_agents(&mut self) -> Vec<(u32, Cli, Option<PathBuf>)> {
         self.agents.local_reads.take_answer();
-        if !self.panes.has(PaneKind::Agents) && !self.shows_agents_label() && !self.cfg.system_notifications {
+        // Nothing to show or notify: unless a `nex://` link is looking for an agent.
+        if !self.panes.has(PaneKind::Agents) && !self.shows_agents_label() && !self.cfg.system_notifications && self.launch.link.is_none() {
             return Vec::new();
         }
         let now = Instant::now();

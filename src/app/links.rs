@@ -52,6 +52,10 @@ impl App {
         if link.is_local() {
             return self.toast_long(ctx, "nex links open agents on ssh hosts; this one names this device");
         }
+        // A destination (`user@host…`) that doesn't read as one can't be filled into the form.
+        if link.host.contains('@') && crate::app::connect::parse_destination(&link.host).is_none() {
+            return self.toast_long(ctx, format!("Can't open that link: {}", crate::link::LinkError::BadHost));
+        }
         self.launch.link = Some(PendingLink { link, asked_connect: false, login_seen: false, waiting_since: None });
     }
 
@@ -70,7 +74,7 @@ impl App {
             if self.tabs.is_empty() {
                 return;
             }
-            if !link.names_host(self.connect.host_names().iter().map(String::as_str)) {
+            if !self.connect.is_connected_to(&link.host) {
                 self.launch.link = None;
                 return self.toast_long(ctx, format!("nex is connected to {}, not {}", host.server, link.host));
             }

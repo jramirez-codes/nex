@@ -32,7 +32,8 @@ use std::sync::Arc;
 use egui::Rect;
 use egui::epaint::ClippedShape;
 
-use crate::app::connect::model::{Connected, Step, parse_destination};
+pub(in crate::app) use crate::app::connect::model::parse_destination;
+use crate::app::connect::model::{Connected, Step};
 use crate::app::connect::view::Field;
 use crate::config::Config;
 use crate::jobs::Job;
@@ -72,13 +73,13 @@ pub(in crate::app) struct Connect {
     pub(in crate::app) replaced_at: Option<std::time::Instant>,
 }
 
-/// The names a link may call `s` by: its host, `user@host`, and `user@host:port` off port 22.
-fn server_names(s: &Server) -> Vec<String> {
-    let mut names = vec![s.host.clone(), format!("{}@{}", s.user, s.host)];
-    if s.port != 22 {
-        names.push(s.to_string());
+/// Whether the link host `host` names `s`: a bare name (a `[v6]` one without its brackets) by
+/// its host, ignoring case; a destination by host (ignoring case), user and port.
+fn names_server(host: &str, s: &Server) -> bool {
+    if host.contains('@') {
+        return parse_destination(host).is_some_and(|d| d.host.eq_ignore_ascii_case(&s.host) && d.user == s.user && d.port == s.port);
     }
-    names
+    host.trim_start_matches('[').trim_end_matches(']').eq_ignore_ascii_case(&s.host)
 }
 
 /// The connect card as a frame drew it: where the handoff to the workspace starts from.
@@ -130,7 +131,7 @@ impl Connect {
     }
 
     /// Point the screen at `host` (a link's: `host`, `user@host` or `user@host:port`), filling
-    /// the form in. Returns whether it did: not once connected, while a login is under way
+    /// the form in (the form counts as changed when its host, user or port differ). Returns whether it did: not once connected, while a login is under way
     /// (connecting, or asking to trust the host: the link waits for it), nor for a `host` that
     /// isn't one. The login starts at once, with the same prompts as Connect, only when the
     /// form already named that host (the saved profile's); a host the link chose waits for the
@@ -141,7 +142,7 @@ impl Connect {
         }
         let changed = if host.contains('@') {
             let Some(s) = parse_destination(host) else { return false };
-            let changed = !s.host.eq_ignore_ascii_case(&self.host_field);
+            let changed = !s.host.eq_ignore_ascii_case(&self.host_field) || s.user != self.user || s.port.to_string() != self.port.trim();
             (self.host_field, self.user, self.port) = (s.host, s.user, s.port.to_string());
             changed
         } else if host.eq_ignore_ascii_case(&self.host_field) {
@@ -156,9 +157,10 @@ impl Connect {
             self.needs_password = false;
             self.trusted = None;
             self.message = None;
-        } else {
-            self.auto = true;
         }
+        // Only a form that already named the host logs in by itself (a saved profile's form
+        // came with `auto` on: another host's must not).
+        self.auto = !changed;
         true
     }
 
@@ -209,10 +211,12 @@ impl Connect {
         matches!(self.step, Step::Connecting)
     }
 
-    /// What the connected host goes by, for matching a link: `host`, `user@host` and the server
-    /// as written (`user@host:port` off port 22). Empty when not connected.
-    pub(in crate::app) fn host_names(&self) -> Vec<String> {
-        self.host.as_ref().map(|h| server_names(&h.server)).unwrap_or_default()
+    /// Whether the link host `host` (`host`, `user@host` or `user@host:port`) names the host
+    /// this window is connected to: a bare name by its host, ignoring case; a destination by
+    /// host (ignoring case), user and port, as `parse_destination` reads it (so `jr@devbox:22`
+    /// and `jr@[::1]:2222` match). False when not connected.
+    pub(in crate::app) fn is_connected_to(&self, host: &str) -> bool {
+        self.host.as_ref().is_some_and(|h| names_server(host, &h.server))
     }
 
     /// The card as the last frame drew it.
@@ -323,14 +327,50 @@ mod tests {
     }
 
     #[test]
-    fn no_host_has_no_names() {
-        assert!(filled().host_names().is_empty());
+    fn no_host_is_connected_to() {
+        assert!(!filled().is_connected_to("home"));
     }
 
     #[test]
-    fn a_server_goes_by_its_host_and_user() {
-        let s = |port| Server { host: "home".into(), port, user: "jr".into() };
-        assert_eq!(server_names(&s(22)), ["home", "jr@home"]);
-        assert_eq!(server_names(&s(2222)), ["home", "jr@home", "jr@home:2222"]);
+    fn a_link_host_names_a_server_by_parsing() {
+        let s = |host: &str, port, user: &str| Server { host: host.into(), port, user: user.into() };
+        let home = s("home", 22, "jr");
+        for named in ["home", "HOME", "jr@home", "jr@home:22"] {
+            assert!(names_server(named, &home), "{named}");
+        }
+        for other in ["jr@home:2222", "root@home", "other", "jr@other"] {
+            assert!(!names_server(other, &home), "{other}");
+        }
+        let v6 = s("::1", 2222, "jr");
+        assert!(names_server("jr@[::1]:2222", &v6));
+        assert!(names_server("[::1]", &v6));
+        assert!(!names_server("jr@[::1]", &v6));
+    }
+
+    #[test]
+    fn a_saved_profile_logs_in_only_for_its_own_host() {
+        let mut c = Connect::new(true, Some("jr@home"));
+        assert!(c.auto);
+        assert!(c.connect_to("ann@work"));
+        assert!(!c.auto);
+        let mut c = Connect::new(true, Some("jr@home"));
+        assert!(c.connect_to("home"));
+        assert!(c.auto);
+    }
+
+    #[test]
+    fn a_new_user_or_port_is_a_change() {
+        for link in ["root@home", "jr@home:2222"] {
+            let mut c = filled();
+            c.auto = true;
+            assert!(c.connect_to(link));
+            assert!(c.password.is_empty() && !c.auto, "{link}");
+        }
+        let mut c = filled();
+        assert!(c.connect_to("root@home"));
+        assert_eq!(fields(&c), ("home", "root", "22"));
+        let mut c = filled();
+        assert!(c.connect_to("jr@home:2222"));
+        assert_eq!(fields(&c), ("home", "jr", "2222"));
     }
 }

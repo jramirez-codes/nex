@@ -59,6 +59,37 @@ fn a_bad_link_says_so() {
 }
 
 #[test]
+fn a_host_that_is_not_a_destination_says_so() {
+    for text in ["nex://agent/@devbox/81ed8fb6", "nex://agent/jr@devbox:0/81ed8fb6", "nex://agent/jr@devbox:abc/81ed8fb6"] {
+        let mut h = window();
+        open(&mut h, text);
+        assert!(toast(&h).is_some_and(|t| t.contains("Can't open that link")), "{text}: {:?}", toast(&h));
+        assert!(h.app.launch.link.is_none(), "{text}");
+    }
+}
+
+#[test]
+fn opens_the_agent_from_the_files_tab() {
+    let mut h = window();
+    h.app.toggle_explorer(&h.ctx);
+    h.frames(1);
+    assert!(h.app.home_is_files());
+    h.app.cfg.system_notifications = false;
+    watch(&mut h, State::Live, true);
+    h.frames(2);
+    let tabs = h.app.tabs.len();
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    for _ in 0..5 {
+        if h.app.launch.link.is_some() {
+            h.frames(1);
+        }
+    }
+    assert!(h.app.launch.link.is_none());
+    assert_eq!(toast(&h), None);
+    assert_eq!(h.app.tabs.len(), tabs + 1);
+}
+
+#[test]
 fn a_link_to_this_device_says_so() {
     let mut h = window();
     open(&mut h, "nex://agent/local/81ed8fb6");
