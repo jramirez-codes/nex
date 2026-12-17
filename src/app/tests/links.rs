@@ -60,7 +60,9 @@ fn a_bad_link_says_so() {
 
 #[test]
 fn a_host_that_is_not_a_destination_says_so() {
-    for text in ["nex://agent/@devbox/81ed8fb6", "nex://agent/jr@devbox:0/81ed8fb6", "nex://agent/jr@devbox:abc/81ed8fb6"] {
+    for text in
+        ["nex://agent/@devbox/81ed8fb6", "nex://agent/devbox:2222/81ed8fb6", "nex://agent/jr@devbox:0/81ed8fb6", "nex://agent/jr@devbox:abc/81ed8fb6"]
+    {
         let mut h = window();
         open(&mut h, text);
         assert!(toast(&h).is_some_and(|t| t.contains("Can't open that link")), "{text}: {:?}", toast(&h));
@@ -210,7 +212,7 @@ fn a_failed_login_drops_the_link() {
     assert!(asked(&h));
     h.app.connect.fake_connecting();
     advance(&mut h);
-    h.app.connect.fake_login_ended(false, Some(("Wrong password.".into(), true)));
+    h.app.connect.fake_login_ended(false, Some(("no route".into(), true)));
     advance(&mut h);
     assert!(h.app.launch.link.is_none());
     assert!(toast(&h).is_some_and(|t| t.contains("Couldn't connect")), "{:?}", toast(&h));
@@ -264,4 +266,32 @@ fn no_repaints_while_waiting_on_the_form() {
     let out = h.frame(Vec::new());
     let delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
     assert!(delay > std::time::Duration::from_millis(500), "repaints in {delay:?}");
+}
+
+#[test]
+fn a_wrong_password_keeps_the_link() {
+    let mut h = thin_client();
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    advance(&mut h);
+    h.app.connect.fake_connecting();
+    advance(&mut h);
+    h.app.connect.fake_login_ended(true, Some(("Wrong password.".into(), true)));
+    advance(&mut h);
+    assert!(h.app.launch.link.is_some());
+    assert_eq!(toast(&h), None);
+}
+
+#[test]
+fn a_wrong_password_after_changing_the_host_drops_the_link() {
+    let mut h = thin_client();
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    advance(&mut h);
+    h.app.connect.fake_connecting();
+    advance(&mut h);
+    // The user edited the form to another host before the login failed.
+    h.app.connect.fake_form("elsewhere.invalid", "jr");
+    h.app.connect.fake_login_ended(true, Some(("Wrong password.".into(), true)));
+    advance(&mut h);
+    assert!(h.app.launch.link.is_none());
+    assert!(toast(&h).is_some_and(|t| t.contains("Couldn't connect")), "{:?}", toast(&h));
 }

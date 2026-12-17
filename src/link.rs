@@ -37,7 +37,9 @@ pub enum LinkError {
     MissingAgent,
     /// More path after the agent id.
     ExtraPath,
-    /// The host, decoded, has a slash, a space or a control character in it.
+    /// The host, decoded, has a slash, a space or a control character in it, or (with no
+    /// `user@`) a port or an unbracketed IPv6 address: a port needs a user (`jr@devbox:2222`).
+    /// The `user@host:port` form is checked by the app.
     BadHost,
     /// The agent id, decoded, isn't letters, digits, `-`, `_` and `.`.
     BadAgent,
@@ -85,6 +87,16 @@ impl AgentLink {
         if agent.is_empty() || !agent.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
             return Err(LinkError::BadAgent);
         }
+        let host = if host.contains('@') {
+            host
+        } else if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            // A bracketed IPv6 address: the form takes it without the brackets.
+            v6.to_string()
+        } else if host.contains(':') {
+            return Err(LinkError::BadHost);
+        } else {
+            host
+        };
         Ok(AgentLink { host, agent })
     }
 
@@ -114,6 +126,16 @@ mod tests {
         assert_eq!(AgentLink::parse("  NEX://Agent/devbox/81ed8fb6/  "), Ok(link("devbox", "81ed8fb6")));
         assert_eq!(AgentLink::parse("nex://agent/jr@devbox:2222/81ed8fb6"), Ok(link("jr@devbox:2222", "81ed8fb6")));
         assert_eq!(AgentLink::parse("nex://agent/local/a00b7a74?from=widget#x"), Ok(link("local", "a00b7a74")));
+    }
+
+    #[test]
+    fn a_bare_host_has_no_port() {
+        assert_eq!(AgentLink::parse("nex://agent/devbox:2222/x"), Err(LinkError::BadHost));
+        assert_eq!(AgentLink::parse("nex://agent/::1/x"), Err(LinkError::BadHost));
+        assert_eq!(AgentLink::parse("nex://agent/[::1]:2222/x"), Err(LinkError::BadHost));
+        assert_eq!(AgentLink::parse("nex://agent/[::1]/x"), Ok(link("::1", "x")));
+        assert_eq!(AgentLink::parse("nex://agent/%5B::1%5D/x"), Ok(link("::1", "x")));
+        assert_eq!(AgentLink::parse("nex://agent/jr@devbox:2222/x"), Ok(link("jr@devbox:2222", "x")));
     }
 
     #[test]

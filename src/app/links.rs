@@ -143,7 +143,7 @@ impl App {
         } else if self.connect.logging_in() {
             pending.login_seen = true;
         } else if login_seen {
-            if self.connect.wants_password() {
+            if self.connect.wants_password() && self.connect.form_names(&link.host) {
                 pending.login_seen = false;
             } else {
                 self.launch.link = None;
