@@ -53,6 +53,7 @@
 //! | `process_start(pid)` | when a process started, as Claude Code's session file records it |
 //! | `content_rect_px()` | the part of the window system bars leave free (Android: the window covers the whole screen) |
 //! | `typed_text()` / `sync_soft_keyboard(ctx)` / `soft_keyboard_visible()` / `haptic(kind)` | text the on-screen keyboard typed or pasted, showing or hiding it, whether it's up, and haptic feedback |
+//! | `opened_links(ctx)` | `nex://` links the OS opened nex with since last asked, oldest first, as text for `crate::link` (Android; on desktops only those fed in with the hidden `--link-feed=PATH`, `desktop.rs`); `ctx` is repainted when one arrives |
 //! | `clipboard_text()` / `mirror_copies(ctx)` | the system clipboard where egui has none (Android): pasting into text fields, and copies mirrored to it |
 //! | `clipboard_files()` | an image or copied files on the clipboard ([`ClipboardFiles`]), where `Dnd` can't read it |
 //! | `clipboard_has_image()` / `clipboard_image()` | whether the phone's clipboard holds an image, cheaply, and reading it ([`PastedImage`]) off the UI thread (Android; none elsewhere) |
@@ -187,6 +188,7 @@ const _: fn() -> Option<[f32; 4]> = backend::content_rect_px;
 const _: fn() -> Vec<Typed> = backend::typed_text;
 const _: fn(&egui::Context) = backend::sync_soft_keyboard;
 const _: fn() -> Option<bool> = backend::soft_keyboard_visible;
+const _: fn(&egui::Context) -> Vec<String> = backend::opened_links;
 const _: fn(Haptic) = backend::haptic;
 const _: fn() -> Option<String> = backend::clipboard_text;
 const _: fn(&egui::Context) = backend::mirror_copies;

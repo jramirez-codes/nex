@@ -48,6 +48,12 @@ impl Toast {
         Self { time: LONG_TOAST_TIME, ..Self::new(ctx, text) }
     }
 
+    /// What the toast says.
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Paint the toast centered near the bottom of `area`. Returns `false` once it has expired.
     pub fn paint(&self, ctx: &egui::Context, area: Rect, theme: &Theme) -> bool {
         let age = ctx.input(|i| i.time) - self.shown_at;

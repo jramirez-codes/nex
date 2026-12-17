@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub use super::desktop::{
     LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text, content_rect_px,
-    downloads_dir, haptic, mic_allowed, mirror_copies, prepare_mic, soft_keyboard_visible, sync_soft_keyboard, typed_text,
+    downloads_dir, feed_links, haptic, mic_allowed, mirror_copies, opened_links, prepare_mic, soft_keyboard_visible, sync_soft_keyboard, typed_text,
 };
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;

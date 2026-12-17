@@ -12,6 +12,7 @@ mod config;
 mod file_explorer;
 mod git_diff;
 mod jobs;
+mod link;
 mod pane;
 mod platform;
 mod remote;
@@ -98,6 +99,10 @@ fn run(args: cli::Args, event_loop: impl FnOnce(&mut EventLoopBuilder) -> &mut E
     }
     if let Some(path) = &args.config {
         config::set_path(path.clone());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(path) = &args.link_feed {
+        platform::feed_links(path.clone());
     }
     let cfg = config::Config::load();
     // Only one window owns the session: a second plain `nex` starts fresh, as `--no-restore`.

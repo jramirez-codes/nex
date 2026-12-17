@@ -57,6 +57,9 @@ impl From<ConnectError> for LoginError {
 /// A host, logged in to with the device key.
 pub struct RemoteHost {
     pub server: Server,
+    /// The machine's other names, as it gave them at login: its hostname and its addresses
+    /// (`uname -n`, `hostname -I` where there is one). A link may name it by any of them.
+    pub names: Vec<String>,
     key: PrivateKey,
     /// The live connection, if any: `None` (or closed) until [`Self::client`] logs in again.
     client: Mutex<Option<Arc<Client>>>,
@@ -106,7 +109,7 @@ impl RemoteHost {
     #[cfg(test)]
     pub fn offline(server: Server) -> RemoteHost {
         let key = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).expect("an ed25519 key");
-        RemoteHost { server, key, client: Mutex::new(None) }
+        RemoteHost { server, names: Vec::new(), key, client: Mutex::new(None) }
     }
 
     /// The plain shells running on the host that no pane shows (the ones this device had
@@ -142,7 +145,15 @@ pub fn login(server: &Server, password: Option<&str>, trust: Option<&str>, key_d
         if status == 0 { Ok(out) } else { Err(crate::remote::RemoteError::Other(format!("the install script failed ({status})")).into()) }
     })
     .map_err(|e| LoginError::Failed(format!("Couldn't set up nex-host on the server: {e}.")))?;
-    Ok(RemoteHost { server: server.clone(), key, client: Mutex::new(Some(Arc::new(client))) })
+    let names = machine_names(&client);
+    Ok(RemoteHost { server: server.clone(), names, key, client: Mutex::new(Some(Arc::new(client))) })
+}
+
+/// What the machine `client` is logged in to calls itself: its hostname, then its addresses
+/// (Linux's `hostname -I`; nothing more elsewhere). Empty if it doesn't say.
+fn machine_names(client: &Client) -> Vec<String> {
+    let Ok((_, out)) = client.run_sh("uname -n; hostname -I 2>/dev/null; true", b"") else { return Vec::new() };
+    String::from_utf8_lossy(&out).split_whitespace().map(str::to_string).collect()
 }
 
 /// Log in with the password, put a new device key on the host, and check that the key

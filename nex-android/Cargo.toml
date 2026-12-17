@@ -24,7 +24,7 @@ winit = { workspace = true, features = ["android-native-activity"] }
 [lints]
 workspace = true
 
-# The APK, built by `cargo apk build -p nex-android` (see README.md).
+# The APK, built by `nex-android/build-apk.sh` (cargo apk build, then NexActivity; see README.md).
 [package.metadata.android]
 package = "io.github.jramirez_codes.nex"
 apk_name = "nex"
@@ -47,12 +47,28 @@ name = "android.permission.RECORD_AUDIO"
 
 [package.metadata.android.application]
 label = "nex"
+# The APK holds Java: NexActivity (java/NexActivity.java), added by build-apk.sh.
+has_code = true
 icon = "@mipmap/ic_launcher"
 # The wallpaper behind the window, and no action bar (res/values/styles.xml).
 theme = "@style/Theme.Nex"
 # Portrait only, with the tabs along the top as on a desktop. The app redraws itself on
 # keyboard and size changes instead of being restarted.
 [package.metadata.android.application.activity]
+# A NativeActivity that hands nex the links tapped while it runs (java/NexActivity.java).
+# Only in an APK built by build-apk.sh; build.rs stops a plain `cargo apk build`.
+name = "io.github.jramirez_codes.nex.NexActivity"
 orientation = "portrait"
 config_changes = "orientation|screenSize|screenLayout|keyboard|keyboardHidden|uiMode|density"
 launch_mode = "singleTask"
+
+# The launcher icon. Spelled out: cargo-apk only adds it when no filter is given.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]
+
+# nex://agent/<host>/<agent-id> links open nex on that agent (README.md, "Links").
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+data = [{ scheme = "nex" }]

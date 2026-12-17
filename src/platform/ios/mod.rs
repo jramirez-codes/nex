@@ -106,3 +106,8 @@ pub fn downloads_dir() -> Option<PathBuf> {
 
 /// Where to let nex use the microphone, after the OS refused it.
 pub const MIC_PERMISSION_HINT: &str = "Allow it in Settings → Privacy & Security → Microphone → nex, then share again.";
+
+/// `nex://` links aren't handed over on iOS yet (Android reads them, `android/links.rs`).
+pub fn opened_links(_ctx: &egui::Context) -> Vec<String> {
+    Vec::new()
+}

@@ -20,7 +20,7 @@ cargo fmt --all --check
 cargo nextest run --locked --profile ci --workspace --exclude nex-ios --exclude nex-android
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p nex-host --no-default-features -- -D warnings
-shellcheck install.sh bench/*.sh packaging/macos/*.sh
+shellcheck install.sh bench/*.sh packaging/macos/*.sh nex-android/build-apk.sh
 # nex-host ships to servers as a static binary:
 cargo build --locked -p nex-host --target x86_64-unknown-linux-musl
 ```

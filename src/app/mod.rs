@@ -13,6 +13,7 @@ mod chrome;
 mod connect;
 mod input;
 mod launch;
+mod links;
 mod reload;
 pub mod restore;
 mod ssh;
@@ -264,6 +265,9 @@ impl eframe::App for App {
                 }
             }
         }
+
+        // `nex://` links, before the connect screen: one may name the host to connect to.
+        self.handle_links(ctx);
 
         // A thin client (Android, `--remote`) with nothing open: connect, then open the panes.
         if self.connect.active && self.tabs.is_empty() {

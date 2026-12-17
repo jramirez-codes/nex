@@ -28,6 +28,36 @@ support them. Panes then take a stronger tint. To check: the wallpaper (not the 
 icons) shows behind the window and is blurred; turning battery saver on makes it sharp at once,
 and turning it off blurs it again; `background-style = solid` hides it.
 
+## Links
+
+`nex://agent/<host>/<agent-id>` opens nex on an agent's pane. Android offers nex for these
+links anywhere on the phone: a notification, a browser, a chat app, a home-screen widget.
+
+- `<host>` names the machine: `devbox`, `jr@devbox`, or `jr@devbox:2222` off port 22. Any of
+  its names works, whatever the connect screen says: its short name (`devbox` for
+  `devbox.example.ts.net`), its full name, the hostname it gives itself, or one of its
+  addresses, case aside. At login nex asks the host for its hostname and addresses
+  (`uname -n`, `hostname -I`) to know them. A user or port in the link must be the app's.
+- `<agent-id>` is the agent's `nex-host` id, as `nex-host ls` prints it (`81ed8fb6`).
+- Both parts may be percent-encoded (`jr%40devbox`).
+
+For example, `nex://agent/devbox/81ed8fb6`. On a link, nex connects to the host if it isn't
+connected yet, with the usual prompts (a password, trusting a new host). It shows the Agents
+pane, then opens the agent's pane, as tapping its card does. When the link can't be read, the
+app is connected to another host, or the host has no such agent, a toast says so. A link to
+`local` is refused, since no agents run on the phone itself. A link to an agent that has only
+just started waits for the host's next list of agents (it sends one at least every 15 s) before
+saying the agent isn't there. Links need `ssh-agents` on (the default); with it off, a toast
+says so.
+
+How the app gets the link: the activity is `NexActivity` (`java/NexActivity.java`), a
+NativeActivity that keeps a new intent (`onNewIntent`, which NativeActivity itself ignores) and
+hands it to nex. On a cold start nex reads the intent that started the activity. Everything else
+happens in Rust (`src/platform/android/links.rs`). A reopen from recent apps opens no link, and
+neither does a reopen after Android ended nex's process (the activity then comes back with the
+intent it first started with, which `NexActivity` drops). Every link taken or dropped is logged
+with the reason: `adb logcat -s nex` shows lines starting `nex: links:`.
+
 ## Building
 
 Build on a computer with the Android SDK; you can't build it on the server the phone connects to.
@@ -66,26 +96,35 @@ Then, from the repository root, with the phone plugged in and USB debugging on:
 # Newer phones use 16 KB memory pages and warn about a library linked for 4 KB ones.
 # cargo-apk ignores target-specific rustflags, so this has to be plain RUSTFLAGS.
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
-cargo apk run -p nex-android          # build, install and start a debug build
+nex-android/build-apk.sh --install    # build a debug build and install it
 adb logcat -s nex RustStdoutStderr    # nex's messages and any panic
 ```
 
-`cargo apk build -p nex-android` only builds the APK, in
+`nex-android/build-apk.sh` without `--install` only builds the APK, in
 `target/debug/apk/nex.apk`, and `adb install -r target/debug/apk/nex.apk` installs it.
 
-A debug build is slow to draw. For a fast one, build with `--release`. cargo-apk then wants a
+Build through the script, not `cargo apk build` or `cargo apk run`. The app's activity is
+`NexActivity` (`java/NexActivity.java`), a NativeActivity that hands nex the links tapped
+while it runs. cargo-apk can't put Java into an APK, so the script runs `cargo apk build`,
+compiles that class to `classes.dex`, adds it to the APK, then zipaligns it and signs it again
+with the same key (`zip`, and the SDK's `d8`, `zipalign` and `apksigner`). An APK without the
+class would crash at launch, so `nex-android/build.rs` stops a plain `cargo apk build` or
+`cargo apk run` with an error that points here.
+
+A debug build is slow to draw. For a fast one, build with `--release`. It then wants a
 signing key. Make one once:
 
 ```sh
 keytool -genkey -v -keystore ~/.android/nex-release.jks -alias nex -keyalg RSA -keysize 2048 -validity 10000
 ```
 
-and point cargo-apk at it with environment variables, so it doesn't end up in `Cargo.toml`:
+and point the script at it with environment variables (cargo-apk's own), so it doesn't end
+up in `Cargo.toml`:
 
 ```sh
 export CARGO_APK_RELEASE_KEYSTORE=~/.android/nex-release.jks
 export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=...
-cargo apk run -p nex-android --release
+nex-android/build-apk.sh --release --install
 ```
 
 ## What to check on the phone (milestone 2)
@@ -158,3 +197,40 @@ the server side.
 8. With `ssh-upload = false` in the config, pasting an image says it's off.
 
 If a step fails, send the `adb logcat` output from around that moment.
+
+## What to check on the phone: links
+
+Replace `<host>` and `<id>` with your host as the app names it and an agent id from
+`nex-host ls` on it.
+
+1. **Cold start.** Close nex from the recents screen, then run
+   `adb shell am start -a android.intent.action.VIEW -d "nex://agent/<host>/<id>"`. nex opens,
+   connects, shows the Agents pane, then the agent's pane.
+2. **Warm start.** With nex open on another tab, run the same command with another agent's
+   id. nex switches to that agent. Run it again with nex in the background (press Home first):
+   nex comes to the front on the agent.
+3. **From the shade.** Post the link in a notification or a chat message. Tap it with nex in
+   front and with nex in the background.
+4. **Not connected yet.** Open a link right after a fresh install, or with an expired key. The
+   connect screen shows, filled in with the link's host, and asks for the password. Once
+   you're logged in, the agent opens.
+5. **Bad links.** `nex://agent/<host>/nosuchid` says "No agent nosuchid on <host>".
+   `nex://agent/otherhost/<id>` says nex is connected to another host. `nex://agent/<host>`
+   says the link names no agent. None of them crash, and `adb logcat -s nex` shows no panic.
+   Each line of `adb logcat -s nex` starting `nex: links:` says what became of a link.
+6. **The launcher still works.** The app icon opens nex as before, and reopening from recents
+   doesn't jump back to the last linked agent. In particular: start nex from its icon, open a
+   link while it runs, put nex in the background, kill it
+   (`adb shell am kill io.github.jramirez_codes.nex`), then reopen it from recents. It opens
+   without jumping to that agent.
+7. **After nex closed its window.** Close the last tab, so nex ends its window and the
+   process stays cached. Then tap a link: nex opens on that agent.
+8. **After Android killed nex.** Open a link to agent A, then kill the process
+   (`adb shell am kill io.github.jramirez_codes.nex` with nex in the background). Tap a link to
+   agent B: nex opens on B, not A. Kill it again and open nex from the launcher: it opens
+   without jumping to A or B.
+9. **The same link twice.** With nex running, open a link, go to another tab, then open the same
+   link again: nex goes back to that agent both times.
+10. **Any name of the host.** Connected as `devbox.example.ts.net` (or by address), open
+    `nex://agent/devbox/<id>`, then the same with the hostname the machine gives itself and
+    with its address: each opens the agent, as tapping its card does.

@@ -260,7 +260,7 @@ jobs:
           export NEX_HOST_DIR="$PWD/target/host"
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nex-release.p12"
           export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/nex-release.p12"
-          cargo apk build -p nex-android --release
+          nex-android/build-apk.sh --release
           rm "$RUNNER_TEMP/nex-release.p12"
 
       - name: Package

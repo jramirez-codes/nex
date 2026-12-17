@@ -77,16 +77,19 @@ impl Connect {
         match result {
             Ok(Connected { host, shells }) => {
                 self.needs_password = false;
+                self.password_asked = false;
                 self.password.clear();
                 self.message = None;
                 self.host = Some(Arc::new(host));
                 Some(shells)
             }
             Err(LoginError::UnknownHost { fingerprint }) => {
+                self.password_asked = false;
                 self.step = Step::Trust(fingerprint);
                 None
             }
             Err(e) => {
+                self.password_asked = asks_for_password(&e);
                 if matches!(e, LoginError::NeedsPassword | LoginError::WrongPassword) {
                     self.needs_password = true;
                 }
@@ -101,8 +104,13 @@ impl Connect {
     }
 }
 
+/// Whether a login that ended in `e` stopped for the password: none given yet, or a wrong one.
+pub(super) fn asks_for_password(e: &LoginError) -> bool {
+    matches!(e, LoginError::NeedsPassword | LoginError::WrongPassword)
+}
+
 /// `user@host`, `user@host:port`, or `user@[v6addr]:port`.
-pub(super) fn parse_destination(dest: &str) -> Option<Server> {
+pub(in crate::app) fn parse_destination(dest: &str) -> Option<Server> {
     let (user, rest) = dest.trim().split_once('@')?;
     let (host, port) = match rest.strip_prefix('[') {
         Some(v6) => {
@@ -139,6 +147,14 @@ mod tests {
         assert!(connect("home", "22", " ").server().is_err());
         assert!(connect("home", "0", "jr").server().is_err());
         assert!(connect("home", "ssh", "jr").server().is_err());
+    }
+
+    #[test]
+    fn only_the_password_errors_ask_for_it() {
+        assert!(asks_for_password(&LoginError::NeedsPassword));
+        assert!(asks_for_password(&LoginError::WrongPassword));
+        assert!(!asks_for_password(&LoginError::Failed("no route".into())));
+        assert!(!asks_for_password(&LoginError::UnknownHost { fingerprint: "x".into() }));
     }
 
     #[test]
