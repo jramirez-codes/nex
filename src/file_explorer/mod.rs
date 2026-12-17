@@ -46,6 +46,7 @@ use crate::config::View;
 use crate::jobs::{Job, Jobs};
 use crate::remote::RemoteError;
 use crate::remote::exec::{ExecError, Transport};
+use crate::remote::machine::{Location, Machine};
 use crate::ui::file_icons::file_glyph;
 use crate::ui::glide::Glide;
 use crate::ui::scroll::ScrollView;
@@ -317,6 +318,11 @@ impl FileExplorer {
     /// The host this explorer's folder is on, if it isn't this machine.
     pub fn transport(&self) -> Option<&Arc<Transport>> {
         self.backend.transport()
+    }
+
+    /// Where this explorer is: its folder, on its machine.
+    pub fn location(&self) -> Location {
+        Location { machine: Machine::new(self.transport().cloned()), dir: self.dir.clone() }
     }
 
     /// Which machine the paths are on (see `Transport::key`; `None`: this one). Files only

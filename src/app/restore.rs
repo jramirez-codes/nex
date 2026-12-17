@@ -213,7 +213,7 @@ impl App {
                 }
                 Some(id)
             }
-            PaneKind::Explorer => Some(self.add_pane(Pane::Explorer(self.explorer_at(ctx, Location::Local(dir))), p.font_size)),
+            PaneKind::Explorer => Some(self.add_pane(Pane::Explorer(self.explorer_at(ctx, Location::local(dir))), p.font_size)),
             PaneKind::Diff => Some(self.add_pane(Pane::Diff(crate::git_diff::GitDiff::new(ctx, dir)), p.font_size)),
             PaneKind::Agents => Some(self.add_pane(Pane::Agents(crate::agents::AgentsPane::new()), None)),
         }

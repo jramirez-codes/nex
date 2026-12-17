@@ -25,6 +25,7 @@ use egui::{Key, Modifiers};
 use crate::jobs::{Job, Sender};
 use crate::pane::PaneId;
 use crate::remote::exec::Transport;
+use crate::remote::machine::{Location, Machine};
 use crate::ui::nav::NavKey;
 use crate::ui::scroll::ScrollView;
 
@@ -132,15 +133,15 @@ pub struct GitDiff {
 
 impl GitDiff {
     pub fn new(ctx: &egui::Context, dir: PathBuf) -> GitDiff {
-        Self::new_at(ctx, None, dir)
+        Self::new_at(ctx, Location::local(dir))
     }
 
-    /// A Changes pane for `dir` on the host `remote` reaches (this machine for `None`).
-    pub fn new_at(ctx: &egui::Context, remote: Option<Arc<Transport>>, dir: PathBuf) -> GitDiff {
+    /// A Changes pane for the repository holding `at`'s folder, on its machine.
+    pub fn new_at(ctx: &egui::Context, at: Location) -> GitDiff {
         let mut d = GitDiff {
-            dir,
+            dir: at.dir,
             origin: None,
-            backend: GitBackend::new(remote),
+            backend: GitBackend::new(at.machine.transport().cloned()),
             told_login: false,
             ctx: ctx.clone(),
             status: None,
@@ -179,6 +180,11 @@ impl GitDiff {
         }
     }
 
+    /// Where this pane is: its folder, on its machine.
+    pub fn location(&self) -> Location {
+        Location { machine: Machine::new(self.transport().cloned()), dir: self.dir.clone() }
+    }
+
     /// The ssh host `dir` is on (`None`: this machine).
     pub fn transport(&self) -> Option<&Arc<Transport>> {
         self.backend.transport()
@@ -186,8 +192,9 @@ impl GitDiff {
 
     /// Show the repository holding `dir` instead (the followed pane moved, or another pane
     /// was focused). The current view stays up until the new status arrives.
-    pub fn follow(&mut self, remote: Option<Arc<Transport>>, dir: PathBuf) {
-        let backend = GitBackend::new(remote);
+    pub fn follow(&mut self, at: Location) {
+        let Location { machine, dir } = at;
+        let backend = GitBackend::new(machine.transport().cloned());
         if dir != self.dir || backend != self.backend {
             self.dir = dir;
             self.backend = backend;
