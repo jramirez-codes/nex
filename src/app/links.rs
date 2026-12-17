@@ -1,22 +1,31 @@
 //! Opening a `nex://agent/<host>/<agent-id>` link (`crate::link`): connect to the host if the
-//! window works on one and isn't connected yet, show the Agents pane, then the agent's pane, as
-//! tapping its card does. The platform hands the links over (`platform::opened_links`); this is
-//! the same for every OS. A link whose host or agent turns out not to exist ends in a toast.
-// TEMPORARY until open_link is written: the app part removes these two lines.
-#![allow(dead_code)]
+//! window works on one and isn't connected yet (the connect screen, with its login prompts),
+//! show the Agents pane, then the agent's pane, as tapping its card does. The platform hands
+//! the links over (`platform::opened_links`); this is the same for every OS. A link whose host
+//! or agent turns out not to exist, or that the host doesn't answer for, ends in a toast.
 
-use std::time::Instant;
+use std::time::Duration;
 
+use crate::agents::model::Source;
 use crate::app::App;
+use crate::app::ssh::hosts::direct_target;
 use crate::link::AgentLink;
+use crate::remote::SshTarget;
+use crate::remote::host::State;
+
+/// How long (egui seconds) a link waits for its host to list its agents before giving up.
+const LINK_WAIT_SECS: f64 = 20.0;
 
 /// A link still being opened: waiting for its host to connect, or for the host's agents to
 /// come in.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct PendingLink {
     pub(in crate::app) link: AgentLink,
-    /// When it arrived.
-    pub(in crate::app) since: Instant,
+    /// The connect screen was pointed at the link's host (once only).
+    pub(in crate::app) asked_connect: bool,
+    /// When (egui seconds, `ctx.input(|i| i.time)`) the host was found and its agents were
+    /// first looked for.
+    pub(in crate::app) waiting_since: Option<f64>,
 }
 
 impl App {
@@ -31,12 +40,89 @@ impl App {
 
     /// Start opening the link `text` (it replaces one still being opened). A text that isn't
     /// a link nex opens says why in a toast.
-    pub(in crate::app) fn open_link(&mut self, _ctx: &egui::Context, _text: &str) {
-        // Filled in by the app part (see the spec).
+    pub(in crate::app) fn open_link(&mut self, ctx: &egui::Context, text: &str) {
+        let link = match AgentLink::parse(text) {
+            Ok(link) => link,
+            Err(e) => return self.toast_long(ctx, format!("Can't open that link: {e}")),
+        };
+        if link.is_local() {
+            return self.toast_long(ctx, "nex links open agents on ssh hosts; this one names this device");
+        }
+        self.launch.link = Some(PendingLink { link, asked_connect: false, waiting_since: None });
     }
 
     /// Take the pending link (`launch.link`) a step further: connect, wait, or show the agent.
-    fn advance_link(&mut self, _ctx: &egui::Context) {
-        // Filled in by the app part (see the spec).
+    fn advance_link(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.launch.link.clone() else { return };
+        let PendingLink { link, asked_connect, waiting_since } = pending;
+        let now = ctx.input(|i| i.time);
+        ctx.request_repaint_after(Duration::from_millis(250));
+
+        // Find the host.
+        let target: SshTarget = if self.connect.active {
+            let Some(host) = self.connect.host.clone() else {
+                if !asked_connect {
+                    self.connect.connect_to(&link.host);
+                    if let Some(p) = self.launch.link.as_mut() {
+                        p.asked_connect = true;
+                    }
+                }
+                return;
+            };
+            if self.tabs.is_empty() {
+                return;
+            }
+            if !link.names_host(self.connect.host_names().iter().map(String::as_str)) {
+                self.launch.link = None;
+                return self.toast_long(ctx, format!("nex is connected to {}, not {}", host.server, link.host));
+            }
+            direct_target(&host)
+        } else {
+            let found = self.ssh.remote_hosts.snapshots().into_iter().find(|(t, _)| link.names_host([t.host(), t.destination.as_str()]));
+            match found {
+                Some((target, _)) => target,
+                None => {
+                    self.launch.link = None;
+                    return self.toast_long(ctx, format!("No host {} in nex: open a pane on it first", link.host));
+                }
+            }
+        };
+
+        // Show the Agents pane, once.
+        if waiting_since.is_none() {
+            if !self.tabs.home_shown() && !self.home_is_files() {
+                self.toggle_agents_tab();
+            }
+            if let Some(p) = self.launch.link.as_mut() {
+                p.waiting_since = Some(now);
+            }
+        }
+        let waiting_since = waiting_since.unwrap_or(now);
+
+        // Find the agent.
+        self.track_agents();
+        let found = self.agents.tracker.agents().iter().find_map(|a| match &a.source {
+            Source::Remote { target: t, session, .. } if *t == target && session.eq_ignore_ascii_case(&link.agent) => Some(a.pane),
+            _ => None,
+        });
+        if let Some(pane) = found {
+            self.launch.link = None;
+            return self.focus_agent(ctx, pane);
+        }
+
+        // Not found: say why, or wait for the host's list.
+        let state = self.ssh.remote_hosts.snapshots().into_iter().find(|(t, _)| *t == target).map_or(State::Connecting, |(_, s)| s.state);
+        let failure = match state {
+            State::Live => Some(format!("No agent {} on {}", link.agent, link.host)),
+            State::Failed(e) => Some(format!("Couldn't reach {} to find agent {}: {e}", link.host, link.agent)),
+            State::Connecting if now - waiting_since > LINK_WAIT_SECS => {
+                Some(format!("{} didn't list its agents in time, so agent {} can't be shown", link.host, link.agent))
+            }
+            State::Connecting => None,
+        };
+        if let Some(text) = failure {
+            self.launch.link = None;
+            self.toast_long(ctx, text);
+        }
     }
 }

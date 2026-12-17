@@ -36,8 +36,8 @@ use crate::app::connect::model::{Connected, Step, parse_destination};
 use crate::app::connect::view::Field;
 use crate::config::Config;
 use crate::jobs::Job;
-use crate::remote::ssh::device;
 use crate::remote::ssh::host::{LoginError, RemoteHost};
+use crate::remote::ssh::{Server, device};
 use crate::ui::theme::Theme;
 
 pub(super) use keys::take_typed;
@@ -70,6 +70,15 @@ pub(in crate::app) struct Connect {
     /// When the window last opened a new shell in place of a last tab that ended on the host
     /// on its own (see `App::replace_ended_tab`).
     pub(in crate::app) replaced_at: Option<std::time::Instant>,
+}
+
+/// The names a link may call `s` by: its host, `user@host`, and `user@host:port` off port 22.
+fn server_names(s: &Server) -> Vec<String> {
+    let mut names = vec![s.host.clone(), format!("{}@{}", s.user, s.host)];
+    if s.port != 22 {
+        names.push(s.to_string());
+    }
+    names
 }
 
 /// The connect card as a frame drew it: where the handoff to the workspace starts from.
@@ -120,6 +129,40 @@ impl Connect {
         self.message = Some((line, true));
     }
 
+    /// Point the screen at `host` (a link's: `host`, `user@host` or `user@host:port`) and log in
+    /// as Connect would, with the same prompts. Does nothing once connected, or while a login is
+    /// under way (connecting, or asking to trust the host): the link waits for it.
+    pub(in crate::app) fn connect_to(&mut self, host: &str) {
+        if self.host.is_some() || !matches!(self.step, Step::Form) {
+            return;
+        }
+        let changed = if host.contains('@') {
+            let Some(s) = parse_destination(host) else { return };
+            let changed = !s.host.eq_ignore_ascii_case(&self.host_field);
+            (self.host_field, self.user, self.port) = (s.host, s.user, s.port.to_string());
+            changed
+        } else if host.eq_ignore_ascii_case(&self.host_field) {
+            false
+        } else {
+            self.host_field = host.into();
+            self.port = "22".into();
+            true
+        };
+        if changed {
+            self.password.clear();
+            self.needs_password = false;
+            self.trusted = None;
+            self.message = None;
+        }
+        self.auto = true;
+    }
+
+    /// What the connected host goes by, for matching a link: `host`, `user@host` and the server
+    /// as written (`user@host:port` off port 22). Empty when not connected.
+    pub(in crate::app) fn host_names(&self) -> Vec<String> {
+        self.host.as_ref().map(|h| server_names(&h.server)).unwrap_or_default()
+    }
+
     /// The card as the last frame drew it.
     pub(in crate::app) fn last_card(&self) -> Option<&DrawnCard> {
         self.drawn.as_ref()
@@ -134,5 +177,83 @@ impl Connect {
     /// mode (the sidebar tab bar): the panes' taller headers and touch-sized buttons.
     pub(in crate::app) fn show(&mut self, ctx: &egui::Context, theme: &Theme, cfg: &Config) {
         self.draw(ctx, theme, cfg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A form filled in for `jr@home`.
+    fn filled() -> Connect {
+        let mut c = Connect::new(true, Some("jr@home"));
+        c.auto = false;
+        c.password = "secret".into();
+        c
+    }
+
+    fn fields(c: &Connect) -> (&str, &str, &str) {
+        (c.host_field.as_str(), c.user.as_str(), c.port.as_str())
+    }
+
+    #[test]
+    fn the_host_already_in_the_form_is_kept() {
+        let mut c = filled();
+        c.connect_to("HOME");
+        assert_eq!(fields(&c), ("home", "jr", "22"));
+        assert_eq!(c.password, "secret");
+        assert!(c.auto);
+    }
+
+    #[test]
+    fn a_full_destination_fills_the_form() {
+        let mut c = filled();
+        c.needs_password = true;
+        c.connect_to("ann@work:2222");
+        assert_eq!(fields(&c), ("work", "ann", "2222"));
+        assert!(c.password.is_empty() && !c.needs_password && c.trusted.is_none());
+        assert!(c.auto);
+    }
+
+    #[test]
+    fn another_bare_name_keeps_the_user() {
+        let mut c = filled();
+        c.port = "2222".into();
+        c.connect_to("other");
+        assert_eq!(fields(&c), ("other", "jr", "22"));
+        assert!(c.password.is_empty());
+        assert!(c.auto);
+    }
+
+    #[test]
+    fn a_login_under_way_is_left_alone() {
+        for step in [Step::Connecting, Step::Trust("SHA256:x".into())] {
+            let mut c = filled();
+            c.step = step;
+            c.connect_to("ann@work:2222");
+            assert_eq!(fields(&c), ("home", "jr", "22"));
+            assert!(!c.auto);
+        }
+    }
+
+    #[test]
+    fn a_bad_destination_changes_nothing() {
+        let mut c = filled();
+        c.connect_to("bad@");
+        assert_eq!(fields(&c), ("home", "jr", "22"));
+        assert_eq!(c.password, "secret");
+        assert!(!c.auto);
+    }
+
+    #[test]
+    fn no_host_has_no_names() {
+        assert!(filled().host_names().is_empty());
+    }
+
+    #[test]
+    fn a_server_goes_by_its_host_and_user() {
+        let s = |port| Server { host: "home".into(), port, user: "jr".into() };
+        assert_eq!(server_names(&s(22)), ["home", "jr@home"]);
+        assert_eq!(server_names(&s(2222)), ["home", "jr@home", "jr@home:2222"]);
     }
 }
