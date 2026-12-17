@@ -102,7 +102,7 @@ impl Connect {
 }
 
 /// `user@host`, `user@host:port`, or `user@[v6addr]:port`.
-pub(super) fn parse_destination(dest: &str) -> Option<Server> {
+pub(in crate::app) fn parse_destination(dest: &str) -> Option<Server> {
     let (user, rest) = dest.trim().split_once('@')?;
     let (host, port) = match rest.strip_prefix('[') {
         Some(v6) => {
