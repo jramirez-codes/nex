@@ -4,8 +4,6 @@
 //! it; `local` for this machine), `<agent-id>` is the `nex-host` session id (`nex-host ls`).
 //! Both are percent-decoded. This is only the reading of the text; the platform hands links
 //! over (`crate::platform::opened_links`) and the app acts on them (`app/links.rs`).
-// TEMPORARY until app/links.rs uses it: the app part removes these two lines.
-#![allow(dead_code)]
 
 use std::fmt;
 

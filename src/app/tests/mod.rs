@@ -22,6 +22,7 @@ mod explorer_view;
 mod git_diff;
 mod gone_agent;
 mod keyboard_button;
+mod links;
 mod session;
 mod sticky;
 mod tab_scroll;
