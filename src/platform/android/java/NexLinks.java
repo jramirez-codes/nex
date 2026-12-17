@@ -25,8 +25,9 @@ import android.view.ViewTreeObserver;
  * The first link, when `install` runs, comes from the activity's own intent and the task's. A
  * task link other than the activity's own is newer (tapped after nex's process died, which
  * restores the activity's original intent): that one is handed over, not the stale one.
- * Otherwise the activity's own link is, unless nex was only reopened from recents. A recreated
- * activity replaces the old one's lifecycle callback.
+ * Otherwise the activity's own link is. A reopen from recents opens nothing, even when the
+ * task's last link came while nex ran after it was started from its icon (the activity's own
+ * intent is then the launcher's). A recreated activity replaces the old one's lifecycle callback.
  *
  * Known limit: after Android killed nex's process, opening nex from the launcher recreates the
  * activity with the link it was first started with, which opens that agent again (nothing tells
@@ -50,7 +51,14 @@ public final class NexLinks {
             String root = link(intent);
             boolean fromHistory = intent != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
             String task = taskLink(activity);
-            String first = task != null && !task.equals(root) ? task : (fromHistory ? null : root);
+            // A task link other than the activity's own is newer, tapped after the process died.
+            boolean newer = task != null && !task.equals(root);
+            // A reopen from recents is no new tap and opens nothing, whatever link the task last
+            // carried: started from the icon and then linked while running, the activity's own
+            // intent is the launcher's (no link) while the task's is the last link. The one
+            // exception: an activity whose own intent is a link, relaunched from recents, whose
+            // task got a newer link after the process died.
+            String first = fromHistory ? (root != null && newer ? task : null) : (newer ? task : root);
             last = task;
             if (first != null) {
                 opened(first);

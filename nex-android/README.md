@@ -42,7 +42,10 @@ For example, `nex://agent/devbox/81ed8fb6`. On a link, nex connects to the host 
 connected yet, with the usual prompts (a password, trusting a new host). It shows the Agents
 pane, then opens the agent's pane, as tapping its card does. When the link can't be read, the
 app is connected to another host, or the host has no such agent, a toast says so. A link to
-`local` is refused, since no agents run on the phone itself.
+`local` is refused, since no agents run on the phone itself. A link to an agent that has only
+just started waits for the host's next list of agents (it sends one at least every 15 s) before
+saying the agent isn't there. Links need `ssh-agents` on (the default); with it off, a toast
+says so.
 
 How the app gets the link: on a cold start, it's the intent that started the activity. While
 nex is running, Android hands the link to the activity's `onNewIntent`, which NativeActivity
@@ -202,7 +205,10 @@ Replace `<host>` and `<id>` with your host as the app names it and an agent id f
    `nex://agent/otherhost/<id>` says nex is connected to another host. `nex://agent/<host>`
    says the link names no agent. None of them crash, and `adb logcat -s nex` shows no panic.
 6. **The launcher still works.** The app icon opens nex as before, and reopening from recents
-   doesn't jump back to the last linked agent.
+   doesn't jump back to the last linked agent. In particular: start nex from its icon, open a
+   link while it runs, put nex in the background, kill it
+   (`adb shell am kill io.github.jramirez_codes.nex`), then reopen it from recents. It opens
+   without jumping to that agent.
 7. **After nex closed its window.** Close the last tab, so nex ends its window and the
    process stays cached. Then tap a link: nex opens on that agent.
 8. **After Android killed nex.** Open a link to agent A, then kill the process

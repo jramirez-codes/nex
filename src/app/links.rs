@@ -6,7 +6,7 @@
 //! out not to exist, that the host doesn't answer for, or whose login fails or is given up,
 //! ends in a toast.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::agents::model::Source;
 use crate::app::App;
@@ -15,7 +15,8 @@ use crate::link::AgentLink;
 use crate::remote::SshTarget;
 use crate::remote::host::State;
 
-/// How long (egui seconds) a link waits for its host to list its agents before giving up.
+/// How long (egui seconds) a link waits for its host to list its agents, or to send a list
+/// newer than the link, before giving up.
 const LINK_WAIT_SECS: f64 = 20.0;
 
 /// A link still being opened: waiting for its host to connect, or for the host's agents to
@@ -30,6 +31,9 @@ pub(in crate::app) struct PendingLink {
     /// When (egui seconds, `ctx.input(|i| i.time)`) the host was found and its agents were
     /// first looked for.
     pub(in crate::app) waiting_since: Option<f64>,
+    /// When it arrived: a host's list from before then may not have the agent yet (one just
+    /// started, whose notification was tapped at once).
+    pub(in crate::app) arrived: Instant,
 }
 
 impl App {
@@ -52,17 +56,22 @@ impl App {
         if link.is_local() {
             return self.toast_long(ctx, "nex links open agents on ssh hosts; this one names this device");
         }
+        // Without watching the hosts' agents there is no list to find it in.
+        if !self.cfg.ssh_agents {
+            return self
+                .toast_long(ctx, format!("Can't open agent {}: watching agents on ssh hosts is off (ssh-agents = false in the config)", link.agent));
+        }
         // A destination (`user@host…`) that doesn't read as one can't be filled into the form.
         if link.host.contains('@') && crate::app::connect::parse_destination(&link.host).is_none() {
             return self.toast_long(ctx, format!("Can't open that link: {}", crate::link::LinkError::BadHost));
         }
-        self.launch.link = Some(PendingLink { link, asked_connect: false, login_seen: false, waiting_since: None });
+        self.launch.link = Some(PendingLink { link, asked_connect: false, login_seen: false, waiting_since: None, arrived: Instant::now() });
     }
 
     /// Take the pending link (`launch.link`) a step further: connect, wait, or show the agent.
     fn advance_link(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.launch.link.clone() else { return };
-        let PendingLink { link, asked_connect, login_seen, waiting_since } = pending;
+        let PendingLink { link, asked_connect, login_seen, waiting_since, arrived } = pending;
         let now = ctx.input(|i| i.time);
 
         // Find the host.
@@ -112,14 +121,21 @@ impl App {
             return self.focus_agent(ctx, pane);
         }
 
-        // Not found: say why, or wait for the host's list.
-        let state = self.ssh.remote_hosts.snapshots().into_iter().find(|(t, _)| *t == target).map_or(State::Connecting, |(_, s)| s.state);
+        // Not found: say why, or wait for the host's list. A live host's list only counts once
+        // it is newer than the link (the host sends one at least every 15 s).
+        let (state, updated) = self
+            .ssh
+            .remote_hosts
+            .snapshots()
+            .into_iter()
+            .find(|(t, _)| *t == target)
+            .map_or((State::Connecting, None), |(_, s)| (s.state, s.updated));
+        let timed_out = now - waiting_since > LINK_WAIT_SECS;
         let failure = match state {
-            State::Live => Some(format!("No agent {} on {}", link.agent, link.host)),
+            State::Live if timed_out || updated.is_some_and(|u| u >= arrived) => Some(format!("No agent {} on {}", link.agent, link.host)),
+            State::Live => None,
             State::Failed(e) => Some(format!("Couldn't reach {} to find agent {}: {e}", link.host, link.agent)),
-            State::Connecting if now - waiting_since > LINK_WAIT_SECS => {
-                Some(format!("{} didn't list its agents in time, so agent {} can't be shown", link.host, link.agent))
-            }
+            State::Connecting if timed_out => Some(format!("{} didn't list its agents in time, so agent {} can't be shown", link.host, link.agent)),
             State::Connecting => None,
         };
         match failure {
@@ -127,7 +143,7 @@ impl App {
                 self.launch.link = None;
                 self.toast_long(ctx, text);
             }
-            // Waiting for the host's list: look again soon.
+            // Waiting for the host's (newer) list: look again soon.
             None => ctx.request_repaint_after(Duration::from_millis(250)),
         }
     }

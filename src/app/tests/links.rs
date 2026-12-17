@@ -1,6 +1,8 @@
 //! `nex://agent/<host>/<agent-id>` links: opening an agent on a watched host, and every way a
 //! link ends in a toast instead.
 
+use std::time::Instant;
+
 use egui::Vec2;
 
 use super::TestApp;
@@ -28,10 +30,15 @@ fn session(id: &str) -> nex_host::proto::Session {
 
 /// Watch `nex-test.invalid` as a fake host in `state`, with the agent `AGENT` when `with_agent`.
 fn watch(h: &mut TestApp, state: State, with_agent: bool) {
+    watch_at(h, state, with_agent, None);
+}
+
+/// As [`watch`], with the host's list sent at `updated` (watching it again replaces the list).
+fn watch_at(h: &mut TestApp, state: State, with_agent: bool, updated: Option<Instant>) {
     // A Live host with no agents is forgotten, so "without" lists another one.
     let target = SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
     let sessions = vec![session(if with_agent { AGENT } else { "deadbeef" })];
-    let _wake = h.app.ssh.remote_hosts.watch_fake(target, Snapshot { state, sessions, ..Default::default() });
+    let _wake = h.app.ssh.remote_hosts.watch_fake(target, Snapshot { state, sessions, updated, ..Default::default() });
 }
 
 /// What the toast says, if one is up.
@@ -138,9 +145,58 @@ fn an_unknown_agent_says_so() {
     watch(&mut h, State::Live, false);
     h.frames(2);
     open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    // The host's next list (one comes at least every 15 s) still hasn't got it.
+    watch_at(&mut h, State::Live, false, Some(Instant::now()));
     h.frames(5);
     assert!(h.app.tabs.home_shown(), "the Agents tab is shown");
     assert!(toast(&h).is_some_and(|t| t.contains("No agent 81ed8fb6")), "{:?}", toast(&h));
+    assert!(h.app.launch.link.is_none());
+}
+
+/// A link to an agent that just started (its notification tapped at once): the host's list
+/// from before the link hasn't got it yet, so the link waits for a newer one.
+#[test]
+fn waits_for_a_list_newer_than_the_link() {
+    let mut h = window();
+    watch_at(&mut h, State::Live, false, Some(Instant::now()));
+    h.frames(2);
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    h.frames(5);
+    assert!(h.app.launch.link.is_some(), "the list is older than the link");
+    assert_eq!(toast(&h), None);
+    let tabs = h.app.tabs.len();
+    watch_at(&mut h, State::Live, true, Some(Instant::now()));
+    h.frames(2);
+    assert!(h.app.launch.link.is_none());
+    assert_eq!(toast(&h), None);
+    assert_eq!(h.app.tabs.len(), tabs + 1, "a pane for the agent");
+}
+
+/// A live host that sends no newer list: the link gives up after the wait, saying the agent
+/// isn't there.
+#[test]
+fn a_live_host_without_a_newer_list_gives_up() {
+    let mut h = window();
+    watch(&mut h, State::Live, false);
+    h.frames(2);
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    h.frames(5);
+    assert!(h.app.launch.link.is_some());
+    h.t += 25.0;
+    h.frames(1);
+    assert!(toast(&h).is_some_and(|t| t.contains("No agent 81ed8fb6")), "{:?}", toast(&h));
+    assert!(h.app.launch.link.is_none());
+}
+
+/// With `ssh-agents = false` there is no list to look in: the link says so at once.
+#[test]
+fn agent_watching_off_says_so() {
+    let cfg = Config { ssh_agents: false, ..Config::default() };
+    let mut h = TestApp::new(cfg, Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    h.frames(1);
+    assert!(toast(&h).is_some_and(|t| t.contains("ssh-agents = false")), "{:?}", toast(&h));
     assert!(h.app.launch.link.is_none());
 }
 

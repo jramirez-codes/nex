@@ -14,7 +14,7 @@ All notable changes to nex are documented here. The format follows
   shows the Agents pane, then the agent's pane, as tapping its card does. `<host>` is the
   host as nex names it (`devbox`, `jr@devbox` or `jr@devbox:2222`) and `<agent-id>` the id
   `nex-host ls` prints; both may be percent-encoded. A host or agent that isn't there, or a
-  link nex can't read, says so in a toast.
+  link nex can't read, says so in a toast. Links need `ssh-agents` on, as it is by default.
 
 ## [0.19.0] - 2026-12-16
 
