@@ -161,7 +161,7 @@ fn old_listing_is_reread_in_the_background() {
     let dir = fixture("old");
     let mut b = FileExplorer::new(dir.clone());
     std::fs::write(dir.join("Banana.md"), "b").unwrap();
-    b.last_refresh = Instant::now() - b.backend.refresh_interval();
+    b.last_refresh = Instant::now() - b.backend.machine().refresh_interval();
     b.refresh_if_stale();
     assert!(b.listing.running(), "nothing is being read");
     assert_eq!(names(&b), ["Alpha", "beta", "Apple.md", "zeta.txt"]);
@@ -234,5 +234,14 @@ fn delete_dialog_knows_about_folders_from_the_listing() {
         b.request_delete();
         assert!(!b.delete_has_folder);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn local_explorers_share_an_origin() {
+    let dir = fixture("origin");
+    let (a, b) = (FileExplorer::new(dir.clone()), FileExplorer::new(dir.join("beta")));
+    assert_eq!(a.origin(), b.origin());
+    assert!(!a.origin().is_remote());
     std::fs::remove_dir_all(dir).unwrap();
 }

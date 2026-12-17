@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use crate::uri::tilde;
 
 use crate::file_explorer::Entry;
+use crate::file_explorer::fs::error::FsError;
 use crate::file_explorer::fs::transfer::{Op, Progress};
 
 /// Files are copied in chunks this big, so a copy can report progress and be cancelled.
@@ -22,17 +23,17 @@ pub(in crate::file_explorer) fn count(n: usize) -> String {
 /// instead of overwriting anything. Returns how many items were copied or moved; when
 /// `progress` is cancelled it stops early, removes the half-copied item and returns the
 /// count so far.
-pub fn run_op(op: Op, sources: &[PathBuf], dest: &Path, progress: &Progress) -> Result<usize, String> {
-    let dest_real = dest.canonicalize().map_err(|e| format!("{}: {e}", tilde(dest)))?;
+pub fn run_op(op: Op, sources: &[PathBuf], dest: &Path, progress: &Progress) -> Result<usize, FsError> {
+    let dest_real = dest.canonicalize().map_err(|e| FsError::from(e).context(tilde(dest)))?;
     progress.total.store(sources.iter().map(|s| tree_size(s)).sum(), Ordering::Relaxed);
     let mut done = 0;
     for src in sources {
         let Some(name) = src.file_name() else { continue };
-        let fail = |e: std::io::Error| format!("{}: {e}", name.to_string_lossy());
+        let fail = |e: std::io::Error| FsError::from(e).context(name.to_string_lossy());
         let src_meta = std::fs::symlink_metadata(src).map_err(fail)?;
         let src_real = src.canonicalize().map_err(fail)?;
         if src_meta.is_dir() && dest_real.starts_with(&src_real) {
-            return Err(format!("Can't put “{}” inside itself", name.to_string_lossy()));
+            return Err(FsError::Other(format!("Can't put “{}” inside itself", name.to_string_lossy())));
         }
         let same_folder = src.parent().and_then(|p| p.canonicalize().ok()).as_deref() == Some(dest_real.as_path());
         if op == Op::Move && same_folder {
@@ -60,7 +61,7 @@ pub fn run_op(op: Op, sources: &[PathBuf], dest: &Path, progress: &Progress) -> 
 /// Permanently delete `paths` (folders with everything in them). Symlinks are removed, not
 /// followed. Stops at the first failure, or between items once `progress` is cancelled.
 /// Returns how many items were deleted.
-pub fn delete_paths(paths: &[PathBuf], progress: &Progress) -> Result<usize, String> {
+pub fn delete_paths(paths: &[PathBuf], progress: &Progress) -> Result<usize, FsError> {
     progress.total.store(paths.len() as u64, Ordering::Relaxed);
     let mut done = 0;
     for path in paths {
@@ -69,7 +70,7 @@ pub fn delete_paths(paths: &[PathBuf], progress: &Progress) -> Result<usize, Str
         }
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| tilde(path));
         progress.set_current(&name);
-        remove_any(path).map_err(|e| format!("{name}: {e}"))?;
+        remove_any(path).map_err(|e| FsError::from(e).context(name.as_str()))?;
         done += 1;
         progress.done.fetch_add(1, Ordering::Relaxed);
     }
@@ -197,9 +198,9 @@ pub(in crate::file_explorer) fn invalid_name(name: &str) -> Option<&'static str>
 }
 
 /// Rename `path` to `new_name` in the same folder. Never replaces an existing file.
-pub(in crate::file_explorer) fn rename_path(path: &Path, new_name: &str) -> Result<PathBuf, String> {
+pub(in crate::file_explorer) fn rename_path(path: &Path, new_name: &str) -> Result<PathBuf, FsError> {
     if let Some(why) = invalid_name(new_name) {
-        return Err(why.into());
+        return Err(FsError::Other(why.into()));
     }
     let target = path.with_file_name(new_name);
     if target == path {
@@ -208,19 +209,19 @@ pub(in crate::file_explorer) fn rename_path(path: &Path, new_name: &str) -> Resu
     // A change of case only is the same file on case-insensitive disks (macOS).
     let same_file = path.file_name().is_some_and(|old| old.to_string_lossy().to_lowercase() == new_name.to_lowercase());
     if !same_file && std::fs::symlink_metadata(&target).is_ok() {
-        return Err(format!("“{new_name}” already exists"));
+        return Err(FsError::Other(format!("“{new_name}” already exists")));
     }
-    std::fs::rename(path, &target).map_err(|e| format!("Can't rename: {e}"))?;
+    std::fs::rename(path, &target).map_err(|e| FsError::from(e).context("Can't rename"))?;
     Ok(target)
 }
 
 /// Make an empty folder ("New Folder", "New Folder (2)", …) or file ("Untitled", …) in
 /// `dest`. Returns its path.
-pub(in crate::file_explorer) fn create_new(dest: &Path, folder: bool) -> Result<PathBuf, String> {
+pub(in crate::file_explorer) fn create_new(dest: &Path, folder: bool) -> Result<PathBuf, FsError> {
     let target = unique_target(dest, OsStr::new(if folder { "New Folder" } else { "Untitled" }));
     let result =
         if folder { std::fs::create_dir(&target) } else { std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map(|_| ()) };
-    result.map(|_| target).map_err(|e| format!("Can't create it here: {e}"))
+    result.map(|_| target).map_err(|e| FsError::from(e).context("Can't create it here"))
 }
 
 /// A typed location as a path: `~` is the home folder and relative paths start at `cwd`.
@@ -336,7 +337,7 @@ mod tests {
     use super::*;
     use crate::file_explorer::tests::fixture;
 
-    fn run(op: Op, sources: &[PathBuf], dest: &Path) -> Result<usize, String> {
+    fn run(op: Op, sources: &[PathBuf], dest: &Path) -> Result<usize, FsError> {
         run_op(op, sources, dest, &Progress::default())
     }
 
@@ -410,10 +411,10 @@ mod tests {
         let dir = fixture("copy");
         std::fs::write(dir.join("beta/inner.txt"), "in").unwrap();
         // Copying into the same folder makes a numbered duplicate.
-        assert_eq!(run(Op::Copy, &[dir.join("Apple.md")], &dir), Ok(1));
+        assert_eq!(run(Op::Copy, &[dir.join("Apple.md")], &dir).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(dir.join("Apple (2).md")).unwrap(), "apple");
         // Folders are copied with their contents.
-        assert_eq!(run(Op::Copy, &[dir.join("beta")], &dir.join("Alpha")), Ok(1));
+        assert_eq!(run(Op::Copy, &[dir.join("beta")], &dir.join("Alpha")).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(dir.join("Alpha/beta/inner.txt")).unwrap(), "in");
         assert!(dir.join("beta/inner.txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -424,13 +425,13 @@ mod tests {
         let dir = fixture("progress");
         std::fs::write(dir.join("beta/inner.txt"), "inner").unwrap();
         let p = Progress::default();
-        assert_eq!(run_op(Op::Copy, &[dir.join("Apple.md"), dir.join("beta")], &dir.join("Alpha"), &p), Ok(2));
+        assert_eq!(run_op(Op::Copy, &[dir.join("Apple.md"), dir.join("beta")], &dir.join("Alpha"), &p).unwrap(), 2);
         assert_eq!(p.total.load(Ordering::Relaxed), 10);
         assert_eq!(p.done.load(Ordering::Relaxed), 10);
         // Cancelled before it starts: nothing is copied and no partial file is left.
         let p = Progress::default();
         p.cancel.store(true, Ordering::Relaxed);
-        assert_eq!(run_op(Op::Copy, &[dir.join("zeta.txt")], &dir.join("beta"), &p), Ok(0));
+        assert_eq!(run_op(Op::Copy, &[dir.join("zeta.txt")], &dir.join("beta"), &p).unwrap(), 0);
         assert!(!dir.join("beta/zeta.txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -438,8 +439,8 @@ mod tests {
     #[test]
     fn move_skips_same_folder_and_refuses_self_nesting() {
         let dir = fixture("move");
-        assert_eq!(run(Op::Move, &[dir.join("zeta.txt")], &dir), Ok(0));
-        assert_eq!(run(Op::Move, &[dir.join("zeta.txt"), dir.join("Apple.md")], &dir.join("beta")), Ok(2));
+        assert_eq!(run(Op::Move, &[dir.join("zeta.txt")], &dir).unwrap(), 0);
+        assert_eq!(run(Op::Move, &[dir.join("zeta.txt"), dir.join("Apple.md")], &dir.join("beta")).unwrap(), 2);
         assert!(dir.join("beta/zeta.txt").exists() && !dir.join("zeta.txt").exists());
         std::fs::create_dir(dir.join("beta/sub")).unwrap();
         assert!(run(Op::Move, &[dir.join("beta")], &dir.join("beta/sub")).is_err());
@@ -453,7 +454,7 @@ mod tests {
         std::fs::write(dir.join("beta/inner.txt"), "in").unwrap();
         crate::platform::symlink(&dir.join("Alpha"), &dir.join("link")).unwrap();
         let p = Progress::default();
-        assert_eq!(delete_paths(&[dir.join("zeta.txt"), dir.join("beta"), dir.join("link")], &p), Ok(3));
+        assert_eq!(delete_paths(&[dir.join("zeta.txt"), dir.join("beta"), dir.join("link")], &p).unwrap(), 3);
         assert_eq!(p.done.load(Ordering::Relaxed), 3);
         assert!(!dir.join("zeta.txt").exists() && !dir.join("beta").exists());
         assert!(std::fs::symlink_metadata(dir.join("link")).is_err());
@@ -466,7 +467,7 @@ mod tests {
     #[test]
     fn rename_checks_names_and_never_overwrites() {
         let dir = fixture("rename");
-        assert_eq!(rename_path(&dir.join("zeta.txt"), "omega.txt"), Ok(dir.join("omega.txt")));
+        assert_eq!(rename_path(&dir.join("zeta.txt"), "omega.txt").unwrap(), dir.join("omega.txt"));
         assert!(dir.join("omega.txt").exists() && !dir.join("zeta.txt").exists());
         assert!(rename_path(&dir.join("omega.txt"), "Apple.md").is_err());
         assert!(rename_path(&dir.join("omega.txt"), "a/b").is_err());
@@ -479,10 +480,22 @@ mod tests {
     #[test]
     fn create_new_picks_free_names() {
         let dir = fixture("create");
-        assert_eq!(create_new(&dir, true), Ok(dir.join("New Folder")));
-        assert_eq!(create_new(&dir, true), Ok(dir.join("New Folder (2)")));
-        assert_eq!(create_new(&dir, false), Ok(dir.join("Untitled")));
+        assert_eq!(create_new(&dir, true).unwrap(), dir.join("New Folder"));
+        assert_eq!(create_new(&dir, true).unwrap(), dir.join("New Folder (2)"));
+        assert_eq!(create_new(&dir, false).unwrap(), dir.join("Untitled"));
         assert!(dir.join("New Folder (2)").is_dir() && dir.join("Untitled").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn errors_read_as_before() {
+        let dir = fixture("errors");
+        let text = |r: Result<PathBuf, FsError>| r.unwrap_err().to_string();
+        assert_eq!(text(rename_path(&dir.join("zeta.txt"), "Apple.md")), "“Apple.md” already exists");
+        assert_eq!(text(rename_path(&dir.join("zeta.txt"), "a/b")), invalid_name("a/b").unwrap());
+        let missing = dir.join("missing");
+        let e = run(Op::Copy, &[dir.join("zeta.txt")], &missing).unwrap_err().to_string();
+        assert!(e.starts_with(&format!("{}: ", tilde(&missing))), "{e}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

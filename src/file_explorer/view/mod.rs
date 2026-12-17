@@ -110,7 +110,7 @@ impl FileExplorer {
             // Look up "Open With" apps while the menu opens (this machine's apps open only
             // this machine's files).
             if let [one] = self.targets().as_slice()
-                && !self.backend.is_remote()
+                && !self.backend.machine().is_remote()
                 && self.menu_on_item
                 && !one.is_dir()
             {
