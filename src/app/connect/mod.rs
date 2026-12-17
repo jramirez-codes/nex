@@ -131,11 +131,11 @@ impl Connect {
     }
 
     /// Point the screen at `host` (a link's: `host`, `user@host` or `user@host:port`), filling
-    /// the form in (the form counts as changed when its host, user or port differ). Returns whether it did: not once connected, while a login is under way
+    /// the form in. Returns whether it did: not once connected, while a login is under way
     /// (connecting, or asking to trust the host: the link waits for it), nor for a `host` that
     /// isn't one. The login starts at once, with the same prompts as Connect, only when the
-    /// form already named that host (the saved profile's); a host the link chose waits for the
-    /// user to tap Connect, so a link can't start a login by itself.
+    /// form already named that host, user and port (the saved profile's); a link that changes
+    /// any of them waits for the user to tap Connect, so a link can't start a login by itself.
     pub(in crate::app) fn connect_to(&mut self, host: &str) -> bool {
         if self.host.is_some() || !matches!(self.step, Step::Form) {
             return false;
