@@ -56,3 +56,14 @@ theme = "@style/Theme.Nex"
 orientation = "portrait"
 config_changes = "orientation|screenSize|screenLayout|keyboard|keyboardHidden|uiMode|density"
 launch_mode = "singleTask"
+
+# The launcher icon. Spelled out: cargo-apk only adds it when no filter is given.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]
+
+# nex://agent/<host>/<agent-id> links open nex on that agent (README.md, "Links").
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+data = [{ scheme = "nex" }]
