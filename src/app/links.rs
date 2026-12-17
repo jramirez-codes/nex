@@ -80,8 +80,11 @@ impl App {
                 self.follow_login(ctx, &link, asked_connect, login_seen);
                 return;
             };
+            // Connected, with no tabs: the shell ended at once and the connect screen is back
+            // (`App::replace_ended_tab`), waiting for a tap. Nothing to open the agent in.
             if self.tabs.is_empty() {
-                return;
+                self.launch.link = None;
+                return self.toast_long(ctx, format!("The shell on {} ended, so agent {} wasn't opened", host.server.host, link.agent));
             }
             if !self.connect.is_connected_to(&link.host) {
                 self.launch.link = None;
@@ -123,16 +126,19 @@ impl App {
 
         // Not found: say why, or wait for the host's list. A live host's list only counts once
         // it is newer than the link (the host sends one at least every 15 s).
-        let (state, updated) = self
-            .ssh
-            .remote_hosts
-            .snapshots()
-            .into_iter()
-            .find(|(t, _)| *t == target)
-            .map_or((State::Connecting, None), |(_, s)| (s.state, s.updated));
+        // The list is read once: whether it is newer than the link and whether it has the agent
+        // come from the same one (a list newer than the one the tracker had may have it: the
+        // tracker catches up next frame).
+        let (state, updated, listed) =
+            self.ssh.remote_hosts.snapshots().into_iter().find(|(t, _)| *t == target).map_or((State::Connecting, None, false), |(_, s)| {
+                let listed = s.sessions.iter().any(|x| x.id.eq_ignore_ascii_case(&link.agent));
+                (s.state, s.updated, listed)
+            });
         let timed_out = now - waiting_since > LINK_WAIT_SECS;
         let failure = match state {
-            State::Live if timed_out || updated.is_some_and(|u| u >= arrived) => Some(format!("No agent {} on {}", link.agent, link.host)),
+            State::Live if timed_out || (!listed && updated.is_some_and(|u| u >= arrived)) => {
+                Some(format!("No agent {} on {}", link.agent, link.host))
+            }
             State::Live => None,
             State::Failed(e) => Some(format!("Couldn't reach {} to find agent {}: {e}", link.host, link.agent)),
             State::Connecting if timed_out => Some(format!("{} didn't list its agents in time, so agent {} can't be shown", link.host, link.agent)),

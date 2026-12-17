@@ -166,8 +166,14 @@ fn waits_for_a_list_newer_than_the_link() {
     assert_eq!(toast(&h), None);
     let tabs = h.app.tabs.len();
     watch_at(&mut h, State::Live, true, Some(Instant::now()));
-    h.frames(2);
-    assert!(h.app.launch.link.is_none());
+    // Looked at the frame it opens in, as in `opens_the_agent`: the pane's `ssh` can't reach
+    // the fake host, and a pane whose command ended closes a moment later.
+    for _ in 0..5 {
+        if h.app.launch.link.is_some() {
+            h.frames(1);
+        }
+    }
+    assert!(h.app.launch.link.is_none(), "still pending");
     assert_eq!(toast(&h), None);
     assert_eq!(h.app.tabs.len(), tabs + 1, "a pane for the agent");
 }
@@ -350,4 +356,38 @@ fn a_wrong_password_after_changing_the_host_drops_the_link() {
     advance(&mut h);
     assert!(h.app.launch.link.is_none());
     assert!(toast(&h).is_some_and(|t| t.contains("Couldn't connect")), "{:?}", toast(&h));
+}
+
+/// Connected, but the shell ended at once and the connect screen is back with no tabs
+/// (`App::replace_ended_tab`): the link says so instead of waiting on nothing.
+#[test]
+fn a_link_with_no_tab_after_the_shell_ended_says_so() {
+    let mut h = thin_client();
+    let server = crate::remote::ssh::Server { host: "nex-test.invalid".into(), port: 22, user: "jr".into() };
+    h.app.connect.host = Some(std::sync::Arc::new(crate::remote::ssh::host::RemoteHost::offline(server)));
+    assert!(h.app.tabs.is_empty());
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    advance(&mut h);
+    assert!(h.app.launch.link.is_none(), "not left pending");
+    assert!(toast(&h).is_some_and(|t| t.contains("ended")), "{:?}", toast(&h));
+}
+
+/// A list newer than the link that has the id, which the tracker doesn't show (here: a shell,
+/// not an agent; in a race, a list newer than the tracker's): not "No agent" until the wait
+/// is over.
+#[test]
+fn a_listed_session_the_tracker_lacks_is_waited_for() {
+    let mut h = window();
+    let target = SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
+    let mut shell = session(AGENT);
+    shell.kind = "bash".into();
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    let snapshot = Snapshot { state: State::Live, sessions: vec![shell, session("deadbeef")], updated: Some(Instant::now()), ..Default::default() };
+    let _wake = h.app.ssh.remote_hosts.watch_fake(target, snapshot);
+    h.frames(5);
+    assert!(h.app.launch.link.is_some(), "listed by the host: waited for");
+    assert_eq!(toast(&h), None);
+    h.t += 25.0;
+    h.frames(1);
+    assert!(toast(&h).is_some_and(|t| t.contains("No agent 81ed8fb6")), "{:?}", toast(&h));
 }
