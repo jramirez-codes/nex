@@ -28,6 +28,29 @@ support them. Panes then take a stronger tint. To check: the wallpaper (not the 
 icons) shows behind the window and is blurred; turning battery saver on makes it sharp at once,
 and turning it off blurs it again; `background-style = solid` hides it.
 
+## Links
+
+`nex://agent/<host>/<agent-id>` opens nex on an agent's pane. Android offers nex for these
+links anywhere on the phone: a notification, a browser, a chat app, a home-screen widget.
+
+- `<host>` is the host as nex names it: `devbox`, `jr@devbox`, or `jr@devbox:2222` off port 22.
+  It's matched to the host the app connects to, ignoring case.
+- `<agent-id>` is the agent's `nex-host` id, as `nex-host ls` prints it (`81ed8fb6`).
+- Both parts may be percent-encoded (`jr%40devbox`).
+
+For example, `nex://agent/devbox/81ed8fb6`. On a link, nex connects to the host if it isn't
+connected yet, with the usual prompts (a password, trusting a new host). It shows the Agents
+pane, then opens the agent's pane, as tapping its card does. When the link can't be read, the
+app is connected to another host, or the host has no such agent, a toast says so. A link to
+`local` is refused, since no agents run on the phone itself.
+
+How the app gets the link: on a cold start, it's the intent that started the activity. While
+nex is running, Android hands the link to the activity's `onNewIntent`, which NativeActivity
+ignores. Android also makes the new intent the task's own (`baseIntent`), so nex reads that
+whenever the activity resumes or its window gets focus back
+(`src/platform/android/java/NexLinks.java`). One limit follows: tapping the same link twice
+in a row while nex runs only opens it the first time.
+
 ## Building
 
 Build on a computer with the Android SDK; you can't build it on the server the phone connects to.
@@ -158,3 +181,25 @@ the server side.
 8. With `ssh-upload = false` in the config, pasting an image says it's off.
 
 If a step fails, send the `adb logcat` output from around that moment.
+
+## What to check on the phone: links
+
+Replace `<host>` and `<id>` with your host as the app names it and an agent id from
+`nex-host ls` on it.
+
+1. **Cold start.** Close nex from the recents screen, then run
+   `adb shell am start -a android.intent.action.VIEW -d "nex://agent/<host>/<id>"`. nex opens,
+   connects, shows the Agents pane, then the agent's pane.
+2. **Warm start.** With nex open on another tab, run the same command with another agent's
+   id. nex switches to that agent. Run it again with nex in the background (press Home first):
+   nex comes to the front on the agent.
+3. **From the shade.** Post the link in a notification or a chat message. Tap it with nex in
+   front and with nex in the background.
+4. **Not connected yet.** Open a link right after a fresh install, or with an expired key. The
+   connect screen shows, filled in with the link's host, and asks for the password. Once
+   you're logged in, the agent opens.
+5. **Bad links.** `nex://agent/<host>/nosuchid` says "No agent nosuchid on <host>".
+   `nex://agent/otherhost/<id>` says nex is connected to another host. `nex://agent/<host>`
+   says the link names no agent. None of them crash, and `adb logcat -s nex` shows no panic.
+6. **The launcher still works.** The app icon opens nex as before, and reopening from recents
+   doesn't jump back to the last linked agent.

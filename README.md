@@ -463,6 +463,9 @@ your home server, and nothing else runs on the device.
 - **Agents, Files and Changes.** The Agents pane lists the agents on the server over the
   app's own connection; opening one attaches to it, and closing it only detaches. Files and
   Changes open on the server too.
+- **Links to an agent.** Tapping `nex://agent/<host>/<agent-id>` anywhere on the phone (a
+  notification, a browser, a chat, a home-screen widget) opens nex on that agent's pane. See
+  [Links](nex-android/README.md#links).
 
 Get the APK from [Releases](#android-apk) or build it from source: see
 [`nex-android/README.md`](nex-android/README.md).

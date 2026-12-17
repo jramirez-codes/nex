@@ -20,6 +20,7 @@ src/
 ├── pane.rs           what names a pane and where it goes (PaneId, PaneKind, Axis, Direction)
 ├── uri.rs            paths as text: file:// URIs (percent decoding, `file_path`, uri-lists,
 │                     writing a path as a URI) and `tilde` (a path with `~` for home)
+├── link.rs           nex's own links: reading `nex://agent/<host>/<agent-id>` (`AgentLink`)
 ├── jobs.rs           background jobs: `Job` (one at a time; a superseded one's result is
 │                     dropped) and `Jobs` (many at once), each repainting when done
 ├── session/          the saved window layout (session.json): its format, saving and loading,
@@ -36,6 +37,8 @@ src/
 │   │                     logging in (model.rs), drawing the card (view.rs), the on-screen
 │   │                     keyboard's typing (keys.rs)
 │   ├── launch.rs         one-shot state from the command line for the first panes
+│   ├── links.rs          opening a `nex://` link the platform hands over: connect, then show
+│   │                     the agent (`platform::opened_links`)
 │   ├── input/            keyboard, keymap (shortcut tables per OS), mouse, zoom, and the
 │   │                     press/hold timings the touch controls share (press.rs)
 │   ├── chrome/           title bar and tab strip, mobile sidebar, window edges and drops

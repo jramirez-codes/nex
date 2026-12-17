@@ -6,6 +6,16 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Android: `nex://agent/<host>/<agent-id>` links open nex on that agent. Tap one anywhere on
+  the phone (a notification, a browser, a chat app, a home-screen widget), whether or not nex
+  is running: nex connects to the host if it isn't connected yet, with the usual login prompts,
+  shows the Agents pane, then the agent's pane, as tapping its card does. `<host>` is the
+  host as nex names it (`devbox`, `jr@devbox` or `jr@devbox:2222`) and `<agent-id>` the id
+  `nex-host ls` prints; both may be percent-encoded. A host or agent that isn't there, or a
+  link nex can't read, says so in a toast.
+
 ## [0.19.0] - 2026-12-16
 
 ### Added
