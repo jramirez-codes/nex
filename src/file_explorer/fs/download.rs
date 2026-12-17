@@ -147,7 +147,7 @@ impl FileExplorer {
     /// on an ssh host, where the device has a Downloads folder to put it in (desktops and
     /// Android; not iOS).
     pub(in crate::file_explorer) fn can_download(&self, index: usize) -> bool {
-        self.download_dir.is_some() && self.backend.is_remote() && self.entries.get(index).is_some_and(|e| !e.is_dir)
+        self.download_dir.is_some() && self.backend.machine().is_remote() && self.entries.get(index).is_some_and(|e| !e.is_dir)
     }
 
     /// Download the file at `index` to this device's Downloads folder in the background; the action
@@ -174,6 +174,7 @@ mod tests {
     use super::*;
     use crate::file_explorer::fs::backend::FsBackend;
     use crate::remote::SshTarget;
+    use crate::remote::machine::Machine;
 
     fn sh(script: &str) -> std::process::Output {
         std::process::Command::new("sh").arg("-c").arg(script).output().unwrap()
@@ -246,7 +247,7 @@ mod tests {
         assert!(!b.can_download(file));
         assert!(!b.can_download(folder));
         // Only the backend is swapped: nothing is listed again, and nothing connects.
-        b.backend = FsBackend::Remote(Arc::new(Transport::Ssh(SshTarget { opts: vec![], destination: "fake".into() })));
+        b.backend = FsBackend::new(Machine::Remote(Arc::new(Transport::Ssh(SshTarget { opts: vec![], destination: "fake".into() }))));
         assert!(b.can_download(file));
         assert!(!b.can_download(folder));
         assert!(!b.can_download(b.entries.len()));
