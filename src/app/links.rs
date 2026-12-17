@@ -1,8 +1,9 @@
 //! Opening a `nex://agent/<host>/<agent-id>` link (`crate::link`): connect to the host if the
-//! window works on one and isn't connected yet (the connect screen, with its login prompts),
-//! show the Agents pane, then the agent's pane, as tapping its card does. The platform hands
+//! window works on one and isn't connected yet (the connect screen, with its login prompts:
+//! it asks before a login to a host the link chose), show the Agents pane, then the agent's pane, as tapping its card does. The platform hands
 //! the links over (`platform::opened_links`); this is the same for every OS. A link whose host
-//! or agent turns out not to exist, or that the host doesn't answer for, ends in a toast.
+//! or agent turns out not to exist, that the host doesn't answer for, or that couldn't log in
+//! (it fails, or the user gives up), ends in a toast.
 
 use std::time::Duration;
 
@@ -23,6 +24,8 @@ pub(in crate::app) struct PendingLink {
     pub(in crate::app) link: AgentLink,
     /// The connect screen was pointed at the link's host (once only).
     pub(in crate::app) asked_connect: bool,
+    /// A login has been under way since the link asked for the host.
+    pub(in crate::app) login_seen: bool,
     /// When (egui seconds, `ctx.input(|i| i.time)`) the host was found and its agents were
     /// first looked for.
     pub(in crate::app) waiting_since: Option<f64>,
@@ -48,25 +51,19 @@ impl App {
         if link.is_local() {
             return self.toast_long(ctx, "nex links open agents on ssh hosts; this one names this device");
         }
-        self.launch.link = Some(PendingLink { link, asked_connect: false, waiting_since: None });
+        self.launch.link = Some(PendingLink { link, asked_connect: false, login_seen: false, waiting_since: None });
     }
 
     /// Take the pending link (`launch.link`) a step further: connect, wait, or show the agent.
     fn advance_link(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.launch.link.clone() else { return };
-        let PendingLink { link, asked_connect, waiting_since } = pending;
+        let PendingLink { link, asked_connect, login_seen, waiting_since } = pending;
         let now = ctx.input(|i| i.time);
-        ctx.request_repaint_after(Duration::from_millis(250));
 
         // Find the host.
         let target: SshTarget = if self.connect.active {
             let Some(host) = self.connect.host.clone() else {
-                if !asked_connect {
-                    self.connect.connect_to(&link.host);
-                    if let Some(p) = self.launch.link.as_mut() {
-                        p.asked_connect = true;
-                    }
-                }
+                self.follow_login(ctx, &link, asked_connect, login_seen);
                 return;
             };
             if self.tabs.is_empty() {
@@ -120,9 +117,33 @@ impl App {
             }
             State::Connecting => None,
         };
-        if let Some(text) = failure {
-            self.launch.link = None;
-            self.toast_long(ctx, text);
+        match failure {
+            Some(text) => {
+                self.launch.link = None;
+                self.toast_long(ctx, text);
+            }
+            // Waiting for the host's list: look again soon.
+            None => ctx.request_repaint_after(Duration::from_millis(250)),
+        }
+    }
+
+    /// The thin client isn't connected: point the connect screen at the link's host, then
+    /// watch the login it leads to. One that fails, or is given up, drops the link with a
+    /// toast; one that stopped for the password keeps it (the user types it and taps Connect).
+    /// A form waiting for the tap needs no repaints.
+    fn follow_login(&mut self, ctx: &egui::Context, link: &AgentLink, asked_connect: bool, login_seen: bool) {
+        let Some(pending) = self.launch.link.as_mut() else { return };
+        if !asked_connect {
+            pending.asked_connect = self.connect.connect_to(&link.host);
+        } else if self.connect.logging_in() {
+            pending.login_seen = true;
+        } else if login_seen {
+            if self.connect.wants_password() {
+                pending.login_seen = false;
+            } else {
+                self.launch.link = None;
+                self.toast_long(ctx, format!("Couldn't connect to {}, so agent {} wasn't opened", link.host, link.agent));
+            }
         }
     }
 }

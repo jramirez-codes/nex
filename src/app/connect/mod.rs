@@ -129,15 +129,18 @@ impl Connect {
         self.message = Some((line, true));
     }
 
-    /// Point the screen at `host` (a link's: `host`, `user@host` or `user@host:port`) and log in
-    /// as Connect would, with the same prompts. Does nothing once connected, or while a login is
-    /// under way (connecting, or asking to trust the host): the link waits for it.
-    pub(in crate::app) fn connect_to(&mut self, host: &str) {
+    /// Point the screen at `host` (a link's: `host`, `user@host` or `user@host:port`), filling
+    /// the form in. Returns whether it did: not once connected, while a login is under way
+    /// (connecting, or asking to trust the host: the link waits for it), nor for a `host` that
+    /// isn't one. The login starts at once, with the same prompts as Connect, only when the
+    /// form already named that host (the saved profile's); a host the link chose waits for the
+    /// user to tap Connect, so a link can't start a login by itself.
+    pub(in crate::app) fn connect_to(&mut self, host: &str) -> bool {
         if self.host.is_some() || !matches!(self.step, Step::Form) {
-            return;
+            return false;
         }
         let changed = if host.contains('@') {
-            let Some(s) = parse_destination(host) else { return };
+            let Some(s) = parse_destination(host) else { return false };
             let changed = !s.host.eq_ignore_ascii_case(&self.host_field);
             (self.host_field, self.user, self.port) = (s.host, s.user, s.port.to_string());
             changed
@@ -153,8 +156,57 @@ impl Connect {
             self.needs_password = false;
             self.trusted = None;
             self.message = None;
+        } else {
+            self.auto = true;
         }
-        self.auto = true;
+        true
+    }
+
+    /// Whether a login is about to start (the form came filled in) or is under way (connecting,
+    /// or asking to trust the host).
+    pub(in crate::app) fn logging_in(&self) -> bool {
+        self.auto || !matches!(self.step, Step::Form)
+    }
+
+    /// Whether the last login stopped only to ask for the password (that hint is not an error;
+    /// a wrong password is).
+    pub(in crate::app) fn wants_password(&self) -> bool {
+        self.needs_password && !matches!(self.message, Some((_, true)))
+    }
+
+    /// Pretend a login is under way, for tests that drive the screen's state.
+    #[cfg(test)]
+    pub(in crate::app) fn fake_connecting(&mut self) {
+        self.auto = false;
+        self.step = Step::Connecting;
+    }
+
+    /// Pretend the login that was under way ended without connecting, leaving `message` (and
+    /// asking for the password if `needs_password`) on the form.
+    #[cfg(test)]
+    pub(in crate::app) fn fake_login_ended(&mut self, needs_password: bool, message: Option<(String, bool)>) {
+        self.step = Step::Form;
+        self.needs_password = needs_password;
+        self.message = message;
+    }
+
+    /// Pretend the form came filled in for `user@host` and waits for the tap.
+    #[cfg(test)]
+    pub(in crate::app) fn fake_form(&mut self, host: &str, user: &str) {
+        (self.host_field, self.user, self.port) = (host.into(), user.into(), "22".into());
+        self.auto = false;
+    }
+
+    /// The form's host, user and port, and whether it logs in by itself.
+    #[cfg(test)]
+    pub(in crate::app) fn form(&self) -> (&str, &str, &str, bool) {
+        (&self.host_field, &self.user, &self.port, self.auto)
+    }
+
+    /// Whether the screen is under way with a login.
+    #[cfg(test)]
+    pub(in crate::app) fn is_connecting(&self) -> bool {
+        matches!(self.step, Step::Connecting)
     }
 
     /// What the connected host goes by, for matching a link: `host`, `user@host` and the server
@@ -197,32 +249,29 @@ mod tests {
     }
 
     #[test]
-    fn the_host_already_in_the_form_is_kept() {
+    fn the_host_already_in_the_form_logs_in_at_once() {
         let mut c = filled();
-        c.connect_to("HOME");
+        assert!(c.connect_to("HOME"));
         assert_eq!(fields(&c), ("home", "jr", "22"));
         assert_eq!(c.password, "secret");
         assert!(c.auto);
     }
 
     #[test]
-    fn a_full_destination_fills_the_form() {
+    fn another_host_fills_the_form_and_waits_for_the_tap() {
         let mut c = filled();
         c.needs_password = true;
-        c.connect_to("ann@work:2222");
+        assert!(c.connect_to("ann@work:2222"));
         assert_eq!(fields(&c), ("work", "ann", "2222"));
         assert!(c.password.is_empty() && !c.needs_password && c.trusted.is_none());
-        assert!(c.auto);
-    }
+        assert!(!c.auto);
 
-    #[test]
-    fn another_bare_name_keeps_the_user() {
         let mut c = filled();
         c.port = "2222".into();
-        c.connect_to("other");
+        assert!(c.connect_to("other"));
         assert_eq!(fields(&c), ("other", "jr", "22"));
         assert!(c.password.is_empty());
-        assert!(c.auto);
+        assert!(!c.auto);
     }
 
     #[test]
@@ -230,7 +279,7 @@ mod tests {
         for step in [Step::Connecting, Step::Trust("SHA256:x".into())] {
             let mut c = filled();
             c.step = step;
-            c.connect_to("ann@work:2222");
+            assert!(!c.connect_to("ann@work:2222"));
             assert_eq!(fields(&c), ("home", "jr", "22"));
             assert!(!c.auto);
         }
@@ -239,10 +288,38 @@ mod tests {
     #[test]
     fn a_bad_destination_changes_nothing() {
         let mut c = filled();
-        c.connect_to("bad@");
+        assert!(!c.connect_to("bad@"));
         assert_eq!(fields(&c), ("home", "jr", "22"));
         assert_eq!(c.password, "secret");
         assert!(!c.auto);
+    }
+
+    #[test]
+    fn a_login_is_about_to_start_or_under_way() {
+        assert!(!filled().logging_in());
+        let mut c = filled();
+        c.auto = true;
+        assert!(c.logging_in());
+        for step in [Step::Connecting, Step::Trust("SHA256:x".into())] {
+            let mut c = filled();
+            c.step = step;
+            assert!(c.logging_in());
+        }
+    }
+
+    #[test]
+    fn only_the_password_hint_wants_a_password() {
+        let mut c = filled();
+        assert!(!c.wants_password());
+        c.needs_password = true;
+        assert!(c.wants_password());
+        c.message = Some(("Enter your password.".into(), false));
+        assert!(c.wants_password());
+        c.message = Some(("Wrong password.".into(), true));
+        assert!(!c.wants_password());
+        c.needs_password = false;
+        c.message = None;
+        assert!(!c.wants_password());
     }
 
     #[test]

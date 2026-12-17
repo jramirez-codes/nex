@@ -151,3 +151,86 @@ fn a_new_link_replaces_a_pending_one() {
     assert_eq!(toast(&h), None);
     assert!(h.app.focused_pane().is_some());
 }
+
+/// A thin client whose connect screen is filled in for `jr@nex-test.invalid` and waits for the
+/// tap (it never logs in: tests drive the screen's state).
+fn thin_client() -> TestApp {
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.app.connect = crate::app::connect::Connect::new(true, None);
+    h.app.connect.fake_form("nex-test.invalid", "jr");
+    h.frames(1);
+    h
+}
+
+/// One pass of the link's handling, without drawing (nothing else may start a login).
+fn advance(h: &mut TestApp) {
+    h.pass(|app, ctx| app.handle_links(ctx));
+}
+
+fn asked(h: &TestApp) -> bool {
+    h.app.launch.link.as_ref().is_some_and(|p| p.asked_connect)
+}
+
+#[test]
+fn a_failed_login_drops_the_link() {
+    let mut h = thin_client();
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    advance(&mut h);
+    assert!(asked(&h));
+    h.app.connect.fake_connecting();
+    advance(&mut h);
+    h.app.connect.fake_login_ended(false, Some(("Wrong password.".into(), true)));
+    advance(&mut h);
+    assert!(h.app.launch.link.is_none());
+    assert!(toast(&h).is_some_and(|t| t.contains("Couldn't connect")), "{:?}", toast(&h));
+}
+
+#[test]
+fn a_login_asking_for_the_password_keeps_the_link() {
+    let mut h = thin_client();
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    advance(&mut h);
+    h.app.connect.fake_connecting();
+    advance(&mut h);
+    h.app.connect.fake_login_ended(true, Some(("Enter your password.".into(), false)));
+    advance(&mut h);
+    assert!(h.app.launch.link.is_some());
+    assert_eq!(toast(&h), None);
+}
+
+#[test]
+fn a_link_during_a_login_waits_for_the_form() {
+    let mut h = thin_client();
+    h.app.connect.fake_connecting();
+    open(&mut h, "nex://agent/ann@work/81ed8fb6");
+    advance(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", false));
+    h.app.connect.fake_login_ended(false, None);
+    advance(&mut h);
+    assert!(asked(&h));
+    assert_eq!(h.app.connect.form(), ("work", "ann", "22", false));
+}
+
+#[test]
+fn a_link_to_another_host_fills_the_form_without_logging_in() {
+    let mut h = thin_client();
+    open(&mut h, "nex://agent/ann@work/81ed8fb6");
+    h.frames(3);
+    assert_eq!(h.app.connect.form(), ("work", "ann", "22", false));
+    assert!(!h.app.connect.is_connecting());
+    assert!(h.app.launch.link.is_some());
+    assert_eq!(toast(&h), None);
+}
+
+#[test]
+fn no_repaints_while_waiting_on_the_form() {
+    let mut h = thin_client();
+    open(&mut h, "nex://agent/ann@work/81ed8fb6");
+    // Long enough for the connect screen's own animations to end.
+    h.frames(400);
+    assert!(h.app.launch.link.is_some());
+    let out = h.frame(Vec::new());
+    let delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
+    assert!(delay > std::time::Duration::from_millis(500), "repaints in {delay:?}");
+}
