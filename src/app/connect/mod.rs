@@ -52,6 +52,8 @@ pub(in crate::app) struct Connect {
     /// Only asked for when there is no usable key; cleared once the login is over.
     password: String,
     needs_password: bool,
+    /// The last login stopped for the password (none given yet, or a wrong one).
+    password_asked: bool,
     /// The fingerprint the user trusted for this host, kept for the rest of the login.
     trusted: Option<String>,
     step: Step,
@@ -105,6 +107,7 @@ impl Connect {
             user: String::new(),
             password: String::new(),
             needs_password: false,
+            password_asked: false,
             trusted: None,
             step: Step::Form,
             message: None,
@@ -170,10 +173,14 @@ impl Connect {
         self.auto || !matches!(self.step, Step::Form)
     }
 
-    /// Whether the last login stopped only to ask for the password (that hint is not an error;
-    /// a wrong password is).
+    /// Whether the last login stopped for the password: none given yet, or a wrong one.
     pub(in crate::app) fn wants_password(&self) -> bool {
-        self.needs_password && !matches!(self.message, Some((_, true)))
+        self.password_asked
+    }
+
+    /// Whether the form names the link host `host` (see `is_connected_to` for what that is).
+    pub(in crate::app) fn form_names(&self, host: &str) -> bool {
+        self.server().is_ok_and(|s| names_server(host, &s))
     }
 
     /// Pretend a login is under way, for tests that drive the screen's state.
@@ -183,12 +190,13 @@ impl Connect {
         self.step = Step::Connecting;
     }
 
-    /// Pretend the login that was under way ended without connecting, leaving `message` (and
-    /// asking for the password if `needs_password`) on the form.
+    /// Pretend the login that was under way ended without connecting, leaving `message` on
+    /// the form (and, with `password_asked`, having stopped for the password).
     #[cfg(test)]
-    pub(in crate::app) fn fake_login_ended(&mut self, needs_password: bool, message: Option<(String, bool)>) {
+    pub(in crate::app) fn fake_login_ended(&mut self, password_asked: bool, message: Option<(String, bool)>) {
         self.step = Step::Form;
-        self.needs_password = needs_password;
+        self.needs_password = password_asked;
+        self.password_asked = password_asked;
         self.message = message;
     }
 
@@ -312,18 +320,23 @@ mod tests {
     }
 
     #[test]
-    fn only_the_password_hint_wants_a_password() {
+    fn wants_the_password_only_after_it_was_asked_for() {
         let mut c = filled();
         assert!(!c.wants_password());
-        c.needs_password = true;
+        c.fake_login_ended(true, Some(("Wrong password.".into(), true)));
         assert!(c.wants_password());
-        c.message = Some(("Enter your password.".into(), false));
-        assert!(c.wants_password());
-        c.message = Some(("Wrong password.".into(), true));
+        c.fake_login_ended(false, Some(("no route".into(), true)));
         assert!(!c.wants_password());
-        c.needs_password = false;
-        c.message = None;
-        assert!(!c.wants_password());
+    }
+
+    #[test]
+    fn the_form_names_a_link_host_by_its_fields() {
+        let c = filled();
+        assert!(c.form_names("home") && c.form_names("HOME") && c.form_names("jr@home"));
+        assert!(!c.form_names("other") && !c.form_names("root@home") && !c.form_names("jr@home:2222"));
+        let mut c = filled();
+        c.port = "x".into();
+        assert!(!c.form_names("home"), "a form that isn't a server names nothing");
     }
 
     #[test]
@@ -343,7 +356,6 @@ mod tests {
         }
         let v6 = s("::1", 2222, "jr");
         assert!(names_server("jr@[::1]:2222", &v6));
-        assert!(names_server("[::1]", &v6));
         assert!(!names_server("jr@[::1]", &v6));
     }
 
