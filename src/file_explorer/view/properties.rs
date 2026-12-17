@@ -137,7 +137,7 @@ impl Properties {
             link.file_type().is_symlink(),
             crate::platform::is_executable(&meta),
         );
-        let backend = FsBackend::Local;
+        let backend = FsBackend::new(crate::remote::machine::Machine::Local);
         let info = Info::from(backend.details(&path));
         let location = path.parent().map(tilde);
         let stop = Arc::new(AtomicBool::new(false));
@@ -272,7 +272,7 @@ impl FileExplorer {
         let just_opened = self.pending_properties.is_some();
         if let Some(path) = self.pending_properties.take() {
             // A file here is read right away; one on a host can't be without a trip there.
-            self.properties = if self.backend.is_remote() {
+            self.properties = if self.backend.machine().is_remote() {
                 let location = path.parent().map(|p| self.shown_path(p));
                 Some(Properties::open_in_background(ctx, self.backend.clone(), self.entry_for(&path), location))
             } else {
