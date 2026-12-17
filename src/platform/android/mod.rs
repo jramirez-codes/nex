@@ -3,13 +3,15 @@
 //! process's usual surroundings, so [`android_setup`] gives nex a `HOME` and a `TMPDIR` in the
 //! app's private storage, and sends stdout and stderr to logcat (see `log.rs`). Links open in
 //! the phone's browser through an intent (`browser.rs`). The window shows the home-screen
-//! wallpaper behind it, blurred by Android 12+ (`backdrop.rs`).
+//! wallpaper behind it, blurred by Android 12+ (`backdrop.rs`). `nex://` links Android opens
+//! nex with reach the app through `opened_links` (`links.rs`).
 
 mod backdrop;
 mod browser;
 mod clipboard;
 mod downloads;
 mod keyboard;
+mod links;
 mod log;
 
 use std::sync::OnceLock;
@@ -30,6 +32,7 @@ pub use browser::open_uri;
 pub use clipboard::{clipboard_has_image, clipboard_image, clipboard_text, mirror_copies};
 pub use downloads::downloads_dir;
 pub use keyboard::{ask_mic, haptic, mic_allowed, soft_keyboard_visible, sync_soft_keyboard, typed_text};
+pub use links::opened_links;
 
 use super::WindowDefaults;
 pub use backdrop::{backdrop_blurred, set_backdrop};
@@ -67,6 +70,7 @@ pub fn android_setup(app: &winit::platform::android::activity::AndroidApp) {
     log::to_logcat();
     let _ = APP.set(app.clone());
     keyboard::install();
+    links::install();
     let Some(data) = app.internal_data_path() else {
         eprintln!("nex: Android gave the app no data folder; nothing will be saved");
         return;
@@ -88,11 +92,6 @@ pub fn android_setup(app: &winit::platform::android::activity::AndroidApp) {
 pub fn content_rect_px() -> Option<[f32; 4]> {
     let r = APP.get()?.content_rect();
     (r.right > r.left && r.bottom > r.top).then_some([r.left as f32, r.top as f32, r.right as f32, r.bottom as f32])
-}
-
-/// `nex://` links the phone opened nex with. A stub until `links.rs` reads them.
-pub fn opened_links(_ctx: &egui::Context) -> Vec<String> {
-    Vec::new()
 }
 
 /// Opening the mic is all it takes here: the permission was asked for by `ask_mic`.
