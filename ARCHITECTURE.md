@@ -67,7 +67,8 @@ src/
 │   ├── mod.rs            state, navigation, selection
 │   ├── fs/               listing, copying, moving, path quoting; file clipboard and jobs;
 │   │                     remote.rs: the same on an ssh host, as shell scripts run there;
-│   │                     backend.rs: FsBackend (Local / Remote), which picks between them
+│   │                     backend.rs: FsBackend (on a remote::Machine), which picks between
+│   │                     them; error.rs: FsError, why one failed
 │   ├── input/            clicks, touch gestures, drags, keys; renaming, location bar, zoom
 │   ├── view/             mod.rs (the listing), path_bar.rs (Back / Forward / Up, breadcrumbs),
 │   │                     items.rs (rows and tiles), action_bar.rs (status, progress, delete
@@ -77,7 +78,7 @@ src/
 │   ├── mod.rs            state, background loading, keys
 │   ├── git/              running git and reading what it prints: mod.rs (`run`), status.rs,
 │   │                     diff.rs, emphasis.rs (word-level highlights), remote.rs (on an ssh host),
-│   │                     backend.rs (GitBackend: Local / Remote, which picks between them)
+│   │                     backend.rs (GitBackend: on a remote::Machine, which picks between them)
 │   ├── syntax.rs         syntax colors (syntect with bat's grammars)
 │   └── view/             drawing and the mouse: the layout, toolbar, file list and diff
 ├── agents/           the Agents pane: every Claude Code / Codex agent at a glance
@@ -99,7 +100,8 @@ src/
 │                     budget so a stuck reader holds the host back); transport.rs is the one way a script
 │                     reaches a host, over `ssh` or nex's own connection, for exec.rs (shell
 │                     scripts for Files and Changes panes opened from an ssh pane), host/ and
-│                     mic/; pump.rs: the reader threads they share
+│                     mic/; pump.rs: the reader threads they share; machine.rs: Machine (here
+│                     or a host) and Location for the Files and Changes panes, and LoginLatch
 ├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices;
 │                     for the panes that draw their own content: scroll.rs (ScrollView: wheel,
 │                     finger, fling, scrollbar), nav.rs (NavKey), sheet.rs (glass dialogs),
