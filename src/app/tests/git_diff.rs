@@ -43,7 +43,7 @@ fn ctrl_g_toggles_a_changes_pane_that_draws_and_restores() {
     let id = h.app.panes.ids(PaneKind::Diff).next().unwrap();
     assert_eq!(h.app.focused_pane(), Some(id));
     // Point it at the repository (the shell's own cwd is wherever the tests run).
-    h.app.panes.diff_mut(id).unwrap().follow(None, dir.to_path_buf());
+    h.app.panes.diff_mut(id).unwrap().follow(crate::remote::machine::Location::local(dir.to_path_buf()));
 
     // Draw until git has answered, wide (list beside diff) and narrow (one at a time).
     let deadline = Instant::now() + Duration::from_secs(10);
