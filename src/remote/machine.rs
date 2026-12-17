@@ -36,11 +36,6 @@ impl MachineKey {
 }
 
 impl Machine {
-    /// [`Local`](Self::Local) for `None`.
-    pub fn new(transport: Option<Arc<Transport>>) -> Self {
-        transport.map_or(Self::Local, Self::Remote)
-    }
-
     /// The host, if it isn't this machine.
     pub fn transport(&self) -> Option<&Arc<Transport>> {
         match self {
@@ -116,7 +111,7 @@ mod tests {
 
     #[test]
     fn local_and_remote() {
-        let here = Machine::new(None);
+        let here = Machine::default();
         assert_eq!(here, Machine::Local);
         assert!(!here.is_remote() && here.transport().is_none() && here.label().is_none());
         assert_eq!(here.refresh_interval(), LOCAL_REFRESH);
