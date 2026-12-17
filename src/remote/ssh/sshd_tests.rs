@@ -264,6 +264,193 @@ fn the_closer_ends_a_command_blocked_on_a_fifo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A private sshd on `port` and a client logged in to it with a fresh key, for `test`: its
+/// folder (the login's `HOME` is `home/` in it), the sshd, and the client.
+fn connected(test: &str, port: u16) -> (PathBuf, Sshd, Client) {
+    let dir = std::env::temp_dir().join(format!("nex-ssh-{test}-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: these tests run alone (`--test-threads=1`), before any thread reads these.
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.join("config")) };
+    let sshd = Sshd::start(&dir, port);
+    let key = device::new_key(test).unwrap();
+    sshd.authorize(&device::authorized_line(&key, test, None).unwrap());
+    let server = Server { host: "127.0.0.1".into(), port: sshd.port, user: user() };
+    let fingerprint = match Client::connect(&server, Login::Key(&key), None) {
+        Err(ConnectError::UnknownHost { fingerprint }) => fingerprint,
+        other => panic!("expected UnknownHost, got {:?}", other.err()),
+    };
+    let client = Client::connect(&server, Login::Key(&key), Some(&fingerprint)).expect("key login");
+    (dir, sshd, client)
+}
+
+/// Read `reader` to its end on a thread of its own, giving up after `limit`: how many bytes.
+fn read_all_within(mut reader: super::ExecReader, limit: Duration) -> usize {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+        let _ = tx.send(rest.len());
+    });
+    rx.recv_timeout(limit).expect("the output ended in time")
+}
+
+/// A command whose output nobody reads is held back by the host (its writes wait) once it's
+/// past the channel's budget, instead of being read into memory; once read, everything
+/// arrives.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_reader_past_the_budget_holds_the_command_back() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("slow", 2297);
+    let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
+    let marker = dir.join("home/sent");
+    reader.read_exact(&mut [0u8]).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!marker.exists(), "the host was held back while nobody read");
+
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), SIZE);
+    assert!(marker.exists(), "the command ran to its end");
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reader that lags less than the channel's budget holds nothing back: the command runs
+/// to its end unread, and the connection's other channels work meanwhile.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_reader_within_the_budget_holds_nothing_back() {
+    const SIZE: usize = 8 * 1024 * 1024;
+    let (dir, sshd, client) = connected("within", 2296);
+    let script = format!(r#"head -c {SIZE} /dev/zero; echo sent >"$HOME/sent""#);
+    let super::Exec { reader, .. } = client.exec_sh(&script).unwrap();
+    let marker = dir.join("home/sent");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "the command ran to its end without a reader");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Another channel works meanwhile, quickly.
+    let asked = Instant::now();
+    assert_eq!(client.run_sh("echo hi", b"").unwrap(), (0, b"hi\n".to_vec()));
+    assert!(asked.elapsed() < Duration::from_secs(2), "answered at once");
+    assert_eq!(read_all_within(reader, Duration::from_secs(30)), SIZE);
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening a channel while another is far past its budget (so russh isn't reading the
+/// connection) gives up at its deadline instead of hanging, and works again once the reader
+/// catches up.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn opening_a_channel_gives_up_at_its_deadline() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("open-deadline", 2292);
+    let script = format!("head -c {SIZE} /dev/zero");
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
+    reader.read_exact(&mut [0u8]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = Instant::now();
+    let opened = client.exec_with("true", Duration::from_millis(500));
+    assert_eq!(opened.err().map(|e| e.kind()), Some(std::io::ErrorKind::TimedOut));
+    assert!(asked.elapsed() < Duration::from_secs(3), "gave up at its deadline");
+
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), SIZE);
+    assert_eq!(client.run_sh("echo hi", b"").unwrap(), (0, b"hi\n".to_vec()));
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Input sent while a command's output is backed up past its budget (more than the host's window, so
+/// it waits for the window to open) gets there once the output is read: sending it never
+/// stops the output from being delivered.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn input_gets_through_while_output_is_backed_up() {
+    const OUT: usize = 64 * 1024 * 1024;
+    const IN: usize = 8 * 1024 * 1024;
+    let (dir, sshd, client) = connected("input", 2295);
+    let script = format!(r#"head -c {OUT} /dev/zero & cat >"$HOME/got"; wait"#);
+    let super::Exec { mut reader, mut writer, .. } = client.exec_sh(&script).unwrap();
+    reader.read_exact(&mut [0u8]).unwrap();
+    // The output backs up while this goes in.
+    std::thread::sleep(Duration::from_millis(500));
+    writer.write_all(&vec![b'x'; IN]).unwrap();
+    drop(writer);
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), OUT);
+    assert_eq!(std::fs::metadata(dir.join("home/got")).unwrap().len(), IN as u64);
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closing a command whose output is backed up past its budget never freezes the connection, even
+/// while russh's queue of things to send is full (another command's input waiting on it):
+/// the closer lets go of the output before it signals.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn closing_a_backed_up_command_leaves_the_connection_working() {
+    const OUT: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("close-backed-up", 2294);
+    // Opened first: opening a channel takes russh's loop, which the backed-up output stops.
+    let other = client.exec_sh("cat >/dev/null").unwrap();
+    let script = format!("head -c {OUT} /dev/zero; sleep 60");
+    let backed_up = client.exec_sh(&script).unwrap();
+    let super::Exec { mut reader, closer, .. } = backed_up;
+    reader.read_exact(&mut [0u8]).unwrap();
+    // The output backs up, and russh stops reading the connection.
+    std::thread::sleep(Duration::from_millis(500));
+    // Another command's input fills russh's queue meanwhile.
+    let mut input = other.writer.clone();
+    input.write_all(&vec![b'x'; 8 * 1024 * 1024]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+
+    closer.close();
+    let client = Arc::new(client);
+    let (tx, answered) = std::sync::mpsc::channel();
+    {
+        let client = client.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(client.run_sh("echo hi", b""));
+        });
+    }
+    let answer = answered.recv_timeout(Duration::from_secs(15)).expect("the connection still answers");
+    assert_eq!(answer.unwrap(), (0, b"hi\n".to_vec()));
+    drop((reader, other, input));
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wake while a command is backed up past its budget leaves the connection alone: it can't answer
+/// the check (russh isn't reading it), but it isn't gone, and the command goes on.
+#[test]
+#[ignore = "runs a private sshd; see the module doc"]
+fn a_wake_leaves_a_backed_up_connection_alone() {
+    const SIZE: usize = 64 * 1024 * 1024;
+    let (dir, sshd, client) = connected("wake-backed-up", 2293);
+    let script = format!("head -c {SIZE} /dev/zero");
+    let super::Exec { mut reader, .. } = client.exec_sh(&script).unwrap();
+    reader.read_exact(&mut [0u8]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = super::wake_count();
+    super::woke();
+    assert!(super::wake_count() > before, "the wake was checked, not debounced");
+    // Longer than the check waits for an answer.
+    std::thread::sleep(super::wake::WAKE_PING + Duration::from_secs(1));
+    assert!(!client.is_closed(), "the connection was left alone");
+    assert_eq!(1 + read_all_within(reader, Duration::from_secs(30)), SIZE);
+    drop(client);
+    drop(sshd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn listed(remote: &host::RemoteHost, id: &str) -> bool {
     remote.ask(&nex_host::proto::Request::List).ok().and_then(|(r, _)| r.sessions).unwrap_or_default().iter().any(|s| s.id == id)
 }

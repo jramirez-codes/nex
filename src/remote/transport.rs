@@ -7,11 +7,14 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use crate::remote::exec::ExecError;
+use crate::remote::pump;
 use crate::remote::ssh::host::RemoteHost;
-use crate::remote::ssh::{Client, Exec, ExecCloser};
+use crate::remote::ssh::{self, Client, Exec, ExecCloser};
 use crate::remote::{RemoteError, SshTarget};
 use nex_host::util::Locked;
 
@@ -77,7 +80,17 @@ impl Transport {
 
     /// Start `script` under `sh` on the host, with a pipe for its input if `stdin`, and its
     /// stdout to read. `ssh`'s stderr is drained on a thread of its own, so it never blocks.
+    /// On nex's own connection, the host has [`ssh::OPEN_TIMEOUT`] to start it.
     pub(super) fn spawn(&self, script: &str, stdin: bool) -> Result<Process, RemoteError> {
+        self.spawn_within(script, stdin, ssh::OPEN_TIMEOUT).map_err(|e| match e {
+            ExecError::Remote(e) => e,
+            e => RemoteError::Other(e.to_string()),
+        })
+    }
+
+    /// [`Self::spawn`], giving the host `within` to start it on nex's own connection (an
+    /// `ssh` is started here, at once), and [`ExecError::Timeout`] if it doesn't.
+    pub(super) fn spawn_within(&self, script: &str, stdin: bool, within: Duration) -> Result<Process, ExecError> {
         match self {
             Transport::Ssh(target) => {
                 let mut child = target
@@ -90,20 +103,26 @@ impl Transport {
                 let input = child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>);
                 let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
                     let _ = child.kill();
-                    return Err(RemoteError::from("couldn't talk to ssh"));
+                    return Err(RemoteError::from("couldn't talk to ssh").into());
                 };
-                Ok(Process {
-                    stdin: input,
-                    stdout: Box::new(stdout),
-                    stderr: Some(drain(stderr)),
-                    running: Running::Ssh { child, target: target.clone() },
-                })
+                let stderr = match pump::drain("ssh stderr", stderr) {
+                    Ok(stderr) => stderr,
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(RemoteError::Other(format!("reading ssh's errors: {e}")).into());
+                    }
+                };
+                Ok(Process { stdin: input, stdout: Box::new(stdout), stderr: Some(stderr), running: Running::Ssh { child, target: target.clone() } })
             }
             Transport::Nex(host) => {
                 let client = connect(host)?;
                 // The command goes through the user's login shell: hand the script to `sh`
                 // whatever that is.
-                let exec = client.exec_sh(script).map_err(|e| RemoteError::Other(e.to_string()))?;
+                let exec = client.exec_with(&ssh::sh_command(script), within).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::TimedOut => ExecError::Timeout,
+                    _ => RemoteError::Other(e.to_string()).into(),
+                })?;
                 // The connection stays up until the command is done with it.
                 Ok(Process::nex(exec, stdin, client))
             }
@@ -147,17 +166,6 @@ fn connect(host: &RemoteHost) -> Result<Arc<Client>, RemoteError> {
     host.client().map_err(|e| RemoteError::Other(format!("Not connected to {}: {e}", host.server.host)))
 }
 
-/// Read `from` to its end on a thread of its own: the receiver gets it all once it has ended.
-fn drain(mut from: impl Read + Send + 'static) -> Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = from.read_to_string(&mut text);
-        let _ = tx.send(text);
-    });
-    rx
-}
-
 impl Process {
     /// A command started on nex's own connection, as a [`Process`]. Without `stdin` its input
     /// is ended at once (there's nothing to send). `keep` is held until it's done.
@@ -193,12 +201,12 @@ impl Running {
         }
     }
 
-    /// Whether it has ended. `output_ended` says its stdout has been read to the end: all a
-    /// command on nex's own connection has to go by.
-    pub(super) fn ended(&mut self, output_ended: bool) -> std::io::Result<bool> {
+    /// Whether it has exited, once its stdout has ended. A command on nex's own connection has
+    /// nothing more to go by: it has.
+    pub(super) fn exited(&mut self) -> std::io::Result<bool> {
         match self {
             Running::Ssh { child, .. } => Ok(child.try_wait()?.is_some()),
-            Running::Nex { .. } => Ok(output_ended),
+            Running::Nex { .. } => Ok(true),
         }
     }
 
@@ -227,6 +235,8 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -255,7 +265,6 @@ mod tests {
         }
         let mut p = Process::nex(Exec::hanging(b"hi\n"), false, Kept(tx));
         assert!(p.stdin.is_none() && p.stderr.is_none() && !p.running.over_ssh());
-        assert!(!p.running.ended(false).unwrap());
         p.running.end();
         let mut out = Vec::new();
         p.stdout.read_to_end(&mut out).unwrap();
@@ -275,7 +284,7 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let err = drain(child.stderr.take().unwrap());
+        let err = crate::remote::pump::drain("test", child.stderr.take().unwrap()).unwrap();
         let mut out = String::new();
         child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
         assert_eq!((out.as_str(), err.recv().unwrap().as_str()), ("out\n", "err\n"));

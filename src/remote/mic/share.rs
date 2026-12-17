@@ -13,6 +13,7 @@ use crate::remote::audio::{self, Capture};
 use crate::remote::error::{last_line, needs_login};
 use crate::remote::mic::scripts::{pipewire_script, wait_script};
 use crate::remote::mic::{LEAD, MicError, Mode, NODE, remove, setup};
+use crate::remote::pump;
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::transport::{Process, Running, Transport};
 use crate::remote::{RemoteError, SshTarget};
@@ -304,15 +305,8 @@ impl Worker {
         let mut session = self.spawn(&pipewire_script())?;
         let started = Instant::now();
         let stdout = session.stdout.take().expect("spawn checks stdout");
-        let (line_tx, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if line_tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+        // Dropping `session` (on this error) ends the script.
+        let lines = pump::spawn_lines("mic pipewire", stdout).map_err(|e| RemoteError::Other(format!("couldn't read the host's answers: {e}")))?;
         let fallback = "the host stopped sharing the microphone";
         let mut links = Links::default();
         let mut live = false;

@@ -9,7 +9,6 @@
 //! their stdout and exit status come back, so scripts that want to explain a failure print
 //! the reason to stdout.
 
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -17,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use crate::remote::RemoteError;
 use crate::remote::error::last_line;
+use crate::remote::pump;
+use crate::remote::ssh;
 use crate::remote::transport::Process;
 use nex_host::util::Locked;
 
@@ -24,6 +25,12 @@ pub use crate::remote::transport::Transport;
 
 /// How long a quick script (a listing, a `git status`) may take before it's given up on.
 pub const QUICK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often an `ssh` whose output has ended is checked for having exited too.
+const EXIT_POLL: Duration = Duration::from_millis(20);
+
+/// How many chunks a script's reader thread reads ahead of whoever takes them.
+const AHEAD: usize = 8;
 
 /// Why a script didn't run to the end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,8 +94,9 @@ struct Started {
 impl Transport {
     /// Run a quick `script` and wait for it (at most [`QUICK_TIMEOUT`]).
     pub fn run(&self, script: &str) -> Result<Output, ExecError> {
-        let started = self.start(script)?;
-        wait(started, Some(QUICK_TIMEOUT), None, &mut |_| {})
+        let began = Instant::now();
+        let started = self.start(script, QUICK_TIMEOUT)?;
+        wait(started, Some(QUICK_TIMEOUT.saturating_sub(began.elapsed())), None, &mut |_| {})
     }
 
     /// Run a long `script` (a copy, a delete) until it ends or `cancel` is set, when it's
@@ -97,7 +105,7 @@ impl Transport {
         // The script runs in the background of a shell that prints its pid first, so a
         // Cancel can end it (and everything it started) from a second connection.
         let wrapped = format!("printf '%s\\n' \"$$\"\ntrap 'trap - TERM; kill 0 2>/dev/null; exit 143' TERM\n( {script}\n) &\nwait $!\n");
-        let started = self.start(&wrapped)?;
+        let started = self.start(&wrapped, ssh::OPEN_TIMEOUT)?;
         let out = started.out.clone();
         let pid = || {
             let out = out.locked();
@@ -137,41 +145,52 @@ impl Transport {
     /// arrives instead of keeping it (a file being downloaded). Returns its exit status. A
     /// `sink` error stops the script and comes back as the error.
     pub fn stream(&self, script: &str, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
-        stream_process(self.spawn(script, false)?, cancel, sink)
+        stream_process(self.spawn_within(script, false, ssh::OPEN_TIMEOUT)?, cancel, sink)
     }
 
-    fn start(&self, script: &str) -> Result<Started, ExecError> {
-        Ok(follow(self.spawn(script, false)?))
+    /// Start `script`, giving the host `within` to start it (see [`Transport::spawn_within`]).
+    fn start(&self, script: &str, within: Duration) -> Result<Started, ExecError> {
+        follow(self.spawn_within(script, false, within)?)
     }
 }
 
 /// Read a started script to its end, on threads of its own: what it prints as it comes, then
 /// how it exited.
-fn follow(process: Process) -> Started {
+fn follow(process: Process) -> Result<Started, ExecError> {
     let Process { stdout, stderr, running, .. } = process;
     let ssh = running.over_ssh();
     let out = Arc::new(Mutex::new(Vec::new()));
-    let reader = {
-        let out = out.clone();
-        let mut stdout = stdout;
-        std::thread::spawn(move || pump(&mut stdout, &out))
+    let chunks = match pump::spawn_chunks("remote script", stdout, AHEAD) {
+        Ok(chunks) => chunks,
+        Err(e) => {
+            running.stop();
+            return Err(reader_failed(e));
+        }
     };
     let running = Arc::new(Mutex::new(Some(running)));
     let (tx, done) = mpsc::channel();
-    let waiter = running.clone();
+    let (kept, waiter) = (out.clone(), running.clone());
     std::thread::spawn(move || {
+        // Its output to the end first (all a command on nex's own connection has to go by).
+        for chunk in chunks {
+            kept.locked().extend_from_slice(&chunk);
+        }
+        // An `ssh` ends right after, unless the script closed its output and carries on: it
+        // stays in the slot until it has ended, so a timeout or a Cancel can still end it.
         loop {
-            let polled = waiter.locked().as_mut().map(|r| r.ended(reader.is_finished()));
-            match polled {
-                Some(Ok(false)) => std::thread::sleep(Duration::from_millis(5)),
-                Some(Ok(true)) | None => break,
-                Some(Err(e)) => {
+            let exited = match waiter.locked().as_mut() {
+                Some(r) => r.exited(),
+                None => return,
+            };
+            match exited {
+                Ok(true) => break,
+                Ok(false) => std::thread::sleep(EXIT_POLL),
+                Err(e) => {
                     let _ = tx.send(Err(RemoteError::Other(e.to_string()).into()));
                     return;
                 }
             }
         }
-        let _ = reader.join();
         let stderr = stderr.and_then(|r| r.recv().ok()).unwrap_or_default();
         let Some(running) = waiter.locked().take() else { return };
         // Let go of the connection (a command on nex's own) once the command is done with it.
@@ -187,31 +206,23 @@ fn follow(process: Process) -> Started {
             r.end();
         }
     });
-    Started { out, done, abort }
+    Ok(Started { out, done, abort })
 }
 
 /// [`Transport::stream`] for a started script: its stdout is read on a thread of its own and
-/// handed over a chunk at a time (a few chunks ahead at most, so a slow `sink` slows the
-/// read rather than filling memory).
+/// handed over a chunk at a time, at most [`AHEAD`] chunks ahead of `sink`. That only keeps
+/// the thread from reading far ahead: past it, a slow `sink` leaves the output where it
+/// already waits (an `ssh`'s pipe, or the channel's own budget on nex's own connection, see
+/// `ssh/channel.rs`), which holds the host back.
 fn stream_process(process: Process, cancel: &AtomicBool, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<i32, ExecError> {
     let Process { stdout, stderr, running, .. } = process;
-    let (tx, chunks) = mpsc::sync_channel::<Vec<u8>>(8);
-    let mut stdout = stdout;
-    std::thread::spawn(move || {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
+    let chunks = match pump::spawn_chunks("remote stream", stdout, AHEAD) {
+        Ok(chunks) => chunks,
+        Err(e) => {
+            running.stop();
+            return Err(reader_failed(e));
         }
-    });
+    };
     loop {
         if cancel.load(Ordering::Relaxed) {
             running.stop();
@@ -235,6 +246,11 @@ fn stream_process(process: Process, cancel: &AtomicBool, sink: &mut dyn FnMut(&[
     if ssh { ssh_result(code, failure, &stderr) } else { Ok(code) }
 }
 
+/// A script's output couldn't be read: its reader thread didn't start.
+fn reader_failed(e: std::io::Error) -> ExecError {
+    RemoteError::Other(format!("couldn't read the script's output: {e}")).into()
+}
+
 /// What an `ssh` that exited with `code` comes to: the script's own status is the caller's
 /// to read, and 255 is ssh's own failure, which `failure` (see [`RemoteError::of`]) and
 /// `stderr` explain.
@@ -247,19 +263,6 @@ fn ssh_result(code: i32, failure: Option<RemoteError>, stderr: &str) -> Result<i
         _ => RemoteError::Other(last_line(stderr).unwrap_or_else(|| "ssh couldn't reach the host".into())),
     }
     .into())
-}
-
-/// Copy everything `from` gives into `to` as it arrives.
-fn pump(from: &mut dyn Read, to: &Mutex<Vec<u8>>) {
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match from.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => to.locked().extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
 }
 
 /// Wait for a started script: until it ends, `timeout` passes, or `cancel`'s flag is set
@@ -370,7 +373,7 @@ mod tests {
     /// A command on nex's own connection that never ends by itself, and when it has ended.
     fn hanging() -> (Started, mpsc::Receiver<()>) {
         let (tx, ended) = mpsc::channel();
-        (follow(Process::nex(Exec::hanging(b"so far\n"), false, Ended(tx))), ended)
+        (follow(Process::nex(Exec::hanging(b"so far\n"), false, Ended(tx))).unwrap(), ended)
     }
 
     #[test]
@@ -403,7 +406,7 @@ mod tests {
         let exec = Exec::hanging(b"done\n");
         exec.closer.close();
         let (tx, ended) = mpsc::channel();
-        let out = wait(follow(Process::nex(exec, false, Ended(tx))), Some(Duration::from_secs(5)), None, &mut |_| {}).unwrap();
+        let out = wait(follow(Process::nex(exec, false, Ended(tx))).unwrap(), Some(Duration::from_secs(5)), None, &mut |_| {}).unwrap();
         assert_eq!(out.out, b"done\n");
         ended.recv_timeout(Duration::from_secs(5)).unwrap();
     }
@@ -447,6 +450,48 @@ mod tests {
             Ok(())
         });
         assert_eq!(seen, b"all of it");
+    }
+
+    /// A sink that takes its time still gets all of the output, in order, through the bounded
+    /// reader.
+    #[test]
+    fn a_slow_sink_gets_every_byte() {
+        let data = (0..4u32 << 20).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+        let exec = Exec::hanging(&data);
+        exec.closer.close();
+        let (tx, _ended) = mpsc::channel();
+        let mut seen = Vec::new();
+        let _ = stream_process(Process::nex(exec, false, Ended(tx)), &AtomicBool::new(false), &mut |b| {
+            if seen.is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            seen.extend_from_slice(b);
+            Ok(())
+        });
+        assert!(seen == data, "got {} of {} bytes", seen.len(), data.len());
+    }
+
+    /// An `ssh` whose script closed its output but carries on can still be ended by a
+    /// timeout: it stays where the timeout can reach it until it has exited.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_timeout_ends_an_ssh_that_closed_its_output() {
+        use crate::remote::transport::Running;
+        use std::process::{Command, Stdio};
+        // `sh` stands in for the `ssh`: its output ends at once, and it runs on.
+        let mut child =
+            Command::new("sh").args(["-c", "exec >&-; sleep 30"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let proc = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        let stdout = child.stdout.take().unwrap();
+        let target = crate::remote::SshTarget { opts: vec![], destination: "host".into() };
+        let process = Process { stdin: None, stdout: Box::new(stdout), stderr: None, running: Running::Ssh { child, target } };
+        let started = follow(process).unwrap();
+        assert_eq!(wait(started, Some(Duration::from_millis(500)), None, &mut |_| {}).unwrap_err(), ExecError::Timeout);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc.exists() {
+            assert!(Instant::now() < deadline, "the timeout ended it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
