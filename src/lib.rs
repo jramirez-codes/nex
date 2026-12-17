@@ -12,6 +12,7 @@ mod config;
 mod file_explorer;
 mod git_diff;
 mod jobs;
+mod link;
 mod pane;
 mod platform;
 mod remote;

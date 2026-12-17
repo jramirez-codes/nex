@@ -1,5 +1,6 @@
 //! What the command line and the connect screen hand to the first panes opened: one-shot
-//! state, each piece taken by the pane (or frame) that uses it.
+//! state, each piece taken by the pane (or frame) that uses it, and a `nex://` link being
+//! opened (`links.rs`).
 
 use std::path::PathBuf;
 
@@ -27,6 +28,9 @@ pub(in crate::app) struct LaunchState {
     pub(in crate::app) launch_next: Option<Vec<String>>,
     /// The first frame has opened the first tab (or restored the session).
     pub(in crate::app) started: bool,
+    /// A `nex://` link being opened (see `links.rs`).
+    #[allow(dead_code)] // TEMPORARY: the app part removes this line.
+    pub(in crate::app) link: Option<crate::app::links::PendingLink>,
 }
 
 impl LaunchState {
@@ -42,6 +46,7 @@ impl LaunchState {
             attach_next: None,
             launch_next: None,
             started: false,
+            link: None,
         }
     }
 }

@@ -90,6 +90,11 @@ pub fn content_rect_px() -> Option<[f32; 4]> {
     (r.right > r.left && r.bottom > r.top).then_some([r.left as f32, r.top as f32, r.right as f32, r.bottom as f32])
 }
 
+/// `nex://` links the phone opened nex with. A stub until `links.rs` reads them.
+pub fn opened_links(_ctx: &egui::Context) -> Vec<String> {
+    Vec::new()
+}
+
 /// Opening the mic is all it takes here: the permission was asked for by `ask_mic`.
 pub fn prepare_mic() -> Result<(), super::MicRefused> {
     Ok(())

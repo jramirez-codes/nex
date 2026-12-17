@@ -31,6 +31,11 @@ pub fn haptic(_kind: super::Haptic) {}
 
 pub fn sync_soft_keyboard(_ctx: &egui::Context) {}
 
+/// Desktops aren't handed `nex://` links yet.
+pub fn opened_links(_ctx: &egui::Context) -> Vec<String> {
+    Vec::new()
+}
+
 /// Whether the on-screen keyboard is up, as far as the system has said.
 pub fn soft_keyboard_visible() -> Option<bool> {
     None

@@ -1,0 +1,172 @@
+//! nex's own links: `nex://agent/<host>/<agent-id>` names an agent's pane, so that a tap on
+//! one anywhere (a notification, a browser, a chat) opens nex on it. `<host>` names the
+//! machine the way nex does (an ssh host as its panes, the config or the connect screen name
+//! it; `local` for this machine), `<agent-id>` is the `nex-host` session id (`nex-host ls`).
+//! Both are percent-decoded. This is only the reading of the text; the platform hands links
+//! over (`crate::platform::opened_links`) and the app acts on them (`app/links.rs`).
+// TEMPORARY until app/links.rs uses it: the app part removes these two lines.
+#![allow(dead_code)]
+
+use std::fmt;
+
+use crate::uri::percent_decode;
+
+/// The scheme, without `://`.
+pub const SCHEME: &str = "nex";
+
+/// The name a link gives this machine, rather than an ssh host.
+pub const LOCAL_HOST: &str = "local";
+
+/// `nex://agent/<host>/<agent-id>`: show that agent's pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentLink {
+    /// The machine, decoded: `devbox`, `jr@devbox`, `jr@devbox:2222`, or [`LOCAL_HOST`].
+    pub host: String,
+    /// The `nex-host` session id, decoded (`81ed8fb6`).
+    pub agent: String,
+}
+
+/// Why a text isn't a link nex can open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkError {
+    /// Not a `nex://` link at all.
+    OtherScheme,
+    /// A `nex://` link to something other than an agent (the part after `nex://`).
+    UnknownKind(String),
+    /// No host after `nex://agent/`.
+    MissingHost,
+    /// No agent id after the host.
+    MissingAgent,
+    /// More path after the agent id.
+    ExtraPath,
+    /// The host, decoded, has a slash, a space or a control character in it.
+    BadHost,
+    /// The agent id, decoded, isn't letters, digits, `-`, `_` and `.`.
+    BadAgent,
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkError::OtherScheme => write!(f, "not a nex:// link"),
+            LinkError::UnknownKind(kind) => write!(f, "nex can't open nex://{kind} links"),
+            LinkError::MissingHost => write!(f, "the link names no host"),
+            LinkError::MissingAgent => write!(f, "the link names no agent"),
+            LinkError::ExtraPath => write!(f, "the link has more after the agent"),
+            LinkError::BadHost => write!(f, "the link's host isn't a host name"),
+            LinkError::BadAgent => write!(f, "the link's agent isn't an agent id"),
+        }
+    }
+}
+
+impl std::error::Error for LinkError {}
+
+impl AgentLink {
+    /// Read `nex://agent/<host>/<agent-id>`. The scheme and `agent` are matched without
+    /// regard to case; a trailing `/`, a `?query` and a `#fragment` are ignored.
+    pub fn parse(text: &str) -> Result<AgentLink, LinkError> {
+        let text = text.trim();
+        let rest =
+            text.split_once("://").filter(|(scheme, _)| scheme.eq_ignore_ascii_case(SCHEME)).map(|(_, rest)| rest).ok_or(LinkError::OtherScheme)?;
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        let mut parts = rest.split('/');
+        let kind = parts.next().unwrap_or_default();
+        if !kind.eq_ignore_ascii_case("agent") {
+            return Err(LinkError::UnknownKind(kind.to_string()));
+        }
+        let host = parts.next().filter(|h| !h.is_empty()).ok_or(LinkError::MissingHost)?;
+        let agent = parts.next().filter(|a| !a.is_empty()).ok_or(LinkError::MissingAgent)?;
+        if parts.next().is_some() {
+            return Err(LinkError::ExtraPath);
+        }
+        let (host, agent) = (percent_decode(host), percent_decode(agent));
+        if host.is_empty() || host.chars().any(|c| c == '/' || c.is_whitespace() || c.is_control()) {
+            return Err(LinkError::BadHost);
+        }
+        if agent.is_empty() || !agent.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+            return Err(LinkError::BadAgent);
+        }
+        Ok(AgentLink { host, agent })
+    }
+
+    /// Whether the link names this machine rather than an ssh host.
+    pub fn is_local(&self) -> bool {
+        self.host.eq_ignore_ascii_case(LOCAL_HOST)
+    }
+
+    /// Whether the link's host is one of `names` (what nex calls a host: `devbox`,
+    /// `jr@devbox`, `jr@devbox:2222`), case aside.
+    pub fn names_host<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
+        names.into_iter().any(|n| !n.is_empty() && n.eq_ignore_ascii_case(&self.host))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(host: &str, agent: &str) -> AgentLink {
+        AgentLink { host: host.into(), agent: agent.into() }
+    }
+
+    #[test]
+    fn reads_an_agent_link() {
+        assert_eq!(AgentLink::parse("nex://agent/devbox/81ed8fb6"), Ok(link("devbox", "81ed8fb6")));
+        assert_eq!(AgentLink::parse("  NEX://Agent/devbox/81ed8fb6/  "), Ok(link("devbox", "81ed8fb6")));
+        assert_eq!(AgentLink::parse("nex://agent/jr@devbox:2222/81ed8fb6"), Ok(link("jr@devbox:2222", "81ed8fb6")));
+        assert_eq!(AgentLink::parse("nex://agent/local/a00b7a74?from=widget#x"), Ok(link("local", "a00b7a74")));
+    }
+
+    #[test]
+    fn decodes_percent_escapes() {
+        assert_eq!(AgentLink::parse("nex://agent/jr%40devbox/81ed%2Dfb6"), Ok(link("jr@devbox", "81ed-fb6")));
+        // A bad escape is kept as it is, and then isn't an agent id.
+        assert_eq!(AgentLink::parse("nex://agent/devbox/81%zz"), Err(LinkError::BadAgent));
+    }
+
+    #[test]
+    fn other_schemes_are_not_nex_links() {
+        for text in ["https://agent/devbox/81ed8fb6", "file:///tmp/x", "nex:agent/devbox/81ed8fb6", "nexx://agent/a/b", "", "agent/devbox/81ed8fb6"] {
+            assert_eq!(AgentLink::parse(text), Err(LinkError::OtherScheme), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn partial_links_say_what_is_missing() {
+        assert_eq!(AgentLink::parse("nex://"), Err(LinkError::UnknownKind(String::new())));
+        assert_eq!(AgentLink::parse("nex://pane/devbox/1"), Err(LinkError::UnknownKind("pane".into())));
+        assert_eq!(AgentLink::parse("nex://agent"), Err(LinkError::MissingHost));
+        assert_eq!(AgentLink::parse("nex://agent/"), Err(LinkError::MissingHost));
+        assert_eq!(AgentLink::parse("nex://agent//81ed8fb6"), Err(LinkError::MissingHost));
+        assert_eq!(AgentLink::parse("nex://agent/devbox"), Err(LinkError::MissingAgent));
+        assert_eq!(AgentLink::parse("nex://agent/devbox/"), Err(LinkError::MissingAgent));
+        assert_eq!(AgentLink::parse("nex://agent/devbox/81ed8fb6/more"), Err(LinkError::ExtraPath));
+    }
+
+    #[test]
+    fn bad_parts_are_refused() {
+        assert_eq!(AgentLink::parse("nex://agent/dev%20box/81ed8fb6"), Err(LinkError::BadHost));
+        assert_eq!(AgentLink::parse("nex://agent/dev%2Fbox/81ed8fb6"), Err(LinkError::BadHost));
+        assert_eq!(AgentLink::parse("nex://agent/devbox/81ed%2F8fb6"), Err(LinkError::BadAgent));
+        assert_eq!(AgentLink::parse("nex://agent/devbox/rm%20-rf"), Err(LinkError::BadAgent));
+    }
+
+    #[test]
+    fn matches_hosts_by_any_name() {
+        let l = link("DevBox", "81ed8fb6");
+        assert!(l.names_host(["jr@devbox", "devbox"]));
+        // An unknown host matches nothing.
+        assert!(!l.names_host(["prod", "jr@prod"]));
+        assert!(!l.names_host([""]));
+        assert!(!l.is_local());
+        assert!(link("Local", "x").is_local());
+    }
+
+    #[test]
+    fn errors_say_why() {
+        for e in [LinkError::OtherScheme, LinkError::UnknownKind("pane".into()), LinkError::MissingAgent] {
+            assert!(!e.to_string().is_empty());
+        }
+    }
+}
