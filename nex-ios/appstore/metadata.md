@@ -67,6 +67,21 @@ Don't name other platforms' apps in the description (Android, Windows and so on)
 rejected 0.16.0 under Guideline 2.3.10 for "runs on ... Android". Naming the server OS a user
 needs (Linux or Mac) is fine; that's a requirement, not a pitch for another platform.
 
+## What's new in 0.19.1
+
+0.14.1 is the version on the App Store (0.16.0 was rejected), so these notes cover everything
+since then.
+
+• Paste screenshots and photos into a terminal: Nex uploads the image to your server and types its path, ready for Claude Code
+• Long-press in a terminal for Copy and Paste
+• Download files from your server: they land in the Files app under On My iPhone › nex
+• nex://agent links open Nex straight on an agent's pane, from Safari, Messages or a notification
+• Pin several panes at once, each following you to every tab
+• Tap a link in a terminal with Ctrl armed to open it in Safari
+• Pi joins Claude Code and Codex as an agent Nex knows; idle agents sleep on the server to save memory and wake when you open them
+• Tap a sub-agent in the Agents pane to open it in its own tab, following its transcript live
+• The Agents tab shows a badge while an agent needs you or has finished, and pipelines show their progress
+
 ## What's new in 0.16.0
 
 • Tap a sub-agent in the Agents pane to open it in its own tab, following its transcript live

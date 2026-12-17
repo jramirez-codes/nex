@@ -18,8 +18,26 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<!-- nex://agent/<host>/<agent-id> links open nex on that agent (scene.m, src/platform/ios/links.rs). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>io.github.jramirez-codes.nex.link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nex</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- Files downloaded from the ssh host go in Documents (src/platform/ios/mod.rs,
+	     downloads_dir), which these show in the Files app as On My iPhone › nex. -->
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>UIFileSharingEnabled</key>
+	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>

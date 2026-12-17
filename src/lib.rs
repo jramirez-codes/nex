@@ -79,6 +79,13 @@ pub fn ios_main() {
     }
 }
 
+/// iOS opened the app with `url` (a `nex://` link tapped anywhere on the phone), called by
+/// `nex-ios` from the scene delegate on the main thread, at launch or while nex runs.
+#[cfg(target_os = "ios")]
+pub fn ios_open_url(url: &str) {
+    platform::ios_open_url(url);
+}
+
 type EventLoopBuilder = winit::event_loop::EventLoopBuilder<eframe::UserEvent>;
 
 /// Open the window and run until it closes. `event_loop` finishes the event loop's builder
@@ -104,6 +111,7 @@ fn run(args: cli::Args, event_loop: impl FnOnce(&mut EventLoopBuilder) -> &mut E
     if let Some(path) = &args.link_feed {
         platform::feed_links(path.clone());
     }
+    platform::listen_for_links();
     let cfg = config::Config::load();
     // Only one window owns the session: a second plain `nex` starts fresh, as `--no-restore`.
     let session_lock = if args.restores_session() { session::try_lock() } else { None };

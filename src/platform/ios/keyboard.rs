@@ -9,6 +9,11 @@
 //! nex sends the change as Backspaces and typing ([`edit_between`]). With nothing typed
 //! (after Return, or before anything), delete goes straight through, so holding it keeps
 //! deleting what's already in the terminal.
+//!
+//! A paste (`Cmd+V` on a hardware keyboard, or the system's paste gesture) reaches the view's
+//! `paste:`: text goes to the terminal as a paste, and an image wins over text, as on desktops,
+//! going the way a paste key does on them (`platform::paste_key_pressed`): it's uploaded to
+//! the pane's host.
 
 use std::cell::{OnceCell, RefCell};
 use std::sync::Mutex;
@@ -89,6 +94,31 @@ define_class!(
             self.sync();
         }
 
+        /// A paste: the clipboard's text as a paste, or its image to upload (see the top).
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            self.sync();
+            if super::clipboard::clipboard_has_image() {
+                crate::platform::paste_key_pressed(false);
+                super::screen::wake();
+            } else if let Some(text) = super::clipboard::clipboard_text() {
+                push(Typed::Paste(text));
+            }
+            self.start_over();
+        }
+
+        /// Paste is offered whenever the clipboard holds text or an image; the rest is up to
+        /// UITextView.
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform_action(&self, action: objc2::runtime::Sel, sender: Option<&AnyObject>) -> bool {
+            if action == objc2::sel!(paste:) {
+                super::clipboard::clipboard_has_image() || super::clipboard::clipboard_has_text()
+            } else {
+                // SAFETY: UITextView's own `canPerformAction:withSender:`, with our arguments.
+                unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
+            }
+        }
+
         /// Always something to delete, so the keyboard keeps repeating delete on an empty view.
         #[unsafe(method(hasText))]
         fn has_text(&self) -> bool {
@@ -153,26 +183,41 @@ impl NexInput {
         let clear = UIColor::clearColor();
         this.setBackgroundColor(Some(&clear));
         this.setAlpha(0.02);
-        // SAFETY: plain UITextView / UIView / UITextInputTraits setters on a new view. The
-        // trait values are the enums' "no" / "none" cases (and the dark keyboard).
+        // SAFETY: plain UITextView / UIView setters on a new view. The trait values below are
+        // the enums' "no" / "none" cases (and the dark keyboard).
         unsafe {
             let _: () = msg_send![&*this, setDelegate: &*this];
             let _: () = msg_send![&*this, setTextColor: &*clear];
             let _: () = msg_send![&*this, setTintColor: &*clear];
             let _: () = msg_send![&*this, setScrollEnabled: false];
-            let _: () = msg_send![&*this, setAutocapitalizationType: 0 as NSInteger];
-            let _: () = msg_send![&*this, setAutocorrectionType: 1 as NSInteger];
-            let _: () = msg_send![&*this, setSpellCheckingType: 1 as NSInteger];
-            let _: () = msg_send![&*this, setSmartQuotesType: 1 as NSInteger];
-            let _: () = msg_send![&*this, setSmartDashesType: 1 as NSInteger];
-            let _: () = msg_send![&*this, setSmartInsertDeleteType: 1 as NSInteger];
-            let _: () = msg_send![&*this, setKeyboardAppearance: 1 as NSInteger];
-            // iOS 17's inline predictions would type ahead of the shell.
-            if this.respondsToSelector(objc2::sel!(setInlinePredictionType:)) {
-                let _: () = msg_send![&*this, setInlinePredictionType: 1 as NSInteger];
-            }
         }
+        set_trait(&this, objc2::sel!(setAutocapitalizationType:), 0);
+        set_trait(&this, objc2::sel!(setAutocorrectionType:), 1);
+        set_trait(&this, objc2::sel!(setSpellCheckingType:), 1);
+        set_trait(&this, objc2::sel!(setSmartQuotesType:), 1);
+        set_trait(&this, objc2::sel!(setSmartDashesType:), 1);
+        set_trait(&this, objc2::sel!(setSmartInsertDeleteType:), 1);
+        set_trait(&this, objc2::sel!(setKeyboardAppearance:), 1);
+        // iOS 17's inline predictions would type ahead of the shell.
+        set_trait(&this, objc2::sel!(setInlinePredictionType:), 1);
         this
+    }
+}
+
+/// Set one of the view's `UITextInputTraits` (`sel`, taking an enum) to `value`, if it takes
+/// it. Sent through `objc_msgSend` itself: since iOS 27 UITextView answers these setters by
+/// forwarding them rather than as methods of its own, and `msg_send!` refuses a selector the
+/// class has no method for in debug builds (a panic at launch).
+fn set_trait(view: &NexInput, sel: objc2::runtime::Sel, value: NSInteger) {
+    if !view.respondsToSelector(sel) {
+        return;
+    }
+    type Setter = unsafe extern "C-unwind" fn(*const NexInput, objc2::runtime::Sel, NSInteger);
+    // SAFETY: objc_msgSend called with the signature of a setter taking an NSInteger enum,
+    // which `sel` is (checked to be answered above).
+    unsafe {
+        let send: Setter = std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn());
+        send(view, sel, value);
     }
 }
 

@@ -1,18 +1,20 @@
-//! macOS backend: libproc, `open`, a font index, native traffic lights, and starting from
-//! nex.app.
+//! macOS backend: libproc, `open`, a font index, native traffic lights, starting from
+//! nex.app, and the `nex://` links macOS opens it with (`links.rs`).
 
 mod apps;
 mod backdrop;
 mod clipboard;
 mod launch;
+mod links;
 mod memory;
 mod menu;
 mod proc;
 mod window;
 
 pub use super::desktop::{
-    LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text, content_rect_px,
-    downloads_dir, feed_links, haptic, mic_allowed, mirror_copies, opened_links, prepare_mic, soft_keyboard_visible, sync_soft_keyboard, typed_text,
+    DOWNLOADS_NAME, LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text,
+    content_rect_px, downloads_dir, feed_links, haptic, mic_allowed, mirror_copies, opened_links, prepare_mic, soft_keyboard_visible,
+    sync_soft_keyboard, typed_text,
 };
 pub use super::fontdb::{find_font, nerd_mono_families};
 pub use super::no_dnd::Dnd;
@@ -24,6 +26,7 @@ pub use super::unix::{
 pub use apps::{apps_for, mime_type, open_with};
 pub use clipboard::clipboard_files;
 pub use launch::{opened_from_desktop, shell_env};
+pub use links::listen_for_links;
 pub use memory::{trim_heap, tune_allocator};
 pub use proc::{foreground_job, proc_info, process_start};
 pub use window::{align_window_buttons, set_window_title};
