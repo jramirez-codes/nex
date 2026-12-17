@@ -203,3 +203,9 @@ Replace `<host>` and `<id>` with your host as the app names it and an agent id f
    says the link names no agent. None of them crash, and `adb logcat -s nex` shows no panic.
 6. **The launcher still works.** The app icon opens nex as before, and reopening from recents
    doesn't jump back to the last linked agent.
+7. **After nex closed its window.** Close the last tab, so nex ends its window and the
+   process stays cached. Then tap a link: nex opens on that agent.
+8. **After Android killed nex.** Open a link to agent A, then kill the process
+   (`adb shell am kill io.github.jramirez_codes.nex` with nex in the background). Tap a link to
+   agent B: nex opens on B, not A. Known limit: opening nex from the launcher after the kill
+   instead opens A again, because Android recreates nex with the link it first started with.
