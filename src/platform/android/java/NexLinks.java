@@ -22,8 +22,15 @@ import android.view.ViewTreeObserver;
  * Known limit: the same link tapped twice in a row while nex runs only opens the first time,
  * because the task's intent doesn't change.
  *
- * If Android recreates the activity in this process, `install` runs again: the cold link is
- * only handed over the first time, and the old activity's lifecycle callback is replaced.
+ * The first link, when `install` runs, comes from the activity's own intent and the task's. A
+ * task link other than the activity's own is newer (tapped after nex's process died, which
+ * restores the activity's original intent): that one is handed over, not the stale one.
+ * Otherwise the activity's own link is, unless nex was only reopened from recents. A recreated
+ * activity replaces the old one's lifecycle callback.
+ *
+ * Known limit: after Android killed nex's process, opening nex from the launcher recreates the
+ * activity with the link it was first started with, which opens that agent again (nothing tells
+ * such a relaunch from a new tap of the same link).
  */
 public final class NexLinks {
     private NexLinks() {}
@@ -35,18 +42,19 @@ public final class NexLinks {
     private static String last;
     /** The lifecycle callback of the latest install, replaced when the activity is recreated. */
     private static Application.ActivityLifecycleCallbacks callbacks;
-    /** Whether `install` has run before in this process. */
-    private static boolean installed;
 
     /** Reads the cold-start link and starts watching for later ones. */
     public static void install(final Activity activity) {
         try {
-            String cold = link(activity.getIntent(), true);
-            last = taskLink(activity);
-            if (cold != null && !installed) {
-                opened(cold);
+            Intent intent = activity.getIntent();
+            String root = link(intent);
+            boolean fromHistory = intent != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+            String task = taskLink(activity);
+            String first = task != null && !task.equals(root) ? task : (fromHistory ? null : root);
+            last = task;
+            if (first != null) {
+                opened(first);
             }
-            installed = true;
             if (callbacks != null) {
                 activity.getApplication().unregisterActivityLifecycleCallbacks(callbacks);
             }
@@ -107,22 +115,19 @@ public final class NexLinks {
         for (ActivityManager.AppTask t : am.getAppTasks()) {
             ActivityManager.RecentTaskInfo info = t.getTaskInfo();
             if (info.id == activity.getTaskId()) {
-                return link(info.baseIntent, false);
+                return link(info.baseIntent);
             }
         }
         return null;
     }
 
-    /** The nex:// link `intent` opens, or null if it isn't one (or, when `cold`, was only a reopen from recents). */
-    private static String link(Intent intent, boolean cold) {
+    /** The nex:// link `intent` opens, or null if it isn't one. */
+    private static String link(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) {
             return null;
         }
         String scheme = intent.getData().getScheme();
         if (scheme == null || !scheme.equalsIgnoreCase("nex")) {
-            return null;
-        }
-        if (cold && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return null;
         }
         return intent.getData().toString();
