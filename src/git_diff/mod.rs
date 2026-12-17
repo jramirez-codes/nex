@@ -25,7 +25,7 @@ use egui::{Key, Modifiers};
 use crate::jobs::{Job, Sender};
 use crate::pane::PaneId;
 use crate::remote::exec::Transport;
-use crate::remote::machine::{Location, Machine};
+use crate::remote::machine::{Location, LoginLatch};
 use crate::ui::nav::NavKey;
 use crate::ui::scroll::ScrollView;
 
@@ -99,8 +99,8 @@ pub struct GitDiff {
     pub origin: Option<PaneId>,
     /// The machine `dir` is on, and where git runs.
     backend: GitBackend,
-    /// A login failure was reported to the app (once until a status works again).
-    told_login: bool,
+    /// Tells the app once that the host refused a login.
+    login: LoginLatch,
     ctx: egui::Context,
     status: Option<Arc<Status>>,
     status_job: Job<Status>,
@@ -141,8 +141,8 @@ impl GitDiff {
         let mut d = GitDiff {
             dir: at.dir,
             origin: None,
-            backend: GitBackend::new(at.machine.transport().cloned()),
-            told_login: false,
+            backend: GitBackend::new(at.machine),
+            login: LoginLatch::default(),
             ctx: ctx.clone(),
             status: None,
             status_job: Job::new(),
@@ -182,19 +182,19 @@ impl GitDiff {
 
     /// Where this pane is: its folder, on its machine.
     pub fn location(&self) -> Location {
-        Location { machine: Machine::new(self.transport().cloned()), dir: self.dir.clone() }
+        Location { machine: self.backend.machine().clone(), dir: self.dir.clone() }
     }
 
     /// The ssh host `dir` is on (`None`: this machine).
     pub fn transport(&self) -> Option<&Arc<Transport>> {
-        self.backend.transport()
+        self.backend.machine().transport()
     }
 
     /// Show the repository holding `dir` instead (the followed pane moved, or another pane
     /// was focused). The current view stays up until the new status arrives.
     pub fn follow(&mut self, at: Location) {
         let Location { machine, dir } = at;
-        let backend = GitBackend::new(machine.transport().cloned());
+        let backend = GitBackend::new(machine);
         if dir != self.dir || backend != self.backend {
             self.dir = dir;
             self.backend = backend;
@@ -205,7 +205,7 @@ impl GitDiff {
     /// Re-read the status if it's due (called every poll while the pane is on screen).
     pub fn refresh_if_stale(&mut self) {
         // Not while a diff is still being colored: a re-read would start it over.
-        let interval = self.backend.refresh_interval();
+        let interval = self.backend.machine().refresh_interval();
         if !self.status_job.running() && !self.diff_job.running() && self.last_status.is_none_or(|t| t.elapsed() >= interval) {
             self.refresh();
         }
@@ -328,13 +328,11 @@ impl GitDiff {
 
     fn set_status(&mut self, status: Status) {
         if status == Status::NeedsLogin {
-            if let Some(t) = self.backend.transport()
-                && !std::mem::replace(&mut self.told_login, true)
-            {
-                self.requests.push(Request::NeedsLogin(t.label()));
+            if let Some(host) = self.login.refused(self.backend.machine()) {
+                self.requests.push(Request::NeedsLogin(host));
             }
         } else {
-            self.told_login = false;
+            self.login.succeeded();
         }
         let new_repo = match (self.status.as_deref(), &status) {
             (Some(Status::Ready(a)), Status::Ready(b)) => a.root != b.root,
@@ -441,7 +439,7 @@ impl GitDiff {
 
     fn reveal_selected(&mut self) {
         // A file on a host can't be checked from here; the explorer says if it's gone.
-        if let Some(path) = self.selected_path().filter(|p| self.backend.is_remote() || p.exists()) {
+        if let Some(path) = self.selected_path().filter(|p| self.backend.machine().is_remote() || p.exists()) {
             self.requests.push(Request::Reveal(path));
         }
     }
