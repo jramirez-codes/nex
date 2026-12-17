@@ -13,6 +13,8 @@
 //!              the script started (or run to its end) there that exec, host and mic share
 //!   exec.rs    shell scripts run on the host, for Files and Changes panes opened from an
 //!              ssh pane
+//!   machine.rs Machine: which machine a Files or Changes pane works on (here or a host),
+//!              the Location it shows, and the LoginLatch that reports a refused login once
 //!   pump.rs    reader threads for a pipe or a command's output (lines, chunks, all of it),
 //!              that transport, exec, host and mic share
 //!   host/      nex-host on the host: installing it (install.rs), watching the agents it keeps
@@ -35,6 +37,7 @@ pub mod audio;
 mod error;
 pub mod exec;
 pub mod host;
+pub mod machine;
 pub mod mic;
 mod mux;
 mod pump;

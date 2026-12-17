@@ -10,6 +10,7 @@ use egui::Pos2;
 
 use crate::file_explorer::fs::ops::{count, human_size};
 use crate::file_explorer::{After, FileExplorer, StatusLine};
+use crate::remote::machine::MachineKey;
 use crate::uri::parse_paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +24,8 @@ pub enum Op {
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
-    /// The machine they're on (see `FileExplorer::origin`; `None`: this one).
-    pub origin: Option<String>,
+    /// The machine they're on (see `FileExplorer::origin`).
+    pub origin: MachineKey,
 }
 
 pub(in crate::file_explorer) static CLIPBOARD: Mutex<Option<Clip>> = Mutex::new(None);
@@ -131,12 +132,12 @@ impl FileExplorer {
 
     /// Whether files from `origin` (see [`origin`](Self::origin)) can go into this
     /// explorer's folders; says why not when they can't.
-    pub(in crate::file_explorer) fn accepts_from(&mut self, origin: &Option<String>) -> bool {
+    pub(in crate::file_explorer) fn accepts_from(&mut self, origin: &MachineKey) -> bool {
         if *origin == self.origin() {
             return true;
         }
         let here = self.transport().map_or_else(|| "this computer".to_string(), |t| t.label());
-        let there = if origin.is_some() { "another host" } else { "this computer" };
+        let there = if origin.is_remote() { "another host" } else { "this computer" };
         self.set_status(format!("Files can't be copied from {there} to {here} yet"), true);
         false
     }
@@ -157,7 +158,7 @@ impl FileExplorer {
                 self.start_op(ctx, if clip.cut { Op::Move } else { Op::Copy }, clip.paths, dest);
             }
             // Paths as text are this machine's.
-            None if self.backend.is_remote() => {}
+            None if self.backend.machine().is_remote() => {}
             None => {
                 let paths = text.map(parse_paths).unwrap_or_default();
                 if !paths.is_empty() {
@@ -170,7 +171,7 @@ impl FileExplorer {
     /// Files dropped from another window: move or copy them into the folder under `pos`
     /// (or the current folder).
     pub fn drop_external(&mut self, ctx: &egui::Context, op: Op, paths: Vec<PathBuf>, pos: Option<Pos2>) {
-        if !self.accepts_from(&None) {
+        if !self.accepts_from(&MachineKey::default()) {
             return;
         }
         let dest = pos.and_then(|p| self.folder_at(p, &paths)).unwrap_or_else(|| self.dir.clone());
@@ -196,7 +197,7 @@ impl FileExplorer {
         let shown = self.shown_path(&dest);
         self.spawn_job(ctx, label, backend.progress_in_bytes(), move |progress| {
             let total = paths.len();
-            backend.run_op(op, &paths, &dest, progress).map(|n| {
+            backend.run_op(op, &paths, &dest, progress).map_err(|e| e.to_string()).map(|n| {
                 if progress.cancelled() {
                     format!("Cancelled — {past} {n} of {}", count(total))
                 } else if n == 0 {
@@ -273,7 +274,7 @@ impl FileExplorer {
         let label = format!("Deleting {}", count(paths.len()));
         let backend = self.backend.clone();
         self.spawn_job(ctx, label, false, move |progress| {
-            backend.delete_paths(&paths, progress).map(|n| {
+            backend.delete_paths(&paths, progress).map_err(|e| e.to_string()).map(|n| {
                 if progress.cancelled() { format!("Cancelled — deleted {n} of {}", count(paths.len())) } else { format!("Deleted {}", count(n)) }
             })
         });

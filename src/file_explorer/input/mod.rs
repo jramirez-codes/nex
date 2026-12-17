@@ -16,6 +16,7 @@ use crate::file_explorer::fs::transfer::set_clipboard;
 use crate::file_explorer::input::line_edit::EditKey;
 use crate::file_explorer::view::items::{self, Layout};
 use crate::file_explorer::{Entry, FileExplorer, Request};
+use crate::remote::machine::MachineKey;
 use crate::ui::nav::NavKey;
 
 /// Holding a touch this long (without moving) starts selecting.
@@ -25,8 +26,8 @@ pub(super) const DOUBLE_CLICK: f64 = 0.4;
 /// Drag-and-drop payload for files dragged out of an explorer.
 pub struct ExplorerDrag {
     pub paths: Vec<PathBuf>,
-    /// The machine they're on (see `FileExplorer::origin`; `None`: this one).
-    pub origin: Option<String>,
+    /// The machine they're on (see `FileExplorer::origin`).
+    pub origin: MachineKey,
     /// How the dragged files look under the pointer.
     pub(super) ghost: Ghost,
 }

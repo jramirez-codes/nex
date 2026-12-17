@@ -37,7 +37,7 @@ impl App {
             && !released && !ctx.content_rect().contains(p)
                 && let Some(drag) = egui::DragAndDrop::payload::<file_explorer::ExplorerDrag>(ctx)
                 // Files on an ssh host aren't files other apps here can open.
-                && drag.origin.is_none()
+                && !drag.origin.is_remote()
         {
             crate::platform::dnd_log(format_args!("explorer drag left the window at {p:?} (window {:?})", ctx.content_rect()));
             // The compositor draws the icon from here on (nex can't draw outside its window).
@@ -61,7 +61,7 @@ impl App {
         {
             if released {
                 if let Some(drag) = egui::DragAndDrop::take_payload::<file_explorer::ExplorerDrag>(ctx) {
-                    if drag.origin.is_some() {
+                    if drag.origin.is_remote() {
                         // Already on a host: their paths are only typed in.
                         self.insert_paths(id, &drag.paths);
                     } else {

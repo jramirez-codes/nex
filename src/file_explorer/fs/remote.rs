@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use crate::file_explorer::Entry;
+use crate::file_explorer::fs::error::FsError;
 use crate::file_explorer::fs::ops::{invalid_name, sort_entries};
 use crate::file_explorer::fs::transfer::{Op, Progress};
 use crate::remote::exec::{ExecError, Output, Transport, quote};
@@ -19,8 +20,8 @@ use crate::remote::{RemoteError, cd_word};
 pub struct Listing {
     /// The folder, as an absolute path (what was asked for may have started with `~`).
     pub dir: PathBuf,
-    /// The home folder there.
-    pub home: PathBuf,
+    /// The home folder there (`None` for a folder on this machine).
+    pub home: Option<PathBuf>,
     pub entries: Vec<Entry>,
 }
 
@@ -30,12 +31,20 @@ const DONE: &str = "nex-done";
 const SKIPPED: &str = "nex-skip";
 
 /// List `dir` on the host (every entry; hidden ones are left out later).
-pub fn list(t: &Transport, dir: &Path) -> Result<Listing, ExecError> {
-    let out = t.run(&list_script(&dir.to_string_lossy()))?;
+pub fn list(t: &Transport, dir: &Path) -> Result<Listing, FsError> {
+    let out = t.run(&list_script(&dir.to_string_lossy())).map_err(|e| listing_failed(t.label(), e))?;
     if !out.ok() {
-        return Err(RemoteError::Other(out.reason()).into());
+        return Err(FsError::Other(out.reason()));
     }
-    parse_listing(&out.out).ok_or_else(|| RemoteError::from("The host's answer was cut short").into())
+    parse_listing(&out.out).ok_or_else(|| FsError::from("The host's answer was cut short"))
+}
+
+/// Why `host` couldn't be asked for a listing: a login it refused is told apart.
+fn listing_failed(host: String, e: ExecError) -> FsError {
+    match e {
+        ExecError::Remote(RemoteError::NeedsLogin) => FsError::NeedsLogin(host),
+        e => FsError::Exec(e),
+    }
 }
 
 fn list_script(dir: &str) -> String {
@@ -90,7 +99,7 @@ pub(in crate::file_explorer) fn parse_listing(out: &[u8]) -> Option<Listing> {
         })
         .collect();
     sort_entries(&mut entries);
-    Some(Listing { dir, home, entries })
+    Some(Listing { dir, home: Some(home), entries })
 }
 
 /// The shell lines that set `t` to a free name for `name` in `$dest` (`name`, else
@@ -105,7 +114,7 @@ fn free_name(name_var: &str) -> String {
 
 /// Copy or move `sources` into `dest` on the host (name clashes get a " (2)" suffix), as
 /// `ops::run_op` does locally. Returns how many items were copied or moved.
-pub fn run_op(t: &Transport, op: Op, sources: &[PathBuf], dest: &Path, progress: &Progress) -> Result<usize, String> {
+pub fn run_op(t: &Transport, op: Op, sources: &[PathBuf], dest: &Path, progress: &Progress) -> Result<usize, FsError> {
     progress.total.store(sources.len() as u64, Ordering::Relaxed);
     let srcs: Vec<String> = sources.iter().map(|s| quote(s)).collect();
     let (moving, cmd) = match op {
@@ -131,23 +140,23 @@ done"#,
     let (done, result) = job(t, &script, progress);
     match result {
         Ok(out) if out.ok() => Ok(done),
-        Ok(out) => Err(out.reason()),
+        Ok(out) => Err(FsError::Other(out.reason())),
         Err(ExecError::Cancelled) => Ok(done),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.into()),
     }
 }
 
 /// Permanently delete `paths` on the host. Returns how many were deleted.
-pub fn delete_paths(t: &Transport, paths: &[PathBuf], progress: &Progress) -> Result<usize, String> {
+pub fn delete_paths(t: &Transport, paths: &[PathBuf], progress: &Progress) -> Result<usize, FsError> {
     progress.total.store(paths.len() as u64, Ordering::Relaxed);
     let targets: Vec<String> = paths.iter().map(|p| quote(p)).collect();
     let script = format!("exec 2>&1\nfor p in {}; do rm -rf -- \"$p\" || exit 1; echo {DONE}; done", targets.join(" "));
     let (done, result) = job(t, &script, progress);
     match result {
         Ok(out) if out.ok() => Ok(done),
-        Ok(out) => Err(out.reason()),
+        Ok(out) => Err(FsError::Other(out.reason())),
         Err(ExecError::Cancelled) => Ok(done),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -172,9 +181,9 @@ fn job(t: &Transport, script: &str, progress: &Progress) -> (usize, Result<Outpu
 }
 
 /// Rename `path` to `new_name` in its folder on the host. Never replaces an existing file.
-pub fn rename_path(t: &Transport, path: &Path, new_name: &str) -> Result<PathBuf, String> {
+pub fn rename_path(t: &Transport, path: &Path, new_name: &str) -> Result<PathBuf, FsError> {
     if let Some(why) = invalid_name(new_name) {
-        return Err(why.into());
+        return Err(FsError::Other(why.into()));
     }
     let target = path.with_file_name(new_name);
     if target == path {
@@ -189,18 +198,18 @@ pub fn rename_path(t: &Transport, path: &Path, new_name: &str) -> Result<PathBuf
         t = quote(&target),
         check = if same_file { 0 } else { 1 },
     );
-    let out = t.run(&script).map_err(|e| format!("Can't rename: {e}"))?;
+    let out = t.run(&script).map_err(|e| FsError::from(e).context("Can't rename"))?;
     if out.ok() {
         Ok(target)
     } else if out.text().contains("already exists") {
-        Err(out.reason())
+        Err(FsError::Other(out.reason()))
     } else {
-        Err(format!("Can't rename: {}", out.reason()))
+        Err(FsError::Other(out.reason()).context("Can't rename"))
     }
 }
 
 /// Make an empty folder ("New Folder", …) or file ("Untitled", …) in `dest` on the host.
-pub fn create_new(t: &Transport, dest: &Path, folder: bool) -> Result<PathBuf, String> {
+pub fn create_new(t: &Transport, dest: &Path, folder: bool) -> Result<PathBuf, FsError> {
     let make = if folder { "mkdir -- \"$t\" 2>&1" } else { "( set -C; : >\"$t\" ) 2>&1" };
     let script = format!(
         "dest={dest}; name={name}\n  {free}\n{make} || exit 1\nprintf '%s\\n' \"$t\"",
@@ -208,11 +217,11 @@ pub fn create_new(t: &Transport, dest: &Path, folder: bool) -> Result<PathBuf, S
         name = if folder { "'New Folder'" } else { "Untitled" },
         free = free_name("name"),
     );
-    let out = t.run(&script).map_err(|e| format!("Can't create it here: {e}"))?;
+    let out = t.run(&script).map_err(|e| FsError::from(e).context("Can't create it here"))?;
     if out.ok() {
         Ok(PathBuf::from(out.text().trim_end_matches('\n').rsplit('\n').next().unwrap_or_default()))
     } else {
-        Err(format!("Can't create it here: {}", out.reason()))
+        Err(FsError::Other(out.reason()).context("Can't create it here"))
     }
 }
 
@@ -281,7 +290,7 @@ mod tests {
         let out = b"/srv/app\n/home/me\n- d 4096 755 src\0- f 12 644 b c.txt\0l f 5 755 run\0l l 7 777 broken\0- f 0 644 line\nbreak\0";
         let l = parse_listing(out).unwrap();
         assert_eq!(l.dir, PathBuf::from("/srv/app"));
-        assert_eq!(l.home, PathBuf::from("/home/me"));
+        assert_eq!(l.home, Some(PathBuf::from("/home/me")));
         let names: Vec<&str> = l.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["src", "b c.txt", "broken", "line\nbreak", "run"]);
         let src = &l.entries[0];
@@ -297,7 +306,18 @@ mod tests {
     fn an_empty_folder() {
         let l = parse_listing(b"/tmp/x\n/root\n").unwrap();
         assert!(l.entries.is_empty());
+        assert_eq!(l.home, Some(PathBuf::from("/root")));
         assert_eq!(parse_listing(b"/tmp/x"), None);
+    }
+
+    #[test]
+    fn listing_failed_reads_login_refusals() {
+        let e = listing_failed("box".into(), ExecError::Remote(RemoteError::NeedsLogin));
+        assert!(matches!(e, FsError::NeedsLogin(_)));
+        assert_eq!(e.to_string(), "nex can't log in to box without a password");
+        let e = listing_failed("box".into(), ExecError::Timeout);
+        assert_eq!(e.to_string(), "The host took too long to answer");
+        assert!(!e.needs_login());
     }
 
     /// Both ways of listing (GNU `find` and the `sh` loop) agree, run here by `sh`.

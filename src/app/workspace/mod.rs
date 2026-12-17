@@ -28,6 +28,9 @@ use crate::file_explorer::FileExplorer;
 use crate::git_diff::GitDiff;
 use crate::pane::{Axis, Direction, PaneId, PaneKind};
 use crate::remote::exec::Transport;
+/// Where a pane works (a folder, on this machine or an ssh host), as the panes say it.
+pub(in crate::app) use crate::remote::machine::Location;
+use crate::remote::machine::Machine;
 use crate::terminal::Terminal;
 use crate::ui::icons;
 
@@ -37,13 +40,6 @@ use crate::app::workspace::metrics::cell_px;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tab::Tab;
 use crate::app::{App, PANE_GAP};
-
-/// Where a pane works: a folder here, or one on an ssh host.
-pub(in crate::app) enum Location {
-    Local(PathBuf),
-    /// A folder on the host `Transport` reaches: absolute, or starting with `~`.
-    Remote(Arc<Transport>, PathBuf),
-}
 
 impl App {
     /// Forget every pane of `tab` (already out of the strip) except the pinned ones, which
@@ -194,18 +190,12 @@ impl App {
         {
             // Where the remote side didn't say, its home.
             let dir = self.pane_remote_cwd(id).unwrap_or_else(|| "~".into());
-            return Some(Location::Remote(Arc::new(transport), PathBuf::from(dir)));
+            return Some(Location { machine: Machine::Remote(Arc::new(transport)), dir: PathBuf::from(dir) });
         }
         match self.panes.get(id)? {
-            Pane::Terminal(t) => t.cwd.clone().map(Location::Local),
-            Pane::Explorer(b) => Some(match b.transport() {
-                Some(t) => Location::Remote(t.clone(), b.dir.clone()),
-                None => Location::Local(b.dir.clone()),
-            }),
-            Pane::Diff(d) => Some(match d.transport() {
-                Some(t) => Location::Remote(t.clone(), d.dir.clone()),
-                None => Location::Local(d.dir.clone()),
-            }),
+            Pane::Terminal(t) => t.cwd.clone().map(Location::local),
+            Pane::Explorer(b) => Some(b.location()),
+            Pane::Diff(d) => Some(d.location()),
             Pane::Agents(_) => None,
         }
     }
@@ -225,7 +215,7 @@ impl App {
 
     /// [`pane_location`](Self::pane_location), else this machine's home folder.
     fn pane_location_or_home(&mut self, id: PaneId) -> Location {
-        self.pane_location(id, true).unwrap_or_else(|| Location::Local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))))
+        self.pane_location(id, true).unwrap_or_else(|| Location::local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))))
     }
 
     /// `(title, process)` for a pane's tab and header, read every frame: a terminal's are
@@ -273,7 +263,7 @@ impl App {
         if self.tabs.home().is_none() {
             let at = match self.focused_pane() {
                 Some(focused) => self.pane_location_or_home(focused),
-                None => Location::Local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))),
+                None => Location::local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))),
             };
             let b = self.explorer_at(ctx, at);
             let id = self.add_pane(Pane::Explorer(b), None);
@@ -295,9 +285,9 @@ impl App {
     /// (`explorer-view`). On a phone (`tab-bar = sidebar`) it starts touch-sized, so its first
     /// frame already has the rows and bars a tap would otherwise switch it to.
     pub(in crate::app) fn explorer_at(&self, ctx: &egui::Context, at: Location) -> FileExplorer {
-        let mut b = match at {
-            Location::Local(dir) => FileExplorer::new(dir),
-            Location::Remote(t, dir) => FileExplorer::new_remote(ctx, t, dir),
+        let mut b = match at.machine {
+            Machine::Local => FileExplorer::new(at.dir),
+            Machine::Remote(t) => FileExplorer::new_remote(ctx, t, at.dir),
         };
         b.view = self.cfg.explorer_view;
         b.touch = self.cfg.sidebar();
@@ -363,11 +353,7 @@ impl App {
     /// Split a Changes pane off `target`, showing the repository of `target`'s directory (on
     /// its ssh host, for a terminal in an `ssh` session).
     pub(in crate::app) fn split_diff(&mut self, ctx: &egui::Context, target: PaneId, axis: Axis) {
-        let (remote, dir) = match self.pane_location_or_home(target) {
-            Location::Local(dir) => (None, dir),
-            Location::Remote(t, dir) => (Some(t), dir),
-        };
-        let mut d = GitDiff::new_at(ctx, remote, dir);
+        let mut d = GitDiff::new_at(ctx, self.pane_location_or_home(target));
         d.origin = Some(target);
         // The diff starts at the zoom level of the pane it was opened from.
         let new = self.add_pane(Pane::Diff(d), self.pane_fonts.get(&target).copied());
@@ -394,14 +380,10 @@ impl App {
             if self.panes.diff(focused).is_some() {
                 continue;
             }
-            let (remote, dir) = match self.pane_location(focused, false) {
-                Some(Location::Local(dir)) => (None, dir),
-                Some(Location::Remote(t, dir)) => (Some(t), dir),
-                None => continue,
-            };
+            let Some(at) = self.pane_location(focused, false) else { continue };
             for id in panes {
                 if let Some(d) = self.panes.diff_mut(id) {
-                    d.follow(remote.clone(), dir.clone());
+                    d.follow(at.clone());
                     d.origin = Some(focused);
                 }
             }
@@ -411,11 +393,8 @@ impl App {
     /// Show `path` (picked in Changes pane `pane`) in a Files pane split off it.
     pub(in crate::app) fn reveal_from_diff(&mut self, ctx: &egui::Context, pane: PaneId, path: &Path) {
         let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
-        let remote = self.panes.diff(pane).and_then(|d| d.transport().cloned());
-        let at = match remote {
-            Some(t) => Location::Remote(t, dir),
-            None => Location::Local(dir),
-        };
+        let machine = self.panes.diff(pane).map(|d| d.location().machine).unwrap_or_default();
+        let at = Location { machine, dir };
         let mut b = self.explorer_at(ctx, at);
         b.reveal_item(path);
         let new = self.add_pane(Pane::Explorer(b), None);

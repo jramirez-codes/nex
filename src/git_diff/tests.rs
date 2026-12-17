@@ -283,3 +283,10 @@ fn escape_goes_back_only_on_a_narrow_screen() {
     assert!(!g.key(Key::Escape, Modifiers::NONE));
     assert!(g.show_detail);
 }
+
+#[test]
+fn a_refused_login_here_asks_for_nothing() {
+    let mut g = pane();
+    g.set_status(Status::NeedsLogin);
+    assert!(g.requests.is_empty());
+}

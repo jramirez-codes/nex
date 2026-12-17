@@ -44,15 +44,17 @@ use egui::{Color32, Pos2, Rect};
 
 use crate::config::View;
 use crate::jobs::{Job, Jobs};
-use crate::remote::RemoteError;
-use crate::remote::exec::{ExecError, Transport};
+use crate::remote::exec::Transport;
+use crate::remote::machine::{Location, LoginLatch, Machine, MachineKey};
 use crate::ui::file_icons::file_glyph;
 use crate::ui::glide::Glide;
 use crate::ui::scroll::ScrollView;
 use crate::uri::tilde;
 
-use fs::backend::{Answer, FsBackend};
+use fs::backend::FsBackend;
+use fs::error::FsError;
 use fs::ops::human_size;
+use fs::remote::Listing;
 use fs::transfer::{Done, FS_GENERATION, Transfer};
 use input::Press;
 use input::edit::{Find, OpenWith, Rename};
@@ -85,7 +87,7 @@ struct HostState {
     /// What to select once the next listing arrives.
     after: Option<After>,
     /// A login failure was reported to the app (once until a listing works again).
-    told_login: bool,
+    login: LoginLatch,
 }
 
 /// What to do with a listing still on its way, once it's there.
@@ -187,7 +189,7 @@ pub struct FileExplorer {
     last_refresh: Instant,
     seen_generation: u64,
     /// The listing being read in the background.
-    listing: Job<Answer>,
+    listing: Job<Result<Listing, FsError>>,
     /// The context to repaint when a background listing is in: the one this was last
     /// painted in (an explorer on an ssh host has it from the start).
     repaint: Arc<OnceLock<egui::Context>>,
@@ -240,19 +242,19 @@ pub struct FileExplorer {
 
 impl FileExplorer {
     pub fn new(dir: PathBuf) -> Self {
-        Self::make(dir, FsBackend::Local, None)
+        Self::make(dir, FsBackend::new(Machine::Local), None)
     }
 
     /// An explorer showing `dir` on the host `transport` reaches. `dir` may start with `~`
     /// (it's read as the host's home folder).
     pub fn new_remote(ctx: &egui::Context, transport: Arc<Transport>, dir: PathBuf) -> Self {
-        Self::make(dir, FsBackend::Remote(transport), Some(ctx))
+        Self::make(dir, FsBackend::new(Machine::Remote(transport)), Some(ctx))
     }
 
     /// `ctx`: what background work repaints, when it's known from the start.
     fn make(dir: PathBuf, backend: FsBackend, ctx: Option<&egui::Context>) -> Self {
         let repaint = Arc::new(OnceLock::new());
-        let download_dir = if backend.is_remote() { crate::platform::downloads_dir() } else { None };
+        let download_dir = if backend.machine().is_remote() { crate::platform::downloads_dir() } else { None };
         if let Some(ctx) = ctx {
             let _ = repaint.set(ctx.clone());
         }
@@ -316,26 +318,30 @@ impl FileExplorer {
 
     /// The host this explorer's folder is on, if it isn't this machine.
     pub fn transport(&self) -> Option<&Arc<Transport>> {
-        self.backend.transport()
+        self.backend.machine().transport()
     }
 
-    /// Which machine the paths are on (see `Transport::key`; `None`: this one). Files only
-    /// move between explorers on the same one.
-    pub fn origin(&self) -> Option<String> {
-        self.transport().map(|t| t.key())
+    /// Where this explorer is: its folder, on its machine.
+    pub fn location(&self) -> Location {
+        Location { machine: self.backend.machine().clone(), dir: self.dir.clone() }
+    }
+
+    /// Which machine the paths are on. Files only move between explorers on the same one.
+    pub fn origin(&self) -> MachineKey {
+        self.backend.machine().key()
     }
 
     /// The home folder, on the machine the folder is on.
     pub fn home(&self) -> Option<PathBuf> {
-        match self.backend {
-            FsBackend::Remote(_) => self.host.home.clone(),
-            FsBackend::Local => crate::platform::home_dir(),
+        match self.backend.machine() {
+            Machine::Remote(_) => self.host.home.clone(),
+            Machine::Local => crate::platform::home_dir(),
         }
     }
 
     /// `path` for people: under the home folder as `~/…`.
     pub(in crate::file_explorer) fn shown_path(&self, path: &Path) -> String {
-        if !self.backend.is_remote() {
+        if !self.backend.machine().is_remote() {
             return tilde(path);
         }
         match self.home().and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
@@ -347,13 +353,13 @@ impl FileExplorer {
 
     /// The context background jobs on an ssh host repaint (one made locally has its own).
     pub(in crate::file_explorer) fn ctx_for_jobs(&self) -> egui::Context {
-        self.repaint.get().filter(|_| self.backend.is_remote()).cloned().unwrap_or_default()
+        self.repaint.get().filter(|_| self.backend.machine().is_remote()).cloned().unwrap_or_default()
     }
 
     /// The folder is still being read (on an ssh host; one on this machine keeps showing
     /// what it has while it is re-read).
     pub fn loading(&self) -> bool {
-        self.backend.is_remote() && self.listing.running()
+        self.backend.machine().is_remote() && self.listing.running()
     }
 
     /// Re-read the directory, keeping the same entry selected if it still exists. A folder on
@@ -361,14 +367,14 @@ impl FileExplorer {
     /// host in the background.
     pub fn refresh(&mut self) {
         self.last_refresh = Instant::now();
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             self.start_listing();
             return;
         }
         self.watch_dir();
         // A background read on its way is older than this one: forget it.
         self.listing.cancel();
-        let entries = fs::ops::read_entries(&self.dir, self.show_hidden).map_err(|e| e.to_string());
+        let entries = self.backend.list(&self.dir, self.show_hidden).map(|l| l.entries).map_err(|e| e.to_string());
         self.set_entries(entries);
     }
 
@@ -376,7 +382,7 @@ impl FileExplorer {
     /// listing shown, its selection and scroll position stay until the new one is in.
     pub(in crate::file_explorer) fn refresh_in_background(&mut self) {
         self.last_refresh = Instant::now();
-        if !self.backend.is_remote() {
+        if !self.backend.machine().is_remote() {
             self.watch_dir();
         }
         self.start_listing();
@@ -399,33 +405,27 @@ impl FileExplorer {
 
     /// Show a listing read in the background once it's there.
     pub(in crate::file_explorer) fn poll_listing(&mut self) {
-        let Some(answer) = self.listing.poll() else { return };
-        let listing = match answer {
-            Answer::Local(entries) => {
-                self.set_entries(entries.map_err(|e| e.to_string()));
-                return;
-            }
-            Answer::Remote(listing) => listing,
-        };
-        let Some(host) = self.transport().map(|t| t.label()) else { return };
-        let r = &mut self.host;
-        let after = r.after.take();
+        let Some(listing) = self.listing.poll() else { return };
+        let after = self.host.after.take();
         let entries = match listing {
             Ok(l) => {
-                r.home = Some(l.home);
-                r.told_login = false;
+                if l.home.is_some() {
+                    self.host.home = l.home;
+                }
+                self.host.login.succeeded();
                 // What was asked for may have been `~/…`: the host says where that is.
                 self.dir = l.dir;
                 let hidden = self.show_hidden;
                 Ok(l.entries.into_iter().filter(|e| hidden || !e.name.starts_with('.')).collect())
             }
-            Err(ExecError::Remote(RemoteError::NeedsLogin)) => {
-                if !std::mem::replace(&mut r.told_login, true) {
-                    self.requests.push(Request::NeedsLogin(host.clone()));
+            Err(e) => {
+                if e.needs_login()
+                    && let Some(host) = self.host.login.refused(self.backend.machine())
+                {
+                    self.requests.push(Request::NeedsLogin(host));
                 }
-                Err(format!("nex can't log in to {host} without a password"))
+                Err(e.to_string())
             }
-            Err(e) => Err(e.to_string()),
         };
         self.set_entries(entries);
         match after {
@@ -438,7 +438,7 @@ impl FileExplorer {
 
     /// What to do once the listing on its way (or the next one) arrives.
     pub(in crate::file_explorer) fn after_listing(&mut self, after: After) {
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             self.host.after = Some(after);
         }
     }
@@ -470,7 +470,7 @@ impl FileExplorer {
     pub fn refresh_if_stale(&mut self) {
         self.poll_listing();
         let generation = FS_GENERATION.load(Ordering::Relaxed);
-        let interval = self.backend.refresh_interval();
+        let interval = self.backend.machine().refresh_interval();
         // A slow host or disk: one read at a time, unless files changed meanwhile.
         let due = self.last_refresh.elapsed() >= interval && !self.listing.running();
         if generation != self.seen_generation || due {
@@ -504,7 +504,7 @@ impl FileExplorer {
         self.find = None;
         self.refresh();
         self.reveal = true;
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             self.after_listing(After::Towards(from));
         } else {
             self.select_towards(&from);

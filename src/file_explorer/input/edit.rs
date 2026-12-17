@@ -93,10 +93,10 @@ impl FileExplorer {
     /// Rename `path`, then show and select it under its new name. Used by the rename field
     /// and the Properties dialog.
     pub(in crate::file_explorer) fn rename_item(&mut self, path: &Path, new_name: &str) -> Result<PathBuf, String> {
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             return self.rename_in_background(path, new_name);
         }
-        let new = self.backend.rename_path(path, new_name)?;
+        let new = self.backend.rename_path(path, new_name).map_err(|e| e.to_string())?;
         // Cut or copied files keep pointing at the right file.
         if let Some(mut clip) = clipboard() {
             for p in clip.paths.iter_mut().filter(|p| *p == path) {
@@ -120,7 +120,7 @@ impl FileExplorer {
         let (path, new_name) = (path.to_path_buf(), new_name.to_string());
         let new = path.with_file_name(&new_name);
         self.spawn_job_then(&self.ctx_for_jobs(), format!("Renaming to “{new_name}”"), false, move |_| {
-            let new = backend.rename_path(&path, &new_name)?;
+            let new = backend.rename_path(&path, &new_name).map_err(|e| e.to_string())?;
             Ok((format!("Renamed to “{new_name}”"), Some(After::Select(new))))
         });
         Ok(new)
@@ -136,12 +136,12 @@ impl FileExplorer {
 
     /// Make "New Folder" (or an empty "Untitled" file) here and start naming it.
     pub fn create_item(&mut self, folder: bool) {
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             // On an ssh host, in the background; naming starts once the folder is read again.
             let (backend, dest) = (self.backend.clone(), self.dir.clone());
             let what = if folder { "folder" } else { "file" };
             self.spawn_job_then(&self.ctx_for_jobs(), format!("Creating a {what}"), false, move |_| {
-                let path = backend.create_new(&dest, folder)?;
+                let path = backend.create_new(&dest, folder).map_err(|e| e.to_string())?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Ok((format!("Created “{name}”"), Some(After::Rename(path))))
             });
@@ -153,7 +153,7 @@ impl FileExplorer {
                 self.refresh();
                 self.select_and_name(&path);
             }
-            Err(e) => self.set_status(e, true),
+            Err(e) => self.set_status(e.to_string(), true),
         }
     }
 
@@ -184,7 +184,7 @@ impl FileExplorer {
     /// Go to the typed folder, or open the typed file. Unknown paths keep the field open.
     pub(in crate::file_explorer) fn commit_location(&mut self) {
         let Some(field) = self.location.take() else { return };
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             // Nothing to check here: the host says if it isn't a folder.
             let path = expand_remote(&field.text, &self.dir, self.home().as_deref());
             self.navigate(path);
@@ -206,7 +206,7 @@ impl FileExplorer {
     }
 
     pub(in crate::file_explorer) fn complete_location(&mut self) {
-        if self.backend.is_remote() {
+        if self.backend.machine().is_remote() {
             self.complete_from_listing();
             return;
         }
