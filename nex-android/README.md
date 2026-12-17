@@ -47,12 +47,13 @@ just started waits for the host's next list of agents (it sends one at least eve
 saying the agent isn't there. Links need `ssh-agents` on (the default); with it off, a toast
 says so.
 
-How the app gets the link: on a cold start, it's the intent that started the activity. While
-nex is running, Android hands the link to the activity's `onNewIntent`, which NativeActivity
-ignores. Android also makes the new intent the task's own (`baseIntent`), so nex reads that
-whenever the activity resumes or its window gets focus back
-(`src/platform/android/java/NexLinks.java`). One limit follows: tapping the same link twice
-in a row while nex runs only opens it the first time.
+How the app gets the link: the activity is `NexActivity` (`java/NexActivity.java`), a
+NativeActivity that keeps a new intent (`onNewIntent`, which NativeActivity itself ignores) and
+hands it to nex. On a cold start nex reads the intent that started the activity. Everything else
+happens in Rust (`src/platform/android/links.rs`). A reopen from recent apps opens no link, and
+neither does a reopen after Android ended nex's process (the activity then comes back with the
+intent it first started with, which `NexActivity` drops). Every link taken or dropped is logged
+with the reason: `adb logcat -s nex` shows lines starting `nex: links:`.
 
 ## Building
 
@@ -92,26 +93,35 @@ Then, from the repository root, with the phone plugged in and USB debugging on:
 # Newer phones use 16 KB memory pages and warn about a library linked for 4 KB ones.
 # cargo-apk ignores target-specific rustflags, so this has to be plain RUSTFLAGS.
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
-cargo apk run -p nex-android          # build, install and start a debug build
+nex-android/build-apk.sh --install    # build a debug build and install it
 adb logcat -s nex RustStdoutStderr    # nex's messages and any panic
 ```
 
-`cargo apk build -p nex-android` only builds the APK, in
+`nex-android/build-apk.sh` without `--install` only builds the APK, in
 `target/debug/apk/nex.apk`, and `adb install -r target/debug/apk/nex.apk` installs it.
 
-A debug build is slow to draw. For a fast one, build with `--release`. cargo-apk then wants a
+Build through the script, not `cargo apk build` or `cargo apk run`. The app's activity is
+`NexActivity` (`java/NexActivity.java`), a NativeActivity that hands nex the links tapped
+while it runs. cargo-apk can't put Java into an APK, so the script runs `cargo apk build`,
+compiles that class to `classes.dex`, adds it to the APK, then zipaligns it and signs it again
+with the same key (`zip`, and the SDK's `d8`, `zipalign` and `apksigner`). An APK without the
+class would crash at launch, so `nex-android/build.rs` stops a plain `cargo apk build` or
+`cargo apk run` with an error that points here.
+
+A debug build is slow to draw. For a fast one, build with `--release`. It then wants a
 signing key. Make one once:
 
 ```sh
 keytool -genkey -v -keystore ~/.android/nex-release.jks -alias nex -keyalg RSA -keysize 2048 -validity 10000
 ```
 
-and point cargo-apk at it with environment variables, so it doesn't end up in `Cargo.toml`:
+and point the script at it with environment variables (cargo-apk's own), so it doesn't end
+up in `Cargo.toml`:
 
 ```sh
 export CARGO_APK_RELEASE_KEYSTORE=~/.android/nex-release.jks
 export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=...
-cargo apk run -p nex-android --release
+nex-android/build-apk.sh --release --install
 ```
 
 ## What to check on the phone (milestone 2)
@@ -213,5 +223,7 @@ Replace `<host>` and `<id>` with your host as the app names it and an agent id f
    process stays cached. Then tap a link: nex opens on that agent.
 8. **After Android killed nex.** Open a link to agent A, then kill the process
    (`adb shell am kill io.github.jramirez_codes.nex` with nex in the background). Tap a link to
-   agent B: nex opens on B, not A. Known limit: opening nex from the launcher after the kill
-   instead opens A again, because Android recreates nex with the link it first started with.
+   agent B: nex opens on B, not A. Kill it again and open nex from the launcher: it opens
+   without jumping to A or B.
+9. **The same link twice.** With nex running, open a link, go to another tab, then open the same
+   link again: nex goes back to that agent both times.

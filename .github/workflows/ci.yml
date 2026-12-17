@@ -153,7 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck install.sh bench/*.sh packaging/macos/*.sh
+      - run: shellcheck install.sh bench/*.sh packaging/macos/*.sh nex-android/build-apk.sh
 
   # The Windows backend (src/platform/windows/) isn't a supported build yet; this keeps it
   # compiling so the platform layer stays honest.

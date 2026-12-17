@@ -2,8 +2,9 @@
 //! one anywhere (a notification, a browser, a chat) opens nex on it. `<host>` names the
 //! machine the way nex does (an ssh host as its panes, the config or the connect screen name
 //! it; `local` for this machine), `<agent-id>` is the `nex-host` session id (`nex-host ls`).
-//! Both are percent-decoded. This is only the reading of the text; the platform hands links
-//! over (`crate::platform::opened_links`) and the app acts on them (`app/links.rs`).
+//! Both are percent-decoded. This is only the reading of the text, and of what the OS opened
+//! nex with ([`link_in_launch`]); the platform hands links over (`crate::platform::opened_links`)
+//! and the app acts on them (`app/links.rs`).
 
 use std::fmt;
 
@@ -112,6 +113,26 @@ impl AgentLink {
     }
 }
 
+/// The `nex://` link in what the OS opened nex with (on Android, an intent): `view` is whether
+/// it asks to view something (`ACTION_VIEW`), `data` its URI, and `from_history` whether it is
+/// only a reopen from the recent apps, which is never a new tap. Otherwise, why there is no
+/// link, for the log.
+// Only Android hands nex its launches so far (`platform/android/links.rs`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn link_in_launch(view: bool, data: Option<&str>, from_history: bool) -> Result<&str, &'static str> {
+    if from_history {
+        return Err("a reopen from recent apps");
+    }
+    if !view {
+        return Err("not a link (no VIEW action)");
+    }
+    let data = data.ok_or("a VIEW with no URI")?;
+    match data.split_once(':') {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case(SCHEME) => Ok(data),
+        _ => Err("not a nex: URI"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +202,19 @@ mod tests {
         assert!(!l.names_host([""]));
         assert!(!l.is_local());
         assert!(link("Local", "x").is_local());
+    }
+
+    #[test]
+    fn finds_the_link_in_a_launch() {
+        assert_eq!(link_in_launch(true, Some("nex://agent/devbox/81ed8fb6"), false), Ok("nex://agent/devbox/81ed8fb6"));
+        assert_eq!(link_in_launch(true, Some("NEX://agent/a/b"), false), Ok("NEX://agent/a/b"));
+        // A reopen from recents is never a new tap, whatever it carries.
+        assert!(link_in_launch(true, Some("nex://agent/devbox/81ed8fb6"), true).is_err());
+        // The launcher's MAIN intent, a VIEW of something else, a VIEW of nothing.
+        assert!(link_in_launch(false, None, false).is_err());
+        assert!(link_in_launch(true, Some("https://example.com"), false).is_err());
+        assert!(link_in_launch(true, Some("nexx://agent/a/b"), false).is_err());
+        assert!(link_in_launch(true, None, false).is_err());
     }
 
     #[test]

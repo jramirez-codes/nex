@@ -16,6 +16,13 @@ All notable changes to nex are documented here. The format follows
   `nex-host ls` prints; both may be percent-encoded. A host or agent that isn't there, or a
   link nex can't read, says so in a toast. Links need `ssh-agents` on, as it is by default.
 
+### Changed
+
+- Android: build the APK with `nex-android/build-apk.sh` (`--release`, `--install`) instead of
+  `cargo apk build`/`cargo apk run`. The app's activity is now a small Java class,
+  `NexActivity`, which the script adds to the APK after cargo-apk builds it. A plain
+  `cargo apk build` stops with an error rather than make an APK that crashes at launch.
+
 ## [0.19.0] - 2026-12-16
 
 ### Added

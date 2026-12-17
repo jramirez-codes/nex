@@ -136,8 +136,9 @@ egui-glass/           nex's Liquid Glass for egui: a GL glass shader ported from
                       Layered bottom to top: wallpaper, the OS's blur, pane glass
                       (`egui_glass::panel`), chrome glass (`egui_glass::paint`);
                       `src/ui/backdrop.rs` says each frame whether the wallpaper shows
-nex-android/          the Android app: nex's library as NativeActivity's shared library
-                      (see nex-android/README.md)
+nex-android/          the Android app: nex's library as NativeActivity's shared library, under
+                      NexActivity (java/), which hands it new intents; build-apk.sh builds the
+                      APK and adds that class (see nex-android/README.md)
 nex-ios/              the iPhone app: nex's library as a static library, linked and signed by
                       a small Xcode project (see nex-ios/README.md)
 nex-host/             the helper on ssh hosts (see nex-host/README.md); nex itself links only
