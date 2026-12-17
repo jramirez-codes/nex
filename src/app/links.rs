@@ -12,8 +12,9 @@ use crate::agents::model::Source;
 use crate::app::App;
 use crate::app::ssh::hosts::direct_target;
 use crate::link::AgentLink;
+use crate::remote::RemoteError;
 use crate::remote::SshTarget;
-use crate::remote::host::State;
+use crate::remote::host::{HostError, State};
 
 /// How long (egui seconds) a link waits for its host to list its agents, or to send a list
 /// newer than the link, before giving up.
@@ -146,7 +147,14 @@ impl App {
                 Some(format!("No agent {} on {}", link.agent, link.host))
             }
             State::Live => None,
-            State::Failed(e) => Some(format!("Couldn't reach {} to find agent {}: {e}", link.host, link.agent)),
+            // Nothing will change without the user: say so at once.
+            State::Failed(e @ (HostError::Remote(RemoteError::NeedsLogin) | HostError::Unsupported(_))) => {
+                Some(format!("Couldn't reach {} to find agent {}: {e}", link.host, link.agent))
+            }
+            // The watch tries again after a pause (`watch`'s backoff): wait for it, as for a
+            // host still connecting.
+            State::Failed(e) if timed_out => Some(format!("Couldn't reach {} to find agent {}: {e}", link.host, link.agent)),
+            State::Failed(_) => None,
             State::Connecting if timed_out => Some(format!("{} didn't list its agents in time, so agent {} can't be shown", link.host, link.agent)),
             State::Connecting => None,
         };
@@ -157,14 +165,23 @@ impl App {
         }
     }
 
-    /// The thin client isn't connected: point the connect screen at the link's host, then
-    /// watch the login it leads to. One that fails, or is given up, drops the link with a
+    /// The thin client isn't connected: point the connect screen at the link's host (unless a
+    /// login is already under way: that one is the link's), then watch the login it leads to. One that fails, or is given up, drops the link with a
     /// toast; one that stopped for the password keeps it (the user types it and taps Connect).
     /// A form waiting for the tap needs no repaints.
     fn follow_login(&mut self, ctx: &egui::Context, link: &AgentLink, asked_connect: bool, login_seen: bool) {
         let Some(pending) = self.launch.link.as_mut() else { return };
         if !asked_connect {
-            pending.asked_connect = self.connect.connect_to(&link.host);
+            if self.connect.logging_in() {
+                // A login already under way (or about to start) is the link's own: it is
+                // followed as one the link asked for, and its end (connected, failed, or the
+                // trust prompt turned down) settles the link, without pointing the form
+                // anywhere else.
+                pending.asked_connect = true;
+                pending.login_seen = true;
+            } else {
+                pending.asked_connect = self.connect.connect_to(&link.host);
+            }
         } else if self.connect.logging_in() {
             pending.login_seen = true;
         } else if login_seen {

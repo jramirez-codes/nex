@@ -46,9 +46,14 @@ pub fn opened_links(ctx: &egui::Context) -> Vec<String> {
 /// `--link-feed=PATH`, for trying links on a desktop: every line written to `PATH` is a link
 /// opened, as a tap on one is on Android: queued from another thread for
 /// [`opened_links`], with a repaint. A FIFO (`mkfifo`) feeds a running nex
-/// (`echo nex://agent/devbox/1a2b3c4d > PATH`); a plain file's lines are read once, at start.
+/// (`echo nex://agent/devbox/1a2b3c4d > PATH`); anything else (a plain file, `/dev/null`) is
+/// read once, at start. A folder is an error.
 pub fn feed_links(path: std::path::PathBuf) {
     use std::io::BufRead;
+    let fifo = match is_fifo(&path) {
+        Ok(fifo) => fifo,
+        Err(e) => return eprintln!("nex: --link-feed {}: {e}", path.display()),
+    };
     let feed = move || {
         loop {
             // A FIFO's open waits for a writer; at its end, the next writer opens it again.
@@ -56,7 +61,6 @@ pub fn feed_links(path: std::path::PathBuf) {
                 Ok(f) => f,
                 Err(e) => return eprintln!("nex: --link-feed {}: {e}", path.display()),
             };
-            let once = file.metadata().is_ok_and(|m| m.is_file());
             for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
                 let link = line.trim();
                 if link.is_empty() {
@@ -70,13 +74,47 @@ pub fn feed_links(path: std::path::PathBuf) {
                     ctx.request_repaint();
                 }
             }
-            if once {
+            if !fifo {
                 return;
             }
         }
     };
     if let Err(e) = std::thread::Builder::new().name("link-feed".into()).spawn(feed) {
         eprintln!("nex: --link-feed: {e}");
+    }
+}
+
+/// Whether `path` is a FIFO, read again after each writer (else it's read once); an error for
+/// what can't be read as lines at all (a folder, a path that isn't there).
+fn is_fifo(path: &std::path::Path) -> Result<bool, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("a folder, not a FIFO or a file".into());
+    }
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::FileTypeExt::is_fifo(&meta.file_type()));
+    #[cfg(not(unix))]
+    Ok(false)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::is_fifo;
+
+    #[test]
+    fn only_a_fifo_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("nex-link-feed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("links");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert_eq!(is_fifo(&fifo), Ok(true));
+        let file = dir.join("links.txt");
+        std::fs::write(&file, "nex://agent/devbox/1a2b3c4d\n").unwrap();
+        assert_eq!(is_fifo(&file), Ok(false), "a file is read once");
+        assert_eq!(is_fifo("/dev/null".as_ref()), Ok(false), "a device is read once");
+        assert!(is_fifo(&dir).is_err(), "a folder is an error");
+        assert!(is_fifo(&dir.join("none")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

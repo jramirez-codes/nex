@@ -117,16 +117,20 @@ impl AgentLink {
 /// one of `names` (what nex knows the machine as: the name it connected to, the hostname the
 /// machine gives itself, its addresses). A machine has many names: `devbox`,
 /// `devbox.example.ts.net` (Tailscale's MagicDNS), `DevBox` (its hostname),
-/// `100.64.0.7`. Names match without regard to case, a short name matches a full one
-/// that starts with it (`devbox` and `devbox.lan`, as DNS search domains do), and addresses
-/// match only themselves (`::1` and `0:0::1` alike).
+/// `100.64.0.7`. Names match without regard to case. A short name (no dot) matches a full one
+/// that starts with it (`devbox` and `devbox.lan`, as DNS search domains do), but two full
+/// names must be the same (`web.prod.example.com` isn't `web.staging.example.com`).
+/// Addresses match only themselves (`::1` and `0:0::1` alike).
 pub fn same_machine<'a>(host: &str, names: impl IntoIterator<Item = &'a str>) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let ip = host.parse::<std::net::IpAddr>().ok();
     names.into_iter().map(|n| n.trim_start_matches('[').trim_end_matches(']')).filter(|n| !n.is_empty()).any(|name| {
         match (ip, name.parse::<std::net::IpAddr>().ok()) {
             (Some(a), Some(b)) => a == b,
-            (None, None) => host.eq_ignore_ascii_case(name) || first_label(host).eq_ignore_ascii_case(first_label(name)),
+            (None, None) => {
+                host.eq_ignore_ascii_case(name)
+                    || ((!host.contains('.') || !name.contains('.')) && first_label(host).eq_ignore_ascii_case(first_label(name)))
+            }
             _ => false,
         }
     })
@@ -261,5 +265,16 @@ mod tests {
         assert!(!same_machine("100", ["100.64.0.7"]));
         assert!(!same_machine("100.64.0.7", ["devbox"]));
         assert!(!same_machine("devbox", [""]));
+    }
+
+    #[test]
+    fn full_names_match_only_in_full() {
+        // A short name matches a full one, either way round...
+        assert!(same_machine("web", ["web.prod.example.com"]));
+        assert!(same_machine("web.prod.example.com", ["WEB"]));
+        // ...but two full names that only share their first label are two machines.
+        assert!(!same_machine("web.prod.example.com", ["web.staging.example.com"]));
+        assert!(!same_machine("devbox.lan", ["devbox.example.ts.net"]));
+        assert!(same_machine("Web.Prod.Example.com", ["web.prod.example.com"]));
     }
 }

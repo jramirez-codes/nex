@@ -221,15 +221,50 @@ fn waits_for_a_host_still_connecting_then_gives_up() {
     assert!(h.app.launch.link.is_none());
 }
 
+/// A host whose watch failed and will try again (after a pause): waited for as one still
+/// connecting, then given up on with the reason.
 #[test]
-fn a_host_that_failed_says_so() {
+fn a_host_that_failed_is_waited_for_then_says_so() {
     let mut h = window();
     watch(&mut h, State::Failed(HostError::Remote("refused".into())), false);
     h.frames(2);
     open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
     h.frames(5);
-    assert!(toast(&h).is_some_and(|t| t.contains("Couldn't reach")), "{:?}", toast(&h));
+    assert!(h.app.launch.link.is_some(), "the watch tries again: waited for");
+    assert_eq!(toast(&h), None);
+    // The retry worked: the agent opens.
+    watch(&mut h, State::Live, true);
+    for _ in 0..5 {
+        if h.app.launch.link.is_some() {
+            h.frames(1);
+        }
+    }
+    assert!(h.app.launch.link.is_none() && toast(&h).is_none(), "opened after the retry: {:?}", toast(&h));
+
+    let mut h = window();
+    watch(&mut h, State::Failed(HostError::Remote("refused".into())), false);
+    h.frames(2);
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    h.frames(2);
+    h.t += 25.0;
+    h.frames(1);
+    assert!(toast(&h).is_some_and(|t| t.contains("Couldn't reach") && t.contains("refused")), "{:?}", toast(&h));
     assert!(h.app.launch.link.is_none());
+}
+
+/// A host that needs a login nex can't give, or has no nex-host for its system: nothing
+/// changes by waiting, so the link says so at once.
+#[test]
+fn a_host_that_cannot_be_watched_says_so_at_once() {
+    for error in [HostError::Remote(crate::remote::RemoteError::NeedsLogin), HostError::Unsupported("Plan9 mips".into())] {
+        let mut h = window();
+        watch(&mut h, State::Failed(error.clone()), false);
+        h.frames(2);
+        open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+        h.frames(2);
+        assert!(toast(&h).is_some_and(|t| t.contains("Couldn't reach")), "{error:?}: {:?}", toast(&h));
+        assert!(h.app.launch.link.is_none());
+    }
 }
 
 #[test]
@@ -293,18 +328,31 @@ fn a_login_asking_for_the_password_keeps_the_link() {
     assert_eq!(toast(&h), None);
 }
 
+/// A link that comes while a login is under way takes that login as its own: it doesn't point
+/// the form elsewhere (then or every frame after), and when the login ends without
+/// connecting (here, the trust prompt turned down) the link ends with it, rather than coming
+/// back to start another.
 #[test]
-fn a_link_during_a_login_waits_for_the_form() {
+fn a_link_during_a_login_follows_that_login() {
     let mut h = thin_client();
     h.app.connect.fake_connecting();
     open(&mut h, "nex://agent/ann@work/81ed8fb6");
-    advance(&mut h);
-    assert!(!asked(&h));
-    assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", false));
+    for _ in 0..3 {
+        advance(&mut h);
+    }
+    let pending = h.app.launch.link.clone().expect("pending");
+    assert!(pending.asked_connect && pending.login_seen, "the login under way is the link's own");
+    assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", false), "the form isn't touched");
+    // The trust prompt is turned down: back to the form, not connected.
     h.app.connect.fake_login_ended(false, None);
     advance(&mut h);
-    assert!(asked(&h));
-    assert_eq!(h.app.connect.form(), ("work", "ann", "22", false));
+    assert!(h.app.launch.link.is_none(), "ended with the login");
+    assert!(toast(&h).is_some_and(|t| t.contains("Couldn't connect")), "{:?}", toast(&h));
+    for _ in 0..3 {
+        advance(&mut h);
+    }
+    assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", false), "no new login for the link");
+    assert!(!h.app.connect.logging_in());
 }
 
 #[test]
