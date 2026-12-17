@@ -166,17 +166,18 @@ impl App {
     }
 
     /// The thin client isn't connected: point the connect screen at the link's host (unless a
-    /// login is already under way: that one is the link's), then watch the login it leads to. One that fails, or is given up, drops the link with a
+    /// login has already started: that one is the link's), then watch the login it leads to. One that fails, or is given up, drops the link with a
     /// toast; one that stopped for the password keeps it (the user types it and taps Connect).
     /// A form waiting for the tap needs no repaints.
     fn follow_login(&mut self, ctx: &egui::Context, link: &AgentLink, asked_connect: bool, login_seen: bool) {
         let Some(pending) = self.launch.link.as_mut() else { return };
         if !asked_connect {
-            if self.connect.logging_in() {
-                // A login already under way (or about to start) is the link's own: it is
-                // followed as one the link asked for, and its end (connected, failed, or the
-                // trust prompt turned down) settles the link, without pointing the form
-                // anywhere else.
+            if self.connect.login_started() {
+                // A login already under way is the link's own: it is followed as one the link
+                // asked for, and its end (connected, failed, or the trust prompt turned down)
+                // settles the link, without pointing the form anywhere else. One only about to
+                // start (a saved profile's form, on a cold start) isn't: `connect_to` below
+                // keeps it for the same host and stops it for another.
                 pending.asked_connect = true;
                 pending.login_seen = true;
             } else {

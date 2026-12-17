@@ -181,6 +181,12 @@ impl Connect {
         self.auto || !matches!(self.step, Step::Form)
     }
 
+    /// Whether a login is really under way (connecting, or asking to trust the host), not only
+    /// about to start by itself from a filled-in form.
+    pub(in crate::app) fn login_started(&self) -> bool {
+        !matches!(self.step, Step::Form)
+    }
+
     /// Whether the last login stopped for the password: none given yet, or a wrong one.
     pub(in crate::app) fn wants_password(&self) -> bool {
         self.password_asked
@@ -206,6 +212,14 @@ impl Connect {
         self.needs_password = password_asked;
         self.password_asked = password_asked;
         self.message = message;
+    }
+
+    /// Pretend the form came filled in from a saved profile for `user@host`: it logs in by
+    /// itself on its first frame.
+    #[cfg(test)]
+    pub(in crate::app) fn fake_saved_profile(&mut self, host: &str, user: &str) {
+        (self.host_field, self.user, self.port) = (host.into(), user.into(), "22".into());
+        self.auto = true;
     }
 
     /// Pretend the form came filled in for `user@host` and waits for the tap.

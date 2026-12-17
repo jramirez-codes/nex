@@ -88,9 +88,10 @@ fn opens_the_agent_from_the_files_tab() {
     h.frames(2);
     let tabs = h.app.tabs.len();
     open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    // Only the link's handling, as in `opens_the_agent`.
     for _ in 0..5 {
         if h.app.launch.link.is_some() {
-            h.frames(1);
+            h.pass(|app, ctx| app.handle_links(ctx));
         }
     }
     assert!(h.app.launch.link.is_none());
@@ -125,11 +126,12 @@ fn opens_the_agent() {
         let tabs = h.app.tabs.len();
         let before = h.app.focused_pane();
         open(&mut h, link);
-        // Looked at the frame it opens in: the `ssh` in the pane can't reach the fake host,
-        // and a pane whose command ended closes a moment later.
+        // Only the link's handling, no full frames: the `ssh` in the new pane can't reach the
+        // fake host, and a frame that sees its command end closes the pane (on a busy machine,
+        // the very frame that opened it).
         for _ in 0..5 {
             if h.app.launch.link.is_some() {
-                h.frames(1);
+                h.pass(|app, ctx| app.handle_links(ctx));
             }
         }
         assert!(h.app.launch.link.is_none(), "{link}: still pending");
@@ -497,4 +499,26 @@ fn a_thin_client_link_to_another_host_says_so() {
     h.frames(1);
     assert!(h.app.launch.link.is_none());
     assert!(toast(&h).is_some_and(|t| t.contains("not otherbox")), "{:?}", toast(&h));
+}
+
+/// A cold start with a saved profile: its form is about to log in by itself. A link to
+/// another host fills the form for that host and waits for the tap, rather than riding the
+/// saved host's login (README check 4); a link to the saved host lets that login go on.
+#[test]
+fn a_cold_start_link_to_another_host_than_the_saved_one_fills_the_form() {
+    let mut h = thin_client();
+    h.app.connect.fake_saved_profile("nex-test.invalid", "jr");
+    open(&mut h, "nex://agent/ann@work/81ed8fb6");
+    advance(&mut h);
+    let pending = h.app.launch.link.clone().expect("pending");
+    assert!(pending.asked_connect && !pending.login_seen, "the saved host's login isn't the link's");
+    assert_eq!(h.app.connect.form(), ("work", "ann", "22", false), "filled for the link's host, waiting for the tap");
+    assert!(!h.app.connect.logging_in());
+
+    let mut h = thin_client();
+    h.app.connect.fake_saved_profile("nex-test.invalid", "jr");
+    open(&mut h, "nex://agent/nex-test.invalid/81ed8fb6");
+    advance(&mut h);
+    assert!(asked(&h));
+    assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", true), "the saved host's own login goes on");
 }
