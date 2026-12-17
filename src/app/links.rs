@@ -1,9 +1,10 @@
 //! Opening a `nex://agent/<host>/<agent-id>` link (`crate::link`): connect to the host if the
-//! window works on one and isn't connected yet (the connect screen, with its login prompts:
-//! it asks before a login to a host the link chose), show the Agents pane, then the agent's pane, as tapping its card does. The platform hands
-//! the links over (`platform::opened_links`); this is the same for every OS. A link whose host
-//! or agent turns out not to exist, that the host doesn't answer for, or that couldn't log in
-//! (it fails, or the user gives up), ends in a toast.
+//! window works on one and isn't connected yet (the connect screen, with its login prompts; a
+//! host the link chose waits for the user to tap Connect), show the Agents pane, then the
+//! agent's pane, as tapping its card does. The platform hands the links over
+//! (`platform::opened_links`); this is the same for every OS. A link whose host or agent turns
+//! out not to exist, that the host doesn't answer for, or whose login fails or is given up,
+//! ends in a toast.
 
 use std::time::Duration;
 
