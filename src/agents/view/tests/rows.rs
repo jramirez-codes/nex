@@ -118,7 +118,7 @@ fn rows_have_the_names_their_kind_calls_for() {
         sub(5, None, 5),
     ]);
     let names: Vec<(u64, &str)> = r.rows.iter().map(|x| (num(x.key()), x.name.as_str())).collect();
-    assert_eq!(names, [(1, "claude"), (2, "build-2"), (3, "x"), (4, "Explore"), (5, "sub-agent"), (6, "named")]);
+    assert_eq!(names, [(1, "a1"), (2, "build-2"), (3, "x"), (4, "Explore"), (5, "sub-agent"), (6, "named")]);
 }
 
 #[test]
@@ -358,9 +358,9 @@ fn a_task_is_not_said_twice() {
     assert_eq!(first(busy(None, Some("/home/u/code/nex"))), "nex");
     assert_eq!(first(busy(None, None)), "claude");
     assert_eq!(row(&rows(vec![busy(None, Some("/home/u/code/nex"))]), 1).task.as_deref(), Some("Fix the login bug"));
-    // Without a task, its name in the task's place, and where it is first.
+    // Without a task, its name first, and in the task's place.
     let idle = Agent { task: None, ..busy(None, Some("/home/u/code/nex")) };
-    assert_eq!(first(idle.clone()), "nex");
+    assert_eq!(first(idle.clone()), "Fix the login bug");
     assert_eq!(row(&rows(vec![idle]), 1).task.as_deref(), Some("Fix the login bug"));
 
     // A pipeline it started says it's from that, not its task.
@@ -418,7 +418,7 @@ fn a_sleeping_agents_card_shows_its_name() {
     };
     let r = rows(vec![asleep]);
     assert_eq!(row(&r, 1).task.as_deref(), Some("Job Search"), "the middle line");
-    assert_eq!(row(&r, 1).name, "self-mastery", "and where it is on the first, not its name twice");
+    assert_eq!(row(&r, 1).name, "Job Search", "and the first, as an awake one's");
     // Awake with a task: its session on the first line, its task in the middle.
     let awake = Agent { task: Some("Fix the login bug".into()), name: "Fix the login bug".into(), session: Some("build".into()), ..agent(2, None) };
     let r = rows(vec![awake]);

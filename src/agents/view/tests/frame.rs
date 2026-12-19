@@ -733,3 +733,64 @@ fn an_agent_on_screen_has_its_card_ringed() {
     let alphas: Vec<u8> = borders.iter().filter(|c| accent(c)).map(|c| c.a()).collect();
     assert!(alphas.iter().max() > alphas.iter().min(), "the focused pane's strongest: {alphas:?}");
 }
+
+/// Every text a frame drew, whether it was cut short (with an ellipsis), and whether it's in
+/// the bold font (a card's first line).
+fn drawn_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, bool, bool)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, bool, bool)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                let bold = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .is_some_and(|s| s.format.font_id.family == egui::FontFamily::Name(crate::ui::paint::UI_BOLD.into()));
+                out.push((t.galley.text().to_string(), t.galley.elided, bold));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// An agent `status`, asleep or not, with a long name and no task, in a pane of the usual
+/// width: its card shows its whole name on its first line, as one at work does, with no
+/// ellipsis (it showed its folder there, its name only on the line under it).
+fn shows_its_whole_name(status: Status, asleep: bool) {
+    let name = "Rework the tracker so remote panes follow their transcripts";
+    let mut a = Agent { name: name.into(), task: None, session: Some(name.into()), status, ..agent(1, None) };
+    if asleep {
+        a.source = Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: "s".into(),
+            pane: None,
+            asleep: true,
+        };
+    }
+    let ctx = context(false);
+    let list = Agents::new(vec![a]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
+    let texts = drawn_texts(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
+    assert!(texts.iter().any(|(t, cut, bold)| t == name && !cut && *bold), "its name, whole, on its first line: {texts:?}");
+    assert!(!texts.iter().any(|(_, cut, _)| *cut), "nothing cut short: {texts:?}");
+    // Too narrow for it: cut short with an ellipsis, not faded out.
+    frame_wide(&ctx, &mut pane, &list, &mut time, 300.0);
+    let narrow = drawn_texts(&frame_wide(&ctx, &mut pane, &list, &mut time, 300.0));
+    assert!(narrow.iter().any(|(t, cut, bold)| t == name && *cut && *bold), "{narrow:?}");
+}
+
+#[test]
+fn a_sleeping_agents_card_shows_its_whole_name() {
+    shows_its_whole_name(Status::Idle, true);
+}
+
+#[test]
+fn an_idle_agents_card_shows_its_whole_name() {
+    shows_its_whole_name(Status::Idle, false);
+}

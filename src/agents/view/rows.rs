@@ -307,21 +307,15 @@ fn badge_of(status: Status) -> Badge {
     }
 }
 
-/// What a team's top row says on its first two lines: its name and its task; an agent with
-/// no task (one asleep, whose title is gone) its name on the second line, as its task is
-/// for one awake, and on the first where it is (its folder, else its kind), so every card
-/// says who it is in the same place, whatever its status.
+/// What a team's top row says on its first two lines: its name, whatever its status (an
+/// agent asleep or idle has its whole name there, as one at work does), and its task; one
+/// with no task (asleep, its title gone, or idle at a bare prompt) its name on the second
+/// line too, where an awake one's task is.
 fn top_lines(a: &Agent) -> (String, Option<String>) {
     if a.kind == AgentKind::Pipeline {
         return (a.name.clone(), text::task(a));
     }
-    match text::task(a) {
-        Some(task) => (a.label(), Some(task)),
-        None => {
-            let place = text::folder(a).filter(|f| *f != a.name).unwrap_or_else(|| a.kind.process().to_string());
-            (place, Some(a.name.clone()))
-        }
-    }
+    (a.label(), text::task(a).or_else(|| Some(a.name.clone())))
 }
 
 /// A pipeline's stage's badge: its status's, except for the stages in review (`reviewing`).

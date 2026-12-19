@@ -439,8 +439,8 @@ fn push_meta(f: &Frame, row: &Row, out: &mut Vec<Piece>, size: f32, lead: f32) -
     worktree
 }
 
-/// A line of `pieces` centred on `at.y` from `at.x`, in `room` points: faded out at its end
-/// if it's too long, or, while it's held (`held` seconds), drawn whole and scrolled as far as
+/// A line of `pieces` centred on `at.y` from `at.x`, in `room` points: cut short with an
+/// ellipsis only where it's too long for its room, or, while it's held (`held` seconds), drawn whole and scrolled as far as
 /// [`reveal::offset`] says. Returns how far it scrolled, and each piece's rect (cut to the
 /// room).
 fn line(f: &Frame, p: &Painter, at: Pos2, pieces: &[Piece], room: f32, held: Option<f64>) -> (f32, Vec<Rect>) {
@@ -467,12 +467,20 @@ fn line(f: &Frame, p: &Painter, at: Pos2, pieces: &[Piece], room: f32, held: Opt
         x += q.lead;
         let left = at.x + room - x;
         if left > 0.0 {
-            paint::faded_text(p, Pos2::new(x, at.y), &q.text, q.font.clone(), q.color, left, 18.0);
+            let g = if g.size().x <= left { g.clone() } else { elided(p, q, left) };
+            p.galley(Pos2::new(x, at.y - g.size().y / 2.0), g, q.color);
         }
         rects.push(rect_of(x, g.size()));
         x += g.size().x;
     }
     (0.0, rects)
+}
+
+/// `q` laid out to fit `width`, its end cut off with an ellipsis.
+fn elided(p: &Painter, q: &Piece, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(q.text.clone(), q.font.clone(), q.color);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('\u{2026}') };
+    p.layout_job(job)
 }
 
 /// A disclosure chevron at `at`, 9 points tall, turning from › (`open` 0) to ⌄ (`open` 1).
