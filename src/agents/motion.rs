@@ -262,4 +262,110 @@ mod tests {
         o.set(3.0, 1, false, false);
         assert_eq!(o.get(3.0, &1), 0.0);
     }
+
+    /// A moved item is where it was when the move starts, somewhere between the two places
+    /// half way through, and at its target once `MOVE` has passed; it is busy until then.
+    #[test]
+    fn an_item_glides_from_its_old_place_to_its_new_one_in_move_seconds() {
+        let mut g: Glide<u8, ()> = Glide::default();
+        let none = HashSet::new();
+        g.update(0.0, true, vec![slot(1, 0.0, None)], &none);
+        g.update(1.0, true, vec![slot(1, 100.0, None)], &none);
+        let it = g.get(&1).unwrap();
+        assert_eq!(it.y(1.0), 0.0, "at the start it is still at the old place");
+        let mid = it.y(1.0 + MOVE / 2.0);
+        assert!(mid > 0.0 && mid < 100.0, "{mid}");
+        assert_eq!(it.y(1.0 + MOVE + 0.01), 100.0);
+        assert_eq!(it.target_y(), 100.0);
+        assert!(it.busy(1.0 + MOVE / 2.0) && g.busy(1.0 + MOVE / 2.0));
+        assert!(!it.busy(1.0 + MOVE + 0.01) && !g.busy(1.0 + MOVE + 0.01));
+    }
+
+    /// A slot sent somewhere else while it is still gliding starts from where it is drawn
+    /// then, not from where it was headed: nothing jumps.
+    #[test]
+    fn a_slot_moved_again_mid_glide_starts_from_where_it_is_drawn() {
+        let mut g: Glide<u8, ()> = Glide::default();
+        let none = HashSet::new();
+        g.update(0.0, true, vec![slot(1, 0.0, None)], &none);
+        g.update(1.0, true, vec![slot(1, 100.0, None)], &none);
+        let turn = 1.0 + MOVE / 2.0;
+        let drawn = g.get(&1).unwrap().y(turn);
+        assert!(drawn > 0.0 && drawn < 100.0, "{drawn}");
+        g.update(turn, true, vec![slot(1, 0.0, None)], &none);
+        let it = g.get(&1).unwrap();
+        assert_eq!(it.y(turn), drawn, "no jump to the old target");
+        assert_eq!(it.target_y(), 0.0);
+        assert!(it.y(turn + MOVE / 4.0) < drawn, "it heads back from there");
+        assert_eq!(it.y(turn + MOVE + 0.01), 0.0);
+    }
+
+    /// A slot that is no longer listed stays (leaving, fading) until `FADE` has passed, then
+    /// is forgotten; once the last one is, nothing is drawn.
+    #[test]
+    fn a_removed_slot_is_kept_until_it_has_faded_out() {
+        let mut g: Glide<u8, ()> = Glide::default();
+        let none = HashSet::new();
+        g.update(0.0, true, vec![slot(1, 0.0, None), slot(2, 40.0, None)], &none);
+        g.update(1.0, true, vec![slot(1, 0.0, None)], &none);
+        g.forget_gone(1.0 + FADE / 2.0);
+        let it = g.get(&2).expect("still fading out");
+        assert!(it.leaving);
+        let half = it.opacity(1.0 + FADE / 2.0);
+        assert!(half > 0.0 && half < 1.0, "{half}");
+        g.forget_gone(1.0 + FADE + 0.01);
+        assert!(g.get(&2).is_none(), "gone once faded");
+        assert!(g.get(&1).is_some(), "what is listed stays");
+        assert!(!g.is_empty());
+        g.update(2.0, true, vec![], &none);
+        assert!(!g.is_empty(), "the last one is still fading");
+        g.forget_gone(2.0 + FADE + 0.01);
+        assert!(g.is_empty());
+    }
+
+    /// A new member starts at where its anchor is drawn now (not where the anchor is headed,
+    /// and whether or not the anchor is in `closed`: that only matters to what leaves); one
+    /// without an anchor starts at its own place. Both start unseen.
+    #[test]
+    fn a_new_member_starts_at_its_anchors_drawn_place() {
+        let mut g: Glide<u8, ()> = Glide::default();
+        let none = HashSet::new();
+        g.update(0.0, true, vec![slot(1, 0.0, None)], &none);
+        g.update(1.0, true, vec![slot(1, 100.0, None)], &none);
+        let now = 1.0 + MOVE / 2.0;
+        let anchor_y = g.get(&1).unwrap().y(now);
+        assert!(anchor_y > 0.0 && anchor_y < 100.0, "{anchor_y}");
+        g.update(now, true, vec![slot(1, 100.0, None), slot(2, 140.0, Some(1)), slot(3, 60.0, None)], &HashSet::from([1]));
+        let under = g.get(&2).unwrap();
+        assert_eq!((under.y(now), under.opacity(now)), (anchor_y, 0.0));
+        assert_eq!(under.target_y(), 140.0);
+        let free = g.get(&3).unwrap();
+        assert_eq!((free.y(now), free.opacity(now)), (60.0, 0.0));
+    }
+
+    /// Without animating, a team is open or closed at once; a team seen for the first time
+    /// starts where it is even when animating.
+    #[test]
+    fn a_team_set_without_animating_is_open_or_closed_at_once() {
+        let mut o: Openness<u8> = Openness::default();
+        o.set(0.0, 1, true, false);
+        o.set(0.0, 2, false, false);
+        assert_eq!((o.get(0.0, &1), o.get(0.0, &2)), (1.0, 0.0));
+        assert!(!o.busy(0.0));
+        o.set(1.0, 3, true, true);
+        assert_eq!(o.get(1.0, &3), 1.0, "first seen: no turn");
+        assert!(!o.busy(1.0));
+    }
+
+    /// `keep` forgets the teams that aren't listed: asked about one, `get` says closed (0),
+    /// even though it was open.
+    #[test]
+    fn teams_not_kept_are_forgotten_and_read_as_closed() {
+        let mut o: Openness<u8> = Openness::default();
+        o.set(0.0, 1, true, false);
+        o.set(0.0, 2, true, false);
+        o.keep(&HashSet::from([1]));
+        assert_eq!(o.get(0.0, &1), 1.0);
+        assert_eq!(o.get(0.0, &2), 0.0);
+    }
 }

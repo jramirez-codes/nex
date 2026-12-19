@@ -265,3 +265,133 @@ fn pipeline_statuses(agents: &[Arc<Agent>]) -> HashMap<AgentKey, Status> {
 fn order(a: &Agent) -> (Status, usize, AgentKey) {
     (a.status, a.tab.unwrap_or(usize::MAX), a.pane)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::model::{Source, Team};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn key(n: u64) -> AgentKey {
+        AgentKey::Pane(n)
+    }
+
+    /// A Claude Code agent in pane `pane` that has been quiet for a minute before `at`, with
+    /// the status `reported` (so the poll's status is exactly that).
+    fn probe(pane: u64, reported: Status, at: Instant) -> Probe {
+        Probe {
+            pane: key(pane),
+            tab: Some(0),
+            kind: AgentKind::CLAUDE,
+            title: String::new(),
+            mark: None,
+            cwd: Some(PathBuf::from("/home/u/code/nex")),
+            session_name: None,
+            session_status: None,
+            attention: false,
+            last_output: at - Duration::from_secs(60),
+            last_input: at - Duration::from_secs(60),
+            source: Source::Local,
+            reported: Some(reported),
+            team: Team::default(),
+        }
+    }
+
+    fn status_of(t: &Tracker, pane: u64) -> Status {
+        t.agents().iter().find(|a| a.pane == key(pane)).unwrap().status
+    }
+
+    /// Each state is a phrase with its count, "need" agreeing with the count, zero states are
+    /// left out, and the most urgent comes first whatever the order of the fields.
+    #[test]
+    fn counts_are_worded_in_the_singular_and_plural_most_urgent_first() {
+        let all = Counts { needs_you: 2, done: 1, working: 3, idle: 4 };
+        assert_eq!(
+            all.parts(),
+            vec![
+                (Status::NeedsYou, "2 need you".to_string()),
+                (Status::Done, "1 done".to_string()),
+                (Status::Working, "3 working".to_string()),
+                (Status::Idle, "4 idle".to_string()),
+            ]
+        );
+        assert_eq!(all.summary(), "2 need you · 1 done · 3 working · 4 idle");
+        assert_eq!(all.headline(), "2 need you");
+        assert_eq!(all.total(), 10);
+
+        let some = Counts { needs_you: 1, done: 0, working: 2, idle: 1 };
+        assert_eq!(some.summary(), "1 needs you · 2 working · 1 idle");
+        assert_eq!(some.headline(), "1 needs you");
+
+        let calm = Counts { idle: 2, ..Counts::default() };
+        assert_eq!(calm.parts(), vec![(Status::Idle, "2 idle".to_string())]);
+        assert_eq!(calm.headline(), "2 idle", "the most urgent that there is");
+    }
+
+    /// With no agents the header and the narrow label say so in words of their own.
+    #[test]
+    fn no_agents_have_their_own_wording() {
+        let none = Counts::default();
+        assert!(none.parts().is_empty());
+        assert_eq!(none.summary(), "No agents running");
+        assert_eq!(none.headline(), "None running");
+    }
+
+    /// A poll that finds everything as it was keeps the list (the same generation); a
+    /// status that changed gives a list no earlier one was.
+    #[test]
+    fn the_generation_changes_only_when_something_did() {
+        let at = Instant::now();
+        let mut t = Tracker::default();
+        t.update(vec![probe(1, Status::Working, at)], at);
+        let first = t.agents().generation();
+        t.update(vec![probe(1, Status::Working, at)], at);
+        assert_eq!(t.agents().generation(), first, "nothing changed");
+        t.update(vec![probe(1, Status::NeedsYou, at)], at);
+        let second = t.agents().generation();
+        assert_ne!(second, first, "its status changed");
+        t.update(vec![probe(1, Status::NeedsYou, at)], at);
+        assert_eq!(t.agents().generation(), second);
+    }
+
+    /// A pipeline's status is the one the tracker worked out for its key; a key that isn't a
+    /// pipeline's (an ordinary agent, or none at all) has none.
+    #[test]
+    fn a_pipelines_status_is_reported_for_its_key_only() {
+        let at = Instant::now();
+        let mut t = Tracker::default();
+        let pipeline = Probe { kind: AgentKind::Pipeline, ..probe(1, Status::Working, at) };
+        t.update(vec![pipeline, probe(2, Status::Idle, at)], at);
+        assert_eq!(t.pipeline_status(key(1)), Some(Status::Working));
+        assert_eq!(t.pipeline_status(key(2)), None, "an agent, not a pipeline");
+        assert_eq!(t.pipeline_status(key(99)), None, "unknown");
+        let pipeline = Probe { kind: AgentKind::Pipeline, ..probe(1, Status::Idle, at) };
+        t.update(vec![pipeline, probe(2, Status::Idle, at)], at);
+        assert_eq!(t.pipeline_status(key(1)), Some(Status::Idle), "as it stands now");
+    }
+
+    /// An agent that starts needing you in a pane nobody is looking at lights that pane's
+    /// tab and flags the window once; only looking at its own pane puts the tab out (the
+    /// agent still needs you), and looking at nothing or at another pane doesn't.
+    #[test]
+    fn an_agent_that_needs_you_unseen_lights_its_pane_until_it_is_looked_at() {
+        let at = Instant::now();
+        let mut t = Tracker::default();
+        t.update(vec![probe(1, Status::Working, at)], at);
+        assert!(!t.wants_you(1) && !t.take_alerted());
+        t.update(vec![probe(1, Status::NeedsYou, at)], at);
+        assert!(t.wants_you(1));
+        assert!(!t.wants_you(2), "another pane's tab stays dark");
+
+        t.mark_seen(None, at);
+        t.mark_seen(Some(2), at);
+        assert!(t.wants_you(1), "looking elsewhere changes nothing");
+
+        t.mark_seen(Some(1), at);
+        assert!(!t.wants_you(1));
+        assert_eq!(status_of(&t, 1), Status::NeedsYou, "it still does");
+        assert!(t.take_alerted(), "the window was flagged, once");
+        assert!(!t.take_alerted());
+    }
+}
