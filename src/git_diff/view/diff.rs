@@ -327,9 +327,6 @@ impl LineCache {
     }
 }
 
-/// The lines of `h` (hunk `h_index`) that show in `view`, drawn in its `card`: tint,
-/// numbers, mark and code.
-#[allow(clippy::too_many_arguments)]
 /// What every hunk's lines are drawn with, the same for all hunks of a frame.
 struct LinesCtx<'a> {
     p: &'a Painter,
@@ -338,6 +335,8 @@ struct LinesCtx<'a> {
     theme: &'a Theme,
 }
 
+/// The lines of `h` (hunk `h_index`) that show in `cx.view`, drawn in its `card`: tint,
+/// numbers, mark and code.
 fn hunk_lines(cx: &LinesCtx, card: Rect, h: &Hunk, h_index: usize, cache: &mut LineCache) {
     let LinesCtx { p, view, layout: l, theme: c } = *cx;
     let inner = p.with_clip_rect(card.shrink(1.0).intersect(view));

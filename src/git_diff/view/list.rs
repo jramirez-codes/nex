@@ -1,13 +1,13 @@
 //! The Changes pane's file list: Staged and Changes sections, one row per file. The rows are
 //! laid out arithmetically (`layout`), so a frame only visits the rows on screen.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use egui::epaint::CornerRadius;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
-use crate::git_diff::git::status::{Change, FileChange, Snapshot};
+use crate::git_diff::git::status::{Change, FileChange, Snapshot, Status};
 use crate::git_diff::view::{Frame, LIST_PAD, ROW_H, SECTION_H, SIDE, change_color, counts_text};
 use crate::git_diff::{Column, Filter, GitDiff, Sel};
 use crate::ui::file_icons::{file_glyph, paint_glyph};
@@ -26,7 +26,7 @@ impl GitDiff {
         // Lay the rows out in content coordinates first, to keep the selection in view.
         let lay = layout(snap, self.filter, self.collapsed);
         let content_h = lay.content_h;
-        let status = self.status.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
+        let status = self.status.as_ref();
         let selected = self.selected.as_ref();
         let sel_y = self.view.sel_row.get(status, self.filter, self.collapsed, selected, || selected.and_then(|s| lay.find(s)));
 
@@ -102,26 +102,33 @@ impl GitDiff {
     }
 }
 
+/// What [`SelRow`]'s answer was worked out for: the status, the filter, the collapsed sections and the selection.
+type SelRowKey = (Option<Weak<Status>>, Filter, [bool; 2], Option<Sel>);
+
 /// Where the selected file's row is in the list, kept until the status, the selection, the filter or the
 /// collapsed sections change (finding it means comparing paths).
+///
+/// The status is held weakly: that keeps its allocation, so a newer status can never land at the same address
+/// and be taken for it, without keeping the old status itself alive.
 #[derive(Default)]
 pub(super) struct SelRow {
-    key: Option<(usize, Filter, [bool; 2], Option<Sel>)>,
+    key: Option<SelRowKey>,
     y: Option<f32>,
 }
 
 impl SelRow {
-    /// The cached `y`, or `find()`'s answer stored under the new key. `status` is the status `Arc`'s address.
+    /// The cached `y`, or `find()`'s answer stored under the new key. `status` is the status shown (a new
+    /// status is a new `Arc`).
     pub(super) fn get(
         &mut self,
-        status: usize,
+        status: Option<&Arc<Status>>,
         filter: Filter,
         collapsed: [bool; 2],
         selected: Option<&Sel>,
         find: impl FnOnce() -> Option<f32>,
     ) -> Option<f32> {
         if let Some((s, f, c, sel)) = &self.key
-            && *s == status
+            && s.as_ref().map(Weak::as_ptr) == status.map(Arc::as_ptr)
             && *f == filter
             && *c == collapsed
             && sel.as_ref() == selected
@@ -129,7 +136,7 @@ impl SelRow {
             return self.y;
         }
         self.y = find();
-        self.key = Some((status, filter, collapsed, selected.cloned()));
+        self.key = Some((status.map(Arc::downgrade), filter, collapsed, selected.cloned()));
         self.y
     }
 }
@@ -413,26 +420,27 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let a = Sel { path: "a.rs".into(), staged: false };
         let b = Sel { path: "b.rs".into(), staged: false };
-        let get = |cache: &mut SelRow, status: usize, filter: Filter, collapsed: [bool; 2], sel: Option<&Sel>| {
-            cache.get(status, filter, collapsed, sel, || {
+        let (one, two) = (Arc::new(Status::NotRepo), Arc::new(Status::NotRepo));
+        let get = |cache: &mut SelRow, status: &Arc<Status>, filter: Filter, collapsed: [bool; 2], sel: Option<&Sel>| {
+            cache.get(Some(status), filter, collapsed, sel, || {
                 calls.set(calls.get() + 1);
                 sel.map(|_| 42.0)
             })
         };
-        assert_eq!(get(&mut cache, 1, Filter::All, [false; 2], Some(&a)), Some(42.0));
-        assert_eq!(get(&mut cache, 1, Filter::All, [false; 2], Some(&a)), Some(42.0));
+        assert_eq!(get(&mut cache, &one, Filter::All, [false; 2], Some(&a)), Some(42.0));
+        assert_eq!(get(&mut cache, &one, Filter::All, [false; 2], Some(&a)), Some(42.0));
         assert_eq!(calls.get(), 1);
-        get(&mut cache, 1, Filter::All, [false; 2], Some(&b));
+        get(&mut cache, &one, Filter::All, [false; 2], Some(&b));
         assert_eq!(calls.get(), 2);
-        get(&mut cache, 1, Filter::Staged, [false; 2], Some(&b));
+        get(&mut cache, &one, Filter::Staged, [false; 2], Some(&b));
         assert_eq!(calls.get(), 3);
-        get(&mut cache, 1, Filter::Staged, [true, false], Some(&b));
+        get(&mut cache, &one, Filter::Staged, [true, false], Some(&b));
         assert_eq!(calls.get(), 4);
-        get(&mut cache, 2, Filter::Staged, [true, false], Some(&b));
+        get(&mut cache, &two, Filter::Staged, [true, false], Some(&b));
         assert_eq!(calls.get(), 5);
-        assert_eq!(get(&mut cache, 2, Filter::Staged, [true, false], None), None);
+        assert_eq!(get(&mut cache, &two, Filter::Staged, [true, false], None), None);
         assert_eq!(calls.get(), 6);
-        assert_eq!(get(&mut cache, 2, Filter::Staged, [true, false], None), None);
+        assert_eq!(get(&mut cache, &two, Filter::Staged, [true, false], None), None);
         assert_eq!(calls.get(), 6, "no selection stays cached");
     }
 
