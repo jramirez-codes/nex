@@ -218,3 +218,26 @@ fn time_long_titles_cached_vs_not() {
         println!("1000 x long_titles: {plain:?}; 1000 x Titles::long: {:?} (made {})", start.elapsed(), titles.made);
     });
 }
+
+/// Over a second of a working agent's badge breathing, following each frame's own request for
+/// the next (as the window's event loop does, egui having taken a frame's predicted time off
+/// it), the pane draws 12 frames, a phase each: it drew 30 before. Unfocused, it asks for none.
+#[test]
+fn a_second_of_breathing_is_twelve_frames_and_none_while_unfocused() {
+    let ctx = context(true);
+    let (agents, mut pane) = breathing(&ctx, 10.0);
+    let frames = |pane: &mut AgentsPane, focused: bool| {
+        let (mut t, mut n, mut phases) = (10.0, 0, std::collections::HashSet::new());
+        while t < 11.0 {
+            let (shapes, delay) = frame_at(&ctx, pane, &agents, t, focused);
+            phases.insert(shapes);
+            n += 1;
+            t += delay.as_secs_f64() + 1.0 / 60.0;
+        }
+        (n, phases.len())
+    };
+    let (n, phases) = frames(&mut pane, true);
+    assert!((12..=13).contains(&n), "{n} frames in a second");
+    assert_eq!(phases, n, "each one a new phase");
+    assert_eq!(frames(&mut pane, false), (1, 1), "unfocused: one still frame, then only the age's next change");
+}
