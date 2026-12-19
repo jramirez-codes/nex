@@ -3,15 +3,19 @@
 //! the hairlines between rows, and the tree connectors (`branch_slots`). Pure geometry, so
 //! the tests check it directly.
 //!
+//! A section is a header, then its teams' rows: each team's top row, and its members after
+//! it while the team is open. Rows sit `side` in from the body's edges; an avatar sits
+//! `pad + level × step` in, so a member's connector has room for its arm.
+//!
 //! Coordinates are the list's content coordinates: x from 0 at the body's left edge, y from
 //! 0 at its top, before scrolling.
 
 use std::collections::HashSet;
 
-use egui::Rect;
+use egui::{Pos2, Rect, Vec2};
 
 use crate::agents::model::AgentKey;
-use crate::agents::view::rows::{Row, Rows, Section};
+use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 
 /// Narrower than this, the list is the phone's: iOS inset grouped sections.
 pub(super) const NARROW_W: f32 = 520.0;
@@ -138,24 +142,175 @@ pub(super) struct Layout {
 
 /// How tall `row` is: by its kind, plus [`Metrics::links_h`] when it has links.
 pub(super) fn row_height(row: &Row, m: &Metrics) -> f32 {
-    let _ = (row, m);
-    0.0
+    let base = match row.kind {
+        RowKind::Pipeline => m.pipeline_h,
+        RowKind::Agent => m.agent_h,
+        RowKind::Sub => m.sub_h,
+    };
+    base + links_height(row, m)
+}
+
+/// The part of `row`'s height its links take, 0 when it has none.
+fn links_height(row: &Row, m: &Metrics) -> f32 {
+    if row.links.is_empty() { 0.0 } else { m.links_h }
 }
 
 /// Lay `rows` out `width` wide (the body's width), with the teams in `open` open.
 pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layout {
-    let _ = (rows, open);
-    Layout { metrics: Metrics::for_width(width), headers: Vec::new(), groups: Vec::new(), rows: Vec::new(), slots: Vec::new(), content_h: 0.0 }
+    let m = Metrics::for_width(width);
+    let row_w = width - 2.0 * m.side;
+    let mut y = 2.0;
+    let mut headers = Vec::with_capacity(rows.sections.len());
+    let mut groups = Vec::new();
+    let mut placed: Vec<Placed> = Vec::new();
+    for (section, teams) in &rows.sections {
+        headers.push((*section, Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, m.section_h))));
+        y += m.section_h;
+        let top = y;
+        let mut first = true;
+        for team in &rows.teams[teams.clone()] {
+            let shown = if team.is_team() && open.contains(&team.key) { team.rows.clone() } else { team.rows.start..team.rows.start + 1 };
+            for i in shown {
+                let row = &rows.rows[i];
+                let h = row_height(row, &m);
+                let rect = Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, h));
+                let level = row.level.min(m.cap);
+                let size = if row.parent.is_none() { m.avatar } else { m.sub_avatar };
+                let left = rect.left() + m.pad + level as f32 * m.step;
+                let centre_y = rect.top() + (h - links_height(row, &m)) / 2.0;
+                let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
+                let text_x = avatar.right() + m.gap;
+                placed.push(Placed { row: i, rect, level, avatar, text_x, separator: (!first).then_some(text_x) });
+                first = false;
+                y += h;
+            }
+        }
+        if m.narrow {
+            groups.push(Rect::from_min_max(Pos2::new(m.side, top), Pos2::new(width - m.side, y)));
+        }
+    }
+    let slots = branch_slots(&placed, rows, &m);
+    Layout { metrics: m, headers, groups, rows: placed, slots, content_h: y + 14.0 }
 }
 
-/// Where the connectors of the open teams in `placed` go: today's rules (a connected row
-/// has its own `├` or `└` from the column of its parent's avatar centre to just short of
-/// its own avatar; each parent's line comes down that column from under its avatar to its
-/// last connected child, through the rows between and around an avatar sitting on it;
-/// lines in one column merge), with each row's own height. As
+/// How far short of its avatar a connector's arm stops.
+const ARM_GAP: f32 = 3.0;
+
+/// Where the connectors of the open teams in `placed` go: a connected row has its own `├`
+/// or `└` from its connector's column (the centre of its parent's avatar; rows capped at the
+/// deepest level share the column of the first of them) to just short of its own avatar,
+/// meeting the avatar's vertical centre. Each parent's line comes down that column from
+/// under its avatar to its last connected child, through the rows between and around an
+/// avatar sitting on it; lines in one column merge. As
 /// [`icons::icon_branch`](crate::ui::icons::icon_branch) slots (`true`: it ends there, an
-/// L) and zero-width runs of plain line.
+/// L) and zero-width runs of plain line, in content coordinates like `placed`.
 pub(super) fn branch_slots(placed: &[Placed], rows: &Rows, m: &Metrics) -> Vec<(Rect, bool)> {
-    let _ = (placed, rows, m);
-    Vec::new()
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < placed.len() {
+        let team = rows.rows[placed[start].row].team;
+        let len = placed[start..].iter().take_while(|p| rows.rows[p.row].team == team).count();
+        if len > 1 {
+            team_slots(&placed[start..start + len], rows, m, &mut out);
+        }
+        start += len;
+    }
+    out
+}
+
+/// A vertical run of line down `x`, from `top` to `bottom`.
+type Run = (f32, f32, f32);
+
+/// [`branch_slots`] for one open team's rows `group`, which are consecutive in `rows`.
+fn team_slots(group: &[Placed], rows: &Rows, m: &Metrics, out: &mut Vec<(Rect, bool)>) {
+    let n = group.len();
+    let first = group[0].row;
+    let row = |i: usize| &rows.rows[group[i].row];
+    let parent = |i: usize| row(i).parent.and_then(|p| p.checked_sub(first)).filter(|&p| p < n);
+    // The column each connected row's connector hangs off.
+    let mut column: Vec<Option<f32>> = vec![None; n];
+    for i in 0..n {
+        let (Some(p), true) = (parent(i), row(i).linked) else { continue };
+        let centre = group[p].avatar.center().x;
+        let x = if group[p].level < group[i].level { centre } else { column[p].unwrap_or(centre) };
+        column[i] = Some(if x < group[i].avatar.left() - ARM_GAP { x } else { group[i].avatar.left() - m.step / 2.0 });
+    }
+    // Each parent's line: its column, and its last connected child.
+    let mut lines: Vec<(usize, f32, usize)> = Vec::new();
+    for (i, col) in column.iter().enumerate() {
+        let (Some(p), Some(x)) = (parent(i), *col) else { continue };
+        match lines.iter_mut().find(|l| l.0 == p) {
+            Some(l) => l.2 = i,
+            None => lines.push((p, x, i)),
+        }
+    }
+    // Per row: the columns lines run through it in, and the one a line leaves it down by.
+    let mut through: Vec<Vec<f32>> = vec![Vec::new(); n];
+    let mut lead_in: Vec<Option<f32>> = vec![None; n];
+    for &(p, x, last) in &lines {
+        lead_in[p] = Some(x);
+        for r in p + 1..=last {
+            if !(column[r].is_some() && parent(r) == Some(p)) {
+                through[r].push(x);
+            }
+        }
+    }
+    let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+    for (i, p) in group.iter().enumerate() {
+        let (top, bottom) = (p.rect.top(), p.rect.bottom());
+        let around = |x: f32| p.avatar.left() <= x && x <= p.avatar.right();
+        let mut runs: Vec<Run> = Vec::new();
+        let mut last = row(i).last;
+        let own = column[i];
+        let mut cols = std::mem::take(&mut through[i]);
+        // A line through its own column makes its connector a ├.
+        if let Some(c) = own
+            && cols.iter().any(|&x| same(x, c))
+        {
+            last = false;
+        }
+        if let (Some(c), Some(x)) = (own, lead_in[i])
+            && same(c, x)
+        {
+            last = false;
+            lead_in[i] = None;
+        }
+        cols.retain(|&x| !own.is_some_and(|c| same(x, c)));
+        for &x in &cols {
+            if around(x) {
+                runs.push((x, top, p.avatar.top() - ARM_GAP));
+                runs.push((x, p.avatar.bottom() + ARM_GAP, bottom));
+            } else {
+                runs.push((x, top, bottom));
+            }
+        }
+        if let Some(x) = lead_in[i]
+            && !cols.iter().any(|&c| same(c, x))
+        {
+            runs.push((x, if around(x) { p.avatar.bottom() + ARM_GAP } else { p.avatar.center().y }, bottom));
+        }
+        let arm = own.map(|c| {
+            let reach = 2.0 * p.avatar.center().y - top;
+            if !last {
+                runs.push((c, reach, bottom));
+            }
+            Rect::from_min_max(Pos2::new(c, top), Pos2::new(p.avatar.left() - ARM_GAP, reach))
+        });
+        out.extend(merge_runs(runs));
+        out.extend(arm.map(|r| (r, last)));
+    }
+}
+
+/// `runs` as zero-width slots, those of one column that touch or overlap made one.
+fn merge_runs(mut runs: Vec<Run>) -> Vec<(Rect, bool)> {
+    runs.retain(|r| r.2 > r.1);
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut merged: Vec<Run> = Vec::new();
+    for run in runs {
+        match merged.last_mut() {
+            Some(prev) if (prev.0 - run.0).abs() < 0.01 && run.1 <= prev.2 => prev.2 = prev.2.max(run.2),
+            _ => merged.push(run),
+        }
+    }
+    merged.into_iter().map(|(x, top, bottom)| (Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)), false)).collect()
 }
