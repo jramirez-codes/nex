@@ -203,3 +203,169 @@ fn the_glass_glides_to_every_kind_of_row() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// One frame, `focused` or not as the Agents pane, returning the shapes drawn.
+fn frame_focused(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    viewing: &Viewing,
+    focused: bool,
+) -> Vec<egui::epaint::ClippedShape> {
+    *time += 0.05;
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+        time: Some(*time),
+        events: vec![],
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            let rect = ui.max_rect();
+            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused, c: &theme, agents, notes: &[], viewing });
+        });
+    })
+    .shapes
+}
+
+/// A pass where the Agents pane isn't drawn (its tab is hidden).
+fn frame_hidden(ctx: &egui::Context, time: &mut f64) {
+    *time += 0.05;
+    let input =
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), time: Some(*time), ..Default::default() };
+    let _ = ctx.run(input, |_| {});
+}
+
+fn frames(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, viewing: &Viewing, focused: bool, n: usize) {
+    for _ in 0..n {
+        frame_focused(ctx, pane, agents, time, viewing, focused);
+    }
+}
+
+fn on_1() -> Viewing {
+    Viewing { panes: vec![1], primary: Some(1), pinned: vec![] }
+}
+
+fn tab_99() -> Viewing {
+    Viewing { panes: vec![1, 99], primary: Some(99), pinned: vec![] }
+}
+
+fn three() -> Agents {
+    Agents::new(vec![with_status(agent(1, None), Status::Working), asleep(agent(2, None)), agent(3, None)])
+}
+
+/// The glass went back to card 1: held no more, on card 1 alone at full strength, none on card 2.
+fn assert_back_on_1(pane: &AgentsPane) {
+    assert_eq!(pane.jumping(), None, "the jump has ended");
+    assert_eq!(pane.glass_key(), Some(key(1)), "the glass goes to card 1");
+    let full: Vec<_> = pane.view.drawn_glass.iter().filter(|(_, _, s)| *s > 0.9).collect();
+    assert!(full.len() == 1 && full[0].0 == key(1) && close(full[0].1, row_rect(pane, 1)), "one full glass, on card 1: {:?}", pane.view.drawn_glass);
+    assert!(glasses_on(pane, key(2)).iter().all(|(_, s)| *s <= 0.01), "none on card 2: {:?}", pane.view.drawn_glass);
+}
+
+/// A jump made from the Agents pane's own tab (no agent's pane has the focus) isn't held when
+/// the tab comes back after being hidden: the glass isn't left on the card jumped to.
+#[test]
+fn a_jump_from_the_agents_own_tab_isnt_highlighted_when_you_come_back() {
+    let ctx = context(true);
+    let list = three();
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let v = Viewing::default();
+    for _ in 0..30 {
+        frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &v);
+    }
+    pane.jump(key(2));
+    frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &v);
+    for _ in 0..5 {
+        frame_hidden(&ctx, &mut time);
+    }
+    for _ in 0..20 {
+        frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &v);
+    }
+    assert_eq!(pane.jumping(), None, "the jump has ended");
+    assert_eq!(pane.glass_key(), None, "no glass goes to card 2");
+    assert!(glasses_on(&pane, key(2)).iter().all(|(_, s)| *s < 0.01), "no glass on card 2: {:?}", pane.view.drawn_glass);
+}
+
+/// A jump from a split is held while the new tab has the focus and the Agents pane doesn't,
+/// and ends once the Agents pane has the focus again.
+#[test]
+fn a_jump_from_a_split_ends_when_the_agents_pane_has_the_focus_again() {
+    let ctx = context(true);
+    let list = three();
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frames(&ctx, &mut pane, &list, &mut time, &on_1(), true, 30);
+    pane.jump(key(2));
+    frames(&ctx, &mut pane, &list, &mut time, &tab_99(), false, 10);
+    assert_eq!(pane.jumping(), Some(key(2)), "held on card 2");
+    assert_eq!(pane.glass_key(), Some(key(2)), "the glass is on card 2");
+    frames(&ctx, &mut pane, &list, &mut time, &tab_99(), true, 20);
+    assert_eq!(pane.jumping(), None, "the jump has ended");
+    assert_ne!(pane.glass_key(), Some(key(2)), "the glass left card 2");
+}
+
+/// The focus coming back to the agent a jump left ends the jump: the glass goes back to it.
+#[test]
+fn when_the_focus_comes_back_to_where_a_jump_left_one_glass_goes_back() {
+    let ctx = context(true);
+    let list = three();
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frames(&ctx, &mut pane, &list, &mut time, &on_1(), true, 30);
+    pane.jump(key(2));
+    frames(&ctx, &mut pane, &list, &mut time, &tab_99(), true, 10);
+    frames(&ctx, &mut pane, &list, &mut time, &on_1(), true, 20);
+    assert_back_on_1(&pane);
+}
+
+/// The app saying the focus request moved nothing ends the jump: the glass goes back.
+#[test]
+fn a_jump_the_app_couldnt_follow_lets_the_glass_go_back() {
+    let ctx = context(true);
+    let list = three();
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frames(&ctx, &mut pane, &list, &mut time, &on_1(), true, 30);
+    pane.jump(key(2));
+    pane.jump_missed();
+    frames(&ctx, &mut pane, &list, &mut time, &on_1(), true, 20);
+    assert_back_on_1(&pane);
+}
+
+/// A jump to a row that then goes (a card, or a team's member) ends: the glass goes back.
+#[test]
+fn a_jump_to_a_row_that_goes_lets_the_glass_go_back() {
+    let cases = [
+        ("a card", vec![with_status(agent(1, None), Status::Working), asleep(agent(2, None)), agent(3, None)], false),
+        ("a member", vec![agent(1, None), helper(2, "h", None, 5), agent(3, None)], true),
+    ];
+    let mut failures = Vec::new();
+    for (name, list, member) in cases {
+        let ctx = context(true);
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        pane.expanded.insert(key(1));
+        let full = Agents::new(list.clone());
+        let without = Agents::new(list.into_iter().filter(|a| a.pane != key(2)).collect());
+        frames(&ctx, &mut pane, &full, &mut time, &on_1(), true, 30);
+        pane.jump(key(2));
+        frames(&ctx, &mut pane, &full, &mut time, &on_1(), true, 3);
+        frames(&ctx, &mut pane, &without, &mut time, &on_1(), true, 30);
+        let glass = glasses_on(&pane, key(1)).last().copied();
+        let mut bad = Vec::new();
+        if pane.jumping().is_some() {
+            bad.push(format!("still jumping to {:?}", pane.jumping()));
+        }
+        if pane.glass_key() != Some(key(1)) {
+            bad.push(format!("the glass goes to {:?}", pane.glass_key()));
+        }
+        let at = row_rect(&pane, 1);
+        match glass {
+            Some((r, s)) if s > 0.9 && (if member { r.contains_rect(at) } else { close(r, at) }) => {}
+            other => bad.push(format!("no full glass on card 1 ({at:?}): {other:?}")),
+        }
+        if !bad.is_empty() {
+            failures.push(format!("{name}: {bad:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
