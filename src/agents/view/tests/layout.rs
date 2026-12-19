@@ -1,7 +1,7 @@
 //! Sections, rows, cards and connectors.
 
 use super::*;
-use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, TOP_PAD, branch_slots, layout, row_height};
+use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, branch_slots, layout, row_height};
 use crate::agents::view::rows::{Badge, Row, RowKind, Rows, Section, TeamSpan};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -162,9 +162,9 @@ fn sections_stack_with_their_headers_and_a_closed_team_shows_its_top_row() {
     let m = Metrics::WIDE;
     let closed = layout(&rows, WIDE_W, &HashSet::new());
     assert_eq!(closed.rows.iter().map(|p| p.row).collect::<Vec<_>>(), [0, 6, 8]);
-    let h0 = Rect::from_min_size(Pos2::new(m.side, TOP_PAD), Vec2::new(WIDE_W - 2.0 * m.side, m.section_h));
+    let h0 = Rect::from_min_size(Pos2::new(m.side, 0.0), Vec2::new(WIDE_W - 2.0 * m.side, m.section_h));
     assert_eq!(closed.headers[0], (Section::Pipelines, h0));
-    assert_eq!(closed.rows[0].rect, Rect::from_min_size(Pos2::new(m.side, TOP_PAD + m.section_h), Vec2::new(WIDE_W - 2.0 * m.side, m.pipeline_h)));
+    assert_eq!(closed.rows[0].rect, Rect::from_min_size(Pos2::new(m.side, m.section_h), Vec2::new(WIDE_W - 2.0 * m.side, m.pipeline_h)));
     // The next header starts right under the closed pipeline's card.
     assert_eq!(closed.headers[1].1.top(), closed.rows[0].rect.bottom());
     assert_eq!(closed.rows[1].rect.top(), closed.headers[1].1.bottom());
@@ -223,8 +223,9 @@ fn levels_stop_at_the_cap() {
 }
 
 /// Each team is a card of its own, wide or narrow: round its top row and, while it's open,
-/// its members; cards are [`CARD_GAP`] apart, and the first starts below [`TOP_PAD`] and the
-/// header, `side` in, so its border (stroked inside it) is never cut by the pane's edge.
+/// its members; cards are [`CARD_GAP`] apart, and the first starts below the first header
+/// (at the list's top), `side` in, so its border (stroked inside it) is never cut by the
+/// pane's edge.
 #[test]
 fn each_team_is_a_card_round_its_rows() {
     let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true)]]), (Section::Status(Status::Idle), vec![vec![TOP], vec![TOP]])]);
@@ -238,8 +239,8 @@ fn each_team_is_a_card_round_its_rows() {
         assert_eq!(l.cards[0].0, rows.teams[0].key);
         assert_eq!(cards[2].top() - cards[1].bottom(), CARD_GAP, "apart within a section");
         assert!(cards[0].bottom() <= l.headers[1].1.top());
-        assert_eq!(l.headers[0].1.top(), TOP_PAD, "the list starts a little down");
-        assert!(cards[0].top() >= TOP_PAD && cards[0].left() >= 4.0 && cards[0].right() <= width - 4.0, "room for its border at the edges");
+        assert_eq!(l.headers[0].1.top(), 0.0, "the list starts at the body's top");
+        assert!(cards[0].top() >= m.section_h && cards[0].left() >= 4.0 && cards[0].right() <= width - 4.0, "room for its border at the edges");
         let closed = layout(&rows, width, &HashSet::new());
         assert_eq!(
             closed.cards[0].1,
