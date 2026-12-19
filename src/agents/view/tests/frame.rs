@@ -1067,11 +1067,12 @@ fn a_remote_agents_nex_host_child_is_drawn_under_it_on_a_connector() {
     }
 }
 
-/// An agent's card with a run it started (and the run's stage) and a `nex-host spawn` helper:
-/// every member hangs off its parent by a connector, from under the parent's tile, at every
-/// level (level 1 under the agent's card too), in a color that shows on the card's glass.
+/// An agent's card with a `nex-host spawn` helper and a run it started (and the run's stage):
+/// the helper first, hanging off the agent's tile by a connector; then the run at the agent's
+/// level with no connector to it, as on main; its stage hanging off the run's tile. The
+/// connectors are in a color that shows on the card's glass.
 #[test]
-fn every_member_hangs_off_its_parents_tile_by_a_visible_connector() {
+fn helpers_hang_off_the_agent_and_stages_off_the_run_but_the_run_has_no_connector() {
     use crate::agents::view::paint::BRANCH_INK;
     assert!(BRANCH_INK.a() >= 100, "plainly visible: {BRANCH_INK:?}");
     let mut run = pipeline(2, Status::Idle);
@@ -1100,7 +1101,18 @@ fn every_member_hangs_off_its_parents_tile_by_a_visible_connector() {
         }
     }
     shapes.iter().for_each(|s| walk(&s.shape, &mut inked));
-    for (child, parent, level) in [(2, 1, 1), (3, 2, 2), (4, 1, 1)] {
+    // The helper, then the run, then its stage.
+    let order: Vec<u64> = l.layout.rows.iter().map(|p| num(l.rows.rows[p.row].key())).collect();
+    assert_eq!(order, [1, 4, 2, 3]);
+    // No arm to the run: it sits at the agent's level.
+    let run = placed(2);
+    assert_eq!(run.level, 0);
+    assert!(
+        !l.layout.slots.iter().any(|(r, _)| r.width() > 0.0 && (r.center().y - run.avatar.center().y).abs() < 1.0),
+        "no connector to the run: {:?}",
+        l.layout.slots
+    );
+    for (child, parent, level) in [(4, 1, 1), (3, 2, 1)] {
         let (c, p) = (placed(child), placed(parent));
         assert_eq!(c.level, level, "a{child}");
         // Its arm: from its parent's tile's column to just short of its own tile.

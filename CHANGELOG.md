@@ -13,7 +13,8 @@ All notable changes to nex are documented here. The format follows
   started), listed there only; a run never moves between sections as it goes. Then the other
   agents in Needs you, Working, Done and Idle, each section's header with its glyph in its
   color. Each agent and each pipeline is a card as
-  before, everything it started inside it on the tree's connectors (`nex-host spawn` helpers, here or on an ssh host, its sub-agents, its runs and their stages). A card says its title once (a second line only for a task that says more), an
+  before, its helpers first, each on a connector from its tile (`nex-host spawn` helpers, here or on an
+  ssh host, and its sub-agents), then its runs at its level as before, their stages hanging off them. A card says its title once (a second line only for a task that says more), an
   asleep agent keeps its CLI's glyph dimmed, and a finished run says how it ended in words
   (`Finished · build not approved`) with a check or a red cross. A card shows the
   agent's tile with its status as a small badge on the corner, its whole title (with its
