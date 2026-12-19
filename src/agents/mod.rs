@@ -156,7 +156,7 @@ impl AgentsPane {
     /// key moves it: you went to that agent, so its row isn't highlighted when you come back.
     fn jump(&mut self, pane: AgentKey) {
         self.selected = Some(pane);
-        self.view.jumped = true;
+        self.view.jumped_to(pane);
         self.requests.push(Request::Focus(pane));
     }
 
@@ -171,6 +171,7 @@ impl AgentsPane {
         }
         self.view.reveal_selection = true;
         self.view.jumped = false;
+        self.view.jumping = None;
     }
 
     /// Next or previous stop in reading order (`isize::MIN` / `MAX`: first or last).
@@ -191,6 +192,7 @@ impl AgentsPane {
         self.selected = Some(row);
         self.view.reveal_selection = true;
         self.view.jumped = false;
+        self.view.jumping = None;
     }
 
     /// Where the keyboard is among the targets.

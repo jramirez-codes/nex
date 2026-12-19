@@ -76,6 +76,10 @@ pub(super) struct ViewState {
     /// drawn, so coming back from that agent's tab no row is highlighted for it. It's still
     /// where Enter goes.
     pub(super) jumped: bool,
+    /// The row last jumped to, and the focused pane's row when it was: the selection's glass
+    /// stays on it until an agent's pane takes the focus, so it glides there even while the
+    /// tab opened for it shows no agent yet (an asleep agent's, attaching to its session).
+    pub(super) jumping: Option<(AgentKey, Option<AgentKey>)>,
     /// The rows, made again only when the list's generation changes.
     rows: Option<Arc<Rows>>,
     /// Where they go: kept until the rows, the width or the open teams change.
@@ -114,10 +118,17 @@ pub(super) struct ViewState {
 }
 
 impl ViewState {
+    /// A row jumped to its agent `to`: the highlight isn't drawn, the glass goes to it.
+    pub(super) fn jumped_to(&mut self, to: AgentKey) {
+        self.jumped = true;
+        self.jumping = Some((to, self.focus));
+    }
+
     pub(super) fn new() -> ViewState {
         ViewState {
             reveal_selection: false,
             jumped: false,
+            jumping: None,
             rows: None,
             laid: None,
             motion: Motion::default(),
@@ -563,6 +574,10 @@ impl AgentsPane {
             .max_by(|a, b| (a.1.0 * a.1.1).total_cmp(&(b.1.0 * b.1.1)).then(b.0.cmp(a.0)))
             .map(|(k, _)| *k);
         self.view.focus = focus;
+        // A jump is over once its agent's pane has the focus, or another agent's does.
+        if self.view.jumping.is_some_and(|(to, from)| focus.is_some_and(|k| k == to || Some(k) != from)) {
+            self.view.jumping = None;
+        }
         let glide_key = self.glass_key();
         self.view.drawn_glass.clear();
         // How much of a row's own glass shows: none while the gliding glass is on it, coming
@@ -801,9 +816,10 @@ impl AgentsPane {
         Some((key, paint::member_rect(r), paint::MEMBER_RADIUS as f32))
     }
 
-    /// The row the selection's glass is on: the one held down, else the selected one.
+    /// The row the selection's glass is on: the one held down, else the selected one, else
+    /// the one jumped to until an agent's pane takes the focus, else the focused pane's.
     fn glass_key(&self) -> Option<AgentKey> {
-        self.view.pressed.or_else(|| self.highlighted()).or(self.view.focus)
+        self.view.pressed.or_else(|| self.highlighted()).or(self.view.jumping.map(|j| j.0)).or(self.view.focus)
     }
 
     /// The selection's glass on `target` (its row's key, its rect as drawn this frame in
