@@ -118,7 +118,7 @@ fn rows_have_the_names_their_kind_calls_for() {
         sub(5, None, 5),
     ]);
     let names: Vec<(u64, &str)> = r.rows.iter().map(|x| (num(x.key()), x.name.as_str())).collect();
-    assert_eq!(names, [(1, "a1"), (2, "build-2"), (3, "x"), (4, "Explore"), (5, "sub-agent"), (6, "named")]);
+    assert_eq!(names, [(1, "claude"), (2, "build-2"), (3, "x"), (4, "Explore"), (5, "sub-agent"), (6, "named")]);
 }
 
 #[test]
@@ -135,7 +135,11 @@ fn tasks_are_the_pipelines_event_or_counts_else_the_trimmed_title() {
     p.task = None;
     assert_eq!(task(p), None);
     let plain = |t: Option<&str>| task(Agent { task: t.map(Into::into), ..agent(1, None) });
-    assert_eq!((plain(Some("  fix the build \n")), plain(Some("   ")), plain(None)), (Some("fix the build".into()), None, None));
+    // An agent with none: its name, in the task's place (see `a_sleeping_agents_card_shows_its_name`).
+    assert_eq!(
+        (plain(Some("  fix the build \n")), plain(Some("   ")), plain(None)),
+        (Some("fix the build".into()), Some("a1".into()), Some("a1".into()))
+    );
 }
 
 fn at(path: &str, a: Agent) -> Agent {
@@ -354,8 +358,10 @@ fn a_task_is_not_said_twice() {
     assert_eq!(first(busy(None, Some("/home/u/code/nex"))), "nex");
     assert_eq!(first(busy(None, None)), "claude");
     assert_eq!(row(&rows(vec![busy(None, Some("/home/u/code/nex"))]), 1).task.as_deref(), Some("Fix the login bug"));
-    // Without a task, its name.
-    assert_eq!(first(Agent { task: None, ..busy(None, Some("/home/u/code/nex")) }), "Fix the login bug");
+    // Without a task, its name in the task's place, and where it is first.
+    let idle = Agent { task: None, ..busy(None, Some("/home/u/code/nex")) };
+    assert_eq!(first(idle.clone()), "nex");
+    assert_eq!(row(&rows(vec![idle]), 1).task.as_deref(), Some("Fix the login bug"));
 
     // A pipeline it started says it's from that, not its task.
     let mut run = pipeline(5, Status::Working);
@@ -390,4 +396,31 @@ fn looking_at_an_old_stage_doesnt_move_the_review() {
     let build = Agent { since: secs(20), finished: secs(20), ..stage(3, "build", Status::Done) };
     let r = rows(vec![run("1 in review"), plan, build]);
     assert_eq!((row(&r, 2).badge, row(&r, 3).badge), (Badge::Idle, Badge::InReview));
+}
+
+/// A sleeping agent's card says its name on its middle line, as an awake one's says its
+/// task there: its title is gone, so without this the line was empty.
+#[test]
+fn a_sleeping_agents_card_shows_its_name() {
+    let asleep = Agent {
+        name: "Job Search".into(),
+        task: None,
+        session: Some("Job Search".into()),
+        cwd: Some(PathBuf::from("/home/u/code/self-mastery")),
+        source: Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: "s".into(),
+            pane: None,
+            asleep: true,
+        },
+        ..agent(1, None)
+    };
+    let r = rows(vec![asleep]);
+    assert_eq!(row(&r, 1).task.as_deref(), Some("Job Search"), "the middle line");
+    assert_eq!(row(&r, 1).name, "self-mastery", "and where it is on the first, not its name twice");
+    // Awake with a task: its session on the first line, its task in the middle.
+    let awake = Agent { task: Some("Fix the login bug".into()), name: "Fix the login bug".into(), session: Some("build".into()), ..agent(2, None) };
+    let r = rows(vec![awake]);
+    assert_eq!((row(&r, 2).name.as_str(), row(&r, 2).task.as_deref()), ("build", Some("Fix the login bug")));
 }

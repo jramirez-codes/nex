@@ -26,12 +26,13 @@ pub(super) const NARROW_W: f32 = 520.0;
 pub(super) const TOP_PAD: f32 = 6.0;
 
 /// Between two cards.
-pub(super) const CARD_GAP: f32 = 8.0;
+pub(super) const CARD_GAP: f32 = 10.0;
 
-/// Where a top row's avatar is centred, from the row's top: between its first two lines, so
-/// it lines up with the card's top line whatever is under them (a step bar, links).
+/// Where a top row's avatar is centred, from the row's top: on its middle line, as main's
+/// cards had it, so its top lines up with the card's top line whatever is under them (a step
+/// bar, links).
 fn top_avatar_y(m: &Metrics) -> f32 {
-    if m.narrow { 29.75 } else { 26.0 }
+    if m.narrow { 41.0 } else { 37.0 }
 }
 
 /// The sizes of one layout, wide (desktop) or narrow (phone). See [`Metrics::for_width`].
@@ -69,39 +70,40 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
-    /// The desktop's, from the mockup: 13 pt rows, 32 pt avatars, 30 pt steps, five levels.
+    /// The desktop's, from main's cards: 74 pt agent cards 18 pt in, 40 pt tiles 14 pt in,
+    /// 14 pt bold names, 36 pt steps, five levels.
     pub(super) const WIDE: Metrics = Metrics {
         narrow: false,
-        side: 10.0,
-        pad: 10.0,
-        step: 30.0,
+        side: 18.0,
+        pad: 14.0,
+        step: 36.0,
         cap: 5,
-        avatar: 32.0,
+        avatar: 40.0,
         sub_avatar: 26.0,
-        gap: 11.0,
-        pipeline_h: 80.0,
-        agent_h: 66.0,
+        gap: 13.0,
+        pipeline_h: 84.0,
+        agent_h: 74.0,
         sub_h: 46.0,
-        links_h: 28.0,
-        section_h: 32.0,
-        font1: 13.0,
+        links_h: 30.0,
+        section_h: 34.0,
+        font1: 14.0,
         font2: 13.0,
-        font3: 11.5,
+        font3: 12.0,
         font_section: 11.0,
     };
 
-    /// The phone's: 15 pt rows, 26 pt steps, three levels.
+    /// The phone's: 15 pt rows, 32 pt steps, three levels.
     pub(super) const NARROW: Metrics = Metrics {
         narrow: true,
-        side: 16.0,
-        pad: 8.0,
-        step: 26.0,
+        side: 14.0,
+        pad: 12.0,
+        step: 32.0,
         cap: 3,
-        avatar: 32.0,
+        avatar: 40.0,
         sub_avatar: 26.0,
-        gap: 11.0,
-        pipeline_h: 88.0,
-        agent_h: 74.0,
+        gap: 12.0,
+        pipeline_h: 92.0,
+        agent_h: 82.0,
         sub_h: 54.0,
         links_h: 30.0,
         section_h: 36.0,

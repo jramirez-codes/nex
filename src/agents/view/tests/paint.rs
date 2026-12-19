@@ -127,7 +127,7 @@ fn a_teams_top_row_has_a_chevron_only_when_it_opens() {
     let (hits, _) = paint_row(&r, &at, &m, &RowLook { open: Some(0.0), ..Default::default() }, &Viewing::default());
     let c = hits.chevron.expect("a chevron");
     assert_eq!(c.size(), Vec2::splat(32.0));
-    assert!(c.center().x > at.rect.right() - 20.0 && c.center().x < at.rect.right());
+    assert!(c.center().x >= at.rect.right() - 20.0 && c.center().x < at.rect.right());
     assert!((c.center().y - at.avatar.center().y).abs() < 0.01);
     let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
     assert_eq!(hits.chevron, None);

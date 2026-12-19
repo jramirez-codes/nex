@@ -689,3 +689,47 @@ fn a_cards_border_is_never_cut_by_the_lists_edge() {
         assert!(clip.contains_rect(r.rect), "{:?} cut by {clip:?}", r.rect);
     }
 }
+
+/// The cards drawn with `viewing` on screen, `width` wide: each card border's stroke color.
+fn card_borders(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, viewing: &Viewing) -> Vec<Color32> {
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let mut shapes = Vec::new();
+    for _ in 0..12 {
+        *time += 0.05;
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0))), time: Some(*time), ..Default::default() };
+        shapes = ctx
+            .run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: false, c: &theme, agents, notes: &[], viewing });
+                });
+            })
+            .shapes;
+    }
+    shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius.nw == crate::agents::view::paint::CARD_RADIUS => Some(r.stroke.color),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An agent on screen in the shown tab, or in a pinned pane, has its card ringed in the
+/// accent, the focused pane's most strongly; one not on screen doesn't.
+#[test]
+fn an_agent_on_screen_has_its_card_ringed() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let accent = |c: &Color32| c.r() < c.b() && c.a() > 40;
+    let none = card_borders(&ctx, &mut pane, &list, &mut time, &Viewing::default());
+    assert_eq!(none.iter().filter(|c| accent(c)).count(), 0, "{none:?}");
+    // 1 in the focused pane, 2 beside it in a pinned one.
+    let on = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![2] };
+    let borders = card_borders(&ctx, &mut pane, &list, &mut time, &on);
+    assert_eq!(borders.iter().filter(|c| accent(c)).count(), 2, "{borders:?}");
+    let alphas: Vec<u8> = borders.iter().filter(|c| accent(c)).map(|c| c.a()).collect();
+    assert!(alphas.iter().max() > alphas.iter().min(), "the focused pane's strongest: {alphas:?}");
+}

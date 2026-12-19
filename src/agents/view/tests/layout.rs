@@ -185,9 +185,9 @@ fn avatars_are_sized_by_top_or_member_and_set_in_by_level() {
     assert_eq!(at(2).avatar.left(), m.side + m.pad + 2.0 * m.step);
     assert_eq!(at(3).avatar.left(), m.side + m.pad, "an unlinked member sits at its parent's level");
     assert_eq!((at(1).level, at(2).level), (1, 2));
-    // A top row's between its first two lines; a member's centred on its row, or on the row
-    // without its links.
-    assert!(at(0).avatar.center().y < at(0).rect.center().y && at(0).avatar.top() > at(0).rect.top());
+    // A top row's on its middle line, as on main's cards; a member's centred on its row, or
+    // on the row without its links.
+    assert_eq!(at(0).avatar.center().y, at(0).rect.top() + 37.0);
     assert_eq!(at(1).avatar.center().y, at(1).rect.center().y);
     assert_eq!(at(2).avatar.center().y, at(2).rect.top() + m.sub_h / 2.0);
     assert!(at(2).avatar.center().y < at(2).rect.center().y);

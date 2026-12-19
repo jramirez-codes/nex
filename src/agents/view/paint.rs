@@ -233,7 +233,7 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     let ys = line_ys(row.kind, m.narrow);
     let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
     let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
-    let age = p.layout_no_wrap(age, ui_font(m.font1), c.text_dim);
+    let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
     let age_x = right - age.size().x;
     p.galley(Pos2::new(age_x, r.top() + ys[0] - age.size().y / 2.0), age, c.text_dim);
     let mut name_end = age_x - 8.0;
@@ -321,10 +321,10 @@ fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, St
 /// Where each line's centre is from its row's top (see [`row`]): line 1, 2 and 3.
 fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
     match (kind, narrow) {
-        (RowKind::Pipeline, false) => [17.0, 35.0, 0.0],
-        (RowKind::Pipeline, true) => [20.0, 39.5, 0.0],
-        (RowKind::Agent, false) => [17.0, 35.0, 52.5],
-        (RowKind::Agent, true) => [20.0, 39.5, 57.5],
+        (RowKind::Pipeline, false) => [19.0, 37.5, 0.0],
+        (RowKind::Pipeline, true) => [21.0, 41.0, 0.0],
+        (RowKind::Agent, false) => [19.0, 37.0, 55.0],
+        (RowKind::Agent, true) => [21.0, 41.0, 61.0],
         (RowKind::Sub, false) => [15.0, 32.5, 0.0],
         (RowKind::Sub, true) => [18.0, 37.0, 0.0],
     }
@@ -488,7 +488,7 @@ fn chevron(p: &Painter, at: Pos2, open: f32, color: Color32) {
 /// A pipeline row's step bar and its labels, from the text's left to `right` less its margin.
 fn bars(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, right: f32) {
     let c = f.theme;
-    let top = placed.rect.top() + if m.narrow { 57.0 } else { 51.0 };
+    let top = placed.rect.top() + if m.narrow { 57.0 } else { 53.0 };
     let end = placed.rect.right() - m.pad - 24.0;
     let width = if m.narrow { end - placed.text_x } else { (end - placed.text_x).min(320.0) };
     if width <= 0.0 || row.steps.is_empty() {

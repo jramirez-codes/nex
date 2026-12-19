@@ -233,6 +233,7 @@ impl Rows {
         let in_stage = |a: &Agent| stage_badge(a, &reviewing);
         let steps = if g.is_pipeline() { step_bar(g, &in_stage) } else { Vec::new() };
         let lead = &g.lead;
+        let (name, task) = top_lines(lead);
         self.rows.push(Row {
             agent: Arc::clone(lead),
             kind: if g.is_pipeline() { RowKind::Pipeline } else { RowKind::Agent },
@@ -242,8 +243,8 @@ impl Rows {
             linked: false,
             last: false,
             badge: if g.is_pipeline() { pipeline_badge(g) } else { badge_of(lead.status) },
-            name: lead.label(),
-            task: text::task(lead),
+            name,
+            task,
             meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead, true) },
             steps,
             links: links(lead),
@@ -303,6 +304,23 @@ fn badge_of(status: Status) -> Badge {
         Status::NeedsYou => Badge::NeedsYou,
         Status::Done => Badge::Done,
         Status::Idle => Badge::Idle,
+    }
+}
+
+/// What a team's top row says on its first two lines: its name and its task; an agent with
+/// no task (one asleep, whose title is gone) its name on the second line, as its task is
+/// for one awake, and on the first where it is (its folder, else its kind), so every card
+/// says who it is in the same place, whatever its status.
+fn top_lines(a: &Agent) -> (String, Option<String>) {
+    if a.kind == AgentKind::Pipeline {
+        return (a.name.clone(), text::task(a));
+    }
+    match text::task(a) {
+        Some(task) => (a.label(), Some(task)),
+        None => {
+            let place = text::folder(a).filter(|f| *f != a.name).unwrap_or_else(|| a.kind.process().to_string());
+            (place, Some(a.name.clone()))
+        }
     }
 }
 
