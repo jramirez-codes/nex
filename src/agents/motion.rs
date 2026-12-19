@@ -23,10 +23,11 @@ use crate::ui::glide::{Tween, ease_in_out, ease_out};
 pub const MOVE: f64 = 0.3;
 /// Appearing or going away.
 pub const FADE: f64 = 0.2;
-/// The selection's glass gliding from card to card, as main's highlight moved with its card.
-pub const GLASS_GLIDE: f64 = 0.45;
-/// The selection's glass coming on or going off, as main's highlight border changed color.
-pub const GLASS_FADE: f64 = 0.3;
+/// The selection's glass gliding from card to card (each row's own glass hands over to it
+/// over the same time).
+pub const GLASS_GLIDE: f64 = 0.25;
+/// The selection's glass coming on or going off.
+pub const GLASS_FADE: f64 = 0.18;
 /// A team opening or closing: its chevron turning.
 pub const OPEN: f64 = 0.3;
 

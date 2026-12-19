@@ -1207,7 +1207,7 @@ fn glasses_on(pane: &AgentsPane, k: AgentKey) -> Vec<(Rect, f32)> {
 }
 
 /// Focus moving to another pane's agent glides the glass from the old card to the new one
-/// over main's timing, through the rects between; neither card's own glass pops: the new
+/// in `GLASS_GLIDE`, through the rects between; neither card's own glass pops: the new
 /// card's fades out as the glass arrives, the old card's fades in as it leaves.
 #[test]
 fn a_focus_change_glides_the_glass_to_the_new_card_and_hands_off_without_popping() {
@@ -1247,6 +1247,10 @@ fn a_focus_change_glides_the_glass_to_the_new_card_and_hands_off_without_popping
     assert!(between >= 3, "through the rects between: {tops:?}");
     assert!(tops.windows(2).all(|w| w[1] >= w[0] - 0.01), "steadily: {tops:?}");
     assert_eq!(*tops.last().unwrap(), to.top(), "and onto it");
+    // In the glide's time (frames are 0.05 s apart), and no sooner.
+    let frames = (crate::agents::motion::GLASS_GLIDE / 0.05).round() as usize;
+    let landed = tops.iter().position(|y| *y == to.top()).unwrap();
+    assert!((frames - 1..=frames + 1).contains(&landed), "landed after {landed} frames, not about {frames}: {tops:?}");
     // The hand-off: no own glass jumps.
     for (name, own) in [("the old card's", &own_1), ("the new card's", &own_2)] {
         assert!(own.windows(2).all(|w| (w[1] - w[0]).abs() < 0.3), "{name} own glass pops: {own:?}");
