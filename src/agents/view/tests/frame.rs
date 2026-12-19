@@ -162,17 +162,36 @@ fn the_list_scrolls_under_the_notices() {
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     let notes = [note("devbox", "Update waiting", "devbox switches over when its agents finish")];
     frame_wide_with(&ctx, &mut pane, &list, &mut time, 800.0, &notes);
-    pane.scroll.set(200.0);
-    let shapes = frame_wide_with(&ctx, &mut pane, &list, &mut time, 800.0, &notes);
-    assert!(pane.scroll.pos > 0.0);
     let card = pane.view.drawn_notes[0].1;
-    assert!((1..30).any(|k| row_rect(&pane, k).intersects(card)), "a row is under the notice");
+    // Scrolled so a card's top is the notice's: what's under the notice doesn't hang on fonts.
+    let k = 5;
+    let offset = row_rect(&pane, k).top() - card.top();
+    assert!(offset > 0.0, "the card starts below the notice at rest");
+    pane.scroll.set(offset);
+    let shapes = frame_wide_with(&ctx, &mut pane, &list, &mut time, 800.0, &notes);
+    assert_eq!(pane.scroll.pos, offset);
+    let row = row_rect(&pane, k);
+    assert!((row.top() - card.top()).abs() < 0.5 && row.intersects(card), "{row:?} under {card:?}");
 
-    // What's drawn in the notice's place from the list comes before the notice's own.
-    let texts = texts_at(&shapes);
-    let title = texts.iter().position(|(t, _)| t == "Update waiting").expect("the notice's title");
-    let under = texts.iter().position(|(t, r)| t.starts_with('a') && t[1..].chars().all(|c| c.is_ascii_digit()) && r.intersects(card));
+    // The card under the notice is drawn, and before the notice's own text.
+    let flat = flat_shapes(&shapes);
+    let title = flat.iter().position(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Update waiting")).expect("the notice's title");
+    let under =
+        flat.iter().position(|s| matches!(s, egui::Shape::Rect(r) if (r.rect.min - row.min).length() < 0.5 && (r.rect.max - row.max).length() < 0.5));
     assert!(under.is_some_and(|i| i < title), "{under:?} then {title}");
+}
+
+/// Every shape drawn, nested ones in their place, in the order they paint.
+fn flat_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
+    fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
 }
 
 #[test]
@@ -260,6 +279,94 @@ fn a_swipe_dismisses_a_notice_and_a_short_one_springs_back() {
     assert_eq!(short.view.drawn_notes.len(), 1, "a short swipe leaves it");
     assert!((short.view.drawn_notes[0].1.left() - card.left()).abs() < 0.5, "back at rest");
     assert!(short.requests.is_empty());
+}
+
+/// A drag up or down that starts on a notice is the list's: the notice doesn't move, stays,
+/// and the swipe doesn't hold the list's scrolling.
+#[test]
+fn a_drag_mostly_up_or_down_on_a_notice_is_no_swipe() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..4 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let card = pane.view.drawn_notes[0].1;
+    let start = Pos2::new(card.left() + 30.0, card.top() + 8.0);
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(start)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(start, true)], &none, &down);
+    // Down 60 and across 40 (more than the slop sideways, but less than down).
+    for i in 1..=6 {
+        let at = start + Vec2::new(i as f32 * 40.0 / 6.0, i as f32 * 10.0);
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(at)], &none, &down);
+        assert!((pane.view.drawn_notes[0].1.left() - card.left()).abs() < 0.5, "the notice stays put");
+        assert!(pane.view.swipe.as_ref().is_none_or(|s| s.sideways != Some(true)));
+    }
+    let end = start + Vec2::new(40.0, 60.0);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(end, false)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    assert_eq!(pane.view.drawn_notes.len(), 1, "not dismissed");
+    assert!(pane.view.swipe.is_none());
+}
+
+/// A swipe let go while its notice is fading (it takes no input then) still ends, so it
+/// doesn't keep the list from scrolling.
+#[test]
+fn a_swipe_let_go_while_its_notice_fades_ends() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..10 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let card = pane.view.drawn_notes[0].1;
+    let start = Pos2::new(card.left() + 30.0, card.center().y);
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(start)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(start, true)], &none, &down);
+    let mid = start + Vec2::new(40.0, 0.0);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(mid)], &none, &down);
+    assert!(pane.view.swipe.as_ref().is_some_and(|s| s.sideways == Some(true)), "swiping");
+    // The host comes back mid-swipe: the notice fades, and the finger lifts.
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &[]);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(mid, false)], &none, &[]);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &[]);
+    assert!(pane.view.swipe.is_none());
+}
+
+/// A notice swiped away that comes back saying something else (while still fading) is drawn
+/// at rest, not left where the swipe took it.
+#[test]
+fn a_swiped_notice_back_with_new_text_comes_to_rest() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..10 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let card = pane.view.drawn_notes[0].1;
+    let start = Pos2::new(card.left() + 30.0, card.center().y);
+    let path: Vec<Pos2> = (0..=8).map(|i| start + Vec2::new(card.width() * 0.5 * i as f32 / 8.0, 0.0)).collect();
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(path[0])], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(path[0], true)], &none, &down);
+    for &at in &path[1..] {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(at)], &none, &down);
+    }
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(path[8], false)], &none, &down);
+    assert!(pane.view.flung.contains_key("devbox"), "swiped away");
+    // Mid-fade it says something new: back, and back at rest.
+    let changed = [note("devbox", "Password needed", "devbox \u{00b7} enter it in a terminal")];
+    for _ in 0..20 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &changed);
+    }
+    assert!(!pane.view.flung.contains_key("devbox"));
+    assert_eq!(pane.view.drawn_notes.len(), 1);
+    assert!((pane.view.drawn_notes[0].1.left() - card.left()).abs() < 0.5, "{:?} vs {card:?}", pane.view.drawn_notes[0].1);
 }
 
 #[test]

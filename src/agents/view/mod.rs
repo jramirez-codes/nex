@@ -90,10 +90,11 @@ pub(super) struct ViewState {
     reveal: Option<Reveal>,
     /// The host notices above the list, kept while they fade out.
     notices: Notices,
-    /// A notice being swiped sideways: its key and how far (points) the pointer has taken it.
-    swipe: Option<(String, f32)>,
-    /// Notices swiped away, by key: how far they went, kept while they fade out.
-    flung: HashMap<String, f32>,
+    /// A drag that started on a notice, while the pointer is down.
+    swipe: Option<Swipe>,
+    /// Notices swiped away, by key: how far they went and what they said, kept while they
+    /// fade out (and dropped if one comes back saying something else).
+    flung: HashMap<String, (f32, Notice)>,
     /// How far below the body's top the list's content starts this frame (the notices'
     /// height).
     pub(super) inset: f32,
@@ -312,6 +313,27 @@ impl Motion {
     }
 }
 
+/// How far a drag on a notice goes before its direction decides whether it's a swipe
+/// (sideways) or the list's scroll (up or down), as [`crate::ui::touch_pan::TouchPan`] does.
+const SWIPE_SLOP: f32 = 8.0;
+
+/// A drag that started on a notice.
+struct Swipe {
+    /// The notice's key.
+    key: String,
+    /// How far sideways the pointer has gone since the press (points).
+    dx: f32,
+    /// Once past [`SWIPE_SLOP`]: sideways (a swipe) or not (left to the list).
+    sideways: Option<bool>,
+}
+
+impl Swipe {
+    /// The swipe moving the notice `key` sideways, if this is one.
+    fn of(&self, key: &str) -> Option<f32> {
+        (self.key == key && self.sideways == Some(true)).then_some(self.dx)
+    }
+}
+
 /// What [`AgentsPane::paint`] draws, besides where.
 pub struct PaintArgs<'a> {
     /// The pane's id, for its widgets' ids.
@@ -456,7 +478,7 @@ impl AgentsPane {
     fn scroll_to(&mut self, f: &Frame, body: Rect, laid: &LaidOut, inset: f32) {
         // A finger holding a row to read it doesn't scroll the list as it lets go, nor one
         // swiping a notice away.
-        if self.view.reveal.is_some_and(|r| r.touch) || self.view.swipe.is_some() {
+        if self.view.reveal.is_some_and(|r| r.touch) || self.view.swipe.as_ref().is_some_and(|s| s.sideways == Some(true)) {
             self.scroll.pan.ignore();
         }
         let reveal = if std::mem::take(&mut self.view.reveal_selection) {
@@ -692,24 +714,36 @@ impl AgentsPane {
         let mut looks = Vec::with_capacity(notes.items.len());
         for (n, _, r, presence) in &notes.items {
             let key = &n.key;
+            // Swiped away, then back saying something else: it's at rest again.
+            if self.view.flung.get(key).is_some_and(|(_, was)| was != n) {
+                self.view.flung.remove(key);
+            }
             let mut close = None;
             // A notice still coming or going takes no clicks.
             if *presence >= 1.0 {
                 let body = ui.interact(r.intersect(f.clip), f.id(("notice", key)), Sense::click_and_drag());
                 close = f.interact(notice::close_rect(*r, &notes.style), ("notice-close", key));
                 if body.dragged() {
-                    let dx = body.drag_delta().x;
-                    match &mut self.view.swipe {
-                        Some((k, x)) if k == key => *x += dx,
-                        swipe => *swipe = Some((key.clone(), dx)),
+                    // From the press: the first clear direction decides, so a drag up or down
+                    // that starts on a notice still scrolls the list.
+                    let d = ui.input(|i| i.pointer.interact_pos().zip(i.pointer.press_origin()).map(|(p, o)| p - o)).unwrap_or_default();
+                    let s = self.view.swipe.get_or_insert_with(|| Swipe { key: key.clone(), dx: 0.0, sideways: None });
+                    if s.key == *key {
+                        if s.sideways.is_none() && d.length() > SWIPE_SLOP {
+                            s.sideways = Some(d.x.abs() > d.y.abs());
+                        }
+                        if s.sideways == Some(true) {
+                            s.dx = d.x;
+                        }
                     }
                 }
                 if body.drag_stopped()
-                    && let Some((_, dx)) = self.view.swipe.take_if(|(k, _)| k == key)
+                    && let Some(dx) = self.view.swipe.take_if(|s| s.key == *key).and_then(|s| s.of(key))
                     && dx.abs() > notice::SWIPE_DISMISS * r.width()
                 {
-                    self.view.flung.insert(key.clone(), dx);
+                    self.view.flung.insert(key.clone(), (dx, n.clone()));
                     self.view.notices.dismiss(n, f.time);
+                    ctx.request_repaint();
                 }
                 if close.as_ref().is_some_and(|c| c.clicked()) {
                     self.view.notices.dismiss(n, f.time);
@@ -721,9 +755,8 @@ impl AgentsPane {
                 c.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
             let close_hover = ctx.animate_bool_with_time(f.id(("notice-close-hover", key)), hovered, time(0.12));
-            let (target, secs) = match (&self.view.swipe, self.view.flung.get(key)) {
-                (Some((k, dx)), _) if k == key => (*dx, 0.0),
-                (_, Some(dx)) => (*dx, 0.0),
+            let (target, secs) = match (self.view.swipe.as_ref().and_then(|s| s.of(key)), self.view.flung.get(key)) {
+                (Some(dx), _) | (None, Some(&(dx, _))) => (dx, 0.0),
                 _ => (0.0, time(0.15)),
             };
             let swipe = ctx.animate_value_with_time(f.id(("notice-swipe", key)), target, secs);
@@ -734,7 +767,10 @@ impl AgentsPane {
         }
         // A swiped-away notice is kept only while it's still shown.
         self.view.flung.retain(|k, _| notes.items.iter().any(|(n, ..)| n.key == *k));
-        if self.view.swipe.as_ref().is_some_and(|(k, _)| !notes.items.iter().any(|(n, ..)| n.key == *k)) {
+        // A drag is over once nothing is down, or once its notice is gone, wherever it let go
+        // (a notice fading takes no input, so its own release may never come).
+        let down = ui.input(|i| i.pointer.any_down());
+        if self.view.swipe.as_ref().is_some_and(|s| !down || !notes.items.iter().any(|(n, ..)| n.key == s.key)) {
             self.view.swipe = None;
         }
         let closes = paint_notes(f, painter, notes, &looks);
