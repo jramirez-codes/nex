@@ -16,8 +16,8 @@ pub use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, EXPLORER_PROCESS, PIP
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use crate::ui::tile::PIPELINE_CYCLE;
 pub use crate::ui::tile::{
-    SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_tile, badge_alert, badge_done, check, header_glyph, icon_stack, pipeline_phase, sparkle,
-    tile_ring,
+    SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_avatar, app_tile, badge_alert, badge_done, check, header_glyph, icon_stack, pipeline_phase,
+    sparkle, tile_ring,
 };
 
 /// Codicons (VS Code's icon set), from the embedded Nerd Font so the window chrome looks the
