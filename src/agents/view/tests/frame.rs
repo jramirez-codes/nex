@@ -23,10 +23,10 @@ fn laid(pane: &AgentsPane) -> Arc<LaidOut> {
     Arc::clone(pane.view.laid.as_ref().expect("painted"))
 }
 
-/// Where the row of `k` is on screen (the body starts 6 down).
+/// Where the row of `k` is on screen (the body starts 6 down, and its content below the notices).
 pub(super) fn row_rect(pane: &AgentsPane, k: u64) -> Rect {
     let r = pane.targets.iter().find(|(t, _)| *t == Target::Row(key(k))).expect("a stop").1;
-    r.translate(Vec2::new(0.0, 6.0 - pane.scroll.pos))
+    r.translate(Vec2::new(0.0, 6.0 + pane.view.inset - pane.scroll.pos))
 }
 
 /// A point on the row of `k` clear of its chevron and links.
@@ -59,6 +59,18 @@ fn with_status(mut a: Agent, status: Status) -> Agent {
 
 /// [`frame_with`] in a window `width` wide, returning the shapes drawn.
 fn frame_wide(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, width: f32) -> Vec<egui::epaint::ClippedShape> {
+    frame_wide_with(ctx, pane, agents, time, width, &[])
+}
+
+/// [`frame_wide`], with host `notes` above the cards.
+fn frame_wide_with(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    width: f32,
+    notes: &[crate::ui::notice::Notice],
+) -> Vec<egui::epaint::ClippedShape> {
     *time += 0.05;
     let theme = Theme::from_config(&crate::config::Config::default());
     let input =
@@ -67,7 +79,7 @@ fn frame_wide(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time:
     ctx.run(input, |ctx| {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
-            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes: &[], viewing: &viewing });
+            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, viewing: &viewing });
         });
     })
     .shapes
@@ -99,35 +111,286 @@ fn a_host_notice_fades_out_once_the_host_is_back() {
     assert!(pane.view.notices.update(time, &[], true).is_empty());
 }
 
+/// A notice for the host `key`.
+fn note(key: &str, title: &str, detail: &str) -> crate::ui::notice::Notice {
+    crate::ui::notice::Notice { key: key.into(), title: title.into(), detail: detail.into(), tone: crate::ui::notice::Tone::Warning }
+}
+
+/// Press, move through `path` and release with the pointer, a frame each, then a frame at
+/// rest, showing `notes`.
+fn pointer_path(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, notes: &[crate::ui::notice::Notice], path: &[Pos2]) {
+    let none = Viewing::default();
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let (first, last) = (path[0], *path.last().unwrap());
+    frame_with(ctx, pane, agents, time, vec![egui::Event::PointerMoved(first)], &none, notes);
+    frame_with(ctx, pane, agents, time, vec![button(first, true)], &none, notes);
+    for &at in &path[1..] {
+        frame_with(ctx, pane, agents, time, vec![egui::Event::PointerMoved(at)], &none, notes);
+    }
+    frame_with(ctx, pane, agents, time, vec![button(last, false)], &none, notes);
+    frame_with(ctx, pane, agents, time, vec![], &none, notes);
+}
+
 #[test]
-fn host_notices_push_the_list_down() {
-    use crate::ui::notice::{Notice, Tone};
+fn the_first_card_sits_below_the_notices_at_rest() {
     let ctx = context(false);
     let list = Agents::new(vec![agent(1, None)]);
     let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
     frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &[]);
-    // Where the row is, to click on its top.
-    let old = row_rect(&pane, 1).left_top() + Vec2::new(120.0, 4.0);
-    let down = [Notice { key: "devbox".into(), title: "Not connected".into(), detail: "trying again".into(), tone: Tone::Warning }];
+    let old = row_rect(&pane, 1);
+    let down = [note("devbox", "Not connected", "trying again")];
     for _ in 0..4 {
         frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
     }
-    let click_at = |pane: &mut AgentsPane, time: &mut f64, at: Pos2| {
-        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
-            frame_with(&ctx, pane, &list, time, events, &none, &down);
+    let (_, card, _) = pane.view.drawn_notes[0].clone();
+    assert!(row_rect(&pane, 1).top() >= card.bottom(), "{:?} under {card:?}", row_rect(&pane, 1));
+    assert!(row_rect(&pane, 1).top() > old.top());
+
+    // A click inside the notice, where the row used to be, goes nowhere.
+    let selected = pane.selected;
+    let at = Pos2::new(card.left() + 40.0, card.center().y);
+    assert!(old.contains(Pos2::new(at.x, old.top() + 4.0)));
+    pointer_path(&ctx, &mut pane, &list, &mut time, &down, &[at, at]);
+    assert!(pane.requests.is_empty());
+    assert_eq!(pane.selected, selected);
+}
+
+#[test]
+fn the_list_scrolls_under_the_notices() {
+    let ctx = context(false);
+    let list = Agents::new((1..30).map(|p| agent(p, None)).collect());
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let notes = [note("devbox", "Update waiting", "devbox switches over when its agents finish")];
+    frame_wide_with(&ctx, &mut pane, &list, &mut time, 800.0, &notes);
+    let card = pane.view.drawn_notes[0].1;
+    // Scrolled so a card's top is the notice's: what's under the notice doesn't hang on fonts.
+    let k = 5;
+    let offset = row_rect(&pane, k).top() - card.top();
+    assert!(offset > 0.0, "the card starts below the notice at rest");
+    pane.scroll.set(offset);
+    let shapes = frame_wide_with(&ctx, &mut pane, &list, &mut time, 800.0, &notes);
+    assert_eq!(pane.scroll.pos, offset);
+    let row = row_rect(&pane, k);
+    assert!((row.top() - card.top()).abs() < 0.5 && row.intersects(card), "{row:?} under {card:?}");
+
+    // The card under the notice is drawn, and before the notice's own text.
+    let flat = flat_shapes(&shapes);
+    let title = flat.iter().position(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Update waiting")).expect("the notice's title");
+    let under =
+        flat.iter().position(|s| matches!(s, egui::Shape::Rect(r) if (r.rect.min - row.min).length() < 0.5 && (r.rect.max - row.max).length() < 0.5));
+    assert!(under.is_some_and(|i| i < title), "{under:?} then {title}");
+}
+
+/// Every shape drawn, nested ones in their place, in the order they paint.
+fn flat_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
+    fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            s => out.push(s.clone()),
         }
-    };
-    click_at(&mut pane, &mut time, old);
-    assert!(pane.requests.is_empty(), "the row isn't there any more: the notice is");
-    // It's lower down, past the notice.
-    let mut y = old.y;
-    while pane.requests.is_empty() && y < 400.0 {
-        y += 4.0;
-        click_at(&mut pane, &mut time, Pos2::new(old.x, y));
     }
-    assert_eq!(pane.requests, vec![Request::Focus(key(1))]);
-    assert!(y > old.y + 20.0, "{y}");
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+#[test]
+fn the_close_dismisses_a_notice_and_the_list_glides_up() {
+    use crate::ui::notice::FADE;
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None)]);
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..6 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &[]);
+    }
+    let bare = row_rect(&pane, 1).top();
+    let down = [note("devbox", "Not connected", "trying again")];
+    for _ in 0..10 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let under = row_rect(&pane, 1).top();
+    assert!(under > bare + 20.0, "{under} {bare}");
+    let selected = pane.selected;
+    let close = pane.view.drawn_notes[0].2.center();
+
+    let button = |pressed| egui::Event::PointerButton { pos: close, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(close)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(true)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(false)], &none, &down);
+    // The notice keeps being passed; it fades anyway, and the list glides up as it does.
+    let (mut tops, mut presence) = (vec![], vec![]);
+    let end = time + FADE + 0.2;
+    while time < end {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+        tops.push(row_rect(&pane, 1).top());
+        presence.push(pane.view.notices.update(time, &down, true).first().map(|n| n.1));
+    }
+    assert!(presence.iter().any(|p| p.is_some_and(|p| p > 0.0 && p < 1.0)), "it fades: {presence:?}");
+    assert!(tops.iter().any(|&t| t > bare + 1.0 && t < under - 1.0), "it glides: {tops:?}");
+    assert!(tops.windows(2).all(|w| w[1] <= w[0] + 0.01), "{tops:?}");
+    assert_eq!(*tops.last().unwrap(), bare);
+    assert!(pane.view.drawn_notes.is_empty());
+    assert_eq!(pane.selected, selected);
+    assert!(pane.requests.is_empty());
+}
+
+#[test]
+fn a_dismissed_notice_comes_back_when_it_changes() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None)]);
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    let down = [note("devbox", "Not connected", "trying again")];
+    for _ in 0..4 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let close = pane.view.drawn_notes[0].2.center();
+    pointer_path(&ctx, &mut pane, &list, &mut time, &down, &[close, close]);
+    for _ in 0..4 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    assert!(pane.view.drawn_notes.is_empty(), "dismissed, and stays so");
+
+    let changed = [note("devbox", "Not connected", "no route to host")];
+    for _ in 0..4 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &changed);
+    }
+    assert_eq!(pane.view.drawn_notes.len(), 1);
+}
+
+#[test]
+fn a_swipe_dismisses_a_notice_and_a_short_one_springs_back() {
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let swipe = |share: f32| {
+        let ctx = context(false);
+        let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+        for _ in 0..4 {
+            frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+        }
+        let card = pane.view.drawn_notes[0].1;
+        let start = Pos2::new(card.left() + 30.0, card.center().y);
+        let path: Vec<Pos2> = (0..=8).map(|i| start + Vec2::new(card.width() * share * i as f32 / 8.0, 0.0)).collect();
+        pointer_path(&ctx, &mut pane, &list, &mut time, &down, &path);
+        (pane, card)
+    };
+    let (long, _) = swipe(0.4);
+    assert!(long.view.drawn_notes.is_empty(), "swiped away");
+    let (short, card) = swipe(0.1);
+    assert_eq!(short.view.drawn_notes.len(), 1, "a short swipe leaves it");
+    assert!((short.view.drawn_notes[0].1.left() - card.left()).abs() < 0.5, "back at rest");
+    assert!(short.requests.is_empty());
+}
+
+/// A drag up or down that starts on a notice is the list's: the notice doesn't move, stays,
+/// and the swipe doesn't hold the list's scrolling.
+#[test]
+fn a_drag_mostly_up_or_down_on_a_notice_is_no_swipe() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..4 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let card = pane.view.drawn_notes[0].1;
+    let start = Pos2::new(card.left() + 30.0, card.top() + 8.0);
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(start)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(start, true)], &none, &down);
+    // Down 60 and across 40 (more than the slop sideways, but less than down).
+    for i in 1..=6 {
+        let at = start + Vec2::new(i as f32 * 40.0 / 6.0, i as f32 * 10.0);
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(at)], &none, &down);
+        assert!((pane.view.drawn_notes[0].1.left() - card.left()).abs() < 0.5, "the notice stays put");
+        assert!(pane.view.swipe.as_ref().is_none_or(|s| s.sideways != Some(true)));
+    }
+    let end = start + Vec2::new(40.0, 60.0);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(end, false)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    assert_eq!(pane.view.drawn_notes.len(), 1, "not dismissed");
+    assert!(pane.view.swipe.is_none());
+}
+
+/// A swipe let go while its notice is fading (it takes no input then) still ends, so it
+/// doesn't keep the list from scrolling.
+#[test]
+fn a_swipe_let_go_while_its_notice_fades_ends() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..10 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let card = pane.view.drawn_notes[0].1;
+    let start = Pos2::new(card.left() + 30.0, card.center().y);
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(start)], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(start, true)], &none, &down);
+    let mid = start + Vec2::new(40.0, 0.0);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(mid)], &none, &down);
+    assert!(pane.view.swipe.as_ref().is_some_and(|s| s.sideways == Some(true)), "swiping");
+    // The host comes back mid-swipe: the notice fades, and the finger lifts.
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &[]);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(mid, false)], &none, &[]);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &[]);
+    assert!(pane.view.swipe.is_none());
+}
+
+/// A notice swiped away that comes back saying something else (while still fading) is drawn
+/// at rest, not left where the swipe took it.
+#[test]
+fn a_swiped_notice_back_with_new_text_comes_to_rest() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None)]);
+    let down = [note("devbox", "Not connected", "trying again")];
+    let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());
+    for _ in 0..10 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &down);
+    }
+    let card = pane.view.drawn_notes[0].1;
+    let start = Pos2::new(card.left() + 30.0, card.center().y);
+    let path: Vec<Pos2> = (0..=8).map(|i| start + Vec2::new(card.width() * 0.5 * i as f32 / 8.0, 0.0)).collect();
+    let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(path[0])], &none, &down);
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(path[0], true)], &none, &down);
+    for &at in &path[1..] {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![egui::Event::PointerMoved(at)], &none, &down);
+    }
+    frame_with(&ctx, &mut pane, &list, &mut time, vec![button(path[8], false)], &none, &down);
+    assert!(pane.view.flung.contains_key("devbox"), "swiped away");
+    // Mid-fade it says something new: back, and back at rest.
+    let changed = [note("devbox", "Password needed", "devbox \u{00b7} enter it in a terminal")];
+    for _ in 0..20 {
+        frame_with(&ctx, &mut pane, &list, &mut time, vec![], &none, &changed);
+    }
+    assert!(!pane.view.flung.contains_key("devbox"));
+    assert_eq!(pane.view.drawn_notes.len(), 1);
+    assert!((pane.view.drawn_notes[0].1.left() - card.left()).abs() < 0.5, "{:?} vs {card:?}", pane.view.drawn_notes[0].1);
+}
+
+#[test]
+fn notices_fit_at_every_width() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None)]);
+    let notes = [
+        note("devbox", "Update waiting", "devbox switches over when its agents finish, which may take a while yet"),
+        note("buildbox", "Not connected", "buildbox \u{00b7} trying again"),
+    ];
+    for width in [200.0, 240.0, 320.0, 480.0, 800.0, 1200.0] {
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        for _ in 0..3 {
+            frame_wide_with(&ctx, &mut pane, &list, &mut time, width, &notes);
+        }
+        let drawn = &pane.view.drawn_notes;
+        assert_eq!(drawn.len(), 2, "{width}");
+        let pane_rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(width, 600.0));
+        for (_, card, close) in drawn {
+            assert!(pane_rect.contains_rect(*card), "{width}: {card:?}");
+            assert!(pane_rect.contains_rect(*close) && card.contains_rect(*close), "{width}: {close:?} in {card:?}");
+        }
+        assert!(row_rect(&pane, 1).top() >= drawn.last().unwrap().1.bottom(), "{width}");
+    }
 }
 
 #[test]
@@ -847,23 +1110,38 @@ fn a_sleeping_agents_card_shows_its_whole_title() {
         let texts = drawn_texts(&frame_wide(&ctx, &mut pane, &list, &mut time, width));
         assert!(texts.iter().any(|(t, cut, bold)| t == title && !cut && *bold), "{width}: {texts:?}");
     }
-    // Too long for its line: on two, whole.
+    // Too long for its line: on two, whole. Where it needs about one and a half lines depends
+    // on the system's sans, so it's measured: at every width where the title is clearly more
+    // than one line's room and clearly less than two, it's drawn on two lines, nothing cut.
     let long = "Rework the tracker so remote panes follow their transcripts (build)";
     let mut b = Agent { name: long.trim_end_matches(" (build)").into(), ..a };
     b.session = Some(b.name.clone());
     let list = Agents::new(vec![b]);
-    frame_wide(&ctx, &mut pane, &list, &mut time, 420.0);
-    let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 420.0);
-    let mut rows = None;
-    fn walk(s: &egui::Shape, long: &str, rows: &mut Option<(usize, bool)>) {
+    /// The title's galley: its rows, whether cut, its line's room and its font.
+    fn find(s: &egui::Shape, long: &str, out: &mut Option<(usize, bool, f32, egui::FontId)>) {
         match s {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, long, rows)),
-            egui::Shape::Text(t) if t.galley.text() == long => *rows = Some((t.galley.rows.len(), t.galley.elided)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| find(s, long, out)),
+            egui::Shape::Text(t) if t.galley.text() == long => {
+                let font = t.galley.job.sections[0].format.font_id.clone();
+                *out = Some((t.galley.rows.len(), t.galley.elided, t.galley.job.wrap.max_width, font));
+            }
             _ => {}
         }
     }
-    shapes.iter().for_each(|s| walk(&s.shape, long, &mut rows));
-    assert_eq!(rows, Some((2, false)), "two lines, nothing cut");
+    let mut checked = 0;
+    for width in (300..=900).step_by(20).map(|w| w as f32) {
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let mut got = None;
+        shapes.iter().for_each(|s| find(&s.shape, long, &mut got));
+        let (rows, cut, room, font) = got.unwrap_or_else(|| panic!("{width}: the title isn't drawn"));
+        let one_line = ctx.fonts_mut(|f| f.layout_no_wrap(long.into(), font, Color32::WHITE)).size().x;
+        if one_line > room * 1.15 && one_line < room * 1.7 {
+            assert_eq!((rows, cut), (2, false), "{width}: two lines, nothing cut ({one_line} pt in {room} pt lines)");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no width needed one and a half lines");
 }
 
 /// Each card's rect as drawn: the rects stroked with a card's corners.
@@ -1334,12 +1612,14 @@ fn line_centres(shapes: &[egui::epaint::ClippedShape], pane: &AgentsPane, n: u64
 fn a_narrow_card_and_member_row_are_as_tall_as_their_lines_with_no_gap() {
     use crate::agents::view::layout::Metrics;
     let mut lead = agent(1, None);
-    lead.name = "Job Search".into();
+    // Names short enough for one line at 240 pt in any system sans (a longer one runs onto a
+    // second line, as it should, and that card is three lines tall).
+    lead.name = "Jobs".into();
     lead.cwd = Some(std::path::PathBuf::from("/home/u/code/jobs"));
     let mut member = helper(2, "part-1", None, 2);
     member.cwd = Some(std::path::PathBuf::from("/home/u/code/jobs"));
     let mut idle = agent(3, None);
-    idle.name = "Dog Care Site".into();
+    idle.name = "Dogs".into();
     let list = Agents::new(vec![lead, member, idle]);
     let mut gaps = Vec::new();
     for width in [240.0, 300.0, 700.0] {
