@@ -125,6 +125,7 @@ pub fn animations(ctx: &egui::Context) -> bool {
 
 /// A value that glides toward its target with an ease-out curve (the active-tab pill, the
 /// pane-icon decks, pane focus).
+#[derive(Clone)]
 pub struct Glide {
     from: f32,
     pub to: f32,

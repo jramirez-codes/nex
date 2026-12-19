@@ -2,6 +2,7 @@
 //! swiping between tabs, and zoom. Here, the input state `App` keeps between frames
 //! ([`InputState`]); `press` holds the press and hold timings the touch controls share.
 
+pub(super) mod edit_menu;
 pub(super) mod keyboard;
 pub(super) mod keymap;
 pub(super) mod mouse;
@@ -11,6 +12,7 @@ pub(super) mod zoom;
 
 use egui::Pos2;
 
+use crate::app::input::edit_menu::EditMenu;
 use crate::app::input::mouse::MouseState;
 use crate::app::input::swipe::TabSwipe;
 use crate::app::workspace::pane_drag::PaneDrag;
@@ -39,6 +41,8 @@ pub(in crate::app) struct InputState {
     /// swapped for a recorder in tests.
     pub(in crate::app) open_link: fn(&std::ffi::OsStr),
     pub(in crate::app) search: Option<Search>,
+    /// The floating edit menu over a touch selection, while it shows or fades out.
+    pub(in crate::app) edit_menu: Option<EditMenu>,
 }
 
 impl Default for InputState {
@@ -54,6 +58,7 @@ impl Default for InputState {
             links: LinkFinder::new(),
             open_link: crate::platform::open_uri,
             search: None,
+            edit_menu: None,
         }
     }
 }

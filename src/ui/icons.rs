@@ -75,6 +75,33 @@ pub fn icon_section(p: &Painter, r: Rect, c: Color32, g: SectionGlyph) {
     codicon(p, r, c, g.char());
 }
 
+/// The edit menu's glyphs (codicons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditGlyph {
+    Copy,
+    Paste,
+    SelectAll,
+    Open,
+    Search,
+}
+
+impl EditGlyph {
+    pub fn char(self) -> char {
+        match self {
+            EditGlyph::Copy => '\u{ebcc}',      // copy
+            EditGlyph::Paste => '\u{eac0}',     // clippy (a clipboard)
+            EditGlyph::SelectAll => '\u{ebb1}', // check-all
+            EditGlyph::Open => '\u{eb14}',      // link-external
+            EditGlyph::Search => '\u{ea6d}',    // search
+        }
+    }
+}
+
+/// Edit glyph `g` in icon rect `r`, drawn as the other codicons are.
+pub fn icon_edit(p: &Painter, r: Rect, c: Color32, g: EditGlyph) {
+    codicon(p, r, c, g.char());
+}
+
 pub fn icon_close(p: &Painter, r: Rect, c: Color32) {
     codicon(p, r, c, COD_CLOSE);
 }

@@ -17,6 +17,7 @@ mod agents;
 mod back;
 mod backdrop;
 mod drop;
+mod edit_menu;
 mod explorer_refresh;
 mod explorer_view;
 mod git_diff;

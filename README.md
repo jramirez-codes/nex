@@ -302,8 +302,10 @@ ssh-mic = off        # no mic button in ssh panes
 - **Touch and zoom.** Pinch (touchscreen or touchpad) or Ctrl+wheel zooms a terminal's font or
   an explorer's listing. In an explorer, drag to scroll, long-press to select, and drag the
   selection into another folder, explorer or terminal pane. In a terminal, swipe up or down to
-  scroll (a quick swipe flings on), long-press to select a word and drag to extend it, and tap
-  to focus. The Changes and Agents panes scroll with a finger too. Swipe sideways on any pane
+  scroll (a quick swipe flings on), long-press to select a word and drag to extend it (an
+  edit menu with Copy, Paste, Select All, Open and Search floats over it when the finger
+  lifts), and tap to focus. With a mouse, a smaller edit menu shows over a selection when
+  you finish it, or right-click the selection (`selection-menu = false` turns it off). The Changes and Agents panes scroll with a finger too. Swipe sideways on any pane
   to go to the next or previous tab.
 - **Native-feeling chrome.** Tabs sit in a segmented track with a glass pill on the active
   one, glossy per-app icons and titles that fade out instead of being cut off. Press and hold
@@ -448,8 +450,12 @@ your home server, and nothing else runs on the device.
   `^C`; with Ctrl armed, tap a link to open it in the phone's browser), and feel a light haptic tick on taps, arrows and Ctrl.
 - **Download to the phone.** Long-press a file in Files and pick **Download**; it's
   saved to the phone's Downloads (Android 11 or newer).
-- **Copy and paste in a terminal.** Long-press to select a word (drag on to select more), and
-  tap **Copy** or **Paste** in the callout when your finger lifts.
+- **Copy and paste in a terminal.** Long-press to select a word (drag on to select more).
+  When your finger lifts, a glass edit menu floats over the selection: **Copy**, **Paste**
+  (when the clipboard has text or an image), **Select All** (the screen and its scrollback), **Open** (a
+  web address in the browser, or a path in a Files pane) and **Search** (finds the selection
+  in the scrollback). It follows the selection as it scrolls, and a tap elsewhere, typing or
+  Back puts it away.
 - **Paste a screenshot for Claude Code.** Copy an image (a screenshot, a photo from Photos, an
   image from Chrome) and paste it into a terminal from the keyboard's clipboard suggestion (or
   with `Ctrl+V` on a hardware keyboard): nex sends it to a fresh folder under the host's
@@ -482,7 +488,7 @@ Code. It draws with wgpu on Metal, so it keeps a flat look rather than Liquid Gl
 differs from Android:
 
 - **Copy and paste.** Long-press in a terminal to select, then tap **Copy** or **Paste** in
-  the callout (iOS's keyboard has no clipboard suggestions); `Cmd+V` works on a hardware
+  the edit menu, as on Android (iOS's keyboard has no clipboard suggestions); `Cmd+V` works on a hardware
   keyboard. A copied screenshot or photo pastes as on Android: it's uploaded to the host and
   its path typed.
 - **Download to the phone.** Long-press a file in Files and pick **Download**; it's saved in
@@ -609,6 +615,7 @@ cursor-style = block                         # block | bar | underline
 window-controls = false                      # hide the close / minimize / maximize buttons
 copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
+selection-menu = false                       # no edit menu over a terminal selection
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell
 animations = false                           # turn off pane and tab animations
