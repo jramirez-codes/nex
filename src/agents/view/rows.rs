@@ -312,7 +312,7 @@ fn stage_badge(a: &Agent, reviewing: &HashSet<AgentKey>) -> Badge {
 }
 
 /// The stages of pipeline `g` in review: as many as its run says ([`text::in_review`]), the
-/// ones finished the shortest while. A stage finishes its turn as it reports its work, and
+/// ones finished the shortest while ([`Agent::finished`], which being looked at leaves be). A stage finishes its turn as it reports its work, and
 /// the run takes the reports first come, first served, so the latest are the ones still
 /// waiting; a plan that finished long ago, or a builder whose work was merged, isn't. One
 /// that finished is Idle, or Done while no one has looked at it (and a stage with no pane
@@ -328,7 +328,7 @@ fn in_review(g: &Group) -> HashSet<AgentKey> {
         .filter(|m| m.depth == 1 && !m.agent.team.sub && matches!(m.agent.status, Status::Idle | Status::Done))
         .map(|m| &*m.agent)
         .collect();
-    idle.sort_by(|a, b| b.since.cmp(&a.since).then(a.pane.cmp(&b.pane)));
+    idle.sort_by(|a, b| b.finished.cmp(&a.finished).then(a.pane.cmp(&b.pane)));
     idle.into_iter().take(n).map(|a| a.pane).collect()
 }
 
@@ -379,7 +379,8 @@ fn agent_meta(a: &Agent, top: bool) -> Vec<Meta> {
 /// The header's counts over the listed agents that aren't pipelines, each by its own status
 /// (`review` is how many stages the runs say are in review).
 fn header_counts(agents: &[Arc<Agent>], review: usize) -> Vec<(Badge, String)> {
-    let listed = || agents.iter().filter(|a| a.kind != AgentKind::Pipeline);
+    // As the tracker counts (the tab badge): no pipelines, and a sub-agent is its agent's work.
+    let listed = || agents.iter().filter(|a| a.kind != AgentKind::Pipeline && !a.team.sub);
     let needs = listed().filter(|a| a.status == Status::NeedsYou).count();
     let working = listed().filter(|a| a.status == Status::Working).count();
     [

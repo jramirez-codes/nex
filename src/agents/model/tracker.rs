@@ -93,6 +93,8 @@ pub struct Tracker {
     /// the last change.
     pipelines: HashMap<AgentKey, Status>,
     since: HashMap<AgentKey, (Status, Instant)>,
+    /// When each stopped working (see [`Agent::finished`]).
+    finished: HashMap<AgentKey, Instant>,
     /// The pane being looked at (the shown tab's focused pane, window focused).
     seen: Option<PaneId>,
     /// Agents that became done or started needing you since their pane was last looked at.
@@ -107,6 +109,7 @@ impl Tracker {
     /// (and its generation) as it is.
     pub fn update(&mut self, probes: Vec<Probe>, now: Instant) {
         let mut since = HashMap::with_capacity(probes.len());
+        let mut finished = HashMap::with_capacity(probes.len());
         let mut unseen = HashSet::new();
         let mut agents: Vec<Agent> = probes
             .into_iter()
@@ -132,6 +135,13 @@ impl Tracker {
                     _ => now,
                 };
                 since.insert(p.pane, (status, at));
+                // Still stopped (Done, then Idle once seen): when it stopped, not when it was seen.
+                let stopped = |s: Option<Status>| matches!(s, Some(Status::Idle | Status::Done));
+                let done_at = match self.finished.get(&p.pane) {
+                    Some(&t) if stopped(Some(status)) && stopped(was) => t,
+                    _ => at,
+                };
+                finished.insert(p.pane, done_at);
                 Agent {
                     pane: p.pane,
                     tab: p.tab,
@@ -143,6 +153,7 @@ impl Tracker {
                     cwd: p.cwd.clone(),
                     status,
                     since: at,
+                    finished: done_at,
                     source: p.source.clone(),
                     team: p.team.clone(),
                 }
@@ -150,6 +161,7 @@ impl Tracker {
             .collect();
         agents.sort_by_key(order);
         self.since = since;
+        self.finished = finished;
         self.unseen = unseen;
         let same = agents.len() == self.agents.len() && agents.iter().zip(self.agents.iter()).all(|(new, old)| *new == **old);
         if !same {

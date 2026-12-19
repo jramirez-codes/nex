@@ -143,6 +143,7 @@ mod tests {
             cwd: None,
             status,
             since: Instant::now(),
+            finished: Instant::now(),
             source: Source::Local,
             team: Team::default(),
         })

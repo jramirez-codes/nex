@@ -45,6 +45,7 @@ fn agent(pane: u64, parent: Option<u64>) -> Agent {
         cwd: None,
         status: Status::Idle,
         since: Instant::now(),
+        finished: Instant::now(),
         source: Source::Local,
         team: Team { parent: parent.map(key), role: None, started: pane, sub: false },
     }

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::view::layout::{Metrics, Placed};
-use crate::agents::view::paint::{BLUE, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, row, run_phase, step_bar};
+use crate::agents::view::paint::{BLUE, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, label_rooms, row, run_phase, step_bar};
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, RunLink, StepGroup};
 use crate::ui::theme::ACCENT;
 use egui::Shape;
@@ -272,4 +272,18 @@ fn a_pipelines_tile_moves_while_its_run_works() {
         r.badge = badge;
         assert_eq!(run_phase(&r, true, 0.3), None, "{badge:?}: still");
     }
+}
+
+/// On a phone-width bar with 1 plan, 6 build and 1 merge stage, each step's label stops
+/// short of the next one's: "Plan ✓" can't run over "Build 3 of 6 in".
+#[test]
+fn step_labels_stop_before_the_next_step() {
+    let bar = Rect::from_min_size(Pos2::new(70.0, 0.0), Vec2::new(260.0, 4.0));
+    let groups: Vec<Rect> = step_bar(bar, &[1, 6, 1]).into_iter().map(|(g, _)| g).collect();
+    let rooms = label_rooms(&groups, 340.0);
+    for i in 0..2 {
+        assert!(groups[i].left() + rooms[i] < groups[i + 1].left(), "label {i} runs into the next: {rooms:?}");
+    }
+    assert!(rooms[0] < 35.0, "the plan's group is narrower than its label: {}", rooms[0]);
+    assert_eq!(groups[2].left() + rooms[2], 340.0, "the last one runs to the row's right");
 }

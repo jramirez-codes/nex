@@ -355,7 +355,9 @@ fn bars(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, right: 
     let bar = Rect::from_min_size(Pos2::new(placed.text_x, top), Vec2::new(width, 4.0));
     let stages: Vec<usize> = row.steps.iter().map(|g| g.stages.len()).collect();
     let font = ui_font(11.0);
-    for (g, (grp, segs)) in row.steps.iter().zip(step_bar(bar, &stages)) {
+    let groups = step_bar(bar, &stages);
+    let rooms = label_rooms(&groups.iter().map(|(g, _)| *g).collect::<Vec<_>>(), right);
+    for ((g, (grp, segs)), room) in row.steps.iter().zip(groups).zip(rooms) {
         for (badge, seg) in g.stages.iter().zip(segs) {
             let color = match badge {
                 Badge::Done | Badge::Idle => white_alpha(153),
@@ -368,9 +370,24 @@ fn bars(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, right: 
         let mut pieces =
             vec![if g.current { Piece::new(name, paint::bold(11.0), c.text_bright, 0.0) } else { Piece::new(name, font.clone(), c.text_dim, 0.0) }];
         pieces.extend(rest.map(|t| Piece::new(t, font.clone(), c.text, 0.0)));
-        let room = (right - grp.left()).max(0.0);
         line(f, p, Pos2::new(grp.left(), grp.bottom() + 4.0 + 6.5), &pieces, room, None);
     }
+}
+
+/// The room each step's label has under its group of the bar (`groups`, left to right): up
+/// to the next group less a gap, so a step with a small share of the bar (one plan stage
+/// beside six builders, on a phone) fades out before the next label rather than over it;
+/// the last one up to `right`.
+pub(super) fn label_rooms(groups: &[Rect], right: f32) -> Vec<f32> {
+    const LABEL_GAP: f32 = 6.0;
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let end = groups.get(i + 1).map_or(right, |next| next.left() - LABEL_GAP);
+            (end - g.left()).max(0.0)
+        })
+        .collect()
 }
 
 /// A step's label: its name (with a check once done), and, for the current step with more

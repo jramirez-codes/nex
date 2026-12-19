@@ -422,12 +422,16 @@ fn an_agent_that_stops_working_unseen_is_done_until_its_pane_is_looked_at() {
     t.mark_seen(None, later);
     t.update(vec![claude(1, "idle", at)], later);
     assert_eq!(status_of(&t, key(1)), Status::Idle, "and stays idle");
+    // Being looked at moved when it's been idle since, not when it finished.
+    assert_eq!(t.agents()[0].finished, at, "it finished when it went done");
 
-    // Working again, then done again.
+    // Working again, then done again: it finished anew.
+    let again = later + Duration::from_secs(5);
     t.update(vec![claude(1, "busy", at)], later);
     assert_eq!(status_of(&t, key(1)), Status::Working);
-    t.update(vec![claude(1, "idle", at)], later);
+    t.update(vec![claude(1, "idle", at)], again);
     assert_eq!(status_of(&t, key(1)), Status::Done);
+    assert_eq!(t.agents()[0].finished, again);
 }
 
 #[test]

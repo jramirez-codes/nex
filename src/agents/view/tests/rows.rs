@@ -83,7 +83,7 @@ fn badges_follow_status_and_a_stage_in_review_is_purple() {
             run(title),
             stage(2, "build", Status::Idle),
             stage(3, "build", Status::Working),
-            Agent { since: early, ..stage(4, "merge", Status::Done) },
+            Agent { finished: early, ..stage(4, "merge", Status::Done) },
         ]
     };
     let r = rows(list("2 building · 1 in review"));
@@ -212,7 +212,7 @@ fn a_pipelines_step_bar_counts_what_is_in() {
     assert!(row(&r, 3).steps.is_empty(), "only the pipeline's row");
     // In review counts as in; every step done: no current one.
     let early = std::time::Instant::now();
-    let r = rows(vec![run("1 in review"), stage(2, "plan", Status::Idle), Agent { since: early, ..stage(3, "build", Status::Done) }]);
+    let r = rows(vec![run("1 in review"), stage(2, "plan", Status::Idle), Agent { finished: early, ..stage(3, "build", Status::Done) }]);
     let steps = &row(&r, 1).steps;
     assert_eq!(steps[0].stages, [Badge::InReview]);
     assert!(steps.iter().all(|s| s.done && !s.current));
@@ -303,7 +303,7 @@ fn a_member_no_pane_shows_says_nothing_of_it() {
 #[test]
 fn only_as_many_stages_as_the_run_says_are_in_review() {
     let then = std::time::Instant::now();
-    let idle_at = |pane, role: &str, secs| Agent { since: then + std::time::Duration::from_secs(secs), ..stage(pane, role, Status::Idle) };
+    let idle_at = |pane, role: &str, secs| Agent { finished: then + std::time::Duration::from_secs(secs), ..stage(pane, role, Status::Idle) };
     let agents = vec![
         run("1 building · 1 in review"),
         idle_at(2, "plan", 0),
@@ -327,7 +327,7 @@ fn only_as_many_stages_as_the_run_says_are_in_review() {
 #[test]
 fn a_stage_in_review_can_be_one_that_finished_unseen() {
     let then = std::time::Instant::now();
-    let at = |pane, role: &str, status, secs| Agent { since: then + std::time::Duration::from_secs(secs), ..stage(pane, role, status) };
+    let at = |pane, role: &str, status, secs| Agent { finished: then + std::time::Duration::from_secs(secs), ..stage(pane, role, status) };
     let agents =
         vec![run("1 building · 1 in review"), at(2, "plan", Status::Idle, 0), at(3, "build", Status::Done, 20), stage(4, "build", Status::Working)];
     let r = rows(agents);
@@ -368,4 +368,26 @@ fn a_task_is_not_said_twice() {
     helper.team.parent = Some(key(1));
     let r = rows(vec![agent(1, None), helper]);
     assert_eq!(row(&r, 2).name, "claude");
+}
+
+/// The header counts an agent working with its sub-agents once, as the tab badge does.
+#[test]
+fn the_header_doesnt_count_sub_agents() {
+    let lead = Agent { status: Status::Working, ..agent(1, None) };
+    let subs = (2..5).map(|p| Agent { status: Status::Working, ..sub(p, Some("Explore"), p) });
+    let r = rows(std::iter::once(lead).chain(subs).collect());
+    assert_eq!(r.counts, [(Badge::Working, "1 working".to_string())]);
+}
+
+/// Looking at an old stage's pane (Done turning Idle) doesn't make it the latest to finish:
+/// the stage really in review keeps the purple.
+#[test]
+fn looking_at_an_old_stage_doesnt_move_the_review() {
+    let then = std::time::Instant::now();
+    let secs = |s| then + std::time::Duration::from_secs(s);
+    // The plan finished first but was looked at just now; the builder finished later, unseen.
+    let plan = Agent { since: secs(100), finished: secs(0), ..stage(2, "plan", Status::Idle) };
+    let build = Agent { since: secs(20), finished: secs(20), ..stage(3, "build", Status::Done) };
+    let r = rows(vec![run("1 in review"), plan, build]);
+    assert_eq!((row(&r, 2).badge, row(&r, 3).badge), (Badge::Idle, Badge::InReview));
 }

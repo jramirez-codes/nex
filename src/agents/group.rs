@@ -365,6 +365,7 @@ mod tests {
             cwd: None,
             status,
             since: Instant::now(),
+            finished: Instant::now(),
             source: Source::Local,
             team: Team { parent: parent.map(key), role: None, started, sub: false },
         }

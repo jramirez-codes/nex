@@ -145,6 +145,10 @@ pub struct Agent {
     pub status: Status,
     /// Since when it has been in `status`.
     pub since: Instant,
+    /// When it last stopped working (finished its turn), else `since`. Unlike `since`, being
+    /// looked at (Done turning Idle) doesn't move it: what a pipeline's stages are ranked by
+    /// for which are still in review.
+    pub finished: Instant,
     pub source: Source,
     pub team: Team,
 }
