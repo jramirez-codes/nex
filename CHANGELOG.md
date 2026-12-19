@@ -19,6 +19,21 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- The Agents pane is redesigned as one continuous list, in the style of a macOS sidebar.
+  Pipelines come first, every pipeline run whoever started it, and a run never moves between
+  sections as it goes; then the other agents in Needs you, Working, Idle and Done. Every row
+  has the same Mail-like shape: the agent's icon (round; a pipeline's stays a rounded
+  square) with its status as a small badge on the corner, its name and age, its task (orange
+  when it needs you), and its kind, folder or `⎇ worktree` and tab. A pipeline's row says
+  where it came from (`from <agent>`, or `from a shell`) and shows its run as one segmented
+  bar, a segment per stage grouped under its steps (`Plan ✓  Build 1 of 3 in  Merge`). An
+  agent that started pipelines lists them under its row as small links; following one (a
+  click, or Enter on it) moves the selection to that pipeline and flashes it. Teams still
+  open with Space or the chevron, their members hanging off the tree's connectors in compact
+  rows. The header counts what needs you, what's working and what's in review. On a phone (or
+  a pane narrower than 520 points) the sections are iOS-style inset groups. The status pills,
+  "Viewing" pill, capsule strip and `Build-01` tags are gone.
+
 - Android: build the APK with `nex-android/build-apk.sh` (`--release`, `--install`) instead of
   `cargo apk build`/`cargo apk run`. The app's activity is now a small Java class,
   `NexActivity`, which the script adds to the APK after cargo-apk builds it. A plain

@@ -88,14 +88,15 @@ src/
 │   ├── mod.rs            the pane's state and keys
 │   ├── model.rs          which panes are agents and what they're doing (Tracker)
 │   ├── local.rs          the agent CLIs (nex-host's `clis`) as they run in this machine's panes
-│   ├── motion.rs         cards moving between sections
+│   ├── group.rs          teams, and the pane's board: pipelines in a section of their own
+│   ├── motion.rs         rows gliding and fading, teams opening, a followed link's flash
 │   ├── notify.rs         the Agents tab's badge, and when to send a system notification
 │   └── view/             drawing and the mouse: mod.rs (state, the frame, orchestration),
-│                         text.rs (what cards say), card.rs (what a card shows, worked out
-│                         once per change of the list), layout.rs (where things go), paint.rs
-│                         (leaf painters), viewing.rs (the "Viewing" mark), reveal.rs
-│                         (press and hold to scroll cut-off lines), tests/ (one file per
-│                         view file, shared fixtures in tests/mod.rs)
+│                         rows.rs (what each row shows, worked out once per change of the
+│                         list), text.rs (the rows' words), layout.rs (where things go, the
+│                         tree connectors), paint.rs (leaf painters), viewing.rs (what's on
+│                         screen), reveal.rs (press and hold to scroll cut-off lines), tests/
+│                         (one file per view file, shared fixtures in tests/mod.rs)
 ├── remote/           ssh: nex's own connections, uploads, mic sharing (+ audio capture),
 │                     installing and watching nex-host; ssh/ is nex's own ssh client (russh):
 │                     host keys, the one-time password and device key, reconnecting (wake.rs,

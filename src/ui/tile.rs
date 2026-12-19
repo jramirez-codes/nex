@@ -1,5 +1,6 @@
-//! Glossy per-process app tiles (tab icons and the pane-icon deck) and their round avatar twin (the Agents pane), the glyphs drawn on them and
-//! in pane headers, and their progress rings and corner badges.
+//! Glossy per-process app tiles (tab icons and the pane-icon deck) and their round twin (the
+//! Agents pane's avatars), the glyphs drawn on them and in pane headers, and their progress
+//! rings and corner badges.
 
 use egui::epaint::{PathShape, Shadow};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
