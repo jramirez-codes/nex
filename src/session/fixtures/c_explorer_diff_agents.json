@@ -1,0 +1,39 @@
+{
+  "active": 0,
+  "explorer": {
+    "focused": 1,
+    "root": {
+      "a": {
+        "cwd": "/home/user",
+        "kind": "explorer"
+      },
+      "axis": "horizontal",
+      "b": {
+        "a": {
+          "cwd": "/work",
+          "font_size": 12.0,
+          "kind": "diff"
+        },
+        "axis": "vertical",
+        "b": {
+          "kind": "agents"
+        },
+        "ratio": 0.7
+      },
+      "ratio": 0.25
+    },
+    "zoomed": false
+  },
+  "explorer_active": true,
+  "tabs": [
+    {
+      "focused": 0,
+      "root": {
+        "cwd": "/work",
+        "kind": "terminal"
+      },
+      "zoomed": false
+    }
+  ],
+  "version": 1
+}

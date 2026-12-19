@@ -1,0 +1,61 @@
+{
+  "active": 0,
+  "explorer": null,
+  "explorer_active": false,
+  "tabs": [
+    {
+      "focused": 3,
+      "root": {
+        "a": {
+          "a": {
+            "command": [
+              "npm",
+              "run",
+              "dev"
+            ],
+            "cwd": "/my projects/ünï côdé/日本語",
+            "kind": "terminal"
+          },
+          "axis": "vertical",
+          "b": {
+            "command": [
+              "echo",
+              "a b",
+              "it's",
+              "say \"hi\"",
+              "é"
+            ],
+            "cwd": "/quote\"s/and\\slashes",
+            "kind": "terminal",
+            "pin": 1,
+            "sticky": true
+          },
+          "ratio": 0.5
+        },
+        "axis": "horizontal",
+        "b": {
+          "a": {
+            "cwd": "/x",
+            "kind": "explorer"
+          },
+          "axis": "vertical",
+          "b": {
+            "a": {
+              "kind": "diff"
+            },
+            "axis": "horizontal",
+            "b": {
+              "cwd": "/agents",
+              "kind": "agents"
+            },
+            "ratio": 0.5
+          },
+          "ratio": 0.5
+        },
+        "ratio": 0.5
+      },
+      "zoomed": false
+    }
+  ],
+  "version": 1
+}
