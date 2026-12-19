@@ -39,8 +39,9 @@ src/
 │   ├── launch.rs         one-shot state from the command line for the first panes
 │   ├── links.rs          opening a `nex://` link the platform hands over: connect, then show
 │   │                     the agent (`platform::opened_links`)
-│   ├── input/            keyboard, keymap (shortcut tables per OS), mouse, zoom, and the
-│   │                     press/hold timings the touch controls share (press.rs)
+│   ├── input/            keyboard, keymap (shortcut tables per OS), mouse, zoom, the
+│   │                     press/hold timings the touch controls share (press.rs), and the
+│   │                     edit menu over a touch selection (edit_menu.rs)
 │   ├── chrome/           title bar and tab strip, mobile sidebar, window edges and drops
 │   ├── workspace/        tabs, splits, opening and closing panes, the pane store (panes.rs),
 │   │                     the binary split tree + directional focus (layout.rs),
@@ -109,7 +110,8 @@ src/
 ├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices;
 │                     for the panes that draw their own content: scroll.rs (ScrollView: wheel,
 │                     finger, fling, scrollbar), nav.rs (NavKey), sheet.rs (glass dialogs),
-│                     PaneFrame and Segmented in widgets.rs, fling.rs (`ui::Fling`)
+│                     PaneFrame and Segmented in widgets.rs, fling.rs (`ui::Fling`);
+│                     edit_menu.rs (the glass edit menu over terminal text on a touch screen)
 └── platform/         everything OS-specific, behind one API (see platform/mod.rs)
     ├── mod.rs            the shared types and the per-OS switch
     ├── unix.rs           POSIX pieces shared by Linux and macOS
