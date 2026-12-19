@@ -11,13 +11,11 @@ All notable changes to nex are documented here. The format follows
 - Phones (and touch screens): when a finger lifts after selecting terminal text, a Liquid
   Glass edit menu floats just above the selection (below it at the top of the pane), as
   iOS's edit menu does: **Copy** (puts it on the clipboard), **Paste** (when the clipboard
-  has text), **Select All** (the screen and its scrollback; the menu stays up for Copy),
+  has text or an image), **Select All** (the screen and its scrollback; the menu stays up for Copy),
   **Open** (for a web address, in the browser, or a path, in a Files pane) and **Search**
   (finds it in the scrollback), at most four at a time. It follows the selection as it
   scrolls, hides while a finger is down, and goes away on a tap elsewhere, typing or Back. It
   replaces the dark Copy | Paste callout over terminals; mouse selections are unchanged.
-
-### Added
 
 - `accent` in the config sets the highlight color (`accent = #6ca8ff`, the default): the
   Agents pane's selection glass, Viewing and Tab N, and the accented chrome elsewhere (the
