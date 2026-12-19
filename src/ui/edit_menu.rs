@@ -65,6 +65,35 @@ pub struct MenuShown {
     pub alpha: f32,
 }
 
+/// The buttons' height in [`MenuStyle::Mouse`].
+pub const MOUSE_HEIGHT: f32 = 30.0;
+
+/// How big the menu is drawn: for a finger, or for a mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MenuStyle {
+    #[default]
+    Touch,
+    Mouse,
+}
+
+/// A style's measures.
+struct Metrics {
+    height: f32,
+    pad_x: f32,
+    icon: f32,
+    font: f32,
+    hover: bool,
+}
+
+impl MenuStyle {
+    fn metrics(self) -> Metrics {
+        match self {
+            MenuStyle::Touch => Metrics { height: HEIGHT, pad_x: PAD_X, icon: ICON, font: FONT, hover: false },
+            MenuStyle::Mouse => Metrics { height: MOUSE_HEIGHT, pad_x: 10.0, icon: 14.0, font: 13.0, hover: true },
+        }
+    }
+}
+
 /// A button's room left and right of its contents.
 const PAD_X: f32 = 14.0;
 /// The icon's side, and the space between it and the label.
@@ -133,21 +162,37 @@ struct State {
 }
 
 /// Each button's width for `items`, and whether they had to drop their labels to fit `bounds`.
-fn layout(ctx: &egui::Context, items: &[MenuItem], bounds: Rect) -> (Vec<f32>, bool) {
+fn layout(ctx: &egui::Context, items: &[MenuItem], bounds: Rect, m: &Metrics) -> (Vec<f32>, bool) {
     let widths: Vec<f32> = items
         .iter()
         .map(|it| {
-            let label = ctx.fonts_mut(|f| f.layout_no_wrap(it.label().to_owned(), bold(FONT), Color32::WHITE).size().x);
-            2.0 * PAD_X + ICON + ICON_GAP + label
+            let label = ctx.fonts_mut(|f| f.layout_no_wrap(it.label().to_owned(), bold(m.font), Color32::WHITE).size().x);
+            2.0 * m.pad_x + m.icon + ICON_GAP + label
         })
         .collect();
-    if widths.iter().sum::<f32>() > bounds.width() - 2.0 * GAP { (vec![HEIGHT; items.len()], true) } else { (widths, false) }
+    if widths.iter().sum::<f32>() > bounds.width() - 2.0 * GAP { (vec![m.height; items.len()], true) } else { (widths, false) }
 }
 
 /// Show the menu `id` with `items` for the selection at `target`, kept inside `bounds` and
 /// off `avoid`. While `visible` is false it fades out (or stays hidden) where it last was and
 /// takes no taps. Draws on the foreground layer, over everything.
 pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid: Option<Rect>, items: &[MenuItem], visible: bool) -> MenuShown {
+    edit_menu_styled(ctx, id, target, bounds, avoid, items, visible, MenuStyle::Touch)
+}
+
+/// [`edit_menu`] drawn at `style`'s size.
+#[allow(clippy::too_many_arguments)]
+pub fn edit_menu_styled(
+    ctx: &egui::Context,
+    id: Id,
+    target: Rect,
+    bounds: Rect,
+    avoid: Option<Rect>,
+    items: &[MenuItem],
+    visible: bool,
+    style: MenuStyle,
+) -> MenuShown {
+    let m = style.metrics();
     let mut st: State = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
         let mut alpha = Glide::new(FADE);
         alpha.snap(ctx, 0.0);
@@ -158,10 +203,10 @@ pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid:
     let was = st.alpha.value(ctx, st.alpha.to);
     if visible {
         st.items = items.iter().copied().take(MAX_ITEMS).collect();
-        let (widths, icons_only) = layout(ctx, &st.items, bounds);
+        let (widths, icons_only) = layout(ctx, &st.items, bounds, &m);
         st.icons_only = icons_only;
         st.widths = widths.clone();
-        let size = Vec2::new(widths.iter().sum::<f32>().max(HEIGHT), HEIGHT);
+        let size = Vec2::new(widths.iter().sum::<f32>().max(m.height), m.height);
         let to = place(size, target, bounds, avoid);
         if st.rect.is_none() || (was <= 0.0 && st.alpha.to <= 0.0) {
             st.x.snap(ctx, to.left());
@@ -179,8 +224,8 @@ pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid:
     let widths = st.widths.clone();
     let size = placed.size();
     let drawn = placed.translate(Vec2::new(0.0, RISE * (1.0 - alpha)));
-    let radius = (HEIGHT / 2.0) as u8;
-    let font = bold(FONT);
+    let radius = (m.height / 2.0) as u8;
+    let font = bold(m.font);
     let icons_only = st.icons_only;
     let list = st.items.clone();
     let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(drawn.min).interactable(visible).show(ctx, |ui| {
@@ -195,15 +240,17 @@ pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid:
             let resp = ui.interact(cell, id.with(i), Sense::click());
             if resp.is_pointer_button_down_on() {
                 p.rect_filled(cell, radius, white_alpha(30));
+            } else if m.hover && resp.hovered() {
+                p.rect_filled(cell, radius, white_alpha(18));
             }
             if i > 0 {
                 p.vline(cell.left(), cell.y_range().shrink(12.0), Stroke::new(1.0_f32, white_alpha(40)));
             }
             let white = Color32::WHITE;
             if icons_only {
-                paint_icon(&p, *item, Rect::from_center_size(cell.center(), Vec2::splat(ICON)), white);
+                paint_icon(&p, *item, Rect::from_center_size(cell.center(), Vec2::splat(m.icon)), white);
             } else {
-                let icon = Rect::from_min_size(Pos2::new(cell.left() + PAD_X, cell.center().y - ICON / 2.0), Vec2::splat(ICON));
+                let icon = Rect::from_min_size(Pos2::new(cell.left() + m.pad_x, cell.center().y - m.icon / 2.0), Vec2::splat(m.icon));
                 paint_icon(&p, *item, icon, white);
                 p.text(Pos2::new(icon.right() + ICON_GAP, cell.center().y), Align2::LEFT_CENTER, item.label(), font.clone(), white);
             }
@@ -416,6 +463,48 @@ mod tests {
         frame(&ctx, t + 0.05, &ITEMS, false, vec![egui::Event::PointerMoved(at), press(at, true)]);
         let shown = frame(&ctx, t + 0.1, &ITEMS, false, vec![press(at, false)]);
         assert!(!matches!(shown.outcome, MenuOutcome::Tapped(_)), "{shown:?}");
+    }
+
+    #[test]
+    fn mouse_style_is_smaller() {
+        let mut heights = Vec::new();
+        for style in [MenuStyle::Touch, MenuStyle::Mouse] {
+            let ctx = plain_ctx();
+            let mut shown = None;
+            for i in 0..12 {
+                let input = egui::RawInput { screen_rect: Some(BOUNDS), time: Some(1.0 + i as f64 * 0.05), ..Default::default() };
+                let _ = ctx.run(input, |ctx| {
+                    shown = Some(edit_menu_styled(ctx, Id::new("menu"), target_at(170.0, 400.0), BOUNDS, None, &ITEMS, true, style));
+                });
+            }
+            heights.push(shown.and_then(|s| s.rect).expect("shown").height());
+        }
+        assert!(heights[1] <= MOUSE_HEIGHT + 1.0 && heights[1] < heights[0], "{heights:?}");
+    }
+
+    #[test]
+    fn a_click_takes_no_focus() {
+        let ctx = plain_ctx();
+        let styled = |ctx: &egui::Context, time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(BOUNDS), time: Some(time), events, ..Default::default() };
+            let mut out = None;
+            let _ = ctx.run(input, |ctx| {
+                out = Some(edit_menu_styled(ctx, Id::new("menu"), target_at(170.0, 400.0), BOUNDS, None, &ITEMS, true, MenuStyle::Mouse));
+            });
+            out.expect("ran")
+        };
+        let mut t = 1.0;
+        let mut shown = styled(&ctx, t, vec![]);
+        for _ in 0..10 {
+            t += 0.05;
+            shown = styled(&ctx, t, vec![]);
+        }
+        let rect = shown.rect.expect("shown");
+        let at = Pos2::new(rect.left() + 10.0, rect.center().y);
+        styled(&ctx, t + 0.05, vec![egui::Event::PointerMoved(at), press(at, true)]);
+        let shown = styled(&ctx, t + 0.1, vec![press(at, false)]);
+        assert_eq!(shown.outcome, MenuOutcome::Tapped(ITEMS[0]));
+        assert!(ctx.memory(|m| m.focused()).is_none());
     }
 
     #[test]
