@@ -44,14 +44,27 @@ pub struct EventProxy {
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
-        let wakeup = matches!(event, Event::Wakeup);
+        let visible = self.visible.load(Ordering::Relaxed);
+        // Bells, replies the program waits on and exit are handled promptly even when hidden;
+        // plain output isn't repainted for at all, and a title only shows in the tab strip, so
+        // a quarter second late is fine (Claude Code retitles several times a second, which
+        // N background agents would turn into a window that never stops repainting).
+        let repaint = match &event {
+            Event::Wakeup => visible.then_some(Duration::ZERO),
+            Event::Title(_) | Event::ResetTitle | Event::MouseCursorDirty | Event::CursorBlinkingChange => {
+                Some(if visible { Duration::ZERO } else { HIDDEN_TITLE_REPAINT })
+            }
+            _ => Some(Duration::ZERO),
+        };
         let _ = self.tx.send(event);
-        // Everything but plain output (titles, bells, replies the program waits on, exit)
-        // is handled promptly even when hidden.
-        if (!wakeup || self.visible.load(Ordering::Relaxed))
+        if let Some(delay) = repaint
             && let Some(ctx) = self.ctx.get()
         {
-            ctx.request_repaint();
+            if delay.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(delay);
+            }
         }
     }
 }
@@ -77,9 +90,12 @@ impl Dimensions for GridSize {
 /// How long a restored command waits for its shell to be ready before it's typed anyway.
 const PENDING_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How soon a hidden pane's new title is drawn: it shows in the tab strip, but a quarter
+/// second late is fine.
+const HIDDEN_TITLE_REPAINT: Duration = Duration::from_millis(250);
+
 /// How long a frame that sent keys to a shell waits for their echo, so it is drawn in that
 /// same frame instead of the next one (see [`Terminal::await_echo`]).
-#[allow(dead_code)] // STUB(run K part 1): remove once keyboard.rs uses it.
 pub const ECHO_WAIT: Duration = Duration::from_millis(3);
 
 pub struct Terminal {
@@ -208,54 +224,59 @@ impl Terminal {
         self.frame.take().map(|(_, shapes)| shapes).unwrap_or_default()
     }
 
+    /// Act on one event from the PTY thread.
+    fn handle_event(&mut self, ctx: &egui::Context, cfg: &Config, event: Event) {
+        if matches!(event, Event::Wakeup) {
+            self.generation += 1;
+            self.last_output = Instant::now();
+        }
+        match event {
+            Event::Title(title) => {
+                self.refresh_process_info_for_title();
+                self.osc_title_owner.clone_from(&self.process);
+                if self.in_remote_session()
+                    && let Some(dir) = osc7::title_dir(&title)
+                {
+                    self.title_dir = Some((self.foreground_pid(), dir.to_string()));
+                }
+                self.osc_title = Some(title);
+                self.rebuild_title();
+            }
+            Event::ResetTitle => {
+                self.osc_title = None;
+                self.rebuild_title();
+            }
+            Event::ClipboardStore(_, text) => ctx.copy_text(text),
+            Event::ClipboardLoad(..) => {} // Reading the clipboard via OSC 52 is not allowed.
+            Event::ColorRequest(index, format) => {
+                let color = {
+                    let term = self.term.lock();
+                    term.colors()[index]
+                };
+                let rgb = color.unwrap_or_else(|| {
+                    let c = render::default_indexed_color(index, cfg);
+                    Rgb { r: c.r(), g: c.g(), b: c.b() }
+                });
+                self.write(format(rgb).into_bytes());
+            }
+            Event::PtyWrite(text) => self.write(text.into_bytes()),
+            Event::TextAreaSizeRequest(format) => {
+                let text = format(window_size(self.size, self.cell_px));
+                self.write(text.into_bytes());
+            }
+            Event::Bell => {
+                self.bell_at = Some(Instant::now());
+                self.attention = true;
+            }
+            Event::ChildExit(_) | Event::Exit => self.exited = true,
+            Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::Wakeup => {}
+        }
+    }
+
     /// Drain events produced by the PTY thread since the last frame.
     pub fn process_events(&mut self, ctx: &egui::Context, cfg: &Config) {
         while let Ok(event) = self.events.try_recv() {
-            if matches!(event, Event::Wakeup) {
-                self.generation += 1;
-                self.last_output = Instant::now();
-            }
-            match event {
-                Event::Title(title) => {
-                    self.refresh_process_info_for_title();
-                    self.osc_title_owner.clone_from(&self.process);
-                    if self.in_remote_session()
-                        && let Some(dir) = osc7::title_dir(&title)
-                    {
-                        self.title_dir = Some((self.foreground_pid(), dir.to_string()));
-                    }
-                    self.osc_title = Some(title);
-                    self.rebuild_title();
-                }
-                Event::ResetTitle => {
-                    self.osc_title = None;
-                    self.rebuild_title();
-                }
-                Event::ClipboardStore(_, text) => ctx.copy_text(text),
-                Event::ClipboardLoad(..) => {} // Reading the clipboard via OSC 52 is not allowed.
-                Event::ColorRequest(index, format) => {
-                    let color = {
-                        let term = self.term.lock();
-                        term.colors()[index]
-                    };
-                    let rgb = color.unwrap_or_else(|| {
-                        let c = render::default_indexed_color(index, cfg);
-                        Rgb { r: c.r(), g: c.g(), b: c.b() }
-                    });
-                    self.write(format(rgb).into_bytes());
-                }
-                Event::PtyWrite(text) => self.write(text.into_bytes()),
-                Event::TextAreaSizeRequest(format) => {
-                    let text = format(window_size(self.size, self.cell_px));
-                    self.write(text.into_bytes());
-                }
-                Event::Bell => {
-                    self.bell_at = Some(Instant::now());
-                    self.attention = true;
-                }
-                Event::ChildExit(_) | Event::Exit => self.exited = true,
-                Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::Wakeup => {}
-            }
+            self.handle_event(ctx, cfg, event);
         }
         if self.alert.take() {
             self.attention = true;
@@ -287,12 +308,22 @@ impl Terminal {
     /// (its echo) and handle it as [`Terminal::process_events`] does, so the frame that sent
     /// a key also draws what it typed. Returns whether output arrived. Returns at once when
     /// nothing was typed.
-    #[allow(dead_code)] // STUB(run K part 1): remove once keyboard.rs uses it.
     pub fn await_echo(&mut self, ctx: &egui::Context, cfg: &Config, timeout: Duration) -> bool {
-        // Stub: run K part 1 implements this.
-        let _ = (ctx, cfg, timeout);
-        self.awaiting_echo = false;
-        false
+        if !std::mem::take(&mut self.awaiting_echo) {
+            return false;
+        }
+        // The PTY thread sends `Wakeup` after it has parsed new output into the grid, so once
+        // one is here the echo is drawable.
+        let deadline = Instant::now() + timeout;
+        let mut woke = false;
+        while !woke {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+            let Ok(event) = self.events.recv_timeout(left) else { break };
+            woke = matches!(event, Event::Wakeup);
+            self.handle_event(ctx, cfg, event);
+        }
+        self.process_events(ctx, cfg);
+        woke
     }
 
     /// The scrollback offset of the screen last drawn for this pane (see
@@ -440,6 +471,9 @@ fn term_config(cfg: &Config) -> term::Config {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
     use super::compose_title;
 
     #[test]
@@ -563,5 +597,125 @@ mod tests {
         assert_eq!(t.remote_cwd().as_deref(), Some("~/src/nex"));
         drop(t);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A terminal running `argv` that has started and whose first output is drained.
+    #[cfg(target_os = "linux")]
+    fn started(argv: &[&str]) -> (super::Terminal, egui::Context, crate::config::Config) {
+        let cfg = crate::config::Config::default();
+        let ctx = egui::Context::default();
+        let size = crate::terminal::GridSize { cols: 80, lines: 24 };
+        let argv = argv.iter().map(|a| (*a).to_string()).collect();
+        let mut t = super::Terminal::spawn(1, &cfg, Some(argv), None, size, (8, 16), &ctx).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        t.process_events(&ctx, &cfg);
+        (t, ctx, cfg)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_typed_keys_echo_is_handled_in_the_same_frame() {
+        use std::time::{Duration, Instant};
+
+        let (mut t, ctx, cfg) = started(&["/bin/cat"]);
+        let before = t.generation;
+        t.input(b"a".to_vec());
+        assert!(t.await_echo(&ctx, &cfg, Duration::from_millis(500)), "no echo for the key");
+        assert!(t.generation > before);
+        assert!(t.term.lock().grid().display_iter().any(|cell| cell.c == 'a'), "the echo isn't in the grid");
+        // Nothing typed since: no waiting.
+        let start = Instant::now();
+        assert!(!t.await_echo(&ctx, &cfg, Duration::from_millis(500)));
+        assert!(start.elapsed() < Duration::from_millis(5), "an idle frame waited {:?}", start.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn await_echo_waits_no_longer_than_its_timeout() {
+        use std::time::{Duration, Instant};
+
+        let (mut t, ctx, cfg) = started(&["/bin/sh", "-c", "stty -echo; sleep 30"]);
+        t.input(b"a".to_vec());
+        let start = Instant::now();
+        assert!(!t.await_echo(&ctx, &cfg, Duration::from_millis(20)));
+        assert!(start.elapsed() < Duration::from_millis(200), "waited {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn hidden_panes_titles_dont_repaint_at_once() {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+
+        use super::{Event, EventListener, EventProxy};
+
+        /// The delay of the repaint `event` asks for, if it asks for one.
+        fn repaint_for(event: Event, visible: bool) -> Option<Duration> {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let ctx = egui::Context::default();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let log = seen.clone();
+            ctx.set_request_repaint_callback(move |info| log.lock().unwrap().push(info.delay));
+            let proxy = EventProxy { tx, ctx: Arc::new(OnceLock::from(ctx)), visible: Arc::new(AtomicBool::new(visible)) };
+            proxy.send_event(event);
+            let seen = seen.lock().unwrap();
+            seen.first().copied()
+        }
+
+        let title = || Event::Title("x".into());
+        let hidden = repaint_for(title(), false).expect("a hidden pane's title is drawn eventually");
+        assert!(hidden >= Duration::from_millis(200), "{hidden:?}");
+        assert_eq!(repaint_for(Event::Bell, false), Some(Duration::ZERO));
+        assert_eq!(repaint_for(Event::Wakeup, false), None);
+        assert_eq!(repaint_for(title(), true), Some(Duration::ZERO));
+    }
+
+    /// How long a keystroke takes to reach a frame, before and after `await_echo`.
+    ///
+    /// The echo's arrival time `e` is measured for real (`input` to the `Wakeup`). Before,
+    /// the echo is only seen by a later frame: frames start every 16.7 ms (the 60 Hz pacer),
+    /// the key is sent at an offset `o` (varied evenly over the keystrokes) into one, so the
+    /// frames after it start at `16.7 - o`, `33.3 - o`..., and the first starting after `e`
+    /// draws the echo. After, the frame waits up to `ECHO_WAIT` for it: `e` if that is in
+    /// time, else the same frame as before (having waited for nothing).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "a measurement, not a test"]
+    fn measure_keystroke_to_frame_latency() {
+        use std::time::Instant;
+
+        use super::ECHO_WAIT;
+
+        let (mut t, ctx, cfg) = started(&["/bin/cat"]);
+        let frame = 1000.0 / 60.0;
+        let (mut before, mut after, mut in_time) = (Vec::new(), Vec::new(), 0);
+        let keys = 200;
+        for n in 0..keys {
+            std::thread::sleep(Duration::from_millis(5));
+            t.process_events(&ctx, &cfg);
+            let offset = frame * f64::from(n) / f64::from(keys);
+            let sent = Instant::now();
+            t.input(b"x".to_vec());
+            let got = t.await_echo(&ctx, &cfg, Duration::from_millis(100));
+            assert!(got, "no echo");
+            let echo = sent.elapsed().as_secs_f64() * 1000.0;
+            let mut next = frame - offset;
+            while next < echo {
+                next += frame;
+            }
+            before.push(next);
+            if echo <= ECHO_WAIT.as_secs_f64() * 1000.0 {
+                in_time += 1;
+                after.push(echo);
+            } else {
+                after.push(ECHO_WAIT.as_secs_f64() * 1000.0 + next);
+            }
+        }
+        let stats = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.total_cmp(b));
+            format!("median {:.2} ms, p95 {:.2} ms, max {:.2} ms", v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1])
+        };
+        eprintln!("keystroke -> frame, before: {}", stats(&mut before));
+        eprintln!("keystroke -> frame, after:  {}", stats(&mut after));
+        eprintln!("echo within {ECHO_WAIT:?}: {in_time} of {keys} keystrokes");
     }
 }
