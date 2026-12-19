@@ -85,7 +85,7 @@ fn frame_with(
     let _ = ctx.run(input, |ctx| {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
-            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, shown_tab: None, viewing });
+            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, viewing });
         });
     });
 }

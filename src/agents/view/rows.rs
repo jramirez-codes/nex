@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::text;
-use crate::agents::group::{Board, Group, Origin, SECTIONS, board, step_of};
+use crate::agents::group::{Board, Group, Origin, board, step_of};
 use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status};
 
 /// How a row's status shows: the badge on its avatar, its segment in a pipeline's step bar,
@@ -31,20 +31,6 @@ pub enum Badge {
     Queued,
     /// Grey.
     Idle,
-}
-
-impl Badge {
-    /// What it says where a word is wanted (a hover, a row with no age yet).
-    pub fn label(self) -> &'static str {
-        match self {
-            Badge::Working => "Working",
-            Badge::NeedsYou => "Needs you",
-            Badge::InReview => "In review",
-            Badge::Done => "Done",
-            Badge::Queued => "Queued",
-            Badge::Idle => "Idle",
-        }
-    }
 }
 
 /// A section of the list: Pipelines first, then the standalone agents by status.
@@ -295,11 +281,13 @@ impl Rows {
     }
 
     /// The row of the agent with key `key`.
+    #[cfg(test)]
     pub(super) fn find(&self, key: AgentKey) -> Option<usize> {
         self.index.get(&key).copied()
     }
 
     /// The team row `row` is in.
+    #[cfg(test)]
     pub(super) fn team_of(&self, row: usize) -> &TeamSpan {
         &self.teams[self.rows[row].team]
     }

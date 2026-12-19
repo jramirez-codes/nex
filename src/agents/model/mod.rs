@@ -160,11 +160,6 @@ impl Agent {
         matches!(self.source, Source::Remote { asleep: true, .. })
     }
 
-    /// Whether its app tile moves: a pipeline's does while it's running.
-    pub fn tile_animates(&self) -> bool {
-        tile_animates(self.kind, self.status)
-    }
-
     /// Where its app tile's motion is at `time` (seconds), or `None` when the tile is still
     /// (see [`tile_phase`]).
     pub fn tile_phase(&self, animate: bool, time: f64) -> Option<f32> {

@@ -40,8 +40,6 @@ mod tests;
 mod text;
 mod viewing;
 
-pub use rows::Badge;
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -279,8 +277,6 @@ pub struct PaintArgs<'a> {
     pub agents: &'a Agents,
     /// One notice per ssh host that can't be watched, shown above the list.
     pub notes: &'a [Notice],
-    /// The terminal tab on screen (`None` for the Agents / Files tab).
-    pub shown_tab: Option<usize>,
     /// Which agents are on screen: their `Tab N` is in the accent color.
     pub viewing: &'a Viewing,
 }
@@ -313,7 +309,7 @@ impl AgentsPane {
     /// Draw the pane into `rect` (below the pane header, edge to edge of the card), showing
     /// what `args` says (see [`PaintArgs`]).
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: PaintArgs) {
-        let PaintArgs { pane, focused, c, agents, notes, shown_tab: _, viewing } = args;
+        let PaintArgs { pane, focused, c, agents, notes, viewing } = args;
         let ctx = ui.ctx().clone();
         let f = Frame {
             base: PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused },

@@ -171,6 +171,7 @@ impl Group {
         self.lead.pane
     }
 
+    #[cfg(test)]
     pub fn is_team(&self) -> bool {
         !self.members.is_empty()
     }
@@ -183,12 +184,6 @@ impl Group {
     /// The helpers the lead started itself (what the collapsed card's capsules show).
     pub fn direct(&self) -> impl Iterator<Item = &Member> {
         self.members.iter().filter(|m| m.depth == 1)
-    }
-
-    /// Member `i`'s own helpers: the members right after it, deeper down.
-    pub fn under(&self, i: usize) -> impl Iterator<Item = &Member> {
-        let depth = self.members[i].depth;
-        self.members[i + 1..].iter().take_while(move |m| m.depth > depth).filter(move |m| m.depth == depth + 1)
     }
 
     /// Each member's place in the open card's tree, in `members`' order. A sub-agent hangs

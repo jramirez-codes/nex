@@ -3,7 +3,7 @@
 use super::*;
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::paint::{BLUE, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, row, step_bar};
-use crate::agents::view::rows::{Meta, Row, RowKind, RunLink, StepGroup};
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, RunLink, StepGroup};
 use crate::ui::theme::ACCENT;
 use egui::Shape;
 

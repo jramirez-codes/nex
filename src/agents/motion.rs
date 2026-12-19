@@ -67,6 +67,7 @@ impl<K, D> Item<K, D> {
     }
 
     /// Where it is headed.
+    #[cfg(test)]
     pub fn target_y(&self) -> f32 {
         self.y.target()
     }

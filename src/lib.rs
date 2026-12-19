@@ -5,9 +5,6 @@
 //! `ios_main`. See ARCHITECTURE.md for the map of
 //! the modules below.
 
-// SKELETON-ALLOW: the Agents pane redesign's parts are built in parallel; the lead removes
-// this once they're merged.
-#![allow(dead_code, unused_imports)]
 mod agents;
 mod app;
 mod cli;

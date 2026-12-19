@@ -12,12 +12,8 @@ use crate::render::FONT_ICONS;
 use super::file_icons::paint_glyph_ink;
 
 pub use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, EXPLORER_PROCESS, PIPELINE_PROCESS, title_mark};
-// Only tests read it through this path.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use crate::ui::tile::PIPELINE_CYCLE;
 pub use crate::ui::tile::{
-    SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_avatar, app_tile, badge_alert, badge_done, check, header_glyph, icon_stack, pipeline_phase,
-    sparkle, tile_ring,
+    SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_avatar, app_tile, check, header_glyph, icon_stack, pipeline_phase, sparkle,
 };
 
 /// Codicons (VS Code's icon set), from the embedded Nerd Font so the window chrome looks the
@@ -150,29 +146,6 @@ pub fn icon_grid(p: &Painter, r: Rect, c: Color32) {
     for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
         let min = r.min + Vec2::new(x * (cell + gap), y * (cell + gap));
         p.rect_stroke(Rect::from_min_size(min, Vec2::splat(cell)), 1.5, Stroke::new(1.2_f32, c), StrokeKind::Inside);
-    }
-}
-
-/// An eye (an agent being viewed): an almond outline around its pupil, a filled one when
-/// `on`, a ring when not.
-pub fn icon_eye(p: &Painter, r: Rect, c: Color32, on: bool) {
-    let ctr = r.center();
-    let w = r.width() / 2.0;
-    let h = r.height() * 0.36;
-    const N: usize = 10;
-    // Two arcs meeting at the corners: the upper lid left to right, the lower one back.
-    let lid = |t: f32, sign: f32| {
-        let x = -w + 2.0 * w * t;
-        ctr + Vec2::new(x, sign * h * (1.0 - (x / w).powi(2)))
-    };
-    let mut pts: Vec<Pos2> = (0..=N).map(|i| lid(i as f32 / N as f32, -1.0)).collect();
-    pts.extend((1..N).map(|i| lid(1.0 - i as f32 / N as f32, 1.0)));
-    p.add(Shape::closed_line(pts, Stroke::new(1.3_f32, c)));
-    let pupil = h * 0.62;
-    if on {
-        p.circle_filled(ctr, pupil, c);
-    } else {
-        p.circle_stroke(ctr, pupil - 0.4, Stroke::new(1.2_f32, c));
     }
 }
 
