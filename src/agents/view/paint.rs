@@ -6,14 +6,16 @@
 //! state, and the colors behind them. The view's root decides what goes where and in what
 //! order; these only paint.
 
+use std::collections::HashSet;
+
 use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use egui_glass::Material;
 
-use crate::agents::model::{AgentKind, Status, elapsed, tile_phase};
+use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::reveal;
-use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Section, StepGroup};
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::render::FONT_REGULAR;
 use crate::ui::glide::Lerp;
@@ -29,6 +31,7 @@ pub(super) const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x0a);
 pub(super) const GREEN: Color32 = Color32::from_rgb(0x30, 0xd1, 0x58);
 pub(super) const PURPLE: Color32 = Color32::from_rgb(0xbf, 0x5a, 0xf2);
 pub(super) const BLUE: Color32 = Color32::from_rgb(0x64, 0xd2, 0xff);
+pub(super) const RED: Color32 = Color32::from_rgb(0xff, 0x45, 0x3a);
 
 /// A badge's color: its dot's, its step segment's, its link dot's, its header count's.
 pub(super) fn badge_color(b: Badge) -> Color32 {
@@ -37,6 +40,7 @@ pub(super) fn badge_color(b: Badge) -> Color32 {
         Badge::NeedsYou => ORANGE,
         Badge::InReview => PURPLE,
         Badge::Done => BLUE,
+        Badge::Failed => RED,
         Badge::Queued | Badge::Idle => Color32::from_rgba_unmultiplied(235, 235, 245, 102),
     }
 }
@@ -246,7 +250,10 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
         hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
         right -= 22.0;
     }
-    let ys = line_ys(row.kind, m.narrow);
+    // A top agent row with nothing for line 2 is shorter ([`layout::row_height`]): its
+    // name, then its meta line.
+    let short = row.kind == RowKind::Agent && r.height() < m.agent_h - 0.5;
+    let ys = if short { short_ys(m.narrow) } else { line_ys(row.kind, m.narrow) };
     let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
     let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
     let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
@@ -292,10 +299,17 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
             hits.worktree = worktree_hit(wt, &rects);
             bars(f, p, placed, row, m, right);
         }
+        RowKind::Agent if short => {
+            // Nothing for line 2: its name, then its meta line.
+            draw(&[name()], 0, room1);
+            let mut l2 = Vec::new();
+            let wt = push_meta(f, row, &mut l2, m.font3, 0.0);
+            let rects = draw(&l2, 1, room);
+            hits.worktree = worktree_hit(wt, &rects);
+        }
         RowKind::Agent => {
-            // A top row with no task (asleep, or idle at a bare prompt) says its name on line
-            // 2 as well; a title too long for line 1 runs on into line 2 instead, whole.
-            let wraps = row.parent.is_none() && row.agent.task.is_none() && look.held.is_none();
+            // A title too long for line 1 with nothing for line 2 runs on into line 2, whole.
+            let wraps = row.parent.is_none() && row.task.is_none() && look.held.is_none();
             let one = p.layout_no_wrap(row.name.clone(), paint::bold(m.font1), c.text_bright);
             if wraps && one.size().x > room1 {
                 wrapped_title(p, at(0), &row.name, paint::bold(m.font1), c.text_bright, room1, ys[1] - ys[0]);
@@ -335,6 +349,28 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
 fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, String)> {
     let (i, path) = wt?;
     rects.get(i).filter(|r| r.width() > 0.0).map(|r| (*r, path))
+}
+
+/// Where a short top agent row's two lines' centres are from its top: its name, its meta.
+fn short_ys(narrow: bool) -> [f32; 3] {
+    if narrow { [22.0, 43.0, 0.0] } else { [20.0, 39.0, 0.0] }
+}
+
+/// How much of a top row's width its name can't have: its age, a team's chevron, the
+/// Viewing pill, the space between. A title wider than the rest runs on into line 2.
+const TITLE_RESERVE: f32 = 172.0;
+
+/// The top agent rows of `rows` with nothing for line 2 whose title is too long for line 1
+/// at `width` (so it runs on into line 2 and the row is full height).
+pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32) -> HashSet<AgentKey> {
+    let m = Metrics::for_width(width);
+    let room = width - 2.0 * m.side - 2.0 * m.pad - m.avatar - m.gap - TITLE_RESERVE;
+    rows.rows
+        .iter()
+        .filter(|r| r.kind == RowKind::Agent && r.task.is_none())
+        .filter(|r| p.layout_no_wrap(r.name.clone(), paint::bold(m.font1), Color32::WHITE).size().x > room)
+        .map(Row::key)
+        .collect()
 }
 
 /// Where each line's centre is from its row's top (see [`row`]): line 1, 2 and 3.
@@ -403,6 +439,12 @@ fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
             p.circle_stroke(at, 2.8, Stroke::new(1.4_f32, white_alpha(128)));
         }
         Badge::Done => icons::check(p, at, 1.2, Stroke::new(1.5_f32, color), 1.0),
+        Badge::Failed => {
+            let d = 2.6;
+            let stroke = Stroke::new(1.6_f32, color);
+            p.line_segment([at + Vec2::new(-d, -d), at + Vec2::new(d, d)], stroke);
+            p.line_segment([at + Vec2::new(-d, d), at + Vec2::new(d, -d)], stroke);
+        }
     }
 }
 
@@ -613,7 +655,7 @@ pub(super) fn step_bar(r: Rect, stages: &[usize]) -> Vec<(Rect, Vec<Rect>)> {
 /// `offset` (content to screen): the connector icon in each slot, a plain line where one
 /// only runs on, on the pixel grid so the pieces of one line stack into a single column.
 pub(super) fn branch_lines(p: &Painter, slots: &[(Rect, bool)], offset: Vec2) {
-    let color = white_alpha(46);
+    let color = BRANCH_INK;
     for &(r, last) in slots {
         let r = r.translate(offset);
         if r.width() <= 0.0 {
@@ -623,6 +665,9 @@ pub(super) fn branch_lines(p: &Painter, slots: &[(Rect, bool)], offset: Vec2) {
         }
     }
 }
+
+/// The connectors' color: plain on a card's glass as on its surface, at every level.
+pub(super) const BRANCH_INK: Color32 = Color32::from_rgba_premultiplied(120, 120, 120, 120);
 
 /// The hosts that can't be watched, a quiet card each above the cards, fading in and out
 /// (`notices` holds each with its presence). Returns the height they took, which eases with

@@ -84,7 +84,9 @@ pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: 
     let r = Rect::from_center_size(r.center(), Vec2::splat(r.width().min(r.height())));
 
     let fg = if is_light(base) { Color32::from_rgb(0x1c, 0x1c, 0x1e) } else { Color32::WHITE };
-    if let Some(mark) = mark {
+    // An agent whose title has no mark (asleep, or not titled yet) shows its CLI's mark at
+    // rest: Claude's ✳, not the letter C.
+    if let Some(mark) = mark.filter(|m| !m.trim().is_empty()).or_else(|| resting_mark(process)) {
         p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, mark, bold(r.height() * 0.58), fg);
         return;
     }
@@ -109,6 +111,12 @@ pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: 
             p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, initial(process), bold(r.height() * 0.58), fg);
         }
     }
+}
+
+/// The mark an agent CLI's title shows at rest, standing in as its glyph when its title has
+/// none.
+fn resting_mark(process: &str) -> Option<&'static str> {
+    (process == "claude").then_some(nex_host::clis::claude::IDLE_MARK)
 }
 
 /// How round a tile `r`'s corners are: a quarter of its side, as an iOS app icon's.

@@ -46,7 +46,8 @@ fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
                     last,
                     badge: Badge::Idle,
                     name: format!("a{pane}"),
-                    task: None,
+                    // Something for line 2, so a top agent row is full height.
+                    task: Some(format!("task {pane}")),
                     meta: Vec::new(),
                     steps: Vec::new(),
                 });
@@ -120,9 +121,9 @@ fn texts(v: &[&str]) -> Vec<String> {
 fn a_row_is_as_tall_as_its_kind() {
     let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true), TOP]])]);
     for m in [Metrics::WIDE, Metrics::NARROW] {
-        assert_eq!(row_height(&rows.rows[0], &m), m.pipeline_h);
-        assert_eq!(row_height(&rows.rows[1], &m), m.sub_h);
-        assert_eq!(row_height(&rows.rows[2], &m), m.agent_h);
+        assert_eq!(row_height(&rows.rows[0], &m, false), m.pipeline_h);
+        assert_eq!(row_height(&rows.rows[1], &m, false), m.sub_h);
+        assert_eq!(row_height(&rows.rows[2], &m, true), m.agent_h);
     }
 }
 
@@ -355,4 +356,23 @@ fn a_closed_team_has_no_connectors_and_a_lone_row_neither() {
     assert!(l.slots.is_empty(), "the open team has no members");
     assert!(!layout(&rows, WIDE_W, &HashSet::from([team_key(&rows, 0)])).slots.is_empty());
     assert!(branch_slots(&[], &rows, &Metrics::WIDE).is_empty());
+}
+
+/// A top agent row with nothing for line 2 is shorter, its avatar centred on its name and
+/// meta lines; one whose title runs on into line 2 is full height.
+#[test]
+fn a_top_row_with_nothing_for_line_2_is_shorter() {
+    let mut rows = rows_of(vec![(Section::Status(Status::Idle), vec![vec![TOP], vec![TOP]])]);
+    for r in &mut rows.rows {
+        r.task = None;
+    }
+    let long = HashSet::from([rows.rows[1].key()]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = crate::agents::view::layout::layout_titled(&rows, width, &HashSet::new(), &long);
+        let m = l.metrics;
+        assert_eq!(l.rows[0].rect.height(), m.agent_short_h);
+        assert!(m.agent_short_h < m.agent_h);
+        assert_eq!(l.rows[0].avatar.center().y, l.rows[0].rect.center().y);
+        assert_eq!(l.rows[1].rect.height(), m.agent_h, "its title runs on into line 2");
+    }
 }

@@ -31,6 +31,8 @@ pub enum Badge {
     Queued,
     /// Grey.
     Idle,
+    /// A red cross: a pipeline's run that finished with work not approved.
+    Failed,
 }
 
 /// A section of the list: Pipelines first, then the standalone agents by status.
@@ -232,7 +234,7 @@ impl Rows {
             let stage = g.is_pipeline() && m.depth == 1 && !a.team.sub;
             let badge = match board.runs.get(&a.pane) {
                 // A run nested under the agent that started it: how the run stands.
-                Some(run) => badge_of(*run),
+                Some(run) => run_badge(a, *run),
                 None if stage => in_stage(a),
                 None => badge_of(a.status),
             };
@@ -241,6 +243,7 @@ impl Rows {
             } else {
                 text::session_name(a)
             };
+            let (name, task) = distinct(name, text::task(a));
             self.rows.push(Row {
                 agent: Arc::clone(a),
                 kind: RowKind::Sub,
@@ -251,7 +254,7 @@ impl Rows {
                 last: b.last,
                 badge,
                 name,
-                task: text::task(a),
+                task,
                 meta: agent_meta(a, false),
                 steps: Vec::new(),
             });
@@ -276,7 +279,23 @@ impl Rows {
 /// work, wins over the team's status, whose unseen Done (a stage that finished) would
 /// otherwise show a check while the others still work.
 fn pipeline_badge(g: &Group) -> Badge {
-    badge_of(g.run_status())
+    run_badge(&g.lead, g.run_status())
+}
+
+/// A run's badge, `status` being how it stands: once it has finished, a check if all its
+/// work was approved, a red cross if not.
+fn run_badge(pipeline: &Agent, status: Status) -> Badge {
+    let ended = pipeline.task.as_deref().and_then(|t| text::finish(nex_host::proto::split_pipeline_title(t).1));
+    match (status, ended) {
+        (Status::Idle | Status::Done, Some(end)) => {
+            if end.ok {
+                Badge::Done
+            } else {
+                Badge::Failed
+            }
+        }
+        _ => badge_of(status),
+    }
 }
 
 /// How `status` shows.
@@ -297,7 +316,23 @@ fn top_lines(a: &Agent) -> (String, Option<String>) {
     if a.kind == AgentKind::Pipeline {
         return (a.name.clone(), text::task(a));
     }
-    (full_title(a), text::task(a).or_else(|| Some(a.name.clone())))
+    distinct(full_title(a), text::task(a))
+}
+
+/// Line 1 and line 2 (`title`, `task`), the task only when it says something the title
+/// doesn't: none when it's the title again or the start of it, and a title that's the start
+/// of the task cut short (as `nex-host` shortens a name) gives way to the whole task.
+fn distinct(title: String, task: Option<String>) -> (String, Option<String>) {
+    let Some(task) = task else { return (title, None) };
+    let norm = |s: &str| s.trim().trim_end_matches('\u{2026}').trim().to_lowercase();
+    let (t, k) = (norm(&title), norm(&task));
+    if t.starts_with(&k) {
+        return (title, None);
+    }
+    if t.chars().count() >= 8 && k.starts_with(&t) {
+        return (task, None);
+    }
+    (title, Some(task))
 }
 
 /// An agent's whole title, as `nex-host ls` gives it: what it's called, then its role in

@@ -57,6 +57,9 @@ pub(super) struct Metrics {
     /// Row heights: a pipeline's, a standalone agent's, a team member's.
     pub(super) pipeline_h: f32,
     pub(super) agent_h: f32,
+    /// A top agent row with nothing for line 2 (no task, a title that fits on line 1): its
+    /// name and its meta line.
+    pub(super) agent_short_h: f32,
     pub(super) sub_h: f32,
     /// A section header's height.
     pub(super) section_h: f32,
@@ -81,6 +84,7 @@ impl Metrics {
         gap: 13.0,
         pipeline_h: 84.0,
         agent_h: 74.0,
+        agent_short_h: 58.0,
         sub_h: 46.0,
         section_h: 40.0,
         font1: 14.0,
@@ -101,6 +105,7 @@ impl Metrics {
         gap: 12.0,
         pipeline_h: 92.0,
         agent_h: 82.0,
+        agent_short_h: 64.0,
         sub_h: 54.0,
         section_h: 42.0,
         font1: 15.0,
@@ -148,17 +153,27 @@ pub(super) struct Layout {
     pub(super) content_h: f32,
 }
 
-/// How tall `row` is: by its kind.
-pub(super) fn row_height(row: &Row, m: &Metrics) -> f32 {
+/// How tall `row` is: by its kind, a top agent row short when it has nothing for line 2
+/// (no task, and a title that isn't `long`: too long for line 1, so running on into line 2).
+pub(super) fn row_height(row: &Row, m: &Metrics, long: bool) -> f32 {
     match row.kind {
         RowKind::Pipeline => m.pipeline_h,
+        RowKind::Agent if row.task.is_none() && !long => m.agent_short_h,
         RowKind::Agent => m.agent_h,
         RowKind::Sub => m.sub_h,
     }
 }
 
-/// Lay `rows` out `width` wide (the body's width), with the teams in `open` open.
+/// Lay `rows` out `width` wide (the body's width), with the teams in `open` open, every
+/// title fitting on line 1.
+#[cfg(test)]
 pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layout {
+    layout_titled(rows, width, open, &HashSet::new())
+}
+
+/// As [`layout`], the top rows in `long` with a title too long for line 1 (see
+/// [`row_height`]).
+pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, long: &HashSet<AgentKey>) -> Layout {
     let m = Metrics::for_width(width);
     let row_w = width - 2.0 * m.side;
     let mut y = TOP_PAD;
@@ -176,12 +191,12 @@ pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layou
             let shown = if team.is_team() && open.contains(&team.key) { team.rows.clone() } else { team.rows.start..team.rows.start + 1 };
             for i in shown {
                 let row = &rows.rows[i];
-                let h = row_height(row, &m);
+                let h = row_height(row, &m, long.contains(&row.key()));
                 let rect = Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, h));
                 let level = row.level.min(m.cap);
                 let size = if row.parent.is_none() { m.avatar } else { m.sub_avatar };
                 let left = rect.left() + m.pad + level as f32 * m.step;
-                let centre_y = if row.parent.is_none() { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
+                let centre_y = if row.parent.is_none() && h > m.agent_short_h { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
                 placed.push(Placed { row: i, rect, level, avatar, text_x });

@@ -345,3 +345,69 @@ fn a_running_pipelines_tile_is_drawn_moving_top_level_or_nested() {
         assert_eq!(tile_shapes(&r, &at, &m, 0.3), tile_shapes(&r, &at, &m, 1.1), "{kind:?}: a finished run's is still");
     }
 }
+
+/// An asleep Claude agent's tile (its title gone, so no mark from it) keeps Claude's ✳, dimmed
+/// with its row, not a letter C.
+#[test]
+fn an_asleep_agents_tile_keeps_its_clis_glyph_dimmed() {
+    let m = Metrics::WIDE;
+    let at = placed(&m, 500.0, m.agent_h);
+    let glyph = |asleep: bool| {
+        let mut a = agent(1, None);
+        a.mark = None;
+        a.source = Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: "s".into(),
+            pane: None,
+            asleep,
+        };
+        let r = bare(a, RowKind::Agent, Badge::Idle);
+        let (_, _, shapes) = paint_row_shapes(&r, &at, &m, &RowLook::default(), &Viewing::default());
+        fn walk(s: &Shape, inside: Rect, out: &mut Vec<(String, f32)>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, inside, out)),
+                Shape::Text(t) if inside.contains(t.visual_bounding_rect().center()) => {
+                    // A painter's opacity goes into the glyphs' vertex colors.
+                    let alpha = t.galley.rows.iter().flat_map(|r| r.visuals.mesh.vertices.iter()).map(|v| v.color.a()).max().unwrap_or(0) as f32;
+                    out.push((t.galley.text().to_string(), alpha * t.opacity_factor))
+                }
+                _ => {}
+            }
+        }
+        let mut on_tile = Vec::new();
+        shapes.iter().for_each(|s| walk(s, at.avatar, &mut on_tile));
+        assert!(on_tile.iter().all(|(t, _)| t != "C"), "asleep {asleep}: no letter C: {on_tile:?}");
+        on_tile
+            .iter()
+            .find(|(t, _)| t == nex_host::clis::claude::IDLE_MARK)
+            .unwrap_or_else(|| panic!("asleep {asleep}: Claude's mark: {on_tile:?}"))
+            .1
+    };
+    let (awake, asleep) = (glyph(false), glyph(true));
+    assert!(asleep < awake * 0.75, "dimmed: {asleep} against {awake}");
+}
+
+/// A run that finished with work not approved gets a red cross; one that merged it all, a check.
+#[test]
+fn a_finished_runs_badge_is_a_red_cross_when_work_was_not_approved() {
+    let m = Metrics::WIDE;
+    let at = placed(&m, 500.0, m.pipeline_h);
+    let red = crate::agents::view::paint::RED;
+    let reds = |badge: Badge| {
+        let r = bare(pipeline(1, Status::Idle), RowKind::Pipeline, badge);
+        let (_, _, shapes) = paint_row_shapes(&r, &at, &m, &RowLook::default(), &Viewing::default());
+        fn walk(s: &Shape, red: Color32, n: &mut usize) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, red, n)),
+                Shape::LineSegment { stroke, .. } if stroke.color == red => *n += 1,
+                _ => {}
+            }
+        }
+        let mut n = 0;
+        shapes.iter().for_each(|s| walk(s, red, &mut n));
+        n
+    };
+    assert_eq!(reds(Badge::Failed), 2, "a cross");
+    assert_eq!(reds(Badge::Done), 0);
+}

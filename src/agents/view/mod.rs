@@ -50,7 +50,7 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
 use crate::agents::motion::{self, Glide, Openness, Slot};
-use crate::agents::view::layout::{Layout, Placed, layout};
+use crate::agents::view::layout::{Layout, Placed};
 use crate::agents::view::paint::{CardLook, RowLook, branch_lines, empty_state, host_notes, section_header};
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::rows::{Row, Rows, Section};
@@ -130,12 +130,12 @@ impl ViewState {
 
     /// Where `rows` go `width` wide with `open` open: last frame's layout while none of them
     /// changed, else a new one. Says whether it's new, and whether only the width changed.
-    fn laid_out(&mut self, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> (Arc<LaidOut>, bool, bool) {
-        if let Some(laid) = self.laid.as_ref().filter(|l| l.fits(rows, width, open)) {
+    fn laid_out(&mut self, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>, long: &HashSet<AgentKey>) -> (Arc<LaidOut>, bool, bool) {
+        if let Some(laid) = self.laid.as_ref().filter(|l| l.fits(rows, width, open, long)) {
             return (Arc::clone(laid), false, false);
         }
         let resized = self.laid.as_ref().is_some_and(|l| l.width != width);
-        let laid = Arc::new(LaidOut::new(rows, width, open));
+        let laid = Arc::new(LaidOut::new(rows, width, open, long));
         self.laid = Some(Arc::clone(&laid));
         (laid, true, resized)
     }
@@ -169,14 +169,16 @@ struct LaidOut {
     rows: Arc<Rows>,
     width: f32,
     open: HashSet<AgentKey>,
+    /// The top rows whose title runs on into line 2 ([`paint::long_titles`]).
+    long: HashSet<AgentKey>,
     layout: Arc<Layout>,
     /// Each open team's connectors ([`Layout::slots`] split by team), by its top row's key.
     connectors: Vec<(AgentKey, Connectors)>,
 }
 
 impl LaidOut {
-    fn new(rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> LaidOut {
-        let layout = layout(rows, width, open);
+    fn new(rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>, long: &HashSet<AgentKey>) -> LaidOut {
+        let layout = layout::layout_titled(rows, width, open, long);
         // Each connector is within the rows of its team: the one at its middle.
         let mut by_team: HashMap<usize, Vec<(Rect, bool)>> = HashMap::new();
         for &(r, last) in &layout.slots {
@@ -194,12 +196,12 @@ impl LaidOut {
                 Some((key, Connectors { top, slots }))
             })
             .collect();
-        LaidOut { rows: Arc::clone(rows), width, open: open.clone(), layout: Arc::new(layout), connectors }
+        LaidOut { rows: Arc::clone(rows), width, open: open.clone(), long: long.clone(), layout: Arc::new(layout), connectors }
     }
 
     /// Whether it is the layout of `rows`, `width` wide with `open` open.
-    fn fits(&self, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> bool {
-        Arc::ptr_eq(&self.rows, rows) && self.width == width && self.open == *open
+    fn fits(&self, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>, long: &HashSet<AgentKey>) -> bool {
+        Arc::ptr_eq(&self.rows, rows) && self.width == width && self.open == *open && self.long == *long
     }
 }
 
@@ -362,7 +364,8 @@ impl AgentsPane {
             let was = std::mem::replace(&mut self.view.viewing, viewing.clone());
             self.expanded.extend(viewing::teams_to_open(viewing, &was, &rows));
         }
-        let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded);
+        let long = paint::long_titles(painter, &rows, body.width());
+        let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded, &long);
         if relaid {
             self.note_layout(&laid);
             // A resize puts everything in place at once: rows gliding behind a window's edge

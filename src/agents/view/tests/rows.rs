@@ -135,11 +135,8 @@ fn tasks_are_the_pipelines_event_or_counts_else_the_trimmed_title() {
     p.task = None;
     assert_eq!(task(p), None);
     let plain = |t: Option<&str>| task(Agent { task: t.map(Into::into), ..agent(1, None) });
-    // An agent with none: its name, in the task's place (see `a_sleeping_agents_card_shows_its_name`).
-    assert_eq!(
-        (plain(Some("  fix the build \n")), plain(Some("   ")), plain(None)),
-        (Some("fix the build".into()), Some("a1".into()), Some("a1".into()))
-    );
+    // An agent with none has nothing for line 2: its name is on line 1, once.
+    assert_eq!((plain(Some("  fix the build \n")), plain(Some("   ")), plain(None)), (Some("fix the build".into()), None, None));
 }
 
 fn at(path: &str, a: Agent) -> Agent {
@@ -366,10 +363,31 @@ fn a_task_is_not_said_twice() {
     assert_eq!(first(busy(None, Some("/home/u/code/nex"))), "nex");
     assert_eq!(first(busy(None, None)), "claude");
     assert_eq!(row(&rows(vec![busy(None, Some("/home/u/code/nex"))]), 1).task.as_deref(), Some("Fix the login bug"));
-    // Without a task, its name first, and in the task's place.
+    // Without a task, its name first, and nothing on line 2.
     let idle = Agent { task: None, ..busy(None, Some("/home/u/code/nex")) };
     assert_eq!(first(idle.clone()), "Fix the login bug");
-    assert_eq!(row(&rows(vec![idle]), 1).task.as_deref(), Some("Fix the login bug"));
+    assert_eq!(row(&rows(vec![idle]), 1).task, None);
+    // A task that's its title again (a session named after its title: `✳ Job Search`) isn't
+    // said twice, on a card or a member's row; a title cut short gives way to its whole task.
+    let same = Agent { name: "Job Search".into(), session: Some("Job Search".into()), task: Some("Job Search".into()), ..agent(1, None) };
+    assert_eq!((row(&rows(vec![same.clone()]), 1).name.as_str(), row(&rows(vec![same]), 1).task.as_deref()), ("Job Search", None));
+    let cut = Agent {
+        name: "Agents pane redesign to Round".into(),
+        session: Some("Agents pane redesign to Round".into()),
+        task: Some("Agents pane redesign to Round 7".into()),
+        ..agent(1, None)
+    };
+    let r = rows(vec![cut]);
+    assert_eq!((row(&r, 1).name.as_str(), row(&r, 1).task.as_deref()), ("Agents pane redesign to Round 7", None));
+    let mut part = Agent {
+        name: "Part-3.md build task".into(),
+        session: Some("Part-3.md build task".into()),
+        task: Some("Part-3.md build task".into()),
+        ..agent(2, None)
+    };
+    part.team.parent = Some(key(1));
+    let r = rows(vec![agent(1, None), part]);
+    assert_eq!((row(&r, 2).name.as_str(), row(&r, 2).task.as_deref()), ("Part-3.md build task", None));
 
     // A member with no session: its kind, not its task.
     let mut helper = busy(None, None);
@@ -420,10 +438,36 @@ fn a_sleeping_agents_card_shows_its_name() {
         ..agent(1, None)
     };
     let r = rows(vec![asleep]);
-    assert_eq!(row(&r, 1).task.as_deref(), Some("Job Search"), "the middle line");
-    assert_eq!(row(&r, 1).name, "Job Search", "and the first, as an awake one's");
+    assert_eq!(row(&r, 1).name, "Job Search", "its name on line 1, as an awake one's");
+    assert_eq!(row(&r, 1).task, None, "and not again on line 2");
     // Awake with a task: its session on the first line, its task in the middle.
     let awake = Agent { task: Some("Fix the login bug".into()), name: "Fix the login bug".into(), session: Some("build".into()), ..agent(2, None) };
     let r = rows(vec![awake]);
     assert_eq!((row(&r, 2).name.as_str(), row(&r, 2).task.as_deref()), ("build", Some("Fix the login bug")));
+}
+
+/// A finished run's line 2 reads as words, not its runner's raw summary, and its badge says
+/// how it ended: a red cross with work not approved, a check with it all merged.
+#[test]
+fn a_finished_run_says_how_it_ended_in_words() {
+    for (title, words, badge) in [
+        (
+            "1 failed \u{2014} \u{2717} finished. merge approved 0: nothing; not approved: build",
+            "Finished \u{00b7} build not approved",
+            Badge::Failed,
+        ),
+        ("1 merged \u{2014} \u{2713} finished. merge approved 1: build (PR 27)", "Finished \u{00b7} build (PR 27) merged", Badge::Done),
+        (
+            "2 merged \u{00b7} 1 failed \u{2014} \u{2717} finished. merge approved 2: build (PR 7), build-2 (PR 8); not approved: build-3",
+            "Finished \u{00b7} build (PR 7), build-2 (PR 8) merged \u{00b7} build-3 not approved",
+            Badge::Failed,
+        ),
+    ] {
+        let r = rows(vec![Agent { status: Status::Idle, ..run(title) }]);
+        assert_eq!(row(&r, 1).task.as_deref(), Some(words), "{title}");
+        assert_eq!(row(&r, 1).badge, badge, "{title}");
+    }
+    // Still running: as it was.
+    let r = rows(vec![run("2 building \u{2014} build-2 finished")]);
+    assert_eq!((row(&r, 1).task.as_deref(), row(&r, 1).badge), (Some("build-2 finished"), Badge::Working));
 }

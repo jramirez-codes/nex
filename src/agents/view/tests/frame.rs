@@ -1058,11 +1058,66 @@ fn a_remote_agents_nex_host_child_is_drawn_under_it_on_a_connector() {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, arm, n)),
                 egui::Shape::LineSegment { points, .. } if points.iter().any(|p| arm.expand(2.0).contains(*p)) => *n += 1,
                 egui::Shape::Path(p) if p.points.iter().any(|q| arm.expand(2.0).contains(*q)) => *n += 1,
-                egui::Shape::Rect(r) if r.fill == crate::ui::theme::white_alpha(46) && r.rect.intersects(arm.expand(2.0)) => *n += 1,
+                egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::BRANCH_INK && r.rect.intersects(arm.expand(2.0)) => *n += 1,
                 _ => {}
             }
         }
         shapes.iter().for_each(|s| walk(&s.shape, arm, &mut drawn));
         assert!(drawn > 0, "{parent_status:?}/{child_status:?}: the connector is drawn at {arm:?}");
+    }
+}
+
+/// An agent's card with a run it started (and the run's stage) and a `nex-host spawn` helper:
+/// every member hangs off its parent by a connector, from under the parent's tile, at every
+/// level (level 1 under the agent's card too), in a color that shows on the card's glass.
+#[test]
+fn every_member_hangs_off_its_parents_tile_by_a_visible_connector() {
+    use crate::agents::view::paint::BRANCH_INK;
+    assert!(BRANCH_INK.a() >= 100, "plainly visible: {BRANCH_INK:?}");
+    let mut run = pipeline(2, Status::Idle);
+    run.team.parent = Some(key(1));
+    run.team.started = 2;
+    let mut stage = agent(3, Some(2));
+    stage.session = Some("build".into());
+    let mut spawned = helper(4, "demo-helper", Some("demo-helper"), 4);
+    spawned.status = Status::Done;
+    let list = Agents::new(vec![agent(1, None), run, stage, spawned]);
+    let ctx = context(false);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.toggle_team(key(1));
+    settle(&ctx, &mut pane, &list, &mut time);
+    let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+    let l = laid(&pane);
+    let placed = |n: u64| l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key(n)).unwrap_or_else(|| panic!("a{n} shown"));
+    let off = row_rect(&pane, 1).min - placed(1).rect.min;
+    let mut inked: Vec<Rect> = Vec::new();
+    fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r) if r.fill == BRANCH_INK => out.push(r.rect),
+            egui::Shape::Path(p) if p.stroke.color == egui::epaint::ColorMode::Solid(BRANCH_INK) => out.push(Rect::from_points(&p.points)),
+            _ => {}
+        }
+    }
+    shapes.iter().for_each(|s| walk(&s.shape, &mut inked));
+    for (child, parent, level) in [(2, 1, 1), (3, 2, 2), (4, 1, 1)] {
+        let (c, p) = (placed(child), placed(parent));
+        assert_eq!(c.level, level, "a{child}");
+        // Its arm: from its parent's tile's column to just short of its own tile.
+        let arm = l
+            .layout
+            .slots
+            .iter()
+            .find(|(r, _)| r.width() > 0.0 && (r.center().y - c.avatar.center().y).abs() < 1.0)
+            .unwrap_or_else(|| panic!("a{child}: an arm"))
+            .0;
+        assert!((arm.left() - p.avatar.center().x).abs() < 1.5, "a{child}: from a{parent}'s tile: {arm:?} {:?}", p.avatar);
+        assert!(arm.right() <= c.avatar.left() && arm.right() > c.avatar.left() - 8.0, "a{child}: up to its tile");
+        // The line down to it starts under its parent's tile.
+        let top = l.layout.slots.iter().filter(|(r, _)| (r.left() - arm.left()).abs() < 0.5).map(|(r, _)| r.top()).fold(f32::INFINITY, f32::min);
+        assert!(top >= p.avatar.bottom() - 0.5 && top <= p.avatar.bottom() + 6.0, "a{child}: the line starts under a{parent}'s tile ({top})");
+        // And it's drawn.
+        let on_screen = arm.translate(off).expand(1.5);
+        assert!(inked.iter().any(|r| r.intersects(on_screen)), "a{child}: drawn at {on_screen:?}");
     }
 }

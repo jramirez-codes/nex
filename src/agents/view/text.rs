@@ -24,11 +24,51 @@ pub(super) fn task(a: &Agent) -> Option<String> {
     let task = a.task.as_deref()?;
     let text = if a.kind == AgentKind::Pipeline {
         let (counts, event) = nex_host::proto::split_pipeline_title(task);
+        if let Some(end) = finish(event) {
+            return Some(end.words);
+        }
         if event.is_empty() { counts } else { event }
     } else {
         task.trim()
     };
     (!text.is_empty()).then(|| text.to_string())
+}
+
+/// How a pipeline's run ended, read from its last event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Finish {
+    /// Everything it made was approved.
+    pub(super) ok: bool,
+    /// Said for line 2: `Finished · build (PR 7) merged`, `Finished · build not approved`.
+    pub(super) words: String,
+}
+
+/// The end of a run, if `event` (the event part of a pipeline's title) says it ended:
+/// `✗ finished. merge approved 0: nothing; not approved: build` reads `Finished · build not
+/// approved`, failed.
+pub(super) fn finish(event: &str) -> Option<Finish> {
+    let mark = event.trim_start().chars().next()?;
+    let rest = event.trim_start().trim_start_matches(['\u{2713}', '\u{2717}']).trim_start();
+    let summary = rest.strip_prefix("finished.")?.trim();
+    let mut said = vec!["Finished".to_string()];
+    let mut failed = mark == '\u{2717}';
+    for part in summary.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        if let Some(list) = part.strip_prefix("not approved:") {
+            let list = list.trim();
+            if !list.is_empty() && list != "nothing" {
+                said.push(format!("{list} not approved"));
+                failed = true;
+            }
+        } else if let Some((_, list)) = part.strip_prefix("merge approved").and_then(|p| p.split_once(':')) {
+            let list = list.trim();
+            if !list.is_empty() && list != "nothing" {
+                said.push(format!("{list} merged"));
+            }
+        } else {
+            said.push(part.to_string());
+        }
+    }
+    Some(Finish { ok: !failed, words: said.join(" \u{00b7} ") })
 }
 
 /// How a pipeline's run stands (`2 building · 1 in review`), empty when its runner doesn't
