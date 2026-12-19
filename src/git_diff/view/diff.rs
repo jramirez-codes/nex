@@ -140,6 +140,7 @@ impl GitDiff {
         self.view.lines.sync(diff_gen, d, f.code, c);
 
         let l = self.diff_layout(f, &p, view, d, key);
+        let cx = LinesCtx { p: &p, view, layout: &l, theme: c };
         for (h_index, (h, &top)) in d.hunks.iter().zip(&l.tops).enumerate() {
             let card_top = l.origin + top;
             let card = Rect::from_min_max(Pos2::new(l.card_x0, card_top), Pos2::new(l.card_x1, card_top + l.card_height(h)));
@@ -147,7 +148,7 @@ impl GitDiff {
                 continue;
             }
             hunk_card(&p, card, h, c);
-            hunk_lines(&p, view, card, h, h_index, &mut self.view.lines, &l, c);
+            hunk_lines(&cx, card, h, h_index, &mut self.view.lines);
         }
         if d.truncated {
             let y = l.origin + l.content_h - 30.0;
@@ -329,7 +330,16 @@ impl LineCache {
 /// The lines of `h` (hunk `h_index`) that show in `view`, drawn in its `card`: tint,
 /// numbers, mark and code.
 #[allow(clippy::too_many_arguments)]
-fn hunk_lines(p: &Painter, view: Rect, card: Rect, h: &Hunk, h_index: usize, cache: &mut LineCache, l: &DiffLayout, c: &Theme) {
+/// What every hunk's lines are drawn with, the same for all hunks of a frame.
+struct LinesCtx<'a> {
+    p: &'a Painter,
+    view: Rect,
+    layout: &'a DiffLayout,
+    theme: &'a Theme,
+}
+
+fn hunk_lines(cx: &LinesCtx, card: Rect, h: &Hunk, h_index: usize, cache: &mut LineCache) {
+    let LinesCtx { p, view, layout: l, theme: c } = *cx;
     let inner = p.with_clip_rect(card.shrink(1.0).intersect(view));
     let lines_top = card.top() + HUNK_CAPTION_H;
     let first = (((view.top() - lines_top) / l.line_h).floor().max(0.0)) as usize;

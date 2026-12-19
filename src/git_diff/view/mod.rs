@@ -2,7 +2,7 @@
 //! refresh), a source-list sidebar of changed files, and the selected file's diff as rounded
 //! hunk cards under a sticky file header. Mouse handling lives here too.
 //!
-//! Here: the layout (`paint`), the frame and helpers every part shares, and the empty and
+//! Here: the layout (`paint_with`), the frame and helpers every part shares, and the empty and
 //! error messages. `toolbar`, `list` (the sidebar of files) and `diff` (the selected file)
 //! draw the three parts.
 
@@ -57,6 +57,8 @@ pub(super) struct ViewState {
     widest: Option<(usize, usize)>,
     /// The diff's lines as drawn, kept between frames (see `diff::LineCache`).
     lines: diff::LineCache,
+    /// Where the selected file's row is in the list.
+    sel_row: list::SelRow,
 }
 
 impl ViewState {
@@ -72,6 +74,7 @@ impl ViewState {
             narrow: false,
             widest: None,
             lines: diff::LineCache::default(),
+            sel_row: list::SelRow::default(),
         }
     }
 
@@ -110,11 +113,32 @@ fn change_color(change: Change, c: &Theme) -> Color32 {
     }
 }
 
+/// What [`GitDiff::paint_with`] draws with.
+pub struct PaintArgs<'a> {
+    pub ui: &'a Ui,
+    pub painter: &'a Painter,
+    /// Below the pane header, edge to edge of the card.
+    pub rect: Rect,
+    pub pane: u64,
+    pub focused: bool,
+    /// The radius of the bottom corners.
+    pub corner: u8,
+    pub theme: &'a Theme,
+    /// The diff's font size (the pane's zoom).
+    pub code_size: f32,
+}
+
 impl GitDiff {
-    /// Draw the pane into `rect` (below the pane header, edge to edge of the card; `corner`
-    /// rounds the bottom corners). `code_size` is the diff's font size (the pane's zoom).
+    /// Kept for the app's call; [`paint_with`](Self::paint_with) is the same with its arguments named.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, pane: u64, focused: bool, corner: u8, c: &Theme, code_size: f32) {
+        self.paint_with(PaintArgs { ui, painter, rect, pane, focused, corner, theme: c, code_size });
+    }
+
+    /// Draw the pane into `a.rect` (below the pane header, edge to edge of the card; `a.corner`
+    /// rounds the bottom corners). `a.code_size` is the diff's font size (the pane's zoom).
+    pub fn paint_with(&mut self, a: PaintArgs) {
+        let PaintArgs { ui, painter, rect, pane, focused, corner, theme: c, code_size } = a;
         self.poll();
         let ctx = ui.ctx().clone();
         let base = PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused };
