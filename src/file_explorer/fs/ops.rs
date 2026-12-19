@@ -224,14 +224,18 @@ pub(in crate::file_explorer) fn create_new(dest: &Path, folder: bool) -> Result<
     result.map(|_| target).map_err(|e| FsError::from(e).context("Can't create it here"))
 }
 
+/// `~` or `~/…` typed for a location, under `home` (asked only then); `None` for anything
+/// else. What a typed location on this machine and on an ssh host share.
+pub(in crate::file_explorer) fn expand_home(text: &str, home: impl FnOnce() -> PathBuf) -> Option<PathBuf> {
+    if text == "~" { Some(home()) } else { text.strip_prefix("~/").map(|rest| home().join(rest)) }
+}
+
 /// A typed location as a path: `~` is the home folder and relative paths start at `cwd`.
 pub(in crate::file_explorer) fn expand_location(text: &str, cwd: &Path) -> PathBuf {
     let text = text.trim();
     let home = || crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    let path = if text == "~" {
-        home()
-    } else if let Some(rest) = text.strip_prefix("~/") {
-        home().join(rest)
+    let path = if let Some(path) = expand_home(text, home) {
+        path
     } else if let Some(path) = crate::uri::file_path(text) {
         path
     } else {
@@ -339,6 +343,16 @@ mod tests {
 
     fn run(op: Op, sources: &[PathBuf], dest: &Path) -> Result<usize, FsError> {
         run_op(op, sources, dest, &Progress::default())
+    }
+
+    #[test]
+    fn expand_home_reads_tilde_only() {
+        let home = || PathBuf::from("/home/me");
+        assert_eq!(expand_home("~", home), Some(PathBuf::from("/home/me")));
+        assert_eq!(expand_home("~/src", home), Some(PathBuf::from("/home/me/src")));
+        assert_eq!(expand_home("~other", home), None);
+        assert_eq!(expand_home("src/~", home), None);
+        assert_eq!(expand_home("/etc", || panic!("home asked for an absolute path")), None);
     }
 
     /// The shared sort gives the order the comparator it replaced gave (folders first, then

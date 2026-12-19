@@ -80,10 +80,10 @@ impl FileExplorer {
 
         let (bar, bar_drop) = self.path_bar(&mut f, rect);
         let clip = clipboard();
-        let list_bottom = self.action_bar_area(&mut f, rect, clip.as_ref());
+        let list_bottom = self.action_bar_area(&mut f, rect, clip.as_deref());
         let list = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), Pos2::new(rect.right(), list_bottom));
         if list.is_positive() {
-            self.listing(&mut f, list, bar_drop, clip.as_ref());
+            self.listing(&mut f, list, bar_drop, clip.as_deref());
         }
         let commands = std::mem::take(&mut f.commands);
         self.apply(&ctx, commands);

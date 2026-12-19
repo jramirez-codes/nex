@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::platform::AppChoice;
 
-use crate::file_explorer::fs::ops::{complete_location, expand_location, invalid_name};
-use crate::file_explorer::fs::transfer::{FS_GENERATION, clipboard, set_clipboard};
+use crate::file_explorer::fs::ops::{complete_location, expand_home, expand_location, invalid_name};
+use crate::file_explorer::fs::transfer::{FS_GENERATION, clipboard_owned, set_clipboard};
 use crate::file_explorer::input::line_edit::LineEdit;
 use crate::file_explorer::{After, FileExplorer};
 use crate::jobs::Job;
@@ -98,7 +98,7 @@ impl FileExplorer {
         }
         let new = self.backend.rename_path(path, new_name).map_err(|e| e.to_string())?;
         // Cut or copied files keep pointing at the right file.
-        if let Some(mut clip) = clipboard() {
+        if let Some(mut clip) = clipboard_owned() {
             for p in clip.paths.iter_mut().filter(|p| *p == path) {
                 p.clone_from(&new);
             }
@@ -325,14 +325,8 @@ impl FileExplorer {
 /// paths start at `cwd`. `.` and `..` are worked out here (the host isn't asked).
 fn expand_remote(text: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
     let text = text.trim();
-    let home = home.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
-    let path = if text == "~" {
-        home
-    } else if let Some(rest) = text.strip_prefix("~/") {
-        home.join(rest)
-    } else {
-        cwd.join(text)
-    };
+    let home = || home.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
+    let path = expand_home(text, home).unwrap_or_else(|| cwd.join(text));
     let mut out = PathBuf::from("/");
     for part in path.components() {
         match part {

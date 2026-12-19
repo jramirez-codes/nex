@@ -28,15 +28,22 @@ pub struct Clip {
     pub origin: MachineKey,
 }
 
-pub(in crate::file_explorer) static CLIPBOARD: Mutex<Option<Clip>> = Mutex::new(None);
+/// Shared, so reading it (every frame of every explorer pane) copies no paths.
+pub(in crate::file_explorer) static CLIPBOARD: Mutex<Option<Arc<Clip>>> = Mutex::new(None);
 
-pub fn clipboard() -> Option<Clip> {
+/// What's on the file clipboard. Cheap: a shared handle, not a copy of its paths.
+pub fn clipboard() -> Option<Arc<Clip>> {
     CLIPBOARD.lock().map(|c| c.clone()).unwrap_or(None)
+}
+
+/// A copy of the clipboard to change and put back with [`set_clipboard`].
+pub(in crate::file_explorer) fn clipboard_owned() -> Option<Clip> {
+    clipboard().map(Arc::unwrap_or_clone)
 }
 
 pub(in crate::file_explorer) fn set_clipboard(clip: Option<Clip>) {
     if let Ok(mut c) = CLIPBOARD.lock() {
-        *c = clip;
+        *c = clip.map(Arc::new);
     }
 }
 
@@ -147,7 +154,7 @@ impl FileExplorer {
     pub fn paste(&mut self, ctx: &egui::Context, dest: Option<PathBuf>, text: Option<&str>) {
         self.find = None;
         let dest = dest.unwrap_or_else(|| self.dir.clone());
-        match clipboard() {
+        match clipboard_owned() {
             Some(clip) => {
                 if !self.accepts_from(&clip.origin) {
                     return;
@@ -266,7 +273,7 @@ impl FileExplorer {
     pub(in crate::file_explorer) fn confirm_delete(&mut self, ctx: &egui::Context) {
         let Some(paths) = self.confirm_delete.take() else { return };
         // Deleted files can't be pasted any more.
-        if let Some(mut clip) = clipboard() {
+        if let Some(mut clip) = clipboard_owned() {
             clip.paths.retain(|p| !paths.contains(p));
             set_clipboard((!clip.paths.is_empty()).then_some(clip));
         }
@@ -361,5 +368,20 @@ mod tests {
         assert_eq!(eta(Duration::from_secs(10), 0.5).as_deref(), Some("~10 s left"));
         assert_eq!(eta(Duration::from_secs(60), 0.25).as_deref(), Some("~3 min left"));
         assert_eq!(eta(Duration::from_secs(10), 1.0), None);
+    }
+
+    /// Reading the clipboard (every frame, in every explorer) shares it instead of copying
+    /// its paths; changing it goes through a copy.
+    #[test]
+    fn clipboard_reads_share_one_copy() {
+        let paths: Vec<PathBuf> = (0..1000).map(|i| PathBuf::from(format!("/data/file-{i}"))).collect();
+        set_clipboard(Some(Clip { paths: paths.clone(), cut: false, origin: MachineKey::default() }));
+        let (a, b) = (clipboard().unwrap(), clipboard().unwrap());
+        assert!(Arc::ptr_eq(&a, &b));
+        let mut owned = clipboard_owned().unwrap();
+        owned.paths.truncate(1);
+        assert_eq!(a.paths, paths, "the shared copy is untouched");
+        set_clipboard(None);
+        assert!(clipboard().is_none());
     }
 }
