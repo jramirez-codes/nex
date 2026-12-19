@@ -77,6 +77,11 @@ impl Dimensions for GridSize {
 /// How long a restored command waits for its shell to be ready before it's typed anyway.
 const PENDING_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a frame that sent keys to a shell waits for their echo, so it is drawn in that
+/// same frame instead of the next one (see [`Terminal::await_echo`]).
+#[allow(dead_code)] // STUB(run K part 1): remove once keyboard.rs uses it.
+pub const ECHO_WAIT: Duration = Duration::from_millis(3);
+
 pub struct Terminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
     notifier: Notifier,
@@ -132,6 +137,8 @@ pub struct Terminal {
     pub attention: bool,
     /// Last time the user typed into this pane (keeps the cursor solid while typing).
     pub last_input: Instant,
+    /// Input was sent since the last [`Terminal::await_echo`]: its echo hasn't been waited for.
+    awaiting_echo: bool,
     /// Fractional scroll accumulated from smooth (pixel) wheel deltas.
     pub scroll_accum: f32,
     /// Bumped whenever the PTY produced output (used to refresh search results).
@@ -272,7 +279,28 @@ impl Terminal {
             term.selection = None;
         }
         self.last_input = Instant::now();
+        self.awaiting_echo = true;
         self.write(bytes);
+    }
+
+    /// If input was sent since the last call, wait up to `timeout` for the program's output
+    /// (its echo) and handle it as [`Terminal::process_events`] does, so the frame that sent
+    /// a key also draws what it typed. Returns whether output arrived. Returns at once when
+    /// nothing was typed.
+    #[allow(dead_code)] // STUB(run K part 1): remove once keyboard.rs uses it.
+    pub fn await_echo(&mut self, ctx: &egui::Context, cfg: &Config, timeout: Duration) -> bool {
+        // Stub: run K part 1 implements this.
+        let _ = (ctx, cfg, timeout);
+        self.awaiting_echo = false;
+        false
+    }
+
+    /// The scrollback offset of the screen last drawn for this pane (see
+    /// [`Terminal::frame_shapes`]), read without locking the terminal; `None` before the
+    /// first frame.
+    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
+    pub fn drawn_display_offset(&self) -> Option<usize> {
+        self.snapshot.as_ref().map(|s| s.display_offset)
     }
 
     pub fn paste(&mut self, text: &str) {

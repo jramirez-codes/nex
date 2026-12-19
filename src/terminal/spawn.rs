@@ -189,6 +189,7 @@ impl Terminal {
             bell_at: None,
             attention: false,
             last_input: Instant::now(),
+            awaiting_echo: false,
             scroll_accum: 0.0,
             generation: 0,
             last_output: Instant::now(),

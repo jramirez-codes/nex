@@ -84,6 +84,13 @@ impl Search {
         }
     }
 
+    /// How long until results held back while output streams are due to be searched again,
+    /// so the caller can schedule a frame then; `None` when nothing is held back.
+    pub fn rescan_due(&self) -> Option<std::time::Duration> {
+        // Stub: run K part 2 implements this.
+        None
+    }
+
     /// Move to the next older (`up`) or newer match, wrapping around. Returns where to scroll.
     pub fn step(&mut self, up: bool) -> Option<Point> {
         let n = self.matches.len();
@@ -122,18 +129,48 @@ fn find_all<T>(term: &Term<T>, query: &str) -> Vec<Match> {
     RegexIter::new(start, end, Direction::Right, term, &mut regex).take(MAX_MATCHES).collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub range: Match,
     pub uri: String,
 }
 
+/// What a link lookup under the pointer depends on: the pane, the cell on screen, the
+/// scrollback offset it was drawn at, and the terminal's contents (its output generation).
+/// While these stay the same, so does the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoverKey {
+    pub pane: PaneId,
+    /// Column and line of the cell on screen (0 is the top line shown).
+    pub cell: (usize, usize),
+    pub display_offset: usize,
+    pub generation: u64,
+}
+
 pub struct LinkFinder {
     regex: Option<RegexSearch>,
+    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
+    /// The last lookup made under the pointer and what it found (see [`LinkFinder::cached`]).
+    last: Option<(HoverKey, Option<Link>)>,
 }
 
 impl LinkFinder {
     pub fn new() -> Self {
-        Self { regex: RegexSearch::new(URL_REGEX).ok() }
+        Self { regex: RegexSearch::new(URL_REGEX).ok(), last: None }
+    }
+
+    /// The answer remembered for `key`: `Some(link or none)` when the last lookup was made
+    /// for the same key, else `None` (look it up with [`LinkFinder::link_at`], then
+    /// [`LinkFinder::remember`] it).
+    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
+    pub fn cached(&self, key: &HoverKey) -> Option<Option<Link>> {
+        self.last.as_ref().filter(|(k, _)| k == key).map(|(_, link)| link.clone())
+    }
+
+    /// Remember what a lookup for `key` found.
+    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
+    pub fn remember(&mut self, key: HoverKey, link: Option<Link>) {
+        self.last = Some((key, link));
     }
 
     /// Find an OSC 8 hyperlink or a plain-text URL under `point`.
@@ -247,5 +284,22 @@ mod tests {
         let link = finder.link_at(&term, Point::new(Line(0), Column(10))).expect("url");
         assert_eq!(link.uri, "https://example.com/path");
         assert!(finder.link_at(&term, Point::new(Line(0), Column(1))).is_none());
+    }
+
+    #[test]
+    fn a_remembered_lookup_is_returned_only_for_the_same_key() {
+        let mut finder = LinkFinder::new();
+        let key = HoverKey { pane: 1, cell: (4, 2), display_offset: 0, generation: 7 };
+        assert_eq!(finder.cached(&key), None, "nothing looked up yet");
+        finder.remember(key, None);
+        assert_eq!(finder.cached(&key), Some(None), "no link there, remembered");
+        let link = Link { range: Point::new(Line(2), Column(0))..=Point::new(Line(2), Column(9)), uri: "https://example.com".into() };
+        finder.remember(key, Some(link.clone()));
+        assert_eq!(finder.cached(&key), Some(Some(link)));
+        for other in
+            [HoverKey { pane: 2, ..key }, HoverKey { cell: (5, 2), ..key }, HoverKey { display_offset: 1, ..key }, HoverKey { generation: 8, ..key }]
+        {
+            assert_eq!(finder.cached(&other), None, "{other:?} must be looked up again");
+        }
     }
 }
