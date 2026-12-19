@@ -14,9 +14,17 @@ All notable changes to nex are documented here. The format follows
   that isn't a color warns and keeps the default.
 - Agents pane: pressing and holding a card with the mouse reveals its cut-off lines, as a
   finger's hold and a right click do.
+- Agents pane: each notice at the top ("Not connected", "Update waiting") has a close (×),
+  and on a phone also goes with a sideways swipe. A dismissed notice stays hidden until what
+  it says changes (a host goes down again, the update text changes); the list glides up as
+  it fades.
 
 ### Changed
 
+- Agents pane: the notices at the top are Liquid Glass, the toasts' glass, and float over the
+  list: the cards scroll underneath and show through them, and at rest the first card starts
+  below the last notice. Where glass can't draw, they stay the flat translucent card. They
+  share the cards' corners, padding and type sizes at every width.
 - The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
   each agent that started runs with its runs nested under it (agent, run, stages, what they
   started), listed there only; a run never moves between sections as it goes. Then the other
