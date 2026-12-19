@@ -32,6 +32,11 @@
 //! A click on a row jumps to its agent, on a team's chevron opens or closes it; pressing and
 //! holding a row, or
 //! right-clicking it, scrolls its cut-off lines into view without opening anything.
+//!
+//! The host notices float over the top of the list: it scrolls underneath them (seen through
+//! their glass), its content starts below them (the `inset`) so the first card is clear of
+//! them at rest, and a notice is dismissed with its close (×) or a sideways swipe, the list
+//! gliding up as it fades.
 
 mod layout;
 mod paint;
@@ -51,12 +56,12 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Sense, Ui, Vec2};
 use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
 use crate::agents::motion::{self, Glide, Openness, Slot};
 use crate::agents::view::layout::{Layout, Placed};
-use crate::agents::view::paint::{CardLook, RowLook, branch_lines, empty_state, host_notes, section_header};
+use crate::agents::view::paint::{CardLook, NotesLaid, RowLook, branch_lines, empty_state, notes_layout, paint_notes, section_header};
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::rows::{Row, Rows, Section};
 use crate::agents::{AgentsPane, Target};
 use crate::ui::glide::{Lerp, animations, ease_in_out};
-use crate::ui::notice::{Notice, Notices};
+use crate::ui::notice::{self, Notice, Notices};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
 
@@ -85,6 +90,15 @@ pub(super) struct ViewState {
     reveal: Option<Reveal>,
     /// The host notices above the list, kept while they fade out.
     notices: Notices,
+    /// A notice being swiped sideways: its key and how far (points) the pointer has taken it.
+    swipe: Option<(String, f32)>,
+    /// Notices swiped away, by key: how far they went, kept while they fade out.
+    flung: HashMap<String, f32>,
+    /// How far below the body's top the list's content starts this frame (the notices'
+    /// height).
+    pub(super) inset: f32,
+    /// The notices drawn this frame: key, card (where it is, swiped) and close target.
+    pub(super) drawn_notes: Vec<(String, Rect, Rect)>,
     /// The selection's glass, gliding to the next card or row when the selection moves.
     /// `None` while nothing is selected.
     glass: Option<Glass>,
@@ -110,6 +124,10 @@ impl ViewState {
             order: Vec::new(),
             reveal: None,
             notices: Notices::default(),
+            swipe: None,
+            flung: HashMap::new(),
+            inset: 0.0,
+            drawn_notes: Vec::new(),
             glass: None,
             pressed: None,
             focus: None,
@@ -309,6 +327,7 @@ pub struct PaintArgs<'a> {
 }
 
 /// Everything a frame's drawing shares.
+#[derive(Clone, Copy)]
 struct Frame<'a> {
     /// What every pane's frame has; `clip` is the pane's visible content.
     base: PaneFrame<'a>,
@@ -346,11 +365,13 @@ impl AgentsPane {
             animate: animations(&ctx),
         };
         let painter = &painter.with_clip_rect(f.clip);
-        let mut body = Rect::from_min_max(rect.min + Vec2::new(0.0, 6.0), rect.max);
+        let body = Rect::from_min_max(rect.min + Vec2::new(0.0, 6.0), rect.max);
+        // The notices float over the list: the content starts below them.
         let notices = self.view.notices.update(f.time, notes, f.animate);
-        if !notices.is_empty() {
-            body.min.y += host_notes(&f, painter, body, &notices);
-        }
+        let notes = notes_layout(&f, painter, body, &notices);
+        let inset = notes.inset;
+        self.view.inset = inset;
+        self.view.drawn_notes.clear();
         if !body.is_positive() {
             return;
         }
@@ -375,13 +396,15 @@ impl AgentsPane {
         self.fix_selection();
         // Empty once the last row has faded away.
         if self.view.motion.rows.is_empty() {
-            empty_state(&f, painter, body);
+            empty_state(&f, painter, Rect::from_min_max(body.min + Vec2::new(0.0, inset), body.max));
+            self.float_notes(&f, painter, &notes);
             return;
         }
 
-        self.scroll_to(&f, body, &laid);
-        let busy = self.paint_list(&f, painter, body, &laid);
-        self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), laid.layout.content_h);
+        self.scroll_to(&f, body, &laid, inset);
+        let busy = self.paint_list(&f, painter, body, &laid, inset);
+        self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), laid.layout.content_h + inset);
+        self.float_notes(&f, painter, &notes);
         if busy {
             ctx.request_repaint();
         }
@@ -430,9 +453,10 @@ impl AgentsPane {
 
     /// Scroll with the wheel or a finger over `body`, keeping a stop moved to with the
     /// keyboard in view.
-    fn scroll_to(&mut self, f: &Frame, body: Rect, laid: &LaidOut) {
-        // A finger holding a row to read it doesn't scroll the list as it lets go.
-        if self.view.reveal.is_some_and(|r| r.touch) {
+    fn scroll_to(&mut self, f: &Frame, body: Rect, laid: &LaidOut, inset: f32) {
+        // A finger holding a row to read it doesn't scroll the list as it lets go, nor one
+        // swiping a notice away.
+        if self.view.reveal.is_some_and(|r| r.touch) || self.view.swipe.is_some() {
             self.scroll.pan.ignore();
         }
         let reveal = if std::mem::take(&mut self.view.reveal_selection) {
@@ -445,20 +469,24 @@ impl AgentsPane {
                     Some(i) => laid.layout.headers[i].1.top(),
                     None => r.top(),
                 };
-                top..r.bottom() + 8.0
+                top..r.bottom() + 8.0 + inset
             })
         } else {
             None
         };
-        self.scroll.update(f.ui, body, laid.layout.content_h, reveal);
+        self.scroll.update(f.ui, body, laid.layout.content_h + inset, reveal);
     }
 
     /// The groups, headers, connectors and rows where the motion has them now, scrolled, with
     /// the clicks on the rows. Returns whether anything is still moving.
-    fn paint_list(&mut self, f: &Frame, painter: &Painter, body: Rect, laid: &LaidOut) -> bool {
+    fn paint_list(&mut self, f: &Frame, painter: &Painter, body: Rect, laid: &LaidOut, inset: f32) -> bool {
         let ui = f.ui;
         let now = f.time;
-        let origin = body.min.to_vec2() - Vec2::new(0.0, self.scroll.pos);
+        let origin = body.min.to_vec2() + Vec2::new(0.0, inset - self.scroll.pos);
+        // The cards draw under the notices, but nothing under one reacts to the pointer.
+        let mut hit_frame = *f;
+        hit_frame.base.clip.min.y = f.clip.min.y.max(body.top() + inset);
+        let h = &hit_frame;
         let bp = painter.with_clip_rect(body.intersect(f.clip));
         let m = laid.layout.metrics;
         // A hold under way when this frame began: its release is no tap.
@@ -520,7 +548,7 @@ impl AgentsPane {
             1.0 - ui.ctx().animate_bool_with_time(f.id(("glass-here", key)), glide_key == Some(key), time)
         };
         let card_hover = |key: AgentKey, r: Rect| {
-            let on = ui.rect_contains_pointer(r.intersect(f.clip));
+            let on = ui.rect_contains_pointer(r.intersect(h.clip));
             ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { 0.12 } else { 0.0 })
         };
         for (key, r, opacity, top) in &cards {
@@ -585,8 +613,8 @@ impl AgentsPane {
             let mut held = None;
             let mut hit = None;
             if !leaving {
-                hit = f.interact(rect, ("row", key));
-                hovered = hit.as_ref().is_some_and(|h| h.hovered()) || ui.rect_contains_pointer(rect.intersect(f.clip));
+                hit = h.interact(rect, ("row", key));
+                hovered = hit.as_ref().is_some_and(|h| h.hovered()) || ui.rect_contains_pointer(rect.intersect(h.clip));
                 held = self.hold(hit.as_ref(), hovered, Held::Row(key), now);
                 if hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) {
                     pressed = Some(key);
@@ -623,23 +651,23 @@ impl AgentsPane {
             }
             // Over the row's own click (the later one takes it).
             if let Some(c) = hits.chevron
-                && let Some(h) = f.interact(c, ("chevron", key))
+                && let Some(resp) = h.interact(c, ("chevron", key))
             {
-                if h.clicked() {
+                if resp.clicked() {
                     self.selected = Some(key);
                     self.toggle_team(key);
                     ui.ctx().request_repaint();
                 }
-                h.on_hover_cursor(egui::CursorIcon::PointingHand);
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
             if let Some((r, path)) = hits.worktree {
-                let r = r.intersect(f.clip);
+                let r = r.intersect(h.clip);
                 if r.is_positive() {
                     ui.interact(r, f.id(("worktree", key)), Sense::hover()).on_hover_text(path);
                 }
             }
-            if let Some(h) = hit {
-                h.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if let Some(resp) = hit {
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
         }
         self.view.order = order;
@@ -653,6 +681,66 @@ impl AgentsPane {
         let busy = motion.busy(now) || gliding || self.view.reveal.is_some();
         self.view.motion = motion;
         busy
+    }
+
+    /// The notices over the list: their clicks (registered after the rows', so they win),
+    /// swipes and closes, then drawn over what the list drew, so their glass takes it in.
+    fn float_notes(&mut self, f: &Frame, painter: &Painter, notes: &NotesLaid) {
+        let ui = f.ui;
+        let ctx = ui.ctx();
+        let time = |t: f32| if f.animate { t } else { 0.0 };
+        let mut looks = Vec::with_capacity(notes.items.len());
+        for (n, _, r, presence) in &notes.items {
+            let key = &n.key;
+            let mut close = None;
+            // A notice still coming or going takes no clicks.
+            if *presence >= 1.0 {
+                let body = ui.interact(r.intersect(f.clip), f.id(("notice", key)), Sense::click_and_drag());
+                close = f.interact(notice::close_rect(*r, &notes.style), ("notice-close", key));
+                if body.dragged() {
+                    let dx = body.drag_delta().x;
+                    match &mut self.view.swipe {
+                        Some((k, x)) if k == key => *x += dx,
+                        swipe => *swipe = Some((key.clone(), dx)),
+                    }
+                }
+                if body.drag_stopped()
+                    && let Some((_, dx)) = self.view.swipe.take_if(|(k, _)| k == key)
+                    && dx.abs() > notice::SWIPE_DISMISS * r.width()
+                {
+                    self.view.flung.insert(key.clone(), dx);
+                    self.view.notices.dismiss(n, f.time);
+                }
+                if close.as_ref().is_some_and(|c| c.clicked()) {
+                    self.view.notices.dismiss(n, f.time);
+                    ctx.request_repaint();
+                }
+            }
+            let hovered = close.as_ref().is_some_and(|c| c.hovered());
+            if let Some(c) = close {
+                c.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            let close_hover = ctx.animate_bool_with_time(f.id(("notice-close-hover", key)), hovered, time(0.12));
+            let (target, secs) = match (&self.view.swipe, self.view.flung.get(key)) {
+                (Some((k, dx)), _) if k == key => (*dx, 0.0),
+                (_, Some(dx)) => (*dx, 0.0),
+                _ => (0.0, time(0.15)),
+            };
+            let swipe = ctx.animate_value_with_time(f.id(("notice-swipe", key)), target, secs);
+            if swipe != target {
+                ctx.request_repaint();
+            }
+            looks.push(notice::Look { presence: *presence, swipe, close_hover });
+        }
+        // A swiped-away notice is kept only while it's still shown.
+        self.view.flung.retain(|k, _| notes.items.iter().any(|(n, ..)| n.key == *k));
+        if self.view.swipe.as_ref().is_some_and(|(k, _)| !notes.items.iter().any(|(n, ..)| n.key == *k)) {
+            self.view.swipe = None;
+        }
+        let closes = paint_notes(f, painter, notes, &looks);
+        for (((n, _, r, _), look), close) in notes.items.iter().zip(&looks).zip(closes) {
+            self.view.drawn_notes.push((n.key.clone(), r.translate(Vec2::new(look.swipe, 0.0)), close));
+        }
     }
 
     /// Where the selection's glass goes this frame (on screen) and how round: on the row held
