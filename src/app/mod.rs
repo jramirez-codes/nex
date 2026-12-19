@@ -594,7 +594,16 @@ impl App {
                 PaneRequest::Explorer(file_explorer::Request::NeedsLogin(host)) | PaneRequest::Diff(git_diff::Request::NeedsLogin(host)) => {
                     self.remote_pane_login_failed(ctx, &host)
                 }
-                PaneRequest::Agents(agents::Request::Focus(target)) => self.focus_agent(ctx, target),
+                PaneRequest::Agents(agents::Request::Focus(target)) => {
+                    // A jump that moved nothing (no pane for it, nothing opened) is over.
+                    let before = (self.focused_pane(), self.tabs.len());
+                    self.focus_agent(ctx, target);
+                    if (self.focused_pane(), self.tabs.len()) == before
+                        && let Some(a) = self.panes.get_mut(pane).and_then(Pane::agents_mut)
+                    {
+                        a.jump_missed();
+                    }
+                }
                 PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
             }
         }

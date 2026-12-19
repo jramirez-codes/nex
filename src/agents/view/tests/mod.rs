@@ -7,6 +7,7 @@
 //! - `layout`: sections, rows, groups, separators and connectors.
 //! - `paint`: rows, badges and step bars as painted.
 //! - `frame` (`view/mod.rs`): keys, clicks, the selection's glass, motion, scrolling, notices, caching.
+//! - `glass`: the selection's glass gliding to every kind of row, asleep agents' too.
 //! - `reveal`: holding or right-clicking to scroll cut-off lines.
 //! - `viewing`: what's on screen, and teams opening for it.
 
@@ -18,6 +19,7 @@ use crate::agents::model::{Agent, AgentKey, AgentKind, Source, Status, Team};
 use egui::Pos2;
 
 mod frame;
+mod glass;
 mod layout;
 mod paint;
 mod reveal;

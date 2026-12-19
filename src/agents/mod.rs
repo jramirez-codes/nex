@@ -146,6 +146,18 @@ impl AgentsPane {
         true
     }
 
+    /// The app couldn't move the focus for the last jump (it found nothing to show or open):
+    /// the jump is over, and the glass goes back to the focused pane's agent.
+    pub fn jump_missed(&mut self) {
+        self.view.jumping = None;
+    }
+
+    /// The row the selection's glass is held on after a jump, while it is (for tests).
+    #[cfg(test)]
+    pub fn jumping(&self) -> Option<AgentKey> {
+        self.view.jumping.map(|j| j.to)
+    }
+
     /// The row drawn highlighted when the pane has focus: the selected one, unless it was
     /// jumped to since a key last moved the highlight.
     pub fn highlighted(&self) -> Option<AgentKey> {
@@ -156,7 +168,7 @@ impl AgentsPane {
     /// key moves it: you went to that agent, so its row isn't highlighted when you come back.
     fn jump(&mut self, pane: AgentKey) {
         self.selected = Some(pane);
-        self.view.jumped = true;
+        self.view.jumped_to(pane);
         self.requests.push(Request::Focus(pane));
     }
 
@@ -171,6 +183,7 @@ impl AgentsPane {
         }
         self.view.reveal_selection = true;
         self.view.jumped = false;
+        self.view.jumping = None;
     }
 
     /// Next or previous stop in reading order (`isize::MIN` / `MAX`: first or last).
@@ -191,6 +204,7 @@ impl AgentsPane {
         self.selected = Some(row);
         self.view.reveal_selection = true;
         self.view.jumped = false;
+        self.view.jumping = None;
     }
 
     /// Where the keyboard is among the targets.

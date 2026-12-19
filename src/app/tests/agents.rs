@@ -169,6 +169,35 @@ fn an_agent_on_an_ssh_host_opens_in_a_new_tab_attached_to_it() {
 }
 
 #[test]
+fn a_jump_the_app_cant_follow_lets_the_glass_go_back() {
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    h.app.pending.push(Action::ToggleAgents);
+    h.frames(1);
+    let id = h.app.panes.ids(PaneKind::Agents).next().unwrap();
+    h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+
+    // An agent `focus_agent` finds but has nowhere to go for: not a pane, not Sub, not Remote.
+    let key = remote_key("nex-test.invalid", "3fa91c0e");
+    let local = Probe { pane: key, tab: None, reported: Some(Status::Working), source: Source::Local, ..probe(0, None, AgentKind::CLAUDE, "") };
+    h.app.agents.tracker.update(vec![local], Instant::now());
+    for width in [1400.0, 420.0] {
+        h.screen.x = width;
+        h.frames(1);
+    }
+    h.screen.x = 1400.0;
+    assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(key));
+
+    let (tabs, focused) = (h.app.tabs.len(), h.app.focused_pane());
+    h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
+    h.frames(1);
+    h.frames(1);
+    assert_eq!(h.app.tabs.len(), tabs, "opened nothing");
+    assert_eq!(h.app.focused_pane(), focused, "moved nothing");
+    assert_eq!(h.app.panes.agents(id).unwrap().jumping(), None, "so the jump is over");
+}
+
+#[test]
 fn delete_on_a_running_agent_on_an_ssh_host_asks_before_stopping_it() {
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
     h.frames(1);
