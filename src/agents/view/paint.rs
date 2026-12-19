@@ -2,8 +2,8 @@
 //! section header, a team's glass card (its border, and the accent ring and glow while its
 //! agent is on screen), a row (a member's highlight and Viewing mark, the avatar with its
 //! status badge, its lines, a top row's Viewing pill, a pipeline's step bar, an agent's
-//! pipeline links, a team's chevron), the tree connectors, the host notices (laid out first, then painted over the list; dismissable), the empty
-//! state, and the colors behind them. The view's root decides what goes where and in what
+//! pipeline links, a team's chevron), the tree connectors, the host notices (laid out
+//! first, then painted over the list), the empty state, and the colors behind them. The view's root decides what goes where and in what
 //! order; these only paint.
 
 use std::collections::HashSet;

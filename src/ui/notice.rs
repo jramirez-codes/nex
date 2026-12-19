@@ -23,13 +23,9 @@ use super::theme::{Theme, white_alpha};
 
 /// How long a notice takes to fade in, or out (seconds).
 pub const FADE: f64 = 0.28;
-const RADIUS: f32 = 14.0;
-const PAD: Vec2 = Vec2::new(14.0, 10.0);
 /// The tinted circle at the left, and the gap after it.
 const BADGE: f32 = 22.0;
 const BADGE_GAP: f32 = 10.0;
-const TITLE_SIZE: f32 = 13.0;
-const DETAIL_SIZE: f32 = 12.0;
 /// The close's hit target (a square), and the size of the × drawn in it.
 const CLOSE: f32 = 24.0;
 const CLOSE_MARK: f32 = 8.0;
@@ -53,11 +49,6 @@ pub struct Style {
     /// The bold title's size, and the detail's.
     pub title: f32,
     pub detail: f32,
-}
-
-impl Style {
-    /// The sizes used when a pane doesn't give its own.
-    pub const DEFAULT: Style = Style { radius: RADIUS, pad: PAD, title: TITLE_SIZE, detail: DETAIL_SIZE };
 }
 
 /// How a notice is drawn this frame.
@@ -396,6 +387,11 @@ mod tests {
         assert_eq!(keys, ["b"]);
     }
 
+    /// The Agents pane's sizes on a desktop.
+    fn style() -> Style {
+        Style { radius: 14.0, pad: Vec2::new(14.0, 10.0), title: 13.0, detail: 12.0 }
+    }
+
     fn ctx() -> egui::Context {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
@@ -434,7 +430,7 @@ mod tests {
     #[test]
     fn the_glass_surface_is_the_toasts_material() {
         let ctx = ctx();
-        let style = Style::DEFAULT;
+        let style = style();
         let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 60.0));
         let glass = shapes(&ctx, |p| surface(p, r, &style, true));
         let mut expect = vec![];
@@ -452,7 +448,7 @@ mod tests {
     fn the_close_sits_inside_the_card_at_every_width() {
         let ctx = ctx();
         let theme = theme();
-        let style = Style::DEFAULT;
+        let style = style();
         let long = Notice {
             detail: "a rather long detail line that goes on and on and wraps around the card".into(),
             ..note("a", "A fairly long title for a notice that must not run under the close")
@@ -480,7 +476,7 @@ mod tests {
     fn a_swiped_notice_moves_and_fades() {
         let ctx = ctx();
         let theme = theme();
-        let style = Style::DEFAULT;
+        let style = style();
         let n = note("a", "Not connected");
         let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 60.0));
         let mut out = vec![];
