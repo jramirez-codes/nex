@@ -2,12 +2,21 @@
 //! split tree, each pane's working directory, zoom and running command, focus, and the Files
 //! tab. Stored as JSON in `$XDG_STATE_HOME/nex/session.json` (`~/.local/state/nex/session.json`),
 //! or `~/Library/Application Support/nex/session.json` on macOS.
+//!
+//! The format is two sets of derived `serde` structs. Writing goes through small "wire" structs
+//! whose fields are declared in the file's key order (alphabetical), so `to_json` writes the same
+//! bytes it always has (`fixtures/*.json` pin them). Reading goes through tolerant `Raw*` structs
+//! whose every field is a `Loose<T>` (missing, `null`, the wrong type, or good), so one bad field
+//! never fails the whole parse; `sanitize()` then applies the rules: bad tabs are dropped, and
+//! ratios, font sizes, indices and depth are clamped (`fixtures/inputs/*` pin what messy files read as).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Map, Value, json};
+use serde::de::{IgnoredAny, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 use crate::pane::Axis;
 
@@ -72,36 +81,26 @@ pub use crate::pane::PaneKind;
 impl Session {
     /// The session as JSON, including `"version"`.
     pub fn to_json(&self) -> String {
-        let v = json!({
-            "version": VERSION,
-            "tabs": self.tabs.iter().map(tab_to_value).collect::<Vec<_>>(),
-            "active": self.active,
-            "explorer": self.explorer.as_ref().map(tab_to_value),
-            "explorer_active": self.explorer_active,
-        });
-        serde_json::to_string_pretty(&v).unwrap_or_default()
+        let wire = SessionOut {
+            active: self.active,
+            explorer: self.explorer.as_ref().map(TabOut),
+            explorer_active: self.explorer_active,
+            tabs: self.tabs.iter().map(TabOut).collect(),
+            version: VERSION,
+        };
+        serde_json::to_string_pretty(&wire).unwrap_or_default()
     }
 
     /// Parses and normalizes a session: tabs with an invalid tree are dropped, ratios, font
     /// sizes and indices are clamped. Errors on bad JSON, a wrong version, or nothing to restore.
     pub fn from_json(s: &str) -> Result<Session, String> {
+        // Through a `Value` first: a repeated key keeps its last value, as it always has.
         let v: Value = serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))?;
-        let obj = v.as_object().ok_or("not a JSON object")?;
-        match obj.get("version").and_then(Value::as_u64) {
-            Some(n) if n == u64::from(VERSION) => {}
-            Some(n) => return Err(format!("unsupported version {n}")),
-            None => return Err("missing version".into()),
+        if !v.is_object() {
+            return Err("not a JSON object".into());
         }
-        let tabs: Vec<TabState> =
-            obj.get("tabs").and_then(Value::as_array).map(|a| a.iter().filter_map(tab_from_value).collect()).unwrap_or_default();
-        let explorer = obj.get("explorer").and_then(tab_from_value);
-        if tabs.is_empty() && explorer.is_none() {
-            return Err("no tabs".into());
-        }
-        let active = obj.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let active = active.min(tabs.len().saturating_sub(1));
-        let explorer_active = explorer.is_some() && (tabs.is_empty() || obj.get("explorer_active").and_then(Value::as_bool).unwrap_or(false));
-        Ok(Session { tabs, active, explorer, explorer_active })
+        let raw = RawSession::deserialize(v).map_err(|e| format!("invalid JSON: {e}"))?;
+        raw.sanitize()
     }
 }
 
@@ -124,116 +123,278 @@ impl PaneNode {
     }
 }
 
-fn tab_to_value(t: &TabState) -> Value {
-    json!({ "root": node_to_value(&t.root), "focused": t.focused, "zoomed": t.zoomed })
+// ---- Writing: the wire structs. Fields are declared in alphabetical order, which is the
+// ---- order the file has always had its keys in, so the bytes written don't change.
+
+#[derive(Serialize)]
+struct SessionOut<'a> {
+    active: usize,
+    /// Written as `null` when there is no Files tab.
+    explorer: Option<TabOut<'a>>,
+    explorer_active: bool,
+    tabs: Vec<TabOut<'a>>,
+    version: u32,
 }
 
-fn node_to_value(n: &PaneNode) -> Value {
-    match n {
-        PaneNode::Leaf(p) => {
-            let mut m = Map::new();
-            let kind = match p.kind {
-                PaneKind::Terminal => "terminal",
-                PaneKind::Explorer => "explorer",
-                PaneKind::Diff => "diff",
-                PaneKind::Agents => "agents",
-            };
-            m.insert("kind".into(), kind.into());
-            if let Some(cwd) = &p.cwd {
-                m.insert("cwd".into(), cwd.to_string_lossy().into_owned().into());
-            }
-            if let Some(size) = p.font_size {
-                m.insert("font_size".into(), short_f32(size));
-            }
-            if let Some(cmd) = p.command.as_ref().filter(|_| p.kind == PaneKind::Terminal) {
-                m.insert("command".into(), json!(cmd));
-            }
-            if let Some(pin) = p.sticky {
-                m.insert("sticky".into(), true.into());
-                if pin != 0 {
-                    m.insert("pin".into(), pin.into());
-                }
-            }
-            Value::Object(m)
+struct TabOut<'a>(&'a TabState);
+
+impl Serialize for TabOut<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            focused: usize,
+            root: NodeOut<'a>,
+            zoomed: bool,
         }
-        PaneNode::Split { axis, ratio, a, b } => {
-            let axis = match axis {
-                Axis::Horizontal => "horizontal",
-                Axis::Vertical => "vertical",
-            };
-            json!({ "axis": axis, "ratio": short_f32(*ratio), "a": node_to_value(a), "b": node_to_value(b) })
+        Wire { focused: self.0.focused, root: NodeOut(&self.0.root), zoomed: self.0.zoomed }.serialize(s)
+    }
+}
+
+struct NodeOut<'a>(&'a PaneNode);
+
+impl Serialize for NodeOut<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Leaf<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            command: Option<&'a [String]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cwd: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            font_size: Option<Short>,
+            kind: &'static str,
+            /// Only a number other than the first pin's 0.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pin: Option<u32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sticky: Option<bool>,
+        }
+        #[derive(Serialize)]
+        struct Split<'a> {
+            a: NodeOut<'a>,
+            axis: &'static str,
+            b: NodeOut<'a>,
+            ratio: Short,
+        }
+        match self.0 {
+            PaneNode::Leaf(p) => Leaf {
+                command: p.command.as_deref().filter(|_| p.kind == PaneKind::Terminal),
+                cwd: p.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
+                font_size: p.font_size.map(Short),
+                kind: kind_name(p.kind),
+                pin: p.sticky.filter(|&n| n != 0),
+                sticky: p.sticky.map(|_| true),
+            }
+            .serialize(s),
+            PaneNode::Split { axis, ratio, a, b } => {
+                let axis = match axis {
+                    Axis::Horizontal => "horizontal",
+                    Axis::Vertical => "vertical",
+                };
+                Split { a: NodeOut(a), axis, b: NodeOut(b), ratio: Short(*ratio) }.serialize(s)
+            }
         }
     }
 }
 
-/// An f32 as the shortest decimal that reads back as it (0.6, not 0.6000000238418579).
-fn short_f32(x: f32) -> Value {
-    x.to_string().parse::<f64>().map_or(Value::Null, |f| json!(f))
+fn kind_name(kind: PaneKind) -> &'static str {
+    match kind {
+        PaneKind::Terminal => "terminal",
+        PaneKind::Explorer => "explorer",
+        PaneKind::Diff => "diff",
+        PaneKind::Agents => "agents",
+    }
 }
 
-fn tab_from_value(v: &Value) -> Option<TabState> {
-    let obj = v.as_object()?;
-    let root = node_from_value(obj.get("root")?, 0)?;
-    let leaves = root.leaves().len();
-    let focused = (obj.get("focused").and_then(Value::as_u64).unwrap_or(0) as usize).min(leaves - 1);
-    let zoomed = obj.get("zoomed").and_then(Value::as_bool).unwrap_or(false);
-    Some(TabState { root, focused, zoomed })
+/// An f32 written as [`short_f32`] does.
+#[derive(Clone, Copy)]
+struct Short(f32);
+
+impl Serialize for Short {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        short_f32(self.0).serialize(s)
+    }
+}
+
+/// An f32 as the shortest decimal that reads back as it (0.6, not 0.6000000238418579);
+/// `null` when it isn't finite.
+fn short_f32(x: f32) -> Value {
+    x.to_string().parse::<f64>().ok().and_then(serde_json::Number::from_f64).map_or(Value::Null, Value::Number)
+}
+
+// ---- Reading: tolerant structs, then one `sanitize()` pass. A wrong type in one field must not
+// ---- fail the whole parse, so every field says what it found and `sanitize()` decides.
+
+/// What a field held: nothing, `null`, something of the wrong type, or a good `T`.
+#[derive(Debug, Default)]
+enum Loose<T> {
+    #[default]
+    Missing,
+    Null,
+    Bad,
+    Ok(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Loose<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Any<T> {
+            Null(()),
+            Ok(T),
+            Bad(IgnoredAny),
+        }
+        Ok(match Any::<T>::deserialize(d)? {
+            Any::Null(()) => Loose::Null,
+            Any::Ok(v) => Loose::Ok(v),
+            Any::Bad(_) => Loose::Bad,
+        })
+    }
+}
+
+impl<T> Loose<T> {
+    fn ok(self) -> Option<T> {
+        match self {
+            Loose::Ok(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// A `T` read only from a JSON object (a derived struct would take an array too).
+struct Obj<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = Obj<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Obj<T>, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Obj)
+            }
+        }
+        d.deserialize_map(V(std::marker::PhantomData))
+    }
+}
+
+type RawTabs = Loose<Vec<Loose<Obj<RawTab>>>>;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSession {
+    active: Loose<u64>,
+    explorer: Loose<Obj<RawTab>>,
+    explorer_active: Loose<bool>,
+    tabs: RawTabs,
+    version: Loose<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawTab {
+    focused: Loose<u64>,
+    root: Loose<Box<Obj<RawNode>>>,
+    zoomed: Loose<bool>,
+}
+
+/// A leaf or a split, whichever its keys say; every field is optional.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawNode {
+    a: Loose<Box<Obj<RawNode>>>,
+    axis: Loose<String>,
+    b: Loose<Box<Obj<RawNode>>>,
+    command: Loose<Vec<Loose<String>>>,
+    cwd: Loose<String>,
+    font_size: Loose<f64>,
+    kind: Loose<String>,
+    pin: Loose<u64>,
+    ratio: Loose<f64>,
+    sticky: Loose<bool>,
+}
+
+impl RawSession {
+    fn sanitize(self) -> Result<Session, String> {
+        match self.version {
+            Loose::Ok(n) if n == u64::from(VERSION) => {}
+            Loose::Ok(n) => return Err(format!("unsupported version {n}")),
+            _ => return Err("missing version".into()),
+        }
+        let tabs: Vec<TabState> = self.tabs.ok().map(|t| t.into_iter().filter_map(sanitize_tab).collect()).unwrap_or_default();
+        let explorer = sanitize_tab(self.explorer);
+        if tabs.is_empty() && explorer.is_none() {
+            return Err("no tabs".into());
+        }
+        let active = (self.active.ok().unwrap_or(0) as usize).min(tabs.len().saturating_sub(1));
+        let explorer_active = explorer.is_some() && (tabs.is_empty() || self.explorer_active.ok().unwrap_or(false));
+        Ok(Session { tabs, active, explorer, explorer_active })
+    }
+}
+
+fn sanitize_tab(raw: Loose<Obj<RawTab>>) -> Option<TabState> {
+    let raw = raw.ok()?.0;
+    let root = sanitize_node(raw.root.ok()?.0, 0)?;
+    let focused = (raw.focused.ok().unwrap_or(0) as usize).min(root.leaves().len() - 1);
+    Some(TabState { root, focused, zoomed: raw.zoomed.ok().unwrap_or(false) })
 }
 
 /// Deepest split tree accepted; a real window never gets near it.
 const MAX_DEPTH: usize = 64;
 
-fn node_from_value(v: &Value, depth: usize) -> Option<PaneNode> {
+fn sanitize_node(raw: RawNode, depth: usize) -> Option<PaneNode> {
     if depth > MAX_DEPTH {
         return None;
     }
-    let obj = v.as_object()?;
-    if let Some(kind) = obj.get("kind") {
-        let kind = match kind.as_str()? {
+    // A node with a `kind` key, of any value, is a leaf; that value must then be a known kind.
+    if !matches!(raw.kind, Loose::Missing) {
+        let kind = match raw.kind.ok()?.as_str() {
             "terminal" => PaneKind::Terminal,
             "explorer" => PaneKind::Explorer,
             "diff" => PaneKind::Diff,
             "agents" => PaneKind::Agents,
             _ => return None,
         };
-        let cwd = match obj.get("cwd") {
-            None | Some(Value::Null) => None,
-            Some(c) => Some(PathBuf::from(c.as_str()?)).filter(|p| !p.as_os_str().is_empty()),
+        let cwd = match raw.cwd {
+            Loose::Missing | Loose::Null => None,
+            Loose::Ok(c) => Some(PathBuf::from(c)).filter(|p| !p.as_os_str().is_empty()),
+            Loose::Bad => return None,
         };
-        let font_size = match obj.get("font_size") {
-            None | Some(Value::Null) => None,
-            Some(f) => {
-                let f = f.as_f64()? as f32;
+        let font_size = match raw.font_size {
+            Loose::Missing | Loose::Null => None,
+            Loose::Ok(f) => {
+                let f = f as f32;
                 f.is_finite().then(|| f.clamp(crate::config::FONT_MIN, crate::config::FONT_MAX))
             }
+            Loose::Bad => return None,
         };
-        let command = obj.get("command").filter(|_| kind == PaneKind::Terminal).and_then(command_from_value);
-        let sticky = obj
-            .get("sticky")
-            .and_then(Value::as_bool)
-            .filter(|&s| s)
-            .map(|_| obj.get("pin").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+        let command = raw.command.ok().filter(|_| kind == PaneKind::Terminal).and_then(sanitize_command);
+        let sticky = raw.sticky.ok().filter(|&s| s).map(|_| raw.pin.ok().and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
         return Some(PaneNode::Leaf(PaneState { kind, cwd, font_size, command, sticky }));
     }
-    let axis = match obj.get("axis")?.as_str()? {
+    let axis = match raw.axis.ok()?.as_str() {
         "horizontal" => Axis::Horizontal,
         "vertical" => Axis::Vertical,
         _ => return None,
     };
-    let ratio = obj.get("ratio")?.as_f64()? as f32;
+    let ratio = raw.ratio.ok()? as f32;
     if !ratio.is_finite() {
         return None;
     }
-    let a = node_from_value(obj.get("a")?, depth + 1)?;
-    let b = node_from_value(obj.get("b")?, depth + 1)?;
+    let a = sanitize_node(raw.a.ok()?.0, depth + 1)?;
+    let b = sanitize_node(raw.b.ok()?.0, depth + 1)?;
     Some(PaneNode::Split { axis, ratio: ratio.clamp(RATIO_MIN, RATIO_MAX), a: Box::new(a), b: Box::new(b) })
 }
 
 /// A saved command: a non-empty array of strings within the size caps; anything else is
 /// dropped (the pane still comes back, at its prompt).
-fn command_from_value(v: &Value) -> Option<Vec<String>> {
-    let arr = v.as_array().filter(|a| !a.is_empty() && a.len() <= COMMAND_MAX_ARGS)?;
-    let argv: Vec<String> = arr.iter().map(|a| a.as_str().map(str::to_string)).collect::<Option<_>>()?;
+fn sanitize_command(raw: Vec<Loose<String>>) -> Option<Vec<String>> {
+    if raw.is_empty() || raw.len() > COMMAND_MAX_ARGS {
+        return None;
+    }
+    let argv: Vec<String> = raw.into_iter().map(Loose::ok).collect::<Option<_>>()?;
     let bytes: usize = argv.iter().map(String::len).sum();
     (bytes <= COMMAND_MAX_BYTES && !argv[0].is_empty()).then_some(argv)
 }
@@ -376,298 +537,4 @@ fn clear_at(path: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn term(cwd: &str) -> PaneNode {
-        PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: Some(cwd.into()), font_size: None, command: None, sticky: None })
-    }
-
-    fn split(axis: Axis, ratio: f32, a: PaneNode, b: PaneNode) -> PaneNode {
-        PaneNode::Split { axis, ratio, a: Box::new(a), b: Box::new(b) }
-    }
-
-    fn tab(root: PaneNode) -> TabState {
-        TabState { root, focused: 0, zoomed: false }
-    }
-
-    fn one_tab(root: Value) -> String {
-        json!({ "version": 1, "tabs": [{ "root": root }] }).to_string()
-    }
-
-    #[test]
-    fn sticky_round_trips_and_defaults_off() {
-        let pinned = PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: Some("/s".into()), font_size: None, command: None, sticky: Some(0) });
-        let split = |x| PaneNode::Split { axis: Axis::Horizontal, ratio: 0.6, a: Box::new(x), b: Box::new(pinned.clone()) };
-        let s = Session { tabs: vec![tab(split(term("/a"))), tab(split(term("/b")))], active: 0, explorer: None, explorer_active: false };
-        let json = s.to_json();
-        assert_eq!(json.matches("\"sticky\"").count(), 2, "only sticky leaves say so");
-        assert_eq!(Session::from_json(&json).unwrap(), s);
-    }
-
-    #[test]
-    fn several_pins_round_trip_and_an_unnumbered_one_is_the_first() {
-        let pin = |n| PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: None, font_size: None, command: None, sticky: Some(n) });
-        let split = |a, b| PaneNode::Split { axis: Axis::Horizontal, ratio: 0.5, a: Box::new(a), b: Box::new(b) };
-        let s = Session { tabs: vec![tab(split(term("/a"), split(pin(0), pin(1))))], active: 0, explorer: None, explorer_active: false };
-        let json = s.to_json();
-        assert_eq!(json.matches("\"pin\"").count(), 1, "the first pin isn't numbered");
-        assert_eq!(Session::from_json(&json).unwrap(), s);
-        // `"sticky": false` with a stray number is not pinned.
-        let s = Session::from_json(&one_tab(json!({ "kind": "terminal", "sticky": false, "pin": 3 }))).unwrap();
-        assert!(matches!(&s.tabs[0].root, PaneNode::Leaf(p) if p.sticky.is_none()));
-    }
-
-    #[test]
-    fn round_trip() {
-        let s = Session {
-            tabs: vec![
-                tab(term("/a")),
-                TabState {
-                    root: PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: None, font_size: Some(18.5), command: None, sticky: None }),
-                    focused: 0,
-                    zoomed: true,
-                },
-            ],
-            active: 1,
-            explorer: None,
-            explorer_active: false,
-        };
-        assert_eq!(Session::from_json(&s.to_json()).unwrap(), s);
-        assert!(s.to_json().contains("\"version\": 1"));
-    }
-
-    #[test]
-    fn commands_round_trip() {
-        let cmd = |c: &[&str]| Some(c.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let leaf = |command| PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: Some("/a".into()), font_size: None, command, sticky: None });
-        let s = Session {
-            tabs: vec![tab(split(Axis::Horizontal, 0.5, leaf(cmd(&["npm", "run", "dev"])), leaf(cmd(&["echo", "a b", "it's"]))))],
-            active: 0,
-            explorer: None,
-            explorer_active: false,
-        };
-        assert_eq!(Session::from_json(&s.to_json()).unwrap(), s);
-        // A pane at its prompt saves no command at all.
-        assert!(!Session { tabs: vec![tab(term("/a"))], ..s.clone() }.to_json().contains("command"));
-    }
-
-    #[test]
-    fn bad_commands_are_dropped() {
-        let command = |c: Value| {
-            let s = Session::from_json(&one_tab(json!({ "kind": "terminal", "command": c }))).unwrap();
-            s.tabs[0].root.leaves()[0].command.clone()
-        };
-        assert_eq!(command(json!(["ls", "-l"])), Some(vec!["ls".to_string(), "-l".to_string()]));
-        assert_eq!(command(json!([])), None);
-        assert_eq!(command(json!([""])), None);
-        assert_eq!(command(json!("npm run dev")), None);
-        assert_eq!(command(json!(["ls", 3])), None);
-        assert_eq!(command(json!(vec!["x"; COMMAND_MAX_ARGS + 1])), None);
-        assert_eq!(command(json!(["x".repeat(COMMAND_MAX_BYTES + 1)])), None);
-        assert_eq!(command(Value::Null), None);
-        // Explorers never run anything.
-        let j = one_tab(json!({ "kind": "explorer", "cwd": "/x", "command": ["rm", "-rf", "/"] }));
-        assert_eq!(Session::from_json(&j).unwrap().tabs[0].root.leaves()[0].command, None);
-    }
-
-    #[test]
-    fn nested_splits_round_trip() {
-        let root =
-            split(Axis::Horizontal, 0.3, term("/a"), split(Axis::Vertical, 0.6, term("/b"), split(Axis::Horizontal, 0.5, term("/c"), term("/d"))));
-        let s = Session { tabs: vec![TabState { root, focused: 2, zoomed: false }], active: 0, explorer: None, explorer_active: false };
-        let back = Session::from_json(&s.to_json()).unwrap();
-        assert_eq!(back, s);
-        let cwds: Vec<_> = back.tabs[0].root.leaves().iter().map(|p| p.cwd.clone().unwrap()).collect();
-        assert_eq!(cwds, ["/a", "/b", "/c", "/d"].map(PathBuf::from));
-    }
-
-    #[test]
-    fn explorer_tab_round_trip() {
-        let ex = |d: &str| PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: Some(d.into()), font_size: None, command: None, sticky: None });
-        let s = Session {
-            tabs: vec![tab(term("/a"))],
-            active: 0,
-            explorer: Some(TabState { root: split(Axis::Horizontal, 0.5, ex("/x"), ex("/y")), focused: 1, zoomed: false }),
-            explorer_active: true,
-        };
-        assert_eq!(Session::from_json(&s.to_json()).unwrap(), s);
-    }
-
-    #[test]
-    fn explorer_only_is_valid_and_active() {
-        let j = json!({ "version": 1, "tabs": [], "explorer": { "root": { "kind": "explorer", "cwd": "/x" } } });
-        let s = Session::from_json(&j.to_string()).unwrap();
-        assert!(s.tabs.is_empty());
-        assert!(s.explorer_active);
-    }
-
-    #[test]
-    fn invalid_tabs_are_dropped() {
-        let j = json!({ "version": 1, "active": 1, "tabs": [
-            { "root": { "kind": "nope" } },
-            { "root": { "axis": "diagonal", "ratio": 0.5, "a": { "kind": "terminal" }, "b": { "kind": "terminal" } } },
-            { "root": { "axis": "vertical", "ratio": 0.5, "a": { "kind": "terminal" } } },
-            { "root": { "axis": "vertical", "ratio": "half", "a": { "kind": "terminal" }, "b": { "kind": "terminal" } } },
-            { "root": { "kind": "terminal", "cwd": 5 } },
-            { "nothing": true },
-            7,
-            { "root": { "kind": "terminal", "cwd": "/ok" } },
-        ]});
-        let s = Session::from_json(&j.to_string()).unwrap();
-        assert_eq!(s.tabs, vec![tab(term("/ok"))]);
-        assert_eq!(s.active, 0);
-    }
-
-    #[test]
-    fn ratio_is_clamped() {
-        for (given, want) in [(0.0, 0.05), (-3.0, 0.05), (1.0, 0.95), (7.0, 0.95), (0.4, 0.4)] {
-            let j = one_tab(json!({ "axis": "horizontal", "ratio": given, "a": { "kind": "terminal" }, "b": { "kind": "terminal" } }));
-            let s = Session::from_json(&j).unwrap();
-            let PaneNode::Split { ratio, .. } = s.tabs[0].root else { panic!("not a split") };
-            assert_eq!(ratio, want, "ratio {given}");
-        }
-    }
-
-    #[test]
-    fn font_size_is_clamped() {
-        for (given, want) in [(1.0, 6.0), (500.0, 72.0), (13.0, 13.0)] {
-            let s = Session::from_json(&one_tab(json!({ "kind": "terminal", "font_size": given }))).unwrap();
-            assert_eq!(s.tabs[0].root.leaves()[0].font_size, Some(want));
-        }
-        let s = Session::from_json(&one_tab(json!({ "kind": "terminal", "font_size": null }))).unwrap();
-        assert_eq!(s.tabs[0].root.leaves()[0].font_size, None);
-    }
-
-    #[test]
-    fn focused_and_active_are_clamped() {
-        let j = json!({ "version": 1, "active": 9, "tabs": [
-            { "root": { "kind": "terminal" } },
-            { "focused": 5, "root": { "axis": "vertical", "ratio": 0.5, "a": { "kind": "terminal" }, "b": { "kind": "terminal" } } },
-        ]});
-        let s = Session::from_json(&j.to_string()).unwrap();
-        assert_eq!(s.active, 1);
-        assert_eq!(s.tabs[1].focused, 1);
-    }
-
-    #[test]
-    fn explorer_active_needs_an_explorer() {
-        let j = json!({ "version": 1, "explorer_active": true, "tabs": [{ "root": { "kind": "terminal" } }] });
-        assert!(!Session::from_json(&j.to_string()).unwrap().explorer_active);
-    }
-
-    #[test]
-    fn empty_cwd_is_none() {
-        let s = Session::from_json(&one_tab(json!({ "kind": "terminal", "cwd": "" }))).unwrap();
-        assert_eq!(s.tabs[0].root.leaves()[0].cwd, None);
-    }
-
-    #[test]
-    fn nothing_to_restore_is_an_error() {
-        assert!(Session::from_json(r#"{"version":1,"tabs":[]}"#).is_err());
-        assert!(Session::from_json(r#"{"version":1}"#).is_err());
-        assert!(Session::from_json(r#"{"version":1,"tabs":[{"root":{"kind":"x"}}]}"#).is_err());
-    }
-
-    #[test]
-    fn wrong_or_missing_version_is_an_error() {
-        let tabs = r#""tabs":[{"root":{"kind":"terminal"}}]"#;
-        assert!(Session::from_json(&format!(r#"{{"version":2,{tabs}}}"#)).is_err());
-        assert!(Session::from_json(&format!(r#"{{"version":"1",{tabs}}}"#)).is_err());
-        assert!(Session::from_json(&format!(r#"{{{tabs}}}"#)).is_err());
-        assert!(Session::from_json(&format!(r#"{{"version":1,{tabs}}}"#)).is_ok());
-    }
-
-    #[test]
-    fn garbage_is_an_error() {
-        for s in ["", "   ", "null", "[]", "42", "{", "not json", "\u{0}\u{1}", r#"{"version":1,"tabs":"x"}"#] {
-            assert!(Session::from_json(s).is_err(), "{s:?}");
-        }
-    }
-
-    #[test]
-    fn absurdly_deep_tree_is_dropped() {
-        let mut node = json!({ "kind": "terminal" });
-        for _ in 0..200 {
-            node = json!({ "axis": "vertical", "ratio": 0.5, "a": node, "b": { "kind": "terminal" } });
-        }
-        assert!(Session::from_json(&one_tab(node)).is_err());
-    }
-
-    #[test]
-    fn floats_are_written_short() {
-        let s = Session {
-            tabs: vec![TabState {
-                root: split(
-                    Axis::Vertical,
-                    0.6,
-                    PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: None, font_size: Some(13.3), command: None, sticky: None }),
-                    term("/b"),
-                ),
-                focused: 0,
-                zoomed: false,
-            }],
-            active: 0,
-            explorer: None,
-            explorer_active: false,
-        };
-        let j = s.to_json();
-        let v: Value = serde_json::from_str(&j).unwrap();
-        assert_eq!(v["tabs"][0]["root"]["ratio"].to_string(), "0.6");
-        assert_eq!(v["tabs"][0]["root"]["a"]["font_size"].to_string(), "13.3");
-        assert!(!j.contains("0.6000000"), "{j}");
-        assert_eq!(Session::from_json(&j).unwrap(), s);
-    }
-
-    #[test]
-    fn short_f32_reads_back_exactly() {
-        for x in [0.05f32, 0.1, 0.3, 1.0 / 3.0, 0.5, 0.6, 0.95, 6.0, 13.3, 72.0] {
-            assert_eq!(short_f32(x).as_f64().unwrap() as f32, x);
-        }
-        assert_eq!(short_f32(0.6).as_f64(), Some(0.6));
-        assert_eq!(short_f32(f32::NAN), Value::Null);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn lock_is_exclusive_and_released_on_drop() {
-        let dir = std::env::temp_dir().join(format!("nex-session-lock-test-{}", std::process::id()));
-        let path = dir.join("nex").join("session.json");
-        let first = try_lock_at(&path).unwrap();
-        assert!(first._file.is_some());
-        assert!(dir.join("nex").join("session.json.lock").exists());
-        assert!(try_lock_at(&path).is_none());
-        drop(first);
-        assert!(try_lock_at(&path).unwrap()._file.is_some());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn save_load_clear() {
-        let dir = std::env::temp_dir().join(format!("nex-session-test-{}", std::process::id()));
-        let path = dir.join("nex").join("session.json");
-        let s = Session { tabs: vec![tab(term("/a"))], active: 0, explorer: None, explorer_active: false };
-        assert_eq!(load_from(&path), None);
-        save_to(&path, &s).unwrap();
-        assert!(!path.with_extension(format!("json.{}.tmp", std::process::id())).exists());
-        assert_eq!(load_from(&path), Some(s));
-        std::fs::write(&path, "garbage").unwrap();
-        assert_eq!(load_from(&path), None);
-        clear_at(&path);
-        assert!(!path.exists());
-        clear_at(&path);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_write_with_an_older_ticket_is_skipped() {
-        let dir = std::env::temp_dir().join(format!("nex-session-tickets-{}", std::process::id()));
-        let path = dir.join("session.json");
-        let s = Session { tabs: vec![tab(term("/a"))], active: 0, explorer: None, explorer_active: false };
-        let (older, newer) = (write_ticket(), write_ticket());
-        assert!(save_json_to(&path, newer, &s.to_json()).unwrap());
-        assert!(!save_json_to(&path, older, "stale").unwrap(), "an older snapshot never overwrites a newer one");
-        assert_eq!(load_from(&path), Some(s));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;
