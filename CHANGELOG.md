@@ -15,11 +15,12 @@ All notable changes to nex are documented here. The format follows
   before, its sub-agents and stages inside it on the tree's connectors. A card shows the
   agent's tile with its status as a small badge on the corner, its whole title (with its
   role, as `nex-host ls` gives it) and age, its task (orange when it needs you), and its
-  kind, folder or worktree and tab. The selected card is under a piece of accent-tinted
-  Liquid Glass (a translucent accent fill where glass can't draw) that glides from card to
-  card and opens and closes with its card. An agent on screen has a "Viewing" pill and an
-  accent ring, strongest for the focused pane's; in a pinned pane the pill says "Pinned", on
-  every tab, the Agents tab too. A pipeline's card shows its run as one segmented bar, a
+  kind, folder or worktree and tab. Accent-tinted Liquid Glass (a translucent accent fill
+  where glass can't draw) is the only highlight: the selected card, or else the one whose
+  agent is in the focused pane, is under a piece that glides from card to card and opens and
+  closes with its card, and an agent on screen in another pane has fainter glass of its own.
+  An agent on screen also has a "Viewing" pill ("Pinned" in a pinned pane), on every tab, the
+  Agents tab too. A pipeline's card shows its run as one segmented bar, a
   segment per stage grouped under its steps (`Plan ✓  Build 1 of 3 in  Merge`). Teams open
   with Space or the chevron. The header counts what needs you, what's working and what's in
   review. The status pills, capsule strip and `Build-01` tags are gone.

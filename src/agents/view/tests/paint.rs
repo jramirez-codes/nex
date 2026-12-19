@@ -259,25 +259,24 @@ fn a_top_row_on_screen_says_viewing_or_pinned() {
     assert!(!off.contains(&"Viewing".to_string()) && !off.contains(&"Pinned".to_string()));
 }
 
-/// A card's border: the accent only for what's on screen (the ring, stronger for the
-/// focused pane's), and never on the selected card, even on screen: its tinted glass is its
-/// one mark. A hairline otherwise, brighter under the pointer.
+/// A card's border is a white hairline, brighter under the pointer, never the accent. The
+/// glass that marks a card is the accent, tinted as strongly as it's asked to be, and its
+/// fallback a translucent accent fill as strong.
 #[test]
-fn a_cards_border_says_viewed_or_hovered_and_never_doubles_the_selection() {
+fn a_cards_border_is_never_the_accent_and_the_glass_is_tinted_by_strength() {
+    use crate::agents::view::paint::{GLASS_FAINT, GLASS_FULL, GLASS_PRESSED, glass_fill, glass_material};
     let plain = card_border(&CardLook::default());
-    let hovered = card_border(&CardLook { hover: 1.0, ..Default::default() });
+    let hovered = card_border(&CardLook { hover: 1.0 });
     assert!(hovered.0.a() > plain.0.a());
-    let selected = card_border(&CardLook { selected: true, seen: 1.0, primary: 1.0, ..Default::default() });
-    assert_eq!(selected, plain, "selected and on screen: no ring");
-    // The selection's glass is the accent, tinted; its fallback the accent, translucent.
-    let tint = crate::agents::view::paint::selection_material().tint;
-    assert!(tint.a() > 0 && tint.b() > tint.r(), "{tint:?}");
-    let fill = crate::agents::view::paint::selection_fill();
+    for (c, _) in [plain, hovered] {
+        assert!(c.r() == c.g() && c.g() == c.b(), "white, not the accent: {c:?}");
+    }
+    let tint = |s: f32| glass_material(s).tint;
+    assert!(tint(GLASS_FULL).a() > 0 && tint(GLASS_FULL).b() > tint(GLASS_FULL).r());
+    assert!(tint(GLASS_FAINT).a() < tint(GLASS_FULL).a() && tint(GLASS_FULL).a() < tint(GLASS_PRESSED).a());
+    let fill = glass_fill(GLASS_FULL);
     assert!(fill.a() > 0 && fill.a() < 255 && fill.b() > fill.r(), "{fill:?}");
-    let primary = card_border(&CardLook { seen: 1.0, primary: 1.0, ..Default::default() });
-    let shared = card_border(&CardLook { seen: 1.0, primary: 0.0, ..Default::default() });
-    assert_eq!(primary, (ACCENT.gamma_multiply(0.75), 1.5));
-    assert!(shared.0.a() < primary.0.a() && shared.1 < primary.1);
+    assert!(glass_fill(GLASS_FAINT).a() < fill.a());
 }
 
 /// Every agent's avatar is a rounded square, as on main (a pipeline's as ever), corners a

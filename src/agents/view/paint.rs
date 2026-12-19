@@ -54,25 +54,14 @@ pub(super) const CARD_RADIUS: u8 = 14;
 /// How a team's card is drawn this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct CardLook {
-    /// Its top row is the selected one (or held down): the selection's glass is drawn over
-    /// it apart (see [`selection_glass`]), and it's the only mark the card has; no accent
-    /// border, ring or glow under or round it, even while its agent is on screen.
-    pub(super) selected: bool,
     /// Under the pointer, 0 to 1: a deeper shadow, a lighter fill and a brighter border.
     pub(super) hover: f32,
-    /// Its agent is on screen, 0 to 1 of the way in, and `primary` (0 to 1) of the way from
-    /// a neighbour pane's look to the focused pane's: an accent ring, and for the focused
-    /// pane's a glow.
-    pub(super) seen: f32,
-    pub(super) primary: f32,
 }
 
-/// A team's card at `r`, as main's cards are: its glow while on screen in the focused pane,
-/// a soft shadow, a faint fill, a light edge along its top, its border.
+/// A team's card at `r`, as main's cards are: a soft shadow, a faint fill, a light edge
+/// along its top, its border. Whatever marks it (selected, on screen) is the tinted glass
+/// drawn over it apart ([`glass`]): a card itself has no accent in any state.
 pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
-    if !look.selected {
-        glow(p, r, CARD_RADIUS, look.seen * look.primary);
-    }
     let hover = look.hover.min(1.0);
     let shadow = Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha((28.0 + 24.0 * hover) as u8) };
     p.add(shadow.as_shape(r, CARD_RADIUS));
@@ -84,65 +73,51 @@ pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
     p.rect_stroke(r, CARD_RADIUS, Stroke::new(width, color), StrokeKind::Inside);
 }
 
-/// The border a card has: the viewing ring while its agent is on screen, a hairline
-/// otherwise, brighter under the pointer. Selected, only the hairline: the tinted glass over
-/// it is the selection's one mark, so no blue edge doubles it.
+/// A card's border: a white hairline, brighter under the pointer.
 pub(super) fn card_border(look: &CardLook) -> (Color32, f32) {
-    let base = (Color32::lerp(white_alpha(14), white_alpha(30), look.hover.min(1.0)), 1.0);
-    if look.selected { base } else { ring_over(base, look.seen, look.primary) }
+    (Color32::lerp(white_alpha(14), white_alpha(30), look.hover.min(1.0)), 1.0)
 }
 
-/// The glass the selection is made of: light glass tinted the accent, a bright rim and
-/// what's behind it bent at its edge. It's the selection's only mark.
-pub(super) fn selection_material() -> Material {
+/// How strong the glass is on what's highlighted at rest (selected, or on screen in the
+/// focused pane), on what's held down, and on what's on screen in another pane.
+pub(super) const GLASS_FULL: f32 = 1.0;
+pub(super) const GLASS_PRESSED: f32 = 1.15;
+pub(super) const GLASS_FAINT: f32 = 0.4;
+
+/// The glass that marks a card or row, `strength` strong ([`GLASS_FULL`] and the like):
+/// light glass tinted the accent, a bright rim and what's behind it bent at its edge.
+pub(super) fn glass_material(strength: f32) -> Material {
+    let s = strength.clamp(0.0, 1.5);
     Material {
-        tint: ACCENT.gamma_multiply(0.30),
+        tint: ACCENT.gamma_multiply(0.30 * s),
         body: 0.05,
-        glow: 0.12,
-        highlight: 0.22,
+        glow: 0.12 * s.min(1.0),
+        highlight: 0.22 * s.min(1.0),
         highlight_height: 0.45,
         rim_far: 0.5,
-        shadow: 0.10,
+        shadow: 0.10 * s.min(1.0),
+        opacity: s.min(1.0),
         ..Material::CLEAR
     }
 }
 
-/// The selection at `r` (`radius` round): a piece of accent-tinted Liquid Glass over its
-/// card, the card's content painted on it after; where glass can't draw, a translucent
-/// accent fill, with no border.
-pub(super) fn selection_glass(p: &Painter, r: Rect, radius: f32) {
-    if egui_glass::is_active(p.ctx()) {
-        egui_glass::paint(p, r, radius, &selection_material());
-    } else {
-        p.rect_filled(r, radius, selection_fill());
-    }
-}
-
-/// The selection's flat fill (where glass can't draw).
-pub(super) fn selection_fill() -> Color32 {
-    ACCENT.gamma_multiply(0.24)
-}
-
-/// The ring a viewed card or row heads for: full for the focused pane's, fainter for a
-/// neighbour pane's.
-fn ring(primary: f32) -> (Color32, f32) {
-    (Color32::lerp(ACCENT.gamma_multiply(0.35), ACCENT.gamma_multiply(0.75), primary), f32::lerp(1.0, 1.5, primary))
-}
-
-/// `base`, `seen` of the way to the viewing ring.
-fn ring_over(base: (Color32, f32), seen: f32, primary: f32) -> (Color32, f32) {
-    let (color, width) = ring(primary);
-    (Color32::lerp(base.0, color, seen), f32::lerp(base.1, width, seen))
-}
-
-/// The soft accent glow round what's on screen in the focused pane (`r`, `radius` round),
-/// `t` (0 to 1) of the way in.
-fn glow(p: &Painter, r: Rect, radius: u8, t: f32) {
-    if t <= 0.01 {
+/// The glass at `r` (`radius` round), `strength` strong: a piece of accent-tinted Liquid
+/// Glass over its card or row, its content painted on it after; where glass can't draw, a
+/// translucent accent fill as strong, with no border.
+pub(super) fn glass(p: &Painter, r: Rect, radius: f32, strength: f32) {
+    if strength <= 0.01 {
         return;
     }
-    let shadow = Shadow { offset: [0, 0], blur: 18, spread: 1, color: ACCENT.gamma_multiply(0.22 * t) };
-    p.add(shadow.as_shape(r, radius));
+    if egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, radius, &glass_material(strength));
+    } else {
+        p.rect_filled(r, radius, glass_fill(strength));
+    }
+}
+
+/// The glass's flat fill (where glass can't draw), `strength` strong.
+pub(super) fn glass_fill(strength: f32) -> Color32 {
+    ACCENT.gamma_multiply((0.24 * strength).min(0.36))
 }
 
 /// The Viewing pill's height, and its icon's size.
@@ -162,7 +137,7 @@ pub(super) fn pill_word(pinned: bool) -> &'static str {
 /// `name_x`. Returns where the name must stop.
 fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) -> f32 {
     let word = pill_word(look.pinned);
-    let ink = Color32::lerp(ACCENT.gamma_multiply(0.7), ACCENT, look.primary).gamma_multiply(look.seen);
+    let ink = viewing_ink(look);
     let galley = p.layout_no_wrap(word.into(), paint::bold(11.0), ink);
     let full = 8.0 + PILL_ICON + 5.0 + galley.size().x + 9.0;
     let compact = right - full - 8.0 - name_x < NAME_ROOM_MIN;
@@ -171,7 +146,7 @@ fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) ->
     if look.seen <= 0.01 {
         return right;
     }
-    p.rect_filled(r, PILL_H / 2.0, Color32::lerp(white_alpha(12), ACCENT.gamma_multiply(0.16), look.primary).gamma_multiply(look.seen));
+    p.rect_filled(r, PILL_H / 2.0, white_alpha(16).gamma_multiply(look.seen));
     let icon_x = if compact { r.center().x } else { r.left() + 8.0 + PILL_ICON / 2.0 };
     let icon = Rect::from_center_size(Pos2::new(icon_x, y), Vec2::splat(PILL_ICON));
     if look.pinned {
@@ -183,6 +158,12 @@ fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) ->
         p.galley(Pos2::new(icon.right() + 5.0, y - galley.size().y / 2.0), galley, ink);
     }
     right - (right - r.left()) * look.seen
+}
+
+/// The Viewing mark's ink (a pill's or a member's eye): white, brighter for the focused
+/// pane's; the glass under its card is the only accent.
+fn viewing_ink(look: &RowLook) -> Color32 {
+    Color32::lerp(white_alpha(150), white_alpha(235), look.primary).gamma_multiply(look.seen)
 }
 
 /// How a row is drawn this frame, besides what it shows.
@@ -256,7 +237,7 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
         if member {
             // A member's eye (or pin), left of its age.
             let at = Pos2::new(name_end - 6.0, r.top() + ys[0]);
-            let ink = Color32::lerp(ACCENT.gamma_multiply(0.65), ACCENT, look.primary).gamma_multiply(look.seen);
+            let ink = viewing_ink(look);
             let icon = Rect::from_center_size(at, Vec2::splat(12.0));
             if look.pinned {
                 icons::icon_pin(p, icon, ink)
@@ -356,17 +337,10 @@ pub(super) fn member_rect(r: Rect) -> Rect {
     r.shrink2(Vec2::new(4.0, 1.5))
 }
 
-/// A member's highlight (hovered) and its
-/// Viewing glow and ring while it's on screen.
+/// A member's hover highlight (selected or on screen, its glass is drawn under it apart).
 fn highlight(p: &Painter, r: Rect, look: &RowLook) {
     let radius = MEMBER_RADIUS;
-    // Selected, the tinted glass is its only mark: no ring or glow as well.
-    if look.seen > 0.01 && !look.selected {
-        glow(p, r, radius, look.seen * look.primary);
-        let (color, width) = ring_over((Color32::TRANSPARENT, 0.0), look.seen, look.primary);
-        p.rect_stroke(r, radius, Stroke::new(width, color), StrokeKind::Inside);
-    }
-    // The selection itself is the glass drawn under the row (see `selection_glass`).
+    // Selected or on screen, it's marked by the glass drawn under it (see [`glass`]).
     if !look.selected && look.hover > 0.0 {
         p.rect_filled(r, radius, white_alpha((15.0 * look.hover.min(1.0)) as u8));
     }

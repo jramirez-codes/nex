@@ -591,8 +591,8 @@ fn a_cards_border_is_never_cut_by_the_lists_edge() {
     }
 }
 
-/// The cards drawn with `viewing` on screen, `width` wide: each card border's stroke color.
-fn card_borders(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, viewing: &Viewing) -> Vec<Color32> {
+/// Every shape drawn once the pane has settled with `viewing` on screen (`focused` or not).
+fn viewing_shapes(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, viewing: &Viewing, focused: bool) -> Vec<egui::Shape> {
     let theme = Theme::from_config(&crate::config::Config::default());
     let mut shapes = Vec::new();
     for _ in 0..12 {
@@ -603,38 +603,97 @@ fn card_borders(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, tim
             .run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: false, c: &theme, agents, notes: &[], viewing });
+                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused, c: &theme, agents, notes: &[], viewing });
                 });
             })
             .shapes;
     }
-    shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius.nw == crate::agents::view::paint::CARD_RADIUS => Some(r.stroke.color),
-            _ => None,
-        })
-        .collect()
+    fn walk(s: egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| walk(s, out)),
+            s => out.push(s),
+        }
+    }
+    let mut out = Vec::new();
+    shapes.into_iter().for_each(|s| walk(s.shape, &mut out));
+    out
 }
 
-/// An agent on screen in the shown tab, or in a pinned pane, has its card ringed in the
-/// accent, the focused pane's most strongly; one not on screen doesn't.
+/// Whether `c` is the accent, at any strength.
+fn is_accent(c: Color32) -> bool {
+    let a = c.a() as f32;
+    if a < 4.0 {
+        return false;
+    }
+    let accent = crate::ui::theme::ACCENT;
+    let un = |v: u8| v as f32 * 255.0 / a;
+    (un(c.r()) - accent.r() as f32).abs() < 14.0 && (un(c.g()) - accent.g() as f32).abs() < 14.0 && (un(c.b()) - accent.b() as f32).abs() < 14.0
+}
+
+/// The glass the pane drew last frame, by row: how strong.
+fn glass_of(pane: &AgentsPane) -> HashMap<AgentKey, f32> {
+    pane.view.drawn_glass.iter().map(|(k, _, s)| (*k, *s)).collect()
+}
+
+/// In any state (selected, on screen in the focused pane or another, pinned, a member on
+/// screen, the pane focused or not), nothing on a card or a member's row is drawn in the
+/// accent but its glass: no ring, border, fill or glow.
 #[test]
-fn an_agent_on_screen_has_its_card_ringed() {
-    let ctx = context(true);
-    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+fn no_card_or_row_has_an_accent_stroke_or_fill_but_its_glass() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), helper(4, "build", None, 4), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    // The selected card has no ring (its glass is its mark): select one off screen.
+    pane.toggle_team(key(1));
     pane.selected = Some(key(3));
-    let accent = |c: &Color32| c.r() < c.b() && c.a() > 40;
-    let none = card_borders(&ctx, &mut pane, &list, &mut time, &Viewing::default());
-    assert_eq!(none.iter().filter(|c| accent(c)).count(), 0, "{none:?}");
-    // 1 in the focused pane, 2 beside it in a pinned one.
-    let on = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![2] };
-    let borders = card_borders(&ctx, &mut pane, &list, &mut time, &on);
-    assert_eq!(borders.iter().filter(|c| accent(c)).count(), 2, "{borders:?}");
-    let alphas: Vec<u8> = borders.iter().filter(|c| accent(c)).map(|c| c.a()).collect();
-    assert!(alphas.iter().max() > alphas.iter().min(), "the focused pane's strongest: {alphas:?}");
+    for (viewing, focused) in [
+        (Viewing::default(), true),
+        (Viewing { panes: vec![1, 2, 4], primary: Some(1), pinned: vec![2] }, true),
+        (Viewing { panes: vec![1, 3, 4], primary: Some(4), pinned: vec![] }, false),
+    ] {
+        let shapes = viewing_shapes(&ctx, &mut pane, &list, &mut time, &viewing, focused);
+        let glass: Vec<Rect> = pane.view.drawn_glass.iter().map(|(_, r, _)| *r).collect();
+        for s in &shapes {
+            match s {
+                egui::Shape::Rect(r) => {
+                    assert!(!(r.stroke.width > 0.0 && is_accent(r.stroke.color)), "an accent stroke: {r:?}");
+                    if is_accent(r.fill) {
+                        assert!(glass.iter().any(|g| close(*g, r.rect)), "an accent fill that isn't glass: {r:?} (glass {glass:?})");
+                    }
+                }
+                egui::Shape::Circle(c) => assert!(!is_accent(c.fill) && !is_accent(c.stroke.color), "{c:?}"),
+                egui::Shape::Path(p) => {
+                    assert!(!is_accent(p.fill) && !matches!(p.stroke.color, egui::epaint::ColorMode::Solid(c) if is_accent(c)), "{p:?}")
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The agent in the focused pane has full glass at rest, even with the selection elsewhere
+/// and with nothing selected (jumped from the Agents tab); an agent on screen in another pane
+/// has fainter glass; one not on screen, none.
+#[test]
+fn the_focused_panes_agent_has_glass_at_rest_and_another_panes_fainter_glass() {
+    use crate::agents::view::paint::{GLASS_FAINT, GLASS_FULL};
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None), agent(5, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let on = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![] };
+    pane.selected = Some(key(3));
+    viewing_shapes(&ctx, &mut pane, &list, &mut time, &on, true);
+    let g = glass_of(&pane);
+    assert_eq!(g.get(&key(3)), Some(&GLASS_FULL), "the selection: {g:?}");
+    assert_eq!(g.get(&key(1)), Some(&GLASS_FULL), "the focused pane's agent: {g:?}");
+    assert!((g[&key(2)] - GLASS_FAINT).abs() < 0.01, "another pane's, fainter: {g:?}");
+    assert!(!g.contains_key(&key(5)), "{g:?}");
+    // Nothing selected (jumped from): the gliding glass is on the focused pane's agent.
+    pane.view.jumped = true;
+    viewing_shapes(&ctx, &mut pane, &list, &mut time, &on, true);
+    let g = glass_of(&pane);
+    assert_eq!(g.get(&key(1)), Some(&GLASS_FULL), "{g:?}");
+    assert!(!g.contains_key(&key(3)), "the jumped-from card isn't left highlighted: {g:?}");
+    assert_eq!(g.len(), 2, "{g:?}");
 }
 
 /// Every text a frame drew, whether it was cut short (with an ellipsis), and whether it's in
@@ -698,13 +757,13 @@ fn an_idle_agents_card_shows_its_whole_name() {
     shows_its_whole_name(Status::Idle, false);
 }
 
-/// The selection drawn in a frame `width` wide: each rect filled with the selection's flat
-/// fill (its glass where glass can't draw, as here with no GPU).
+/// The full-strength glass drawn in a frame: each rect filled with its flat fill (glass
+/// where it can't draw, as here with no GPU).
 fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
     fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::selection_fill() => out.push(r.rect),
+            egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::glass_fill(crate::agents::view::paint::GLASS_FULL) => out.push(r.rect),
             _ => {}
         }
     }
@@ -759,23 +818,6 @@ fn the_glass_follows_the_selection() {
     }
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     assert!(fills.len() == 1 && close(fills[0], last), "there: {fills:?}");
-}
-
-/// The card selected while its agent is on screen has one mark, the tinted glass: no accent
-/// ring round it as well. The other card on screen keeps its ring.
-#[test]
-fn a_selected_card_on_screen_has_no_ring_as_well_as_its_glass() {
-    let ctx = context(false);
-    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
-    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    let accent = |c: &Color32| c.r() < c.b() && c.a() > 40;
-    let on = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![] };
-    pane.selected = Some(key(1));
-    let borders = card_borders(&ctx, &mut pane, &list, &mut time, &on);
-    assert_eq!(borders.iter().filter(|c| accent(c)).count(), 1, "only card 2 ringed: {borders:?}");
-    pane.selected = Some(key(3));
-    let borders = card_borders(&ctx, &mut pane, &list, &mut time, &on);
-    assert_eq!(borders.iter().filter(|c| accent(c)).count(), 2, "both ringed once 3 is selected: {borders:?}");
 }
 
 /// A sleeping agent's card says its whole title, as `nex-host ls` does (its name and its

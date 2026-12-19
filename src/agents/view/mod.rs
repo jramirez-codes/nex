@@ -1,5 +1,5 @@
-//! Drawing the Agents pane: a card per team under small grey section headers, the selected
-//! one under a piece of accent-tinted Liquid Glass that glides from card to card. Pipelines
+//! Drawing the Agents pane: a card per team under small grey section headers, the
+//! highlighted one under a piece of accent-tinted Liquid Glass that glides from card to card. Pipelines
 //! come first (each run from a shell, and each agent that started runs, with its runs nested
 //! under it; a run never moves between sections), then the other agents in Needs you,
 //! Working, Done and Idle; an empty section is left out.
@@ -9,9 +9,10 @@
 //! right-aligned; its task (orange when it needs you); its kind, folder or worktree, and tab.
 //! A pipeline's row has a segmented step bar. A team's members hang off its top row by tree connectors
 //! (`layout::branch_slots`), in compact rows inside its card; Space or the chevron opens and
-//! closes a team. An agent on screen (`Viewing`) has a "Viewing" pill on its card (`Pinned`
-//! in a pinned pane) and an accent ring round it; a member on screen, an eye and a ring round
-//! its row. Narrow (a phone), the type is bigger and the levels tighter.
+//! closes a team. Tinted Liquid Glass is the only highlight: one piece glides to the card
+//! held down, else the selected one, else the one whose agent is in the focused pane; any
+//! other agent on screen (`Viewing`) has fainter glass of its own. An agent on screen also
+//! has a "Viewing" pill on its card (`Pinned` in a pinned pane), a member an eye. Narrow (a phone), the type is bigger and the levels tighter.
 //!
 //! The work divides by role: `rows` (what each row shows, worked out once per change of
 //! the list), `text` (the words), `layout` (where everything goes), `paint` (the leaf
@@ -90,6 +91,11 @@ pub(super) struct ViewState {
     /// The row pressed last frame (the pointer or a finger held down on it): the glass is
     /// on it while it's held.
     pressed: Option<AgentKey>,
+    /// The row whose agent is on screen in the focused pane, as of this frame: the gliding
+    /// glass is on it when nothing is held or selected.
+    focus: Option<AgentKey>,
+    /// Each piece of glass drawn this frame: its row, where (on screen), and how strong.
+    pub(super) drawn_glass: Vec<(AgentKey, Rect, f32)>,
 }
 
 impl ViewState {
@@ -106,6 +112,8 @@ impl ViewState {
             notices: Notices::default(),
             glass: None,
             pressed: None,
+            focus: None,
+            drawn_glass: Vec::new(),
         }
     }
 
@@ -486,23 +494,53 @@ impl AgentsPane {
                 None => cards.push((team, rect, opacity, top)),
             }
         }
+        // How each row's agent is on screen, and the one in the focused pane: highlighted at
+        // rest, so the glass is on it when nothing else is selected.
+        let mut marks: HashMap<AgentKey, (f32, f32, bool)> = HashMap::new();
+        for (key, item) in motion.rows.iter() {
+            let row = item.data.row();
+            let parent = row.parent.map(|i| &*item.data.rows.rows[i].agent);
+            marks.insert(*key, Self::seen(f, *key, &row.agent, parent));
+        }
+        let focus = marks
+            .iter()
+            .filter(|(_, m)| m.0 * m.1 > 0.5)
+            .max_by(|a, b| (a.1.0 * a.1.1).total_cmp(&(b.1.0 * b.1.1)).then(b.0.cmp(a.0)))
+            .map(|(k, _)| *k);
+        self.view.focus = focus;
+        let glide_key = self.glass_key();
+        self.view.drawn_glass.clear();
         let card_hover = |key: AgentKey, r: Rect| {
             let on = ui.rect_contains_pointer(r.intersect(f.clip));
             ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { 0.12 } else { 0.0 })
         };
         for (key, r, opacity, top) in &cards {
             let (key, r, opacity) = (*key, *r, *opacity);
-            let Some(top) = top.as_deref().filter(|_| r.intersects(body) && opacity > 0.0) else { continue };
-            let (seen, primary, _) = Self::seen(f, key, top, None);
-            let look = CardLook { selected: self.glass_key() == Some(key), hover: card_hover(key, r), seen, primary };
+            if top.is_none() || !r.intersects(body) || opacity <= 0.0 {
+                continue;
+            }
+            let look = CardLook { hover: card_hover(key, r) };
             let mut p = bp.clone();
             p.multiply_opacity(opacity);
             paint::card(&p, r, &look);
+            // On screen, not where the gliding glass is: glass of its own, full for the focused
+            // pane's agent, fainter for another pane's.
+            let (seen, primary, _) = marks.get(&key).copied().unwrap_or_default();
+            if glide_key != Some(key) && seen > 0.01 {
+                let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary);
+                paint::glass(&p, r, paint::CARD_RADIUS as f32, strength);
+                self.view.drawn_glass.push((key, r, strength * opacity));
+            }
         }
         // The selection's glass, over the cards and under what's on them, gliding to it.
         let target = self.glass_target(&motion, &cards, origin, now);
         if let Some(r) = self.glide_glass(target.map(|(k, r, radius)| (k, r.translate(-origin), radius)), now, f.animate) {
-            paint::selection_glass(&bp, r.0.translate(origin), r.1);
+            let strength = if self.view.pressed.is_some() { paint::GLASS_PRESSED } else { paint::GLASS_FULL };
+            let at = r.0.translate(origin);
+            paint::glass(&bp, at, r.1, strength);
+            if let Some(k) = glide_key {
+                self.view.drawn_glass.push((k, at, strength));
+            }
         }
         // Each team's connectors move with its top row and fade with its members.
         for (_, item) in motion.connectors.iter() {
@@ -543,10 +581,18 @@ impl AgentsPane {
                     ui.ctx().request_repaint();
                 }
             }
-            let parent = row.parent.map(|i| &*item.data.rows.rows[i].agent);
-            let (seen, primary, pinned) = Self::seen(f, key, &row.agent, parent);
+            let (seen, primary, pinned) = marks.get(&key).copied().unwrap_or_default();
+            let mut rp = bp.clone();
+            rp.multiply_opacity(item.opacity(now));
+            // A member on screen: its own glass under it, as a card's.
+            if row.parent.is_some() && glide_key != Some(key) && seen > 0.01 {
+                let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary);
+                let at = paint::member_rect(rect);
+                paint::glass(&rp, at, paint::MEMBER_RADIUS as f32, strength);
+                self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
+            }
             let look = RowLook {
-                selected: self.glass_key() == Some(key),
+                selected: glide_key == Some(key),
                 focused: f.focused,
                 hover: ui.ctx().animate_bool_with_time(f.id(("hover", key)), hovered, if f.animate { 0.12 } else { 0.0 }),
                 seen,
@@ -555,8 +601,6 @@ impl AgentsPane {
                 open: (row.parent.is_none() && item.data.rows.teams[row.team].is_team()).then(|| motion.teams.get(now, &key)),
                 held,
             };
-            let mut rp = bp.clone();
-            rp.multiply_opacity(item.opacity(now));
             let hits = paint::row(f, &rp, &placed, row, &item.data.layout.metrics, &look);
             self.shifted(Held::Row(key), hits.shifted);
             if leaving {
@@ -618,7 +662,7 @@ impl AgentsPane {
 
     /// The row the selection's glass is on: the one held down, else the selected one.
     fn glass_key(&self) -> Option<AgentKey> {
-        self.view.pressed.or_else(|| self.highlighted())
+        self.view.pressed.or_else(|| self.highlighted()).or(self.view.focus)
     }
 
     /// The selection's glass on `target` (its row's key, its rect as drawn this frame in
