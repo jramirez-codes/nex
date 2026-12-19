@@ -117,12 +117,29 @@ fn texts(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
+/// A pipeline is as tall as its kind; an agent's card and a member's row are their padding
+/// and the lines they draw, the same pitch apart at every width.
 #[test]
-fn a_row_is_as_tall_as_its_kind() {
-    let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true), TOP]])]);
+fn a_row_is_as_tall_as_its_lines() {
+    let mut rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true), TOP]])]);
     for m in [Metrics::WIDE, Metrics::NARROW] {
+        assert_eq!(m.pitch, Metrics::WIDE.pitch, "the same spacing at every width");
         assert_eq!(row_height(&rows.rows[0], &m, false), m.pipeline_h);
+        // With a task: title, task, meta (a wide member's task beside its name).
+        let member_lines = if m.narrow { 3.0 } else { 2.0 };
+        assert_eq!(row_height(&rows.rows[1], &m, false), 2.0 * m.sub_pad + member_lines * m.pitch);
+        assert_eq!(row_height(&rows.rows[2], &m, false), 2.0 * m.agent_pad + 3.0 * m.pitch);
+        assert_eq!(row_height(&rows.rows[2], &m, false), m.agent_h);
+    }
+    // Without: title and meta (a long title on two lines).
+    for r in &mut rows.rows {
+        r.task = None;
+    }
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        assert_eq!(row_height(&rows.rows[1], &m, false), 2.0 * m.sub_pad + 2.0 * m.pitch);
         assert_eq!(row_height(&rows.rows[1], &m, false), m.sub_h);
+        assert_eq!(row_height(&rows.rows[2], &m, false), 2.0 * m.agent_pad + 2.0 * m.pitch);
+        assert_eq!(row_height(&rows.rows[2], &m, false), m.agent_short_h);
         assert_eq!(row_height(&rows.rows[2], &m, true), m.agent_h);
     }
 }

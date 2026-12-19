@@ -364,7 +364,7 @@ impl AgentsPane {
             let was = std::mem::replace(&mut self.view.viewing, viewing.clone());
             self.expanded.extend(viewing::teams_to_open(viewing, &was, &rows));
         }
-        let long = paint::long_titles(painter, &rows, body.width());
+        let long = paint::long_titles(painter, &rows, body.width(), viewing);
         let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded, &long);
         if relaid {
             self.note_layout(&laid);

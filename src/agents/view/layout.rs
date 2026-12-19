@@ -32,7 +32,28 @@ pub(super) const CARD_GAP: f32 = 10.0;
 /// cards had it, so its top lines up with the card's top line whatever is under it (a step
 /// bar).
 fn top_avatar_y(m: &Metrics) -> f32 {
-    if m.narrow { 41.0 } else { 37.0 }
+    m.agent_h / 2.0
+}
+
+/// How many lines of text `row` draws (see `paint::row`): an agent's title (two when it's
+/// `long` with nothing for line 2), its task, its meta line; a member's name with its task
+/// beside it (wide) or under it (narrow), then its meta line. Not a pipeline's.
+pub(super) fn text_lines(row: &Row, m: &Metrics, long: bool) -> usize {
+    let task = row.task.is_some() as usize;
+    match row.kind {
+        RowKind::Agent => 1 + task.max(long as usize) + 1,
+        RowKind::Sub if m.narrow => 1 + task + 1,
+        RowKind::Sub => 2,
+        RowKind::Pipeline => 2,
+    }
+}
+
+/// Where a row of `kind`, `h` tall, has its lines' centres (from its top): stacked
+/// [`Metrics::pitch`] apart, the block centred on the row (and so on its tile).
+pub(super) fn line_ys(kind: RowKind, m: &Metrics, h: f32) -> Vec<f32> {
+    let pad = if kind == RowKind::Agent { m.agent_pad } else { m.sub_pad };
+    let n = ((h - 2.0 * pad) / m.pitch).round().max(1.0) as usize;
+    (0..n).map(|i| h / 2.0 + m.pitch * (i as f32 - (n as f32 - 1.0) / 2.0)).collect()
 }
 
 /// The sizes of one layout, wide (desktop) or narrow (phone). See [`Metrics::for_width`].
@@ -61,6 +82,11 @@ pub(super) struct Metrics {
     /// name and its meta line.
     pub(super) agent_short_h: f32,
     pub(super) sub_h: f32,
+    /// From one line of a card's or member's text to the next, the same at every width.
+    pub(super) pitch: f32,
+    /// Above and below an agent card's lines, and a member row's.
+    pub(super) agent_pad: f32,
+    pub(super) sub_pad: f32,
     /// A section header's height.
     pub(super) section_h: f32,
     /// Font sizes: line 1 (name, age), line 2 (task), line 3 (meta), section headers.
@@ -84,8 +110,11 @@ impl Metrics {
         gap: 13.0,
         pipeline_h: 84.0,
         agent_h: 74.0,
-        agent_short_h: 58.0,
+        agent_short_h: 56.0,
         sub_h: 46.0,
+        pitch: 18.0,
+        agent_pad: 10.0,
+        sub_pad: 5.0,
         section_h: 40.0,
         font1: 14.0,
         font2: 13.0,
@@ -104,9 +133,12 @@ impl Metrics {
         sub_avatar: 26.0,
         gap: 12.0,
         pipeline_h: 92.0,
-        agent_h: 82.0,
-        agent_short_h: 64.0,
-        sub_h: 72.0,
+        agent_h: 76.0,
+        agent_short_h: 58.0,
+        sub_h: 54.0,
+        pitch: 18.0,
+        agent_pad: 11.0,
+        sub_pad: 9.0,
         section_h: 42.0,
         font1: 15.0,
         font2: 14.0,
@@ -158,9 +190,8 @@ pub(super) struct Layout {
 pub(super) fn row_height(row: &Row, m: &Metrics, long: bool) -> f32 {
     match row.kind {
         RowKind::Pipeline => m.pipeline_h,
-        RowKind::Agent if row.task.is_none() && !long => m.agent_short_h,
-        RowKind::Agent => m.agent_h,
-        RowKind::Sub => m.sub_h,
+        RowKind::Agent => 2.0 * m.agent_pad + text_lines(row, m, long) as f32 * m.pitch,
+        RowKind::Sub => 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch,
     }
 }
 
@@ -196,7 +227,7 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 let level = row.level.min(m.cap);
                 let size = if row.parent.is_none() { m.avatar } else { m.sub_avatar };
                 let left = rect.left() + m.pad + level as f32 * m.step;
-                let centre_y = if row.parent.is_none() && h > m.agent_short_h { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
+                let centre_y = if row.kind == RowKind::Pipeline { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
                 placed.push(Placed { row: i, rect, level, avatar, text_x });

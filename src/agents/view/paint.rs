@@ -7,13 +7,15 @@
 //! order; these only paint.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use egui_glass::Material;
 
+use crate::agents::model::Viewing;
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
-use crate::agents::view::layout::{Metrics, Placed};
+use crate::agents::view::layout::{self, Metrics, Placed};
 use crate::agents::view::reveal;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
@@ -253,8 +255,14 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     }
     // A top agent row with nothing for line 2 is shorter ([`layout::row_height`]): its
     // name, then its meta line.
-    let short = row.kind == RowKind::Agent && r.height() < m.agent_h - 0.5;
-    let ys = if short { short_ys(m.narrow) } else { line_ys(row.kind, m.narrow) };
+    let ys: Vec<f32> = if row.kind == RowKind::Pipeline {
+        pipeline_ys(m.narrow).to_vec()
+    } else {
+        let mut ys = layout::line_ys(row.kind, m, r.height());
+        ys.resize(3, *ys.last().unwrap_or(&0.0));
+        ys
+    };
+    let short = row.kind == RowKind::Agent && layout::line_ys(row.kind, m, r.height()).len() < 3;
     let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
     let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
     let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
@@ -375,38 +383,39 @@ fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, St
     rects.get(i).filter(|r| r.width() > 0.0).map(|r| (*r, path))
 }
 
-/// Where a short top agent row's two lines' centres are from its top: its name, its meta.
-fn short_ys(narrow: bool) -> [f32; 3] {
-    if narrow { [22.0, 43.0, 0.0] } else { [20.0, 39.0, 0.0] }
-}
-
-/// How much of a top row's width its name can't have: its age, a team's chevron, the
-/// Viewing pill, the space between. A title wider than the rest runs on into line 2.
-const TITLE_RESERVE: f32 = 172.0;
-
 /// The top agent rows of `rows` with nothing for line 2 whose title is too long for line 1
-/// at `width` (so it runs on into line 2 and the row is full height).
-pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32) -> HashSet<AgentKey> {
+/// at `width` (so it runs on into line 2 and the row is that much taller): its line 1 as
+/// [`row`] lays it out, beside its age, its chevron if it's a team's and its Viewing pill if
+/// it's on screen.
+pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewing) -> HashSet<AgentKey> {
     let m = Metrics::for_width(width);
-    let room = width - 2.0 * m.side - 2.0 * m.pad - m.avatar - m.gap - TITLE_RESERVE;
+    let text_x = m.side + m.pad + m.avatar + m.gap;
+    let now = Instant::now();
     rows.rows
         .iter()
         .filter(|r| r.kind == RowKind::Agent && r.task.is_none())
-        .filter(|r| p.layout_no_wrap(r.name.clone(), paint::bold(m.font1), Color32::WHITE).size().x > room)
+        .filter(|r| {
+            let mut right = width - m.side - m.pad;
+            if rows.teams[r.team].is_team() {
+                right -= 22.0;
+            }
+            let age = p.layout_no_wrap(elapsed(now.saturating_duration_since(r.agent.since)), ui_font(m.font3), Color32::WHITE);
+            let mut name_end = right - age.size().x - 8.0;
+            if viewing.of(&r.agent).is_some() {
+                let word = p.layout_no_wrap(pill_word(viewing.pinned(&r.agent)).into(), paint::bold(11.0), Color32::WHITE);
+                let full = 8.0 + PILL_ICON + 5.0 + word.size().x + 9.0;
+                let w = if name_end - full - 8.0 - text_x < NAME_ROOM_MIN { PILL_H + 4.0 } else { full };
+                name_end -= w + 8.0;
+            }
+            p.layout_no_wrap(r.name.clone(), paint::bold(m.font1), Color32::WHITE).size().x > name_end - text_x
+        })
         .map(Row::key)
         .collect()
 }
 
-/// Where each line's centre is from its row's top (see [`row`]): line 1, 2 and 3.
-fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
-    match (kind, narrow) {
-        (RowKind::Pipeline, false) => [19.0, 37.5, 0.0],
-        (RowKind::Pipeline, true) => [21.0, 41.0, 0.0],
-        (RowKind::Agent, false) => [19.0, 37.0, 55.0],
-        (RowKind::Agent, true) => [21.0, 41.0, 61.0],
-        (RowKind::Sub, false) => [15.0, 32.5, 0.0],
-        (RowKind::Sub, true) => [18.0, 37.0, 55.0],
-    }
+/// Where a pipeline card's two lines' centres are from its top (its step bar under them).
+fn pipeline_ys(narrow: bool) -> [f32; 2] {
+    if narrow { [21.0, 41.0] } else { [19.0, 37.5] }
 }
 
 /// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
