@@ -159,12 +159,6 @@ impl Agent {
     pub fn asleep(&self) -> bool {
         matches!(self.source, Source::Remote { asleep: true, .. })
     }
-
-    /// Where its app tile's motion is at `time` (seconds), or `None` when the tile is still
-    /// (see [`tile_phase`]).
-    pub fn tile_phase(&self, animate: bool, time: f64) -> Option<f32> {
-        tile_phase(self.kind, self.status, animate, time)
-    }
 }
 
 /// Whether an agent of `kind` in `status` has a moving app tile: a pipeline that's running.

@@ -8,7 +8,7 @@
 use crate::render::FONT_REGULAR;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::agents::model::{AgentKey, elapsed};
+use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::reveal;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
@@ -213,10 +213,18 @@ fn highlight(p: &Painter, r: Rect, m: &Metrics, look: &RowLook) {
 }
 
 /// The row's avatar, with its status badge on the corner.
+/// Where a pipeline row's tile is in its motion: it moves while the run works, as its badge
+/// says ([`Group::run_status`](crate::agents::group::Group::run_status)), not by its team's
+/// status, which a stage that finished unseen turns Done while the others work.
+pub(super) fn run_phase(row: &Row, animate: bool, time: f64) -> Option<f32> {
+    let status = if row.badge == Badge::Working { Status::Working } else { Status::Idle };
+    tile_phase(AgentKind::Pipeline, status, animate, time)
+}
+
 fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
     let a = placed.avatar;
     match row.kind {
-        RowKind::Pipeline => icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), row.agent.tile_phase(f.animate, f.time)),
+        RowKind::Pipeline => icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.time)),
         _ => icons::app_avatar(p, a, row.agent.kind.process(), row.agent.mark.as_deref()),
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };

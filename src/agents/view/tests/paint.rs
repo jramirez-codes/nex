@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::view::layout::{Metrics, Placed};
-use crate::agents::view::paint::{BLUE, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, row, step_bar};
+use crate::agents::view::paint::{BLUE, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, row, run_phase, step_bar};
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, RunLink, StepGroup};
 use crate::ui::theme::ACCENT;
 use egui::Shape;
@@ -259,4 +259,17 @@ fn a_pipeline_row_labels_its_steps() {
     assert!(color_of(&found, "Plan ✓").is_some());
     assert!(color_of(&found, "Build").is_some());
     assert!(color_of(&found, " 1 of 3 in").is_some());
+}
+
+/// A pipeline's tile moves while its run works, as its badge breathes and its tab's tile
+/// moves, even when a stage that finished unseen made its team's status Done.
+#[test]
+fn a_pipelines_tile_moves_while_its_run_works() {
+    let mut r = bare(Agent { status: Status::Done, ..pipeline(1, Status::Done) }, RowKind::Pipeline, Badge::Working);
+    assert!(run_phase(&r, true, 0.3).is_some(), "the run works: it moves");
+    assert_eq!(run_phase(&r, false, 0.3), None, "animations off: still");
+    for badge in [Badge::Done, Badge::NeedsYou, Badge::Idle, Badge::InReview] {
+        r.badge = badge;
+        assert_eq!(run_phase(&r, true, 0.3), None, "{badge:?}: still");
+    }
 }
