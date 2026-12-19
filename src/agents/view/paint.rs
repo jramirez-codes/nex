@@ -6,6 +6,7 @@
 //! first, then painted over the list), the empty state, and the colors behind them. The view's root decides what goes where and in what
 //! order; these only paint.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -262,17 +263,29 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
         ys.resize(3, *ys.last().unwrap_or(&0.0));
         ys
     };
-    let short = row.kind == RowKind::Agent && layout::line_ys(row.kind, m, r.height()).len() < 3;
-    let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
+    let name_end = title_end(f, p, placed, row, look, m, right, r.top() + ys[0]);
+    let (shifted, worktree) = text_lines(f, p, placed, row, look, m, &ys, right, name_end);
+    hits.worktree = worktree;
+    hits.shifted = shifted;
+    hits
+}
+
+/// The right side of a row's title line: the age (or `Queued`) right-aligned at `right`, then
+/// a member's eye or pin, or a top row's Viewing pill, left of it, all centred on `y`. Returns
+/// where the name must stop.
+#[allow(clippy::too_many_arguments)]
+fn title_end(f: &Frame, p: &Painter, placed: &Placed, row: &Row, look: &RowLook, m: &Metrics, right: f32, y: f32) -> f32 {
+    let c = f.theme;
+    let member = row.parent.is_some();
     let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
     let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
     let age_x = right - age.size().x;
-    p.galley(Pos2::new(age_x, r.top() + ys[0] - age.size().y / 2.0), age, c.text_dim);
+    p.galley(Pos2::new(age_x, y - age.size().y / 2.0), age, c.text_dim);
     let mut name_end = age_x - 8.0;
     if look.seen > 0.01 {
         if member {
             // A member's eye (or pin), left of its age.
-            let at = Pos2::new(name_end - 6.0, r.top() + ys[0]);
+            let at = Pos2::new(name_end - 6.0, y);
             let ink = viewing_ink(look);
             let icon = Rect::from_center_size(at, Vec2::splat(12.0));
             if look.pinned {
@@ -282,22 +295,59 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
             }
             name_end -= 18.0 * look.seen;
         } else {
-            name_end = viewing_pill(p, name_end, r.top() + ys[0], look, placed.text_x) - 8.0 * look.seen;
+            name_end = viewing_pill(p, name_end, y, look, placed.text_x) - 8.0 * look.seen;
         }
     }
+    name_end
+}
+
+/// A row's meta line (its pieces from [`push_meta`]) drawn at `at` in `room`, scrolled if
+/// `held`. Returns how far it scrolled and the worktree's hit box, if one is in view.
+fn meta_line(f: &Frame, p: &Painter, row: &Row, at: Pos2, room: f32, m: &Metrics, held: Option<f64>) -> (f32, Option<(Rect, String)>) {
+    let mut pieces = Vec::new();
+    let wt = push_meta(f, row, &mut pieces, m.font3, 0.0);
+    let (off, rects) = line(f, p, at, &pieces, room, held);
+    (off, worktree_hit(wt, &rects))
+}
+
+/// A row's name and task lines, then its meta line and bars, by kind, at the line heights
+/// `ys`. `right` is where its content ends and `name_end` where the name must stop. Returns
+/// how far a line scrolled and the worktree's hit box.
+#[allow(clippy::too_many_arguments)]
+fn text_lines(
+    f: &Frame,
+    p: &Painter,
+    placed: &Placed,
+    row: &Row,
+    look: &RowLook,
+    m: &Metrics,
+    ys: &[f32],
+    right: f32,
+    name_end: f32,
+) -> (f32, Option<(Rect, String)>) {
+    let c = f.theme;
+    let r = placed.rect;
+    let short = row.kind == RowKind::Agent && layout::line_ys(row.kind, m, r.height()).len() < 3;
+    let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
     let room1 = (name_end - placed.text_x).max(0.0);
     let room = (right - placed.text_x).max(0.0);
 
     let task_color = if row.badge == Badge::NeedsYou { ORANGE } else { c.text };
     let name = || Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
     let task = |lead: f32| row.task.as_ref().map(|t| Piece::new(t.clone(), ui_font(m.font2), task_color, lead));
-    let mut shifted = 0.0_f32;
-    let mut draw = |pieces: &[Piece], i: usize, room: f32| {
+    let shifted = Cell::new(0.0_f32);
+    let draw = |pieces: &[Piece], i: usize, room: f32| {
         let (off, rects) = line(f, p, at(i), pieces, room, look.held);
-        shifted = shifted.max(off);
+        shifted.set(shifted.get().max(off));
         rects
     };
-    match row.kind {
+    // A meta line on line `i` of its own.
+    let meta = |i: usize| {
+        let (off, hit) = meta_line(f, p, row, at(i), room, m, look.held);
+        shifted.set(shifted.get().max(off));
+        hit
+    };
+    let worktree = match row.kind {
         RowKind::Pipeline => {
             let mut l1 = vec![name()];
             let wt = push_meta(f, row, &mut l1, 12.0, 6.0);
@@ -320,16 +370,13 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
             if let Some(t) = task(0.0) {
                 draw(&[t], 1, room);
             }
-            hits.worktree = worktree_hit(wt, &rects);
             bars(f, p, placed, row, m, right);
+            worktree_hit(wt, &rects)
         }
         RowKind::Agent if short => {
             // Nothing for line 2: its name, then its meta line.
             draw(&[name()], 0, room1);
-            let mut l2 = Vec::new();
-            let wt = push_meta(f, row, &mut l2, m.font3, 0.0);
-            let rects = draw(&l2, 1, room);
-            hits.worktree = worktree_hit(wt, &rects);
+            meta(1)
         }
         RowKind::Agent => {
             // A title too long for line 1 with nothing for line 2 runs on into line 2, whole.
@@ -343,19 +390,13 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
                     draw(&[t], 1, room);
                 }
             }
-            let mut l3 = Vec::new();
-            let wt = push_meta(f, row, &mut l3, m.font3, 0.0);
-            let rects = draw(&l3, 2, room);
-            hits.worktree = worktree_hit(wt, &rects);
+            meta(2)
         }
         RowKind::Sub if !m.narrow => {
             let mut l1 = vec![name()];
             l1.extend(task(6.0));
             draw(&l1, 0, room1);
-            let mut l2 = Vec::new();
-            let wt = push_meta(f, row, &mut l2, m.font3, 0.0);
-            let rects = draw(&l2, 1, room);
-            hits.worktree = worktree_hit(wt, &rects);
+            meta(1)
         }
         RowKind::Sub => {
             // Narrow: its name, its task, its meta line, each cut short, none left out.
@@ -366,14 +407,10 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
             } else {
                 1
             };
-            let mut l3 = Vec::new();
-            let wt = push_meta(f, row, &mut l3, m.font3, 0.0);
-            let rects = draw(&l3, at_meta, room);
-            hits.worktree = worktree_hit(wt, &rects);
+            meta(at_meta)
         }
-    }
-    hits.shifted = shifted;
-    hits
+    };
+    (shifted.get(), worktree)
 }
 
 /// The worktree piece `wt` (its index and full path) among a line's `rects`, if any of it is
@@ -381,6 +418,12 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
 fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, String)> {
     let (i, path) = wt?;
     rects.get(i).filter(|r| r.width() > 0.0).map(|r| (*r, path))
+}
+
+/// Whether `row`'s title may run on into line 2: a top agent row with no task. Its age label
+/// is what [`long_titles`] measures, so what caches it needs the same rows.
+pub(super) fn may_run_on(r: &Row) -> bool {
+    r.kind == RowKind::Agent && r.task.is_none()
 }
 
 /// The top agent rows of `rows` with nothing for line 2 whose title is too long for line 1
@@ -392,7 +435,7 @@ pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewin
     let text_x = m.side + m.pad + m.avatar + m.gap;
     rows.rows
         .iter()
-        .filter(|r| r.kind == RowKind::Agent && r.task.is_none())
+        .filter(|r| may_run_on(r))
         .filter(|r| {
             let mut right = width - m.side - m.pad;
             if rows.teams[r.team].is_team() {

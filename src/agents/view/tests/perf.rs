@@ -4,7 +4,11 @@ use std::time::Duration;
 
 use super::frame::{context, with_status};
 use super::*;
+use crate::agents::view::paint;
 use crate::agents::view::pulse::{self, Pulse, STEP};
+use crate::agents::view::rows::Rows;
+use crate::agents::view::titles::Titles;
+use egui::Painter;
 
 /// Paints `pane` showing `agents` in an 800×600 window at `time`, with the window `focused` or
 /// not: the shapes drawn and how soon egui was asked for the next frame.
@@ -101,4 +105,116 @@ fn an_age_changes_at_the_next_unit_it_shows() {
     assert_eq!(elapsed_changes_in(secs(600)), secs(60), "`10m` to `11m`");
     assert_eq!(elapsed_changes_in(secs(7300)), secs(3500), "`2h` to `3h`");
     assert_eq!(elapsed_changes_in(secs(200_000)), secs(59_200), "`2d` to `3d`");
+}
+
+/// Five agents, the first with a name too long for its line and no task.
+fn with_a_long_name() -> Agents {
+    let mut list: Vec<Agent> = (1..=5).map(|n| agent(n, None)).collect();
+    list[0].name = "a very long name for an agent ".repeat(8);
+    Agents::new(list)
+}
+
+/// Runs `f` with a painter in an 800×600 window.
+fn with_painter<R>(f: impl FnOnce(&Painter) -> R) -> R {
+    let ctx = context(true);
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..Default::default() };
+    let mut f = Some(f);
+    let mut out = None;
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| out = f.take().map(|f| f(ui.painter())));
+    });
+    out.expect("a frame ran")
+}
+
+#[test]
+fn the_long_titles_are_worked_out_once_while_nothing_they_depend_on_changes() {
+    let ctx = context(true);
+    let agents = with_a_long_name();
+    let mut pane = AgentsPane::new();
+    frame_at(&ctx, &mut pane, &agents, 10.0, true);
+    assert_eq!(pane.view.titles.made, 1, "worked out on the first frame");
+    for i in 1..20 {
+        frame_at(&ctx, &mut pane, &agents, 10.0 + i as f64 * 0.05, true);
+        assert_eq!(pane.view.titles.made, 1, "frame {i} took the cache");
+    }
+}
+
+#[test]
+fn the_long_titles_are_worked_out_again_when_the_width_viewing_or_rows_change() {
+    let agents = with_a_long_name();
+    let rows = Arc::new(Rows::new(&agents));
+    let now = Instant::now();
+    let mut titles = Titles::default();
+    let viewing = Viewing::default();
+    with_painter(|p| {
+        let check = |titles: &mut Titles, rows: &Arc<Rows>, width: f32, viewing: &Viewing, made: u64| {
+            let got = titles.long(p, rows, width, viewing, now);
+            assert_eq!(titles.made, made);
+            assert_eq!(got, paint::long_titles(p, rows, width, viewing, now), "the same answer as working it out");
+            got
+        };
+        let long = check(&mut titles, &rows, 400.0, &viewing, 1);
+        assert!(long.contains(&key(1)), "the long name runs on");
+        check(&mut titles, &rows, 400.0, &viewing, 1);
+        check(&mut titles, &rows, 300.0, &viewing, 2);
+        let viewing = Viewing { primary: Some(2), panes: vec![2], ..Default::default() };
+        check(&mut titles, &rows, 300.0, &viewing, 3);
+        check(&mut titles, &rows, 300.0, &viewing, 3);
+        let again = Arc::new(Rows::new(&Agents::new((1..=5).map(|n| agent(n, None)).collect())));
+        assert_ne!(again.generation, rows.generation);
+        check(&mut titles, &again, 300.0, &viewing, 4);
+    });
+}
+
+#[test]
+fn the_long_titles_are_worked_out_again_when_an_age_label_changes() {
+    let mut list: Vec<Agent> = (1..=3).map(|n| agent(n, None)).collect();
+    list[0].name = "a very long name for an agent ".repeat(8);
+    let now = Instant::now();
+    for a in &mut list {
+        a.since = now - Duration::from_secs(2);
+    }
+    let rows = Arc::new(Rows::new(&Agents::new(list)));
+    let viewing = Viewing::default();
+    let mut titles = Titles::default();
+    with_painter(|p| {
+        titles.long(p, &rows, 400.0, &viewing, now);
+        assert_eq!(titles.made, 1);
+        titles.long(p, &rows, 400.0, &viewing, now + Duration::from_millis(2900));
+        assert_eq!(titles.made, 1, "`now` until 5 s: cached");
+        titles.long(p, &rows, 400.0, &viewing, now + Duration::from_millis(3001));
+        assert_eq!(titles.made, 2, "the label reads `5s`: worked out again");
+        titles.long(p, &rows, 400.0, &viewing, now + Duration::from_millis(3100));
+        assert_eq!(titles.made, 2, "and cached for the next change");
+    });
+}
+
+/// How long 1000 calls of `paint::long_titles` take against 1000 of `Titles::long`, with 200
+/// agents: run with `cargo test --lib time_long_titles -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn time_long_titles_cached_vs_not() {
+    let list: Vec<Agent> = (1..=200)
+        .map(|n| {
+            let mut a = agent(n, None);
+            a.name = format!("agent number {n} with a name {}", "long ".repeat(n as usize % 20));
+            a
+        })
+        .collect();
+    let rows = Arc::new(Rows::new(&Agents::new(list)));
+    let viewing = Viewing::default();
+    let now = Instant::now();
+    with_painter(|p| {
+        let start = Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(paint::long_titles(p, &rows, 400.0, &viewing, now));
+        }
+        let plain = start.elapsed();
+        let mut titles = Titles::default();
+        let start = Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(titles.long(p, &rows, 400.0, &viewing, now));
+        }
+        println!("1000 x long_titles: {plain:?}; 1000 x Titles::long: {:?} (made {})", start.elapsed(), titles.made);
+    });
 }
