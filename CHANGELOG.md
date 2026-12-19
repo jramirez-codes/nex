@@ -64,6 +64,12 @@ All notable changes to nex are documented here. The format follows
   glides from card to card as main's highlight moved, and fades in and out; a card's fainter
   glass fades too, handing over to the gliding glass without a pop.
 
+### Fixed
+
+- Agents pane: the selection glass glides to an asleep agent's card when you click it (or
+  press Enter on it), as it does to any other. It used to fade out on the old card while the
+  tab opened for the agent attached, then appear on the new one without gliding.
+
 ## [0.19.1] - 2026-12-17
 
 The iPhone and Mac apps catch up with Android.
