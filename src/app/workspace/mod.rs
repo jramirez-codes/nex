@@ -214,7 +214,7 @@ impl App {
     }
 
     /// [`pane_location`](Self::pane_location), else this machine's home folder.
-    fn pane_location_or_home(&mut self, id: PaneId) -> Location {
+    pub(in crate::app) fn pane_location_or_home(&mut self, id: PaneId) -> Location {
         self.pane_location(id, true).unwrap_or_else(|| Location::local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))))
     }
 
@@ -416,7 +416,7 @@ impl App {
 
     /// Put `new` beside `target` in whichever tab holds it, and focus it. The new pane slides
     /// out of `target`'s far edge.
-    fn attach_split(&mut self, ctx: &egui::Context, target: PaneId, axis: Axis, new: PaneId) {
+    pub(in crate::app) fn attach_split(&mut self, ctx: &egui::Context, target: PaneId, axis: Axis, new: PaneId) {
         match self.tab_with(target) {
             Some(tab) => {
                 tab.root.split(target, axis, new);
