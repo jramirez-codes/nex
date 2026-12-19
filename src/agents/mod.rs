@@ -146,6 +146,18 @@ impl AgentsPane {
         true
     }
 
+    /// The app couldn't move the focus for the last jump (it found nothing to show or open):
+    /// the jump is over, and the glass goes back to the focused pane's agent.
+    pub fn jump_missed(&mut self) {
+        self.view.jumping = None;
+    }
+
+    /// The row the selection's glass is held on after a jump, while it is (for tests).
+    #[cfg(test)]
+    pub fn jumping(&self) -> Option<AgentKey> {
+        self.view.jumping.map(|j| j.0)
+    }
+
     /// The row drawn highlighted when the pane has focus: the selected one, unless it was
     /// jumped to since a key last moved the highlight.
     pub fn highlighted(&self) -> Option<AgentKey> {
