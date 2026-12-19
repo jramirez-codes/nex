@@ -5,7 +5,11 @@
 //! selection goes and fades in and out. The app decides what it offers and does what was
 //! tapped (`app/input/edit_menu.rs`).
 
-use egui::{Id, Rect, Vec2};
+use egui::{Align2, Color32, Id, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+
+use crate::ui::glide::Glide;
+use crate::ui::paint::{bold, glass_pill};
+use crate::ui::theme::white_alpha;
 
 /// The buttons' height: a touch target.
 pub const HEIGHT: f32 = 44.0;
@@ -61,18 +65,366 @@ pub struct MenuShown {
     pub alpha: f32,
 }
 
+/// A button's room left and right of its contents.
+const PAD_X: f32 = 14.0;
+/// The icon's side, and the space between it and the label.
+const ICON: f32 = 16.0;
+const ICON_GAP: f32 = 6.0;
+/// The label's font size.
+const FONT: f32 = 14.0;
+/// How far the menu rises while it fades in.
+const RISE: f32 = 4.0;
+
 /// Where a menu of `size` goes for a selection shown at `target`: centred on it sideways,
 /// `GAP` above it, or `GAP` below when there's no room above, inside `bounds` (`GAP` from its
 /// edges), and moved off `avoid` (the keyboard button).
 pub fn place(size: Vec2, target: Rect, bounds: Rect, avoid: Option<Rect>) -> Rect {
-    let _ = (target, avoid);
-    Rect::from_min_size(bounds.min, size)
+    let inner = bounds.shrink(GAP);
+    let clamp_x = |left: f32| {
+        if size.x > inner.width() { inner.left() } else { left.clamp(inner.left(), inner.right() - size.x) }
+    };
+    let left = clamp_x(target.center().x - size.x / 2.0);
+
+    let mut t = target.intersect(bounds);
+    if !t.is_positive() {
+        let y = |v: f32| v.clamp(bounds.top(), bounds.bottom());
+        t = Rect::from_min_max(Pos2::new(target.left(), y(target.top())), Pos2::new(target.right(), y(target.bottom())));
+    }
+    let fits = |top: f32| top >= inner.top() && top + size.y <= inner.bottom();
+    let at = |top: f32| Rect::from_min_size(Pos2::new(left, top), size);
+    let above = t.top() - GAP - size.y;
+    let below = t.bottom() + GAP;
+    let (top, was_above) = if above >= inner.top() {
+        (above, true)
+    } else if fits(below) {
+        (below, false)
+    } else {
+        (inner.top(), true)
+    };
+    let mut rect = at(top);
+
+    if let Some(avoid) = avoid.filter(|a| rect.intersects(*a)) {
+        let other = if was_above { below } else { above };
+        let flipped = at(other);
+        if fits(other) && !flipped.intersects(avoid) {
+            return flipped;
+        }
+        let mut x = avoid.left() - GAP - size.x;
+        if x < inner.left() {
+            x = avoid.right() + GAP;
+        }
+        let x = if size.x > inner.width() { inner.left() } else { x.clamp(inner.left(), inner.right() - size.x) };
+        rect = Rect::from_min_size(Pos2::new(x, rect.top()), size);
+    }
+    rect
+}
+
+#[derive(Clone)]
+struct State {
+    alpha: Glide,
+    x: Glide,
+    y: Glide,
+    /// Where it was last placed (not risen), and so where it fades out.
+    rect: Option<Rect>,
+    items: Vec<MenuItem>,
+    /// Each button's width, as last laid out.
+    widths: Vec<f32>,
+    icons_only: bool,
+}
+
+/// Each button's width for `items`, and whether they had to drop their labels to fit `bounds`.
+fn layout(ctx: &egui::Context, items: &[MenuItem], bounds: Rect) -> (Vec<f32>, bool) {
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|it| {
+            let label = ctx.fonts_mut(|f| f.layout_no_wrap(it.label().to_owned(), bold(FONT), Color32::WHITE).size().x);
+            2.0 * PAD_X + ICON + ICON_GAP + label
+        })
+        .collect();
+    if widths.iter().sum::<f32>() > bounds.width() - 2.0 * GAP { (vec![HEIGHT; items.len()], true) } else { (widths, false) }
 }
 
 /// Show the menu `id` with `items` for the selection at `target`, kept inside `bounds` and
 /// off `avoid`. While `visible` is false it fades out (or stays hidden) where it last was and
 /// takes no taps. Draws on the foreground layer, over everything.
 pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid: Option<Rect>, items: &[MenuItem], visible: bool) -> MenuShown {
-    let _ = (ctx, id, target, bounds, avoid, items, visible);
-    MenuShown { outcome: MenuOutcome::Open, rect: None, alpha: 0.0 }
+    let mut st: State = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
+        let mut alpha = Glide::new(FADE);
+        alpha.snap(ctx, 0.0);
+        State { alpha, x: Glide::new(0.15), y: Glide::new(0.15), rect: None, items: Vec::new(), widths: Vec::new(), icons_only: false }
+    });
+    let hidden = MenuShown { outcome: MenuOutcome::Open, rect: None, alpha: 0.0 };
+
+    let was = st.alpha.value(ctx, st.alpha.to);
+    if visible {
+        st.items = items.iter().copied().take(MAX_ITEMS).collect();
+        let (widths, icons_only) = layout(ctx, &st.items, bounds);
+        st.icons_only = icons_only;
+        st.widths = widths.clone();
+        let size = Vec2::new(widths.iter().sum::<f32>().max(HEIGHT), HEIGHT);
+        let to = place(size, target, bounds, avoid);
+        if st.rect.is_none() || (was <= 0.0 && st.alpha.to <= 0.0) {
+            st.x.snap(ctx, to.left());
+            st.y.snap(ctx, to.top());
+        }
+        let min = Pos2::new(st.x.value(ctx, to.left()), st.y.value(ctx, to.top()));
+        st.rect = Some(Rect::from_min_size(min, size));
+    }
+    let alpha = st.alpha.value(ctx, if visible { 1.0 } else { 0.0 });
+    let Some(placed) = st.rect.filter(|_| alpha > 0.0 && !st.items.is_empty()) else {
+        ctx.data_mut(|d| d.insert_temp(id, st));
+        return MenuShown { alpha, ..hidden };
+    };
+
+    let widths = st.widths.clone();
+    let size = placed.size();
+    let drawn = placed.translate(Vec2::new(0.0, RISE * (1.0 - alpha)));
+    let radius = (HEIGHT / 2.0) as u8;
+    let font = bold(FONT);
+    let icons_only = st.icons_only;
+    let list = st.items.clone();
+    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(drawn.min).interactable(visible).show(ctx, |ui| {
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut p = ui.painter().clone();
+        p.multiply_opacity(alpha);
+        glass_pill(&p, r, radius);
+        let mut tapped = None;
+        let mut x = r.left();
+        for (i, (item, w)) in list.iter().zip(&widths).enumerate() {
+            let cell = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(*w, r.height()));
+            let resp = ui.interact(cell, id.with(i), Sense::click());
+            if resp.is_pointer_button_down_on() {
+                p.rect_filled(cell, radius, white_alpha(30));
+            }
+            if i > 0 {
+                p.vline(cell.left(), cell.y_range().shrink(12.0), Stroke::new(1.0_f32, white_alpha(40)));
+            }
+            let white = Color32::WHITE;
+            if icons_only {
+                paint_icon(&p, *item, Rect::from_center_size(cell.center(), Vec2::splat(ICON)), white);
+            } else {
+                let icon = Rect::from_min_size(Pos2::new(cell.left() + PAD_X, cell.center().y - ICON / 2.0), Vec2::splat(ICON));
+                paint_icon(&p, *item, icon, white);
+                p.text(Pos2::new(icon.right() + ICON_GAP, cell.center().y), Align2::LEFT_CENTER, item.label(), font.clone(), white);
+            }
+            if resp.clicked() {
+                tapped = Some(*item);
+            }
+            x += w;
+        }
+        p.rect_stroke(r, radius, Stroke::new(1.0_f32, white_alpha(24)), StrokeKind::Inside);
+        tapped
+    });
+    ctx.data_mut(|d| d.insert_temp(id, st));
+
+    let outcome = if let Some(item) = area.inner.filter(|_| visible) {
+        MenuOutcome::Tapped(item)
+    } else if visible && alpha > 0.5 && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| !drawn.contains(pos))) {
+        MenuOutcome::Dismissed
+    } else {
+        MenuOutcome::Open
+    };
+    MenuShown { outcome, rect: visible.then_some(drawn), alpha }
+}
+
+fn paint_icon(p: &Painter, item: MenuItem, r: Rect, c: Color32) {
+    match item {
+        MenuItem::Copy => icon_copy(p, r, c),
+        MenuItem::Paste => icon_paste(p, r, c),
+        MenuItem::SelectAll => icon_select_all(p, r, c),
+        MenuItem::Open => icon_open(p, r, c),
+        MenuItem::Search => icon_search(p, r, c),
+    }
+}
+
+fn stroke(c: Color32) -> Stroke {
+    Stroke::new(1.5_f32, c)
+}
+
+/// Two overlapping rounded rectangles.
+fn icon_copy(p: &Painter, r: Rect, c: Color32) {
+    let s = r.width() * 0.62;
+    let back = Rect::from_min_size(r.min + Vec2::splat(0.5), Vec2::splat(s));
+    let front = Rect::from_min_size(r.max - Vec2::splat(s + 0.5), Vec2::splat(s));
+    p.rect_stroke(back, 2.0, stroke(c), StrokeKind::Inside);
+    p.rect_stroke(front, 2.0, stroke(c), StrokeKind::Inside);
+}
+
+/// A clipboard: a rounded board with a small tab across its top.
+fn icon_paste(p: &Painter, r: Rect, c: Color32) {
+    let board = Rect::from_min_max(Pos2::new(r.left() + 2.0, r.top() + 2.5), Pos2::new(r.right() - 2.0, r.bottom() - 0.5));
+    p.rect_stroke(board, 2.0, stroke(c), StrokeKind::Inside);
+    let tab = Rect::from_center_size(Pos2::new(r.center().x, r.top() + 2.5), Vec2::new(r.width() * 0.4, 3.5));
+    p.rect_filled(tab, 1.0, c);
+}
+
+/// A rectangle with a tick at each corner.
+fn icon_select_all(p: &Painter, r: Rect, c: Color32) {
+    let b = r.shrink(2.0);
+    let t = 4.0;
+    let s = stroke(c);
+    for (corner, dx, dy) in [(b.left_top(), 1.0, 1.0), (b.right_top(), -1.0, 1.0), (b.right_bottom(), -1.0, -1.0), (b.left_bottom(), 1.0, -1.0)] {
+        p.add(Shape::line(vec![corner + Vec2::new(dx * t, 0.0), corner, corner + Vec2::new(0.0, dy * t)], s));
+    }
+}
+
+/// An arrow leaving a box towards the upper right (↗).
+fn icon_open(p: &Painter, r: Rect, c: Color32) {
+    let s = stroke(c);
+    let b = r.shrink(1.5);
+    // The box, open at its upper right.
+    p.add(Shape::line(
+        vec![Pos2::new(b.center().x + 1.0, b.top()), b.left_top(), b.left_bottom(), b.right_bottom(), Pos2::new(b.right(), b.center().y + 1.0)],
+        s,
+    ));
+    let tip = Pos2::new(b.right(), b.top());
+    p.add(Shape::line_segment([Pos2::new(b.center().x, b.center().y), tip], s));
+    p.add(Shape::line(vec![Pos2::new(tip.x - 4.5, tip.y), tip, Pos2::new(tip.x, tip.y + 4.5)], s));
+}
+
+/// A magnifier: a ring with a handle to the lower right.
+fn icon_search(p: &Painter, r: Rect, c: Color32) {
+    let ring = r.width() * 0.32;
+    let centre = r.left_top() + Vec2::splat(ring + 1.5);
+    p.circle_stroke(centre, ring, stroke(c));
+    let from = centre + Vec2::splat(ring * 0.72);
+    p.line_segment([from, r.right_bottom() - Vec2::splat(1.0)], stroke(c));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BOUNDS: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(400.0, 800.0) };
+    const ITEMS: [MenuItem; 2] = [MenuItem::Copy, MenuItem::Paste];
+    const SIZE: Vec2 = Vec2::new(200.0, HEIGHT);
+
+    fn target_at(x: f32, y: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(60.0, 20.0))
+    }
+
+    fn inside(r: Rect, bounds: Rect) -> bool {
+        r.left() >= bounds.left() && r.right() <= bounds.right() && r.top() >= bounds.top() && r.bottom() <= bounds.bottom()
+    }
+
+    #[test]
+    fn place_centres_above_the_selection() {
+        let target = target_at(170.0, 400.0);
+        let r = place(SIZE, target, BOUNDS, None);
+        assert!(r.bottom() <= target.top() - GAP + 0.5, "{r:?}");
+        assert_eq!(r.center().x, target.center().x);
+    }
+
+    #[test]
+    fn place_flips_below_at_the_top() {
+        let target = target_at(170.0, 0.0);
+        let r = place(SIZE, target, BOUNDS, None);
+        assert!(r.top() >= target.bottom(), "{r:?}");
+    }
+
+    #[test]
+    fn place_stays_inside_bounds() {
+        for target in [target_at(0.0, 400.0), target_at(340.0, 400.0), BOUNDS, target_at(-50.0, 900.0)] {
+            let r = place(SIZE, target, BOUNDS, None);
+            assert!(inside(r, BOUNDS), "{target:?} -> {r:?}");
+        }
+    }
+
+    #[test]
+    fn place_moves_off_the_keyboard_button() {
+        let target = target_at(170.0, 400.0);
+        let spot = place(SIZE, target, BOUNDS, None);
+        for avoid in [spot, spot.translate(Vec2::new(0.0, -30.0)), Rect::from_min_size(Pos2::new(300.0, 340.0), Vec2::new(80.0, 80.0))] {
+            let r = place(SIZE, target, BOUNDS, Some(avoid));
+            assert!(!r.intersects(avoid), "{avoid:?} vs {r:?}");
+            assert!(inside(r, BOUNDS), "{r:?}");
+        }
+        // Boxed in above and below: it moves sideways.
+        let tall = Rect::from_min_size(Pos2::new(300.0, 0.0), Vec2::new(100.0, 800.0));
+        let r = place(SIZE, target, BOUNDS, Some(tall));
+        assert!(!r.intersects(tall) && inside(r, BOUNDS), "{r:?}");
+    }
+
+    /// A plain context (no glass), with the bold UI family bound to the default fonts.
+    fn plain_ctx() -> egui::Context {
+        let mut defs = egui::FontDefinitions::default();
+        let prop = defs.families[&egui::FontFamily::Proportional].clone();
+        defs.families.insert(egui::FontFamily::Name(crate::ui::paint::UI_BOLD.into()), prop);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let _ = ctx.run(Default::default(), |_| {});
+        ctx
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// One frame at `time` with `events`, showing `items` over a selection mid-pane.
+    fn frame(ctx: &egui::Context, time: f64, items: &[MenuItem], visible: bool, events: Vec<egui::Event>) -> MenuShown {
+        let input = egui::RawInput { screen_rect: Some(BOUNDS), time: Some(time), events, ..Default::default() };
+        let mut out = None;
+        let _ = ctx.run(input, |ctx| out = Some(edit_menu(ctx, Id::new("menu"), target_at(170.0, 400.0), BOUNDS, None, items, visible)));
+        out.expect("ran")
+    }
+
+    /// Frames 0.05s apart until it has faded fully in (or out); returns the last and the time.
+    fn settle(ctx: &egui::Context, items: &[MenuItem], visible: bool, from: f64) -> (MenuShown, f64) {
+        let mut t = from;
+        let mut shown = frame(ctx, t, items, visible, vec![]);
+        for _ in 0..10 {
+            t += 0.05;
+            shown = frame(ctx, t, items, visible, vec![]);
+        }
+        (shown, t)
+    }
+
+    #[test]
+    fn a_tap_on_a_button_picks_it() {
+        let ctx = plain_ctx();
+        let (shown, t) = settle(&ctx, &ITEMS, true, 1.0);
+        let rect = shown.rect.expect("shown");
+        assert_eq!(shown.outcome, MenuOutcome::Open);
+        let at = Pos2::new(rect.right() - 10.0, rect.center().y);
+        frame(&ctx, t + 0.05, &ITEMS, true, vec![egui::Event::PointerMoved(at), press(at, true)]);
+        let shown = frame(&ctx, t + 0.1, &ITEMS, true, vec![press(at, false)]);
+        assert_eq!(shown.outcome, MenuOutcome::Tapped(ITEMS[1]));
+    }
+
+    #[test]
+    fn a_tap_elsewhere_dismisses_it() {
+        let ctx = plain_ctx();
+        let (_, t) = settle(&ctx, &ITEMS, true, 1.0);
+        let at = Pos2::new(30.0, 750.0);
+        frame(&ctx, t + 0.05, &ITEMS, true, vec![egui::Event::PointerMoved(at), press(at, true)]);
+        let shown = frame(&ctx, t + 0.1, &ITEMS, true, vec![press(at, false)]);
+        assert_eq!(shown.outcome, MenuOutcome::Dismissed);
+    }
+
+    #[test]
+    fn hidden_it_takes_no_taps_and_fades_out() {
+        let ctx = plain_ctx();
+        let (shown, t) = settle(&ctx, &ITEMS, true, 1.0);
+        let rect = shown.rect.expect("shown");
+        assert!(shown.alpha > 0.99);
+        let hidden = frame(&ctx, t + 0.05, &ITEMS, false, vec![]);
+        assert!(hidden.rect.is_none());
+        let (hidden, t) = settle(&ctx, &ITEMS, false, t + 0.1);
+        assert_eq!(hidden.alpha, 0.0);
+        assert!(hidden.rect.is_none());
+        let at = rect.center();
+        frame(&ctx, t + 0.05, &ITEMS, false, vec![egui::Event::PointerMoved(at), press(at, true)]);
+        let shown = frame(&ctx, t + 0.1, &ITEMS, false, vec![press(at, false)]);
+        assert!(!matches!(shown.outcome, MenuOutcome::Tapped(_)), "{shown:?}");
+    }
+
+    #[test]
+    fn it_draws_without_glass() {
+        let ctx = plain_ctx();
+        let all = [MenuItem::Copy, MenuItem::Paste, MenuItem::SelectAll, MenuItem::Open, MenuItem::Search];
+        let (shown, _) = settle(&ctx, &all, true, 1.0);
+        let rect = shown.rect.expect("shown");
+        assert!(rect.height() <= HEIGHT + 1.0, "{rect:?}");
+        assert!(rect.width() > HEIGHT, "{rect:?}");
+    }
 }
