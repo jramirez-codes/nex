@@ -88,7 +88,7 @@ pub fn board(agents: &[Arc<Agent>]) -> Board {
         let origin = match parent(&g.lead).and_then(|p| by_key.get(&p)) {
             Some(p) => {
                 runs.entry(p.pane).or_default().push(g.key());
-                Origin::Agent { pane: p.pane, name: p.name.clone() }
+                Origin::Agent { pane: p.pane, name: p.label() }
             }
             None => Origin::Shell,
         };
@@ -290,7 +290,15 @@ pub fn numbered(name: &str) -> (&str, Option<u32>) {
 pub fn step_of(a: &Agent) -> &str {
     match a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         Some(role) => role,
-        None => numbered(a.session.as_deref().filter(|s| !s.is_empty()).unwrap_or(&a.name)).0,
+        // Its name is its task while its title says one: then its kind.
+        None => {
+            numbered(match a.session.as_deref().filter(|s| !s.is_empty()) {
+                Some(session) => session,
+                None if a.task.is_none() => &a.name,
+                None => a.kind.process(),
+            })
+            .0
+        }
     }
 }
 

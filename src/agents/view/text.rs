@@ -12,9 +12,9 @@ pub(super) fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The name a helper's session goes by, else its agent's name.
-pub(super) fn session_name(a: &Agent) -> &str {
-    a.session.as_deref().filter(|s| !s.is_empty()).unwrap_or(&a.name)
+/// The name a helper's session goes by, else what its agent is called ([`Agent::label`]).
+pub(super) fn session_name(a: &Agent) -> String {
+    a.session.as_deref().filter(|s| !s.is_empty()).map_or_else(|| a.label(), str::to_string)
 }
 
 /// What a row is on, for line 2: the task in its terminal's title, trimmed; `None` when

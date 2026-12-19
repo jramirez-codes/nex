@@ -159,6 +159,24 @@ impl Agent {
     pub fn asleep(&self) -> bool {
         matches!(self.source, Source::Remote { asleep: true, .. })
     }
+
+    /// What its row calls it (and an agent's pipelines say they're from): its `name`, except
+    /// while its title says a task, when `name` is that task (see [`Probe`]'s): then its
+    /// session's name, else its folder, else its kind, so the task isn't said twice.
+    pub fn label(&self) -> String {
+        if self.kind == AgentKind::Pipeline || self.task.is_none() {
+            return self.name.clone();
+        }
+        if let Some(s) = self.session.as_deref().filter(|s| !s.is_empty()) {
+            return s.to_string();
+        }
+        self.cwd
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.kind.process().to_string())
+    }
 }
 
 /// Whether an agent of `kind` in `status` has a moving app tile: a pipeline that's running.

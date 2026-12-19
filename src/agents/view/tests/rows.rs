@@ -76,7 +76,16 @@ fn sections_come_pipelines_first_then_by_status_with_empty_ones_left_out() {
 
 #[test]
 fn badges_follow_status_and_a_stage_in_review_is_purple() {
-    let list = |title: &str| vec![run(title), stage(2, "build", Status::Idle), stage(3, "build", Status::Working), stage(4, "merge", Status::Done)];
+    // The merge stage finished before the builder reported (it's the latest to finish).
+    let early = std::time::Instant::now();
+    let list = |title: &str| {
+        vec![
+            run(title),
+            stage(2, "build", Status::Idle),
+            stage(3, "build", Status::Working),
+            Agent { since: early, ..stage(4, "merge", Status::Done) },
+        ]
+    };
     let r = rows(list("2 building · 1 in review"));
     assert_eq!(badges(&r), [(1, Badge::Working), (4, Badge::Done), (3, Badge::Working), (2, Badge::InReview)]);
     let r = rows(list("2 building"));
@@ -202,7 +211,8 @@ fn a_pipelines_step_bar_counts_what_is_in() {
     assert_eq!(steps[1].stages, [Badge::Done, Badge::Working]);
     assert!(row(&r, 3).steps.is_empty(), "only the pipeline's row");
     // In review counts as in; every step done: no current one.
-    let r = rows(vec![run("1 in review"), stage(2, "plan", Status::Idle), stage(3, "build", Status::Done)]);
+    let early = std::time::Instant::now();
+    let r = rows(vec![run("1 in review"), stage(2, "plan", Status::Idle), Agent { since: early, ..stage(3, "build", Status::Done) }]);
     let steps = &row(&r, 1).steps;
     assert_eq!(steps[0].stages, [Badge::InReview]);
     assert!(steps.iter().all(|s| s.done && !s.current));
@@ -310,4 +320,52 @@ fn only_as_many_stages_as_the_run_says_are_in_review() {
     let mut purple: Vec<u64> = badges(&rows(agents)).into_iter().filter(|(_, b)| *b == Badge::InReview).map(|(n, _)| n).collect();
     purple.sort();
     assert_eq!(purple, [3, 4]);
+}
+
+/// A stage that finished unseen is Done, and so is one no pane shows (it's never seen): the
+/// one really in review can be Done, and it's purple all the same.
+#[test]
+fn a_stage_in_review_can_be_one_that_finished_unseen() {
+    let then = std::time::Instant::now();
+    let at = |pane, role: &str, status, secs| Agent { since: then + std::time::Duration::from_secs(secs), ..stage(pane, role, status) };
+    let agents =
+        vec![run("1 building · 1 in review"), at(2, "plan", Status::Idle, 0), at(3, "build", Status::Done, 20), stage(4, "build", Status::Working)];
+    let r = rows(agents);
+    assert_eq!(row(&r, 3).badge, Badge::InReview);
+    assert_eq!(row(&r, 2).badge, Badge::Idle, "the plan finished long before");
+    let steps = &row(&r, 1).steps;
+    assert_eq!(steps[1].stages.iter().filter(|b| **b == Badge::InReview).count(), 1);
+}
+
+/// While an agent's title says a task, its name is that task: its row's first line, and the
+/// pipelines it started, call it by its session, else its folder, else its kind, so the task
+/// isn't said twice.
+#[test]
+fn a_task_is_not_said_twice() {
+    let busy = |session: Option<&str>, cwd: Option<&str>| Agent {
+        name: "Fix the login bug".into(),
+        task: Some("Fix the login bug".into()),
+        session: session.map(Into::into),
+        cwd: cwd.map(PathBuf::from),
+        ..agent(1, None)
+    };
+    let first = |a: Agent| row(&rows(vec![a]), 1).name.clone();
+    assert_eq!(first(busy(Some("build-2"), Some("/home/u/code/nex"))), "build-2");
+    assert_eq!(first(busy(None, Some("/home/u/code/nex"))), "nex");
+    assert_eq!(first(busy(None, None)), "claude");
+    assert_eq!(row(&rows(vec![busy(None, Some("/home/u/code/nex"))]), 1).task.as_deref(), Some("Fix the login bug"));
+    // Without a task, its name.
+    assert_eq!(first(Agent { task: None, ..busy(None, Some("/home/u/code/nex")) }), "Fix the login bug");
+
+    // A pipeline it started says it's from that, not its task.
+    let mut run = pipeline(5, Status::Working);
+    run.team.parent = Some(key(1));
+    let r = rows(vec![busy(None, Some("/home/u/code/nex")), run]);
+    assert!(row(&r, 5).meta.contains(&Meta::From("nex".into())), "{:?}", row(&r, 5).meta);
+    // A member with no session: its kind, not its task.
+    let mut helper = busy(None, None);
+    helper.pane = key(2);
+    helper.team.parent = Some(key(1));
+    let r = rows(vec![agent(1, None), helper]);
+    assert_eq!(row(&r, 2).name, "claude");
 }

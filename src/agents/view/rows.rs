@@ -242,7 +242,7 @@ impl Rows {
             linked: false,
             last: false,
             badge: if g.is_pipeline() { pipeline_badge(g) } else { badge_of(lead.status) },
-            name: lead.name.clone(),
+            name: lead.label(),
             task: text::task(lead),
             meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead, true) },
             steps,
@@ -255,7 +255,7 @@ impl Rows {
             let name = if a.team.sub {
                 a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("sub-agent").to_string()
             } else {
-                text::session_name(a).to_string()
+                text::session_name(a)
             };
             self.rows.push(Row {
                 agent: Arc::clone(a),
@@ -308,23 +308,26 @@ fn badge_of(status: Status) -> Badge {
 
 /// A pipeline's stage's badge: its status's, except for the stages in review (`reviewing`).
 fn stage_badge(a: &Agent, reviewing: &HashSet<AgentKey>) -> Badge {
-    match badge_of(a.status) {
-        Badge::Idle if reviewing.contains(&a.pane) => Badge::InReview,
-        badge => badge,
-    }
+    if reviewing.contains(&a.pane) { Badge::InReview } else { badge_of(a.status) }
 }
 
 /// The stages of pipeline `g` in review: as many as its run says ([`text::in_review`]), the
-/// ones idle the shortest while. A stage goes idle as it reports its work and the run takes
-/// the reports first come, first served, so the latest are the ones still waiting; a plan
-/// that finished long ago, or a builder whose work was merged, isn't.
+/// ones finished the shortest while. A stage finishes its turn as it reports its work, and
+/// the run takes the reports first come, first served, so the latest are the ones still
+/// waiting; a plan that finished long ago, or a builder whose work was merged, isn't. One
+/// that finished is Idle, or Done while no one has looked at it (and a stage with no pane
+/// never is looked at).
 fn in_review(g: &Group) -> HashSet<AgentKey> {
     let n = text::in_review(&g.lead);
     if n == 0 {
         return HashSet::new();
     }
-    let mut idle: Vec<&Agent> =
-        g.members.iter().filter(|m| m.depth == 1 && !m.agent.team.sub && m.agent.status == Status::Idle).map(|m| &*m.agent).collect();
+    let mut idle: Vec<&Agent> = g
+        .members
+        .iter()
+        .filter(|m| m.depth == 1 && !m.agent.team.sub && matches!(m.agent.status, Status::Idle | Status::Done))
+        .map(|m| &*m.agent)
+        .collect();
     idle.sort_by(|a, b| b.since.cmp(&a.since).then(a.pane.cmp(&b.pane)));
     idle.into_iter().take(n).map(|a| a.pane).collect()
 }
