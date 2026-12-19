@@ -31,7 +31,7 @@ pub use view::PaintArgs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Key, Modifiers, Rect};
 
@@ -61,8 +61,8 @@ pub struct AgentsPane {
     /// What the arrow keys move through, as drawn last frame in reading order: each card,
     /// and an open team's helpers after it (content coordinates).
     targets: Vec<(AgentKey, Rect)>,
-    /// The open teams, by lead, and whether each shows all its helpers.
-    expanded: HashMap<AgentKey, bool>,
+    /// The open teams, by their top row's key.
+    expanded: HashSet<AgentKey>,
     /// Each team member's (and lead's) lead, as of last frame.
     team_of: HashMap<AgentKey, AgentKey>,
     view: view::ViewState,
@@ -82,7 +82,7 @@ impl AgentsPane {
             origin: None,
             scroll: ScrollView::default(),
             targets: Vec::new(),
-            expanded: HashMap::new(),
+            expanded: HashSet::new(),
             team_of: HashMap::new(),
             view: view::ViewState::new(),
         }
@@ -156,9 +156,10 @@ impl AgentsPane {
     /// Open or close the team `lead` leads. Closing it moves the highlight from a helper up
     /// to the team's card.
     fn toggle_team(&mut self, lead: AgentKey) {
-        if self.expanded.remove(&lead).is_none() {
-            self.expanded.insert(lead, false);
-        } else if self.selected.is_some_and(|s| self.team_of.get(&s) == Some(&lead)) {
+        if !self.expanded.insert(lead) {
+            self.expanded.remove(&lead);
+        }
+        if !self.expanded.contains(&lead) && self.selected.is_some_and(|s| self.team_of.get(&s) == Some(&lead)) {
             self.selected = Some(lead);
         }
         self.view.reveal_selection = true;

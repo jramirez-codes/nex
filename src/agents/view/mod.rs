@@ -1,212 +1,80 @@
-//! Drawing the Agents pane, in the style of a macOS / iOS dashboard: grouped sections of
-//! rounded agent cards (two or three to a row when there's room). Each card has the agent's
-//! app tile, its task over the folder it works in, and a status pill whose dot breathes while the agent
-//! works. A pipeline's card says how its run stands instead (`Feature · 2 building · 1 merged`)
-//! over the last thing that happened, from the title its runner sets. Mouse handling lives
-//! here too.
+//! Drawing the Agents pane, in the style of a macOS / iOS sidebar: one continuous list,
+//! Mail-style rows under small grey section headers. Pipelines come first (every pipeline
+//! run, whoever started it; a run never moves between sections), then the standalone
+//! agents in Needs you, Working, Idle and Done; an empty section is left out.
 //!
-//! A team (see `group`) is one card. Closed, it's a cell of the grid like any other card,
-//! with a row of capsules under its header for its helpers (a pipeline's joined into steps,
-//! a pipeline it asked for opened into its stages); open, it spans the row and they're an
-//! inset list inside the card, like a grouped table. Opening is the card growing: its rows are
-//! uncovered as it does, and the capsules fade as the list comes in. A helper goes by a tag
-//! ([`member_tag`](text::member_tag): `Build-01`): its word on its capsule, the whole tag in a small capsule
-//! leading its row, before the task its terminal's title says it's on. A pipeline's stages
-//! and an agent's sub-agents hang off it by a tree connector each (`icons::icon_branch`), a
-//! step further in, as does a pipeline a stage ran; a pipeline an agent ran sits at the
-//! agent's level with no connector of its own, and plain helpers have none
-//! ([`Group::branches`](crate::agents::group::Group::branches)), so a narrow list keeps its
-//! width for the rows.
+//! Every row has one shape: an avatar (the agent kind's icon, round; a pipeline's tile a
+//! rounded square) with the status as a small badge on its corner; its name with its age
+//! right-aligned; its task (orange when it needs you); its kind, folder or worktree, and tab.
+//! A pipeline's row says where it came from (`from <agent>`) and has a segmented step bar;
+//! an agent's has a link under it per pipeline it started, which moves the selection to that
+//! pipeline's row and flashes it. A team's members hang off its top row by tree connectors
+//! (`layout::branch_slots`), in compact rows; Space or the chevron opens and closes a team.
+//! Narrow (a phone), the sections are iOS inset groups.
 //!
-//! A card whose agent is on screen says so (`viewing`): a "Viewing" pill left of its status
-//! and a soft accent ring, fuller (with a glow) for the agent in the focused pane than for
-//! one sharing its tab. The mark eases in and out (see `motion`'s `SeenFade`), on every card
-//! and helper row alike.
-//!
-//! A pipeline's tile carries a progress ring (how many of its stages have finished) and an
-//! iOS-style badge on its top-left corner, where a tab's attention dot sits (an amber `!`
-//! while it needs you, a green tick while it's done and unseen); a stage that finishes draws
-//! its tick in. The timing is `motion`'s `TileMotion`
-//! and `TeamMotion::tick`; the shapes are `icons`' `tile_ring`, `badge_alert` and `badge_done`.
-//!
-//! A frame copies no agent: the teams are worked out when the tracker's list changes (its
-//! generation) and kept, shared, until it changes again.
-//!
-//! Helpers are in the order `group` gives them (by status), and are drawn where `motion`
-//! has them: when one changes state, its row glides to its new slot over the others (which
-//! slide under it to make room) and its capsule slides along the strip. Clicks go where a
-//! row is drawn; the keys go by the slots the rows are headed for.
-//! A closed card's capsules open it, but a sub-agent's, which opens its tab (the one
-//! following its transcript) like its row. A sub-agent's row is tagged by its type, over its
-//! folder.
-//!
-//! Pressing and holding a card or a helper row (or right-clicking it) scrolls what's cut off
-//! of its lines into view until it's let go (`reveal`), without opening its agent.
-//!
-//! The work divides by role: `text` (what cards, rows and capsules say), `card` (what a card
-//! shows that only changes with the list, worked out once per change of it), `layout` (where
-//! everything goes), `paint` (the leaf painters), `viewing` (the "Viewing" mark), `reveal`
-//! (a press and hold scrolling cut-off lines), `team` (a team's card, its helper list and its
-//! capsules), and here the state kept between frames ([`ViewState`]), what a frame shares
-//! (`Frame`), and the orchestration: `paint`, scrolling and the cards. Tests are in `tests`,
-//! a file for each of these.
-//!
-//! A frame does as little as it can: the cards (`card::Cards`) are made again only when the
-//! list's generation changes, the layout and what the keys move through only when the
-//! cards, the width or the open teams do (`LaidOut`); what's left per frame is what moves
-//! or ticks (the motion, the time in a state, what's on screen, the pointer).
+//! The work divides by role: `rows` (what each row shows, worked out once per change of
+//! the list), `text` (the words), `layout` (where everything goes), `paint` (the leaf
+//! painters), `viewing` (what's on screen), `reveal` (a press and hold scrolling cut-off
+//! lines), and here the state kept between frames ([`ViewState`]), what a frame shares
+//! (`Frame`), and the orchestration: `paint`, scrolling, clicks and motion. Tests are in
+//! `tests`, a file for each of these.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
-
-use crate::agents::AgentsPane;
-use crate::agents::model::{Agent, AgentKey, Agents, Status, Viewing};
-use crate::agents::motion::Motion;
-use crate::agents::view::card::{Card, Cards, Header};
-use crate::agents::view::layout::{Layout, layout, row_rect, shown_members};
-use crate::agents::view::paint::{Look, agent_header, border_for, card_body, empty_state, host_notes, section_header, tile_look};
-use crate::agents::view::reveal::{Held, Reveal};
-use crate::agents::view::text::header_text;
-use crate::ui::glide::animations;
-use crate::ui::notice::{Notice, Notices};
-use crate::ui::theme::Theme;
-use crate::ui::widgets::PaneFrame;
-
-mod card;
 mod layout;
 mod paint;
 mod reveal;
-mod team;
+mod rows;
 #[cfg(test)]
 mod tests;
 mod text;
 mod viewing;
 
+pub use rows::Badge;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
+
+use crate::agents::AgentsPane;
+use crate::agents::model::{Agents, Viewing};
+use crate::agents::view::paint::{empty_state, host_notes};
+use crate::agents::view::rows::Rows;
+use crate::ui::glide::animations;
+use crate::ui::notice::{Notice, Notices};
+use crate::ui::theme::Theme;
+use crate::ui::widgets::PaneFrame;
+
+/// The host notices' inset from the body's edges.
 const SIDE: f32 = 18.0;
-const CARD_H: f32 = 74.0;
-const CARD_RADIUS: u8 = 14;
-const GAP: f32 = 10.0;
-const SECTION_H: f32 = 34.0;
-const MIN_CARD_W: f32 = 300.0;
-const MAX_COLUMNS: usize = 3;
-const TILE: f32 = 40.0;
-/// How strongly an agent asleep on its ssh host (see [`Agent::asleep`]) is drawn: dimmed.
-const ASLEEP_OPACITY: f32 = 0.5;
-/// A card's title and the quiet line under it, centred together on the tile.
-const TITLE_Y: f32 = 28.0;
-const DETAIL_Y: f32 = 47.0;
-/// A closed team's row of capsules, under its header.
-const STRIP_H: f32 = 40.0;
-const CAPSULE_H: f32 = 24.0;
-/// The `+N` capsule for the helpers that don't fit.
-const MORE_W: f32 = 44.0;
-/// The capsule a helper's tag sits in, leading its row.
-const TAG_H: f32 = 18.0;
-/// An open team's list: its rows, the margin around it, and the "Show all" row.
-const ROW_H: f32 = 46.0;
-/// How much further in a helper's own helpers sit in an open team's list.
-const INDENT_STEP: f32 = 22.0;
-const LIST_INSET: f32 = 12.0;
-const MORE_H: f32 = 34.0;
-/// An open team's list at least this wide indents five levels of helpers, a narrower one
-/// (a phone's) three ([`layout::indent_cap`]).
-const WIDE_LIST: f32 = 520.0;
-/// Helpers listed before "Show all".
-const ROWS_SHOWN: usize = 6;
 
 /// What the view keeps between frames.
 pub(super) struct ViewState {
-    /// Scroll so the highlighted card is in view on the next frame (after a key moved it).
+    /// Scroll so the highlighted row is in view on the next frame (after a key moved it).
     pub reveal_selection: bool,
-    /// A card (or helper row) jumped to its agent since a key last moved the highlight: the
-    /// highlight isn't drawn, so coming back from that agent's tab no card is ringed for
-    /// it. It's still where Enter goes.
+    /// A row jumped to its agent since a key last moved the highlight: the highlight isn't
+    /// drawn, so coming back from that agent's tab no row is highlighted for it. It's still
+    /// where Enter goes.
     pub(super) jumped: bool,
-    /// Where each card and section header is on its way to.
-    motion: Motion,
-    /// The terminal tab shown when it was last drawn (`None` inside: the Agents / Files
-    /// tab); `None` before the first frame.
-    shown_tab: Option<Option<usize>>,
-    /// Each card as last laid out, kept while it fades away.
-    cards: HashMap<AgentKey, Arc<Card>>,
-    /// The agents as cards, made again only when the list's generation changes.
-    grouped: Option<Cards>,
-    /// Where the cards go: kept until the cards, the width or the open teams change.
-    laid: Option<Arc<LaidOut>>,
-    /// What was on screen last frame: a helper newly in view opens its team.
-    viewing: Viewing,
-    /// The order the cards are drawn in this frame (kept to reuse its room).
-    draw_order: Vec<(AgentKey, f32)>,
-    /// A card or helper row pressed and held, its cut-off lines scrolling.
-    reveal: Option<Reveal>,
-    /// The host notices above the cards, kept while they fade out.
+    /// The rows, made again only when the list's generation changes.
+    rows: Option<Arc<Rows>>,
+    /// The host notices above the list, kept while they fade out.
     notices: Notices,
 }
 
 impl ViewState {
     pub(super) fn new() -> ViewState {
-        ViewState {
-            reveal_selection: false,
-            jumped: false,
-            motion: Motion::new(),
-            shown_tab: None,
-            cards: HashMap::new(),
-            grouped: None,
-            laid: None,
-            viewing: Viewing::default(),
-            draw_order: Vec::new(),
-            reveal: None,
-            notices: Notices::default(),
-        }
+        ViewState { reveal_selection: false, jumped: false, rows: None, notices: Notices::default() }
     }
 
-    /// `agents` as cards: the ones made last time, unless the list changed since. Says
+    /// `agents` as rows: the ones made last time, unless the list changed since. Says
     /// whether they were made again.
-    fn grouped(&mut self, agents: &Agents) -> (Arc<[Arc<Card>]>, bool) {
-        if let Some(cards) = self.grouped.as_ref().filter(|c| c.generation == agents.generation()) {
-            return (Arc::clone(&cards.cards), false);
+    fn rows(&mut self, agents: &Agents) -> (Arc<Rows>, bool) {
+        if let Some(rows) = self.rows.as_ref().filter(|r| r.generation == agents.generation()) {
+            return (Arc::clone(rows), false);
         }
-        let cards = Cards::new(agents);
-        let shared = Arc::clone(&cards.cards);
-        self.grouped = Some(cards);
-        (shared, true)
-    }
-
-    /// Where `cards` go `width` wide with `expanded` open: last frame's layout while none of
-    /// them changed, else a new one. Says whether it's new.
-    fn laid_out(&mut self, cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<AgentKey, bool>) -> (Arc<LaidOut>, bool) {
-        if let Some(laid) = self.laid.as_ref().filter(|l| l.fits(cards, width, expanded)) {
-            return (Arc::clone(laid), false);
-        }
-        let laid = Arc::new(LaidOut::new(cards, width, expanded));
-        self.laid = Some(Arc::clone(&laid));
-        (laid, true)
-    }
-}
-
-/// A layout of the cards, and what it was made from (see [`ViewState::laid_out`]).
-struct LaidOut {
-    cards: Arc<[Arc<Card>]>,
-    width: f32,
-    expanded: HashMap<AgentKey, bool>,
-    layout: Layout<Card>,
-    /// Each laid card's lead, where it goes: what `Motion` heads for.
-    leads: Vec<(Arc<Agent>, Rect)>,
-}
-
-impl LaidOut {
-    fn new(cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<AgentKey, bool>) -> LaidOut {
-        let layout = layout(cards, width, expanded);
-        let leads = layout.cards.iter().map(|(c, r)| (Arc::clone(&c.group.lead), *r)).collect();
-        LaidOut { cards: Arc::clone(cards), width, expanded: expanded.clone(), layout, leads }
-    }
-
-    /// Whether it is the layout of `cards`, `width` wide with `expanded` open.
-    fn fits(&self, cards: &Arc<[Arc<Card>]>, width: f32, expanded: &HashMap<AgentKey, bool>) -> bool {
-        Arc::ptr_eq(&self.cards, cards) && self.width == width && self.expanded == *expanded
+        let rows = Arc::new(Rows::new(agents));
+        self.rows = Some(Arc::clone(&rows));
+        (rows, true)
     }
 }
 
@@ -218,12 +86,11 @@ pub struct PaintArgs<'a> {
     pub c: &'a Theme,
     /// All the agents, sorted.
     pub agents: &'a Agents,
-    /// One notice per ssh host that can't be watched, shown above the cards.
+    /// One notice per ssh host that can't be watched, shown above the list.
     pub notes: &'a [Notice],
-    /// The terminal tab on screen (`None` for the Agents / Files tab): switching to one
-    /// bubbles the cards of the agents on it.
+    /// The terminal tab on screen (`None` for the Agents / Files tab).
     pub shown_tab: Option<usize>,
-    /// Which agents are on screen, whose cards say so.
+    /// Which agents are on screen: their `Tab N` is in the accent color.
     pub viewing: &'a Viewing,
 }
 
@@ -231,10 +98,10 @@ pub struct PaintArgs<'a> {
 struct Frame<'a> {
     /// What every pane's frame has; `clip` is the pane's visible content.
     base: PaneFrame<'a>,
-    /// Which agents are on screen, for their cards' "Viewing" mark.
+    /// Which agents are on screen, for their rows' `Tab N`.
     viewing: &'a Viewing,
     now: Instant,
-    /// Seconds, for the breathing dots.
+    /// Seconds, for the breathing badges.
     time: f64,
     animate: bool,
 }
@@ -251,22 +118,11 @@ fn ui_font(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
-/// The tint of a status: green while working, amber when it needs you, blue when it's done
-/// and you haven't looked yet, quiet grey at rest.
-fn status_color(s: Status, c: &Theme) -> Color32 {
-    match s {
-        Status::Working => c.green,
-        Status::NeedsYou => c.yellow,
-        Status::Done => c.blue,
-        Status::Idle => c.text_dim,
-    }
-}
-
 impl AgentsPane {
     /// Draw the pane into `rect` (below the pane header, edge to edge of the card), showing
     /// what `args` says (see [`PaintArgs`]).
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: PaintArgs) {
-        let PaintArgs { pane, focused, c, agents, notes, shown_tab, viewing } = args;
+        let PaintArgs { pane, focused, c, agents, notes, shown_tab: _, viewing } = args;
         let ctx = ui.ctx().clone();
         let f = Frame {
             base: PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused },
@@ -276,7 +132,6 @@ impl AgentsPane {
             animate: animations(&ctx),
         };
         let painter = &painter.with_clip_rect(f.clip);
-
         let mut body = Rect::from_min_max(rect.min + Vec2::new(0.0, 6.0), rect.max);
         let notices = self.view.notices.update(f.time, notes, f.animate);
         if !notices.is_empty() {
@@ -285,267 +140,15 @@ impl AgentsPane {
         if !body.is_positive() {
             return;
         }
-
-        let width = body.width() - 2.0 * SIDE;
-        let (cards, regrouped) = self.view.grouped(agents);
-        if regrouped {
-            self.regrouped(&cards);
-        }
-        // A helper coming into view opens its team, so its row is there to be marked.
-        if self.view.viewing != *viewing {
-            let was = std::mem::replace(&mut self.view.viewing, viewing.clone());
-            for (lead, all) in viewing::teams_to_open(viewing, &was, &cards, ROWS_SHOWN) {
-                let shown_all = self.expanded.entry(lead).or_insert(false);
-                *shown_all |= all;
-            }
-        }
-        let (laid, relaid) = self.view.laid_out(&cards, width, &self.expanded);
-        if relaid {
-            self.note_layout(&laid.layout);
-        }
-        if self.selected.is_none_or(|p| !self.targets.iter().any(|(t, _)| *t == p)) {
-            self.selected = self.selected.and_then(|p| self.team_of.get(&p).copied()).or_else(|| self.targets.first().map(|(t, _)| *t));
-        }
-        let content_h = laid.layout.content_h;
-        let mut motion = std::mem::take(&mut self.view.motion);
-        motion.update(f.time, f.animate, &laid.layout.sections, &laid.leads, width);
-        // The cards kept are the ones `motion` still draws: the laid ones, and those fading.
-        if self.view.cards.len() > motion.cards.len() {
-            self.view.cards.retain(|k, _| motion.cards.contains_key(k));
-        }
-        let switched = self.view.shown_tab.replace(shown_tab).is_some_and(|was| was != shown_tab);
-        if switched
-            && f.animate
-            && let Some(tab) = shown_tab
-        {
-            motion.pulse_tab(f.time, tab);
-        }
-        // Empty once the last card has faded away.
-        if motion.cards.is_empty() {
-            self.view.motion = motion;
+        let (rows, _) = self.view.rows(agents);
+        if rows.rows.is_empty() {
             empty_state(&f, painter, body);
-            return;
-        }
-
-        self.scroll_to(&f, body, content_h);
-        let (busy, breathing) = self.paint_cards(&f, painter, body, &mut motion, shown_tab);
-        motion.forget_gone(f.time);
-        self.view.motion = motion;
-        if busy {
-            ui.ctx().request_repaint();
-        }
-
-        self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), content_h);
-
-        // Elapsed times tick by the second; the working dots breathe smoothly.
-        let next = if breathing && f.animate { Duration::from_millis(50) } else { Duration::from_secs(1) };
-        ctx.request_repaint_after(next);
-    }
-
-    /// The cards were made again (the list changed): teams that broke up, or whose lead is
-    /// gone, close, and each member's team is noted for the keys.
-    fn regrouped(&mut self, cards: &[Arc<Card>]) {
-        self.team_of.clear();
-        for c in cards.iter().filter(|c| c.group.is_team()) {
-            self.team_of.insert(c.key(), c.key());
-            for m in &c.group.members {
-                self.team_of.insert(m.agent.pane, c.key());
-            }
-        }
-        // A team's lead is its own team: what's open is what's still a team.
-        self.expanded.retain(|lead, _| self.team_of.get(lead) == Some(lead));
-    }
-
-    /// The layout changed: what the keys move through (every card, and an open team's
-    /// helper rows after it), and the cards to draw.
-    fn note_layout(&mut self, laid: &Layout<Card>) {
-        self.targets.clear();
-        for (c, r) in &laid.cards {
-            self.targets.push((c.key(), Rect::from_min_size(r.min, Vec2::new(r.width(), CARD_H))));
-            if let Some(&all) = self.expanded.get(&c.key()) {
-                for (i, m) in shown_members(&c.group, all).iter().enumerate() {
-                    self.targets.push((m.agent.pane, row_rect(*r, i)));
-                }
-            }
-            self.view.cards.insert(c.key(), Arc::clone(c));
         }
     }
 
-    /// Scroll with the wheel or a finger over `body`, keeping a card moved to with the
-    /// keyboard in view.
-    fn scroll_to(&mut self, f: &Frame, body: Rect, content_h: f32) {
-        // A finger holding a card to read it doesn't scroll the list as it lets go.
-        if self.view.reveal.is_some_and(|r| r.touch) {
-            self.scroll.pan.ignore();
-        }
-        let reveal = if std::mem::take(&mut self.view.reveal_selection) {
-            self.targets.iter().find(|(t, _)| Some(*t) == self.selected).map(|&(id, r)| {
-                // A card's section header comes along when it's the first one.
-                let top = if self.team_of.get(&id).is_none_or(|lead| *lead == id) { r.top() - SECTION_H } else { r.top() };
-                top..r.bottom() + GAP
-            })
-        } else {
-            None
-        };
-        self.scroll.update(f.ui, body, content_h, reveal);
-    }
-
-    /// The section headers and cards where `motion` has them now, scrolled, with clicks on
-    /// the cards. Returns whether anything is still moving, and whether an agent is working
-    /// (its dots breathe).
-    fn paint_cards(&mut self, f: &Frame, painter: &Painter, body: Rect, motion: &mut Motion, shown_tab: Option<usize>) -> (bool, bool) {
-        let ui = f.ui;
-        let now = f.time;
-        let origin = body.min.to_vec2() - Vec2::new(0.0, self.scroll.pos);
-        let bp = painter.with_clip_rect(body.intersect(f.clip));
-        // A hold under way when this frame began: its release is no tap.
-        let holding = self.view.reveal.is_some();
-        let (down, pressed) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_pressed()));
-        if let Some(r) = &mut self.view.reveal {
-            r.drawn = false;
-            if r.ended(down, pressed) {
-                self.view.reveal = None;
-            }
-        }
-        let mut busy = false;
-        for (status, sec) in &motion.sections {
-            busy |= sec.busy(now);
-            let mut p = bp.clone();
-            p.multiply_opacity(sec.opacity.get(now));
-            section_header(&p, sec.rect.get(now).translate(origin), *status, sec.count, f.theme);
-        }
-        // Lifted cards are drawn last, over the ones they pass.
-        let mut ids = std::mem::take(&mut self.view.draw_order);
-        ids.clear();
-        ids.extend(motion.cards.iter().map(|(id, card)| (*id, card.lift(now, shown_tab))));
-        ids.sort_by_key(|&(id, lift)| (lift > 0.0, id));
-        let mut breathing = false;
-        for &(id, lift) in &ids {
-            let Some(card) = motion.cards.get_mut(&id) else { continue };
-            busy |= card.busy(now);
-            let opacity = card.opacity.get(now);
-            let full = card.rect.get(now).translate(origin);
-            // Appearing and leaving cards grow from / shrink to a little smaller.
-            let r = Rect::from_center_size(full.center(), full.size() * (0.96 + 0.04 * opacity));
-            if !r.intersects(body) {
-                continue;
-            }
-            // An agent on the shown tab lifts off the grid when you switch to it or it
-            // changes sections. Clicks go where it's drawn, lifted.
-            let r = Rect::from_center_size(r.center(), r.size() * (1.0 + 0.025 * lift));
-            let Some(drawn) = self.view.cards.get(&id).cloned() else { continue };
-            let team = drawn.group.is_team().then_some(&*drawn);
-            // The width the card is laid out at (not the one it's drawn at while it lifts).
-            let laid_w = card.rect.target().width();
-            // The part of the card that's the agent itself: a team's header.
-            let head = if team.is_some() { Rect::from_min_size(r.min, Vec2::new(r.width(), CARD_H.min(r.height()))) } else { r };
-            let mut hovered = false;
-            let mut held = None;
-            if !card.leaving {
-                let hit = f.interact(head, ("card", id));
-                hovered = hit.as_ref().is_some_and(|h| h.hovered());
-                held = self.hold(hit.as_ref(), Held::Card(id), now);
-                if !holding && hit.as_ref().is_some_and(|h| h.clicked()) {
-                    self.jump(id);
-                }
-                if let Some(h) = hit {
-                    h.on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
-            }
-            let hover = ui.ctx().animate_bool_with_time(f.id(("hover", id)), hovered, 0.12);
-            let selected = !card.leaving && self.highlighted() == Some(id);
-            // On screen: the agent itself, or for a team its lead or one of its helpers.
-            let seen = if card.leaving {
-                None
-            } else {
-                match team {
-                    Some(t) => viewing::team_seen(f.viewing, &t.group),
-                    None => f.viewing.of(&card.agent),
-                }
-            };
-            // The selected card in the focused pane keeps the keyboard's ring over the viewed one.
-            let ring = if selected && f.focused { None } else { seen };
-            let (border, border_width) = border_for(card.agent.status, selected, f.focused, hovered, f.theme);
-            card.set_colors(now, border, border_width, status_color(card.agent.status, f.theme), seen, ring, f.animate);
-            let (border, border_width) =
-                viewing::ring_over((card.border.get(now), card.border_width.get(now)), card.ring.shown(now), card.ring.primary(now));
-            let (shown, primary) = (card.seen.shown(now), card.seen.primary(now));
-            // A pipeline's tile: a ring for how far its stages are, a badge for how it stands.
-            let tile = team.and_then(|t| t.pipeline).map(|(progress, _, working)| {
-                card.tile.update(now, progress, drawn.group.lead.status, seen.is_some(), f.animate);
-                busy |= card.tile.busy(now);
-                breathing |= card.tile.breathing();
-                tile_look(f, &card.tile, working)
-            });
-            let look = Look {
-                hover,
-                lift,
-                border,
-                border_width,
-                tint: card.tint.get(now),
-                glow: viewing::glow_strength(shown, primary),
-                seen: (shown, primary),
-                tile,
-                held,
-            };
-            let mut p = bp.clone();
-            p.multiply_opacity(opacity * if card.agent.asleep() { ASLEEP_OPACITY } else { 1.0 });
-            match team {
-                Some(t) => {
-                    breathing |= t.breathes;
-                    let leaving = card.leaving;
-                    // Its rows and capsules slide, unless the card itself was resized.
-                    let inside = motion.teams.entry(id).or_default();
-                    let slide = f.animate && !inside.resized(laid_w);
-                    self.team_card(f, &p, r, t, look, leaving, inside, slide, holding);
-                    busy |= inside.busy(now);
-                }
-                None => {
-                    motion.teams.remove(&id);
-                    breathing |= card.agent.status == Status::Working;
-                    card_body(&p, r, &look);
-                    // Its words were worked out with the card, for the lead it was laid out
-                    // with: `motion`'s agent is that one.
-                    let header = if Arc::ptr_eq(&drawn.group.lead, &card.agent) { None } else { Some(Header::from(header_text(&card.agent, None))) };
-                    let (_, shifted) = agent_header(f, &p, r, &card.agent, &look, header.as_ref().unwrap_or(&drawn.header), None);
-                    self.shifted(Held::Card(id), shifted);
-                }
-            }
-        }
-        self.view.draw_order = ids;
-        // A hold whose card or row isn't drawn (or a right click's the pointer left) is over.
-        if self.view.reveal.is_some_and(|r| !r.drawn) {
-            self.view.reveal = None;
-        }
-        busy |= self.view.reveal.is_some();
-        (busy, breathing)
-    }
-
-    /// A press and hold (or right click) on `hit`, what's `held`, starts its reveal. Returns
-    /// how long it has been held at `now`, while it is.
-    fn hold(&mut self, hit: Option<&egui::Response>, held: Held, now: f64) -> Option<f64> {
-        if let Some(h) = hit {
-            // A finger's hold starts once: `held_still` lasts many frames, and egui's own long
-            // press (which it also counts as a right click) comes later. A right click starts
-            // over.
-            if crate::ui::hold::held_still(h) || h.long_touched() {
-                if self.view.reveal.is_none_or(|r| r.held != held || !r.touch) {
-                    self.view.reveal = Some(Reveal::new(held, now, true));
-                }
-            } else if h.secondary_clicked() {
-                self.view.reveal = Some(Reveal::new(held, now, false));
-            }
-        }
-        let r = self.view.reveal.as_mut().filter(|r| r.held == held)?;
-        // A finger holds it wherever it goes; a right click's lasts while the pointer's on it.
-        r.drawn |= r.touch || hit.is_some_and(|h| h.hovered());
-        Some(now - r.since)
-    }
-
-    /// How far along the lines of what's `held` were drawn (see [`Reveal::shifted`]).
-    fn shifted(&mut self, held: Held, shifted: f32) {
-        if let Some(r) = self.view.reveal.as_mut().filter(|r| r.held == held) {
-            r.shifted = shifted;
-        }
+    /// The header's counts after the pane's title, each in its color: `2 need you`,
+    /// `7 working`, `1 in review` (non-zero ones only), as of the last frame drawn.
+    pub fn header_counts(&self) -> Vec<(Color32, &str)> {
+        self.view.rows.as_ref().map_or_else(Vec::new, |r| r.counts.iter().map(|(b, t)| (paint::badge_color(*b), t.as_str())).collect())
     }
 }

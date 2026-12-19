@@ -20,6 +20,42 @@ use std::sync::Arc;
 
 use super::model::{Agent, AgentKey, AgentKind, Status};
 
+/// The pane's sections, in order after Pipelines: standalone agents by status. An empty
+/// one is left out.
+pub const SECTIONS: [Status; 4] = [Status::NeedsYou, Status::Working, Status::Idle, Status::Done];
+
+/// Where a pipeline came from: the agent that started it (`nex-host pipe` run by an agent,
+/// most are), or a shell (nothing listed started it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Shell,
+    Agent { pane: AgentKey, name: String },
+}
+
+/// The agents as the pane lists them: every pipeline run in Pipelines (its stages and what
+/// they started as its team; a pipeline never moves between sections), then the standalone
+/// agents' teams by status ([`SECTIONS`]). A pipeline isn't in the team of the agent that
+/// started it: that agent lists it as a link instead ([`Board::runs`]).
+#[derive(Clone, Debug, Default)]
+pub struct Board {
+    /// Every pipeline run (each the lead of its own team), newest first.
+    pub pipelines: Vec<Arc<Group>>,
+    /// The other teams, by section in [`SECTIONS`]' order, empty sections left out; within a
+    /// section by tab, then pane.
+    pub sections: Vec<(Status, Vec<Arc<Group>>)>,
+    /// Each pipeline's origin, by the pipeline's key.
+    pub origins: HashMap<AgentKey, Origin>,
+    /// The pipelines each agent started (a team's lead or any member), by that agent's
+    /// key, in [`Board::pipelines`]' order.
+    pub runs: HashMap<AgentKey, Vec<AgentKey>>,
+}
+
+/// `agents` (as the tracker sorted them) as the pane lists them (see [`Board`]).
+pub fn board(agents: &[Arc<Agent>]) -> Board {
+    let _ = agents;
+    Board::default()
+}
+
 /// One helper in a team, and how far down the tree it is (1: started by the team's lead).
 #[derive(Clone, Debug)]
 pub struct Member {
@@ -104,6 +140,12 @@ impl Group {
             }
         }
         out
+    }
+
+    /// A pipeline's steps in its order, each its stages (not their sub-agents) in order:
+    /// `[[plan], [build, build-2, build-3], [merge]]`. Empty for anything else.
+    pub fn steps(&self) -> Vec<Vec<Arc<Agent>>> {
+        Vec::new()
     }
 
     /// The closed card's capsule row: the lead's helpers (by status, as in `members`), with

@@ -238,7 +238,7 @@ fn space_opens_and_closes_a_team_and_keys_go_through_its_helpers() {
     a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(9), at(0.0, 200.0, 300.0, 74.0))];
     a.selected = Some(key(1));
     assert!(a.key(Key::Space, Modifiers::NONE));
-    assert_eq!(a.expanded.get(&key(1)), Some(&false), "open");
+    assert!(a.expanded.contains(&key(1)), "open");
     assert!(a.requests.is_empty(), "Space on a team opens it rather than jumping");
     // Drawn open: its rows are targets after it.
     a.targets = vec![
@@ -270,12 +270,12 @@ fn space_on_a_sub_agents_row_opens_its_tab_rather_than_closing_its_team() {
     // An open team: an agent (1), a helper (2), and a sub-agent it runs.
     let s = sub_key(key(1), "a1b2");
     a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (s, key(1))]);
-    a.expanded.insert(key(1), false);
+    a.expanded.insert(key(1));
     a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(2), at(12.0, 76.0, 596.0, 46.0)), (s, at(12.0, 122.0, 596.0, 46.0))];
     a.selected = Some(s);
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s)], "the app opens (or focuses) its tab");
-    assert_eq!(a.expanded.get(&key(1)), Some(&false), "still open");
+    assert!(a.expanded.contains(&key(1)), "still open");
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s), super::Request::Focus(s)]);
     // Space on another helper still closes the team.
