@@ -3,7 +3,7 @@
 use super::*;
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::paint::{
-    BLUE, CardLook, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, card_border, label_rooms, row, run_phase, step_bar,
+    BADGE_RING, BLUE, CardLook, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_at, badge_color, card_border, label_rooms, row, run_phase, step_bar,
 };
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
 use crate::ui::theme::ACCENT;
@@ -190,6 +190,44 @@ fn badges_have_their_colors() {
     assert_eq!(badge_color(Badge::InReview), PURPLE);
     assert_eq!(badge_color(Badge::Done), BLUE);
     assert_eq!(badge_color(Badge::Queued), badge_color(Badge::Idle));
+}
+
+/// Every circle drawn: centre, radius, fill and stroke color.
+fn circles(s: &Shape, out: &mut Vec<(Pos2, f32, Color32, Color32)>) {
+    match s {
+        Shape::Vec(v) => v.iter().for_each(|s| circles(s, out)),
+        Shape::Circle(c) => out.push((c.center, c.radius, c.fill, c.stroke.color)),
+        _ => {}
+    }
+}
+
+/// Every kind of badge, on a card, a member's row and a pipeline's tile, with glass on the
+/// row and without: the same ring in the card's color, as big and at the same corner, with
+/// the kind's disc (or a queued one's hollow) inside it.
+#[test]
+fn every_badge_kind_draws_the_ring() {
+    let kinds = [Badge::Working, Badge::NeedsYou, Badge::InReview, Badge::Done, Badge::Failed, Badge::Queued, Badge::Idle];
+    for (row_kind, size) in [(RowKind::Agent, 14.0), (RowKind::Sub, 12.0), (RowKind::Pipeline, 14.0)] {
+        let m = Metrics::WIDE;
+        let at = placed(&m, 400.0, m.agent_h);
+        let spot = badge_at(at.avatar);
+        for look in [RowLook::default(), RowLook { selected: true, seen: 1.0, primary: 1.0, focused: true, ..Default::default() }] {
+            for kind in kinds {
+                let agent = if row_kind == RowKind::Pipeline { pipeline(1, Status::Working) } else { agent(1, None) };
+                let r = bare(agent, row_kind, kind);
+                let (_, _, shapes) = paint_row_shapes(&r, &at, &m, &look, &Viewing::default());
+                let mut found = Vec::new();
+                shapes.iter().for_each(|s| circles(s, &mut found));
+                let here: Vec<_> = found.iter().filter(|c| (c.0 - spot).length() < 0.5).collect();
+                assert!(
+                    here.iter().any(|c| c.2 == BADGE_RING && (c.1 - size / 2.0).abs() < 0.01),
+                    "{row_kind:?} {kind:?}: no ring {size} across at {spot:?}: {here:?}"
+                );
+                let inner = here.iter().any(|c| c.1 < size / 2.0 - 1.0 && (c.2 != Color32::TRANSPARENT || c.3 != Color32::TRANSPARENT));
+                assert!(inner, "{row_kind:?} {kind:?}: nothing inside the ring: {here:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -394,20 +432,23 @@ fn a_finished_runs_badge_is_a_red_cross_when_work_was_not_approved() {
     let m = Metrics::WIDE;
     let at = placed(&m, 500.0, m.pipeline_h);
     let red = crate::agents::view::paint::RED;
-    let reds = |badge: Badge| {
+    let ink = crate::agents::view::paint::BADGE_INK;
+    // Red discs, and strokes in the badge's ink.
+    let marks = |badge: Badge| {
         let r = bare(pipeline(1, Status::Idle), RowKind::Pipeline, badge);
         let (_, _, shapes) = paint_row_shapes(&r, &at, &m, &RowLook::default(), &Viewing::default());
-        fn walk(s: &Shape, red: Color32, n: &mut usize) {
+        fn walk(s: &Shape, red: Color32, ink: Color32, n: &mut (usize, usize)) {
             match s {
-                Shape::Vec(v) => v.iter().for_each(|s| walk(s, red, n)),
-                Shape::LineSegment { stroke, .. } if stroke.color == red => *n += 1,
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, red, ink, n)),
+                Shape::Circle(c) if c.fill == red => n.0 += 1,
+                Shape::LineSegment { stroke, .. } if stroke.color == ink => n.1 += 1,
                 _ => {}
             }
         }
-        let mut n = 0;
-        shapes.iter().for_each(|s| walk(s, red, &mut n));
+        let mut n = (0, 0);
+        shapes.iter().for_each(|s| walk(s, red, ink, &mut n));
         n
     };
-    assert_eq!(reds(Badge::Failed), 2, "a cross");
-    assert_eq!(reds(Badge::Done), 0);
+    assert_eq!(marks(Badge::Failed), (1, 2), "a cross on a red disc");
+    assert_eq!(marks(Badge::Done).0, 0);
 }

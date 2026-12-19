@@ -25,6 +25,9 @@ All notable changes to nex are documented here. The format follows
   list: the cards scroll underneath and show through them, and at rest the first card starts
   below the last notice. Where glass can't draw, they stay the flat translucent card. They
   share the cards' corners, padding and type sizes at every width.
+- Agents pane: every status badge on a tile (working, needs you, in review, done, failed,
+  idle) is one family: a disc of its color in a ring of the card's color, as big and on the
+  same corner, with a check on done and an × on failed.
 - The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
   each agent that started runs with its runs nested under it (agent, run, stages, what they
   started), listed there only; a run never moves between sections as it goes. Then the other

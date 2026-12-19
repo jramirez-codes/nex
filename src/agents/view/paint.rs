@@ -455,27 +455,45 @@ fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
         icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
-    let at = badge_at(a);
-    p.circle_filled(at, size / 2.0, Color32::from_rgb(0x26, 0x24, 0x2c));
-    let color = badge_color(row.badge);
-    match row.badge {
+    let breath = if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.time / 2.4).cos() as f32 } else { 1.0 };
+    badge(p, badge_at(a), size, row.badge, breath);
+}
+
+/// The ring round every badge, in the card's color, so it stands off the tile's corner.
+pub(super) const BADGE_RING: Color32 = Color32::from_rgb(0x26, 0x24, 0x2c);
+/// How wide that ring is (points).
+const BADGE_RING_W: f32 = 2.5;
+/// The ink of a glyph on a badge's disc.
+pub(super) const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
+
+/// A status badge `size` across centred on `at`, every kind alike: a ring in the card's
+/// color, a disc of its status color inside it (`breath` fades a working one's), and on it
+/// the kind's glyph (a check for done, an × for failed); queued is the ring round a hollow.
+pub(super) fn badge(p: &Painter, at: Pos2, size: f32, kind: Badge, breath: f32) {
+    p.circle_filled(at, size / 2.0, BADGE_RING);
+    let r = size / 2.0 - BADGE_RING_W;
+    let color = badge_color(kind);
+    match kind {
         Badge::Working => {
-            let breath = if f.animate { 0.675 + 0.325 * (std::f64::consts::TAU * f.time / 2.4).cos() as f32 } else { 1.0 };
-            p.circle_filled(at, 4.0, color.gamma_multiply(breath));
+            p.circle_filled(at, r, color.gamma_multiply(breath));
         }
         Badge::NeedsYou | Badge::InReview => {
-            p.circle_filled(at, 4.0, color);
+            p.circle_filled(at, r, color);
         }
         Badge::Idle => {
-            p.circle_filled(at, 4.0, white_alpha(102));
+            p.circle_filled(at, r, white_alpha(102));
         }
         Badge::Queued => {
-            p.circle_stroke(at, 2.8, Stroke::new(1.4_f32, white_alpha(128)));
+            p.circle_stroke(at, r - 0.7, Stroke::new(1.4_f32, white_alpha(128)));
         }
-        Badge::Done => icons::check(p, at, 1.2, Stroke::new(1.5_f32, color), 1.0),
+        Badge::Done => {
+            p.circle_filled(at, r, color);
+            icons::check(p, at + Vec2::new(0.0, -0.2), r / 5.0, Stroke::new((r * 0.3).max(1.1), BADGE_INK), 1.0);
+        }
         Badge::Failed => {
-            let d = 2.6;
-            let stroke = Stroke::new(1.6_f32, color);
+            p.circle_filled(at, r, color);
+            let d = r * 0.45;
+            let stroke = Stroke::new((r * 0.3).max(1.1), BADGE_INK);
             p.line_segment([at + Vec2::new(-d, -d), at + Vec2::new(d, d)], stroke);
             p.line_segment([at + Vec2::new(-d, d), at + Vec2::new(d, -d)], stroke);
         }
