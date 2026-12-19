@@ -1110,23 +1110,38 @@ fn a_sleeping_agents_card_shows_its_whole_title() {
         let texts = drawn_texts(&frame_wide(&ctx, &mut pane, &list, &mut time, width));
         assert!(texts.iter().any(|(t, cut, bold)| t == title && !cut && *bold), "{width}: {texts:?}");
     }
-    // Too long for its line: on two, whole.
+    // Too long for its line: on two, whole. Where it needs about one and a half lines depends
+    // on the system's sans, so it's measured: at every width where the title is clearly more
+    // than one line's room and clearly less than two, it's drawn on two lines, nothing cut.
     let long = "Rework the tracker so remote panes follow their transcripts (build)";
     let mut b = Agent { name: long.trim_end_matches(" (build)").into(), ..a };
     b.session = Some(b.name.clone());
     let list = Agents::new(vec![b]);
-    frame_wide(&ctx, &mut pane, &list, &mut time, 420.0);
-    let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 420.0);
-    let mut rows = None;
-    fn walk(s: &egui::Shape, long: &str, rows: &mut Option<(usize, bool)>) {
+    /// The title's galley: its rows, whether cut, its line's room and its font.
+    fn find(s: &egui::Shape, long: &str, out: &mut Option<(usize, bool, f32, egui::FontId)>) {
         match s {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, long, rows)),
-            egui::Shape::Text(t) if t.galley.text() == long => *rows = Some((t.galley.rows.len(), t.galley.elided)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| find(s, long, out)),
+            egui::Shape::Text(t) if t.galley.text() == long => {
+                let font = t.galley.job.sections[0].format.font_id.clone();
+                *out = Some((t.galley.rows.len(), t.galley.elided, t.galley.job.wrap.max_width, font));
+            }
             _ => {}
         }
     }
-    shapes.iter().for_each(|s| walk(&s.shape, long, &mut rows));
-    assert_eq!(rows, Some((2, false)), "two lines, nothing cut");
+    let mut checked = 0;
+    for width in (300..=900).step_by(20).map(|w| w as f32) {
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let mut got = None;
+        shapes.iter().for_each(|s| find(&s.shape, long, &mut got));
+        let (rows, cut, room, font) = got.unwrap_or_else(|| panic!("{width}: the title isn't drawn"));
+        let one_line = ctx.fonts_mut(|f| f.layout_no_wrap(long.into(), font, Color32::WHITE)).size().x;
+        if one_line > room * 1.15 && one_line < room * 1.7 {
+            assert_eq!((rows, cut), (2, false), "{width}: two lines, nothing cut ({one_line} pt in {room} pt lines)");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no width needed one and a half lines");
 }
 
 /// Each card's rect as drawn: the rects stroked with a card's corners.
@@ -1597,12 +1612,14 @@ fn line_centres(shapes: &[egui::epaint::ClippedShape], pane: &AgentsPane, n: u64
 fn a_narrow_card_and_member_row_are_as_tall_as_their_lines_with_no_gap() {
     use crate::agents::view::layout::Metrics;
     let mut lead = agent(1, None);
-    lead.name = "Job Search".into();
+    // Names short enough for one line at 240 pt in any system sans (a longer one runs onto a
+    // second line, as it should, and that card is three lines tall).
+    lead.name = "Jobs".into();
     lead.cwd = Some(std::path::PathBuf::from("/home/u/code/jobs"));
     let mut member = helper(2, "part-1", None, 2);
     member.cwd = Some(std::path::PathBuf::from("/home/u/code/jobs"));
     let mut idle = agent(3, None);
-    idle.name = "Dog Care Site".into();
+    idle.name = "Dogs".into();
     let list = Agents::new(vec![lead, member, idle]);
     let mut gaps = Vec::new();
     for width in [240.0, 300.0, 700.0] {
