@@ -135,12 +135,15 @@ impl App {
         session: Option<crate::session::Session>,
         session_lock: Option<crate::session::Lock>,
     ) -> Self {
+        crate::startup_trace::mark("App::new start");
         let ctx = &cc.egui_ctx;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.set_visuals(egui::Visuals::dark());
         // Liquid Glass needs eframe's GL context; iOS draws with wgpu, so it gets the fallback.
         egui_glass::install(ctx, crate::platform::gl_context(cc));
+        crate::startup_trace::mark("glass installed");
         reload::apply_to_ctx(ctx, &cfg, None);
+        crate::startup_trace::mark("fonts installed");
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
         // every explorer re-reads its listing on the next frame.
         let repaint = ctx.clone();
@@ -243,6 +246,12 @@ impl eframe::App for App {
     /// One frame: read PTY output, handle keys, draw, handle the mouse, then apply whatever
     /// the user asked for along the way.
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // eframe paints between one update and the next: the second one starting means the
+        // first frame is on screen.
+        if crate::startup_trace::seen("first frame laid out") {
+            crate::startup_trace::mark_first("first frame painted");
+        }
+        crate::startup_trace::mark_first("first update");
         self.update_backdrop(ctx, frame);
         if std::mem::take(&mut self.timers.config_warnings_due) {
             self.show_config_warnings(ctx);
@@ -253,6 +262,7 @@ impl eframe::App for App {
             // The first shell is spawned on the first frame, once the window size is known.
             self.launch.started = true;
             let restored = self.session.restore_at_start.take().is_some_and(|s| self.restore_session(ctx, s));
+            crate::startup_trace::mark("session restored");
             if !restored {
                 let cwd = std::env::current_dir().ok();
                 self.new_tab(ctx, cwd, None);
@@ -265,6 +275,8 @@ impl eframe::App for App {
                 }
             }
         }
+
+        self.session_frame(ctx);
 
         // `nex://` links, before the connect screen: one may name the host to connect to.
         self.handle_links(ctx);
@@ -317,6 +329,7 @@ impl eframe::App for App {
         self.clear_seen_attention(ctx);
         self.frame.glyphs.begin_frame(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.draw_window(ui));
+        crate::startup_trace::mark_first("first frame laid out");
         self.frame.glyphs.end_frame(ctx);
         self.paint_handoff(ctx);
 
@@ -580,6 +593,8 @@ impl App {
             }
         }
         self.track_agents();
+        // Every poll, until the frame loop marks what changes (run S, part 3).
+        self.mark_session_dirty();
         self.autosave_session();
     }
 

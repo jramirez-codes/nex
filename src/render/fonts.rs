@@ -90,6 +90,11 @@ const GRID_STYLES: [(&str, Weight, bool); 4] = [
     (FONT_BOLD_ITALIC, Weight::Bold, true),
 ];
 
+/// Start looking up the fonts `cfg` asks for on a thread, so that the [`install`] that
+/// follows (in `App::new`) finds them ready instead of waiting on fontconfig.
+/// Stub: run S, part 3 fills it in.
+pub fn prefetch(_cfg: &Config) {}
+
 pub fn install(ctx: &egui::Context, cfg: &Config) {
     // Every lookup runs at once. On Linux each one is an `fc-match` process that loads the
     // fontconfig cache (around 10 ms apiece), and run one after another they held the window

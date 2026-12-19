@@ -4,6 +4,8 @@
 //! or `~/Library/Application Support/nex/session.json` on macOS.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -266,11 +268,45 @@ fn load_from(path: &Path) -> Option<Session> {
 
 /// Writes the session atomically (temp file, then rename), creating the directory.
 pub fn save(s: &Session) -> std::io::Result<()> {
-    let path = path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home directory"))?;
-    save_to(&path, s)
+    save_json(write_ticket(), &s.to_json()).map(|_| ())
 }
 
+/// The newest write ticket that reached the file (a save or a clear). Held while writing, so
+/// writes from the autosave thread and the UI thread never interleave.
+static WRITTEN: Mutex<u64> = Mutex::new(0);
+/// The next write ticket.
+static TICKETS: AtomicU64 = AtomicU64::new(1);
+
+/// A number for a write about to be made: a write (or [`clear`]) that took a later ticket and
+/// got to the file first wins, and this one is then skipped. Take it on the UI thread when
+/// the snapshot is made, so the file always ends up with the newest snapshot even when the
+/// write itself happens on another thread.
+pub fn write_ticket() -> u64 {
+    TICKETS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Writes `json` (a [`Session::to_json`]) as the session file, atomically, unless a write
+/// with a later ticket already happened. `Ok(false)` when skipped.
+pub fn save_json(ticket: u64, json: &str) -> std::io::Result<bool> {
+    let path = path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home directory"))?;
+    save_json_to(&path, ticket, json)
+}
+
+fn save_json_to(path: &Path, ticket: u64, json: &str) -> std::io::Result<bool> {
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if ticket < *written {
+        return Ok(false);
+    }
+    *written = ticket;
+    write_json_to(path, json).map(|()| true)
+}
+
+#[cfg(test)]
 fn save_to(path: &Path, s: &Session) -> std::io::Result<()> {
+    write_json_to(path, &s.to_json())
+}
+
+fn write_json_to(path: &Path, json: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -278,7 +314,7 @@ fn save_to(path: &Path, s: &Session) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut f, s.to_json().as_bytes())?;
+        std::io::Write::write_all(&mut f, json.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
     })();
@@ -321,7 +357,11 @@ fn try_lock_at(path: &Path) -> Option<Lock> {
 }
 
 /// Deletes the session file, so the next launch starts fresh.
+/// Takes a write ticket, so an autosave still on its way doesn't write the file back.
 pub fn clear() {
+    let ticket = write_ticket();
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    *written = (*written).max(ticket);
     if let Some(path) = path() {
         clear_at(&path);
     }
@@ -616,6 +656,18 @@ mod tests {
         clear_at(&path);
         assert!(!path.exists());
         clear_at(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_with_an_older_ticket_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("nex-session-tickets-{}", std::process::id()));
+        let path = dir.join("session.json");
+        let s = Session { tabs: vec![tab(term("/a"))], active: 0, explorer: None, explorer_active: false };
+        let (older, newer) = (write_ticket(), write_ticket());
+        assert!(save_json_to(&path, newer, &s.to_json()).unwrap());
+        assert!(!save_json_to(&path, older, "stale").unwrap(), "an older snapshot never overwrites a newer one");
+        assert_eq!(load_from(&path), Some(s));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

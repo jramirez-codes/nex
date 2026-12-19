@@ -18,12 +18,14 @@ mod platform;
 mod remote;
 mod render;
 mod session;
+mod startup_trace;
 mod terminal;
 mod ui;
 mod uri;
 
 /// The desktop program: `nex [OPTIONS]` (see `cli.rs`).
 pub fn main() -> eframe::Result {
+    startup_trace::mark("main");
     platform::tune_allocator();
     let args = match cli::Args::parse(std::env::args_os().skip(1)) {
         Ok(a) => a,
@@ -113,9 +115,14 @@ fn run(args: cli::Args, event_loop: impl FnOnce(&mut EventLoopBuilder) -> &mut E
     }
     platform::listen_for_links();
     let cfg = config::Config::load();
+    startup_trace::mark("config loaded");
+    // The fonts are looked up (fontconfig processes on Linux) while the event loop and the
+    // window are built; `App::new` picks them up (see `render::fonts::prefetch`).
+    render::fonts::prefetch(&cfg);
     // Only one window owns the session: a second plain `nex` starts fresh, as `--no-restore`.
     let session_lock = if args.restores_session() { session::try_lock() } else { None };
     let session = if session_lock.is_some() && cfg.restore_session { session::load() } else { None };
+    startup_trace::mark("session loaded");
 
     // The first shell starts now, so it gets going while the window opens: in the last
     // session's first pane when it is coming back (none if that session had no terminals).
@@ -156,6 +163,7 @@ fn run(args: cli::Args, event_loop: impl FnOnce(&mut EventLoopBuilder) -> &mut E
     platform::Dnd::prepare(&event_loop);
     let vsync = platform::vsync(&event_loop);
     let options = eframe::NativeOptions { viewport, vsync, ..Default::default() };
+    startup_trace::mark("before create_native");
     let eframe_app = eframe::create_native(
         "nex",
         options,

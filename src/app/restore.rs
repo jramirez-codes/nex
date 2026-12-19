@@ -84,6 +84,9 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) last_user_input: Option<Instant>,
     /// The session as last written, so unchanged polls don't touch the disk.
     pub(in crate::app) saved_session: Option<String>,
+    /// Something the session file records may have changed since the last autosave (see
+    /// [`App::mark_session_dirty`]): autosave builds no snapshot while this is `false`.
+    pub(in crate::app) dirty: bool,
 }
 
 impl SessionState {
@@ -102,6 +105,7 @@ impl SessionState {
             session_suspended: false,
             last_user_input: None,
             saved_session: None,
+            dirty: true,
         }
     }
 }
@@ -246,9 +250,20 @@ impl App {
         self.session.session_suspended = false;
     }
 
+    /// Something the session file records may have changed (a tab, a split, a pane's folder,
+    /// zoom or running program): the next autosave builds a snapshot and compares it.
+    pub(in crate::app) fn mark_session_dirty(&mut self) {
+        self.session.dirty = true;
+    }
+
+    /// The session's work for one frame, run by `update` every frame before drawing: build
+    /// more of the panes `restore_session` left for later, and take a finished autosave's
+    /// answer. Stub: run S, part 2 fills it in.
+    pub(in crate::app) fn session_frame(&mut self, _ctx: &egui::Context) {}
+
     /// Write the session if it changed since the last write (called every process poll).
     pub(in crate::app) fn autosave_session(&mut self) {
-        if !self.keeps_session() {
+        if !self.keeps_session() || !std::mem::take(&mut self.session.dirty) {
             return;
         }
         let Some(s) = self.snapshot_session() else { return };
