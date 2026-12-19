@@ -160,7 +160,7 @@ struct Glass {
 impl Glass {
     /// How far it is from `from` to its card, 0 to 1, eased.
     fn t(&self, now: f64) -> f32 {
-        ease_in_out(((now - self.start) / motion::MOVE).clamp(0.0, 1.0) as f32)
+        ease_in_out(((now - self.start) / motion::GLASS_GLIDE).clamp(0.0, 1.0) as f32)
     }
 }
 
@@ -513,6 +513,12 @@ impl AgentsPane {
         self.view.focus = focus;
         let glide_key = self.glass_key();
         self.view.drawn_glass.clear();
+        // How much of a row's own glass shows: none while the gliding glass is on it, coming
+        // back as that glides away and going as it arrives, so the hand-off doesn't pop.
+        let own = |key: AgentKey| {
+            let time = if f.animate { motion::GLASS_GLIDE as f32 } else { 0.0 };
+            1.0 - ui.ctx().animate_bool_with_time(f.id(("glass-here", key)), glide_key == Some(key), time)
+        };
         let card_hover = |key: AgentKey, r: Rect| {
             let on = ui.rect_contains_pointer(r.intersect(f.clip));
             ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { 0.12 } else { 0.0 })
@@ -529,16 +535,22 @@ impl AgentsPane {
             // On screen, not where the gliding glass is: glass of its own, full for the focused
             // pane's agent, fainter for another pane's.
             let (seen, primary, _) = marks.get(&key).copied().unwrap_or_default();
-            if glide_key != Some(key) && seen > 0.01 {
-                let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary);
+            let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * own(key);
+            if strength > 0.01 {
                 paint::glass(&p, r, paint::CARD_RADIUS as f32, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, r, strength * opacity));
             }
         }
         // The selection's glass, over the cards and under what's on them, gliding to it.
         let target = self.glass_target(&motion, &cards, origin, now);
-        if let Some(r) = self.glide_glass(target.map(|(k, r, radius)| (k, r.translate(-origin), radius)), now, f.animate) {
-            let strength = if self.view.pressed.is_some() { paint::GLASS_PRESSED } else { paint::GLASS_FULL };
+        // It fades in where it first lands and out where it was last.
+        let on = ui.ctx().animate_bool_with_time(f.id("glass-on"), target.is_some(), if f.animate { motion::GLASS_FADE as f32 } else { 0.0 });
+        let glided = self.glide_glass(target.map(|(k, r, radius)| (k, r.translate(-origin), radius)), now, f.animate);
+        if on <= 0.0 {
+            self.view.glass = None;
+        }
+        if let Some(r) = glided.filter(|_| on > 0.0) {
+            let strength = on * if self.view.pressed.is_some() { paint::GLASS_PRESSED } else { paint::GLASS_FULL };
             let at = r.0.translate(origin);
             paint::glass(&bp, at, r.1, strength, f.theme.accent);
             if let Some(k) = glide_key {
@@ -588,8 +600,8 @@ impl AgentsPane {
             let mut rp = bp.clone();
             rp.multiply_opacity(item.opacity(now));
             // A member on screen: its own glass under it, as a card's.
-            if row.parent.is_some() && glide_key != Some(key) && seen > 0.01 {
-                let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary);
+            let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * own(key);
+            if row.parent.is_some() && strength > 0.01 {
                 let at = paint::member_rect(rect);
                 paint::glass(&rp, at, paint::MEMBER_RADIUS as f32, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
@@ -674,8 +686,8 @@ impl AgentsPane {
     /// moved there; there at once when nothing was selected. Returns where it is now.
     fn glide_glass(&mut self, target: Option<(AgentKey, Rect, f32)>, now: f64, animate: bool) -> Option<(Rect, f32)> {
         let Some((key, r, radius)) = target else {
-            self.view.glass = None;
-            return None;
+            // Nothing to glide to: it stays where it was, fading out (see `paint_list`).
+            return self.view.glass.as_ref().map(|g| g.drawn);
         };
         let g = self.view.glass.get_or_insert(Glass { key, from: (r, radius), start: f64::NEG_INFINITY, drawn: (r, radius), target: r });
         if g.key != key {

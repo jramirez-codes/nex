@@ -38,7 +38,9 @@ All notable changes to nex are documented here. The format follows
   with Space or the chevron. The header counts what needs you, what's working and what's in
   review. The status pills, capsule strip and `Build-01` tags are gone. However narrow the
   pane, every line (a title, a task, a meta line, a member's or a pipeline's) shows, cut
-  short with an ellipsis, and a hold scrolls each of them into view.
+  short with an ellipsis, and a hold scrolls each of them into view. The selection's glass
+  glides from card to card as main's highlight moved, and fades in and out; a card's fainter
+  glass fades too, handing over to the gliding glass without a pop.
 
 ## [0.19.1] - 2026-12-17
 

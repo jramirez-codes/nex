@@ -216,9 +216,14 @@ fn holding_a_card_scrolls_its_cut_off_task_meta_and_a_pipelines_lines_and_releas
     member.cwd = Some(std::path::PathBuf::from(format!("/home/u/code/{FOLDER}")));
     let mut run = pipeline(3, Status::Working);
     run.task = Some(nex_host::proto::pipeline_title("2 building", EVENT));
-    let agents = Agents::new(vec![lead, member, run]);
+    const TITLE: &str = "Untangle the tracker's pane bookkeeping, a title far too long for its card";
+    let mut titled = agent(4, None);
+    titled.name = TITLE.into();
+    let agents = Agents::new(vec![lead, member, run, titled]);
     let width = 360.0;
-    for (n, text, touch_it) in [(1, TASK, false), (2, FOLDER, true), (3, EVENT, false)] {
+    // The mouse on a card's cut-off task, a pipeline's cut-off event and a card's cut-off
+    // title (left button, no touch); a finger on a member's cut-off meta.
+    for (n, text, touch_it) in [(1, TASK, false), (2, FOLDER, true), (3, EVENT, false), (4, TITLE, false)] {
         let ctx = reveal_ctx();
         let (mut pane, mut time) = (AgentsPane::new(), 0.0);
         pane.toggle_team(key(1));

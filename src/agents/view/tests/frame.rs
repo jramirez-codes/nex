@@ -1199,3 +1199,114 @@ fn every_line_shows_at_every_width_cut_short_not_dropped() {
         }
     }
 }
+
+/// The glass on the card at `key`: (its rect, strength) for its own glass and for the
+/// gliding glass (drawn last), as last drawn.
+fn glasses_on(pane: &AgentsPane, k: AgentKey) -> Vec<(Rect, f32)> {
+    pane.view.drawn_glass.iter().filter(|(g, _, _)| *g == k).map(|(_, r, s)| (*r, *s)).collect()
+}
+
+/// Focus moving to another pane's agent glides the glass from the old card to the new one
+/// over main's timing, through the rects between; neither card's own glass pops: the new
+/// card's fades out as the glass arrives, the old card's fades in as it leaves.
+#[test]
+fn a_focus_change_glides_the_glass_to_the_new_card_and_hands_off_without_popping() {
+    use crate::agents::view::paint::{GLASS_FAINT, GLASS_FULL};
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.view.jumped = true;
+    let first = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![] };
+    for _ in 0..30 {
+        frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &first);
+    }
+    let card = |pane: &AgentsPane, n: u64| row_rect(pane, n);
+    let (from, to) = (glasses_on(&pane, key(1)).last().unwrap().0, card(&pane, 2));
+    assert_eq!(from, card(&pane, 1), "on the focused pane's agent");
+    let second = Viewing { panes: vec![1, 2], primary: Some(2), pinned: vec![] };
+    let (mut tops, mut own_1, mut own_2) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..20 {
+        frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &second);
+        let on_2 = glasses_on(&pane, key(2));
+        if pane.view.glass.as_ref().is_some_and(|g| g.key == key(2)) {
+            tops.push(on_2.last().expect("the gliding glass").0.top());
+        }
+        // A card's own glass: its entries but the gliding glass's (drawn last) while that's on it.
+        let own = |pane: &AgentsPane, n: u64| {
+            let mut on = glasses_on(pane, key(n));
+            if pane.view.glass.as_ref().is_some_and(|g| g.key == key(n)) {
+                on.pop();
+            }
+            on.first().map_or(0.0, |g| g.1)
+        };
+        own_2.push(own(&pane, 2));
+        own_1.push(own(&pane, 1));
+    }
+    // Along the rects between, steadily, to the new card.
+    let between = tops.iter().filter(|y| **y > from.top() + 1.0 && **y < to.top() - 1.0).count();
+    assert!(between >= 3, "through the rects between: {tops:?}");
+    assert!(tops.windows(2).all(|w| w[1] >= w[0] - 0.01), "steadily: {tops:?}");
+    assert_eq!(*tops.last().unwrap(), to.top(), "and onto it");
+    // The hand-off: no own glass jumps.
+    for (name, own) in [("the old card's", &own_1), ("the new card's", &own_2)] {
+        assert!(own.windows(2).all(|w| (w[1] - w[0]).abs() < 0.3), "{name} own glass pops: {own:?}");
+    }
+    assert!(own_1.last().unwrap() > &(GLASS_FAINT * 0.9), "the old card keeps its faint glass: {own_1:?}");
+    assert!(own_2[0] > 0.05 && *own_2.last().unwrap() < 0.05, "the new card's own glass gives way: {own_2:?}");
+    let _ = GLASS_FULL;
+}
+
+/// An agent coming on screen in another pane gets its faint glass gradually, from nothing.
+#[test]
+fn a_faint_glass_fades_in_from_nothing() {
+    use crate::agents::view::paint::GLASS_FAINT;
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.view.jumped = true;
+    let before = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
+    for _ in 0..30 {
+        frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &before);
+    }
+    assert!(glasses_on(&pane, key(3)).is_empty());
+    let after = Viewing { panes: vec![1, 3], primary: Some(1), pinned: vec![] };
+    let mut strengths = vec![0.0];
+    for _ in 0..12 {
+        frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &after);
+        strengths.push(glasses_on(&pane, key(3)).first().map_or(0.0, |g| g.1));
+    }
+    assert!(strengths.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < GLASS_FAINT * 0.6), "fades in: {strengths:?}");
+    assert!(strengths.iter().any(|s| *s > 0.01 && *s < GLASS_FAINT * 0.9), "through the strengths between: {strengths:?}");
+    assert!((strengths.last().unwrap() - GLASS_FAINT).abs() < 0.01, "to faint: {strengths:?}");
+}
+
+/// Scrolling the list carries the glass with its card in the same frame: it never lags.
+#[test]
+fn the_glass_stays_on_its_card_while_the_list_scrolls() {
+    let ctx = context(true);
+    let list = Agents::new((1..30).map(|n| agent(n, None)).collect());
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.selected = Some(key(3));
+    for _ in 0..20 {
+        frame(&ctx, &mut pane, &list, &mut time, vec![]);
+    }
+    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -40.0), modifiers: egui::Modifiers::NONE };
+    let (mut moved, mut seen) = (false, 0);
+    for i in 0..20 {
+        let start = pane.scroll.pos;
+        let events = if i < 6 { vec![egui::Event::PointerMoved(Pos2::new(300.0, 300.0)), wheel.clone()] } else { vec![] };
+        frame(&ctx, &mut pane, &list, &mut time, events);
+        moved |= pane.scroll.pos != start;
+        let glass = glasses_on(&pane, key(3)).last().map(|g| g.0);
+        if let Some(g) = glass {
+            seen += 1;
+            let card = row_rect(&pane, 3);
+            assert!(
+                (g.top() - card.top()).abs() < 0.5 && (g.bottom() - card.bottom()).abs() < 0.5,
+                "frame {i}: the glass {g:?} lags its card {card:?}"
+            );
+        }
+    }
+    assert!(moved, "the list scrolled");
+    assert_eq!(seen, 20, "the glass was drawn every frame");
+}
