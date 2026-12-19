@@ -185,14 +185,9 @@ fn layout(ctx: &egui::Context, items: &[MenuItem], bounds: Rect, m: &Metrics) ->
     if widths.iter().sum::<f32>() > bounds.width() - 2.0 * GAP { (vec![m.height; items.len()], true) } else { (widths, false) }
 }
 
-/// Show the menu `id` with `items` for the selection at `target`, kept inside `bounds` and
-/// off `avoid`. While `visible` is false it fades out (or stays hidden) where it last was and
-/// takes no taps. Draws on the foreground layer, over everything.
-pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid: Option<Rect>, items: &[MenuItem], visible: bool) -> MenuShown {
-    edit_menu_styled(ctx, id, target, bounds, avoid, items, visible, MenuStyle::Touch)
-}
-
-/// [`edit_menu`] drawn at `style`'s size.
+/// Show the menu `id` with `items` for the selection at `target`, at `style`'s size, kept
+/// inside `bounds` and off `avoid`. While `visible` is false it fades out (or stays hidden)
+/// where it last was and takes no taps. Draws on the foreground layer, over everything.
 #[allow(clippy::too_many_arguments)]
 pub fn edit_menu_styled(
     ctx: &egui::Context,
@@ -367,7 +362,9 @@ mod tests {
     fn frame(ctx: &egui::Context, time: f64, items: &[MenuItem], visible: bool, events: Vec<egui::Event>) -> MenuShown {
         let input = egui::RawInput { screen_rect: Some(BOUNDS), time: Some(time), events, ..Default::default() };
         let mut out = None;
-        let _ = ctx.run(input, |ctx| out = Some(edit_menu(ctx, Id::new("menu"), target_at(170.0, 400.0), BOUNDS, None, items, visible)));
+        let _ = ctx.run(input, |ctx| {
+            out = Some(edit_menu_styled(ctx, Id::new("menu"), target_at(170.0, 400.0), BOUNDS, None, items, visible, MenuStyle::Touch))
+        });
         out.expect("ran")
     }
 
@@ -496,7 +493,7 @@ mod tests {
         for i in 0..12 {
             let input = egui::RawInput { screen_rect: Some(bounds), time: Some(1.0 + i as f64 * 0.05), ..Default::default() };
             out = Some(ctx.run(input, |ctx| {
-                edit_menu(ctx, Id::new("menu"), target_at(170.0, 400.0), bounds, None, items, true);
+                edit_menu_styled(ctx, Id::new("menu"), target_at(170.0, 400.0), bounds, None, items, true, MenuStyle::Touch);
             }));
         }
         out.expect("ran")
