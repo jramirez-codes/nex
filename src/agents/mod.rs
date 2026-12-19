@@ -155,7 +155,7 @@ impl AgentsPane {
     /// The row the selection's glass is held on after a jump, while it is (for tests).
     #[cfg(test)]
     pub fn jumping(&self) -> Option<AgentKey> {
-        self.view.jumping.map(|j| j.0)
+        self.view.jumping.map(|j| j.to)
     }
 
     /// The row drawn highlighted when the pane has focus: the selected one, unless it was
