@@ -256,7 +256,7 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     // A top agent row with nothing for line 2 is shorter ([`layout::row_height`]): its
     // name, then its meta line.
     let ys: Vec<f32> = if row.kind == RowKind::Pipeline {
-        pipeline_ys(m.narrow).to_vec()
+        pipeline_ys(m).to_vec()
     } else {
         let mut ys = layout::line_ys(row.kind, m, r.height());
         ys.resize(3, *ys.last().unwrap_or(&0.0));
@@ -414,8 +414,9 @@ pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewin
 }
 
 /// Where a pipeline card's two lines' centres are from its top (its step bar under them).
-fn pipeline_ys(narrow: bool) -> [f32; 2] {
-    if narrow { [21.0, 41.0] } else { [19.0, 37.5] }
+fn pipeline_ys(m: &Metrics) -> [f32; 2] {
+    let first = m.agent_pad + m.pitch / 2.0;
+    [first, first + m.pitch]
 }
 
 /// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
@@ -603,7 +604,7 @@ fn chevron(p: &Painter, at: Pos2, open: f32, color: Color32) {
 /// A pipeline row's step bar and its labels, from the text's left to `right` less its margin.
 fn bars(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, right: f32) {
     let c = f.theme;
-    let top = placed.rect.top() + if m.narrow { 57.0 } else { 53.0 };
+    let top = placed.rect.top() + 53.0;
     let end = placed.rect.right() - m.pad - 24.0;
     let width = if m.narrow { end - placed.text_x } else { (end - placed.text_x).min(320.0) };
     if width <= 0.0 || row.steps.is_empty() {

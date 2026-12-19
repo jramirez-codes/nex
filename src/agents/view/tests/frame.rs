@@ -1368,3 +1368,91 @@ fn a_narrow_card_and_member_row_are_as_tall_as_their_lines_with_no_gap() {
         assert!((gap - at_700).abs() < 2.0, "a{n} at {width}: title to meta {gap}, at 700 {at_700} ({wide:?})");
     }
 }
+
+/// At every pane width from 200 to 1200 pt, the list keeps one vertical rhythm: a card with
+/// a task, a task-less card, a member's row and a pipeline's card each have their lines one
+/// pitch apart, starting a padding from the top (and, but for the step bar, ending a padding
+/// from the bottom): no empty slots, no lines on each other. Cards are a card gap apart and
+/// rows don't overlap. Every text is inside its row and its clip, so nothing is cut off at
+/// the list's top; only the room across changes, cut short with an ellipsis.
+#[test]
+fn every_width_keeps_one_vertical_rhythm() {
+    use crate::agents::view::layout::{CARD_GAP, Metrics};
+    let folder = std::path::PathBuf::from("/home/u/code/a-project-with-a-rather-long-folder-name");
+    let mut busy = agent(1, None);
+    busy.session = Some("builder".into());
+    busy.task = Some("Fix the flaky login test that fails on the staging box at night".into());
+    busy.cwd = Some(folder.clone());
+    let mut member = helper(2, "part-1", None, 2);
+    member.task = Some("Reviewing the login fix against the plan".into());
+    member.cwd = Some(folder.clone());
+    let mut idle = agent(3, None);
+    idle.name = "Dogs".into();
+    idle.cwd = Some(folder.clone());
+    let mut run = pipeline(4, Status::Working);
+    run.name = "feature".into();
+    run.task = Some(nex_host::proto::pipeline_title("2 building", "build-2 is on the login fix and then the docs"));
+    run.cwd = Some(folder);
+    let list = Agents::new(vec![busy, member, idle, run]);
+    let mut width = 200.0;
+    while width <= 1200.0 {
+        let ctx = context(false);
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        pane.toggle_team(key(1));
+        settle(&ctx, &mut pane, &list, &mut time);
+        let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let l = laid(&pane);
+        let m: Metrics = l.layout.metrics;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0));
+        // Every text inside its clip: nothing cut off at the top (or anywhere).
+        fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                // Its layout box (what a line is centred by), not its glyphs' ink.
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), Rect::from_min_size(t.pos, t.galley.size()), clip)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut texts));
+        for (t, r, clip) in &texts {
+            if r.is_positive() && clip.intersects(*r) && screen.contains_rect(*r) {
+                assert!(r.top() >= clip.top() - 0.5 && r.bottom() <= clip.bottom() + 0.5, "at {width}: {t:?} cut off by its clip: {r:?} in {clip:?}");
+            }
+        }
+        // Cards a card gap apart (in a section), rows not on each other.
+        for w in l.layout.cards.windows(2) {
+            let gap = w[1].1.top() - w[0].1.bottom();
+            assert!(gap >= CARD_GAP - 0.5, "at {width}: cards {gap} apart");
+        }
+        for w in l.layout.rows.windows(2) {
+            assert!(w[1].rect.top() >= w[0].rect.bottom() - 0.5, "at {width}: rows overlap: {:?} {:?}", w[0].rect, w[1].rect);
+        }
+        for (n, pad, bottom) in [(1, m.agent_pad, true), (2, m.sub_pad, true), (3, m.agent_pad, true), (4, m.agent_pad, false)] {
+            let p = l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key(n)).unwrap();
+            let r = row_rect(&pane, n);
+            let text_left = p.avatar.right() - p.rect.left() + r.left();
+            let mut ys: Vec<f32> = texts
+                .iter()
+                .filter(|(t, tr, _)| r.contains(tr.center()) && tr.left() >= text_left - 0.5 && t.chars().count() > 1)
+                .map(|(_, tr, _)| tr.center().y - r.top())
+                .collect();
+            ys.sort_by(f32::total_cmp);
+            ys.dedup_by(|a, b| (*a - *b).abs() < 6.0);
+            assert!(ys.len() >= 2, "a{n} at {width}: its lines: {ys:?}");
+            for w in ys.windows(2) {
+                assert!((w[1] - w[0] - m.pitch).abs() < 1.0, "a{n} at {width}: lines {ys:?} not one pitch ({}) apart", m.pitch);
+            }
+            assert!((ys[0] - (pad + m.pitch / 2.0)).abs() < 1.0, "a{n} at {width}: first line at {} not a padding down", ys[0]);
+            if bottom {
+                let last = r.height() - ys[ys.len() - 1];
+                assert!((last - (pad + m.pitch / 2.0)).abs() < 1.0, "a{n} at {width}: an empty slot under its lines ({ys:?} in {})", r.height());
+            }
+            // Inside its row, across.
+            for (t, tr, _) in texts.iter().filter(|(_, tr, _)| r.contains(tr.center())) {
+                assert!(tr.right() <= r.right() + 0.5, "a{n} at {width}: {t:?} runs out of its row");
+            }
+        }
+        width += 20.0;
+    }
+}
