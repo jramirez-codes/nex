@@ -2,7 +2,7 @@
 //! section header, a team's glass card (its border, and the accent ring and glow while its
 //! agent is on screen), a row (a member's highlight and Viewing mark, the avatar with its
 //! status badge, its lines, a top row's Viewing pill, a pipeline's step bar, an agent's
-//! pipeline links, a team's chevron), the tree connectors, the host notices, the empty
+//! pipeline links, a team's chevron), the tree connectors, the host notices (laid out first, then painted over the list; dismissable), the empty
 //! state, and the colors behind them. The view's root decides what goes where and in what
 //! order; these only paint.
 
@@ -703,24 +703,44 @@ pub(super) fn branch_lines(p: &Painter, slots: &[(Rect, bool)], offset: Vec2) {
 /// The connectors' color: plain on a card's glass as on its surface, at every level.
 pub(super) const BRANCH_INK: Color32 = Color32::from_rgba_premultiplied(120, 120, 120, 120);
 
-/// The hosts that can't be watched, a quiet card each above the cards, fading in and out
-/// (`notices` holds each with its presence). Returns the height they took, which eases with
-/// them so the cards below glide rather than jump.
-pub(super) fn host_notes(f: &Frame, p: &Painter, area: Rect, notices: &[(&Notice, f32)]) -> f32 {
+/// The host notices laid out for a frame: each with its rect (before any swipe) and
+/// presence, and how far down they push the list's content.
+pub(super) struct NotesLaid {
+    pub items: Vec<(Notice, notice::Laid, Rect, f32)>,
+    /// How far below the body's top the list's content starts: the notices' eased total
+    /// height (0 with none).
+    pub inset: f32,
+    pub style: notice::Style,
+}
+
+/// Lay out the hosts that can't be watched, a quiet card each at the top of `area`, fading in
+/// and out (`notices` holds each with its presence). They float over the list; `inset` is
+/// how far the list's content starts below `area.top()`, which eases with them so the cards
+/// glide rather than jump.
+pub(super) fn notes_layout(f: &Frame, p: &Painter, area: Rect, notices: &[(&Notice, f32)]) -> NotesLaid {
     const GAP: f32 = 8.0;
+    let m = Metrics::for_width(area.width());
+    let style = notice::Style { radius: CARD_RADIUS as f32, pad: Vec2::new(m.pad, 10.0), title: m.font2, detail: m.font3 };
     let width = (area.width() - 2.0 * SIDE).max(0.0);
     let mut y = area.top() + 6.0;
+    let mut items = Vec::with_capacity(notices.len());
     for &(n, presence) in notices {
-        let style = notice::Style::DEFAULT;
         let laid = notice::layout(p, n, width, f.theme, &style);
         let r = Rect::from_min_size(Pos2::new(area.left() + SIDE, y), Vec2::new(width, laid.height));
-        notice::paint(p, r, n, &laid, f.theme, &style, &notice::Look { presence, swipe: 0.0, close_hover: 0.0 });
         y += (laid.height + GAP) * presence;
+        items.push((n.clone(), laid, r, presence));
     }
-    if notices.iter().any(|&(_, presence)| presence < 1.0) {
+    let inset = if items.is_empty() { 0.0 } else { y - area.top() };
+    NotesLaid { items, inset, style }
+}
+
+/// Paint the notices `laid` out, each as its `looks` entry says (in order). Returns each
+/// one's close hit target as drawn.
+pub(super) fn paint_notes(f: &Frame, p: &Painter, laid: &NotesLaid, looks: &[notice::Look]) -> Vec<Rect> {
+    if laid.items.iter().any(|(.., presence)| *presence < 1.0) {
         f.ui.ctx().request_repaint();
     }
-    y - area.top()
+    laid.items.iter().zip(looks).map(|((n, l, r, _), look)| notice::paint(p, *r, n, l, f.theme, &laid.style, look)).collect()
 }
 
 /// Nothing to show: no agents running.
