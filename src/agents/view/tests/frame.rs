@@ -53,13 +53,13 @@ fn drawn_y(pane: &AgentsPane, time: f64, k: u64) -> f32 {
     pane.view.motion.rows.get(&key(k)).expect("drawn").y(time)
 }
 
-fn with_status(mut a: Agent, status: Status) -> Agent {
+pub(super) fn with_status(mut a: Agent, status: Status) -> Agent {
     a.status = status;
     a
 }
 
 /// [`frame_with`] in a window `width` wide, returning the shapes drawn.
-fn frame_wide(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, width: f32) -> Vec<egui::epaint::ClippedShape> {
+pub(super) fn frame_wide(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, width: f32) -> Vec<egui::epaint::ClippedShape> {
     frame_wide_with(ctx, pane, agents, time, width, &[])
 }
 
@@ -1086,7 +1086,7 @@ fn an_idle_agents_card_shows_its_whole_name() {
 
 /// The full-strength glass drawn in a frame: each rect filled with its flat fill (glass
 /// where it can't draw, as here with no GPU).
-fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+pub(super) fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
     fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -1103,7 +1103,7 @@ fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
     out
 }
 
-fn close(a: Rect, b: Rect) -> bool {
+pub(super) fn close(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5
 }
 
@@ -1544,7 +1544,7 @@ fn every_line_shows_at_every_width_cut_short_not_dropped() {
 
 /// The glass on the card at `key`: (its rect, strength) for its own glass and for the
 /// gliding glass (drawn last), as last drawn.
-fn glasses_on(pane: &AgentsPane, k: AgentKey) -> Vec<(Rect, f32)> {
+pub(super) fn glasses_on(pane: &AgentsPane, k: AgentKey) -> Vec<(Rect, f32)> {
     pane.view.drawn_glass.iter().filter(|(g, _, _)| *g == k).map(|(_, r, s)| (*r, *s)).collect()
 }
 
