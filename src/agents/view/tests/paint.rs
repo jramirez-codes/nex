@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::agents::view::layout::{Metrics, Placed};
-use crate::agents::view::paint::{BLUE, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, label_rooms, row, run_phase, step_bar};
+use crate::agents::view::paint::{
+    BLUE, CardLook, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, card_border, label_rooms, row, run_phase, step_bar,
+};
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, RunLink, StepGroup};
 use crate::ui::theme::ACCENT;
 use egui::Shape;
@@ -29,7 +31,7 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
 fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(width, h));
     let avatar = Rect::from_min_size(rect.min + Vec2::new(m.pad, 10.0), Vec2::splat(m.avatar));
-    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, separator: Some(avatar.right() + m.gap), links: usize::MAX }
+    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, links: usize::MAX }
 }
 
 fn texts(s: &Shape, out: &mut Vec<(String, Color32)>) {
@@ -215,7 +217,7 @@ fn a_tab_is_accented_while_the_agent_is_on_screen() {
     let mut r = bare(pipeline(1, Status::Working), RowKind::Pipeline, Badge::Working);
     r.meta = vec![Meta::Tab(2)];
     let at = placed(&m, 500.0, m.pipeline_h);
-    let seen = Viewing { panes: vec![1], primary: Some(1) };
+    let seen = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
     let (_, found) = paint_row(&r, &at, &m, &RowLook::default(), &seen);
     assert_eq!(color_of(&found, "Tab 3"), Some(ACCENT));
     let (_, found) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
@@ -286,4 +288,34 @@ fn step_labels_stop_before_the_next_step() {
     }
     assert!(rooms[0] < 35.0, "the plan's group is narrower than its label: {}", rooms[0]);
     assert_eq!(groups[2].left() + rooms[2], 340.0, "the last one runs to the row's right");
+}
+
+/// A top row on screen has a pill saying so, by its name: `Viewing`, or `Pinned` when the pane
+/// showing it is pinned; one not on screen has none.
+#[test]
+fn a_top_row_on_screen_says_viewing_or_pinned() {
+    let m = Metrics::WIDE;
+    let r = bare(agent(1, None), RowKind::Agent, Badge::Working);
+    let at = placed(&m, 600.0, m.agent_h);
+    let words = |look: RowLook| paint_row(&r, &at, &m, &look, &Viewing::default()).1.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    let on = RowLook { seen: 1.0, primary: 1.0, ..Default::default() };
+    assert!(words(on).contains(&"Viewing".to_string()));
+    let pinned = words(RowLook { pinned: true, ..on });
+    assert!(pinned.contains(&"Pinned".to_string()) && !pinned.contains(&"Viewing".to_string()));
+    let off = words(RowLook::default());
+    assert!(!off.contains(&"Viewing".to_string()) && !off.contains(&"Pinned".to_string()));
+}
+
+/// A card's border: the accent when selected in the focused pane; on screen, the accent
+/// ring (stronger for the focused pane's); a hairline otherwise, brighter under the pointer.
+#[test]
+fn a_cards_border_says_selected_viewed_or_hovered() {
+    let plain = card_border(&CardLook::default());
+    let hovered = card_border(&CardLook { hover: 1.0, ..Default::default() });
+    assert!(hovered.0.a() > plain.0.a());
+    assert_eq!(card_border(&CardLook { selected: true, focused: true, ..Default::default() }).1, 1.5);
+    let primary = card_border(&CardLook { seen: 1.0, primary: 1.0, ..Default::default() });
+    let shared = card_border(&CardLook { seen: 1.0, primary: 0.0, ..Default::default() });
+    assert_eq!(primary, (ACCENT.gamma_multiply(0.75), 1.5));
+    assert!(shared.0.a() < primary.0.a() && shared.1 < primary.1);
 }

@@ -58,10 +58,6 @@ impl<K, D> Item<K, D> {
         self.y.get(now)
     }
 
-    pub fn h(&self, now: f64) -> f32 {
-        self.h.get(now)
-    }
-
     pub fn opacity(&self, now: f64) -> f32 {
         self.opacity.get(now)
     }

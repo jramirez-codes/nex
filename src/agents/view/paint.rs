@@ -1,18 +1,22 @@
 //! The leaf painters of the Agents pane, each drawing one thing where `layout` put it: a
-//! section header, the narrow layout's inset group, a row (its highlight and hairline, the
-//! avatar with its status badge, its lines, a pipeline's step bar, an agent's pipeline
-//! links, a team's chevron), the tree connectors, the host notices, the empty state, and
-//! the colors behind them. The view's root decides what goes where and in what order;
-//! these only paint.
+//! section header, a team's glass card (its border, and the accent ring and glow while its
+//! agent is on screen), a row (a member's highlight and Viewing mark, the avatar with its
+//! status badge, its lines, a top row's Viewing pill, a pipeline's step bar, an agent's
+//! pipeline links, a team's chevron), the tree connectors, the host notices, the empty
+//! state, and the colors behind them. The view's root decides what goes where and in what
+//! order; these only paint.
 
-use crate::render::FONT_REGULAR;
+use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
 
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::reveal;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
+use crate::render::FONT_REGULAR;
+use crate::ui::glide::Lerp;
 use crate::ui::notice::{self, Notice};
 use crate::ui::theme::{ACCENT, Theme, white_alpha};
 use crate::ui::{icons, paint};
@@ -44,24 +48,139 @@ pub(super) fn section_header(p: &Painter, r: Rect, title: &str, m: &Metrics, c: 
     p.text(Pos2::new(x, r.bottom() - 6.0), Align2::LEFT_BOTTOM, title, paint::bold(m.font_section), c.text_dim);
 }
 
-/// The narrow layout's inset group behind a section's rows: a rounded, faintly lighter
-/// backing (12 pt corners, white at 5.5%).
-pub(super) fn group_backing(p: &Painter, r: Rect) {
-    p.rect_filled(r, 12, white_alpha(14));
+/// A card's corners.
+pub(super) const CARD_RADIUS: u8 = 14;
+
+/// How a team's card is drawn this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CardLook {
+    /// Its top row is the selected one: an accent border while the pane has `focused`.
+    pub(super) selected: bool,
+    pub(super) focused: bool,
+    /// Under the pointer, 0 to 1: a brighter border.
+    pub(super) hover: f32,
+    /// A link was just followed to it, 1 fading to 0: an accent flash.
+    pub(super) flash: f32,
+    /// Its agent is on screen, 0 to 1 of the way in, and `primary` (0 to 1) of the way from
+    /// a neighbour pane's look to the focused pane's: an accent ring, and for the focused
+    /// pane's a glow.
+    pub(super) seen: f32,
+    pub(super) primary: f32,
+}
+
+/// The glass a card is made of: control glass with a darker tint, so its text stays
+/// readable over whatever the pane shows behind it. Where glass can't draw (iOS, no GL,
+/// glass turned off) `egui_glass` draws its flat fallback from the same material.
+pub(super) fn card_material() -> Material {
+    Material { tint: Color32::from_black_alpha(70), shadow: 0.12, shadow_radius: 12.0, shadow_y: 3.0, ..Material::CONTROL }
+}
+
+/// A team's card at `r`: its glow while on screen in the focused pane, its glass, a tint while
+/// selected or flashing, and its border.
+pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
+    glow(p, r, CARD_RADIUS, look.seen * look.primary);
+    egui_glass::paint(p, r, CARD_RADIUS as f32, &card_material());
+    if look.selected && look.focused {
+        p.rect_filled(r, CARD_RADIUS, ACCENT.gamma_multiply(0.06));
+    }
+    if look.flash > 0.0 {
+        p.rect_filled(r, CARD_RADIUS, ACCENT.gamma_multiply(0.30 * look.flash.min(1.0)));
+    }
+    let (color, width) = card_border(look);
+    // Inside the card, so no clip at its edge cuts it.
+    p.rect_stroke(r, CARD_RADIUS, Stroke::new(width, color), StrokeKind::Inside);
+}
+
+/// The border a card has: the accent when it's selected in the focused pane, the viewing
+/// ring while its agent is on screen, a hairline otherwise (brighter selected, or under the
+/// pointer).
+pub(super) fn card_border(look: &CardLook) -> (Color32, f32) {
+    if look.selected && look.focused {
+        return (ACCENT.gamma_multiply(0.85), 1.5);
+    }
+    let base = if look.selected { (white_alpha(46), 1.0) } else { (Color32::lerp(white_alpha(18), white_alpha(40), look.hover.min(1.0)), 1.0) };
+    ring_over(base, look.seen, look.primary)
+}
+
+/// The ring a viewed card or row heads for: full for the focused pane's, fainter for a
+/// neighbour pane's.
+fn ring(primary: f32) -> (Color32, f32) {
+    (Color32::lerp(ACCENT.gamma_multiply(0.35), ACCENT.gamma_multiply(0.75), primary), f32::lerp(1.0, 1.5, primary))
+}
+
+/// `base`, `seen` of the way to the viewing ring.
+fn ring_over(base: (Color32, f32), seen: f32, primary: f32) -> (Color32, f32) {
+    let (color, width) = ring(primary);
+    (Color32::lerp(base.0, color, seen), f32::lerp(base.1, width, seen))
+}
+
+/// The soft accent glow round what's on screen in the focused pane (`r`, `radius` round),
+/// `t` (0 to 1) of the way in.
+fn glow(p: &Painter, r: Rect, radius: u8, t: f32) {
+    if t <= 0.01 {
+        return;
+    }
+    let shadow = Shadow { offset: [0, 0], blur: 18, spread: 1, color: ACCENT.gamma_multiply(0.22 * t) };
+    p.add(shadow.as_shape(r, radius));
+}
+
+/// The Viewing pill's height, and its icon's size.
+const PILL_H: f32 = 20.0;
+const PILL_ICON: f32 = 13.0;
+/// Less than this left for a top row's name, the pill keeps only its icon.
+const NAME_ROOM_MIN: f32 = 90.0;
+
+/// What the Viewing pill says: `Viewing` with an eye, or `Pinned` with a pin when the pane
+/// showing it is pinned.
+pub(super) fn pill_word(pinned: bool) -> &'static str {
+    if pinned { "Pinned" } else { "Viewing" }
+}
+
+/// The Viewing pill ending at `right`, centred on `y`, `look.seen` of the way in; only its
+/// icon when with its word it would leave the name less than [`NAME_ROOM_MIN`] from
+/// `name_x`. Returns where the name must stop.
+fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) -> f32 {
+    let word = pill_word(look.pinned);
+    let ink = Color32::lerp(ACCENT.gamma_multiply(0.7), ACCENT, look.primary).gamma_multiply(look.seen);
+    let galley = p.layout_no_wrap(word.into(), paint::bold(11.0), ink);
+    let full = 8.0 + PILL_ICON + 5.0 + galley.size().x + 9.0;
+    let compact = right - full - 8.0 - name_x < NAME_ROOM_MIN;
+    let w = if compact { PILL_H + 4.0 } else { full };
+    let r = Rect::from_min_size(Pos2::new(right - w, y - PILL_H / 2.0), Vec2::new(w, PILL_H));
+    if look.seen <= 0.01 {
+        return right;
+    }
+    p.rect_filled(r, PILL_H / 2.0, Color32::lerp(white_alpha(12), ACCENT.gamma_multiply(0.16), look.primary).gamma_multiply(look.seen));
+    let icon_x = if compact { r.center().x } else { r.left() + 8.0 + PILL_ICON / 2.0 };
+    let icon = Rect::from_center_size(Pos2::new(icon_x, y), Vec2::splat(PILL_ICON));
+    if look.pinned {
+        icons::icon_pin(p, icon, ink);
+    } else {
+        icons::icon_eye(p, icon, ink, look.primary >= 0.5);
+    }
+    if !compact {
+        p.galley(Pos2::new(icon.right() + 5.0, y - galley.size().y / 2.0), galley, ink);
+    }
+    right - (right - r.left()) * look.seen
 }
 
 /// How a row is drawn this frame, besides what it shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct RowLook {
-    /// It's the selected row: a rounded highlight (accent-tinted while `focused`).
+    /// It's the selected row: a member's rounded highlight (accent-tinted while `focused`);
+    /// a top row's is its card's ([`CardLook`]).
     pub(super) selected: bool,
     pub(super) focused: bool,
-    /// Under the pointer, 0 to 1: a fainter highlight.
+    /// Under the pointer, 0 to 1: a member's fainter highlight.
     pub(super) hover: f32,
-    /// A link was just followed to it, 1 fading to 0: an accent flash.
+    /// A link was just followed to it, 1 fading to 0: a member's accent flash.
     pub(super) flash: f32,
-    /// Draw its hairline ([`Placed::separator`]); not next to the selected row.
-    pub(super) separator: bool,
+    /// Its agent is on screen, 0 to 1 of the way in, `primary` (0 to 1) of the way to the
+    /// focused pane's look, and `pinned` when the pane showing it is pinned: a top row's
+    /// Viewing pill (`Pinned` with a pin), a member's ring and eye.
+    pub(super) seen: f32,
+    pub(super) primary: f32,
+    pub(super) pinned: bool,
     /// A team's top row: its chevron, 0 (closed, pointing right) to 1 (open, pointing
     /// down). `None`: no chevron.
     pub(super) open: Option<f32>,
@@ -85,20 +204,15 @@ pub(super) struct RowHits {
     pub(super) shifted: f32,
 }
 
-/// One row at `placed.rect` (already where the motion has it, scrolled): highlight,
-/// hairline, avatar and badge, its lines (by its kind, wide or narrow), a pipeline's step
+/// One row at `placed.rect` (already where the motion has it, scrolled), on its team's card:
+/// a member's highlight and Viewing mark, avatar and badge, a top row's Viewing pill, its lines (by its kind, wide or narrow), a pipeline's step
 /// bar, its links, a team's chevron.
 pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
     let c = f.theme;
     let r = placed.rect;
-    highlight(p, r, m, look);
-    if look.separator
-        && let Some(x) = placed.separator
-    {
-        let right = r.right() - m.pad;
-        if right > x {
-            p.line_segment([Pos2::new(x, r.top() + 0.5), Pos2::new(right, r.top() + 0.5)], Stroke::new(1.0_f32, white_alpha(18)));
-        }
+    let member = row.parent.is_some();
+    if member {
+        highlight(p, member_rect(r), look);
     }
     // A sleeping agent's row is half as bright.
     let mut quiet = p.clone();
@@ -122,7 +236,24 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     let age = p.layout_no_wrap(age, ui_font(m.font1), c.text_dim);
     let age_x = right - age.size().x;
     p.galley(Pos2::new(age_x, r.top() + ys[0] - age.size().y / 2.0), age, c.text_dim);
-    let room1 = (age_x - 8.0 - placed.text_x).max(0.0);
+    let mut name_end = age_x - 8.0;
+    if look.seen > 0.01 {
+        if member {
+            // A member's eye (or pin), left of its age.
+            let at = Pos2::new(name_end - 6.0, r.top() + ys[0]);
+            let ink = Color32::lerp(ACCENT.gamma_multiply(0.65), ACCENT, look.primary).gamma_multiply(look.seen);
+            let icon = Rect::from_center_size(at, Vec2::splat(12.0));
+            if look.pinned {
+                icons::icon_pin(p, icon, ink)
+            } else {
+                icons::icon_eye(p, icon, ink, look.primary >= 0.5)
+            }
+            name_end -= 18.0 * look.seen;
+        } else {
+            name_end = viewing_pill(p, name_end, r.top() + ys[0], look, placed.text_x) - 8.0 * look.seen;
+        }
+    }
+    let room1 = (name_end - placed.text_x).max(0.0);
     let room = (right - placed.text_x).max(0.0);
 
     let task_color = if row.badge == Badge::NeedsYou { ORANGE } else { c.text };
@@ -199,9 +330,20 @@ fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
     }
 }
 
-/// The row's highlight (selected, hovered) and the flash of a followed link over it.
-fn highlight(p: &Painter, r: Rect, m: &Metrics, look: &RowLook) {
-    let radius = if m.narrow { 0 } else { 10 };
+/// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
+pub(super) fn member_rect(r: Rect) -> Rect {
+    r.shrink2(Vec2::new(4.0, 1.5))
+}
+
+/// A member's highlight (selected, hovered), the flash of a followed link over it, and its
+/// Viewing glow and ring while it's on screen.
+fn highlight(p: &Painter, r: Rect, look: &RowLook) {
+    let radius = 10;
+    if look.seen > 0.01 {
+        glow(p, r, radius, look.seen * look.primary);
+        let (color, width) = ring_over((Color32::TRANSPARENT, 0.0), look.seen, look.primary);
+        p.rect_stroke(r, radius, Stroke::new(width, color), StrokeKind::Inside);
+    }
     if look.selected {
         p.rect_filled(r, radius, if look.focused { ACCENT.gamma_multiply(0.28) } else { white_alpha(22) });
     } else if look.hover > 0.0 {
@@ -212,7 +354,6 @@ fn highlight(p: &Painter, r: Rect, m: &Metrics, look: &RowLook) {
     }
 }
 
-/// The row's avatar, with its status badge on the corner.
 /// Where a pipeline row's tile is in its motion: it moves while the run works, as its badge
 /// says ([`Group::run_status`](crate::agents::group::Group::run_status)), not by its team's
 /// status, which a stage that finished unseen turns Done while the others work.
@@ -221,6 +362,7 @@ pub(super) fn run_phase(row: &Row, animate: bool, time: f64) -> Option<f32> {
     tile_phase(AgentKind::Pipeline, status, animate, time)
 }
 
+/// The row's avatar, with its status badge on the corner.
 fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
     let a = placed.avatar;
     match row.kind {

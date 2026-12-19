@@ -362,7 +362,7 @@ fn a_member_coming_on_screen_opens_its_team_and_closing_it_keeps_it_closed_while
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     settle(&ctx, &mut pane, &agents, &mut time);
     assert!(pane.expanded.is_empty());
-    let on = Viewing { panes: vec![2], primary: Some(2) };
+    let on = Viewing { panes: vec![2], primary: Some(2), pinned: vec![] };
     frame_viewing(&ctx, &mut pane, &agents, &mut time, vec![], &on);
     assert!(pane.expanded.contains(&key(1)), "its row is there to see");
     assert_eq!(stops(&pane), [1, 2]);
@@ -543,22 +543,16 @@ fn the_layout_is_kept_until_the_rows_the_width_or_an_open_team_change() {
 }
 
 #[test]
-fn narrow_width_draws_the_sections_as_inset_groups() {
-    let group = |shapes: &[egui::epaint::ClippedShape]| {
-        shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == crate::ui::theme::white_alpha(14) && r.corner_radius.nw == 12))
-    };
+fn narrow_and_wide_each_agent_is_a_card() {
     let ctx = context(false);
     let list = Agents::new(vec![agent(1, None), with_status(agent(2, None), Status::Working)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    frame_wide(&ctx, &mut pane, &list, &mut time, 400.0);
-    let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 400.0);
-    assert!(group(&shapes), "a group behind each section");
-    assert_eq!(laid(&pane).layout.groups.len(), 2);
-    let wide = frame_wide(&ctx, &mut pane, &list, &mut time, 800.0);
-    assert!(!group(&wide), "wide, there are none");
-    // The keys and clicks work the same.
-    frame_wide(&ctx, &mut pane, &list, &mut time, 400.0);
-    assert_eq!(stops(&pane), [2, 1]);
+    for width in [400.0, 800.0] {
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        assert_eq!(laid(&pane).layout.cards.len(), 2, "{width}");
+        assert_eq!(stops(&pane), [2, 1]);
+    }
 }
 
 /// Enough agents that their rows overflow [`frame`]'s window, and a pane that has drawn
@@ -649,4 +643,49 @@ fn a_selection_that_is_gone_moves_to_its_teams_top_row_or_the_first_row() {
     frame(&ctx, &mut pane, &list, &mut time, vec![]);
     assert_eq!(pane.selected, Some(key(1)), "the first row");
     assert!(pane.expanded.is_empty(), "no longer a team: it closes");
+}
+
+/// A card's border, hovered or not, is drawn whole: inside its rect, which is inside the
+/// list's clip, so the first card's rounded corners aren't cut by the pane's top.
+#[test]
+fn a_cards_border_is_never_cut_by_the_lists_edge() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None), agent(2, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+    let first = laid(&pane).layout.cards[0].1;
+    // Hover the first card.
+    let at = first.left_top() + Vec2::new(60.0, 10.0);
+    let input = |time: f64| egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0))),
+        time: Some(time),
+        events: vec![egui::Event::PointerMoved(at)],
+        ..Default::default()
+    };
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let viewing = Viewing::default();
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        time += 0.2;
+        shapes = ctx
+            .run(input(time), |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents: &list, notes: &[], viewing: &viewing });
+                });
+            })
+            .shapes;
+    }
+    let borders: Vec<_> = shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius.nw == crate::agents::view::paint::CARD_RADIUS => Some((r, s.clip_rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(borders.len(), 2, "a border per card");
+    for (r, clip) in borders {
+        assert_eq!(r.stroke_kind, egui::StrokeKind::Inside);
+        assert!(clip.contains_rect(r.rect), "{:?} cut by {clip:?}", r.rect);
+    }
 }

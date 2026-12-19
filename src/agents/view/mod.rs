@@ -1,7 +1,7 @@
-//! Drawing the Agents pane, in the style of a macOS / iOS sidebar: one continuous list,
-//! Mail-style rows under small grey section headers. Pipelines come first (every pipeline
-//! run, whoever started it; a run never moves between sections), then the standalone
-//! agents in Needs you, Working, Idle and Done; an empty section is left out.
+//! Drawing the Agents pane: a card of Liquid Glass per team (a flat card where glass can't
+//! draw) under small grey section headers. Pipelines come first (every pipeline run,
+//! whoever started it; a run never moves between sections), then the standalone agents in
+//! Needs you, Working, Idle and Done; an empty section is left out.
 //!
 //! Every row has one shape: an avatar (the agent kind's icon, round; a pipeline's tile a
 //! rounded square) with the status as a small badge on its corner; its name with its age
@@ -9,8 +9,10 @@
 //! A pipeline's row says where it came from (`from <agent>`) and has a segmented step bar;
 //! an agent's has a link under it per pipeline it started, which moves the selection to that
 //! pipeline's row and flashes it. A team's members hang off its top row by tree connectors
-//! (`layout::branch_slots`), in compact rows; Space or the chevron opens and closes a team.
-//! Narrow (a phone), the sections are iOS inset groups.
+//! (`layout::branch_slots`), in compact rows inside its card; Space or the chevron opens and
+//! closes a team. An agent on screen (`Viewing`) has a "Viewing" pill on its card (`Pinned`
+//! in a pinned pane) and an accent ring round it; a member on screen, an eye and a ring round
+//! its row. Narrow (a phone), the type is bigger and the levels tighter.
 //!
 //! The work divides by role: `rows` (what each row shows, worked out once per change of
 //! the list), `text` (the words), `layout` (where everything goes), `paint` (the leaf
@@ -46,10 +48,10 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, FontId, Painter, Pos2, Rect, Sense, Ui, Vec2};
 
-use crate::agents::model::{AgentKey, Agents, Viewing};
+use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
 use crate::agents::motion::{self, Glide, Openness, Slot};
 use crate::agents::view::layout::{Layout, Placed, layout};
-use crate::agents::view::paint::{RowLook, branch_lines, empty_state, group_backing, host_notes, section_header};
+use crate::agents::view::paint::{CardLook, RowLook, branch_lines, empty_state, host_notes, section_header};
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::rows::{Row, Rows, Section};
 use crate::agents::{AgentsPane, Target};
@@ -238,16 +240,7 @@ impl Motion {
         let closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
         self.rows.update(now, animate, slots, &closed);
 
-        let narrow = layout.metrics.narrow;
-        let headers = layout
-            .headers
-            .iter()
-            .enumerate()
-            .map(|(i, (section, r))| {
-                let h = if narrow { layout.groups[i].bottom() - r.top() } else { r.height() };
-                Slot { key: *section, y: r.top(), h, anchor: None, data: *r }
-            })
-            .collect();
+        let headers = layout.headers.iter().map(|(section, r)| Slot { key: *section, y: r.top(), h: r.height(), anchor: None, data: *r }).collect();
         self.headers.update(now, animate, headers, &HashSet::new());
 
         let connectors = laid
@@ -469,24 +462,50 @@ impl AgentsPane {
         }
         let mut motion = std::mem::take(&mut self.view.motion);
 
-        // The headers, over the narrow list's groups.
-        for (_, item) in motion.headers.iter() {
-            let r = item.data;
-            let y = item.y(now);
-            let mut p = bp.clone();
-            p.multiply_opacity(item.opacity(now));
-            if m.narrow {
-                let group = Rect::from_min_max(Pos2::new(r.left(), y + r.height()), Pos2::new(r.right(), y + item.h(now)));
-                if group.is_positive() {
-                    group_backing(&p, group.translate(origin));
-                }
-            }
-        }
         for (section, item) in motion.headers.iter() {
             let r = item.data;
             let mut p = bp.clone();
             p.multiply_opacity(item.opacity(now));
             section_header(&p, Rect::from_min_size(Pos2::new(r.left(), item.y(now)), r.size()).translate(origin), section.title(), &m, f.theme);
+        }
+        // Each team's card, round its rows where the motion has them (so it grows as the team
+        // opens and shrinks as it closes), all of them before anything on them: glass after
+        // glass shares what it captures behind it.
+        let mut cards: Vec<(AgentKey, Rect, f32, Option<Arc<Agent>>)> = Vec::new();
+        for (key, item) in motion.rows.iter() {
+            let (placed, row) = (item.data.placed(), item.data.row());
+            let team = item.data.rows.teams[row.team].key;
+            let rect = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
+            let top = (*key == team).then(|| Arc::clone(&row.agent));
+            let opacity = if top.is_some() { item.opacity(now) } else { 0.0 };
+            match cards.iter_mut().find(|c| c.0 == team) {
+                Some(card) => {
+                    card.1 = card.1.union(rect);
+                    card.2 = card.2.max(opacity);
+                    card.3 = card.3.take().or(top);
+                }
+                None => cards.push((team, rect, opacity, top)),
+            }
+        }
+        let card_hover = |key: AgentKey, r: Rect| {
+            let on = ui.rect_contains_pointer(r.intersect(f.clip));
+            ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { 0.12 } else { 0.0 })
+        };
+        for (key, r, opacity, top) in &cards {
+            let (key, r, opacity) = (*key, *r, *opacity);
+            let Some(top) = top.as_deref().filter(|_| r.intersects(body) && opacity > 0.0) else { continue };
+            let (seen, primary, _) = Self::seen(f, key, top, None);
+            let look = CardLook {
+                selected: self.highlighted() == Some(key) && self.link.is_none(),
+                focused: f.focused,
+                hover: card_hover(key, r),
+                flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
+                seen,
+                primary,
+            };
+            let mut p = bp.clone();
+            p.multiply_opacity(opacity);
+            paint::card(&p, r, &look);
         }
         // Each team's connectors move with its top row and fade with its members.
         for (_, item) in motion.connectors.iter() {
@@ -500,11 +519,6 @@ impl AgentsPane {
         order.clear();
         order.extend(motion.rows.iter().map(|(key, item)| (item.data.row().parent.is_none(), item.y(now), *key)));
         order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        let selected = self.highlighted().filter(|_| self.link.is_none());
-        let after = selected.and_then(|s| {
-            let at = laid.layout.rows.iter().position(|p| laid.rows.rows[p.row].key() == s)?;
-            laid.layout.rows.get(at + 1).map(|p| laid.rows.rows[p.row].key())
-        });
         for &(_, _, key) in &order {
             let Some(item) = motion.rows.get(&key) else { continue };
             let (placed, row) = (item.data.placed(), item.data.row());
@@ -519,7 +533,6 @@ impl AgentsPane {
                 level: placed.level,
                 avatar: placed.avatar.translate(shift),
                 text_x: placed.text_x + shift.x,
-                separator: placed.separator.map(|x| x + shift.x),
                 links: placed.links,
             };
             let leaving = item.leaving;
@@ -536,12 +549,16 @@ impl AgentsPane {
                 }
             }
             let highlighted = !leaving && self.highlighted() == Some(key);
+            let parent = row.parent.map(|i| &*item.data.rows.rows[i].agent);
+            let (seen, primary, pinned) = Self::seen(f, key, &row.agent, parent);
             let look = RowLook {
                 selected: highlighted && self.link.is_none(),
                 focused: f.focused,
                 hover: ui.ctx().animate_bool_with_time(f.id(("hover", key)), hovered, if f.animate { 0.12 } else { 0.0 }),
                 flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
-                separator: placed.separator.is_some() && selected != Some(key) && after != Some(key),
+                seen,
+                primary,
+                pinned,
                 open: (row.parent.is_none() && item.data.rows.teams[row.team].is_team()).then(|| motion.teams.get(now, &key)),
                 held,
                 link: if highlighted { self.link } else { None },
@@ -592,6 +609,19 @@ impl AgentsPane {
         let busy = motion.busy(now) || self.view.reveal.is_some() || self.view.flash.is_some();
         self.view.motion = motion;
         busy
+    }
+
+    /// How the row of `key` (showing `agent`) is on screen, eased: how far in its Viewing
+    /// mark is (0 to 1), how far toward the focused pane's look, and whether the pane showing
+    /// it is pinned. A member's `parent` (the agent that started it) is marked instead when
+    /// one pane shows both. A team's card is marked as its top row is.
+    fn seen(f: &Frame, key: AgentKey, agent: &Agent, parent: Option<&Agent>) -> (f32, f32, bool) {
+        let seen = viewing::seen_under(f.viewing, agent, parent);
+        let time = if f.animate { 0.2 } else { 0.0 };
+        let ctx = f.ui.ctx();
+        let shown = ctx.animate_bool_with_time(f.id(("seen", key)), seen.is_some(), time);
+        let primary = ctx.animate_bool_with_time(f.id(("seen-primary", key)), seen == Some(crate::agents::model::Seen::Primary), time);
+        (shown, primary, f.viewing.pinned(agent))
     }
 
     /// A press and hold (or right click) on `hit`, what's `held`, starts its reveal. Returns

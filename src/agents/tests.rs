@@ -607,16 +607,16 @@ fn viewing_marks_the_agents_in_the_tabs_panes_the_focused_one_first() {
     let seen = |v: &Viewing, card: AgentKey| v.of(t.agents().iter().find(|a| a.pane == card).unwrap());
 
     // A split of two: the focused one is the primary, its neighbour shares the tab.
-    let split = Viewing { panes: vec![1, 2, 5], primary: Some(2) };
+    let split = Viewing { panes: vec![1, 2, 5], primary: Some(2), pinned: vec![] };
     assert_eq!(seen(&split, key(2)), Some(Seen::Primary));
     assert_eq!(seen(&split, key(1)), Some(Seen::Shared));
     assert_eq!(seen(&split, key(3)), None, "on another tab");
     assert_eq!(seen(&split, remote_key("devbox", "b")), Some(Seen::Shared), "an ssh agent by the pane attached to it");
     assert_eq!(seen(&split, remote_key("devbox", "a")), None, "a detached one never is");
     assert_eq!(seen(&split, sub_key(key(1), "x")), None, "a sub-agent by its own tab, not its agent's pane");
-    assert_eq!(seen(&Viewing { panes: vec![9], primary: Some(9) }, sub_key(key(1), "x")), Some(Seen::Primary));
+    assert_eq!(seen(&Viewing { panes: vec![9], primary: Some(9), pinned: vec![] }, sub_key(key(1), "x")), Some(Seen::Primary));
     // Zoomed: only the focused pane.
-    let zoomed = Viewing { panes: vec![1], primary: Some(1) };
+    let zoomed = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
     assert_eq!(seen(&zoomed, key(1)), Some(Seen::Primary));
     assert_eq!(seen(&zoomed, key(2)), None);
     assert_eq!(seen(&Viewing::default(), key(1)), None);

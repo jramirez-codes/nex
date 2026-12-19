@@ -1,7 +1,7 @@
-//! Sections, rows, groups, separators and connectors.
+//! Sections, rows, cards and connectors.
 
 use super::*;
-use crate::agents::view::layout::{Layout, Metrics, NARROW_W, branch_slots, layout, row_height};
+use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, TOP_PAD, branch_slots, layout, row_height};
 use crate::agents::view::rows::{Badge, Row, RowKind, Rows, RunLink, Section, TeamSpan};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -149,13 +149,14 @@ fn sections_stack_with_their_headers_and_a_closed_team_shows_its_top_row() {
     let m = Metrics::WIDE;
     let closed = layout(&rows, WIDE_W, &HashSet::new());
     assert_eq!(closed.rows.iter().map(|p| p.row).collect::<Vec<_>>(), [0, 6, 8]);
-    let h0 = Rect::from_min_size(Pos2::new(m.side, 2.0), Vec2::new(WIDE_W - 2.0 * m.side, m.section_h));
+    let h0 = Rect::from_min_size(Pos2::new(m.side, TOP_PAD), Vec2::new(WIDE_W - 2.0 * m.side, m.section_h));
     assert_eq!(closed.headers[0], (Section::Pipelines, h0));
-    assert_eq!(closed.rows[0].rect, Rect::from_min_size(Pos2::new(m.side, 2.0 + m.section_h), Vec2::new(WIDE_W - 2.0 * m.side, m.pipeline_h)));
-    // The next header starts right under the closed pipeline.
+    assert_eq!(closed.rows[0].rect, Rect::from_min_size(Pos2::new(m.side, TOP_PAD + m.section_h), Vec2::new(WIDE_W - 2.0 * m.side, m.pipeline_h)));
+    // The next header starts right under the closed pipeline's card.
     assert_eq!(closed.headers[1].1.top(), closed.rows[0].rect.bottom());
     assert_eq!(closed.rows[1].rect.top(), closed.headers[1].1.bottom());
-    assert_eq!(closed.rows[2].rect.top(), closed.rows[1].rect.bottom());
+    // The working team's card, then the lone agent's, a gap apart.
+    assert_eq!(closed.rows[2].rect.top(), closed.rows[1].rect.bottom() + CARD_GAP);
     assert!(closed.slots.is_empty());
 
     let open = layout(&rows, WIDE_W, &HashSet::from([team_key(&rows, 0)]));
@@ -184,8 +185,9 @@ fn avatars_are_sized_by_top_or_member_and_set_in_by_level() {
     assert_eq!(at(2).avatar.left(), m.side + m.pad + 2.0 * m.step);
     assert_eq!(at(3).avatar.left(), m.side + m.pad, "an unlinked member sits at its parent's level");
     assert_eq!((at(1).level, at(2).level), (1, 2));
-    // Centred on the row, or on the row without its links.
-    assert_eq!(at(0).avatar.center().y, at(0).rect.center().y);
+    // A top row's between its first two lines; a member's centred on its row, or on the row
+    // without its links.
+    assert!(at(0).avatar.center().y < at(0).rect.center().y && at(0).avatar.top() > at(0).rect.top());
     assert_eq!(at(1).avatar.center().y, at(1).rect.center().y);
     assert_eq!(at(2).avatar.center().y, at(2).rect.top() + m.sub_h / 2.0);
     assert!(at(2).avatar.center().y < at(2).rect.center().y);
@@ -209,34 +211,46 @@ fn levels_stop_at_the_cap() {
     }
 }
 
+/// Each team is a card of its own, wide or narrow: round its top row and, while it's open,
+/// its members; cards are [`CARD_GAP`] apart, and the first starts below [`TOP_PAD`] and the
+/// header, `side` in, so its border (stroked inside it) is never cut by the pane's edge.
 #[test]
-fn separators_start_at_each_rows_text_but_not_on_a_sections_first_row() {
+fn each_team_is_a_card_round_its_rows() {
     let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true)]]), (Section::Status(Status::Idle), vec![vec![TOP], vec![TOP]])]);
-    let l = layout(&rows, WIDE_W, &open_all(&rows));
-    let seps: Vec<Option<f32>> = l.rows.iter().map(|p| p.separator).collect();
-    assert_eq!(seps, [None, Some(l.rows[1].text_x), None, Some(l.rows[3].text_x)]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = layout(&rows, width, &open_all(&rows));
+        let m = l.metrics;
+        let span =
+            |a: usize, b: usize| Rect::from_min_max(Pos2::new(m.side, l.rows[a].rect.top()), Pos2::new(width - m.side, l.rows[b].rect.bottom()));
+        let cards: Vec<Rect> = l.cards.iter().map(|(_, r)| *r).collect();
+        assert_eq!(cards, [span(0, 1), span(2, 2), span(3, 3)], "{width}");
+        assert_eq!(l.cards[0].0, rows.teams[0].key);
+        assert_eq!(cards[2].top() - cards[1].bottom(), CARD_GAP, "apart within a section");
+        assert!(cards[0].bottom() <= l.headers[1].1.top());
+        assert_eq!(l.headers[0].1.top(), TOP_PAD, "the list starts a little down");
+        assert!(cards[0].top() >= TOP_PAD && cards[0].left() >= 4.0 && cards[0].right() <= width - 4.0, "room for its border at the edges");
+        let closed = layout(&rows, width, &HashSet::new());
+        assert_eq!(
+            closed.cards[0].1,
+            Rect::from_min_max(Pos2::new(m.side, closed.rows[0].rect.top()), Pos2::new(width - m.side, closed.rows[0].rect.bottom()))
+        );
+    }
 }
 
+/// A top row's avatar is centred between its first two lines, whatever is under them: an
+/// agent's with pipeline links has its avatar and badge where one without has them, clear
+/// of the links.
 #[test]
-fn the_phone_groups_each_section_and_the_desktop_does_not() {
-    let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true)]]), (Section::Status(Status::Idle), vec![vec![TOP], vec![TOP]])]);
-    let wide = layout(&rows, WIDE_W, &open_all(&rows));
-    assert!(wide.groups.is_empty());
-    let l = layout(&rows, NARROW_PX, &open_all(&rows));
-    let m = l.metrics;
-    assert_eq!(l.groups.len(), 2);
-    let span =
-        |a: usize, b: usize| Rect::from_min_max(Pos2::new(m.side, l.rows[a].rect.top()), Pos2::new(NARROW_PX - m.side, l.rows[b].rect.bottom()));
-    assert_eq!(l.groups[0], span(0, 1));
-    assert_eq!(l.groups[1], span(2, 3));
-    assert!(l.groups[0].bottom() <= l.headers[1].1.top());
-    assert_eq!(l.rows[0].rect.left(), m.side);
-    assert_eq!(l.rows[0].rect.right(), NARROW_PX - m.side);
-    let closed = layout(&rows, NARROW_PX, &HashSet::new());
-    assert_eq!(
-        closed.groups[0],
-        Rect::from_min_max(Pos2::new(m.side, closed.rows[0].rect.top()), Pos2::new(NARROW_PX - m.side, closed.rows[0].rect.bottom()))
-    );
+fn a_top_rows_avatar_lines_up_with_its_first_lines() {
+    let with_links = (RowKind::Agent, 0, None, false, false, 2);
+    let rows = rows_of(vec![(Section::Status(Status::Idle), vec![vec![TOP], vec![with_links]])]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = layout(&rows, width, &open_all(&rows));
+        let m = l.metrics;
+        let from_top = |i: usize| l.rows[i].avatar.center().y - l.rows[i].rect.top();
+        assert_eq!(from_top(0), from_top(1));
+        assert!(l.rows[1].avatar.bottom() + 6.0 < l.rows[1].rect.bottom() - m.links_h, "clear of the links");
+    }
 }
 
 #[test]

@@ -197,15 +197,17 @@ pub fn tile_phase(kind: AgentKind, status: Status, animate: bool, time: f64) -> 
     (animate && tile_animates(kind, status)).then(|| crate::ui::icons::pipeline_phase(time))
 }
 
-/// The panes the Agents pane marks "Viewing": those of the tab on screen (on the Agents tab,
-/// the terminals opened there, not the pinned pane). Every pane of a split counts; the one
-/// with focus is the primary.
+/// The panes the Agents pane marks "Viewing": those of the tab on screen, the pinned ones
+/// with them (on the Agents tab too). Every pane of a split counts; the one with focus is
+/// the primary.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Viewing {
     /// In the tab's layout order (only the focused one when it's zoomed).
     pub panes: Vec<PaneId>,
     /// The pane with focus (when that's the Agents pane itself, the one it was opened from).
     pub primary: Option<PaneId>,
+    /// Those of `panes` that are pinned (they follow you from tab to tab).
+    pub pinned: Vec<PaneId>,
 }
 
 /// How an agent is on screen: in the focused pane, or in another pane of the same tab.
@@ -227,6 +229,11 @@ impl Viewing {
         } else {
             None
         }
+    }
+
+    /// Whether `a` is on screen in a pinned pane.
+    pub fn pinned(&self, a: &Agent) -> bool {
+        a.shown_pane().is_some_and(|p| self.pinned.contains(&p))
     }
 }
 

@@ -43,15 +43,16 @@ impl App {
     /// it's pinned beside the Agents pane.
     pub(in crate::app) fn viewing(&self, id: PaneId) -> Viewing {
         let Some(tab) = self.cur_tab() else { return Viewing::default() };
-        let marked = |p: &PaneId| self.panes.is_terminal(*p) && !(self.tabs.home_shown() && self.is_sticky(*p));
+        let marked = |p: &PaneId| self.panes.is_terminal(*p);
         let mut panes = if tab.zoomed { vec![tab.focused] } else { tab.root.panes() };
         panes.retain(marked);
+        let pinned = panes.iter().copied().filter(|p| self.is_sticky(*p)).collect();
         let primary = if tab.focused == id {
             self.panes.agents(id).and_then(|a| a.origin).filter(|o| tab.contains(*o)).or(tab.last_terminal)
         } else {
             Some(tab.focused)
         };
-        Viewing { panes, primary: primary.filter(marked) }
+        Viewing { panes, primary: primary.filter(marked), pinned }
     }
 
     /// Ctrl+Shift+A: close the shown tab's Agents pane if it has one (focus goes back to the

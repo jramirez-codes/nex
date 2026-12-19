@@ -10,7 +10,7 @@ fn rows(agents: Vec<Agent>) -> Rows {
 
 /// Looking at `pane` only.
 fn on(pane: u64) -> Viewing {
-    Viewing { panes: vec![pane], primary: Some(pane) }
+    Viewing { panes: vec![pane], primary: Some(pane), pinned: vec![] }
 }
 
 /// Agent 1 with helpers 2 and 3, and agent 9 on its own. Each is in its own pane.
@@ -23,10 +23,14 @@ fn a_member_coming_into_view_opens_its_team_once() {
     let r = team();
     let none = Viewing::default();
     assert_eq!(teams_to_open(&on(3), &none, &r), [key(1)]);
-    assert_eq!(teams_to_open(&Viewing { panes: vec![2, 3], primary: Some(2) }, &none, &r), [key(1)], "once, whatever comes in");
+    assert_eq!(teams_to_open(&Viewing { panes: vec![2, 3], primary: Some(2), pinned: vec![] }, &none, &r), [key(1)], "once, whatever comes in");
     assert_eq!(teams_to_open(&on(3), &on(3), &r), Vec::<AgentKey>::new(), "unchanged, a team you closed stays closed");
     assert_eq!(teams_to_open(&on(3), &on(2), &r), [key(1)], "a different member");
-    assert_eq!(teams_to_open(&on(2), &Viewing { panes: vec![2, 3], primary: Some(3) }, &r), Vec::<AgentKey>::new(), "2 was in view already");
+    assert_eq!(
+        teams_to_open(&on(2), &Viewing { panes: vec![2, 3], primary: Some(3), pinned: vec![] }, &r),
+        Vec::<AgentKey>::new(),
+        "2 was in view already"
+    );
     assert_eq!(teams_to_open(&on(9), &none, &r), Vec::<AgentKey>::new(), "an agent with no team");
 }
 

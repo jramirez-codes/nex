@@ -1,10 +1,11 @@
 //! Where things go on the Agents pane, without drawing them: the section headers, each
-//! shown row (a closed team shows only its top row), the inset groups of the narrow layout,
-//! the hairlines between rows, and the tree connectors (`branch_slots`). Pure geometry, so
-//! the tests check it directly.
+//! shown row (a closed team shows only its top row), each team's card, and the tree
+//! connectors (`branch_slots`). Pure geometry, so the tests check it directly.
 //!
-//! A section is a header, then its teams' rows: each team's top row, and its members after
-//! it while the team is open. Rows sit `side` in from the body's edges; an avatar sits
+//! A section is a header, then its teams' cards, [`CARD_GAP`] apart: each team's top row,
+//! and its members after it, inside the card, while the team is open. Cards sit `side` in
+//! from the body's edges and the list starts [`TOP_PAD`] down, so a card's border (and the
+//! glow round one on screen) is never cut by the pane's edge; an avatar sits
 //! `pad + level × step` in, so a member's connector has room for its arm.
 //!
 //! Coordinates are the list's content coordinates: x from 0 at the body's left edge, y from
@@ -17,13 +18,26 @@ use egui::{Pos2, Rect, Vec2};
 use crate::agents::model::AgentKey;
 use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 
-/// Narrower than this, the list is the phone's: iOS inset grouped sections.
+/// Narrower than this, the list is the phone's: bigger type, tighter levels.
 pub(super) const NARROW_W: f32 = 520.0;
+
+/// From the body's top to the first section's header: room for the first card's border and
+/// glow, which the scroll area's edge would otherwise cut.
+pub(super) const TOP_PAD: f32 = 6.0;
+
+/// Between two cards.
+pub(super) const CARD_GAP: f32 = 8.0;
+
+/// Where a top row's avatar is centred, from the row's top: between its first two lines, so
+/// it lines up with the card's top line whatever is under them (a step bar, links).
+fn top_avatar_y(m: &Metrics) -> f32 {
+    if m.narrow { 29.75 } else { 26.0 }
+}
 
 /// The sizes of one layout, wide (desktop) or narrow (phone). See [`Metrics::for_width`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Metrics {
-    /// The phone's inset grouped look.
+    /// The phone's: bigger type, tighter levels.
     pub(super) narrow: bool,
     /// From the body's edge to a row's edge (wide: the highlight's inset; narrow: the
     /// group's).
@@ -76,7 +90,7 @@ impl Metrics {
         font_section: 11.0,
     };
 
-    /// The phone's: 15 pt rows, 26 pt steps, three levels, inset groups.
+    /// The phone's: 15 pt rows, 26 pt steps, three levels.
     pub(super) const NARROW: Metrics = Metrics {
         narrow: true,
         side: 16.0,
@@ -118,9 +132,6 @@ pub(super) struct Placed {
     pub(super) avatar: Rect,
     /// Where its text starts: the avatar's right edge plus [`Metrics::gap`].
     pub(super) text_x: f32,
-    /// The hairline along its top, from this x (its own `text_x`) to the row's right edge
-    /// less `pad`; `None` for the first row of a section (wide) or group (narrow).
-    pub(super) separator: Option<f32>,
     /// How many of its links are drawn, and so stopped on by the keys: as many as fit, which
     /// takes the fonts (the pane works it out once it's laid out); all of them until then.
     pub(super) links: usize,
@@ -132,9 +143,9 @@ pub(super) struct Layout {
     pub(super) metrics: Metrics,
     /// Each section's header.
     pub(super) headers: Vec<(Section, Rect)>,
-    /// The narrow layout's inset groups, one per section (rounded, behind its rows); empty
-    /// when wide.
-    pub(super) groups: Vec<Rect>,
+    /// Each team's card (around its top row and, while it's open, its members), by the
+    /// team's key.
+    pub(super) cards: Vec<(AgentKey, Rect)>,
     /// The rows shown, in reading order: every team's top row, and an open team's members
     /// after it.
     pub(super) rows: Vec<Placed>,
@@ -162,16 +173,18 @@ fn links_height(row: &Row, m: &Metrics) -> f32 {
 pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layout {
     let m = Metrics::for_width(width);
     let row_w = width - 2.0 * m.side;
-    let mut y = 2.0;
+    let mut y = TOP_PAD;
     let mut headers = Vec::with_capacity(rows.sections.len());
-    let mut groups = Vec::new();
+    let mut cards = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
     for (section, teams) in &rows.sections {
         headers.push((*section, Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, m.section_h))));
         y += m.section_h;
-        let top = y;
-        let mut first = true;
-        for team in &rows.teams[teams.clone()] {
+        for (n, team) in rows.teams[teams.clone()].iter().enumerate() {
+            if n > 0 {
+                y += CARD_GAP;
+            }
+            let top = y;
             let shown = if team.is_team() && open.contains(&team.key) { team.rows.clone() } else { team.rows.start..team.rows.start + 1 };
             for i in shown {
                 let row = &rows.rows[i];
@@ -180,20 +193,17 @@ pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layou
                 let level = row.level.min(m.cap);
                 let size = if row.parent.is_none() { m.avatar } else { m.sub_avatar };
                 let left = rect.left() + m.pad + level as f32 * m.step;
-                let centre_y = rect.top() + (h - links_height(row, &m)) / 2.0;
+                let centre_y = if row.parent.is_none() { rect.top() + top_avatar_y(&m) } else { rect.top() + (h - links_height(row, &m)) / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
-                placed.push(Placed { row: i, rect, level, avatar, text_x, separator: (!first).then_some(text_x), links: row.links.len() });
-                first = false;
+                placed.push(Placed { row: i, rect, level, avatar, text_x, links: row.links.len() });
                 y += h;
             }
-        }
-        if m.narrow {
-            groups.push(Rect::from_min_max(Pos2::new(m.side, top), Pos2::new(width - m.side, y)));
+            cards.push((team.key, Rect::from_min_max(Pos2::new(m.side, top), Pos2::new(width - m.side, y))));
         }
     }
     let slots = branch_slots(&placed, rows, &m);
-    Layout { metrics: m, headers, groups, rows: placed, slots, content_h: y + 14.0 }
+    Layout { metrics: m, headers, cards, rows: placed, slots, content_h: y + 14.0 }
 }
 
 /// How far short of its avatar a connector's arm stops.
