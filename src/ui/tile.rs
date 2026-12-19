@@ -1,4 +1,4 @@
-//! Glossy per-process app tiles (tab icons and the pane-icon deck), the glyphs drawn on them and
+//! Glossy per-process app tiles (tab icons and the pane-icon deck) and their round avatar twin (the Agents pane), the glyphs drawn on them and
 //! in pane headers, and their progress rings and corner badges.
 
 use egui::epaint::{PathShape, Shadow};
@@ -59,7 +59,17 @@ fn is_light(c: Color32) -> bool {
 /// `mark` (see [`title_mark`]) replaces the tile's own glyph. `phase` (see [`pipeline_phase`])
 /// is where a running pipeline's glyph is in its cycle; `None` draws it at rest.
 pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f32>) {
-    let radius = (r.width().min(r.height()) * 0.26) as u8;
+    tile(p, r, process, mark, phase, (r.width().min(r.height()) * 0.26) as u8);
+}
+
+/// [`app_tile`]'s colors and glyph in a circle: a round avatar for an agent (a pipeline's
+/// stays a rounded square). It's still, so it takes no phase.
+pub fn app_avatar(p: &Painter, r: Rect, process: &str, mark: Option<&str>) {
+    tile(p, r, process, mark, None, (r.width().min(r.height()) / 2.0) as u8);
+}
+
+/// A tile `r` with corners `radius` points round.
+fn tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f32>, radius: u8) {
     let k = kind(process);
     let base = match k {
         Kind::Shell => Color32::from_rgb(0x22, 0x22, 0x25),
@@ -425,6 +435,36 @@ fn hexagon(p: &Painter, c: Pos2, radius: f32, stroke: Stroke, fill: Option<Color
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_avatar_is_drawn_round_and_within_its_rect() {
+        let ctx = egui::Context::default();
+        crate::render::fonts::install(&ctx, &crate::config::Config::default());
+        let r = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(32.0));
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            app_avatar(&p, r, "claude", None);
+        });
+        assert!(!out.shapes.is_empty());
+        let mut rects = Vec::new();
+        for s in &out.shapes {
+            collect_rects(&s.shape, &mut rects);
+        }
+        assert!(!rects.is_empty());
+        for (rect, radius) in rects {
+            assert!(rect.width() <= r.width() + 0.01, "{rect:?} wider than the avatar");
+            assert!(radius >= (rect.height().min(rect.width()) / 2.0).floor() as u8, "{rect:?} has corners {radius}, not round");
+        }
+    }
+
+    fn collect_rects(s: &Shape, out: &mut Vec<(Rect, u8)>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| collect_rects(s, out)),
+            Shape::Rect(r) => out.push((r.rect, r.corner_radius.nw)),
+            _ => {}
+        }
+    }
 
     #[test]
     fn a_polyline_is_cut_by_length() {

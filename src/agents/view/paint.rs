@@ -5,14 +5,15 @@
 //! the colors behind them. The view's root decides what goes where and in what order;
 //! these only paint.
 
-use egui::{Align2, Color32, Painter, Pos2, Rect, Vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::agents::model::AgentKey;
+use crate::agents::model::{AgentKey, elapsed};
 use crate::agents::view::layout::{Metrics, Placed};
-use crate::agents::view::rows::{Badge, Row};
+use crate::agents::view::reveal;
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::ui::notice::{self, Notice};
-use crate::ui::theme::{Theme, white_alpha};
+use crate::ui::theme::{ACCENT, Theme, white_alpha};
 use crate::ui::{icons, paint};
 
 /// The status colors, from the mockup (Apple's dark-mode system colors).
@@ -35,13 +36,14 @@ pub(super) fn badge_color(b: Badge) -> Color32 {
 /// A section's header: its title, small, semibold and grey, left-aligned with the rows' text
 /// of a top-level row (wide) or the group's inset (narrow).
 pub(super) fn section_header(p: &Painter, r: Rect, title: &str, m: &Metrics, c: &Theme) {
-    let _ = (p, r, title, m, c);
+    let x = if m.narrow { r.left() + 16.0 } else { r.left() + m.pad };
+    p.text(Pos2::new(x, r.bottom() - 6.0), Align2::LEFT_BOTTOM, title, paint::bold(m.font_section), c.text_dim);
 }
 
 /// The narrow layout's inset group behind a section's rows: a rounded, faintly lighter
 /// backing (12 pt corners, white at 5.5%).
 pub(super) fn group_backing(p: &Painter, r: Rect) {
-    let _ = (p, r);
+    p.rect_filled(r, 12, white_alpha(14));
 }
 
 /// How a row is drawn this frame, besides what it shows.
@@ -83,15 +85,363 @@ pub(super) struct RowHits {
 /// hairline, avatar and badge, its lines (by its kind, wide or narrow), a pipeline's step
 /// bar, its links, a team's chevron.
 pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
-    let _ = (f, p, placed, row, m, look);
-    RowHits::default()
+    let c = f.theme;
+    let r = placed.rect;
+    highlight(p, r, m, look);
+    if look.separator
+        && let Some(x) = placed.separator
+    {
+        let right = r.right() - m.pad;
+        if right > x {
+            p.line_segment([Pos2::new(x, r.top() + 0.5), Pos2::new(right, r.top() + 0.5)], Stroke::new(1.0_f32, white_alpha(18)));
+        }
+    }
+    // A sleeping agent's row is half as bright.
+    let mut quiet = p.clone();
+    if row.agent.asleep() {
+        quiet.multiply_opacity(0.5);
+    }
+    let p = &quiet;
+    avatar(f, p, placed, row);
+
+    let mut hits = RowHits::default();
+    let mut right = r.right() - m.pad;
+    if let Some(open) = look.open {
+        let at = Pos2::new(right - 6.0, placed.avatar.center().y);
+        chevron(p, at, open, c.text_dim);
+        hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
+        right -= 22.0;
+    }
+    let ys = line_ys(row.kind, m.narrow);
+    let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
+    let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
+    let age = p.layout_no_wrap(age, ui_font(m.font1), c.text_dim);
+    let age_x = right - age.size().x;
+    p.galley(Pos2::new(age_x, r.top() + ys[0] - age.size().y / 2.0), age, c.text_dim);
+    let room1 = (age_x - 8.0 - placed.text_x).max(0.0);
+    let room = (right - placed.text_x).max(0.0);
+
+    let task_color = if row.badge == Badge::NeedsYou { ORANGE } else { c.text };
+    let name = || Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
+    let task = |lead: f32| row.task.as_ref().map(|t| Piece::new(t.clone(), ui_font(m.font2), task_color, lead));
+    let mut shifted = 0.0_f32;
+    let mut draw = |pieces: &[Piece], i: usize, room: f32| {
+        let (off, rects) = line(f, p, at(i), pieces, room, look.held);
+        shifted = shifted.max(off);
+        rects
+    };
+    match row.kind {
+        RowKind::Pipeline => {
+            let mut l1 = vec![name()];
+            let wt = push_meta(f, row, &mut l1, 12.0, 6.0);
+            let rects = draw(&l1, 0, room1);
+            if let Some(t) = task(0.0) {
+                draw(&[t], 1, room);
+            }
+            hits.worktree = worktree_hit(wt, &rects);
+            bars(f, p, placed, row, m, right);
+        }
+        RowKind::Agent => {
+            draw(&[name()], 0, room1);
+            if let Some(t) = task(0.0) {
+                draw(&[t], 1, room);
+            }
+            let mut l3 = Vec::new();
+            let wt = push_meta(f, row, &mut l3, m.font3, 0.0);
+            let rects = draw(&l3, 2, room);
+            hits.worktree = worktree_hit(wt, &rects);
+        }
+        RowKind::Sub if !m.narrow => {
+            let mut l1 = vec![name()];
+            l1.extend(task(6.0));
+            draw(&l1, 0, room1);
+            let mut l2 = Vec::new();
+            let wt = push_meta(f, row, &mut l2, m.font3, 0.0);
+            let rects = draw(&l2, 1, room);
+            hits.worktree = worktree_hit(wt, &rects);
+        }
+        RowKind::Sub => {
+            draw(&[name()], 0, room1);
+            if let Some(t) = task(0.0) {
+                draw(&[t], 1, room);
+            }
+        }
+    }
+    hits.shifted = shifted;
+    if !row.links.is_empty() {
+        let (line_i, font) = match (row.kind, m.narrow) {
+            (RowKind::Sub, true) => (1, m.font2),
+            (RowKind::Sub, false) => (1, m.font3),
+            _ => (2, m.font3),
+        };
+        let top = r.top() + ys[line_i] + font * 0.6 + 6.0;
+        hits.links = links(f, p, row, look, placed.text_x, top, r.right() - m.pad);
+    }
+    hits
+}
+
+/// The worktree piece `wt` (its index and full path) among a line's `rects`, if any of it is
+/// in view.
+fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, String)> {
+    let (i, path) = wt?;
+    rects.get(i).filter(|r| r.width() > 0.0).map(|r| (*r, path))
+}
+
+/// Where each line's centre is from its row's top (see [`row`]): line 1, 2 and 3.
+fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
+    match (kind, narrow) {
+        (RowKind::Pipeline, false) => [17.0, 35.0, 0.0],
+        (RowKind::Pipeline, true) => [20.0, 39.5, 0.0],
+        (RowKind::Agent, false) => [17.0, 35.0, 52.5],
+        (RowKind::Agent, true) => [20.0, 39.5, 57.5],
+        (RowKind::Sub, false) => [15.0, 32.5, 0.0],
+        (RowKind::Sub, true) => [18.0, 37.0, 0.0],
+    }
+}
+
+/// The row's highlight (selected, hovered) and the flash of a followed link over it.
+fn highlight(p: &Painter, r: Rect, m: &Metrics, look: &RowLook) {
+    let radius = if m.narrow { 0 } else { 10 };
+    if look.selected {
+        p.rect_filled(r, radius, if look.focused { ACCENT.gamma_multiply(0.28) } else { white_alpha(22) });
+    } else if look.hover > 0.0 {
+        p.rect_filled(r, radius, white_alpha((15.0 * look.hover.min(1.0)) as u8));
+    }
+    if look.flash > 0.0 {
+        p.rect_filled(r, radius, ACCENT.gamma_multiply(0.32 * look.flash.min(1.0)));
+    }
+}
+
+/// The row's avatar, with its status badge on the corner.
+fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
+    let a = placed.avatar;
+    match row.kind {
+        RowKind::Pipeline => icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), row.agent.tile_phase(f.animate, f.time)),
+        _ => icons::app_avatar(p, a, row.agent.kind.process(), row.agent.mark.as_deref()),
+    }
+    let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
+    let at = Pos2::new(a.right() + 3.0 - size / 2.0, a.bottom() + 3.0 - size / 2.0);
+    p.circle_filled(at, size / 2.0, Color32::from_rgb(0x26, 0x24, 0x2c));
+    let color = badge_color(row.badge);
+    match row.badge {
+        Badge::Working => {
+            let breath = if f.animate { 0.675 + 0.325 * (std::f64::consts::TAU * f.time / 2.4).cos() as f32 } else { 1.0 };
+            p.circle_filled(at, 4.0, color.gamma_multiply(breath));
+        }
+        Badge::NeedsYou | Badge::InReview => {
+            p.circle_filled(at, 4.0, color);
+        }
+        Badge::Idle => {
+            p.circle_filled(at, 4.0, white_alpha(102));
+        }
+        Badge::Queued => {
+            p.circle_stroke(at, 2.8, Stroke::new(1.4_f32, white_alpha(128)));
+        }
+        Badge::Done => icons::check(p, at, 1.2, Stroke::new(1.5_f32, color), 1.0),
+    }
+}
+
+/// A piece of a line: some text, a little apart from the one before.
+struct Piece {
+    text: String,
+    font: FontId,
+    color: Color32,
+    /// Space before it.
+    lead: f32,
+}
+
+impl Piece {
+    fn new(text: impl Into<String>, font: FontId, color: Color32, lead: f32) -> Piece {
+        Piece { text: text.into(), font, color, lead }
+    }
+}
+
+/// Adds the row's meta pieces to `out`, joined with ` · `, the first `lead` after what's
+/// there. Returns where its worktree is among `out` and its full path.
+fn push_meta(f: &Frame, row: &Row, out: &mut Vec<Piece>, size: f32, lead: f32) -> Option<(usize, String)> {
+    let c = f.theme;
+    let font = ui_font(size);
+    let mut worktree = None;
+    for (i, meta) in row.meta.iter().enumerate() {
+        let lead = if i == 0 { lead } else { 0.0 };
+        if i > 0 {
+            out.push(Piece::new(" · ", font.clone(), c.text_dim, 0.0));
+        }
+        match meta {
+            Meta::Text(t) => out.push(Piece::new(t.clone(), font.clone(), c.text_dim, lead)),
+            Meta::From(n) => {
+                out.push(Piece::new("from ", font.clone(), c.text_dim, lead));
+                out.push(Piece::new(n.clone(), font.clone(), c.text, 0.0));
+            }
+            Meta::Shell => out.push(Piece::new("from a shell", font.clone(), c.text_dim, lead)),
+            Meta::Worktree { short, path } => {
+                worktree = Some((out.len(), path.clone()));
+                out.push(Piece::new(format!("⎇ {short}"), FontId::monospace(11.0), c.text_dim, lead));
+            }
+            Meta::Tab(t) => {
+                let color = if f.viewing.of(&row.agent).is_some() { ACCENT } else { c.text_dim };
+                out.push(Piece::new(format!("Tab {}", t + 1), font.clone(), color, lead));
+            }
+        }
+    }
+    worktree
+}
+
+/// A line of `pieces` centred on `at.y` from `at.x`, in `room` points: faded out at its end
+/// if it's too long, or, while it's held (`held` seconds), drawn whole and scrolled as far as
+/// [`reveal::offset`] says. Returns how far it scrolled, and each piece's rect (cut to the
+/// room).
+fn line(f: &Frame, p: &Painter, at: Pos2, pieces: &[Piece], room: f32, held: Option<f64>) -> (f32, Vec<Rect>) {
+    let galleys: Vec<_> = pieces.iter().map(|q| p.layout_no_wrap(q.text.clone(), q.font.clone(), q.color)).collect();
+    let total: f32 = pieces.iter().zip(&galleys).map(|(q, g)| q.lead + g.size().x).sum();
+    let bounds = Rect::from_x_y_ranges(at.x..=at.x + room, p.clip_rect().y_range());
+    let rect_of = |x: f32, size: Vec2| Rect::from_min_size(Pos2::new(x, at.y - size.y / 2.0), size).intersect(bounds);
+    let mut rects = Vec::with_capacity(pieces.len());
+    if let Some(held) = held.filter(|_| total > room) {
+        let off = reveal::offset(held, total - room, f.animate);
+        let cp = p.with_clip_rect(p.clip_rect().intersect(bounds));
+        let mut x = at.x - off;
+        for (q, g) in pieces.iter().zip(galleys) {
+            x += q.lead;
+            let size = g.size();
+            cp.galley(Pos2::new(x, at.y - size.y / 2.0), g, q.color);
+            rects.push(rect_of(x, size));
+            x += size.x;
+        }
+        return (off, rects);
+    }
+    let mut x = at.x;
+    for (q, g) in pieces.iter().zip(galleys) {
+        x += q.lead;
+        let left = at.x + room - x;
+        if left > 0.0 {
+            paint::faded_text(p, Pos2::new(x, at.y), &q.text, q.font.clone(), q.color, left, 18.0);
+        }
+        rects.push(rect_of(x, g.size()));
+        x += g.size().x;
+    }
+    (0.0, rects)
+}
+
+/// A disclosure chevron at `at`, 9 points tall, turning from › (`open` 0) to ⌄ (`open` 1).
+fn chevron(p: &Painter, at: Pos2, open: f32, color: Color32) {
+    let (s, c) = (open.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin_cos();
+    let rot = |v: Vec2| at + Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c);
+    let stroke = Stroke::new(1.6_f32, color);
+    let tip = rot(Vec2::new(2.0, 0.0));
+    p.line_segment([rot(Vec2::new(-1.8, -4.0)), tip], stroke);
+    p.line_segment([tip, rot(Vec2::new(-1.8, 4.0))], stroke);
+}
+
+/// A pipeline row's step bar and its labels, from the text's left to `right` less its margin.
+fn bars(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, right: f32) {
+    let c = f.theme;
+    let top = placed.rect.top() + if m.narrow { 57.0 } else { 51.0 };
+    let end = placed.rect.right() - m.pad - 24.0;
+    let width = if m.narrow { end - placed.text_x } else { (end - placed.text_x).min(320.0) };
+    if width <= 0.0 || row.steps.is_empty() {
+        return;
+    }
+    let bar = Rect::from_min_size(Pos2::new(placed.text_x, top), Vec2::new(width, 4.0));
+    let stages: Vec<usize> = row.steps.iter().map(|g| g.stages.len()).collect();
+    let font = ui_font(11.0);
+    for (g, (grp, segs)) in row.steps.iter().zip(step_bar(bar, &stages)) {
+        for (badge, seg) in g.stages.iter().zip(segs) {
+            let color = match badge {
+                Badge::Done | Badge::Idle => white_alpha(153),
+                Badge::Queued => white_alpha(31),
+                b => badge_color(*b),
+            };
+            p.rect_filled(seg, 2, color);
+        }
+        let (name, rest) = step_label(g);
+        let mut pieces =
+            vec![if g.current { Piece::new(name, paint::bold(11.0), c.text_bright, 0.0) } else { Piece::new(name, font.clone(), c.text_dim, 0.0) }];
+        pieces.extend(rest.map(|t| Piece::new(t, font.clone(), c.text, 0.0)));
+        let room = (right - grp.left()).max(0.0);
+        line(f, p, Pos2::new(grp.left(), grp.bottom() + 4.0 + 6.5), &pieces, room, None);
+    }
+}
+
+/// A step's label: its name (with a check once done), and, for the current step with more
+/// than one stage, how many are in.
+fn step_label(g: &StepGroup) -> (String, Option<String>) {
+    if g.current {
+        let rest = (g.stages.len() > 1).then(|| format!(" {} of {} in", g.finished, g.stages.len()));
+        (g.name.clone(), rest)
+    } else if g.done {
+        (format!("{} ✓", g.name), None)
+    } else {
+        (g.name.clone(), None)
+    }
+}
+
+/// A step bar `r` split into one group per step, each as wide as its share of the `stages`
+/// (each step's count), 8 points apart, and each group into its segments, 2 points apart.
+/// Each group's rect with its segments'.
+pub(super) fn step_bar(r: Rect, stages: &[usize]) -> Vec<(Rect, Vec<Rect>)> {
+    const GROUP_GAP: f32 = 8.0;
+    const SEG_GAP: f32 = 2.0;
+    let total = stages.iter().sum::<usize>().max(1) as f32;
+    let room = (r.width() - GROUP_GAP * stages.len().saturating_sub(1) as f32).max(0.0);
+    let mut x = r.left();
+    stages
+        .iter()
+        .map(|&n| {
+            let w = room * n as f32 / total;
+            let group = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(w, r.height()));
+            x += w + GROUP_GAP;
+            let seg_w = if n == 0 { 0.0 } else { (w - SEG_GAP * (n - 1) as f32) / n as f32 };
+            let segs = (0..n)
+                .map(|i| Rect::from_min_size(Pos2::new(group.left() + i as f32 * (seg_w + SEG_GAP), r.top()), Vec2::new(seg_w, r.height())))
+                .collect();
+            (group, segs)
+        })
+        .collect()
+}
+
+/// An agent's links to the pipelines it started: capsules in a row from `x` at `top`, as many
+/// as fit before `right`. Each drawn one's rect, by its pipeline.
+fn links(f: &Frame, p: &Painter, row: &Row, look: &RowLook, x: f32, top: f32, right: f32) -> Vec<(AgentKey, Rect)> {
+    let c = f.theme;
+    let mut hits = Vec::new();
+    let mut x = x;
+    for link in &row.links {
+        let name = p.layout_no_wrap(link.name.clone(), ui_font(11.5), c.text);
+        let w = 4.0 + 15.0 + 6.0 + name.size().x + 6.0 + 6.0 + 9.0;
+        if x + w > right {
+            break;
+        }
+        let cap = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, 22.0));
+        p.rect_filled(cap, 11, white_alpha(15));
+        p.rect_stroke(cap, 11, Stroke::new(1.0_f32, white_alpha(15)), StrokeKind::Inside);
+        if look.link == Some(link.pipeline) {
+            p.rect_stroke(cap, 11, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+        }
+        let tile = Rect::from_center_size(Pos2::new(cap.left() + 4.0 + 7.5, cap.center().y), Vec2::splat(15.0));
+        icons::app_tile(p, tile, icons::PIPELINE_PROCESS, None, None);
+        let nx = tile.right() + 6.0;
+        p.galley(Pos2::new(nx, cap.center().y - name.size().y / 2.0), name.clone(), c.text);
+        p.circle_filled(Pos2::new(nx + name.size().x + 6.0 + 3.0, cap.center().y), 3.0, badge_color(link.badge));
+        hits.push((link.pipeline, cap));
+        x += w + 6.0;
+    }
+    hits
 }
 
 /// [`branch_slots`](crate::agents::view::layout::branch_slots)' connectors, moved by
 /// `offset` (content to screen): the connector icon in each slot, a plain line where one
 /// only runs on, on the pixel grid so the pieces of one line stack into a single column.
 pub(super) fn branch_lines(p: &Painter, slots: &[(Rect, bool)], offset: Vec2) {
-    let _ = (p, slots, offset);
+    let color = white_alpha(46);
+    for &(r, last) in slots {
+        let r = r.translate(offset);
+        if r.width() <= 0.0 {
+            icons::icon_branch_run(p, r.left(), r.top(), r.bottom(), color);
+        } else {
+            icons::icon_branch(p, r, color, last);
+        }
+    }
 }
 
 /// The hosts that can't be watched, a quiet card each above the cards, fading in and out
