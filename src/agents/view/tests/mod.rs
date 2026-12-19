@@ -6,7 +6,7 @@
 //! - `text`: the rows' words.
 //! - `layout`: sections, rows, groups, separators and connectors.
 //! - `paint`: rows, badges and step bars as painted.
-//! - `frame` (`view/mod.rs`): keys, clicks, the selection's glass, motion, scrolling, notices, caching.
+//! - `frame` (`view/mod.rs`): whole frames — keys, clicks, motion and caching in its `mod.rs`; the selection's glass, teams, notices and scrolling in a file each.
 //! - `glass`: the selection's glass gliding to every kind of row, asleep agents' too.
 //! - `perf`: what a frame saves (the pulse's repaints, caches), pinned.
 //! - `reveal`: holding or right-clicking to scroll cut-off lines.
