@@ -5,9 +5,10 @@
 //! selection goes and fades in and out. The app decides what it offers and does what was
 //! tapped (`app/input/edit_menu.rs`).
 
-use egui::{Align2, Color32, Id, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, Id, Order, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::ui::glide::Glide;
+use crate::ui::icons::{EditGlyph, icon_edit};
 use crate::ui::paint::{bold, glass_pill};
 use crate::ui::theme::white_alpha;
 
@@ -31,6 +32,17 @@ pub enum MenuItem {
 }
 
 impl MenuItem {
+    /// The button's icon.
+    pub fn glyph(self) -> EditGlyph {
+        match self {
+            MenuItem::Copy => EditGlyph::Copy,
+            MenuItem::Paste => EditGlyph::Paste,
+            MenuItem::SelectAll => EditGlyph::SelectAll,
+            MenuItem::Open => EditGlyph::Open,
+            MenuItem::Search => EditGlyph::Search,
+        }
+    }
+
     /// The button's label.
     pub fn label(self) -> &'static str {
         match self {
@@ -89,7 +101,7 @@ impl MenuStyle {
     fn metrics(self) -> Metrics {
         match self {
             MenuStyle::Touch => Metrics { height: HEIGHT, pad_x: PAD_X, icon: ICON, font: FONT, gap: ICON_GAP },
-            MenuStyle::Mouse => Metrics { height: MOUSE_HEIGHT, pad_x: 10.0, icon: 14.0, font: 13.0, gap: 5.0 },
+            MenuStyle::Mouse => Metrics { height: MOUSE_HEIGHT, pad_x: 10.0, icon: 16.0, font: 13.0, gap: 5.0 },
         }
     }
 }
@@ -97,7 +109,7 @@ impl MenuStyle {
 /// A button's room left and right of its contents.
 const PAD_X: f32 = 14.0;
 /// The icon's side, and the space between it and the label.
-const ICON: f32 = 16.0;
+const ICON: f32 = 20.0;
 const ICON_GAP: f32 = 6.0;
 /// The label's font size.
 const FONT: f32 = 14.0;
@@ -243,6 +255,7 @@ pub fn edit_menu_styled(
             } else if resp.hovered() {
                 p.rect_filled(cell, radius, white_alpha(18));
             }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, item.label()));
             if i > 0 {
                 p.vline(cell.left(), cell.y_range().shrink(12.0), Stroke::new(1.0_f32, white_alpha(40)));
             }
@@ -275,67 +288,7 @@ pub fn edit_menu_styled(
 }
 
 fn paint_icon(p: &Painter, item: MenuItem, r: Rect, c: Color32) {
-    match item {
-        MenuItem::Copy => icon_copy(p, r, c),
-        MenuItem::Paste => icon_paste(p, r, c),
-        MenuItem::SelectAll => icon_select_all(p, r, c),
-        MenuItem::Open => icon_open(p, r, c),
-        MenuItem::Search => icon_search(p, r, c),
-    }
-}
-
-fn stroke(c: Color32) -> Stroke {
-    Stroke::new(1.5_f32, c)
-}
-
-/// Two overlapping rounded rectangles.
-fn icon_copy(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width() * 0.62;
-    let back = Rect::from_min_size(r.min + Vec2::splat(0.5), Vec2::splat(s));
-    let front = Rect::from_min_size(r.max - Vec2::splat(s + 0.5), Vec2::splat(s));
-    p.rect_stroke(back, 2.0, stroke(c), StrokeKind::Inside);
-    p.rect_stroke(front, 2.0, stroke(c), StrokeKind::Inside);
-}
-
-/// A clipboard: a rounded board with a small tab across its top.
-fn icon_paste(p: &Painter, r: Rect, c: Color32) {
-    let board = Rect::from_min_max(Pos2::new(r.left() + 2.0, r.top() + 2.5), Pos2::new(r.right() - 2.0, r.bottom() - 0.5));
-    p.rect_stroke(board, 2.0, stroke(c), StrokeKind::Inside);
-    let tab = Rect::from_center_size(Pos2::new(r.center().x, r.top() + 2.5), Vec2::new(r.width() * 0.4, 3.5));
-    p.rect_filled(tab, 1.0, c);
-}
-
-/// A rectangle with a tick at each corner.
-fn icon_select_all(p: &Painter, r: Rect, c: Color32) {
-    let b = r.shrink(2.0);
-    let t = 4.0;
-    let s = stroke(c);
-    for (corner, dx, dy) in [(b.left_top(), 1.0, 1.0), (b.right_top(), -1.0, 1.0), (b.right_bottom(), -1.0, -1.0), (b.left_bottom(), 1.0, -1.0)] {
-        p.add(Shape::line(vec![corner + Vec2::new(dx * t, 0.0), corner, corner + Vec2::new(0.0, dy * t)], s));
-    }
-}
-
-/// An arrow leaving a box towards the upper right (↗).
-fn icon_open(p: &Painter, r: Rect, c: Color32) {
-    let s = stroke(c);
-    let b = r.shrink(1.5);
-    // The box, open at its upper right.
-    p.add(Shape::line(
-        vec![Pos2::new(b.center().x + 1.0, b.top()), b.left_top(), b.left_bottom(), b.right_bottom(), Pos2::new(b.right(), b.center().y + 1.0)],
-        s,
-    ));
-    let tip = Pos2::new(b.right(), b.top());
-    p.add(Shape::line_segment([Pos2::new(b.center().x, b.center().y), tip], s));
-    p.add(Shape::line(vec![Pos2::new(tip.x - 4.5, tip.y), tip, Pos2::new(tip.x, tip.y + 4.5)], s));
-}
-
-/// A magnifier: a ring with a handle to the lower right.
-fn icon_search(p: &Painter, r: Rect, c: Color32) {
-    let ring = r.width() * 0.32;
-    let centre = r.left_top() + Vec2::splat(ring + 1.5);
-    p.circle_stroke(centre, ring, stroke(c));
-    let from = centre + Vec2::splat(ring * 0.72);
-    p.line_segment([from, r.right_bottom() - Vec2::splat(1.0)], stroke(c));
+    icon_edit(p, r, c, item.glyph());
 }
 
 #[cfg(test)]
@@ -397,6 +350,9 @@ mod tests {
         let mut defs = egui::FontDefinitions::default();
         let prop = defs.families[&egui::FontFamily::Proportional].clone();
         defs.families.insert(egui::FontFamily::Name(crate::ui::paint::UI_BOLD.into()), prop);
+        let font = include_bytes!("../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+        defs.font_data.insert("nerd".into(), std::sync::Arc::new(egui::FontData::from_static(font)));
+        defs.families.insert(egui::FontFamily::Name(crate::render::FONT_ICONS.into()), vec!["nerd".into()]);
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
         let _ = ctx.run(Default::default(), |_| {});
@@ -515,5 +471,70 @@ mod tests {
         let rect = shown.rect.expect("shown");
         assert!(rect.height() <= HEIGHT + 1.0, "{rect:?}");
         assert!(rect.width() > HEIGHT, "{rect:?}");
+    }
+
+    /// Every galley's text in `shapes`, however deep.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> String {
+        fn walk(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// Runs frames until the menu has faded in; the last frame's output.
+    fn render_all(ctx: &egui::Context, bounds: Rect, items: &[MenuItem]) -> egui::FullOutput {
+        let mut out = None;
+        for i in 0..12 {
+            let input = egui::RawInput { screen_rect: Some(bounds), time: Some(1.0 + i as f64 * 0.05), ..Default::default() };
+            out = Some(ctx.run(input, |ctx| {
+                edit_menu(ctx, Id::new("menu"), target_at(170.0, 400.0), bounds, None, items, true);
+            }));
+        }
+        out.expect("ran")
+    }
+
+    /// Two menus (it shows at most `MAX_ITEMS`) that between them hold every item.
+    const SETS: [&[MenuItem]; 2] = [&[MenuItem::Copy, MenuItem::Paste, MenuItem::SelectAll, MenuItem::Open], &[MenuItem::Search, MenuItem::Copy]];
+
+    #[test]
+    fn each_item_draws_its_icon() {
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        for items in SETS {
+            let ctx = plain_ctx();
+            let text = texts(&render_all(&ctx, wide, items).shapes);
+            for item in items.iter() {
+                assert_eq!(text.matches(item.glyph().char()).count(), 1, "{item:?} icon in {text:?}");
+                assert_eq!(text.matches(item.label()).count(), 1, "{item:?} label in {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_only_keeps_the_label_as_accessibility_text() {
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(150.0, 800.0));
+        for items in SETS {
+            let ctx = plain_ctx();
+            ctx.enable_accesskit();
+            let out = render_all(&ctx, narrow, items);
+            let text = texts(&out.shapes);
+            for item in items.iter() {
+                assert_eq!(text.matches(item.glyph().char()).count(), 1, "{item:?} icon in {text:?}");
+                assert_eq!(text.matches(item.label()).count(), 0, "{item:?} label drawn in {text:?}");
+            }
+            let update = out.platform_output.accesskit_update.expect("accesskit update");
+            let labels: Vec<String> = update.nodes.iter().filter_map(|(_, n)| n.label().map(str::to_owned)).collect();
+            for item in items.iter() {
+                assert!(labels.iter().any(|l| l == item.label()), "{item:?} in {labels:?}");
+            }
+        }
     }
 }
