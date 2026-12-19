@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 
-use super::AgentsPane;
 use super::model::{AgentKey, AgentKind, Counts, Probe, Source, Status, Team, Tracker, elapsed, remote_key, sub_key};
+use super::{AgentsPane, Target};
 
 fn v(s: &[&str]) -> Vec<String> {
     s.iter().map(|s| s.to_string()).collect()
@@ -201,63 +201,104 @@ fn at(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
     egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
 }
 
+/// A row's stop, one 66 high at `n`th place from the top.
+fn row_at(k: AgentKey, n: usize) -> (Target, egui::Rect) {
+    (Target::Row(k), at(10.0, 66.0 * n as f32, 600.0, 66.0))
+}
+
+/// The stop of the link under the `n`th row to pipeline `p`.
+fn link_at(k: AgentKey, p: AgentKey, n: usize) -> (Target, egui::Rect) {
+    (Target::Link { row: k, pipeline: p }, at(10.0, 66.0 * n as f32, 600.0, 66.0))
+}
+
 #[test]
-fn keys_move_through_cards_and_jump() {
+fn keys_move_through_rows_in_reading_order_and_jump() {
     let mut a = AgentsPane::new();
-    // Two to a row: 10 11 / 12 13 / 14.
-    a.targets = vec![
-        (key(10), at(0.0, 0.0, 300.0, 74.0)),
-        (key(11), at(310.0, 0.0, 300.0, 74.0)),
-        (key(12), at(0.0, 84.0, 300.0, 74.0)),
-        (key(13), at(310.0, 84.0, 300.0, 74.0)),
-        (key(14), at(0.0, 168.0, 300.0, 74.0)),
-    ];
+    a.targets = (10..15).enumerate().map(|(n, k)| row_at(key(k), n)).collect();
     a.selected = Some(key(10));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(11)));
+    assert!(a.key(Key::J, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(12)));
-    assert!(a.key(Key::L, Modifiers::NONE));
-    assert_eq!(a.selected, Some(key(13)));
+    assert!(a.key(Key::ArrowRight, Modifiers::NONE) && a.key(Key::L, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(14)));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(key(14)), "the nearest one in the row below");
-    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(key(14)), "nothing below the last");
+    assert_eq!(a.selected, Some(key(14)), "nothing after the last");
+    assert!(a.key(Key::ArrowUp, Modifiers::NONE) && a.key(Key::K, Modifiers::NONE) && a.key(Key::ArrowLeft, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(11)));
+    assert!(a.key(Key::H, Modifiers::NONE));
+    assert!(a.key(Key::ArrowUp, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(10)), "nothing before the first");
+    assert!(a.key(Key::End, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(14)));
     assert!(a.key(Key::Home, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(10)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(key(10))]);
+    assert!(a.view.jumped, "jumping puts the highlight away until a key moves it");
+    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert!(!a.view.jumped && a.view.reveal_selection, "moving shows it, and scrolls to it");
     // Shortcuts with modifiers aren't the pane's.
     assert!(!a.key(Key::J, Modifiers::CTRL));
     assert!(!a.key(Key::Q, Modifiers::NONE));
 }
 
 #[test]
-fn space_opens_and_closes_a_team_and_keys_go_through_its_helpers() {
+fn a_rows_links_are_stops_right_after_it() {
     let mut a = AgentsPane::new();
-    // A team (lead 1, helpers 2 and 3) across the row, with a card under it.
+    let (lead, p1, p2, other) = (key(1), key(5), key(6), key(9));
+    a.targets = vec![row_at(p1, 0), row_at(p2, 1), row_at(lead, 2), link_at(lead, p1, 2), link_at(lead, p2, 2), row_at(other, 3)];
+    a.selected = Some(lead);
+    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!((a.selected, a.link), (Some(lead), Some(p1)));
+    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!((a.selected, a.link), (Some(lead), Some(p2)));
+    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!((a.selected, a.link), (Some(other), None));
+    assert!(a.key(Key::ArrowUp, Modifiers::NONE) && a.key(Key::ArrowUp, Modifiers::NONE));
+    assert_eq!((a.selected, a.link), (Some(lead), Some(p1)));
+    // Enter on a link follows it: the pipeline's row is selected and flashed.
+    assert!(a.key(Key::Enter, Modifiers::NONE));
+    assert_eq!((a.selected, a.link), (Some(p1), None));
+    assert_eq!(a.view.follow, Some(p1));
+    assert!(a.requests.is_empty(), "following a link jumps nowhere");
+    assert!(a.view.reveal_selection && !a.view.jumped);
+    // Space does too; Delete on a link stops nothing.
+    (a.selected, a.link) = (Some(lead), Some(p2));
+    assert!(a.key(Key::Space, Modifiers::NONE));
+    assert_eq!((a.selected, a.link), (Some(p2), None));
+    (a.selected, a.link) = (Some(lead), Some(p2));
+    assert!(a.key(Key::Delete, Modifiers::NONE));
+    assert!(a.requests.is_empty());
+    // Delete on a row asks to stop it.
+    (a.selected, a.link) = (Some(lead), None);
+    assert!(a.key(Key::Delete, Modifiers::NONE));
+    assert_eq!(a.requests, vec![super::Request::Dismiss(lead)]);
+}
+
+#[test]
+fn space_opens_and_closes_a_team_and_keys_go_through_its_members() {
+    let mut a = AgentsPane::new();
+    // A team (lead 1, members 2 and 3) with a row under it.
     a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (key(3), key(1))]);
-    a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(9), at(0.0, 200.0, 300.0, 74.0))];
+    a.targets = vec![row_at(key(1), 0), row_at(key(9), 1)];
     a.selected = Some(key(1));
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.contains(&key(1)), "open");
     assert!(a.requests.is_empty(), "Space on a team opens it rather than jumping");
-    // Drawn open: its rows are targets after it.
-    a.targets = vec![
-        (key(1), at(0.0, 0.0, 620.0, 74.0)),
-        (key(2), at(12.0, 76.0, 596.0, 46.0)),
-        (key(3), at(12.0, 122.0, 596.0, 46.0)),
-        (key(9), at(0.0, 200.0, 300.0, 74.0)),
-    ];
+    // Drawn open: its rows are stops after it.
+    a.targets = vec![row_at(key(1), 0), row_at(key(2), 1), row_at(key(3), 2), row_at(key(9), 3)];
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(2)));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(3)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
-    assert_eq!(a.requests, vec![super::Request::Focus(key(3))], "Enter jumps to the helper");
-    // Closing it from a helper takes the highlight back up to the team.
+    assert_eq!(a.requests, vec![super::Request::Focus(key(3))], "Enter jumps to the member");
+    // Closing it from a member takes the highlight back up to the team's top row.
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.is_empty());
     assert_eq!(a.selected, Some(key(1)));
-    // Space on a card that isn't a team jumps to it, as before.
+    // Space on a row that isn't a team jumps to it.
     a.selected = Some(key(9));
     a.requests.clear();
     assert!(a.key(Key::Space, Modifiers::NONE));
@@ -271,14 +312,14 @@ fn space_on_a_sub_agents_row_opens_its_tab_rather_than_closing_its_team() {
     let s = sub_key(key(1), "a1b2");
     a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (s, key(1))]);
     a.expanded.insert(key(1));
-    a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(2), at(12.0, 76.0, 596.0, 46.0)), (s, at(12.0, 122.0, 596.0, 46.0))];
+    a.targets = vec![row_at(key(1), 0), row_at(key(2), 1), row_at(s, 2)];
     a.selected = Some(s);
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s)], "the app opens (or focuses) its tab");
     assert!(a.expanded.contains(&key(1)), "still open");
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s), super::Request::Focus(s)]);
-    // Space on another helper still closes the team.
+    // Space on another member still closes the team.
     a.selected = Some(key(2));
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.is_empty());
