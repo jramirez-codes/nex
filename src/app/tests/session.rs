@@ -3,7 +3,7 @@
 use egui::Pos2;
 
 use crate::app::App;
-use crate::app::tests::{DESKTOP, TempDir, TestApp};
+use crate::app::tests::{DESKTOP, SETTLE, TempDir, TestApp};
 use crate::pane::Axis;
 use crate::session::{PaneKind, PaneNode, PaneState, Session, TabState};
 
@@ -234,4 +234,141 @@ fn a_running_command_is_saved_and_run_again() {
         t.running_command(crate::agents::local::resume_command).is_none()
     });
     assert_eq!(win.app.snapshot_session().unwrap().tabs[0].root.leaves()[0].command, None);
+}
+
+/// `n` terminal tabs in `dir`, each a three-pane split (leaf, then a split of two), tab `i`
+/// focused on leaf 1; `active` shows.
+fn terminal_tabs(dir: &std::path::Path, n: usize, active: usize) -> Session {
+    let split = |axis, x, y| PaneNode::Split { axis, ratio: 0.5, a: Box::new(x), b: Box::new(y) };
+    let tab = || TabState {
+        root: split(
+            Axis::Horizontal,
+            leaf(PaneKind::Terminal, dir, None),
+            split(Axis::Vertical, leaf(PaneKind::Terminal, dir, None), leaf(PaneKind::Terminal, dir, None)),
+        ),
+        focused: 1,
+        zoomed: false,
+    };
+    Session { tabs: (0..n).map(|_| tab()).collect(), active, explorer: None, explorer_active: false }
+}
+
+/// Whether every pane of terminal tab `i` exists, and whether none does.
+fn tab_built(app: &App, i: usize) -> (bool, bool) {
+    let ids = app.tabs.iter().nth(i).unwrap().root.panes();
+    (ids.iter().all(|&id| app.panes.get(id).is_some()), ids.iter().all(|&id| app.panes.get(id).is_none()))
+}
+
+fn dir_of(name: &str) -> (TempDir, std::path::PathBuf) {
+    let dir = TempDir::new(name);
+    let path = dir.canonicalize().unwrap();
+    (dir, path)
+}
+
+#[test]
+fn only_the_shown_tab_opens_before_the_first_frame() {
+    let (_guard, dir) = dir_of("session-lazy");
+    let mut win = TestApp::restoring(crate::config::Config::default(), Some(terminal_tabs(&dir, 3, 1)), DESKTOP);
+    win.frames(1);
+    assert_eq!(win.app.tabs.len(), 3);
+    assert_eq!(tab_built(&win.app, 1), (true, false), "the shown tab is built");
+    assert_eq!(tab_built(&win.app, 0), (false, true), "the others wait");
+    assert_eq!(tab_built(&win.app, 2), (false, true));
+    win.frames(SETTLE);
+    assert!((0..3).all(|i| tab_built(&win.app, i).0));
+    assert!(win.app.session.pending.is_empty());
+}
+
+#[test]
+fn lazy_restore_keeps_ids_and_layout() {
+    let (_guard, dir) = dir_of("session-ids");
+    // Tab 0 and 1 share the pinned pane (number 0); the shown tab is 1, so it opens it.
+    let pin = || PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: Some(dir.clone()), font_size: None, command: None, sticky: Some(0) });
+    let mut s = terminal_tabs(&dir, 3, 1);
+    for (i, t) in s.tabs.iter_mut().enumerate().take(2) {
+        let root = std::mem::replace(&mut t.root, pin());
+        t.root = PaneNode::Split { axis: Axis::Horizontal, ratio: if i == 0 { 0.3 } else { 0.6 }, a: Box::new(root), b: Box::new(pin()) };
+    }
+    s.explorer = Some(TabState { root: leaf(PaneKind::Explorer, &dir, Some(20.0)), focused: 0, zoomed: false });
+    let mut win = TestApp::restoring(crate::config::Config::default(), Some(s.clone()), DESKTOP);
+    win.frames(SETTLE);
+    // Eagerly: tab 0 leaves 1 2 3, the pin 4... the ids go in order, a tab's own after its leaves.
+    // Tab 0: 1 2 3, pin 4, tab id 5. Tab 1: 6 7 8, pin 4 again, tab id 9. Tab 2: 10 11 12, tab id 13.
+    // Files tab: 14, tab id 15.
+    let panes: Vec<(u64, Vec<u64>, u64)> = win.app.tabs.iter().map(|t| (t.uid, t.root.panes(), t.focused)).collect();
+    assert_eq!(panes, vec![(5, vec![1, 2, 3, 4], 2), (9, vec![6, 7, 8, 4], 7), (13, vec![10, 11, 12], 11)]);
+    let home = win.app.tabs.home().unwrap();
+    assert_eq!((home.uid, home.root.panes(), home.focused), (15, vec![14], 14));
+    assert_eq!(win.app.sticky, vec![4]);
+    assert_eq!(win.app.next_id, 16);
+    assert_eq!(win.app.snapshot_session(), Some(s));
+}
+
+#[test]
+fn showing_a_pending_tab_opens_it_at_once() {
+    let (_guard, dir) = dir_of("session-show");
+    let mut win = TestApp::restoring(crate::config::Config::default(), Some(terminal_tabs(&dir, 3, 1)), DESKTOP);
+    win.frames(1);
+    assert_eq!(tab_built(&win.app, 2), (false, true));
+    win.pass(|app, _| app.tabs.show(2));
+    win.frames(1);
+    assert_eq!(tab_built(&win.app, 2), (true, false), "built before it was drawn");
+    // The two a frame went to the tab before it: it isn't done.
+    assert!(!tab_built(&win.app, 0).0);
+}
+
+#[test]
+fn a_snapshot_during_restore_describes_pending_panes() {
+    let (_guard, dir) = dir_of("session-pending");
+    let s = terminal_tabs(&dir, 3, 1);
+    let mut win = TestApp::restoring(crate::config::Config::default(), Some(s.clone()), DESKTOP);
+    win.frames(1);
+    assert_eq!(tab_built(&win.app, 0), (false, true));
+    assert_eq!(win.app.snapshot_session(), Some(s));
+}
+
+#[test]
+fn autosave_skips_work_while_nothing_changed() {
+    let mut win = restored(one_shell(&std::env::temp_dir()));
+    win.app.session.save_session = true;
+    win.app.session.dirty = false;
+    let before = win.app.session.snapshots.get();
+    win.app.autosave_session();
+    assert_eq!(win.app.session.snapshots.get(), before);
+    assert!(!win.app.session.autosave.running());
+    win.app.session.save_session = false;
+}
+
+/// How long `autosave_session` holds the UI thread, as it was and as it is: run with
+/// `cargo test -p nex --lib autosave_ui_thread -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures; prints the numbers"]
+fn autosave_ui_thread_time() {
+    let dir = TempDir::new("session-measure");
+    let mut win = TestApp::with_tabs(crate::config::Config::default(), DESKTOP, 8);
+    let file = dir.join("session.json");
+    let runs = 20;
+    let mut inline = std::time::Duration::ZERO;
+    let mut handed_off = std::time::Duration::ZERO;
+    for _ in 0..runs {
+        // Before: snapshot, two serializations and an fsynced write, all inline.
+        let t = std::time::Instant::now();
+        let s = win.app.snapshot_session().unwrap();
+        let _ = s.to_json();
+        let json = s.to_json();
+        let mut f = std::fs::File::create(&file).unwrap();
+        std::io::Write::write_all(&mut f, json.as_bytes()).unwrap();
+        f.sync_all().unwrap();
+        inline += t.elapsed();
+        // After: the snapshot and starting the job.
+        win.app.session.save_session = true;
+        win.app.session.dirty = true;
+        let t = std::time::Instant::now();
+        win.app.autosave_with(|_, _| Ok(false));
+        handed_off += t.elapsed();
+        win.app.session.save_session = false;
+        while win.app.session.autosave.running() {
+            win.frames(1);
+        }
+    }
+    println!("autosave on the UI thread, {} terminal tabs: before {:?}, after {:?}", win.app.tabs.len(), inline / runs, handed_off / runs);
 }
