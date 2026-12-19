@@ -387,7 +387,9 @@ impl AgentsPane {
             animate: animations(&ctx),
         };
         let painter = &painter.with_clip_rect(f.clip);
-        let body = Rect::from_min_max(rect.min + Vec2::new(0.0, 6.0), rect.max);
+        // The list starts right under the pane's bar: the first section header's own room
+        // above its title is the gap, as between sections.
+        let body = rect;
         // The notices float over the list: the content starts below them.
         let notices = self.view.notices.update(f.time, notes, f.animate);
         let notes = notes_layout(&f, painter, body, &notices);

@@ -748,7 +748,9 @@ pub(super) fn notes_layout(f: &Frame, p: &Painter, area: Rect, notices: &[(&Noti
         y += (laid.height + GAP) * presence;
         items.push((n.clone(), laid, r, presence));
     }
-    let inset = if items.is_empty() { 0.0 } else { y - area.top() };
+    // Not the gap after the last one: the first section header's own room above its title
+    // is the gap down to the list.
+    let inset = if items.is_empty() { 0.0 } else { (y - area.top() - GAP).max(0.0) };
     NotesLaid { items, inset, style }
 }
 
