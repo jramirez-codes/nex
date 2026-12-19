@@ -1,9 +1,11 @@
 //! Switching tabs: noticing the switch, keeping what the old tab looked like, and handing
 //! both to the transition the `tab-animation` config key picks (see `transition/`, beside this file).
 //!
-//! Every frame keeps a copy of what the panes painted (meshes and galleys are shared, so
-//! this is cheap). When the shown tab changes, that copy is the old sheet; the transition
-//! paints it before the new tab's panes and restyles the new tab's shapes after them.
+//! While a switch could start (animations on and a style other than `none`), every frame
+//! keeps a copy of what the panes painted (meshes and galleys are shared, so this is cheap).
+//! When the shown tab changes, that copy is the old sheet; the transition paints it before
+//! the new tab's panes and restyles the new tab's shapes after them. Otherwise nothing is
+//! copied: the frame that turns animations or a style on is the first to be kept.
 
 use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
@@ -34,6 +36,9 @@ pub(in crate::app) struct TabSwitch {
     shown: Option<(u64, isize)>,
     /// What its panes painted, before any restyling.
     last: Vec<ClippedShape>,
+    /// A switch to the tab `begin` was last given could start: animations are on and its
+    /// style is not `none`. When it is false (and nothing runs) `end` copies nothing.
+    can_switch: bool,
     running: Option<Box<dyn Transition>>,
 }
 
@@ -45,6 +50,7 @@ impl TabSwitch {
         let ctx = ui.ctx();
         let now = ctx.input(|i| i.time);
         let previous = self.shown.replace((tab.uid, tab.pos));
+        self.can_switch = glide::animations(ctx) && tab.style != TabAnimation::None;
         if !glide::animations(ctx) {
             self.running = None;
         } else if let Some((_, pos)) = previous.filter(|&(uid, _)| uid != tab.uid) {
@@ -74,7 +80,10 @@ impl TabSwitch {
             let list = g.entry(ui.layer_id());
             let end = list.next_idx().0;
             self.last.clear();
-            self.last.extend(list.all_entries().skip(start.0).cloned());
+            // Nothing to keep when no switch can start: the next one would paint no old sheet.
+            if self.can_switch || self.running.is_some() {
+                self.last.extend(list.all_entries().skip(start.0).cloned());
+            }
             if let Some(r) = &self.running {
                 r.style_new(list, start.0..end, tess.as_mut(), now);
             }
@@ -184,5 +193,35 @@ mod tests {
         let shapes = frame(&ctx, &mut s, 1, 0, TabAnimation::Ink);
         assert!(s.running.is_none());
         assert!(matches!(shapes[0].shape, Shape::Rect(_)));
+    }
+
+    #[test]
+    fn nothing_is_copied_when_no_switch_can_start() {
+        let ctx = egui::Context::default();
+        let mut s = TabSwitch::default();
+        frame(&ctx, &mut s, 1, 0, TabAnimation::None);
+        assert!(s.last.is_empty());
+
+        glide::set_animations(&ctx, false);
+        frame(&ctx, &mut s, 1, 0, TabAnimation::Ink);
+        assert!(s.last.is_empty());
+
+        glide::set_animations(&ctx, true);
+        frame(&ctx, &mut s, 1, 0, TabAnimation::Ink);
+        assert!(matches!(s.last[1].shape, Shape::Rect(_)));
+    }
+
+    #[test]
+    fn a_switch_after_turning_animations_on_still_animates() {
+        let ctx = egui::Context::default();
+        let mut s = TabSwitch::default();
+        frame(&ctx, &mut s, 1, 0, TabAnimation::None);
+        frame(&ctx, &mut s, 1, 0, TabAnimation::Ink);
+        let kept = s.last.len();
+        assert!(kept > 0);
+        frame(&ctx, &mut s, 2, 1, TabAnimation::Ink);
+        assert!(s.running.is_some());
+        // The old sheet was the previous frame's shapes, taken by the transition.
+        assert!(s.last.len() <= kept + 1);
     }
 }

@@ -69,7 +69,6 @@ pub(in crate::app) struct FrameLayout {
     /// Cell metrics for every font size in use this frame, keyed by `f32::to_bits`.
     pub(in crate::app) metrics: HashMap<u32, CellMetrics>,
     /// What `metrics` was last built from: it is rebuilt only when this changes.
-    #[allow(dead_code)] // Read by `update_metrics` (part 3), which removes this line.
     pub(in crate::app) metrics_key: Option<MetricsKey>,
     /// Terminal (content) rects from the current frame, used for mouse hit-testing.
     pub(in crate::app) term_rects: Vec<(PaneId, Rect)>,
