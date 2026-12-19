@@ -12,6 +12,7 @@ pub const fn white_alpha(a: u8) -> Color32 {
 }
 
 /// Highlights, selections and primary buttons.
+/// The default highlight color; the config's `accent` replaces it ([`Theme::accent`]).
 pub const ACCENT: Color32 = Color32::from_rgb(0x6c, 0xa8, 0xff);
 /// Error text (failed operations, searches with no match).
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x77, 0x7a);
@@ -46,6 +47,8 @@ pub struct Theme {
     /// The palette's magenta and cyan, softened the same way (the diff's syntax colors).
     pub magenta: Color32,
     pub cyan: Color32,
+    /// The highlight color (`accent` in the config; [`ACCENT`] by default).
+    pub accent: Color32,
 }
 
 impl Theme {
@@ -64,6 +67,7 @@ impl Theme {
             blue: soften(cfg.palette[4]),
             magenta: soften(cfg.palette[5]),
             cyan: soften(cfg.palette[6]),
+            accent: cfg.accent,
         }
     }
 

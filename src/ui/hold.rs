@@ -11,6 +11,15 @@ use egui::Response;
 // (`app/input/press.rs` keeps every press timing).
 use crate::app::press::HOLD;
 
+/// Whether a finger or the mouse's primary button has been held still on `r` for [`HOLD`]
+/// or longer (as [`held_still`], a mouse too).
+pub fn pressed_and_held(r: &Response) -> bool {
+    r.is_pointer_button_down_on()
+        && r.ctx.input(|i| {
+            i.pointer.primary_down() && i.pointer.could_any_button_be_click() && i.pointer.press_start_time().is_some_and(|t| i.time - t >= HOLD)
+        })
+}
+
 /// Whether a finger has been held still on `r` for [`HOLD`] or longer. True on every frame
 /// from then until egui stops counting it as a possible click (it moved, or egui's own long
 /// press took over); callers start their hold on the first.

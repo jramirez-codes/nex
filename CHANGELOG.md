@@ -6,6 +6,15 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `accent` in the config sets the highlight color (`accent = #6ca8ff`, the default): the
+  Agents pane's selection glass, Viewing and Tab N, and the accented chrome elsewhere (the
+  explorer's selection and buttons, the Changes list, dialogs). It applies on reload; a value
+  that isn't a color warns and keeps the default.
+- Agents pane: pressing and holding a card with the mouse reveals its cut-off lines, as a
+  finger's hold and a right click do.
+
 ### Changed
 
 - The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
@@ -27,7 +36,9 @@ All notable changes to nex are documented here. The format follows
   Agents tab too. A pipeline's card shows its run as one segmented bar, a
   segment per stage grouped under its steps (`Plan ✓  Build 1 of 3 in  Merge`). Teams open
   with Space or the chevron. The header counts what needs you, what's working and what's in
-  review. The status pills, capsule strip and `Build-01` tags are gone.
+  review. The status pills, capsule strip and `Build-01` tags are gone. However narrow the
+  pane, every line (a title, a task, a meta line, a member's or a pipeline's) shows, cut
+  short with an ellipsis, and a hold scrolls each of them into view.
 
 ## [0.19.1] - 2026-12-17
 

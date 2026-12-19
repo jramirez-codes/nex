@@ -20,7 +20,7 @@ use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::render::FONT_REGULAR;
 use crate::ui::glide::Lerp;
 use crate::ui::notice::{self, Notice};
-use crate::ui::theme::{ACCENT, Theme, white_alpha};
+use crate::ui::theme::{Theme, white_alpha};
 use crate::ui::{icons, paint};
 
 /// The Nerd Font's git-branch icon, before a worktree's name (as the Changes pane's branch).
@@ -109,11 +109,12 @@ pub(super) const GLASS_PRESSED: f32 = 1.15;
 pub(super) const GLASS_FAINT: f32 = 0.4;
 
 /// The glass that marks a card or row, `strength` strong ([`GLASS_FULL`] and the like):
-/// light glass tinted the accent, a bright rim and what's behind it bent at its edge.
-pub(super) fn glass_material(strength: f32) -> Material {
+/// light glass tinted `accent` ([`Theme::accent`]), a bright rim and what's behind it bent
+/// at its edge.
+pub(super) fn glass_material(accent: Color32, strength: f32) -> Material {
     let s = strength.clamp(0.0, 1.5);
     Material {
-        tint: ACCENT.gamma_multiply(0.30 * s),
+        tint: accent.gamma_multiply(0.30 * s),
         body: 0.05,
         glow: 0.12 * s.min(1.0),
         highlight: 0.22 * s.min(1.0),
@@ -128,20 +129,20 @@ pub(super) fn glass_material(strength: f32) -> Material {
 /// The glass at `r` (`radius` round), `strength` strong: a piece of accent-tinted Liquid
 /// Glass over its card or row, its content painted on it after; where glass can't draw, a
 /// translucent accent fill as strong, with no border.
-pub(super) fn glass(p: &Painter, r: Rect, radius: f32, strength: f32) {
+pub(super) fn glass(p: &Painter, r: Rect, radius: f32, strength: f32, accent: Color32) {
     if strength <= 0.01 {
         return;
     }
     if egui_glass::is_active(p.ctx()) {
-        egui_glass::paint(p, r, radius, &glass_material(strength));
+        egui_glass::paint(p, r, radius, &glass_material(accent, strength));
     } else {
-        p.rect_filled(r, radius, glass_fill(strength));
+        p.rect_filled(r, radius, glass_fill(accent, strength));
     }
 }
 
-/// The glass's flat fill (where glass can't draw), `strength` strong.
-pub(super) fn glass_fill(strength: f32) -> Color32 {
-    ACCENT.gamma_multiply((0.24 * strength).min(0.36))
+/// The glass's flat fill (where glass can't draw), `accent` tinted, `strength` strong.
+pub(super) fn glass_fill(accent: Color32, strength: f32) -> Color32 {
+    accent.gamma_multiply((0.24 * strength).min(0.36))
 }
 
 /// The Viewing pill's height, and its icon's size.
@@ -292,7 +293,22 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
         RowKind::Pipeline => {
             let mut l1 = vec![name()];
             let wt = push_meta(f, row, &mut l1, 12.0, 6.0);
-            let rects = draw(&l1, 0, room1);
+            let width = |pieces: &[Piece]| -> f32 {
+                pieces.iter().map(|q| q.lead + p.layout_no_wrap(q.text.clone(), q.font.clone(), q.color).size().x).sum()
+            };
+            let rects = if look.held.is_none() && l1.len() > 1 && width(&l1) > room1 {
+                // Too narrow for it all: the name gives up room (to half the line) so what
+                // follows it shows too, each cut short.
+                let meta = l1.split_off(1);
+                let name_room = width(&l1).min(room1 * 0.5);
+                let (_, mut rects) = line(f, p, at(0), &l1, name_room, None);
+                let x = at(0).x + rects.first().map_or(0.0, |r| r.width());
+                let (_, more) = line(f, p, Pos2::new(x, at(0).y), &meta, (room1 - (x - at(0).x)).max(0.0), None);
+                rects.extend(more);
+                rects
+            } else {
+                draw(&l1, 0, room1)
+            };
             if let Some(t) = task(0.0) {
                 draw(&[t], 1, room);
             }
@@ -334,10 +350,18 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
             hits.worktree = worktree_hit(wt, &rects);
         }
         RowKind::Sub => {
+            // Narrow: its name, its task, its meta line, each cut short, none left out.
             draw(&[name()], 0, room1);
-            if let Some(t) = task(0.0) {
+            let at_meta = if let Some(t) = task(0.0) {
                 draw(&[t], 1, room);
-            }
+                2
+            } else {
+                1
+            };
+            let mut l3 = Vec::new();
+            let wt = push_meta(f, row, &mut l3, m.font3, 0.0);
+            let rects = draw(&l3, at_meta, room);
+            hits.worktree = worktree_hit(wt, &rects);
         }
     }
     hits.shifted = shifted;
@@ -381,7 +405,7 @@ fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
         (RowKind::Agent, false) => [19.0, 37.0, 55.0],
         (RowKind::Agent, true) => [21.0, 41.0, 61.0],
         (RowKind::Sub, false) => [15.0, 32.5, 0.0],
-        (RowKind::Sub, true) => [18.0, 37.0, 0.0],
+        (RowKind::Sub, true) => [18.0, 37.0, 55.0],
     }
 }
 
@@ -495,7 +519,7 @@ fn push_meta(f: &Frame, row: &Row, out: &mut Vec<Piece>, size: f32, lead: f32) -
                 out.push(Piece::new(format!("{BRANCH_GLYPH} {short}"), mono, c.text_dim, lead));
             }
             Meta::Tab(t) => {
-                let color = if f.viewing.of(&row.agent).is_some() { ACCENT } else { c.text_dim };
+                let color = if f.viewing.of(&row.agent).is_some() { c.accent } else { c.text_dim };
                 out.push(Piece::new(format!("Tab {}", t + 1), font.clone(), color, lead));
             }
         }

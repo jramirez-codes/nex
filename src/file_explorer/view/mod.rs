@@ -16,7 +16,7 @@ use egui::{Align2, Color32, DragAndDrop, FontId, Id, Painter, PointerButton, Pos
 use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
 use crate::ui::file_icons::paint_glyph;
-use crate::ui::theme::{ACCENT, ERROR, Theme};
+use crate::ui::theme::{ERROR, Theme};
 use crate::ui::widgets::scrollbar_held;
 
 use crate::config::View;
@@ -126,8 +126,8 @@ impl FileExplorer {
         let os_target = os_hover.then(|| f.input.pos.and_then(|p| self.folder_at(p, &[])).unwrap_or_else(|| self.dir.clone()));
         let drop_target = self.handle_drop(f, list, bar_drop).or(os_target);
         if drop_target.as_ref() == Some(&self.dir) {
-            f.painter.rect_filled(list, 8, ACCENT.gamma_multiply(0.06));
-            f.painter.rect_stroke(list.shrink(1.0), 8, Stroke::new(1.5_f32, ACCENT.gamma_multiply(0.7)), StrokeKind::Inside);
+            f.painter.rect_filled(list, 8, f.c.accent.gamma_multiply(0.06));
+            f.painter.rect_stroke(list.shrink(1.0), 8, Stroke::new(1.5_f32, f.c.accent.gamma_multiply(0.7)), StrokeKind::Inside);
         }
 
         self.paint_items(f, &layout, list, drop_target.as_ref(), clip);
@@ -272,7 +272,7 @@ impl FileExplorer {
         painter.rect_stroke(
             r,
             h / 2.0,
-            Stroke::new(1.0_f32, if find.missed { ERROR.gamma_multiply(0.6) } else { ACCENT.gamma_multiply(0.7) }),
+            Stroke::new(1.0_f32, if find.missed { ERROR.gamma_multiply(0.6) } else { f.c.accent.gamma_multiply(0.7) }),
             StrokeKind::Inside,
         );
         paint_glyph(painter, Pos2::new(r.left() + h * 0.55, r.center().y), h * 0.5, FIND_GLYPH, c.text_dim);

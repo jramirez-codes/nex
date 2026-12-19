@@ -276,12 +276,12 @@ fn a_cards_border_is_never_the_accent_and_the_glass_is_tinted_by_strength() {
     for (c, _) in [plain, hovered] {
         assert!(c.r() == c.g() && c.g() == c.b(), "white, not the accent: {c:?}");
     }
-    let tint = |s: f32| glass_material(s).tint;
+    let tint = |s: f32| glass_material(ACCENT, s).tint;
     assert!(tint(GLASS_FULL).a() > 0 && tint(GLASS_FULL).b() > tint(GLASS_FULL).r());
     assert!(tint(GLASS_FAINT).a() < tint(GLASS_FULL).a() && tint(GLASS_FULL).a() < tint(GLASS_PRESSED).a());
-    let fill = glass_fill(GLASS_FULL);
+    let fill = glass_fill(ACCENT, GLASS_FULL);
     assert!(fill.a() > 0 && fill.a() < 255 && fill.b() > fill.r(), "{fill:?}");
-    assert!(glass_fill(GLASS_FAINT).a() < fill.a());
+    assert!(glass_fill(ACCENT, GLASS_FAINT).a() < fill.a());
 }
 
 /// Every agent's avatar is a rounded square, as on main (a pipeline's as ever), corners a

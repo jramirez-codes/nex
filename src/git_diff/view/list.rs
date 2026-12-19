@@ -9,7 +9,7 @@ use crate::git_diff::view::{Frame, LIST_PAD, ROW_H, SECTION_H, SIDE, change_colo
 use crate::git_diff::{Column, Filter, GitDiff, Sel};
 use crate::ui::file_icons::{file_glyph, paint_glyph};
 use crate::ui::paint;
-use crate::ui::theme::{ACCENT, Theme, white_alpha};
+use crate::ui::theme::{Theme, white_alpha};
 use crate::ui::widgets::PaneFrame;
 
 impl GitDiff {
@@ -54,7 +54,7 @@ impl GitDiff {
         if let Some(sy) = sel_y {
             let gy = self.view.sel.value(ctx, sy);
             let r = Rect::from_min_size(Pos2::new(area.left() + 6.0, top + gy + 1.0), Vec2::new(area.width() - 12.0, ROW_H - 2.0));
-            let fill = if active { ACCENT.gamma_multiply(0.85) } else { white_alpha(22) };
+            let fill = if active { f.theme.accent.gamma_multiply(0.85) } else { white_alpha(22) };
             clip.rect_filled(r, 6, fill);
         }
 

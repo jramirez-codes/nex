@@ -10,7 +10,7 @@ use crate::file_explorer::FileExplorer;
 use crate::file_explorer::input::Command;
 use crate::file_explorer::view::Frame;
 use crate::platform::SHORTCUTS;
-use crate::ui::theme::{ACCENT, HAIRLINE, white_alpha};
+use crate::ui::theme::{HAIRLINE, white_alpha};
 use crate::ui::widgets::{IconButton, Segmented};
 use crate::ui::{icons, paint};
 
@@ -126,7 +126,7 @@ impl FileExplorer {
             .icon_rect(icon_rect(sel_r))
             .tooltip("Select items")
             .active(selecting)
-            .show(ui, painter, |p, r, col| icons::icon_check(p, r.shrink(1.0), if selecting { ACCENT } else { col }, selecting))
+            .show(ui, painter, |p, r, col| icons::icon_check(p, r.shrink(1.0), if selecting { f.c.accent } else { col }, selecting))
         {
             f.commands.push(if selecting { Command::ClearSelection } else { Command::SelectMode });
         }
@@ -182,8 +182,8 @@ impl FileExplorer {
             let resp = ui.interact(r, Id::new(("files-crumb", pane, i)), Sense::click());
             let dropping = !current && f.drag.is_some() && f.input.pos.is_some_and(|p| r.contains(p));
             if dropping {
-                painter.rect_filled(r, 6, ACCENT.gamma_multiply(0.22));
-                painter.rect_stroke(r, 6, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+                painter.rect_filled(r, 6, f.c.accent.gamma_multiply(0.22));
+                painter.rect_stroke(r, 6, Stroke::new(1.5_f32, f.c.accent), StrokeKind::Inside);
                 drop_target = Some(path.clone());
             } else if resp.hovered() && !current {
                 painter.rect_filled(r, 6, white_alpha(16));

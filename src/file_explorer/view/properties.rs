@@ -12,7 +12,7 @@ use egui::{Color32, Id, Key, RichText, Sense, Vec2};
 
 use crate::pane::PaneId;
 use crate::ui::sheet;
-use crate::ui::theme::{ACCENT, Theme};
+use crate::ui::theme::Theme;
 use crate::uri::tilde;
 
 use crate::file_explorer::fs::backend::FsBackend;
@@ -328,14 +328,14 @@ impl FileExplorer {
             let row = Vec2::new(ui.available_width(), s.button);
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if changed {
-                    confirm |= ui.add(button("Rename", ACCENT, Color32::WHITE)).clicked();
+                    confirm |= ui.add(button("Rename", c.accent, Color32::WHITE)).clicked();
                     ui.add_space(6.0);
                     cancel |= ui.add(button("Cancel", Color32::from_white_alpha(18), c.text_bright)).clicked();
                 } else {
                     cancel |= ui.add(button("Close", Color32::from_white_alpha(18), c.text_bright)).clicked();
                     if download.is_some() {
                         ui.add_space(6.0);
-                        download_clicked = ui.add(button("Download", ACCENT, Color32::WHITE)).clicked();
+                        download_clicked = ui.add(button("Download", c.accent, Color32::WHITE)).clicked();
                     }
                 }
             });

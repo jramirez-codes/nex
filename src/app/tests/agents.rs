@@ -720,3 +720,38 @@ fn a_nex_host_child_of_an_agent_on_an_ssh_host_has_it_as_its_parent() {
         assert!(agents.iter().any(|a| a.pane == parent && a.team.parent.is_none()), "its parent is listed, at the top");
     }
 }
+
+/// The highlight takes the config's `accent`, and a reloaded config (a new `accent`) recolors
+/// the Agents pane's selection glass in the next frame.
+#[test]
+fn a_reloaded_accent_tints_the_agents_panes_glass() {
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    h.app.pending.push(Action::ToggleAgents);
+    h.frames(1);
+    h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+    let agent = Probe { pane: remote_key("nex-test.invalid", "3fa91c0e"), reported: Some(Status::Idle), ..probe(0, None, AgentKind::CLAUDE, "") };
+    h.app.agents.tracker.update(vec![agent], Instant::now());
+    h.frames(3);
+    // Fills in the accent's hue: pure red has no green or blue.
+    let red_fills = |out: &egui::FullOutput| {
+        fn walk(s: &egui::Shape, n: &mut usize) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, n)),
+                egui::Shape::Rect(r) if r.fill.a() > 0 && r.fill.r() > 0 && r.fill.g() == 0 && r.fill.b() == 0 => *n += 1,
+                _ => {}
+            }
+        }
+        let mut n = 0;
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut n));
+        n
+    };
+    let before = h.frame(vec![]);
+    assert_eq!(red_fills(&before), 0, "the default accent isn't red");
+    // What `reload_config` does: the newly read config replaces the old.
+    let cfg = Config::parse("accent = #ff0000\n", "config");
+    assert!(cfg.warnings.is_empty());
+    h.app.cfg = cfg;
+    let after = h.frame(vec![]);
+    assert!(red_fills(&after) > 0, "the selection's glass is tinted the new accent");
+}

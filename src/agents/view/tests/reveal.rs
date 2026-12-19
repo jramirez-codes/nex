@@ -158,3 +158,105 @@ fn a_right_click_reveals_a_member_rows_cut_off_task_until_the_next_press() {
     click(&ctx, &mut pane, &agents, &mut time, at);
     assert_eq!(pane.requests, vec![crate::agents::Request::Focus(key(2))]);
 }
+
+/// [`frame`] at `width`, with `events`, returning what it drew.
+fn shapes_of(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    *time += 0.05;
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))),
+        time: Some(*time),
+        events,
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            let rect = ui.max_rect();
+            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes: &[], viewing: &Viewing::default() });
+        });
+    })
+    .shapes
+}
+
+/// Where the text starting with `start` is drawn, and how wide (all of it, cut off or not).
+fn text_at(shapes: &[egui::epaint::ClippedShape], start: &str) -> Option<(f32, f32, String)> {
+    fn walk(s: &egui::Shape, start: &str, out: &mut Option<(f32, f32, String)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, start, out)),
+            egui::Shape::Text(t) if t.galley.text().starts_with(start) => {
+                *out = Some((t.pos.x, t.galley.size().x, t.galley.text().to_string()));
+            }
+            _ => {}
+        }
+    }
+    let mut out = None;
+    shapes.iter().for_each(|s| walk(&s.shape, start, &mut out));
+    out
+}
+
+/// Holding a card with the mouse (or a finger) scrolls every cut-off line, not just its
+/// title: its task on line 2, a member's meta line, a pipeline's task. Each returns to its
+/// ellipsis when let go, and the hold opens nothing.
+#[test]
+fn holding_a_card_scrolls_its_cut_off_task_meta_and_a_pipelines_lines_and_release_restores_them() {
+    const TASK: &str = "Rework how the tracker reconciles remote panes with the transcripts they follow";
+    const FOLDER: &str = "a-very-long-worktree-folder-name-for-the-reviewer-of-the-tracker-rework";
+    const EVENT: &str = "build-2 is reworking how the tracker reconciles remote panes with transcripts";
+    let mut lead = agent(1, None);
+    lead.session = Some("tracker".into());
+    lead.task = Some(TASK.into());
+    let mut member = helper(2, "reviewer", None, 2);
+    member.cwd = Some(std::path::PathBuf::from(format!("/home/u/code/{FOLDER}")));
+    let mut run = pipeline(3, Status::Working);
+    run.task = Some(nex_host::proto::pipeline_title("2 building", EVENT));
+    let agents = Agents::new(vec![lead, member, run]);
+    let width = 360.0;
+    for (n, text, touch_it) in [(1, TASK, false), (2, FOLDER, true), (3, EVENT, false)] {
+        let ctx = reveal_ctx();
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        pane.toggle_team(key(1));
+        for _ in 0..4 {
+            shapes_of(&ctx, &mut pane, &agents, &mut time, width, vec![]);
+        }
+        let at = super::frame::on_row(&pane, n);
+        let rest =
+            text_at(&shapes_of(&ctx, &mut pane, &agents, &mut time, width, vec![]), &text[..12]).unwrap_or_else(|| panic!("a{n}: {text:?} drawn"));
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        // A finger comes as egui-winit sends it: a touch with the pointer.
+        let finger = |phase: egui::TouchPhase| {
+            let mut ev = vec![egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos: at, force: None }];
+            match phase {
+                egui::TouchPhase::Start => ev.extend([egui::Event::PointerMoved(at), press(true)]),
+                egui::TouchPhase::Move => ev.push(egui::Event::PointerMoved(at)),
+                _ => ev.extend([press(false), egui::Event::PointerGone]),
+            }
+            ev
+        };
+        let down = if touch_it { finger(egui::TouchPhase::Start) } else { vec![egui::Event::PointerMoved(at), press(true)] };
+        let held = if touch_it { finger(egui::TouchPhase::Move) } else { vec![] };
+        shapes_of(&ctx, &mut pane, &agents, &mut time, width, down);
+        // Held: the line slides left, drawn whole, over time.
+        let mut least = rest.0;
+        for _ in 0..60 {
+            let shapes = shapes_of(&ctx, &mut pane, &agents, &mut time, width, held.clone());
+            if let Some((x, _, _)) = text_at(&shapes, &text[..12]) {
+                least = least.min(x);
+            }
+        }
+        assert!(pane.view.reveal.is_some_and(|r| r.held == Held::Row(key(n))), "a{n}: held");
+        assert!(least < rest.0 - 20.0, "a{n}: {text:?} scrolls while held: from {} to {least}", rest.0);
+        let up = if touch_it { finger(egui::TouchPhase::End) } else { vec![press(false)] };
+        shapes_of(&ctx, &mut pane, &agents, &mut time, width, up);
+        let after = text_at(&shapes_of(&ctx, &mut pane, &agents, &mut time, width, vec![]), &text[..12]).expect("drawn");
+        assert_eq!(pane.view.reveal, None, "a{n}: let go");
+        assert_eq!((after.0, after.2.ends_with('\u{2026}') || after.1 <= rest.1 + 0.5), (rest.0, true), "a{n}: back to its ellipsis");
+        assert!(pane.requests.is_empty(), "a{n}: the hold opened nothing: {:?}", pane.requests);
+    }
+}

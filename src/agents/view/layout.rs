@@ -106,7 +106,7 @@ impl Metrics {
         pipeline_h: 92.0,
         agent_h: 82.0,
         agent_short_h: 64.0,
-        sub_h: 54.0,
+        sub_h: 72.0,
         section_h: 42.0,
         font1: 15.0,
         font2: 14.0,

@@ -116,12 +116,12 @@ fn paint_ghost(p: &Painter, origin: Pos2, g: &Ghost, c: &Theme, copy: bool) {
         let galley = p.layout_no_wrap(text, paint::bold(rad * 1.15), Color32::WHITE);
         let w = (galley.size().x + rad).max(rad * 2.0);
         let badge = Rect::from_center_size(r.right_top(), Vec2::new(w, rad * 2.0));
-        p.rect_filled(badge, rad, ACCENT);
+        p.rect_filled(badge, rad, c.accent);
         p.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
     }
     if copy {
         let at = r.right_bottom();
-        p.circle_filled(at, rad, ACCENT);
+        p.circle_filled(at, rad, c.accent);
         icons::icon_plus(p, Rect::from_center_size(at, Vec2::splat(rad * 1.5)), Color32::WHITE);
     }
 }
@@ -144,7 +144,7 @@ pub(in crate::file_explorer) struct ItemState {
 /// prints unknown files' extensions; symlinks get a small link badge either way.
 pub(in crate::file_explorer) fn paint_icon(p: &Painter, r: Rect, e: &Entry, fade: f32, c: &Theme, large: bool, in_home: bool) {
     if e.is_dir {
-        icons::icon_folder(p, r, ACCENT.gamma_multiply(fade));
+        icons::icon_folder(p, r, c.accent.gamma_multiply(fade));
         if let Some(mark) = file_icons::folder_mark(&e.name, in_home).filter(|_| r.height() >= 20.0) {
             let body = Pos2::new(r.center().x, r.top() + r.height() * 0.6);
             file_icons::paint_glyph(p, body, r.height() * 0.42, mark, Color32::from_black_alpha(150).gamma_multiply(fade));
@@ -225,7 +225,7 @@ pub(in crate::file_explorer) fn paint_row(p: &Painter, row: Rect, e: &Entry, st:
     item_background(p, row.shrink2(Vec2::new(0.0, 1.0)), st);
     if st.selecting {
         let r = Rect::from_center_size(Pos2::new(row.left() + 16.0 * k, row.center().y), Vec2::splat(16.0 * k));
-        icons::icon_check(p, r, if st.marked { ACCENT } else { c.text_dim }, st.marked);
+        icons::icon_check(p, r, if st.marked { c.accent } else { c.text_dim }, st.marked);
     }
     let fade = if st.dimmed { 0.45 } else { 1.0 };
     let glyph = row_icon_rect(row, s, st.selecting);
@@ -257,7 +257,7 @@ pub(in crate::file_explorer) fn paint_tile(p: &Painter, cell: Rect, e: &Entry, s
     paint_icon(p, tile_icon_rect(cell, s, e.is_dir), e, fade, c, true, st.in_home);
     if st.selecting {
         let r = Rect::from_center_size(tile.left_top() + Vec2::splat(13.0 * k), Vec2::splat(16.0 * k));
-        icons::icon_check(p, r, if st.marked { ACCENT } else { c.text_dim }, st.marked);
+        icons::icon_check(p, r, if st.marked { c.accent } else { c.text_dim }, st.marked);
     }
     // Name, centered under the icon (faded at the edge when too long).
     if st.hide_name {

@@ -531,7 +531,7 @@ impl AgentsPane {
             let (seen, primary, _) = marks.get(&key).copied().unwrap_or_default();
             if glide_key != Some(key) && seen > 0.01 {
                 let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary);
-                paint::glass(&p, r, paint::CARD_RADIUS as f32, strength);
+                paint::glass(&p, r, paint::CARD_RADIUS as f32, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, r, strength * opacity));
             }
         }
@@ -540,7 +540,7 @@ impl AgentsPane {
         if let Some(r) = self.glide_glass(target.map(|(k, r, radius)| (k, r.translate(-origin), radius)), now, f.animate) {
             let strength = if self.view.pressed.is_some() { paint::GLASS_PRESSED } else { paint::GLASS_FULL };
             let at = r.0.translate(origin);
-            paint::glass(&bp, at, r.1, strength);
+            paint::glass(&bp, at, r.1, strength, f.theme.accent);
             if let Some(k) = glide_key {
                 self.view.drawn_glass.push((k, at, strength));
             }
@@ -591,7 +591,7 @@ impl AgentsPane {
             if row.parent.is_some() && glide_key != Some(key) && seen > 0.01 {
                 let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary);
                 let at = paint::member_rect(rect);
-                paint::glass(&rp, at, paint::MEMBER_RADIUS as f32, strength);
+                paint::glass(&rp, at, paint::MEMBER_RADIUS as f32, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
             }
             let look = RowLook {
@@ -710,10 +710,10 @@ impl AgentsPane {
     /// how long it has been held at `now`, while it is. `hovered`: the pointer is on it.
     fn hold(&mut self, hit: Option<&egui::Response>, hovered: bool, held: Held, now: f64) -> Option<f64> {
         if let Some(h) = hit {
-            // A finger's hold starts once: `held_still` lasts many frames, and egui's own long
-            // press (which it also counts as a right click) comes later. A right click starts
-            // over.
-            if crate::ui::hold::held_still(h) || h.long_touched() {
+            // A finger's or the mouse's hold starts once: `pressed_and_held` lasts many frames,
+            // and egui's own long press (which it also counts as a right click) comes later.
+            // Either lasts until it lets go. A right click starts over.
+            if crate::ui::hold::pressed_and_held(h) || h.long_touched() {
                 if self.view.reveal.is_none_or(|r| r.held != held || !r.touch) {
                     self.view.reveal = Some(Reveal::new(held, now, true));
                 }

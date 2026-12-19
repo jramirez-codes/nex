@@ -763,7 +763,11 @@ fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
     fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::glass_fill(crate::agents::view::paint::GLASS_FULL) => out.push(r.rect),
+            egui::Shape::Rect(r)
+                if r.fill == crate::agents::view::paint::glass_fill(crate::ui::theme::ACCENT, crate::agents::view::paint::GLASS_FULL) =>
+            {
+                out.push(r.rect)
+            }
             _ => {}
         }
     }
@@ -1131,5 +1135,67 @@ fn helpers_hang_off_the_agent_and_stages_off_the_run_but_the_run_has_no_connecto
         // And it's drawn.
         let on_screen = arm.translate(off).expand(1.5);
         assert!(inked.iter().any(|r| r.intersects(on_screen)), "a{child}: drawn at {on_screen:?}");
+    }
+}
+
+/// The texts drawn in `shapes`, with the rect each takes on screen (clipped to its clip).
+fn texts_at(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            egui::Shape::Text(t) => {
+                let r = t.visual_bounding_rect().intersect(clip);
+                if r.is_positive() {
+                    out.push((t.galley.text().to_string(), r))
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+/// However narrow the pane, a card says its title, its task and its meta line, and a member's
+/// row its name, task and meta line: each cut short with an ellipsis, none left out.
+#[test]
+fn every_line_shows_at_every_width_cut_short_not_dropped() {
+    let mut lead = agent(1, None);
+    lead.name = "Fix the flaky login test on the staging box".into();
+    lead.task = Some("Fix the flaky login test on the staging box".into());
+    lead.session = Some("login-fixer-with-a-long-name".into());
+    lead.cwd = Some(std::path::PathBuf::from("/home/u/code/a-project-with-a-long-folder-name"));
+    let mut member = helper(2, "reviewer-of-the-login-fix", Some("reviewer"), 2);
+    member.task = Some("Reviewing the login fix against the plan in PLAN.md".into());
+    member.cwd = Some(std::path::PathBuf::from("/home/u/code/a-project-with-a-long-folder-name"));
+    let mut run = pipeline(3, Status::Working);
+    run.name = "feature-pipeline-run".into();
+    run.task = Some(nex_host::proto::pipeline_title("2 building", "build-2 is on the login fix"));
+    run.cwd = Some(std::path::PathBuf::from("/home/u/code/a-project-with-a-long-folder-name"));
+    let list = Agents::new(vec![lead, member, run]);
+    for width in [240.0, 300.0, 420.0, 700.0] {
+        let ctx = context(false);
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        pane.toggle_team(key(1));
+        settle(&ctx, &mut pane, &list, &mut time);
+        let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let texts = texts_at(&shapes);
+        // Each row's title, task and meta line (its kind) are all drawn.
+        for (n, wants) in [
+            (1, ["login-fixer-with-a-long-name", "Fix the flaky login test on the staging box", "claude"]),
+            (2, ["reviewer-of-the-login-fix", "Reviewing the login fix against the plan in PLAN.md", "claude"]),
+            (3, ["feature-pipeline-run", "build-2 is on the login fix", "a-project-with-a-long-folder-name"]),
+        ] {
+            let r = row_rect(&pane, n).intersect(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0)));
+            let found: Vec<&String> = texts.iter().filter(|(_, tr)| r.contains(tr.center())).map(|(t, _)| t).collect();
+            for want in wants {
+                assert!(found.iter().any(|t| t.as_str() == want), "a{n} at {width}: {want:?} missing from {found:?}");
+            }
+            // None runs past the row's right edge.
+            for (t, tr) in texts.iter().filter(|(_, tr)| r.contains(tr.center())) {
+                assert!(tr.right() <= r.right() + 0.5, "a{n} at {width}: {t:?} runs out of its row: {tr:?} in {r:?}");
+            }
+        }
     }
 }
