@@ -4,13 +4,14 @@
 //! changes, every run on it is shaped from scratch. A terminal doesn't need shaping — every
 //! glyph sits in a known cell — so each character is laid out once to learn where its
 //! bitmap lives in egui's font atlas, and from then on drawing it is one textured quad.
-//! Backgrounds and glyphs for a whole pane go into a single [`Mesh`], which egui uploads
-//! as-is (no tessellation).
+//! Backgrounds, glyphs and the straight parts of box drawing for a whole pane go into
+//! [`Mesh`]es, which egui uploads as-is (no tessellation per frame). Box-drawing rects are
+//! tessellated once, when the mesh is built, exactly as egui would tessellate them as shapes.
 
 use std::collections::HashMap;
 
 use alacritty_terminal::term::cell::Flags;
-use egui::epaint::WHITE_UV;
+use egui::epaint::{RectShape, Tessellator, WHITE_UV};
 use egui::{Color32, Context, Mesh, Painter, Pos2, Rect, TextureId, Vec2};
 
 use crate::render::{CellMetrics, font_for};
@@ -108,7 +109,8 @@ fn look_up(painter: &Painter, c: char, style: Flags, font_size: f32) -> Slot {
     })
 }
 
-/// The quads for one pane: cell backgrounds first, then glyphs on top.
+/// The quads for one pane: cell backgrounds first, then glyphs on top, then the box-drawing
+/// rects.
 pub struct GridMesh<'a> {
     glyphs_of_size: &'a mut SizeGlyphs,
     atlas_fill: &'a mut f32,
@@ -118,11 +120,26 @@ pub struct GridMesh<'a> {
     uv_scale: Vec2,
     backgrounds: Mesh,
     glyphs: Mesh,
+    /// Box-drawing and block rects, tessellated as egui would tessellate `Shape::Rect`s.
+    boxes: Mesh,
+    /// Made on the first box-drawing rect.
+    tess: Option<Tessellator>,
 }
 
 impl<'a> GridMesh<'a> {
     /// A mesh for one pane at `font_size`, with room for about `cells` glyphs.
     pub fn new(cache: &'a mut GlyphCache, painter: &'a Painter, font_size: f32, cells: usize) -> Self {
+        Self::build(cache, painter, font_size, cells)
+    }
+
+    /// A small mesh drawn for one frame only (the cursor's cell): it never takes or gives
+    /// buffers to the cache's spares.
+    #[allow(dead_code)] // Used by the cursor overlay (part 2), which removes this line.
+    pub fn scratch(cache: &'a mut GlyphCache, painter: &'a Painter, font_size: f32) -> Self {
+        Self::build(cache, painter, font_size, 2)
+    }
+
+    fn build(cache: &'a mut GlyphCache, painter: &'a Painter, font_size: f32, cells: usize) -> Self {
         let GlyphCache { sizes, ppp, atlas_fill, atlas_size, .. } = cache;
         let mesh = |quads: usize| {
             let mut m = Mesh::with_texture(TextureId::default());
@@ -138,11 +155,26 @@ impl<'a> GridMesh<'a> {
             uv_scale: Vec2::new(1.0 / atlas_size[0] as f32, 1.0 / atlas_size[1] as f32),
             backgrounds: mesh(64),
             glyphs: mesh(cells),
+            boxes: Mesh::with_texture(TextureId::default()),
+            tess: None,
         }
     }
 
     pub fn background(&mut self, rect: Rect, color: Color32) {
         self.backgrounds.add_rect_with_uv(rect, Rect::from_min_max(WHITE_UV, WHITE_UV), color);
+    }
+
+    /// A filled box-drawing rect, in the same triangles egui would make of
+    /// `Shape::rect_filled(rect, 0.0, color)` (anti-aliased edges included).
+    pub fn box_rect(&mut self, rect: Rect, color: Color32) {
+        let painter = self.painter;
+        let tess = self.tess.get_or_insert_with(|| {
+            let ctx = painter.ctx();
+            let options = ctx.tessellation_options(|o| *o);
+            let font_tex_size = ctx.fonts(|f| f.font_image_size());
+            Tessellator::new(ctx.pixels_per_point(), options, font_tex_size, Vec::new())
+        });
+        tess.tessellate_rect(&RectShape::filled(rect, 0.0, color), &mut self.boxes);
     }
 
     fn glyph_for(&mut self, c: char, style: Flags, font_size: f32) -> Slot {
@@ -178,12 +210,13 @@ impl<'a> GridMesh<'a> {
         self.glyphs.add_rect_with_uv(Rect::from_min_size(min, g.size), uv, fg);
     }
 
-    /// The two meshes as shapes, in paint order. Background alpha follows window opacity.
-    pub fn into_shapes(mut self, bg_alpha: f32) -> [egui::Shape; 2] {
+    /// The three meshes as shapes, in paint order: backgrounds, glyphs, box drawing.
+    /// Background alpha follows window opacity.
+    pub fn into_shapes(mut self, bg_alpha: f32) -> [egui::Shape; 3] {
         let alpha = bg_alpha.max(0.85);
         for v in &mut self.backgrounds.vertices {
             v.color = v.color.gamma_multiply(alpha);
         }
-        [egui::Shape::mesh(self.backgrounds), egui::Shape::mesh(self.glyphs)]
+        [egui::Shape::mesh(self.backgrounds), egui::Shape::mesh(self.glyphs), egui::Shape::mesh(self.boxes)]
     }
 }

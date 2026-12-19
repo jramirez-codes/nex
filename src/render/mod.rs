@@ -1,8 +1,9 @@
 //! Paint a terminal grid with egui's painter.
 //!
 //! Backgrounds and glyphs become textured quads in one mesh per pane (see [`crate::render::glyphs`]),
-//! so no text is laid out per frame. Box-drawing characters are drawn as geometry, and
-//! characters with combining marks are laid out by egui.
+//! so no text is laid out per frame. Box-drawing characters are drawn as geometry (their
+//! straight parts in the pane's mesh too), and characters with combining marks are laid out
+//! by egui.
 
 pub mod boxdraw;
 pub mod fonts;
@@ -274,11 +275,22 @@ struct Layers<'a> {
     texts: Vec<Shape>,
     decorations: Vec<Shape>,
     bg_run: Option<BgRun>,
+    /// Box-drawing rects of the cell being drawn, on their way into the mesh.
+    box_rects: Vec<(Rect, Color32)>,
 }
 
 impl<'a> Layers<'a> {
     fn new(painter: &'a Painter, glyphs: &'a mut GlyphCache, rect: Rect, m: CellMetrics, cells: usize) -> Self {
-        Self { painter, rect, m, mesh: GridMesh::new(glyphs, painter, m.font_size, cells), texts: Vec::new(), decorations: Vec::new(), bg_run: None }
+        Self {
+            painter,
+            rect,
+            m,
+            mesh: GridMesh::new(glyphs, painter, m.font_size, cells),
+            texts: Vec::new(),
+            decorations: Vec::new(),
+            bg_run: None,
+            box_rects: Vec::new(),
+        }
     }
 
     fn cell_rect(&self, line: usize, col: usize, width: usize) -> Rect {
@@ -322,7 +334,8 @@ impl<'a> Layers<'a> {
         }
     }
 
-    /// One cell's character: a quad from the glyph cache, box-drawing geometry, or (with
+    /// One cell's character: a quad from the glyph cache, box-drawing geometry (rects into
+    /// the mesh, curves and paths as shapes), or (with
     /// combining marks) laid out by egui.
     fn text(&mut self, at: CellPos, c: char, zerowidth: Option<&[char]>, fg: Color32, style: Flags) {
         let CellPos { line, col, width } = at;
@@ -330,7 +343,10 @@ impl<'a> Layers<'a> {
             return;
         }
         let r = self.cell_rect(line, col, width);
-        if width == 1 && !c.is_ascii() && crate::render::boxdraw::draw(c, r, fg, self.m.ppp, &mut self.texts) {
+        if width == 1 && !c.is_ascii() && crate::render::boxdraw::draw(c, r, fg, self.m.ppp, &mut self.box_rects, &mut self.texts) {
+            for (rect, color) in self.box_rects.drain(..) {
+                self.mesh.box_rect(rect, color);
+            }
             return;
         }
         let Some(extra) = zerowidth else {

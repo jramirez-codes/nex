@@ -2,6 +2,8 @@
 //!
 //! Font glyphs for these rarely line up across cells (especially with extra line spacing),
 //! leaving gaps in TUI borders. Like Ghostty, we draw them as geometry filling the cell exactly.
+//! Straight lines and blocks come out as axis-aligned rects, which the caller puts into the
+//! pane's mesh; only curves and Powerline paths are egui shapes.
 
 use egui::epaint::{PathShape, QuadraticBezierShape};
 use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
@@ -62,7 +64,8 @@ fn arms(c: char) -> Option<(Arms, bool /* dashed */)> {
 }
 
 /// Draw `c` into `cell` if it's a glyph we render procedurally. Returns false otherwise.
-pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>) -> bool {
+/// Filled axis-aligned rects go to `rects`; curves and Powerline paths to `out`.
+pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, rects: &mut Vec<(Rect, Color32)>, out: &mut Vec<Shape>) -> bool {
     let snap = |v: f32| (v * ppp).round() / ppp;
     let px = 1.0 / ppp;
     let light = (snap(cell.width() / 9.0)).max(px);
@@ -85,7 +88,7 @@ pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>)
             for off in offsets {
                 let t = thick(w);
                 let rect = Rect::from_min_max(Pos2::new(x0, cy + off - t / 2.0), Pos2::new(x1, cy + off + t / 2.0));
-                push_line(out, rect, color, dashed, true);
+                push_line(rects, rect, color, dashed, true);
             }
         }
         // Vertical arms.
@@ -99,7 +102,7 @@ pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>)
             for off in offsets {
                 let t = thick(w);
                 let rect = Rect::from_min_max(Pos2::new(cx + off - t / 2.0, y0), Pos2::new(cx + off + t / 2.0, y1));
-                push_line(out, rect, color, dashed, false);
+                push_line(rects, rect, color, dashed, false);
             }
         }
         return true;
@@ -131,26 +134,26 @@ pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>)
             Pos2::new(snap(cell.left() + cell.width() * x1), snap(cell.top() + cell.height() * y1)),
         )
     };
-    let fill = |out: &mut Vec<Shape>, r: Rect, col: Color32| out.push(Shape::rect_filled(r, 0.0, col));
+    let fill = |rects: &mut Vec<(Rect, Color32)>, r: Rect, col: Color32| rects.push((r, col));
     match c {
-        '█' => fill(out, frac(0.0, 0.0, 1.0, 1.0), color),
-        '▀' => fill(out, frac(0.0, 0.0, 1.0, 0.5), color),
-        '▔' => fill(out, frac(0.0, 0.0, 1.0, 0.125), color),
-        '▕' => fill(out, frac(0.875, 0.0, 1.0, 1.0), color),
-        '▐' => fill(out, frac(0.5, 0.0, 1.0, 1.0), color),
+        '█' => fill(rects, frac(0.0, 0.0, 1.0, 1.0), color),
+        '▀' => fill(rects, frac(0.0, 0.0, 1.0, 0.5), color),
+        '▔' => fill(rects, frac(0.0, 0.0, 1.0, 0.125), color),
+        '▕' => fill(rects, frac(0.875, 0.0, 1.0, 1.0), color),
+        '▐' => fill(rects, frac(0.5, 0.0, 1.0, 1.0), color),
         '▁'..='▇' => {
             // Lower one-eighth .. seven-eighths.
             let n = (c as u32 - '▁' as u32 + 1) as f32 / 8.0;
-            fill(out, frac(0.0, 1.0 - n, 1.0, 1.0), color);
+            fill(rects, frac(0.0, 1.0 - n, 1.0, 1.0), color);
         }
         '▉'..='▏' => {
             // Left seven-eighths .. one-eighth.
             let n = (8 - (c as u32 - '▉' as u32 + 1)) as f32 / 8.0;
-            fill(out, frac(0.0, 0.0, n, 1.0), color);
+            fill(rects, frac(0.0, 0.0, n, 1.0), color);
         }
-        '░' => fill(out, frac(0.0, 0.0, 1.0, 1.0), color.gamma_multiply(0.25)),
-        '▒' => fill(out, frac(0.0, 0.0, 1.0, 1.0), color.gamma_multiply(0.5)),
-        '▓' => fill(out, frac(0.0, 0.0, 1.0, 1.0), color.gamma_multiply(0.75)),
+        '░' => fill(rects, frac(0.0, 0.0, 1.0, 1.0), color.gamma_multiply(0.25)),
+        '▒' => fill(rects, frac(0.0, 0.0, 1.0, 1.0), color.gamma_multiply(0.5)),
+        '▓' => fill(rects, frac(0.0, 0.0, 1.0, 1.0), color.gamma_multiply(0.75)),
         '▖' | '▗' | '▘' | '▙' | '▚' | '▛' | '▜' | '▝' | '▞' | '▟' => {
             // Quadrants: bits = upper-left, upper-right, lower-left, lower-right.
             let bits: [bool; 4] = match c {
@@ -168,7 +171,7 @@ pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>)
             let quads = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)];
             for (on, (x, y)) in bits.into_iter().zip(quads) {
                 if on {
-                    fill(out, frac(x, y, x + 0.5, y + 0.5), color);
+                    fill(rects, frac(x, y, x + 0.5, y + 0.5), color);
                 }
             }
         }
@@ -182,7 +185,7 @@ pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>)
                 if bits & (1 << i) != 0 {
                     let center = Pos2::new(cell.left() + cell.width() * (0.25 + 0.5 * col), cell.top() + cell.height() * (0.125 + 0.25 * row));
                     let min = Pos2::new(snap(center.x - size / 2.0), snap(center.y - size / 2.0));
-                    fill(out, Rect::from_min_size(min, Vec2::splat(size)), color);
+                    fill(rects, Rect::from_min_size(min, Vec2::splat(size)), color);
                 }
             }
         }
@@ -209,9 +212,9 @@ pub fn draw(c: char, cell: Rect, color: Color32, ppp: f32, out: &mut Vec<Shape>)
     true
 }
 
-fn push_line(out: &mut Vec<Shape>, rect: Rect, color: Color32, dashed: bool, horizontal: bool) {
+fn push_line(rects: &mut Vec<(Rect, Color32)>, rect: Rect, color: Color32, dashed: bool, horizontal: bool) {
     if !dashed {
-        out.push(Shape::rect_filled(rect, 0.0, color));
+        rects.push((rect, color));
         return;
     }
     // Two dashes per cell with gaps at the ends so adjacent cells form an even pattern.
@@ -224,6 +227,6 @@ fn push_line(out: &mut Vec<Shape>, rect: Rect, color: Color32, dashed: bool, hor
         } else {
             Rect::from_min_size(rect.min + Vec2::new(0.0, start), Vec2::new(rect.width(), dash))
         };
-        out.push(Shape::rect_filled(r, 0.0, color));
+        rects.push((r, color));
     }
 }
