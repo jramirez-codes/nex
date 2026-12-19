@@ -958,11 +958,14 @@ fn each_section_header_draws_its_icon() {
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
     let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
-    let mut texts: Vec<(String, Color32, Rect)> = Vec::new();
-    fn walk(s: &egui::Shape, out: &mut Vec<(String, Color32, Rect)>) {
+    let mut texts: Vec<(String, Color32, Rect, f32)> = Vec::new();
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, Color32, Rect, f32)>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.fallback_color, t.visual_bounding_rect())),
+            egui::Shape::Text(t) => {
+                let size = t.galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size);
+                out.push((t.galley.text().to_string(), t.fallback_color, t.visual_bounding_rect(), size))
+            }
             _ => {}
         }
     }
@@ -975,9 +978,13 @@ fn each_section_header_draws_its_icon() {
         Section::Status(Status::Idle),
     ] {
         let (glyph, color) = section_glyph(section);
-        let icon = texts.iter().find(|(t, _, _)| *t == glyph.char().to_string()).unwrap_or_else(|| panic!("{section:?}: no icon"));
+        let icon = texts.iter().find(|(t, ..)| *t == glyph.char().to_string()).unwrap_or_else(|| panic!("{section:?}: no icon"));
         assert_eq!(icon.1, color, "{section:?}: in its color");
-        let title = texts.iter().find(|(t, _, _)| t == section.title()).expect("its title");
+        let title = texts.iter().find(|(t, ..)| t == section.title()).expect("its title");
+        // As large as a card's name, its icon about as tall as its capitals.
+        assert_eq!(title.3, crate::agents::view::layout::Metrics::WIDE.font1, "{section:?}: a card name's size");
+        let side = icon.2.width().max(icon.2.height());
+        assert!(side >= title.3 * 0.75 && side <= title.3 * 1.4, "{section:?}: icon {:?} for {} pt text", icon.2, title.3);
         assert!(
             icon.2.right() <= title.2.left() && (icon.2.center().y - title.2.center().y).abs() < 3.0,
             "{section:?}: left of its title, level with it: {:?} {:?}",

@@ -41,14 +41,14 @@ pub(super) fn badge_color(b: Badge) -> Color32 {
     }
 }
 
-/// A section's header: its glyph in its color, then its title, small, semibold and grey,
-/// left-aligned with the cards' content (wide) or the group's inset (narrow). Returns the
-/// glyph's rect.
+/// A section's header: its glyph in its color, then its title, bold and grey, as large as a
+/// card's name, left-aligned with the cards' content (wide) or the group's inset (narrow).
+/// Returns the glyph's rect.
 pub(super) fn section_header(p: &Painter, r: Rect, section: Section, m: &Metrics, c: &Theme) -> Rect {
     let x = if m.narrow { r.left() + 16.0 } else { r.left() + m.pad };
     let title = p.layout_no_wrap(section.title().into(), paint::bold(m.font_section), c.text_dim);
-    let baseline = r.bottom() - 6.0;
-    let size = (m.font_section + 5.0).round();
+    let baseline = r.bottom() - 9.0;
+    let size = (m.font_section + 4.0).round();
     let icon = Rect::from_min_size(Pos2::new(x, baseline - title.size().y / 2.0 - size / 2.0), Vec2::splat(size));
     let (glyph, color) = section_glyph(section);
     icons::icon_section(p, icon, color, glyph);

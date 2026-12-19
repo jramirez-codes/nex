@@ -82,11 +82,11 @@ impl Metrics {
         pipeline_h: 84.0,
         agent_h: 74.0,
         sub_h: 46.0,
-        section_h: 34.0,
+        section_h: 40.0,
         font1: 14.0,
         font2: 13.0,
         font3: 12.0,
-        font_section: 11.0,
+        font_section: 14.0,
     };
 
     /// The phone's: 15 pt rows, 32 pt steps, three levels.
@@ -102,11 +102,11 @@ impl Metrics {
         pipeline_h: 92.0,
         agent_h: 82.0,
         sub_h: 54.0,
-        section_h: 36.0,
+        section_h: 42.0,
         font1: 15.0,
         font2: 14.0,
         font3: 12.5,
-        font_section: 12.0,
+        font_section: 15.0,
     };
 
     /// [`Metrics::NARROW`] for a body narrower than [`NARROW_W`], else [`Metrics::WIDE`].
