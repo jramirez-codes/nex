@@ -51,6 +51,8 @@ const WINDOW_RADIUS: u8 = 14;
 const WINDOW_BORDER: Color32 = white_alpha(22);
 /// How often process names, working directories and file listings are refreshed.
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(750);
+/// How often the terminals in tabs that aren't shown have their process info refreshed.
+const HIDDEN_POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// Widest font atlas egui may make. Its default is the GPU's limit, 16384 px.
 const MAX_ATLAS_SIDE: usize = 4096;
 /// How long after startup or a font change freed memory is handed back to the OS.
@@ -117,6 +119,15 @@ pub struct App {
 struct Timers {
     /// When process names, working directories and file listings were last refreshed.
     last_proc_poll: Instant,
+    /// Whether the window keeps asking to repaint for the next poll. Activity arms it; a poll
+    /// that found nothing to follow disarms it, and the window then sleeps until something
+    /// happens (see [`stays_armed`]).
+    poll_armed: bool,
+    /// This frame saw input, PTY output or a request: it arms the poll if it falls between
+    /// two (set by `update` before `poll_background`).
+    frame_active: bool,
+    /// When the terminals in tabs that aren't shown were last refreshed.
+    hidden_polled: Instant,
     /// When to hand memory freed during startup (font loading) back to the OS; `None` once done.
     trim_heap_at: Option<Instant>,
     /// Modification time of the config file when it was last read; a change triggers a reload.
@@ -124,6 +135,43 @@ struct Timers {
     /// The config's warnings are still to be shown: on the first frame, so the toast's clock
     /// starts once the window is up, not during a slow start.
     config_warnings_due: bool,
+}
+
+/// Wake the window when the config file changes while nothing else is happening: an idle
+/// window asks for no repaints, and the frame is what notices the new modification time and
+/// reloads. A detached thread that does nothing else; it holds only the context.
+fn watch_config(ctx: egui::Context, mut seen: Option<SystemTime>) {
+    let _ = std::thread::Builder::new().name("nex-config-watch".into()).spawn(move || {
+        loop {
+            std::thread::sleep(PROCESS_POLL_INTERVAL);
+            let now = config::modified();
+            if now != seen {
+                seen = now;
+                ctx.request_repaint();
+            }
+        }
+    });
+}
+
+/// What the frame loop does about the process poll, `since` the last one: how long until it
+/// is due, or `None` when it is due now.
+fn poll_wait(since: Duration) -> Option<Duration> {
+    (since <= PROCESS_POLL_INTERVAL).then(|| PROCESS_POLL_INTERVAL.saturating_sub(since))
+}
+
+/// Whether the window keeps polling after a poll: it found a change, a Files or Changes pane
+/// is on screen (they refresh on their own intervals), a terminal runs an agent (agents change
+/// state without nex's input) or hidden terminals were skipped (they are polled within
+/// [`HIDDEN_POLL_INTERVAL`]).
+fn stays_armed(changed: bool, listing_shown: bool, agent_pane: bool, hidden_skipped: bool) -> bool {
+    changed || listing_shown || agent_pane || hidden_skipped
+}
+
+/// For a frame between polls: whether the poll is armed after it (`active` frames, ones that
+/// saw input, output or a change, arm it) and the repaint to ask for, `left` before the poll.
+fn between_polls(armed: bool, active: bool, left: Duration) -> (bool, Option<Duration>) {
+    let armed = armed || active;
+    (armed, armed.then_some(left))
 }
 
 impl App {
@@ -152,6 +200,8 @@ impl App {
             repaint.request_repaint();
         });
 
+        watch_config(ctx.clone(), config::modified());
+
         let hostname = crate::platform::hostname();
 
         // Read before the literal moves `args.command` out.
@@ -172,6 +222,9 @@ impl App {
             launch,
             timers: Timers {
                 last_proc_poll: Instant::now(),
+                poll_armed: true,
+                frame_active: false,
+                hidden_polled: Instant::now(),
                 trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
                 config_mtime: config::modified(),
                 config_warnings_due: true,
@@ -291,6 +344,10 @@ impl eframe::App for App {
             }
         }
 
+        let had_input = ctx.input(|i| !i.events.is_empty());
+        let had_requests = !self.pending.is_empty() || !self.pane_requests.is_empty();
+        let layout_before = self.layout_fingerprint();
+        let output_before = self.output_generation();
         if ctx.input(|i| i.events.iter().any(is_user_input)) {
             self.session.last_user_input = Some(Instant::now());
             self.session.session_suspended = false;
@@ -306,9 +363,12 @@ impl eframe::App for App {
         if self.close_if_empty(ctx) {
             return;
         }
-        self.poll_background();
-        self.trim_heap_when_due();
-        ctx.request_repaint_after(Duration::from_secs(1));
+        let active = had_input || had_requests || self.output_generation() != output_before;
+        self.timers.frame_active = active;
+        if let Some(after) = self.poll_background() {
+            ctx.request_repaint_after(after);
+        }
+        self.trim_heap_when_due(ctx);
 
         // We draw everything ourselves; never let egui give keyboard focus to a widget
         // (otherwise Tab/Space could "click" pane buttons).
@@ -325,6 +385,9 @@ impl eframe::App for App {
             return;
         }
         self.remember_terminal_focus();
+        if had_input || had_requests || self.layout_fingerprint() != layout_before {
+            self.mark_session_dirty();
+        }
 
         self.clear_seen_attention(ctx);
         self.frame.glyphs.begin_frame(ctx);
@@ -347,6 +410,9 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.note_place();
+        if self.layout_fingerprint() != layout_before {
+            self.mark_session_dirty();
+        }
         let buttons_height =
             (self.cfg.window_decorations && crate::platform::WINDOW.overlays_titlebar()).then(|| TITLEBAR_HEIGHT * ctx.zoom_factor());
         self.sync_window_title(ctx, frame, buttons_height);
@@ -554,48 +620,102 @@ impl App {
     }
 
     /// Once startup (or a font change) is over, give the memory it freed back to the OS.
-    fn trim_heap_when_due(&mut self) {
-        if self.timers.trim_heap_at.is_some_and(|at| Instant::now() >= at) {
+    fn trim_heap_when_due(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.timers.trim_heap_at else { return };
+        let now = Instant::now();
+        if now >= at {
             self.timers.trim_heap_at = None;
             crate::platform::trim_heap();
+        } else {
+            ctx.request_repaint_after(at - now);
         }
+    }
+
+    /// What `mark_session_dirty` watches for a pane or tab coming or going, or another tab
+    /// showing: cheap to build every frame.
+    fn layout_fingerprint(&self) -> (usize, bool, PaneId, usize, Option<workspace::tab_set::Shown>) {
+        let panes = self.tabs.all().map(|t| t.root.len()).sum();
+        (self.tabs.len(), self.tabs.home().is_some(), self.next_id, panes, self.tabs.shown())
+    }
+
+    /// Total PTY wakeups seen by every terminal: changes when output arrived.
+    fn output_generation(&self) -> u64 {
+        self.panes.terminals().map(|(_, t)| t.generation).sum()
     }
 
     /// Every so often: refresh process names / cwds, re-read stale file listings, and reload
     /// the config if its file changed. Agents on ssh hosts are caught up with as soon as their
     /// watch hears something: that wakes the window, and waiting for the next poll would add
     /// up to a second; the same goes for the local agents' files once their job answers.
-    fn poll_background(&mut self) {
-        if self.timers.last_proc_poll.elapsed() <= PROCESS_POLL_INTERVAL {
+    ///
+    /// The window repaints for the poll only while it is armed: activity (`active`: input,
+    /// PTY output, a request) arms it, and a poll that changed nothing, with no Files or
+    /// Changes pane shown and no agent pane, disarms it, so an idle window does no work (see
+    /// [`stays_armed`]). Terminals in the shown tab are refreshed every poll, the others once
+    /// per [`HIDDEN_POLL_INTERVAL`]. Whatever changed marks the session dirty for the autosave.
+    ///
+    /// Returns when the window should repaint for the next poll, `None` to sleep until
+    /// something happens.
+    fn poll_background(&mut self) -> Option<Duration> {
+        let active = std::mem::take(&mut self.timers.frame_active);
+        if let Some(left) = poll_wait(self.timers.last_proc_poll.elapsed()) {
             let answered = self.agents.local_reads.take_answer();
             if self.ssh.remote_hosts.take_heard() {
                 self.track_agents();
             } else if answered {
                 self.retrack_agents();
             }
-            return;
+            let (armed, repaint) = between_polls(self.timers.poll_armed, active, left);
+            self.timers.poll_armed = armed;
+            return repaint;
         }
         self.ssh.remote_hosts.take_heard();
         self.timers.last_proc_poll = Instant::now();
-        if config::modified() != self.timers.config_mtime {
+        let mut changed = false;
+        let mtime = config::modified();
+        if mtime != self.timers.config_mtime {
             self.pending.push(Action::ReloadConfig);
+            changed = true;
         }
-        for (_, t) in self.panes.terminals_mut() {
+        let shown = self.cur_tab().map(|t| t.root.panes()).unwrap_or_default();
+        let hidden_due = self.timers.hidden_polled.elapsed() >= HIDDEN_POLL_INTERVAL;
+        let mut hidden_skipped = false;
+        for (id, t) in self.panes.terminals_mut() {
+            if !hidden_due && !shown.contains(&id) {
+                hidden_skipped = true;
+                continue;
+            }
+            let before = (t.title().to_string(), t.process.clone(), t.running_command(|_, _| None));
             t.refresh_process_info();
+            changed |= before != (t.title().to_string(), t.process.clone(), t.running_command(|_, _| None));
+        }
+        if hidden_due {
+            self.timers.hidden_polled = Instant::now();
         }
         // Only Files and Changes panes on screen keep asking.
-        let shown = self.cur_tab().map(|t| t.root.panes()).unwrap_or_default();
+        let mut listing_shown = false;
         for id in shown {
             match self.panes.get_mut(id) {
-                Some(Pane::Explorer(b)) => b.refresh_if_stale(),
-                Some(Pane::Diff(d)) => d.refresh_if_stale(),
+                Some(Pane::Explorer(b)) => {
+                    listing_shown = true;
+                    b.refresh_if_stale();
+                }
+                Some(Pane::Diff(d)) => {
+                    listing_shown = true;
+                    d.refresh_if_stale();
+                }
                 Some(Pane::Terminal(_) | Pane::Agents(_)) | None => {}
             }
         }
         self.track_agents();
-        // Every poll, until the frame loop marks what changes (run S, part 3).
-        self.mark_session_dirty();
+        let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
+        let agent_pane = ids.into_iter().any(|id| self.is_agent_pane(id));
+        if changed {
+            self.mark_session_dirty();
+        }
         self.autosave_session();
+        self.timers.poll_armed = stays_armed(changed, listing_shown, agent_pane, hidden_skipped);
+        self.timers.poll_armed.then_some(PROCESS_POLL_INTERVAL)
     }
 
     fn drain_pending(&mut self, ctx: &egui::Context) {
@@ -700,4 +820,35 @@ fn is_user_input(e: &egui::Event) -> bool {
             | Event::Text(_)
             | Event::Paste(_)
     )
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn the_poll_is_due_after_the_interval() {
+        assert_eq!(poll_wait(MS(0)), Some(PROCESS_POLL_INTERVAL));
+        assert_eq!(poll_wait(MS(250)), Some(MS(500)));
+        assert_eq!(poll_wait(PROCESS_POLL_INTERVAL), Some(Duration::ZERO));
+        assert_eq!(poll_wait(MS(751)), None);
+    }
+
+    #[test]
+    fn the_poll_stays_armed_only_while_there_is_something_to_follow() {
+        assert!(!stays_armed(false, false, false, false));
+        assert!(stays_armed(true, false, false, false));
+        assert!(stays_armed(false, true, false, false));
+        assert!(stays_armed(false, false, true, false));
+        assert!(stays_armed(false, false, false, true));
+    }
+
+    #[test]
+    fn only_activity_arms_an_idle_window_between_polls() {
+        assert_eq!(between_polls(false, false, MS(300)), (false, None));
+        assert_eq!(between_polls(false, true, MS(300)), (true, Some(MS(300))));
+        assert_eq!(between_polls(true, false, MS(300)), (true, Some(MS(300))));
+    }
 }
