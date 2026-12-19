@@ -6,6 +6,26 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
+  each agent that started runs with its runs nested under it (agent, run, stages, what they
+  started), listed there only; a run never moves between sections as it goes. Then the other
+  agents in Needs you, Working, Done and Idle, each section's header with its glyph in its
+  color. Each agent and each pipeline is a card as
+  before, everything it started inside it on the tree's connectors (`nex-host spawn` helpers, here or on an ssh host, its sub-agents, its runs and their stages). A card shows the
+  agent's tile with its status as a small badge on the corner, its whole title (with its
+  role, as `nex-host ls` gives it) and age, its task (orange when it needs you), and its
+  kind, folder or worktree and tab. Accent-tinted Liquid Glass (a translucent accent fill
+  where glass can't draw) is the only highlight: the selected card, or else the one whose
+  agent is in the focused pane, is under a piece that glides from card to card and opens and
+  closes with its card, and an agent on screen in another pane has fainter glass of its own.
+  An agent on screen also has a "Viewing" pill ("Pinned" in a pinned pane), on every tab, the
+  Agents tab too. A pipeline's card shows its run as one segmented bar, a
+  segment per stage grouped under its steps (`Plan ✓  Build 1 of 3 in  Merge`). Teams open
+  with Space or the chevron. The header counts what needs you, what's working and what's in
+  review. The status pills, capsule strip and `Build-01` tags are gone.
+
 ## [0.19.1] - 2026-12-17
 
 The iPhone and Mac apps catch up with Android.

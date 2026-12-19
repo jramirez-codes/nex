@@ -304,7 +304,7 @@ fn the_agents_on_screen_are_marked_viewing_both_halves_of_a_split_and_where_a_ca
 }
 
 #[test]
-fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
+fn a_pinned_agent_is_marked_viewing_and_pinned_on_every_tab() {
     use crate::agents::model::{Seen, Viewing};
     use crate::pane::Axis;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
@@ -331,11 +331,12 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
     let v = h.app.viewing(split);
     assert_eq!(seen(&h.app, &v, pinned), Some(Seen::Primary));
     assert_eq!(seen(&h.app, &v, left), Some(Seen::Shared));
+    assert_eq!(v.pinned, [pinned], "and says it's pinned");
     h.app.pending.push(Action::ToggleAgents);
     h.frames(1);
 
-    // The Agents tab holds the pinned pane too: neither its card nor the other agent's is
-    // ringed there.
+    // The Agents tab holds the pinned pane too: on screen there, so its card is marked (as
+    // pinned); the other tab's agent isn't.
     h.app.pending.push(Action::ToggleAgentsTab);
     h.frames(1);
     assert!(h.app.tabs.home_shown());
@@ -343,7 +344,8 @@ fn from_the_agents_tab_a_pinned_agent_is_not_marked_viewing_either() {
     let id = h.app.tabs.home().unwrap().root.iter().find(|p| h.app.panes.agents(*p).is_some()).unwrap();
     pretend(&mut h.app);
     let v = h.app.viewing(id);
-    assert_eq!(seen(&h.app, &v, pinned), None);
+    assert!(seen(&h.app, &v, pinned).is_some());
+    assert!(v.pinned(h.app.agents.tracker.agents().iter().find(|a| a.pane == AgentKey::Pane(pinned)).unwrap()));
     assert_eq!(seen(&h.app, &v, left), None);
     h.frames(1);
 
@@ -446,7 +448,7 @@ fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
 }
 
 #[test]
-fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_only_it() {
+fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_the_pinned_pane_too() {
     use crate::agents::model::{Seen, Viewing};
     use crate::pane::Axis;
     let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
@@ -497,13 +499,14 @@ fn on_the_agents_tab_a_terminal_opened_there_marks_its_ssh_agent_viewing_and_onl
     pretend(&mut h.app);
     h.frames(1);
 
-    // The terminal has focus: its agent is the one viewed, and the only one.
-    assert_eq!(marks(&h.app, &h.app.viewing(id)), (Some(Seen::Primary), None, None));
+    // The terminal has focus: its agent is the one viewed, with the pinned pane's beside it
+    // (that pane is on this tab too); the other tab's shell isn't.
+    assert_eq!(marks(&h.app, &h.app.viewing(id)), (Some(Seen::Primary), None, Some(Seen::Shared)));
 
     // Focus back on the Agents pane: still that terminal's agent, the one beside it.
     h.app.tabs.home_mut().unwrap().focused = id;
     h.frames(1);
-    assert_eq!(marks(&h.app, &h.app.viewing(id)), (Some(Seen::Primary), None, None));
+    assert_eq!(marks(&h.app, &h.app.viewing(id)), (Some(Seen::Primary), None, Some(Seen::Shared)));
     for width in [1400.0, 420.0] {
         h.screen.x = width;
         h.frames(1);
@@ -683,4 +686,37 @@ fn a_host_that_stops_answering_shows_in_the_frame_its_watch_wakes() {
     h.frames(1);
     let notes: Vec<_> = h.app.ssh.agent_notes.iter().map(|n| (n.title.as_str(), n.detail.as_str())).collect();
     assert_eq!(notes, vec![("Not connected", "nex-test.invalid \u{00b7} trying again \u{00b7} the host stopped answering")]);
+}
+
+/// A helper `nex-host spawn` started from an agent on an ssh host, as the host lists it (its
+/// parent's id from the host's tree): its parent is that agent, whatever either is doing
+/// (asleep too), so the pane draws it in its parent's card on a connector
+/// (`a_remote_agents_nex_host_child_is_drawn_under_it_on_a_connector`).
+#[test]
+fn a_nex_host_child_of_an_agent_on_an_ssh_host_has_it_as_its_parent() {
+    use crate::remote::host::{Snapshot, State};
+    const PARENT: &str = "a1b2c3d4";
+    const CHILD: &str = "e5f6a7b8";
+    let session = |id: &str, parent: Option<&str>, status: &str| -> nex_host::proto::Session {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "claude", "name": format!("agent {id}"), "cwd": "/", "argv": ["claude"], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": status, "parent": parent, "role": parent.map(|_| "demo-helper")
+        }))
+        .unwrap()
+    };
+    for (parent_status, child_status) in [("idle", "working"), ("working", "idle"), ("sleeping", "sleeping"), ("idle", "needs_you")] {
+        let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+        h.frames(1);
+        h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+        let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
+        let sessions = vec![session(PARENT, None, parent_status), session(CHILD, Some(PARENT), child_status)];
+        let _wake = h.app.ssh.remote_hosts.watch_fake(target, Snapshot { state: State::Live, sessions, ..Default::default() });
+        h.app.track_agents();
+        let agents = h.app.agents.tracker.agents();
+        let (parent, child) = (remote_key("nex-test.invalid", PARENT), remote_key("nex-test.invalid", CHILD));
+        let a = agents.iter().find(|a| a.pane == child).unwrap_or_else(|| panic!("{child_status}: the child is listed"));
+        assert_eq!(a.team.parent, Some(parent), "{parent_status}/{child_status}: its parent, from the host's tree");
+        assert_eq!(a.team.role.as_deref(), Some("demo-helper"));
+        assert!(agents.iter().any(|a| a.pane == parent && a.team.parent.is_none()), "its parent is listed, at the top");
+    }
 }

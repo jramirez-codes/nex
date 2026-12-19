@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 
-use super::AgentsPane;
 use super::model::{AgentKey, AgentKind, Counts, Probe, Source, Status, Team, Tracker, elapsed, remote_key, sub_key};
+use super::{AgentsPane, Target};
 
 fn v(s: &[&str]) -> Vec<String> {
     s.iter().map(|s| s.to_string()).collect()
@@ -201,63 +201,75 @@ fn at(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
     egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
 }
 
+/// A row's stop, one 66 high at `n`th place from the top.
+fn row_at(k: AgentKey, n: usize) -> (Target, egui::Rect) {
+    (Target::Row(k), at(10.0, 66.0 * n as f32, 600.0, 66.0))
+}
+
 #[test]
-fn keys_move_through_cards_and_jump() {
+fn keys_move_through_rows_in_reading_order_and_jump() {
     let mut a = AgentsPane::new();
-    // Two to a row: 10 11 / 12 13 / 14.
-    a.targets = vec![
-        (key(10), at(0.0, 0.0, 300.0, 74.0)),
-        (key(11), at(310.0, 0.0, 300.0, 74.0)),
-        (key(12), at(0.0, 84.0, 300.0, 74.0)),
-        (key(13), at(310.0, 84.0, 300.0, 74.0)),
-        (key(14), at(0.0, 168.0, 300.0, 74.0)),
-    ];
+    a.targets = (10..15).enumerate().map(|(n, k)| row_at(key(k), n)).collect();
     a.selected = Some(key(10));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(11)));
+    assert!(a.key(Key::J, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(12)));
-    assert!(a.key(Key::L, Modifiers::NONE));
-    assert_eq!(a.selected, Some(key(13)));
+    assert!(a.key(Key::ArrowRight, Modifiers::NONE) && a.key(Key::L, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(14)));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(key(14)), "the nearest one in the row below");
-    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!(a.selected, Some(key(14)), "nothing below the last");
+    assert_eq!(a.selected, Some(key(14)), "nothing after the last");
+    assert!(a.key(Key::ArrowUp, Modifiers::NONE) && a.key(Key::K, Modifiers::NONE) && a.key(Key::ArrowLeft, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(11)));
+    assert!(a.key(Key::H, Modifiers::NONE));
+    assert!(a.key(Key::ArrowUp, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(10)), "nothing before the first");
+    assert!(a.key(Key::End, Modifiers::NONE));
+    assert_eq!(a.selected, Some(key(14)));
     assert!(a.key(Key::Home, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(10)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(key(10))]);
+    assert!(a.view.jumped, "jumping puts the highlight away until a key moves it");
+    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
+    assert!(!a.view.jumped && a.view.reveal_selection, "moving shows it, and scrolls to it");
     // Shortcuts with modifiers aren't the pane's.
     assert!(!a.key(Key::J, Modifiers::CTRL));
     assert!(!a.key(Key::Q, Modifiers::NONE));
 }
 
 #[test]
-fn space_opens_and_closes_a_team_and_keys_go_through_its_helpers() {
+fn delete_on_a_row_asks_to_stop_it() {
     let mut a = AgentsPane::new();
-    // A team (lead 1, helpers 2 and 3) across the row, with a card under it.
+    a.targets = vec![row_at(key(1), 0), row_at(key(9), 1)];
+    a.selected = Some(key(1));
+    assert!(a.key(Key::Delete, Modifiers::NONE));
+    assert_eq!(a.requests, vec![super::Request::Dismiss(key(1))]);
+}
+
+#[test]
+fn space_opens_and_closes_a_team_and_keys_go_through_its_members() {
+    let mut a = AgentsPane::new();
+    // A team (lead 1, members 2 and 3) with a row under it.
     a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (key(3), key(1))]);
-    a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(9), at(0.0, 200.0, 300.0, 74.0))];
+    a.targets = vec![row_at(key(1), 0), row_at(key(9), 1)];
     a.selected = Some(key(1));
     assert!(a.key(Key::Space, Modifiers::NONE));
-    assert_eq!(a.expanded.get(&key(1)), Some(&false), "open");
+    assert!(a.expanded.contains(&key(1)), "open");
     assert!(a.requests.is_empty(), "Space on a team opens it rather than jumping");
-    // Drawn open: its rows are targets after it.
-    a.targets = vec![
-        (key(1), at(0.0, 0.0, 620.0, 74.0)),
-        (key(2), at(12.0, 76.0, 596.0, 46.0)),
-        (key(3), at(12.0, 122.0, 596.0, 46.0)),
-        (key(9), at(0.0, 200.0, 300.0, 74.0)),
-    ];
+    // Drawn open: its rows are stops after it.
+    a.targets = vec![row_at(key(1), 0), row_at(key(2), 1), row_at(key(3), 2), row_at(key(9), 3)];
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(2)));
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
     assert_eq!(a.selected, Some(key(3)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
-    assert_eq!(a.requests, vec![super::Request::Focus(key(3))], "Enter jumps to the helper");
-    // Closing it from a helper takes the highlight back up to the team.
+    assert_eq!(a.requests, vec![super::Request::Focus(key(3))], "Enter jumps to the member");
+    // Closing it from a member takes the highlight back up to the team's top row.
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.is_empty());
     assert_eq!(a.selected, Some(key(1)));
-    // Space on a card that isn't a team jumps to it, as before.
+    // Space on a row that isn't a team jumps to it.
     a.selected = Some(key(9));
     a.requests.clear();
     assert!(a.key(Key::Space, Modifiers::NONE));
@@ -270,15 +282,15 @@ fn space_on_a_sub_agents_row_opens_its_tab_rather_than_closing_its_team() {
     // An open team: an agent (1), a helper (2), and a sub-agent it runs.
     let s = sub_key(key(1), "a1b2");
     a.team_of = std::collections::HashMap::from([(key(1), key(1)), (key(2), key(1)), (s, key(1))]);
-    a.expanded.insert(key(1), false);
-    a.targets = vec![(key(1), at(0.0, 0.0, 620.0, 74.0)), (key(2), at(12.0, 76.0, 596.0, 46.0)), (s, at(12.0, 122.0, 596.0, 46.0))];
+    a.expanded.insert(key(1));
+    a.targets = vec![row_at(key(1), 0), row_at(key(2), 1), row_at(s, 2)];
     a.selected = Some(s);
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s)], "the app opens (or focuses) its tab");
-    assert_eq!(a.expanded.get(&key(1)), Some(&false), "still open");
+    assert!(a.expanded.contains(&key(1)), "still open");
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![super::Request::Focus(s), super::Request::Focus(s)]);
-    // Space on another helper still closes the team.
+    // Space on another member still closes the team.
     a.selected = Some(key(2));
     assert!(a.key(Key::Space, Modifiers::NONE));
     assert!(a.expanded.is_empty());
@@ -381,12 +393,16 @@ fn an_agent_that_stops_working_unseen_is_done_until_its_pane_is_looked_at() {
     t.mark_seen(None, later);
     t.update(vec![claude(1, "idle", at)], later);
     assert_eq!(status_of(&t, key(1)), Status::Idle, "and stays idle");
+    // Being looked at moved when it's been idle since, not when it finished.
+    assert_eq!(t.agents()[0].finished, at, "it finished when it went done");
 
-    // Working again, then done again.
+    // Working again, then done again: it finished anew.
+    let again = later + Duration::from_secs(5);
     t.update(vec![claude(1, "busy", at)], later);
     assert_eq!(status_of(&t, key(1)), Status::Working);
-    t.update(vec![claude(1, "idle", at)], later);
+    t.update(vec![claude(1, "idle", at)], again);
     assert_eq!(status_of(&t, key(1)), Status::Done);
+    assert_eq!(t.agents()[0].finished, again);
 }
 
 #[test]
@@ -562,16 +578,16 @@ fn viewing_marks_the_agents_in_the_tabs_panes_the_focused_one_first() {
     let seen = |v: &Viewing, card: AgentKey| v.of(t.agents().iter().find(|a| a.pane == card).unwrap());
 
     // A split of two: the focused one is the primary, its neighbour shares the tab.
-    let split = Viewing { panes: vec![1, 2, 5], primary: Some(2) };
+    let split = Viewing { panes: vec![1, 2, 5], primary: Some(2), pinned: vec![] };
     assert_eq!(seen(&split, key(2)), Some(Seen::Primary));
     assert_eq!(seen(&split, key(1)), Some(Seen::Shared));
     assert_eq!(seen(&split, key(3)), None, "on another tab");
     assert_eq!(seen(&split, remote_key("devbox", "b")), Some(Seen::Shared), "an ssh agent by the pane attached to it");
     assert_eq!(seen(&split, remote_key("devbox", "a")), None, "a detached one never is");
     assert_eq!(seen(&split, sub_key(key(1), "x")), None, "a sub-agent by its own tab, not its agent's pane");
-    assert_eq!(seen(&Viewing { panes: vec![9], primary: Some(9) }, sub_key(key(1), "x")), Some(Seen::Primary));
+    assert_eq!(seen(&Viewing { panes: vec![9], primary: Some(9), pinned: vec![] }, sub_key(key(1), "x")), Some(Seen::Primary));
     // Zoomed: only the focused pane.
-    let zoomed = Viewing { panes: vec![1], primary: Some(1) };
+    let zoomed = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
     assert_eq!(seen(&zoomed, key(1)), Some(Seen::Primary));
     assert_eq!(seen(&zoomed, key(2)), None);
     assert_eq!(seen(&Viewing::default(), key(1)), None);
@@ -596,6 +612,17 @@ fn a_pipelines_status_is_its_cards_working_while_a_stage_works() {
     // Without stages yet, its own.
     t.update(vec![pipe(Status::Working)], now);
     assert_eq!(t.pipeline_status(key), Some(Status::Working));
+    // A stage finished unseen while another works: still working, as its badge says.
+    t.update(vec![pipe(Status::Idle), stage("a", Status::Done), stage("b", Status::Working)], now);
+    assert_eq!(t.pipeline_status(key), Some(Status::Working));
     // Not a pipeline: none.
     assert_eq!(t.pipeline_status(remote_key("box", "a")), None);
+
+    // One an agent started goes by its own run too, not by the agent's team.
+    let mut runner = remote("box", "r", Status::NeedsYou, now);
+    runner.team.parent = None;
+    let mut started = pipe(Status::Idle);
+    started.team.parent = Some(remote_key("box", "r"));
+    t.update(vec![runner, started, stage("a", Status::Working)], now);
+    assert_eq!(t.pipeline_status(key), Some(Status::Working));
 }

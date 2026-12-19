@@ -516,14 +516,12 @@ impl App {
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let viewing = app.viewing(id);
             if let Some(a) = app.panes.agents_mut(id) {
-                let shown_tab = app.tabs.shown_tab();
                 let args = crate::agents::PaintArgs {
                     pane: id,
                     focused,
                     c: theme,
                     agents: app.agents.tracker.agents(),
                     notes: &app.ssh.agent_notes,
-                    shown_tab,
                     viewing: &viewing,
                 };
                 a.paint(ui, painter, content, args);

@@ -1,10 +1,10 @@
-//! The Agents pane's words: what a card, a helper row and a capsule say. A helper's tag
-//! (`member_tag`: `Build-01`, from its role or session name and a number), the task its
-//! terminal's title gives, the folder an agent works in, and a card's title and detail
-//! lines (`header_text`; a pipeline's says how its run stands). Plain strings, no drawing.
+//! The Agents pane's words for a row: an agent's session name, the task its terminal's title
+//! gives (a pipeline's says how its run stands), the folder it works in and, when that's a
+//! worktree, its short name, and `capitalized` for a step's name. Plain strings, no drawing:
+//! `rows` puts them together.
 
-use crate::agents::group::Group;
-use crate::agents::model::{Agent, AgentKind, Source};
+use crate::agents::group::numbered;
+use crate::agents::model::{Agent, AgentKind};
 
 /// `text` with its first letter a capital: `build` → `Build`.
 pub(super) fn capitalized(text: &str) -> String {
@@ -12,72 +12,35 @@ pub(super) fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// A session name without the number `nex-host` gives a second agent of the same name, and
-/// that number: `build-2` → (`build`, 2).
-pub(super) fn numbered(name: &str) -> (&str, Option<u32>) {
-    match name.rsplit_once('-') {
-        Some((stem, n)) if !stem.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (stem, n.parse().ok()),
-        _ => (name, None),
-    }
+/// The name a helper's session goes by, else what its agent is called ([`Agent::label`]).
+pub(super) fn session_name(a: &Agent) -> String {
+    a.session.as_deref().filter(|s| !s.is_empty()).map_or_else(|| a.label(), str::to_string)
 }
 
-/// The name a helper's session goes by (its card's name while its title holds a task
-/// instead, or the program when nothing else is known).
-pub(super) fn session_name(a: &Agent) -> &str {
-    match &a.session {
-        Some(name) if !name.is_empty() => name,
-        _ if a.task.is_none() => &a.name,
-        _ => a.kind.process(),
-    }
-}
-
-/// What kind of helper it is, as its capsule says and its tag starts: its role (or pipeline
-/// stage), else its session's name without its number, capitalized (`Build`). A sub-agent's
-/// is its type (`Explore`), else `Sub`.
-pub(super) fn member_word(a: &Agent) -> String {
-    let role = a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty());
-    capitalized(match role {
-        Some(role) => role,
-        None if a.team.sub => "Sub",
-        None => numbered(session_name(a)).0,
-    })
-}
-
-/// What a helper goes by in its team: its word and a number (`Build-01`). The number is its
-/// session name's (`build-2` is 02), else its place among the `siblings` (the helpers its
-/// parent started, itself among them or not) with the same word, in the order they started.
-/// (The view tags a whole team at once: [`member_tags`].)
-#[cfg(test)]
-pub(super) fn member_tag(a: &Agent, siblings: &[&Agent]) -> String {
-    let words: Vec<String> = siblings.iter().map(|s| member_word(s)).collect();
-    tag_among(a, &member_word(a), siblings.iter().copied().zip(words.iter().map(String::as_str)))
-}
-
-/// [`member_tag`] for `a`, whose word is `word`, among `siblings` with theirs.
-fn tag_among<'a>(a: &Agent, word: &str, siblings: impl Iterator<Item = (&'a Agent, &'a str)>) -> String {
-    let own = if a.team.sub { None } else { numbered(session_name(a)).1 };
-    let n = own.unwrap_or_else(|| {
-        let order = |x: &Agent| (x.team.started, x.pane);
-        let before = siblings.filter(|(s, w)| s.pane != a.pane && order(s) < order(a) && *w == word).count();
-        before as u32 + 1
-    });
-    format!("{word}-{n:02}")
-}
-
-/// What a helper is doing, for its row: the task in its terminal's title, live. A pipeline's
-/// is how its run stands.
-pub(super) fn member_task(a: &Agent) -> Option<&str> {
+/// What a row is on, for line 2: the task in its terminal's title, trimmed; `None` when
+/// there is none. A pipeline's is the last thing that happened in its run, else how it
+/// stands (`2 building · 1 merged`).
+pub(super) fn task(a: &Agent) -> Option<String> {
     let task = a.task.as_deref()?;
-    let task = if a.kind == AgentKind::Pipeline { nex_host::proto::split_pipeline_title(task).0 } else { task.trim() };
-    (!task.is_empty()).then_some(task)
+    let text = if a.kind == AgentKind::Pipeline {
+        let (counts, event) = nex_host::proto::split_pipeline_title(task);
+        if event.is_empty() { counts } else { event }
+    } else {
+        task.trim()
+    };
+    (!text.is_empty()).then(|| text.to_string())
 }
 
-/// Each member's tag, in `g.members`' order: [`member_tag`] among the helpers its parent
-/// started, each helper's word worked out once.
-pub(super) fn member_tags(g: &Group) -> Vec<String> {
-    let words: Vec<String> = g.members.iter().map(|m| member_word(&m.agent)).collect();
-    let all = || g.members.iter().map(|m| &*m.agent).zip(words.iter().map(String::as_str));
-    all().map(|(a, word)| tag_among(a, word, all().filter(|(s, _)| s.team.parent == a.team.parent))).collect()
+/// How a pipeline's run stands (`2 building · 1 in review`), empty when its runner doesn't
+/// say (one from an older `nex-host`).
+pub(super) fn counts(pipeline: &Agent) -> &str {
+    pipeline.task.as_deref().map_or("", |t| nex_host::proto::split_pipeline_title(t).0)
+}
+
+/// How many of a pipeline's stages its run says are in review: the `N` of `N in review` in
+/// its [`counts`], 0 when it says none.
+pub(super) fn in_review(pipeline: &Agent) -> usize {
+    counts(pipeline).split('\u{00b7}').find_map(|part| part.trim().strip_suffix(" in review")?.trim().parse().ok()).unwrap_or(0)
 }
 
 /// The last part of the folder an agent works in (`nex`, or a worktree's own folder), so
@@ -88,48 +51,25 @@ pub(super) fn folder(a: &Agent) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The quiet line under a card's title: its folder (or, without one, what kind of agent it
-/// is), a team's size, and its tab, or `Detached` for an agent on an ssh host no pane shows
-/// (`Asleep` when `nex-host` has put it to sleep).
-pub(super) fn card_detail(a: &Agent, team_size: Option<&str>) -> String {
-    let mut parts = vec![folder(a).unwrap_or_else(|| a.kind.label().to_string())];
-    parts.extend(team_size.map(str::to_string));
-    match (a.tab, &a.source) {
-        (Some(tab), _) => parts.push(format!("Tab {}", tab + 1)),
-        (None, Source::Remote { pane: None, asleep, .. }) if team_size.is_none() => parts.push(if *asleep { "Asleep" } else { "Detached" }.into()),
-        _ => {}
+/// The short name of the worktree an agent works in, with its path, when its folder is one
+/// (its parent directory is named `worktrees`): the folder's name without the number
+/// `nex-host` ends it with, and then, when what's left ends with the agent's session name
+/// (without its number) or its role, just that.
+/// `todo-demo-stats-1797688102` for session `stats` is `stats`.
+pub(super) fn worktree(a: &Agent) -> Option<(String, String)> {
+    let dir = a.cwd.as_deref()?;
+    if dir.parent()?.file_name()? != "worktrees" {
+        return None;
     }
-    parts.join(" · ")
+    let name = dir.file_name()?.to_string_lossy();
+    let stem = numbered(&name).0;
+    let session = a.session.as_deref().map(|s| numbered(s.trim()).0);
+    let role = a.team.role.as_deref().map(str::trim);
+    let short = [session, role].into_iter().flatten().filter(|w| !w.is_empty()).find(|w| ends_with_word(stem, w)).unwrap_or(stem);
+    Some((short.to_string(), dir.to_string_lossy().into_owned()))
 }
 
-/// What a card's header says.
-pub(super) struct HeaderText {
-    /// In bold: the agent's task (or name).
-    pub(super) title: String,
-    /// After the title, lighter: how a pipeline's run stands (`2 building · 1 merged`).
-    pub(super) counts: Option<String>,
-    /// The quiet line under them.
-    pub(super) detail: String,
-}
-
-/// A card's header: its agent's name over [`card_detail`]. A pipeline whose runner says how
-/// it stands (its title; one from an older `nex-host` has none) is its name, capitalized,
-/// then the counts, over the last thing that happened and then the detail.
-pub(super) fn header_text(a: &Agent, team_size: Option<&str>) -> HeaderText {
-    let detail = card_detail(a, team_size);
-    let stands = a.task.as_deref().filter(|_| a.kind == AgentKind::Pipeline).map(nex_host::proto::split_pipeline_title);
-    match stands {
-        Some((counts, event)) if !counts.is_empty() || !event.is_empty() => HeaderText {
-            title: capitalized(&a.name),
-            counts: (!counts.is_empty()).then(|| counts.to_string()),
-            detail: if event.is_empty() { detail } else { format!("{event} \u{00b7} {detail}") },
-        },
-        _ => HeaderText { title: a.name.clone(), counts: None, detail },
-    }
-}
-
-/// The quiet line under a helper's tag and task: its folder (or, without one, what kind of
-/// agent it is). A sub-agent's is its agent's folder, as a stage's is (its tag says its type).
-pub(super) fn member_detail(a: &Agent) -> String {
-    folder(a).unwrap_or_else(|| a.kind.label().to_string())
+/// Whether `name` ends with `-word`.
+fn ends_with_word(name: &str, word: &str) -> bool {
+    name.strip_suffix(word).is_some_and(|rest| rest.ends_with('-'))
 }

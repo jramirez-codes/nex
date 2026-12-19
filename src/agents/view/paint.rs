@@ -1,387 +1,627 @@
 //! The leaf painters of the Agents pane, each drawing one thing where `layout` put it: a
-//! section header, a card's body and header, a pipeline's tile, the chevron, a helper row
-//! and its connectors, status dots and glyphs, the host notices, the empty state. Also the
-//! per-frame looks they take (`Look`, `TileLook`) and the colors behind them. The view's
-//! root decides what goes where and in what order; these only paint.
+//! section header, a team's glass card (its border, and the accent ring and glow while its
+//! agent is on screen), a row (a member's highlight and Viewing mark, the avatar with its
+//! status badge, its lines, a top row's Viewing pill, a pipeline's step bar, an agent's
+//! pipeline links, a team's chevron), the tree connectors, the host notices, the empty
+//! state, and the colors behind them. The view's root decides what goes where and in what
+//! order; these only paint.
 
 use egui::epaint::Shadow;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
 
-use crate::agents::group::{Branch, Group, Member};
-use crate::agents::model::{Agent, Status, elapsed};
-use crate::agents::motion::{Badge, TileMotion, breath, stage_progress};
-use crate::agents::view::card::Header;
-use crate::agents::view::layout::{branch_slots, chevron_center, pill_rect, row_indent, row_text_x};
+use crate::agents::model::{AgentKind, Status, elapsed, tile_phase};
+use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::reveal;
-use crate::agents::view::text::member_task;
-use crate::agents::view::viewing;
-use crate::agents::view::{CARD_H, CARD_RADIUS, DETAIL_Y, Frame, SIDE, TAG_H, TILE, TITLE_Y, status_color, ui_font};
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Section, StepGroup};
+use crate::agents::view::{Frame, SIDE, ui_font};
+use crate::render::FONT_REGULAR;
+use crate::ui::glide::Lerp;
 use crate::ui::notice::{self, Notice};
 use crate::ui::theme::{ACCENT, Theme, white_alpha};
-use crate::ui::{glide, icons, paint};
+use crate::ui::{icons, paint};
 
-/// How fast a working stage's glow and status dot pulse, in cycles a second.
-const WORKING_PULSE_HZ: f32 = 0.55;
+/// The Nerd Font's git-branch icon, before a worktree's name (as the Changes pane's branch).
+const BRANCH_GLYPH: char = '\u{e725}';
 
-/// A group's caption: "NEEDS YOU  1", small and quiet, like a grouped list's section header.
-pub(super) fn section_header(p: &Painter, r: Rect, status: Status, n: usize, c: &Theme) {
-    let y = r.bottom() - 11.0;
-    let font = paint::bold(11.0);
-    let text = status.label().to_uppercase();
-    let g = p.layout_no_wrap(text, font, c.text_dim);
-    let w = g.size().x;
-    p.galley(Pos2::new(r.left() + 2.0, y - g.size().y / 2.0), g, c.text_dim);
-    p.text(Pos2::new(r.left() + w + 9.0, y), Align2::LEFT_CENTER, n.to_string(), ui_font(11.0), c.text_dim.gamma_multiply(0.7));
+/// The status colors, from the mockup (Apple's dark-mode system colors).
+pub(super) const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x0a);
+pub(super) const GREEN: Color32 = Color32::from_rgb(0x30, 0xd1, 0x58);
+pub(super) const PURPLE: Color32 = Color32::from_rgb(0xbf, 0x5a, 0xf2);
+pub(super) const BLUE: Color32 = Color32::from_rgb(0x64, 0xd2, 0xff);
+
+/// A badge's color: its dot's, its step segment's, its link dot's, its header count's.
+pub(super) fn badge_color(b: Badge) -> Color32 {
+    match b {
+        Badge::Working => GREEN,
+        Badge::NeedsYou => ORANGE,
+        Badge::InReview => PURPLE,
+        Badge::Done => BLUE,
+        Badge::Queued | Badge::Idle => Color32::from_rgba_unmultiplied(235, 235, 245, 102),
+    }
 }
 
-/// How a card is drawn this frame: hover (0 to 1) brightens it, lift (0 to 1) raises it
-/// while it changes sections, and its border and status tint mid-cross-fade.
-pub(super) struct Look {
+/// A section's header: its glyph in its color, then its title, bold and grey, as large as a
+/// card's name, left-aligned with the cards' content (wide) or the group's inset (narrow).
+/// Returns the glyph's rect.
+pub(super) fn section_header(p: &Painter, r: Rect, section: Section, m: &Metrics, c: &Theme) -> Rect {
+    let x = if m.narrow { r.left() + 16.0 } else { r.left() + m.pad };
+    let title = p.layout_no_wrap(section.title().into(), paint::bold(m.font_section), c.text_dim);
+    let baseline = r.bottom() - 9.0;
+    let size = (m.font_section + 4.0).round();
+    let icon = Rect::from_min_size(Pos2::new(x, baseline - title.size().y / 2.0 - size / 2.0), Vec2::splat(size));
+    let (glyph, color) = section_glyph(section);
+    icons::icon_section(p, icon, color, glyph);
+    p.galley(Pos2::new(icon.right() + 6.0, baseline - title.size().y), title, c.text_dim);
+    icon
+}
+
+/// A section's glyph and its color: its status's (a pipeline tile's for Pipelines).
+pub(super) fn section_glyph(section: Section) -> (icons::SectionGlyph, Color32) {
+    use icons::SectionGlyph as G;
+    match section {
+        Section::Pipelines => (G::Pipelines, crate::ui::tile::tile_color(icons::PIPELINE_PROCESS)),
+        Section::Status(Status::NeedsYou) => (G::NeedsYou, badge_color(Badge::NeedsYou)),
+        Section::Status(Status::Working) => (G::Working, badge_color(Badge::Working)),
+        Section::Status(Status::Done) => (G::Done, badge_color(Badge::Done)),
+        Section::Status(Status::Idle) => (G::Idle, badge_color(Badge::Idle)),
+    }
+}
+
+/// A card's corners.
+pub(super) const CARD_RADIUS: u8 = 14;
+
+/// How a team's card is drawn this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CardLook {
+    /// Under the pointer, 0 to 1: a deeper shadow, a lighter fill and a brighter border.
     pub(super) hover: f32,
-    pub(super) lift: f32,
-    pub(super) border: Color32,
-    pub(super) border_width: f32,
-    pub(super) tint: Color32,
-    /// The accent glow of the agent in the focused pane (0 to 1).
-    pub(super) glow: f32,
-    /// How far its "Viewing" pill is in, and how far toward the focused pane's look (0 to 1
-    /// each).
-    pub(super) seen: (f32, f32),
-    /// A pipeline's tile: its ring and badge.
-    pub(super) tile: Option<TileLook>,
+}
+
+/// A team's card at `r`, as main's cards are: a soft shadow, a faint fill, a light edge
+/// along its top, its border. Whatever marks it (selected, on screen) is the tinted glass
+/// drawn over it apart ([`glass`]): a card itself has no accent in any state.
+pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
+    let hover = look.hover.min(1.0);
+    let shadow = Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha((28.0 + 24.0 * hover) as u8) };
+    p.add(shadow.as_shape(r, CARD_RADIUS));
+    p.rect_filled(r, CARD_RADIUS, white_alpha((8.0 + 7.0 * hover) as u8));
+    let inset = CARD_RADIUS as f32 + 2.0;
+    p.line_segment([Pos2::new(r.left() + inset, r.top() + 1.0), Pos2::new(r.right() - inset, r.top() + 1.0)], Stroke::new(1.0_f32, white_alpha(14)));
+    let (color, width) = card_border(look);
+    // Inside the card, so no clip at its edge cuts it.
+    p.rect_stroke(r, CARD_RADIUS, Stroke::new(width, color), StrokeKind::Inside);
+}
+
+/// A card's border: a white hairline, brighter under the pointer.
+pub(super) fn card_border(look: &CardLook) -> (Color32, f32) {
+    (Color32::lerp(white_alpha(14), white_alpha(30), look.hover.min(1.0)), 1.0)
+}
+
+/// How strong the glass is on what's highlighted at rest (selected, or on screen in the
+/// focused pane), on what's held down, and on what's on screen in another pane.
+pub(super) const GLASS_FULL: f32 = 1.0;
+pub(super) const GLASS_PRESSED: f32 = 1.15;
+pub(super) const GLASS_FAINT: f32 = 0.4;
+
+/// The glass that marks a card or row, `strength` strong ([`GLASS_FULL`] and the like):
+/// light glass tinted the accent, a bright rim and what's behind it bent at its edge.
+pub(super) fn glass_material(strength: f32) -> Material {
+    let s = strength.clamp(0.0, 1.5);
+    Material {
+        tint: ACCENT.gamma_multiply(0.30 * s),
+        body: 0.05,
+        glow: 0.12 * s.min(1.0),
+        highlight: 0.22 * s.min(1.0),
+        highlight_height: 0.45,
+        rim_far: 0.5,
+        shadow: 0.10 * s.min(1.0),
+        opacity: s.min(1.0),
+        ..Material::CLEAR
+    }
+}
+
+/// The glass at `r` (`radius` round), `strength` strong: a piece of accent-tinted Liquid
+/// Glass over its card or row, its content painted on it after; where glass can't draw, a
+/// translucent accent fill as strong, with no border.
+pub(super) fn glass(p: &Painter, r: Rect, radius: f32, strength: f32) {
+    if strength <= 0.01 {
+        return;
+    }
+    if egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, radius, &glass_material(strength));
+    } else {
+        p.rect_filled(r, radius, glass_fill(strength));
+    }
+}
+
+/// The glass's flat fill (where glass can't draw), `strength` strong.
+pub(super) fn glass_fill(strength: f32) -> Color32 {
+    ACCENT.gamma_multiply((0.24 * strength).min(0.36))
+}
+
+/// The Viewing pill's height, and its icon's size.
+const PILL_H: f32 = 20.0;
+const PILL_ICON: f32 = 13.0;
+/// Less than this left for a top row's name, the pill keeps only its icon.
+const NAME_ROOM_MIN: f32 = 90.0;
+
+/// What the Viewing pill says: `Viewing` with an eye, or `Pinned` with a pin when the pane
+/// showing it is pinned.
+pub(super) fn pill_word(pinned: bool) -> &'static str {
+    if pinned { "Pinned" } else { "Viewing" }
+}
+
+/// The Viewing pill ending at `right`, centred on `y`, `look.seen` of the way in; only its
+/// icon when with its word it would leave the name less than [`NAME_ROOM_MIN`] from
+/// `name_x`. Returns where the name must stop.
+fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) -> f32 {
+    let word = pill_word(look.pinned);
+    let ink = viewing_ink(look);
+    let galley = p.layout_no_wrap(word.into(), paint::bold(11.0), ink);
+    let full = 8.0 + PILL_ICON + 5.0 + galley.size().x + 9.0;
+    let compact = right - full - 8.0 - name_x < NAME_ROOM_MIN;
+    let w = if compact { PILL_H + 4.0 } else { full };
+    let r = Rect::from_min_size(Pos2::new(right - w, y - PILL_H / 2.0), Vec2::new(w, PILL_H));
+    if look.seen <= 0.01 {
+        return right;
+    }
+    p.rect_filled(r, PILL_H / 2.0, white_alpha(16).gamma_multiply(look.seen));
+    let icon_x = if compact { r.center().x } else { r.left() + 8.0 + PILL_ICON / 2.0 };
+    let icon = Rect::from_center_size(Pos2::new(icon_x, y), Vec2::splat(PILL_ICON));
+    if look.pinned {
+        icons::icon_pin(p, icon, ink);
+    } else {
+        icons::icon_eye(p, icon, ink, look.primary >= 0.5);
+    }
+    if !compact {
+        p.galley(Pos2::new(icon.right() + 5.0, y - galley.size().y / 2.0), galley, ink);
+    }
+    right - (right - r.left()) * look.seen
+}
+
+/// The Viewing mark's ink (a pill's or a member's eye): white, brighter for the focused
+/// pane's; the glass under its card is the only accent.
+fn viewing_ink(look: &RowLook) -> Color32 {
+    Color32::lerp(white_alpha(150), white_alpha(235), look.primary).gamma_multiply(look.seen)
+}
+
+/// How a row is drawn this frame, besides what it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct RowLook {
+    /// It's the selected row: a member's rounded highlight (accent-tinted while `focused`);
+    /// a top row's is its card's ([`CardLook`]).
+    pub(super) selected: bool,
+    pub(super) focused: bool,
+    /// Under the pointer, 0 to 1: a member's fainter highlight.
+    pub(super) hover: f32,
+    /// Its agent is on screen, 0 to 1 of the way in, `primary` (0 to 1) of the way to the
+    /// focused pane's look, and `pinned` when the pane showing it is pinned: a top row's
+    /// Viewing pill (`Pinned` with a pin), a member's ring and eye.
+    pub(super) seen: f32,
+    pub(super) primary: f32,
+    pub(super) pinned: bool,
+    /// A team's top row: its chevron, 0 (closed, pointing right) to 1 (open, pointing
+    /// down). `None`: no chevron.
+    pub(super) open: Option<f32>,
     /// Pressed and held this many seconds: its cut-off lines scroll (see `reveal`).
     pub(super) held: Option<f64>,
 }
 
-/// A pipeline tile's progress ring and corner badge, as drawn this frame (see [`TileMotion`]).
-#[derive(Clone, Copy)]
-pub(super) struct TileLook {
-    /// How far round the ring is, 0 to 1.
-    pub(super) ring: f32,
-    /// How bright the ring's leading end glows (a stage is working), 0 to 1.
-    pub(super) glow: f32,
-    /// The badge, its scale and its opacity.
-    pub(super) badge: Option<(Badge, f32, f32)>,
-    /// Where a Needs-you badge's breath is, 0 to 1 (0: still).
-    pub(super) breath: f32,
-    /// Whether the tile's dots move: a stage is at work. Not from the pipeline's status,
-    /// which is its most urgent stage's, so a finished stage nobody has looked at yet
-    /// (Done) hides one that still works.
-    pub(super) moving: bool,
+/// Where a drawn row takes clicks and hovers of its own (inside its rect, over its own
+/// click).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct RowHits {
+    /// Its chevron's finger-sized box.
+    pub(super) chevron: Option<Rect>,
+    /// Its worktree (branch glyph and short name), and the full path to show on hover.
+    pub(super) worktree: Option<(Rect, String)>,
+    /// How far along its lines were drawn while held (0 while they fit; see `reveal`).
+    pub(super) shifted: f32,
 }
 
-/// How a pipeline stands from its `stages`: the fraction done, the most urgent status among
-/// them, and whether one is at work. `None` before it has any.
-pub(super) fn pipeline_state(stages: &[&Agent]) -> Option<(f32, Status, bool)> {
-    let progress = stage_progress(stages.iter().map(|a| a.status))?;
-    let status = stages.iter().map(|a| a.status).min()?;
-    Some((progress, status, stages.iter().any(|a| a.status == Status::Working)))
-}
-
-/// `t` as drawn this frame: the working glow pulses with the status dots, the Needs-you
-/// badge breathes until looked at. With animations off, both hold still at full. The dots
-/// move while a stage is `working`.
-pub(super) fn tile_look(f: &Frame, t: &TileMotion, working: bool) -> TileLook {
-    let glow = match (working, f.animate) {
-        (false, _) => 0.0,
-        (true, false) => 1.0,
-        (true, true) => 0.65 + 0.35 * glide::pulse(f.time, WORKING_PULSE_HZ),
-    };
-    TileLook { ring: t.ring(f.time), glow, badge: t.badge(f.time), breath: if t.breathing() { breath(f.time) } else { 0.0 }, moving: working }
-}
-
-/// A pipeline's app tile `tile` with its ring (under) and badge (over).
-pub(super) fn pipeline_tile(f: &Frame, p: &Painter, tile: Rect, agent: &Agent, look: Option<&TileLook>) {
-    let phase = tile_phase(f, agent, look);
-    let Some(look) = look else {
-        icons::app_tile(p, tile, agent.kind.process(), agent.mark.as_deref(), phase);
-        return;
-    };
-    icons::tile_ring(p, tile, look.ring, ACCENT, look.glow);
-    icons::app_tile(p, tile, agent.kind.process(), agent.mark.as_deref(), phase);
-    match look.badge {
-        Some((Badge::NeedsYou, scale, opacity)) => icons::badge_alert(p, tile, f.theme.yellow, scale, opacity, look.breath),
-        Some((Badge::Done, scale, opacity)) => icons::badge_done(p, tile, f.theme.green, scale, opacity),
-        None => {}
-    }
-}
-
-/// Where `agent`'s tile is in its motion this frame, or `None` when it's still. A pipeline
-/// with stages (`look`) moves while one of them works, or while it is itself at work between
-/// two; without, while its status says it works.
-pub(super) fn tile_phase(f: &Frame, agent: &Agent, look: Option<&TileLook>) -> Option<f32> {
-    match look {
-        Some(l) if l.moving && f.animate => Some(icons::pipeline_phase(f.time)),
-        _ => agent.tile_phase(f.animate, f.time),
-    }
-}
-
-/// The border a card heads for: the accent when it's the selected one in the focused pane,
-/// amber
-/// when its agent needs you, blue when it's done, a quiet hairline otherwise (brighter under
-/// the pointer). A viewed card's accent ring fades in over it ([`viewing::ring_over`]).
-pub(super) fn border_for(status: Status, selected: bool, focused: bool, hovered: bool, c: &Theme) -> (Color32, f32) {
-    if selected && focused {
-        (ACCENT.gamma_multiply(0.85), 1.5)
-    } else if status == Status::NeedsYou {
-        (c.yellow.gamma_multiply(0.45), 1.0)
-    } else if status == Status::Done {
-        (c.blue.gamma_multiply(0.4), 1.0)
-    } else if selected {
-        (white_alpha(40), 1.0)
-    } else if hovered {
-        (white_alpha(26), 1.0)
-    } else {
-        (white_alpha(14), 1.0)
-    }
-}
-
-/// A card's glass: its shadow (deeper when lifted), fill, top edge and border.
-pub(super) fn card_body(p: &Painter, r: Rect, look: &Look) {
-    let Look { hover, lift, border, border_width, glow, .. } = *look;
-    viewing::glow(p, r, CARD_RADIUS, glow);
-    let shadow = Shadow {
-        offset: [0, (2.0 + 6.0 * lift) as i8],
-        blur: (12.0 + 14.0 * lift) as u8,
-        spread: 0,
-        color: Color32::from_black_alpha((28.0 + 24.0 * hover + 50.0 * lift) as u8),
-    };
-    p.add(shadow.as_shape(r, CARD_RADIUS));
-    p.rect_filled(r, CARD_RADIUS, white_alpha((8.0 + 7.0 * hover.max(lift)) as u8));
-    // The glass edge along the top, as on the pane cards.
-    let inset = CARD_RADIUS as f32 + 2.0;
-    p.line_segment([Pos2::new(r.left() + inset, r.top() + 1.0), Pos2::new(r.right() - inset, r.top() + 1.0)], Stroke::new(1.0_f32, white_alpha(14)));
-    p.rect_stroke(r, CARD_RADIUS, Stroke::new(border_width, border), StrokeKind::Inside);
-}
-
-/// An agent's header, `r` being its 74-point-tall card (or a team card's top): app tile, its
-/// task over its folder and tab (`text`, the card's [`Header`]), and the status pill over how
-/// long it has been in that state. A team's (`open`: how open it is) also has a disclosure
-/// chevron.
-/// Returns the pill's rect (a team's chevron sits left of it: [`chevron_hit`](crate::agents::view::layout::chevron_hit)),
-/// and how far along its lines were drawn while it's held (`look.held`; 0 while they fit).
-pub(super) fn agent_header(f: &Frame, p: &Painter, r: Rect, agent: &Agent, look: &Look, text: &Header, open: Option<f32>) -> (Rect, f32) {
+/// One row at `placed.rect` (already where the motion has it, scrolled), on its team's card:
+/// a member's highlight and Viewing mark, avatar and badge, a top row's Viewing pill, its
+/// lines (by its kind, wide or narrow), a pipeline's step bar, a team's chevron.
+pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
     let c = f.theme;
-    let tile = Rect::from_center_size(Pos2::new(r.left() + 14.0 + TILE / 2.0, r.top() + CARD_H / 2.0), Vec2::splat(TILE));
-    pipeline_tile(f, p, tile, agent, look.tile.as_ref());
+    let r = placed.rect;
+    let member = row.parent.is_some();
+    if member {
+        highlight(p, member_rect(r), look);
+    }
+    // A sleeping agent's row is half as bright.
+    let mut quiet = p.clone();
+    if row.agent.asleep() {
+        quiet.multiply_opacity(0.5);
+    }
+    let p = &quiet;
+    avatar(f, p, placed, row);
 
-    // The status pill, top right, with the time in that state under it.
-    let color = look.tint;
-    let pill_font = paint::bold(11.0);
-    let label = p.layout_no_wrap(agent.status.label().into(), pill_font, color);
-    let pill = pill_rect(r, label.size().x);
-    p.rect_filled(pill, 10, color.gamma_multiply(0.12));
-    let dot = Pos2::new(pill.left() + 11.0, pill.center().y);
-    status_dot(f, p, dot, agent.status, color);
-    p.galley(Pos2::new(dot.x + 7.5, pill.center().y - label.size().y / 2.0), label, color);
-    let since = p.layout_no_wrap(elapsed(f.now.saturating_duration_since(agent.since)), ui_font(11.5), c.text_dim);
-    let since_y = r.top() + DETAIL_Y;
-    let since_w = since.size().x;
-    p.galley(Align2::RIGHT_CENTER.anchor_size(Pos2::new(pill.right() - 4.0, since_y), since.size()).min, since, c.text_dim);
-
-    // A team's chevron, left of the pill: pointing right while closed, down when open.
-    let mut title_right = pill.left() - 12.0;
-    if let Some(open) = open {
-        let at = chevron_center(pill);
+    let mut hits = RowHits::default();
+    let mut right = r.right() - m.pad;
+    if let Some(open) = look.open {
+        let at = Pos2::new(right - 6.0, placed.avatar.center().y);
         chevron(p, at, open, c.text_dim);
-        title_right = at.x - 12.0;
+        hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
+        right -= 22.0;
     }
-
-    // "Viewing", left of them, while the agent is on screen (only its eye on a narrow card).
-    let x = tile.right() + 13.0;
-    let (shown, primary) = look.seen;
-    if shown > 0.01 {
-        let right = title_right + 4.0;
-        let left = viewing::pill(p, right, pill.center().y, primary, shown, viewing::compact(p, x, right));
-        title_right = title_right + (left - 8.0 - title_right) * shown;
+    let ys = line_ys(row.kind, m.narrow);
+    let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
+    let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
+    let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
+    let age_x = right - age.size().x;
+    p.galley(Pos2::new(age_x, r.top() + ys[0] - age.size().y / 2.0), age, c.text_dim);
+    let mut name_end = age_x - 8.0;
+    if look.seen > 0.01 {
+        if member {
+            // A member's eye (or pin), left of its age.
+            let at = Pos2::new(name_end - 6.0, r.top() + ys[0]);
+            let ink = viewing_ink(look);
+            let icon = Rect::from_center_size(at, Vec2::splat(12.0));
+            if look.pinned {
+                icons::icon_pin(p, icon, ink)
+            } else {
+                icons::icon_eye(p, icon, ink, look.primary >= 0.5)
+            }
+            name_end -= 18.0 * look.seen;
+        } else {
+            name_end = viewing_pill(p, name_end, r.top() + ys[0], look, placed.text_x) - 8.0 * look.seen;
+        }
     }
+    let room1 = (name_end - placed.text_x).max(0.0);
+    let room = (right - placed.text_x).max(0.0);
 
-    // The task, and the checkout it's working in. A pipeline's counts follow its name in
-    // lighter type. Held, what's cut off of them scrolls into view.
-    let title_room = (title_right - x).max(0.0);
-    let Header { title, counts, detail } = text;
-    let title_at = Pos2::new(x, r.top() + TITLE_Y);
-    let mut pieces = vec![(title.as_str(), paint::bold(14.0), c.text_bright)];
-    pieces.extend(counts.as_deref().map(|counts| (counts, ui_font(13.5), c.text)));
+    let task_color = if row.badge == Badge::NeedsYou { ORANGE } else { c.text };
+    let name = || Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
+    let task = |lead: f32| row.task.as_ref().map(|t| Piece::new(t.clone(), ui_font(m.font2), task_color, lead));
     let mut shifted = 0.0_f32;
-    match look.held.and_then(|held| held_line(f, p, title_at, &pieces, title_room, held)) {
-        Some(off) => shifted = shifted.max(off),
-        None => {
-            paint::faded_text(p, title_at, title, paint::bold(14.0), c.text_bright, title_room, 18.0);
-            if let Some(counts) = counts {
-                let used = p.layout_no_wrap(title.clone(), paint::bold(14.0), c.text_bright).size().x;
-                let room = title_room - used - 18.0;
-                if room > 0.0 {
-                    paint::faded_text(p, Pos2::new(x + used, r.top() + TITLE_Y), counts, ui_font(13.5), c.text, room + 18.0, 18.0);
+    let mut draw = |pieces: &[Piece], i: usize, room: f32| {
+        let (off, rects) = line(f, p, at(i), pieces, room, look.held);
+        shifted = shifted.max(off);
+        rects
+    };
+    match row.kind {
+        RowKind::Pipeline => {
+            let mut l1 = vec![name()];
+            let wt = push_meta(f, row, &mut l1, 12.0, 6.0);
+            let rects = draw(&l1, 0, room1);
+            if let Some(t) = task(0.0) {
+                draw(&[t], 1, room);
+            }
+            hits.worktree = worktree_hit(wt, &rects);
+            bars(f, p, placed, row, m, right);
+        }
+        RowKind::Agent => {
+            // A top row with no task (asleep, or idle at a bare prompt) says its name on line
+            // 2 as well; a title too long for line 1 runs on into line 2 instead, whole.
+            let wraps = row.parent.is_none() && row.agent.task.is_none() && look.held.is_none();
+            let one = p.layout_no_wrap(row.name.clone(), paint::bold(m.font1), c.text_bright);
+            if wraps && one.size().x > room1 {
+                wrapped_title(p, at(0), &row.name, paint::bold(m.font1), c.text_bright, room1, ys[1] - ys[0]);
+            } else {
+                draw(&[name()], 0, room1);
+                if let Some(t) = task(0.0) {
+                    draw(&[t], 1, room);
                 }
+            }
+            let mut l3 = Vec::new();
+            let wt = push_meta(f, row, &mut l3, m.font3, 0.0);
+            let rects = draw(&l3, 2, room);
+            hits.worktree = worktree_hit(wt, &rects);
+        }
+        RowKind::Sub if !m.narrow => {
+            let mut l1 = vec![name()];
+            l1.extend(task(6.0));
+            draw(&l1, 0, room1);
+            let mut l2 = Vec::new();
+            let wt = push_meta(f, row, &mut l2, m.font3, 0.0);
+            let rects = draw(&l2, 1, room);
+            hits.worktree = worktree_hit(wt, &rects);
+        }
+        RowKind::Sub => {
+            draw(&[name()], 0, room1);
+            if let Some(t) = task(0.0) {
+                draw(&[t], 1, room);
             }
         }
     }
-    let detail_room = (pill.right() - 4.0 - since_w - 12.0 - x).max(0.0);
-    let detail_at = Pos2::new(x, since_y);
-    match look.held.and_then(|held| held_line(f, p, detail_at, &[(detail, ui_font(12.0), c.text_dim)], detail_room, held)) {
-        Some(off) => shifted = shifted.max(off),
-        None => paint::faded_text(p, detail_at, detail, ui_font(12.0), c.text_dim, detail_room, 18.0),
-    }
-    (pill, shifted)
+    hits.shifted = shifted;
+    hits
 }
 
-/// A line made of `pieces` (each its text, font and color) from `left_center`, while it's
-/// held `held` seconds: `None` if it fits in `room` (it's drawn as ever), else drawn whole,
-/// cut to its room and as far along as [`reveal::offset`] says, which it returns.
-fn held_line(f: &Frame, p: &Painter, left_center: Pos2, pieces: &[(&str, FontId, Color32)], room: f32, held: f64) -> Option<f32> {
-    let galleys: Vec<_> = pieces.iter().map(|(text, font, color)| p.layout_no_wrap((*text).to_owned(), font.clone(), *color)).collect();
-    let overflow = galleys.iter().map(|g| g.size().x).sum::<f32>() - room;
-    if overflow <= 0.0 {
-        return None;
-    }
-    let off = reveal::offset(held, overflow, f.animate);
-    let clip = p.clip_rect();
-    let cp = p.with_clip_rect(clip.intersect(Rect::from_x_y_ranges(left_center.x..=left_center.x + room, clip.y_range())));
-    let mut x = left_center.x - off;
-    for (g, (_, _, color)) in galleys.into_iter().zip(pieces) {
-        let size = g.size();
-        cp.galley(Pos2::new(x, left_center.y - size.y / 2.0), g, *color);
-        x += size.x;
-    }
-    Some(off)
+/// The worktree piece `wt` (its index and full path) among a line's `rects`, if any of it is
+/// in view.
+fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, String)> {
+    let (i, path) = wt?;
+    rects.get(i).filter(|r| r.width() > 0.0).map(|r| (*r, path))
 }
 
-/// A disclosure chevron at `at`, turning from › (`open` 0) to ⌄ (`open` 1).
-pub(super) fn chevron(p: &Painter, at: Pos2, open: f32, color: Color32) {
-    let angle = open * std::f32::consts::FRAC_PI_2;
-    let (s, c) = angle.sin_cos();
+/// Where each line's centre is from its row's top (see [`row`]): line 1, 2 and 3.
+fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
+    match (kind, narrow) {
+        (RowKind::Pipeline, false) => [19.0, 37.5, 0.0],
+        (RowKind::Pipeline, true) => [21.0, 41.0, 0.0],
+        (RowKind::Agent, false) => [19.0, 37.0, 55.0],
+        (RowKind::Agent, true) => [21.0, 41.0, 61.0],
+        (RowKind::Sub, false) => [15.0, 32.5, 0.0],
+        (RowKind::Sub, true) => [18.0, 37.0, 0.0],
+    }
+}
+
+/// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
+/// How round a member's highlight (and the selection's glass on it) is.
+pub(super) const MEMBER_RADIUS: u8 = 10;
+
+pub(super) fn member_rect(r: Rect) -> Rect {
+    r.shrink2(Vec2::new(4.0, 1.5))
+}
+
+/// A member's hover highlight (selected or on screen, its glass is drawn under it apart).
+fn highlight(p: &Painter, r: Rect, look: &RowLook) {
+    let radius = MEMBER_RADIUS;
+    // Selected or on screen, it's marked by the glass drawn under it (see [`glass`]).
+    if !look.selected && look.hover > 0.0 {
+        p.rect_filled(r, radius, white_alpha((15.0 * look.hover.min(1.0)) as u8));
+    }
+}
+
+/// Where a pipeline row's tile is in its motion: it moves while the run works, as its badge
+/// says ([`Group::run_status`](crate::agents::group::Group::run_status)), not by its team's
+/// status, which a stage that finished unseen turns Done while the others work.
+pub(super) fn run_phase(row: &Row, animate: bool, time: f64) -> Option<f32> {
+    let status = if row.badge == Badge::Working { Status::Working } else { Status::Idle };
+    tile_phase(AgentKind::Pipeline, status, animate, time)
+}
+
+/// The row's avatar, with its status badge on the corner.
+fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
+    let a = placed.avatar;
+    // A pipeline's tile, top-level or nested under the agent that started it, moves while
+    // its run works.
+    if row.agent.kind == AgentKind::Pipeline {
+        icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.time));
+    } else {
+        icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
+    }
+    let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
+    let at = badge_at(a);
+    p.circle_filled(at, size / 2.0, Color32::from_rgb(0x26, 0x24, 0x2c));
+    let color = badge_color(row.badge);
+    match row.badge {
+        Badge::Working => {
+            let breath = if f.animate { 0.675 + 0.325 * (std::f64::consts::TAU * f.time / 2.4).cos() as f32 } else { 1.0 };
+            p.circle_filled(at, 4.0, color.gamma_multiply(breath));
+        }
+        Badge::NeedsYou | Badge::InReview => {
+            p.circle_filled(at, 4.0, color);
+        }
+        Badge::Idle => {
+            p.circle_filled(at, 4.0, white_alpha(102));
+        }
+        Badge::Queued => {
+            p.circle_stroke(at, 2.8, Stroke::new(1.4_f32, white_alpha(128)));
+        }
+        Badge::Done => icons::check(p, at, 1.2, Stroke::new(1.5_f32, color), 1.0),
+    }
+}
+
+/// Where an avatar `a`'s status badge is centred: on its top-left corner, where main's tiles
+/// had their badges, a little in from the corner's curve.
+pub(super) fn badge_at(a: Rect) -> Pos2 {
+    let r = (a.width() * 0.2).max(5.5);
+    Pos2::new(a.left() + r * 0.25, a.top() + r * 0.25)
+}
+
+/// A piece of a line: some text, a little apart from the one before.
+struct Piece {
+    text: String,
+    font: FontId,
+    color: Color32,
+    /// Space before it.
+    lead: f32,
+}
+
+impl Piece {
+    fn new(text: impl Into<String>, font: FontId, color: Color32, lead: f32) -> Piece {
+        Piece { text: text.into(), font, color, lead }
+    }
+}
+
+/// Adds the row's meta pieces to `out`, joined with ` · `, the first `lead` after what's
+/// there. Returns where its worktree is among `out` and its full path.
+fn push_meta(f: &Frame, row: &Row, out: &mut Vec<Piece>, size: f32, lead: f32) -> Option<(usize, String)> {
+    let c = f.theme;
+    let font = ui_font(size);
+    let mut worktree = None;
+    for (i, meta) in row.meta.iter().enumerate() {
+        let lead = if i == 0 { lead } else { 0.0 };
+        if i > 0 {
+            out.push(Piece::new(" · ", font.clone(), c.text_dim, 0.0));
+        }
+        match meta {
+            Meta::Text(t) => out.push(Piece::new(t.clone(), font.clone(), c.text_dim, lead)),
+            Meta::From(n) => {
+                out.push(Piece::new("from ", font.clone(), c.text_dim, lead));
+                out.push(Piece::new(n.clone(), font.clone(), c.text, 0.0));
+            }
+            Meta::Shell => out.push(Piece::new("from a shell", font.clone(), c.text_dim, lead)),
+            Meta::Worktree { short, path } => {
+                worktree = Some((out.len(), path.clone()));
+                // The grid's font: monospace, and its Nerd Font fallback has the branch glyph.
+                let mono = FontId::new(size - 0.5, FontFamily::Name(FONT_REGULAR.into()));
+                out.push(Piece::new(format!("{BRANCH_GLYPH} {short}"), mono, c.text_dim, lead));
+            }
+            Meta::Tab(t) => {
+                let color = if f.viewing.of(&row.agent).is_some() { ACCENT } else { c.text_dim };
+                out.push(Piece::new(format!("Tab {}", t + 1), font.clone(), color, lead));
+            }
+        }
+    }
+    worktree
+}
+
+/// A line of `pieces` centred on `at.y` from `at.x`, in `room` points: cut short with an
+/// ellipsis only where it's too long for its room, or, while it's held (`held` seconds), drawn whole and scrolled as far as
+/// [`reveal::offset`] says. Returns how far it scrolled, and each piece's rect (cut to the
+/// room).
+fn line(f: &Frame, p: &Painter, at: Pos2, pieces: &[Piece], room: f32, held: Option<f64>) -> (f32, Vec<Rect>) {
+    let galleys: Vec<_> = pieces.iter().map(|q| p.layout_no_wrap(q.text.clone(), q.font.clone(), q.color)).collect();
+    let total: f32 = pieces.iter().zip(&galleys).map(|(q, g)| q.lead + g.size().x).sum();
+    let bounds = Rect::from_x_y_ranges(at.x..=at.x + room, p.clip_rect().y_range());
+    let rect_of = |x: f32, size: Vec2| Rect::from_min_size(Pos2::new(x, at.y - size.y / 2.0), size).intersect(bounds);
+    let mut rects = Vec::with_capacity(pieces.len());
+    if let Some(held) = held.filter(|_| total > room) {
+        let off = reveal::offset(held, total - room, f.animate);
+        let cp = p.with_clip_rect(p.clip_rect().intersect(bounds));
+        let mut x = at.x - off;
+        for (q, g) in pieces.iter().zip(galleys) {
+            x += q.lead;
+            let size = g.size();
+            cp.galley(Pos2::new(x, at.y - size.y / 2.0), g, q.color);
+            rects.push(rect_of(x, size));
+            x += size.x;
+        }
+        return (off, rects);
+    }
+    let mut x = at.x;
+    for (q, g) in pieces.iter().zip(galleys) {
+        x += q.lead;
+        let left = at.x + room - x;
+        if left > 0.0 {
+            let g = if g.size().x <= left { g.clone() } else { elided(p, q, left) };
+            p.galley(Pos2::new(x, at.y - g.size().y / 2.0), g, q.color);
+        }
+        rects.push(rect_of(x, g.size()));
+        x += g.size().x;
+    }
+    (0.0, rects)
+}
+
+/// `text` over two lines `pitch` apart from `first` (line 1's left centre), broken at a
+/// word to fit `width`: an ellipsis only if it's too long even for two.
+fn wrapped_title(p: &Painter, first: Pos2, text: &str, font: FontId, color: Color32, width: f32, pitch: f32) {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('\u{2026}') };
+    job.sections[0].format.line_height = Some(pitch);
+    let g = p.layout_job(job);
+    p.galley(Pos2::new(first.x, first.y - pitch / 2.0), g, color);
+}
+
+/// `q` laid out to fit `width`, its end cut off with an ellipsis.
+fn elided(p: &Painter, q: &Piece, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(q.text.clone(), q.font.clone(), q.color);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('\u{2026}') };
+    p.layout_job(job)
+}
+
+/// A disclosure chevron at `at`, 9 points tall, turning from › (`open` 0) to ⌄ (`open` 1).
+fn chevron(p: &Painter, at: Pos2, open: f32, color: Color32) {
+    let (s, c) = (open.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin_cos();
     let rot = |v: Vec2| at + Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c);
     let stroke = Stroke::new(1.6_f32, color);
-    let tip = rot(Vec2::new(2.5, 0.0));
-    p.line_segment([rot(Vec2::new(-1.5, -4.0)), tip], stroke);
-    p.line_segment([tip, rot(Vec2::new(-1.5, 4.0))], stroke);
+    let tip = rot(Vec2::new(2.0, 0.0));
+    p.line_segment([rot(Vec2::new(-1.8, -4.0)), tip], stroke);
+    p.line_segment([tip, rot(Vec2::new(-1.8, 4.0))], stroke);
 }
 
-/// Paints [`branch_slots`]: the connector icon in each stage's slot, a plain line where it
-/// only runs on (a zero-width slot), both on the pixel grid so the pieces of one line stack
-/// into a single column. A quiet hairline, a step over the separators, starting a little
-/// below the list's top.
-pub(super) fn branch_lines(p: &Painter, list: Rect, branches: &[Branch], shown: usize) {
-    let c = white_alpha(22);
-    let p = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(list.min + Vec2::new(0.0, 6.0), list.max)));
-    for (r, last) in branch_slots(list, branches, shown) {
-        if r.width() <= 0.0 {
-            icons::icon_branch_run(&p, r.left(), r.top(), r.bottom(), c);
-        } else {
-            icons::icon_branch(&p, r, c, last);
-        }
-    }
-}
-
-/// One helper's row in an open team: tile (indented for a helper's own helpers), its `tag`
-/// in a small capsule and the task it's on (see [`member_task`]) over the folder it works
-/// in (`detail`), and its status with how long it has been in it. Pressed and held `held`
-/// seconds, its cut-off task and folder scroll (see `reveal`); returns how far along they
-/// were drawn (0 while they fit).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn helper_row(
-    f: &Frame,
-    p: &Painter,
-    row: Rect,
-    m: &Member,
-    level: usize,
-    (tag, detail): (&str, &str),
-    seen: (f32, f32),
-    (tick, tile_look): (f32, Option<TileLook>),
-    held: Option<f64>,
-) -> f32 {
+/// A pipeline row's step bar and its labels, from the text's left to `right` less its margin.
+fn bars(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, right: f32) {
     let c = f.theme;
-    let a = &m.agent;
-    let tile = Rect::from_center_size(Pos2::new(row.left() + 12.0 + row_indent(level) + 13.0, row.center().y), Vec2::splat(26.0));
-    pipeline_tile(f, p, tile, a, tile_look.as_ref());
-    let x = row_text_x(row.left(), level);
-
-    let color = status_color(a.status, c);
-    let since = elapsed(f.now.saturating_duration_since(a.since));
-    let since_g = p.layout_no_wrap(since, ui_font(11.5), c.text_dim);
-    let since_x = row.right() - 12.0 - since_g.size().x;
-    let label_g = p.layout_no_wrap(a.status.label().into(), paint::bold(11.0), color);
-    let label_x = since_x - 12.0 - label_g.size().x;
-    let dot = Pos2::new(label_x - 9.0, row.center().y);
-    member_glyph(f, p, dot, a.status, color, tick);
-    p.galley(Pos2::new(label_x, row.center().y - label_g.size().y / 2.0), label_g, color);
-    p.galley(Pos2::new(since_x, row.center().y - since_g.size().y / 2.0), since_g, c.text_dim);
-
-    // An eye left of the status while it's on screen (`seen`: how far in, and how far
-    // toward the focused pane's look), making room as it fades in.
-    let (shown, primary) = seen;
-    let mut end = dot.x;
-    if shown > 0.01 {
-        end -= 18.0 * shown;
-        viewing::row_eye(p, Pos2::new(end, row.center().y), shown, primary);
-    }
-    let room = (end - 14.0 - x).max(0.0);
-    // The tag: a soft capsule, quieter than the task beside it. In a narrow row it gives way
-    // to the fade like the text does.
-    let line_y = row.top() + 16.0;
-    let tag_g = p.layout_no_wrap(tag.to_string(), paint::bold(10.5), c.text);
-    let cap = Rect::from_min_size(Pos2::new(x, line_y - TAG_H / 2.0), Vec2::new(tag_g.size().x + 16.0, TAG_H));
-    let tp = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(row.min, Pos2::new(x + room, row.bottom()))));
-    tp.rect_filled(cap, TAG_H / 2.0, white_alpha(13));
-    tp.galley(Pos2::new(cap.left() + 8.0, line_y - tag_g.size().y / 2.0), tag_g, c.text);
-    let mut shifted = 0.0_f32;
-    if let Some(task) = member_task(a) {
-        let at = Pos2::new(cap.right() + 8.0, line_y);
-        let task_room = (x + room - at.x).max(0.0);
-        match held.and_then(|held| held_line(f, p, at, &[(task, paint::bold(13.0), c.text_bright)], task_room, held)) {
-            Some(off) => shifted = shifted.max(off),
-            None => paint::faded_text(p, at, task, paint::bold(13.0), c.text_bright, task_room, 16.0),
-        }
-    }
-    let at = Pos2::new(x, row.top() + 32.0);
-    match held.and_then(|held| held_line(f, p, at, &[(detail, ui_font(11.5), c.text_dim)], room, held)) {
-        Some(off) => shifted = shifted.max(off),
-        None => paint::faded_text(p, at, detail, ui_font(11.5), c.text_dim, room, 16.0),
-    }
-    shifted
-}
-
-/// A helper's status in a capsule or row: a tick once it's done, else its dot. `drawn` (0 to
-/// 1): how far a tick that has just appeared is drawn in; the dot it replaces shrinks away
-/// as the stroke goes.
-pub(super) fn member_glyph(f: &Frame, p: &Painter, at: Pos2, status: Status, color: Color32, drawn: f32) {
-    if status == Status::Done {
-        if drawn < 1.0 {
-            let gone = (drawn * 2.0).min(1.0);
-            p.circle_filled(at, 3.5 * (1.0 - 0.6 * gone), color.gamma_multiply(1.0 - gone));
-        }
-        icons::check(p, at, 1.0, Stroke::new(1.6_f32, color), drawn);
-    } else {
-        status_dot(f, p, at, status, color);
-    }
-}
-
-/// A Needs-you capsule's fill: amber, breathing slowly (steady with animations off).
-pub(super) fn needs_you_tint(f: &Frame) -> Color32 {
-    let strength = if f.animate { 0.09 + 0.1 * breath(f.time) } else { 0.14 };
-    f.theme.yellow.gamma_multiply(strength)
-}
-
-/// Whether anything on a team's card moves, so the pane keeps repainting: its lead's dot, a
-/// stage's glowing ring end (and a pipeline's tile) while it works, a Needs-you capsule's
-/// tint, or a running pipeline's tile among its helpers. A member at work counts even when
-/// the lead's status doesn't say so (a pipeline's Done stage outranks its Working one).
-pub(super) fn team_breathes(g: &Group) -> bool {
-    g.lead.status == Status::Working
-        || g.members.iter().any(|m| matches!(m.agent.status, Status::Working | Status::NeedsYou) || m.agent.tile_animates())
-}
-
-/// The status dot. While working it breathes, and a soft ring keeps rippling out of it.
-pub(super) fn status_dot(f: &Frame, p: &Painter, at: Pos2, status: Status, color: Color32) {
-    if status != Status::Working || !f.animate {
-        p.circle_filled(at, 3.5, color);
+    let top = placed.rect.top() + if m.narrow { 57.0 } else { 53.0 };
+    let end = placed.rect.right() - m.pad - 24.0;
+    let width = if m.narrow { end - placed.text_x } else { (end - placed.text_x).min(320.0) };
+    if width <= 0.0 || row.steps.is_empty() {
         return;
     }
-    let t = (f.time * 1.1).fract() as f32;
-    p.circle_stroke(at, 3.5 + 5.0 * t, Stroke::new(1.2_f32, color.gamma_multiply(0.55 * (1.0 - t) * (1.0 - t))));
-    let breathe = glide::pulse(f.time, WORKING_PULSE_HZ);
-    p.circle_filled(at, 3.2 + 0.6 * breathe, color.gamma_multiply(0.75 + 0.25 * breathe));
+    let bar = Rect::from_min_size(Pos2::new(placed.text_x, top), Vec2::new(width, 4.0));
+    let stages: Vec<usize> = row.steps.iter().map(|g| g.stages.len()).collect();
+    let font = ui_font(11.0);
+    let groups = step_bar(bar, &stages);
+    let rooms = label_rooms(&groups.iter().map(|(g, _)| *g).collect::<Vec<_>>(), right);
+    for ((g, (grp, segs)), room) in row.steps.iter().zip(groups).zip(rooms) {
+        for (badge, seg) in g.stages.iter().zip(segs) {
+            let color = match badge {
+                Badge::Done | Badge::Idle => white_alpha(153),
+                Badge::Queued => white_alpha(31),
+                b => badge_color(*b),
+            };
+            p.rect_filled(seg, 2, color);
+        }
+        let (name, rest) = step_label(g);
+        let mut pieces =
+            vec![if g.current { Piece::new(name, paint::bold(11.0), c.text_bright, 0.0) } else { Piece::new(name, font.clone(), c.text_dim, 0.0) }];
+        pieces.extend(rest.map(|t| Piece::new(t, font.clone(), c.text, 0.0)));
+        line(f, p, Pos2::new(grp.left(), grp.bottom() + 4.0 + 6.5), &pieces, room, None);
+    }
+}
+
+/// The room each step's label has under its group of the bar (`groups`, left to right): up
+/// to the next group less a gap, so a step with a small share of the bar (one plan stage
+/// beside six builders, on a phone) fades out before the next label rather than over it;
+/// the last one up to `right`.
+pub(super) fn label_rooms(groups: &[Rect], right: f32) -> Vec<f32> {
+    const LABEL_GAP: f32 = 6.0;
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let end = groups.get(i + 1).map_or(right, |next| next.left() - LABEL_GAP);
+            (end - g.left()).max(0.0)
+        })
+        .collect()
+}
+
+/// A step's label: its name (with a check once done), and, for the current step with more
+/// than one stage, how many are in.
+fn step_label(g: &StepGroup) -> (String, Option<String>) {
+    if g.current {
+        let rest = (g.stages.len() > 1).then(|| format!(" {} of {} in", g.finished, g.stages.len()));
+        (g.name.clone(), rest)
+    } else if g.done {
+        (format!("{} ✓", g.name), None)
+    } else {
+        (g.name.clone(), None)
+    }
+}
+
+/// A step bar `r` split into one group per step, each as wide as its share of the `stages`
+/// (each step's count), 8 points apart, and each group into its segments, 2 points apart.
+/// Each group's rect with its segments'.
+pub(super) fn step_bar(r: Rect, stages: &[usize]) -> Vec<(Rect, Vec<Rect>)> {
+    const GROUP_GAP: f32 = 8.0;
+    const SEG_GAP: f32 = 2.0;
+    let total = stages.iter().sum::<usize>().max(1) as f32;
+    let room = (r.width() - GROUP_GAP * stages.len().saturating_sub(1) as f32).max(0.0);
+    let mut x = r.left();
+    stages
+        .iter()
+        .map(|&n| {
+            let w = room * n as f32 / total;
+            let group = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(w, r.height()));
+            x += w + GROUP_GAP;
+            let seg_w = if n == 0 { 0.0 } else { (w - SEG_GAP * (n - 1) as f32) / n as f32 };
+            let segs = (0..n)
+                .map(|i| Rect::from_min_size(Pos2::new(group.left() + i as f32 * (seg_w + SEG_GAP), r.top()), Vec2::new(seg_w, r.height())))
+                .collect();
+            (group, segs)
+        })
+        .collect()
+}
+
+/// [`branch_slots`](crate::agents::view::layout::branch_slots)' connectors, moved by
+/// `offset` (content to screen): the connector icon in each slot, a plain line where one
+/// only runs on, on the pixel grid so the pieces of one line stack into a single column.
+pub(super) fn branch_lines(p: &Painter, slots: &[(Rect, bool)], offset: Vec2) {
+    let color = white_alpha(46);
+    for &(r, last) in slots {
+        let r = r.translate(offset);
+        if r.width() <= 0.0 {
+            icons::icon_branch_run(p, r.left(), r.top(), r.bottom(), color);
+        } else {
+            icons::icon_branch(p, r, color, last);
+        }
+    }
 }
 
 /// The hosts that can't be watched, a quiet card each above the cards, fading in and out

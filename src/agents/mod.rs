@@ -1,25 +1,27 @@
-//! The Agents pane: every coding agent running in nex at a glance. One card per Claude Code
-//! or Codex pane, grouped by what it's doing (needs you, done, working, idle), with how long it
-//! has been at it. Clicking a card (or Enter) jumps to the agent's pane. An agent on an ssh
-//! host that started others, or a pipeline, is one card for its whole team: its helpers show
-//! as capsules (a pipeline's as steps), and open into a list inside the card, the ones that
-//! need you first (a helper changing state glides to its new place). There each helper is a
-//! row: its tag (`Build-01`: what it's for and which one) and the task its
-//! terminal's title says it's on, live, over its folder. A sub-agent (Claude Code's or
-//! Codex's) is drawn and works as a pipeline's stage does: clicking its row or capsule (or
-//! Enter / Space on it) opens a terminal tab following its transcript (read-only), and
-//! focuses that tab the next time. A pipeline's card says how its run
-//! stands (`Feature · 2 building · 1 in review`) over the last thing that happened, from the
-//! title `nex-host pipe` gives its terminal. The agents on screen (in the terminal tab you're
-//! on, or go back to) say so: a "Viewing" pill and an accent ring, strongest for the one in
-//! the focused pane ([`model::Viewing`]).
+//! The Agents pane: every coding agent running in nex at a glance, as one list in the style
+//! of a sidebar. Pipelines come first (every pipeline run, with its steps), then the agents
+//! on their own by what they're doing (needs you, working, idle, done), each with how long it
+//! has been at it. Clicking a row (or Enter) jumps to the agent's pane. An agent on an ssh
+//! host that started others, or a pipeline, is a team: its top row, and its members (a
+//! pipeline's stages, helpers, sub-agents) hanging off it by tree connectors, which the
+//! chevron (or Space) opens and closes. A sub-agent (Claude Code's or Codex's) works as a
+//! pipeline's stage does: its row opens a terminal tab following its transcript (read-only),
+//! and focuses that tab the next time. An agent that started pipelines has a link under its
+//! row to each, which moves the selection to that pipeline's row and flashes it. The agents
+//! on screen (in the terminal tab you're on, or go back to) say so in their row's `Tab N`
+//! ([`model::Viewing`]), and a closed team opens when one of its members comes into view.
 //!
 //! `model` (which panes are agents and what they're doing), `local` (the agent CLIs,
-//! `nex_host::clis`, as they run in this machine's panes), `group` (teams), `motion` (how
-//! cards, rows and capsules move), `view` (drawing and the mouse), `notify` (the Agents tab's
-//! badge, and when to send a system notification), and here: the pane's state and keys. The app keeps one [`model::Tracker`] for every Agents pane, updated with the
-//! process poll. Its agents are shared (`Arc`) down to the cards, and the teams made from
-//! them are kept until the list changes: a frame copies none of them.
+//! `nex_host::clis`, as they run in this machine's panes), `group` (teams, and the board
+//! that sorts them), `motion` (how rows, headers and connectors glide, fade and flash),
+//! `view` (the rows, their layout, drawing and the mouse), `notify` (the Agents tab's badge,
+//! and when to send a system notification), and here: the pane's state and keys. The app
+//! keeps one [`model::Tracker`] for every Agents pane, updated with the process poll. Its
+//! agents are shared (`Arc`) down to the rows, which are made again only when the list
+//! changes: a frame copies none of them.
+//!
+//! The keys move through the pane's stops, as drawn last frame in reading order: each shown
+//! row, then each of its links ([`Target`]).
 
 mod group;
 pub mod local;
@@ -31,7 +33,7 @@ pub use view::PaintArgs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Key, Modifiers, Rect};
 
@@ -50,20 +52,28 @@ pub enum Request {
     Dismiss(AgentKey),
 }
 
+/// Something the keys can be on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// A row, by its agent's key.
+    Row(AgentKey),
+}
+
 pub struct AgentsPane {
-    /// The highlighted card's key.
+    /// The highlighted row's key.
     pub selected: Option<AgentKey>,
     /// What the pane asked for while painting, drained by the app.
     pub requests: Vec<Request>,
     /// Where the pane was opened from, for focus to return to when it closes.
     pub origin: Option<PaneId>,
     scroll: ScrollView,
-    /// What the arrow keys move through, as drawn last frame in reading order: each card,
-    /// and an open team's helpers after it (content coordinates).
-    targets: Vec<(AgentKey, Rect)>,
-    /// The open teams, by lead, and whether each shows all its helpers.
-    expanded: HashMap<AgentKey, bool>,
-    /// Each team member's (and lead's) lead, as of last frame.
+    /// What the keys move through, as drawn last frame in reading order: each shown row,
+    /// with its rect (content coordinates).
+    targets: Vec<(Target, Rect)>,
+    /// The open teams, by their top row's key.
+    expanded: HashSet<AgentKey>,
+    /// Each row's team's top row's key, for the rows of teams (a top row's own), as of the
+    /// last list.
     team_of: HashMap<AgentKey, AgentKey>,
     view: view::ViewState,
 }
@@ -82,7 +92,7 @@ impl AgentsPane {
             origin: None,
             scroll: ScrollView::default(),
             targets: Vec::new(),
-            expanded: HashMap::new(),
+            expanded: HashSet::new(),
             team_of: HashMap::new(),
             view: view::ViewState::new(),
         }
@@ -92,21 +102,19 @@ impl AgentsPane {
         "Agents".into()
     }
 
-    /// Arrow keys (and j / k / h / l) move the highlight, Enter jumps to the agent, Space
-    /// opens or closes a team (on a sub-agent's row, or anything else: jumps to it, a
-    /// sub-agent's being its tab), Delete stops one on an ssh host (after asking).
-    /// Returns whether the key was used.
+    /// Arrow keys (and j / k / h / l) move through the rows, Home and End to the first and
+    /// last. Enter jumps to the agent, Space opens or closes a team (on a sub-agent's row, or
+    /// any other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host
+    /// (after asking). Returns whether the key was used.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         if modifiers.command || modifiers.alt || modifiers.ctrl {
             return false;
         }
-        let selected = self.selected.filter(|p| self.targets.iter().any(|(t, _)| t == p));
+        let selected = self.selected.filter(|p| self.targets.iter().any(|(t, _)| *t == Target::Row(*p)));
         if let Some(nav) = NavKey::from(key, modifiers) {
             match nav {
-                NavKey::Down => self.move_vertically(true),
-                NavKey::Up => self.move_vertically(false),
-                NavKey::Right => self.move_by(1),
-                NavKey::Left => self.move_by(-1),
+                NavKey::Down | NavKey::Right => self.move_by(1),
+                NavKey::Up | NavKey::Left => self.move_by(-1),
                 NavKey::Home => self.move_by(isize::MIN),
                 NavKey::End => self.move_by(isize::MAX),
                 NavKey::Activate => {
@@ -119,16 +127,15 @@ impl AgentsPane {
             return true;
         }
         match key {
-            Key::Space if selected.is_some_and(|p| self.team_of.contains_key(&p) && !matches!(p, AgentKey::Sub(_))) => {
-                if let Some(lead) = selected.and_then(|p| self.team_of.get(&p).copied()) {
-                    self.toggle_team(lead);
+            Key::Space => match selected {
+                Some(pane) if !matches!(pane, AgentKey::Sub(_)) && self.team_of.contains_key(&pane) => {
+                    if let Some(lead) = self.team_of.get(&pane).copied() {
+                        self.toggle_team(lead);
+                    }
                 }
-            }
-            Key::Space => {
-                if let Some(pane) = selected {
-                    self.jump(pane);
-                }
-            }
+                Some(pane) => self.jump(pane),
+                None => {}
+            },
             Key::Delete | Key::Backspace => {
                 if let Some(pane) = selected {
                     self.requests.push(Request::Dismiss(pane));
@@ -139,39 +146,40 @@ impl AgentsPane {
         true
     }
 
-    /// The card (or helper row) drawn highlighted when the pane has focus: the selected one,
-    /// unless it was jumped to since a key last moved the highlight.
+    /// The row drawn highlighted when the pane has focus: the selected one, unless it was
+    /// jumped to since a key last moved the highlight.
     pub fn highlighted(&self) -> Option<AgentKey> {
         self.selected.filter(|_| !self.view.jumped)
     }
 
     /// Highlight `pane` and ask to jump to its agent. The highlight isn't drawn again until a
-    /// key moves it: you went to that agent, so its card isn't ringed when you come back.
+    /// key moves it: you went to that agent, so its row isn't highlighted when you come back.
     fn jump(&mut self, pane: AgentKey) {
         self.selected = Some(pane);
         self.view.jumped = true;
         self.requests.push(Request::Focus(pane));
     }
 
-    /// Open or close the team `lead` leads. Closing it moves the highlight from a helper up
-    /// to the team's card.
+    /// Open or close the team `lead` leads. Closing it moves the highlight from a member up
+    /// to the team's top row.
     fn toggle_team(&mut self, lead: AgentKey) {
-        if self.expanded.remove(&lead).is_none() {
-            self.expanded.insert(lead, false);
-        } else if self.selected.is_some_and(|s| self.team_of.get(&s) == Some(&lead)) {
+        if !self.expanded.insert(lead) {
+            self.expanded.remove(&lead);
+        }
+        if !self.expanded.contains(&lead) && self.selected.is_some_and(|s| self.team_of.get(&s) == Some(&lead)) {
             self.selected = Some(lead);
         }
         self.view.reveal_selection = true;
         self.view.jumped = false;
     }
 
-    /// Next or previous in reading order (`isize::MIN` / `MAX`: first or last).
+    /// Next or previous stop in reading order (`isize::MIN` / `MAX`: first or last).
     fn move_by(&mut self, step: isize) {
         if self.targets.is_empty() {
             return;
         }
         let last = self.targets.len() as isize - 1;
-        let at = self.selected.and_then(|p| self.targets.iter().position(|(o, _)| *o == p));
+        let at = self.stop();
         let next = match (at, step) {
             (_, isize::MIN) => 0,
             (_, isize::MAX) => last,
@@ -179,29 +187,15 @@ impl AgentsPane {
             (None, _) => 0,
             (Some(i), s) => (i as isize + s).clamp(0, last),
         };
-        self.selected = Some(self.targets[next as usize].0);
+        let Target::Row(row) = self.targets[next as usize].0;
+        self.selected = Some(row);
         self.view.reveal_selection = true;
         self.view.jumped = false;
     }
 
-    /// The nearest card or helper row below (or above) the highlighted one, the closest to
-    /// it sideways among those: cards on a grid, and full-width teams, alike.
-    fn move_vertically(&mut self, down: bool) {
-        let Some(&(_, cur)) = self.selected.and_then(|p| self.targets.iter().find(|(o, _)| *o == p)) else {
-            return self.move_by(if down { 1 } else { -1 });
-        };
-        let beyond = |r: &Rect| if down { r.top() >= cur.bottom() - 0.5 } else { r.bottom() <= cur.top() + 0.5 };
-        let row_edge = |r: &Rect| if down { r.top() } else { -r.bottom() };
-        let candidates: Vec<&(AgentKey, Rect)> = self.targets.iter().filter(|(_, r)| beyond(r)).collect();
-        let Some(nearest) = candidates.iter().map(|(_, r)| row_edge(r)).min_by(f32::total_cmp) else { return };
-        let best = candidates
-            .iter()
-            .filter(|(_, r)| (row_edge(r) - nearest).abs() < 1.0)
-            .min_by(|(_, a), (_, b)| (a.center().x - cur.center().x).abs().total_cmp(&(b.center().x - cur.center().x).abs()));
-        if let Some((p, _)) = best {
-            self.selected = Some(*p);
-            self.view.reveal_selection = true;
-            self.view.jumped = false;
-        }
+    /// Where the keyboard is among the targets.
+    fn stop(&self) -> Option<usize> {
+        let row = self.selected?;
+        self.targets.iter().position(|(t, _)| *t == Target::Row(row))
     }
 }
