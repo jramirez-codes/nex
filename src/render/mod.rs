@@ -8,6 +8,7 @@
 pub mod boxdraw;
 pub mod fonts;
 pub mod glyphs;
+pub mod moved;
 
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::SelectionRange;
