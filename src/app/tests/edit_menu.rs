@@ -152,14 +152,13 @@ fn copy_puts_the_selection_on_the_clipboard_and_closes_the_menu() {
 
     // Copy is the left-most button.
     let at = Pos2::new(rect.left() + 20.0, rect.center().y);
-    s.touch(0, TouchPhase::Start, at);
-    let out = s.frame(vec![]);
-    let mut copied: Vec<String> = copies(&out);
-    s.touch(0, TouchPhase::End, at);
-    for _ in 0..3 {
-        let out = s.frame(vec![]);
+    let mut copied = Vec::new();
+    for (phase, pressed) in [(TouchPhase::Start, true), (TouchPhase::End, false)] {
+        let touch = Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos: at, force: None };
+        let out = s.frame(vec![touch, Event::PointerMoved(at), crate::app::tests::btn(at, pressed)]);
         copied.extend(copies(&out));
     }
+    s.frames(3);
     assert_eq!(copied, ["hello"], "Copy didn't copy the word");
     assert_eq!(s.menu(), None, "the menu stayed after Copy");
     assert!(!s.has_selection(id), "Copy should clear the selection");

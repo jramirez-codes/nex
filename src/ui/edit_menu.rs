@@ -148,6 +148,33 @@ fn layout(ctx: &egui::Context, items: &[MenuItem], bounds: Rect) -> (Vec<f32>, b
 /// off `avoid`. While `visible` is false it fades out (or stays hidden) where it last was and
 /// takes no taps. Draws on the foreground layer, over everything.
 pub fn edit_menu(ctx: &egui::Context, id: Id, target: Rect, bounds: Rect, avoid: Option<Rect>, items: &[MenuItem], visible: bool) -> MenuShown {
+    edit_menu_styled(ctx, id, target, bounds, avoid, items, visible, MenuStyle::Touch)
+}
+
+/// How big the menu is drawn: for a finger, or (smaller) for a mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MenuStyle {
+    #[default]
+    Touch,
+    Mouse,
+}
+
+/// The mouse style's height.
+pub const MOUSE_HEIGHT: f32 = 30.0;
+
+/// [`edit_menu`] in `style`.
+#[allow(clippy::too_many_arguments)]
+pub fn edit_menu_styled(
+    ctx: &egui::Context,
+    id: Id,
+    target: Rect,
+    bounds: Rect,
+    avoid: Option<Rect>,
+    items: &[MenuItem],
+    visible: bool,
+    style: MenuStyle,
+) -> MenuShown {
+    let _ = style; // TODO(part-1): draw MenuStyle::Mouse smaller.
     let mut st: State = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
         let mut alpha = Glide::new(FADE);
         alpha.snap(ctx, 0.0);
