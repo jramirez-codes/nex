@@ -16,7 +16,6 @@ All notable changes to nex are documented here. The format follows
   (finds it in the scrollback), at most four at a time. It follows the selection as it
   scrolls, hides while a finger is down, and goes away on a tap elsewhere, typing or Back. It
   replaces the dark Copy | Paste callout over terminals; mouse selections are unchanged.
-
 - `accent` in the config sets the highlight color (`accent = #6ca8ff`, the default): the
   Agents pane's selection glass, Viewing and Tab N, and the accented chrome elsewhere (the
   explorer's selection and buttons, the Changes list, dialogs). It applies on reload; a value
