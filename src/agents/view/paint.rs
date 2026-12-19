@@ -5,7 +5,8 @@
 //! the colors behind them. The view's root decides what goes where and in what order;
 //! these only paint.
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use crate::render::FONT_REGULAR;
+use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::agents::model::{AgentKey, elapsed};
 use crate::agents::view::layout::{Metrics, Placed};
@@ -279,7 +280,9 @@ fn push_meta(f: &Frame, row: &Row, out: &mut Vec<Piece>, size: f32, lead: f32) -
             Meta::Shell => out.push(Piece::new("from a shell", font.clone(), c.text_dim, lead)),
             Meta::Worktree { short, path } => {
                 worktree = Some((out.len(), path.clone()));
-                out.push(Piece::new(format!("{BRANCH_GLYPH} {short}"), FontId::monospace(11.0), c.text_dim, lead));
+                // The grid's font: monospace, and its Nerd Font fallback has the branch glyph.
+                let mono = FontId::new(size - 0.5, FontFamily::Name(FONT_REGULAR.into()));
+                out.push(Piece::new(format!("{BRANCH_GLYPH} {short}"), mono, c.text_dim, lead));
             }
             Meta::Tab(t) => {
                 let color = if f.viewing.of(&row.agent).is_some() { ACCENT } else { c.text_dim };
