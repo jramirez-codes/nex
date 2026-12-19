@@ -54,10 +54,10 @@ pub(super) const CARD_RADIUS: u8 = 14;
 /// How a team's card is drawn this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct CardLook {
-    /// Its top row is the selected one: an accent border while the pane has `focused`.
+    /// Its top row is the selected one: a brighter border (the selection's glass is drawn
+    /// over it apart, see [`selection_glass`]).
     pub(super) selected: bool,
-    pub(super) focused: bool,
-    /// Under the pointer, 0 to 1: a brighter border.
+    /// Under the pointer, 0 to 1: a deeper shadow, a lighter fill and a brighter border.
     pub(super) hover: f32,
     /// A link was just followed to it, 1 fading to 0: an accent flash.
     pub(super) flash: f32,
@@ -68,21 +68,16 @@ pub(super) struct CardLook {
     pub(super) primary: f32,
 }
 
-/// The glass a card is made of: control glass with a darker tint, so its text stays
-/// readable over whatever the pane shows behind it. Where glass can't draw (iOS, no GL,
-/// glass turned off) `egui_glass` draws its flat fallback from the same material.
-pub(super) fn card_material() -> Material {
-    Material { tint: Color32::from_black_alpha(70), shadow: 0.12, shadow_radius: 12.0, shadow_y: 3.0, ..Material::CONTROL }
-}
-
-/// A team's card at `r`: its glow while on screen in the focused pane, its glass, a tint while
-/// selected or flashing, and its border.
+/// A team's card at `r`, as main's cards are: its glow while on screen in the focused pane,
+/// a soft shadow, a faint fill, a light edge along its top, its border.
 pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
     glow(p, r, CARD_RADIUS, look.seen * look.primary);
-    egui_glass::paint(p, r, CARD_RADIUS as f32, &card_material());
-    if look.selected && look.focused {
-        p.rect_filled(r, CARD_RADIUS, ACCENT.gamma_multiply(0.06));
-    }
+    let hover = look.hover.min(1.0);
+    let shadow = Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha((28.0 + 24.0 * hover) as u8) };
+    p.add(shadow.as_shape(r, CARD_RADIUS));
+    p.rect_filled(r, CARD_RADIUS, white_alpha((8.0 + 7.0 * hover) as u8));
+    let inset = CARD_RADIUS as f32 + 2.0;
+    p.line_segment([Pos2::new(r.left() + inset, r.top() + 1.0), Pos2::new(r.right() - inset, r.top() + 1.0)], Stroke::new(1.0_f32, white_alpha(14)));
     if look.flash > 0.0 {
         p.rect_filled(r, CARD_RADIUS, ACCENT.gamma_multiply(0.30 * look.flash.min(1.0)));
     }
@@ -91,15 +86,34 @@ pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
     p.rect_stroke(r, CARD_RADIUS, Stroke::new(width, color), StrokeKind::Inside);
 }
 
-/// The border a card has: the accent when it's selected in the focused pane, the viewing
-/// ring while its agent is on screen, a hairline otherwise (brighter selected, or under the
-/// pointer).
+/// The border a card has: the viewing ring while its agent is on screen (the accent is only
+/// for that), a hairline otherwise, brighter selected or under the pointer.
 pub(super) fn card_border(look: &CardLook) -> (Color32, f32) {
-    if look.selected && look.focused {
-        return (ACCENT.gamma_multiply(0.85), 1.5);
-    }
-    let base = if look.selected { (white_alpha(46), 1.0) } else { (Color32::lerp(white_alpha(18), white_alpha(40), look.hover.min(1.0)), 1.0) };
+    let base = if look.selected { (white_alpha(46), 1.0) } else { (Color32::lerp(white_alpha(14), white_alpha(30), look.hover.min(1.0)), 1.0) };
     ring_over(base, look.seen, look.primary)
+}
+
+/// The glass the selection is made of: clear and light, a bright rim and what's behind it
+/// bent at its edge, so it reads as a lens over the selected card, never as the accent ring
+/// that marks what's on screen.
+pub(super) fn selection_material() -> Material {
+    Material { body: 0.05, glow: 0.12, highlight: 0.22, highlight_height: 0.45, rim_far: 0.5, shadow: 0.10, ..Material::CLEAR }
+}
+
+/// The selection at `r` (`radius` round): a piece of Liquid Glass over its card, the card's
+/// content painted on it after; where glass can't draw, the selection's fill, accent-tinted
+/// while the pane has `focused`.
+pub(super) fn selection_glass(p: &Painter, r: Rect, radius: f32, focused: bool) {
+    if egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, radius, &selection_material());
+    } else {
+        p.rect_filled(r, radius, selection_fill(focused));
+    }
+}
+
+/// The selection's flat fill (where glass can't draw).
+pub(super) fn selection_fill(focused: bool) -> Color32 {
+    if focused { ACCENT.gamma_multiply(0.28) } else { white_alpha(22) }
 }
 
 /// The ring a viewed card or row heads for: full for the focused pane's, fainter for a
@@ -331,6 +345,9 @@ fn line_ys(kind: RowKind, narrow: bool) -> [f32; 3] {
 }
 
 /// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
+/// How round a member's highlight (and the selection's glass on it) is.
+pub(super) const MEMBER_RADIUS: u8 = 10;
+
 pub(super) fn member_rect(r: Rect) -> Rect {
     r.shrink2(Vec2::new(4.0, 1.5))
 }
@@ -338,15 +355,14 @@ pub(super) fn member_rect(r: Rect) -> Rect {
 /// A member's highlight (selected, hovered), the flash of a followed link over it, and its
 /// Viewing glow and ring while it's on screen.
 fn highlight(p: &Painter, r: Rect, look: &RowLook) {
-    let radius = 10;
+    let radius = MEMBER_RADIUS;
     if look.seen > 0.01 {
         glow(p, r, radius, look.seen * look.primary);
         let (color, width) = ring_over((Color32::TRANSPARENT, 0.0), look.seen, look.primary);
         p.rect_stroke(r, radius, Stroke::new(width, color), StrokeKind::Inside);
     }
-    if look.selected {
-        p.rect_filled(r, radius, if look.focused { ACCENT.gamma_multiply(0.28) } else { white_alpha(22) });
-    } else if look.hover > 0.0 {
+    // The selection itself is the glass drawn under the row (see `selection_glass`).
+    if !look.selected && look.hover > 0.0 {
         p.rect_filled(r, radius, white_alpha((15.0 * look.hover.min(1.0)) as u8));
     }
     if look.flash > 0.0 {

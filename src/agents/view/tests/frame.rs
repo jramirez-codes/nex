@@ -794,3 +794,66 @@ fn a_sleeping_agents_card_shows_its_whole_name() {
 fn an_idle_agents_card_shows_its_whole_name() {
     shows_its_whole_name(Status::Idle, false);
 }
+
+/// The selection drawn in a frame `width` wide: each rect filled with the selection's flat
+/// fill (its glass where glass can't draw, as here with no GPU).
+fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+    fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::selection_fill(true) => out.push(r.rect),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+fn close(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5
+}
+
+/// Only the selected card is glass: one piece, over its whole card, none on the others; and
+/// none when the selection was jumped from (a card jumped to isn't left highlighted).
+#[test]
+fn only_the_selected_card_gets_glass() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
+    pane.selected = Some(key(2));
+    let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
+    assert_eq!(fills.len(), 1, "{fills:?}");
+    assert!(close(fills[0], row_rect(&pane, 2)), "over card 2: {fills:?} vs {:?}", row_rect(&pane, 2));
+    pane.view.jumped = true;
+    assert!(selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0)).is_empty());
+}
+
+/// When the selection moves, the glass heads for the newly selected card and glides there,
+/// not jumping: a frame after, it's on its way, between the two.
+#[test]
+fn the_glass_follows_the_selection() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.selected = Some(key(1));
+    for _ in 0..24 {
+        frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
+    }
+    let (first, last) = (row_rect(&pane, 1), row_rect(&pane, 3));
+    let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
+    assert!(fills.len() == 1 && close(fills[0], first), "{fills:?}");
+    pane.selected = Some(key(3));
+    let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
+    let heading = pane.glass_heading().expect("glass");
+    assert!((heading.top() - (last.top() - 6.0 + pane.scroll.pos)).abs() < 0.5, "heading for card 3: {heading:?} vs {last:?}");
+    assert!(fills.len() == 1 && close(fills[0], first), "it sets off from card 1: {fills:?}");
+    let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
+    assert!(fills.len() == 1 && fills[0].top() > first.top() && fills[0].top() < last.top(), "gliding: {fills:?}");
+    for _ in 0..24 {
+        frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
+    }
+    let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
+    assert!(fills.len() == 1 && close(fills[0], last), "there: {fills:?}");
+}

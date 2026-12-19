@@ -55,7 +55,7 @@ use crate::agents::view::paint::{CardLook, RowLook, branch_lines, empty_state, h
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::rows::{Row, Rows, Section};
 use crate::agents::{AgentsPane, Target};
-use crate::ui::glide::animations;
+use crate::ui::glide::{Tween, animations, ease_in_out};
 use crate::ui::notice::{Notice, Notices};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
@@ -89,6 +89,12 @@ pub(super) struct ViewState {
     reveal: Option<Reveal>,
     /// The host notices above the list, kept while they fade out.
     notices: Notices,
+    /// The selection's glass: where it is in the list (unscrolled) and how round, gliding
+    /// to the next card or row when the selection moves. `None` while nothing is selected.
+    glass: Option<(Tween<Rect>, Tween<f32>)>,
+    /// The row pressed last frame (the pointer or a finger held down on it): the glass is
+    /// on it while it's held.
+    pressed: Option<AgentKey>,
 }
 
 impl ViewState {
@@ -105,6 +111,8 @@ impl ViewState {
             order: Vec::new(),
             reveal: None,
             notices: Notices::default(),
+            glass: None,
+            pressed: None,
         }
     }
 
@@ -497,7 +505,6 @@ impl AgentsPane {
             let (seen, primary, _) = Self::seen(f, key, top, None);
             let look = CardLook {
                 selected: self.highlighted() == Some(key) && self.link.is_none(),
-                focused: f.focused,
                 hover: card_hover(key, r),
                 flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
                 seen,
@@ -507,6 +514,11 @@ impl AgentsPane {
             p.multiply_opacity(opacity);
             paint::card(&p, r, &look);
         }
+        // The selection's glass, over the cards and under what's on them, gliding to it.
+        let target = self.glass_target(&motion, &cards, origin, now);
+        if let Some(r) = self.glide_glass(target.map(|(r, radius)| (r.translate(-origin), radius)), now, f.animate) {
+            paint::selection_glass(&bp, r.0.translate(origin), r.1, f.focused);
+        }
         // Each team's connectors move with its top row and fade with its members.
         for (_, item) in motion.connectors.iter() {
             let mut p = bp.clone();
@@ -515,6 +527,7 @@ impl AgentsPane {
         }
 
         // Members first, so a team's top row is over them as they slide under it.
+        let mut pressed = None;
         let mut order = std::mem::take(&mut self.view.order);
         order.clear();
         order.extend(motion.rows.iter().map(|(key, item)| (item.data.row().parent.is_none(), item.y(now), *key)));
@@ -543,6 +556,9 @@ impl AgentsPane {
                 hit = f.interact(rect, ("row", key));
                 hovered = hit.as_ref().is_some_and(|h| h.hovered()) || ui.rect_contains_pointer(rect.intersect(f.clip));
                 held = self.hold(hit.as_ref(), hovered, Held::Row(key), now);
+                if hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) {
+                    pressed = Some(key);
+                }
                 if !holding && hit.as_ref().is_some_and(|h| h.clicked()) {
                     self.jump(key);
                     ui.ctx().request_repaint();
@@ -601,14 +617,51 @@ impl AgentsPane {
             }
         }
         self.view.order = order;
+        self.view.pressed = pressed;
         // A hold whose row isn't drawn (or a right click's the pointer left) is over.
         if self.view.reveal.is_some_and(|r| !r.drawn) {
             self.view.reveal = None;
         }
         motion.forget_gone(now);
-        let busy = motion.busy(now) || self.view.reveal.is_some() || self.view.flash.is_some();
+        let gliding = self.view.glass.as_ref().is_some_and(|(r, _)| r.moving(now));
+        let busy = motion.busy(now) || gliding || self.view.reveal.is_some() || self.view.flash.is_some();
         self.view.motion = motion;
         busy
+    }
+
+    /// Where the selection's glass goes this frame (on screen) and how round: on the row held
+    /// down, else the selected one; over its whole card if it's a team's top row, else
+    /// round the member's row. `None` with nothing selected, or while a link is.
+    fn glass_target(&self, motion: &Motion, cards: &[(AgentKey, Rect, f32, Option<Arc<Agent>>)], origin: Vec2, now: f64) -> Option<(Rect, f32)> {
+        let key = self.view.pressed.or_else(|| self.highlighted().filter(|_| self.link.is_none()))?;
+        if let Some((_, r, ..)) = cards.iter().find(|c| c.0 == key) {
+            return Some((*r, paint::CARD_RADIUS as f32));
+        }
+        let item = motion.rows.get(&key)?;
+        let placed = item.data.placed();
+        let r = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
+        Some((paint::member_rect(r), paint::MEMBER_RADIUS as f32))
+    }
+
+    /// The selection's glass heading for `target` (in the list, unscrolled): it glides there
+    /// from the last card it was on, or appears there when nothing was selected. Returns where
+    /// it is now, and how round.
+    fn glide_glass(&mut self, target: Option<(Rect, f32)>, now: f64, animate: bool) -> Option<(Rect, f32)> {
+        let Some((r, radius)) = target else {
+            self.view.glass = None;
+            return None;
+        };
+        let (at, round) =
+            self.view.glass.get_or_insert_with(|| (Tween::new(r, motion::MOVE, ease_in_out), Tween::new(radius, motion::MOVE, ease_in_out)));
+        at.set(now, r, animate);
+        round.set(now, radius, animate);
+        Some((at.get(now), round.get(now)))
+    }
+
+    /// Where the selection's glass is heading, in the list (unscrolled), for tests.
+    #[cfg(test)]
+    pub(super) fn glass_heading(&self) -> Option<Rect> {
+        self.view.glass.as_ref().map(|(r, _)| r.target())
     }
 
     /// How the row of `key` (showing `agent`) is on screen, eased: how far in its Viewing

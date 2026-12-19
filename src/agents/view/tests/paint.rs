@@ -306,14 +306,16 @@ fn a_top_row_on_screen_says_viewing_or_pinned() {
     assert!(!off.contains(&"Viewing".to_string()) && !off.contains(&"Pinned".to_string()));
 }
 
-/// A card's border: the accent when selected in the focused pane; on screen, the accent
-/// ring (stronger for the focused pane's); a hairline otherwise, brighter under the pointer.
+/// A card's border: the accent only for what's on screen (the ring, stronger for the
+/// focused pane's), never for the selection, which is glass; a hairline otherwise, brighter
+/// under the pointer or selected.
 #[test]
 fn a_cards_border_says_selected_viewed_or_hovered() {
     let plain = card_border(&CardLook::default());
     let hovered = card_border(&CardLook { hover: 1.0, ..Default::default() });
     assert!(hovered.0.a() > plain.0.a());
-    assert_eq!(card_border(&CardLook { selected: true, focused: true, ..Default::default() }).1, 1.5);
+    let selected = card_border(&CardLook { selected: true, ..Default::default() });
+    assert!(selected.0.a() > plain.0.a() && selected.0.r() == selected.0.b(), "brighter, not the accent: {selected:?}");
     let primary = card_border(&CardLook { seen: 1.0, primary: 1.0, ..Default::default() });
     let shared = card_border(&CardLook { seen: 1.0, primary: 0.0, ..Default::default() });
     assert_eq!(primary, (ACCENT.gamma_multiply(0.75), 1.5));
