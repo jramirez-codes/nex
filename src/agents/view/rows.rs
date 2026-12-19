@@ -6,11 +6,13 @@
 //! header's counts. A frame only reads it: what changes on its own (the time in a state,
 //! what's on screen, the pointer) is worked out as it's drawn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::agents::model::{Agent, AgentKey, Agents, Status};
+use super::text;
+use crate::agents::group::{Board, Group, Origin, SECTIONS, board, step_of};
+use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status};
 
 /// How a row's status shows: the badge on its avatar, its segment in a pipeline's step bar,
 /// the dot on a link to it, and the header's counts.
@@ -24,7 +26,8 @@ pub enum Badge {
     InReview,
     /// A blue check.
     Done,
-    /// A hollow ring: not started yet.
+    /// A hollow ring: not started yet. Nothing is ever this yet: `nex-host` doesn't list
+    /// the stages of a pipeline that haven't started.
     Queued,
     /// Grey.
     Idle,
@@ -192,7 +195,11 @@ pub(super) struct Rows {
 impl Rows {
     /// `agents` as rows (see the module docs).
     pub(super) fn new(agents: &Agents) -> Rows {
-        Rows {
+        let board = board(agents);
+        let in_review = |lead: &Agent| text::counts(lead).contains("in review");
+        let pipeline_badges: HashMap<AgentKey, Badge> = board.pipelines.iter().map(|g| (g.key(), badge_of(g.lead.status))).collect();
+
+        let mut rows = Rows {
             generation: agents.generation(),
             rows: Vec::new(),
             teams: Vec::new(),
@@ -200,7 +207,91 @@ impl Rows {
             counts: Vec::new(),
             breathes: false,
             index: HashMap::new(),
+        };
+        let mut reviewing: HashSet<AgentKey> = HashSet::new();
+        let mut section = |rows: &mut Rows, which: Section, teams: &[Arc<Group>]| {
+            let first = rows.teams.len();
+            for g in teams {
+                let review = g.is_pipeline() && in_review(&g.lead);
+                rows.add_team(&board, g, review, &pipeline_badges, &mut reviewing);
+            }
+            rows.sections.push((which, first..rows.teams.len()));
+        };
+        if !board.pipelines.is_empty() {
+            section(&mut rows, Section::Pipelines, &board.pipelines);
         }
+        for (status, teams) in &board.sections {
+            section(&mut rows, Section::Status(*status), teams);
+        }
+
+        rows.index = rows.rows.iter().enumerate().map(|(i, r)| (r.key(), i)).collect();
+        rows.breathes = rows.rows.iter().any(|r| r.badge == Badge::Working);
+        rows.counts = header_counts(agents, &reviewing);
+        rows
+    }
+
+    /// `g`'s rows: its top row, then its members; `review` when it's a pipeline whose run has
+    /// work in review (its idle stages are then in review too, and noted in `reviewing`).
+    fn add_team(&mut self, board: &Board, g: &Group, review: bool, pipeline_badges: &HashMap<AgentKey, Badge>, reviewing: &mut HashSet<AgentKey>) {
+        let team = self.teams.len();
+        let top = self.rows.len();
+        let links = |a: &Agent| -> Vec<RunLink> {
+            let runs = board.runs.get(&a.pane).map(Vec::as_slice).unwrap_or_default();
+            runs.iter()
+                .filter_map(|k| {
+                    let p = board.pipelines.iter().find(|p| p.key() == *k)?;
+                    Some(RunLink { pipeline: *k, name: p.lead.name.clone(), badge: pipeline_badges[k] })
+                })
+                .collect()
+        };
+        // A pipeline's stages are its direct members that aren't sub-agents.
+        let in_stage = |a: &Agent| stage_badge(a, review);
+        let steps = if g.is_pipeline() { step_bar(g, &in_stage) } else { Vec::new() };
+        let lead = &g.lead;
+        self.rows.push(Row {
+            agent: Arc::clone(lead),
+            kind: if g.is_pipeline() { RowKind::Pipeline } else { RowKind::Agent },
+            team,
+            parent: None,
+            level: 0,
+            linked: false,
+            last: false,
+            badge: badge_of(lead.status),
+            name: lead.name.clone(),
+            task: text::task(lead),
+            meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead) },
+            steps,
+            links: links(lead),
+        });
+        for (m, b) in g.members.iter().zip(g.branches()) {
+            let a = &m.agent;
+            let stage = g.is_pipeline() && m.depth == 1 && !a.team.sub;
+            let badge = if stage { in_stage(a) } else { badge_of(a.status) };
+            if badge == Badge::InReview {
+                reviewing.insert(a.pane);
+            }
+            let name = if a.team.sub {
+                a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("sub-agent").to_string()
+            } else {
+                text::session_name(a).to_string()
+            };
+            self.rows.push(Row {
+                agent: Arc::clone(a),
+                kind: RowKind::Sub,
+                team,
+                parent: Some(b.parent.map_or(top, |j| top + 1 + j)),
+                level: b.level,
+                linked: b.linked,
+                last: b.last,
+                badge,
+                name,
+                task: text::task(a),
+                meta: agent_meta(a),
+                steps: Vec::new(),
+                links: links(a),
+            });
+        }
+        self.teams.push(TeamSpan { key: lead.pane, rows: top..self.rows.len() });
     }
 
     /// The row of the agent with key `key`.
@@ -212,4 +303,84 @@ impl Rows {
     pub(super) fn team_of(&self, row: usize) -> &TeamSpan {
         &self.teams[self.rows[row].team]
     }
+}
+
+/// How `status` shows.
+fn badge_of(status: Status) -> Badge {
+    match status {
+        Status::Working => Badge::Working,
+        Status::NeedsYou => Badge::NeedsYou,
+        Status::Done => Badge::Done,
+        Status::Idle => Badge::Idle,
+    }
+}
+
+/// A pipeline's stage's badge: its status's, except that one that's idle (finished its turn)
+/// while its run has work in review (`review`) is in review.
+fn stage_badge(a: &Agent, review: bool) -> Badge {
+    match badge_of(a.status) {
+        Badge::Idle if review => Badge::InReview,
+        badge => badge,
+    }
+}
+
+/// A pipeline's step bar: [`Group::steps`] with each stage's badge.
+fn step_bar(g: &Group, badge: &dyn Fn(&Agent) -> Badge) -> Vec<StepGroup> {
+    let mut current_taken = false;
+    g.steps()
+        .iter()
+        .map(|stages| {
+            let badges: Vec<Badge> = stages.iter().map(|a| badge(a)).collect();
+            let finished = badges.iter().filter(|b| matches!(b, Badge::Done | Badge::Idle | Badge::InReview)).count();
+            let done = finished == badges.len();
+            let current = !done && !current_taken;
+            current_taken |= current;
+            StepGroup { name: text::capitalized(step_of(&stages[0])), stages: badges, finished, done, current }
+        })
+        .collect()
+}
+
+/// A pipeline's meta: its folder, who started it, its tab.
+fn pipeline_meta(a: &Agent, origin: Option<&Origin>) -> Vec<Meta> {
+    let mut meta: Vec<Meta> = text::folder(a).map(Meta::Text).into_iter().collect();
+    meta.push(match origin {
+        Some(Origin::Agent { name, .. }) => Meta::From(name.clone()),
+        _ => Meta::Shell,
+    });
+    meta.extend(a.tab.map(Meta::Tab));
+    meta
+}
+
+/// Anyone else's meta: its kind, its worktree or folder, its tab, or where it is when no
+/// pane shows it.
+fn agent_meta(a: &Agent) -> Vec<Meta> {
+    let mut meta = vec![Meta::Text(a.kind.process().to_string())];
+    match text::worktree(a) {
+        Some((short, path)) => meta.push(Meta::Worktree { short, path }),
+        None => meta.extend(text::folder(a).map(Meta::Text)),
+    }
+    match (a.tab, &a.source) {
+        (Some(tab), _) => meta.push(Meta::Tab(tab)),
+        (None, Source::Remote { pane: None, asleep, .. }) => meta.push(Meta::Text(if *asleep { "Asleep" } else { "Detached" }.into())),
+        _ => {}
+    }
+    meta
+}
+
+/// The header's counts over the listed agents that aren't pipelines, each by its own status
+/// (`reviewing` holds the stages in review).
+fn header_counts(agents: &[Arc<Agent>], reviewing: &HashSet<AgentKey>) -> Vec<(Badge, String)> {
+    let listed = || agents.iter().filter(|a| a.kind != AgentKind::Pipeline);
+    let needs = listed().filter(|a| a.status == Status::NeedsYou).count();
+    let working = listed().filter(|a| a.status == Status::Working).count();
+    let review = listed().filter(|a| reviewing.contains(&a.pane)).count();
+    [
+        (Badge::NeedsYou, needs, if needs == 1 { "1 needs you".to_string() } else { format!("{needs} need you") }),
+        (Badge::Working, working, format!("{working} working")),
+        (Badge::InReview, review, format!("{review} in review")),
+    ]
+    .into_iter()
+    .filter(|(_, n, _)| *n > 0)
+    .map(|(b, _, text)| (b, text))
+    .collect()
 }

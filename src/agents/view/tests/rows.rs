@@ -1,4 +1,261 @@
 //! What the list's rows show, worked out once per list.
 
-#[allow(unused_imports)]
+use std::path::PathBuf;
+
 use super::*;
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section};
+
+fn rows(agents: Vec<Agent>) -> Rows {
+    Rows::new(&Agents::new(agents))
+}
+
+fn row(rows: &Rows, pane: u64) -> &Row {
+    &rows.rows[rows.find(key(pane)).expect("a row")]
+}
+
+/// A stage of pipeline 1 with `role` (and its name).
+fn stage(pane: u64, role: &str, status: Status) -> Agent {
+    let mut a = agent(pane, Some(1));
+    a.name = role.into();
+    a.status = status;
+    a.team.role = Some(role.into());
+    a
+}
+
+/// Pipeline 1 saying how its run stands (`title`).
+fn run(title: &str) -> Agent {
+    Agent { task: Some(title.into()), name: "feature".into(), ..pipeline(1, Status::Working) }
+}
+
+fn badges(r: &Rows) -> Vec<(u64, Badge)> {
+    r.rows.iter().map(|x| (num(x.key()), x.badge)).collect()
+}
+
+#[test]
+fn a_pipelines_team_has_its_tree_from_the_groups_branches() {
+    // Stage 3 is working so it's listed before the idle stage 2; its sub-agent (4) and
+    // a helper it started (5) hang off it.
+    let mut sub4 = sub(4, Some("Explore"), 4);
+    sub4.team.parent = Some(key(3));
+    let r = rows(vec![pipeline(1, Status::Working), stage(2, "plan", Status::Idle), stage(3, "build", Status::Working), sub4, agent(5, Some(3))]);
+    assert_eq!(r.teams.len(), 1);
+    assert_eq!(r.teams[0].rows, 0..5);
+    let (pipe, member) = (RowKind::Pipeline, RowKind::Sub);
+    let got: Vec<_> = r.rows.iter().map(|x| (num(x.key()), x.kind, x.parent, x.level, x.linked, x.last)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (1, pipe, None, 0, false, false),
+            (3, member, Some(0), 1, true, false),
+            (4, member, Some(1), 2, true, false),
+            (5, member, Some(1), 2, true, true),
+            (2, member, Some(0), 1, true, true),
+        ]
+    );
+    assert!(r.rows.iter().all(|x| x.team == 0));
+}
+
+#[test]
+fn sections_come_pipelines_first_then_by_status_with_empty_ones_left_out() {
+    let r = rows(vec![
+        pipeline(1, Status::Working),
+        stage(2, "plan", Status::Idle),
+        Agent { status: Status::Done, ..agent(3, None) },
+        Agent { status: Status::NeedsYou, ..agent(4, None) },
+        agent(5, None),
+        agent(6, Some(5)),
+    ]);
+    let titles: Vec<(&str, usize)> = r.sections.iter().map(|(s, teams)| (s.title(), teams.len())).collect();
+    assert_eq!(titles, [("Pipelines", 1), ("Needs you", 1), ("Idle", 1), ("Done", 1)]);
+    assert_eq!(r.sections[0].0, Section::Pipelines);
+    let team_of_5 = r.team_of(r.find(key(6)).unwrap());
+    assert_eq!((team_of_5.key, team_of_5.rows.len(), team_of_5.is_team()), (key(5), 2, true));
+    assert!(!r.team_of(r.find(key(3)).unwrap()).is_team());
+    assert!(rows(vec![]).sections.is_empty() && rows(vec![]).rows.is_empty() && rows(vec![]).counts.is_empty());
+}
+
+#[test]
+fn badges_follow_status_and_a_stage_in_review_is_purple() {
+    let list = |title: &str| vec![run(title), stage(2, "build", Status::Idle), stage(3, "build", Status::Working), stage(4, "merge", Status::Done)];
+    let r = rows(list("2 building · 1 in review"));
+    assert_eq!(badges(&r), [(1, Badge::Done), (4, Badge::Done), (3, Badge::Working), (2, Badge::InReview)]);
+    let r = rows(list("2 building"));
+    assert_eq!(row(&r, 2).badge, Badge::Idle, "not while nothing is in review");
+    // Only a pipeline's own stages, not a helper a stage started or a standalone agent.
+    let mut helper_of_stage = agent(5, Some(2));
+    helper_of_stage.status = Status::Idle;
+    let mut agents = list("1 in review");
+    agents.push(helper_of_stage);
+    assert_eq!(row(&rows(agents), 5).badge, Badge::Idle);
+    let top = |status| row(&rows(vec![Agent { status, ..agent(1, None) }]), 1).badge;
+    assert_eq!([Status::NeedsYou, Status::Working, Status::Done, Status::Idle].map(top), [Badge::NeedsYou, Badge::Working, Badge::Done, Badge::Idle]);
+}
+
+#[test]
+fn a_teams_top_row_has_the_teams_status() {
+    let r = rows(vec![agent(1, None), Agent { status: Status::NeedsYou, ..agent(2, Some(1)) }]);
+    assert_eq!(badges(&r), [(1, Badge::NeedsYou), (2, Badge::NeedsYou)]);
+    assert_eq!(r.sections[0].0, Section::Status(Status::NeedsYou));
+}
+
+#[test]
+fn rows_have_the_names_their_kind_calls_for() {
+    let r = rows(vec![
+        agent(1, None),
+        helper(2, "build-2", Some("build"), 2),
+        Agent { session: None, ..helper(3, "x", None, 3) },
+        Agent { session: Some(String::new()), name: "named".into(), ..helper(6, "x", None, 6) },
+        sub(4, Some(" Explore "), 4),
+        sub(5, None, 5),
+    ]);
+    let names: Vec<(u64, &str)> = r.rows.iter().map(|x| (num(x.key()), x.name.as_str())).collect();
+    assert_eq!(names, [(1, "a1"), (2, "build-2"), (3, "x"), (4, "Explore"), (5, "sub-agent"), (6, "named")]);
+}
+
+#[test]
+fn tasks_are_the_pipelines_event_or_counts_else_the_trimmed_title() {
+    let mut p = run("2 building \u{00b7} 1 in review \u{00b7} build-2 finished");
+    let task = |a: Agent| row(&rows(vec![a]), 1).task.clone();
+    let (counts, event) = nex_host::proto::split_pipeline_title(p.task.as_deref().unwrap());
+    let (counts, event) = (counts.to_string(), event.to_string());
+    assert_eq!(task(p.clone()), Some(event).filter(|e| !e.is_empty()).or(Some(counts.clone())));
+    p.task = Some(nex_host::proto::pipeline_title("2 building", ""));
+    assert_eq!(task(p.clone()), Some("2 building".into()), "no event: how it stands");
+    p.task = Some(nex_host::proto::pipeline_title("2 building", "build-2 finished"));
+    assert_eq!(task(p.clone()), Some("build-2 finished".into()));
+    p.task = None;
+    assert_eq!(task(p), None);
+    let plain = |t: Option<&str>| task(Agent { task: t.map(Into::into), ..agent(1, None) });
+    assert_eq!((plain(Some("  fix the build \n")), plain(Some("   ")), plain(None)), (Some("fix the build".into()), None, None));
+}
+
+fn at(path: &str, a: Agent) -> Agent {
+    Agent { cwd: Some(PathBuf::from(path)), ..a }
+}
+
+#[test]
+fn meta_lines_say_where_an_agent_is() {
+    let p = Agent { tab: Some(0), ..at("/home/u/code/nex", run("")) };
+    let mut agents = vec![agent(2, None), p];
+    agents[0].team.parent = None;
+    let r = rows(agents.clone());
+    assert_eq!(row(&r, 1).meta, [Meta::Text("nex".into()), Meta::Shell, Meta::Tab(0)]);
+
+    agents[0].team.parent = None;
+    agents[1].team.parent = Some(key(2));
+    agents[0].name = "lead".into();
+    let r = rows(agents);
+    assert_eq!(row(&r, 1).meta, [Meta::Text("nex".into()), Meta::From("lead".into()), Meta::Tab(0)]);
+    // A plain agent: its kind, its folder, its tab.
+    assert_eq!(row(&r, 2).meta, [Meta::Text("claude".into())]);
+    let tabbed = Agent { tab: Some(2), ..at("/home/u/code/nex", agent(1, None)) };
+    assert_eq!(row(&rows(vec![tabbed]), 1).meta, [Meta::Text("claude".into()), Meta::Text("nex".into()), Meta::Tab(2)]);
+    let codex = Agent { kind: AgentKind::CODEX, ..agent(1, None) };
+    assert_eq!(row(&rows(vec![codex]), 1).meta, [Meta::Text("codex".into())]);
+}
+
+#[test]
+fn a_worktree_is_named_short_with_its_path() {
+    let path = "/home/u/.nex/worktrees/todo-demo-stats-1797688102";
+    let stats = Agent { session: Some("stats".into()), ..at(path, agent(1, None)) };
+    let worktree = |a: Agent| row(&rows(vec![a]), 1).meta[1].clone();
+    assert_eq!(worktree(stats), Meta::Worktree { short: "stats".into(), path: path.into() });
+    let plain = at("/home/u/.nex/worktrees/tab-restore-17", agent(1, None));
+    assert_eq!(worktree(plain.clone()), Meta::Worktree { short: "tab-restore".into(), path: "/home/u/.nex/worktrees/tab-restore-17".into() });
+    let mut roled = at(path, agent(1, None));
+    roled.team.role = Some("demo-stats".into());
+    assert!(matches!(worktree(roled), Meta::Worktree { short, .. } if short == "demo-stats"));
+    // Not a worktree: the folder.
+    assert_eq!(worktree(at("/home/u/code/nex-17", agent(1, None))), Meta::Text("nex-17".into()));
+}
+
+#[test]
+fn an_agent_no_pane_shows_is_asleep_or_detached() {
+    let remote = |pane, asleep| Agent {
+        source: Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: "s".into(),
+            pane,
+            asleep,
+        },
+        ..agent(1, None)
+    };
+    let last = |a: Agent| row(&rows(vec![a]), 1).meta.last().cloned();
+    assert_eq!(last(remote(None, true)), Some(Meta::Text("Asleep".into())));
+    assert_eq!(last(remote(None, false)), Some(Meta::Text("Detached".into())));
+    assert_eq!(last(remote(Some(3), false)), Some(Meta::Text("claude".into())));
+}
+
+#[test]
+fn a_pipelines_step_bar_counts_what_is_in() {
+    let r = rows(vec![
+        run("1 building"),
+        stage(2, "plan", Status::Idle),
+        stage(3, "build", Status::Done),
+        stage(4, "build", Status::Working),
+        stage(5, "merge", Status::Working),
+    ]);
+    let steps = &row(&r, 1).steps;
+    let got: Vec<_> = steps.iter().map(|s| (s.name.as_str(), s.stages.len(), s.finished, s.done, s.current)).collect();
+    assert_eq!(got, [("Plan", 1, 1, true, false), ("Build", 2, 1, false, true), ("Merge", 1, 0, false, false)]);
+    assert_eq!(steps[1].stages, [Badge::Done, Badge::Working]);
+    assert!(row(&r, 3).steps.is_empty(), "only the pipeline's row");
+    // In review counts as in; every step done: no current one.
+    let r = rows(vec![run("1 in review"), stage(2, "plan", Status::Idle), stage(3, "build", Status::Done)]);
+    let steps = &row(&r, 1).steps;
+    assert_eq!(steps[0].stages, [Badge::InReview]);
+    assert!(steps.iter().all(|s| s.done && !s.current));
+    assert!(row(&rows(vec![run("")]), 1).steps.is_empty());
+}
+
+#[test]
+fn an_agent_links_to_the_pipelines_it_started_in_their_order() {
+    let mut first = pipeline(2, Status::Working);
+    first.team = Team { parent: Some(key(1)), started: 10, ..first.team };
+    first.name = "older".into();
+    let mut second = pipeline(3, Status::Done);
+    second.team = Team { parent: Some(key(1)), started: 20, ..second.team };
+    second.name = "newer".into();
+    let r = rows(vec![agent(1, None), first, second, helper(4, "h", None, 4)]);
+    let links: Vec<_> = row(&r, 1).links.iter().map(|l| (num(l.pipeline), l.name.as_str(), l.badge)).collect();
+    assert_eq!(links, [(3, "newer", Badge::Done), (2, "older", Badge::Working)]);
+    assert!(row(&r, 4).links.is_empty() && row(&r, 2).links.is_empty());
+    // The pipelines are rows of their own, in their own section, not in the agent's team.
+    assert_eq!(r.sections[0].0, Section::Pipelines);
+    assert_eq!(r.team_of(r.find(key(1)).unwrap()).rows.len(), 2);
+}
+
+#[test]
+fn the_header_counts_agents_by_their_own_status() {
+    let with = |status| Agent { status, ..agent(0, None) };
+    let list = |statuses: &[Status]| -> Vec<Agent> {
+        statuses.iter().enumerate().map(|(i, s)| Agent { pane: key(10 + i as u64), name: format!("n{i}"), ..with(*s) }).collect()
+    };
+    let words = |a: Vec<Agent>| rows(a).counts.into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+    assert_eq!(words(list(&[Status::NeedsYou])), ["1 needs you"]);
+    assert_eq!(words(list(&[Status::Working, Status::NeedsYou, Status::NeedsYou, Status::Idle, Status::Done])), ["2 need you", "1 working"]);
+    assert!(words(list(&[Status::Idle, Status::Done])).is_empty(), "zeros left out");
+    assert_eq!(rows(list(&[Status::NeedsYou])).counts[0].0, Badge::NeedsYou);
+    // Pipelines aren't counted; a stage in review is.
+    let mut agents = vec![run("1 in review"), stage(2, "build", Status::Idle), stage(3, "build", Status::Working)];
+    assert_eq!(words(agents.clone()), ["1 working", "1 in review"]);
+    agents[0].status = Status::NeedsYou;
+    assert_eq!(words(agents), ["1 working", "1 in review"]);
+    // A lead's own status, not its team's: the idle lead of a team with a helper that needs you.
+    let team = vec![agent(1, None), Agent { status: Status::NeedsYou, ..agent(2, Some(1)) }];
+    let r = rows(team);
+    assert_eq!(row(&r, 1).badge, Badge::NeedsYou);
+    assert_eq!(r.counts, [(Badge::NeedsYou, "1 needs you".to_string())]);
+}
+
+#[test]
+fn breathing_find_and_index() {
+    let r = rows(vec![agent(1, None), agent(2, None)]);
+    assert!(!r.breathes);
+    assert_eq!((r.find(key(2)), r.find(key(9))), (Some(1), None));
+    let r = rows(vec![agent(1, None), Agent { status: Status::Working, ..agent(2, Some(1)) }]);
+    assert!(r.breathes, "a working member's badge breathes");
+    assert_eq!(r.index.len(), 2);
+    assert_eq!(r.team_of(1).key, key(1));
+}

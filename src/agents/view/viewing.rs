@@ -4,8 +4,8 @@
 //! its members comes into view, so its row is there to see ([`teams_to_open`]). There's no
 //! "Viewing" pill or ring any more.
 
-use crate::agents::model::{AgentKey, Viewing};
-use crate::agents::view::rows::Rows;
+use crate::agents::model::{Agent, AgentKey, Seen, Viewing};
+use crate::agents::view::rows::{Row, Rows};
 
 /// The teams to open now that `viewing` is on screen (it was `was`), by their top row's key:
 /// each with a member (not its top row) that has just come into view, unless the pane
@@ -13,6 +13,22 @@ use crate::agents::view::rows::Rows;
 /// two rows). Only a change opens a team, so one you close stays closed while you keep
 /// looking.
 pub(super) fn teams_to_open(viewing: &Viewing, was: &Viewing, rows: &Rows) -> Vec<AgentKey> {
-    let _ = (viewing, was, rows);
-    Vec::new()
+    if viewing == was {
+        return Vec::new();
+    }
+    let new = |row: &Row| {
+        let parent = row.parent.map(|p| &*rows.rows[p].agent);
+        seen_under(viewing, &row.agent, parent).is_some() && seen_under(was, &row.agent, parent).is_none()
+    };
+    rows.teams.iter().filter(|t| t.is_team() && rows.rows[t.rows.start + 1..t.rows.end].iter().any(new)).map(|t| t.key).collect()
+}
+
+/// How a member `a`, started by `parent` (when that's in its team), is on screen: as it is,
+/// unless the pane showing it is the one showing the agent that started it, which is marked
+/// instead, so one look never marks two rows.
+pub(super) fn seen_under(viewing: &Viewing, a: &Agent, parent: Option<&Agent>) -> Option<Seen> {
+    if parent.is_some_and(|p| p.shown_pane() == a.shown_pane()) {
+        return None;
+    }
+    viewing.of(a)
 }
