@@ -14,6 +14,18 @@ Differences from Android:
 - **The window covers the whole screen.** `platform/ios/screen.rs` tells winit's window that
   its safe area is empty, then reports the free part of the screen (clear of the notch, the
   home indicator and the keyboard) through `content_rect_px`, as Android does.
+- **Pasting.** iOS's keyboard has no clipboard suggestions like Gboard's, so a long press in a
+  terminal ends in a Copy / Paste callout, and the hidden input view (`platform/ios/keyboard.rs`)
+  takes `paste:` from `Cmd+V` on a hardware keyboard and the system's paste gesture. An image
+  on the clipboard (`platform/ios/clipboard.rs`) is uploaded to the host, as on Android.
+- **Downloads** go to the app's Documents folder, which `Info.plist` shares with the Files app
+  (On My iPhone › nex), rather than a shared Downloads folder.
+- **Links.** `Info.plist` claims the `nex` scheme. iOS hands a tapped
+  `nex://agent/<host>/<agent-id>` link to the app's scene (`xcode/scene.m`), at launch or while
+  it runs, and the scene passes it to `platform/ios/links.rs`; the rest is as on Android (see
+  [Links](../nex-android/README.md#links)). Try one in the Simulator with
+  `xcrun simctl openurl booted nex://agent/devbox/81ed8fb6`; each link taken or dropped is
+  logged as `nex: links: …` on the console.
 
 ## What you need
 
@@ -85,7 +97,8 @@ with a recent Xcode, so this may need a newer Xcode (and macOS) than ad hoc does
 
 ## Not done yet
 
-- **Links** don't open in Safari (`open_uri`).
+- **Liquid Glass.** egui-glass draws with OpenGL, which iOS doesn't run, so the iPhone keeps
+  the flat look.
 - **Sharing the mic** with the host (hold the keyboard button to talk) builds, but hasn't been
   tried on a phone.
 - **iOS stops the app's ssh connections** soon after you switch away. As on Android, panes

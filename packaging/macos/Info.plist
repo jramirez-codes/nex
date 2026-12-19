@@ -21,6 +21,18 @@
 	<string>@VERSION@</string>
 	<key>CFBundleVersion</key>
 	<string>@VERSION@</string>
+	<!-- nex://agent/<host>/<agent-id> links open nex on that agent (src/platform/macos/links.rs). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>io.github.jramirez-codes.nex.link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nex</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>

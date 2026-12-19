@@ -235,7 +235,7 @@ pub struct FileExplorer {
     backend: FsBackend,
     host: HostState,
     /// Where files on the host can be downloaded to on this device (its Downloads folder;
-    /// `None` for an explorer of this machine's own files, on iOS, or where no Downloads
+    /// `None` for an explorer of this machine's own files, or where no Downloads
     /// folder could be found).
     download_dir: Option<PathBuf>,
 }

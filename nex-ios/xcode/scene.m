@@ -6,10 +6,22 @@
 //
 // winit keeps working otherwise: it follows the app through UIApplication's notifications
 // (did become active, did enter background...), which UIKit still posts with scenes.
+//
+// The scene is also where iOS hands over the nex:// links the app is opened with
+// (Info.plist claims the scheme): at launch in the connection options, later in
+// scene:openURLContexts:. Each goes to nex through nex_ios_open_url (nex-ios/src/lib.rs).
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+extern void nex_ios_open_url(const char *url);
+
 static UIWindowScene *nex_scene;
+
+static void nex_open_urls(NSSet<UIOpenURLContext *> *contexts) {
+    for (UIOpenURLContext *context in contexts) {
+        nex_ios_open_url(context.URL.absoluteString.UTF8String);
+    }
+}
 static NSMutableArray<UIWindow *> *nex_waiting;
 
 @interface NexSceneDelegate : UIResponder <UIWindowSceneDelegate>
@@ -31,6 +43,11 @@ static NSMutableArray<UIWindow *> *nex_waiting;
         [window makeKeyAndVisible];
     }
     [nex_waiting removeAllObjects];
+    nex_open_urls(options.URLContexts);
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
+    nex_open_urls(contexts);
 }
 @end
 

@@ -2,7 +2,7 @@
 //! haptics, microphone permission prompt or system bars, a physical keyboard and a full-size
 //! screen, and egui does the clipboard's text itself.
 
-pub use super::downloads::downloads_dir;
+pub use super::downloads::{DOWNLOADS_NAME, downloads_dir};
 
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
@@ -31,16 +31,32 @@ pub fn haptic(_kind: super::Haptic) {}
 
 pub fn sync_soft_keyboard(_ctx: &egui::Context) {}
 
-/// Links fed in by `--link-feed` ([`feed_links`]), oldest first.
+/// Links handed over by the OS (macOS, `macos/links.rs`) or fed in by `--link-feed`
+/// ([`feed_links`]), oldest first.
 static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// Woken when a fed link arrives, so a frame reads it.
 static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
-/// The `nex://` links fed in since the last call (desktops aren't handed links by the OS yet;
-/// only `--link-feed` gives them). Remembers `ctx` to wake a frame when a later one arrives.
+/// The `nex://` links opened since the last call: those macOS opened nex with (a tap on one
+/// in a browser, a chat, a notification), and any fed in by `--link-feed`. Linux and Windows
+/// aren't handed links by the OS yet. Remembers `ctx` to wake a frame when a later one arrives.
 pub fn opened_links(ctx: &egui::Context) -> Vec<String> {
     let _ = CTX.get_or_init(|| ctx.clone());
     OPENED.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default()
+}
+
+/// Linux and Windows aren't handed links by the OS (macOS is: `macos/links.rs`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn listen_for_links() {}
+
+/// Queue `link` for [`opened_links`] and wake a frame to read it. Any thread.
+pub(super) fn queue_link(link: String) {
+    if let Ok(mut queue) = OPENED.lock() {
+        queue.push(link);
+    }
+    if let Some(ctx) = CTX.get() {
+        ctx.request_repaint();
+    }
 }
 
 /// `--link-feed=PATH`, for trying links on a desktop: every line written to `PATH` is a link
@@ -67,12 +83,7 @@ pub fn feed_links(path: std::path::PathBuf) {
                     continue;
                 }
                 eprintln!("nex: links: fed: opening {link}");
-                if let Ok(mut queue) = OPENED.lock() {
-                    queue.push(link.to_string());
-                }
-                if let Some(ctx) = CTX.get() {
-                    ctx.request_repaint();
-                }
+                queue_link(link.to_string());
             }
             if !fifo {
                 return;

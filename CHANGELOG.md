@@ -6,6 +6,10 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-17
+
+The iPhone and Mac apps catch up with Android.
+
 ### Added
 
 - Android: `nex://agent/<host>/<agent-id>` links open nex on that agent. Tap one anywhere on
@@ -16,6 +20,26 @@ All notable changes to nex are documented here. The format follows
   address; `jr@devbox` or `jr@devbox:2222` with a user or port) and `<agent-id>` the id
   `nex-host ls` prints; both may be percent-encoded. A host or agent that isn't there, or a
   link nex can't read, says so in a toast. Links need `ssh-agents` on, as it is by default.
+- iPhone: `nex://agent/<host>/<agent-id>` links open nex on that agent, as on Android: tap one
+  in Safari, Messages, Notes or a notification, whether or not nex is running, and it connects
+  to the host if needed, shows the Agents pane, then the agent's pane. The app claims the `nex`
+  scheme, and its scene delegate hands each link over (`src/platform/ios/links.rs`).
+- macOS: the same links open nex.app on that agent, from a browser, a chat, a notification or
+  `open nex://agent/devbox/81ed8fb6` in a shell; a link that starts nex is opened too. nex.app
+  claims the `nex` scheme and takes the links as Apple Events (`src/platform/macos/links.rs`).
+- iPhone: paste images into a terminal pane, as on Android and desktops. With a screenshot or
+  a photo copied, paste it (Paste in the new edit callout, `Cmd+V` on a hardware keyboard, or
+  the system's paste gesture): nex reads it off the clipboard as the copying app left it (PNG,
+  JPEG, HEIC…), uploads it to a fresh folder under the host's `$TMPDIR` and types its path. An
+  image wins over text; `ssh-upload = false` turns it off.
+- iPhone: download files from the host. Long-press a file in the Files pane and pick
+  **Download**: it's saved in the app's own folder, which the Files app shows under On My
+  iPhone › nex, ready to open, share or move.
+- Phones: a long press in a terminal shows the edit callout when the finger lifts: **Copy**
+  copies what the press selected (there was no way to copy on a phone without a hardware
+  keyboard), and **Paste** pastes the clipboard (an image is uploaded, as above). Text pastes
+  as a paste, so shells and editors take it in one go. The connect screen's Paste callout is
+  the same widget.
 
 ### Changed
 
@@ -38,6 +62,8 @@ All notable changes to nex are documented here. The format follows
   `cargo apk build`/`cargo apk run`. The app's activity is now a small Java class,
   `NexActivity`, which the script adds to the APK after cargo-apk builds it. A plain
   `cargo apk build` stops with an error rather than make an APK that crashes at launch.
+- The explorer's toast after a download names where the file went on each device ("Saved …
+  to Downloads", on iPhone "to Files › On My iPhone › nex").
 
 ## [0.19.0] - 2026-12-16
 
@@ -1100,7 +1126,8 @@ The first public release of nex, the nex-gen terminal.
 - Ghostty-style config file at `~/.config/nex/config`, with live reload.
 - Release builds for x86_64 and aarch64 Linux, as a tarball and a `.deb`.
 
-[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/jramirez-codes/nex/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/jramirez-codes/nex/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/jramirez-codes/nex/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/jramirez-codes/nex/compare/v0.16.0...v0.17.0

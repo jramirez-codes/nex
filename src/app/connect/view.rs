@@ -1,9 +1,9 @@
 //! The connect screen's card, drawn as a focused pane over the whole window: the form, the
 //! new host's fingerprint, the Paste callout, and acting on what was tapped.
 
-use egui::epaint::{ClippedShape, Shadow};
+use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
-use egui::{Align, Align2, Color32, FontId, Id, Layout, Painter, Pos2, Rangef, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, Align2, Color32, FontId, Id, Layout, Painter, Pos2, Rangef, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use egui_glass::Material;
 
 use crate::app::connect::model::{FINGERPRINT_COMMAND, Step};
@@ -13,8 +13,9 @@ use crate::app::workspace::draw::{PANE_RADIUS, header_glyph_rect, header_title};
 use crate::config::Config;
 use crate::ui::alert::{self, BLUE};
 use crate::ui::backdrop::Backdrop;
+use crate::ui::callout::{Callout, callout};
 use crate::ui::paint::{self, bold};
-use crate::ui::theme::{ERROR, HAIRLINE, Theme, white_alpha};
+use crate::ui::theme::{ERROR, HAIRLINE, Theme};
 use crate::ui::{dog, glide};
 
 /// The card's width at most, and the room kept either side of it on a narrow screen.
@@ -202,10 +203,12 @@ impl Connect {
         }
         let mut action = None;
         if self.paste_menu == Some(field) {
-            match paste_pill(ui, row) {
-                Pill::Tapped => action = Some(ConnectAction::Paste(field)),
-                Pill::Dismissed => self.paste_menu = None,
-                Pill::Open => {}
+            // Above the field's text, as iOS shows it on a long press.
+            let anchor = Pos2::new(edit_rect.left() + 42.0, row.top());
+            match callout(ui.ctx(), Id::new("connect-paste"), anchor, ui.ctx().content_rect(), &["Paste"]).0 {
+                Callout::Tapped(_) => action = Some(ConnectAction::Paste(field)),
+                Callout::Dismissed => self.paste_menu = None,
+                Callout::Open => {}
             }
         }
         (action, entered)
@@ -345,37 +348,6 @@ fn note(ui: &mut Ui, text: &str, color: Color32, align: Align) {
         let size = if align == Align::Center { 14.0 } else { 13.5 };
         ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap_mode(egui::TextWrapMode::Wrap).halign(align));
     });
-}
-
-enum Pill {
-    Open,
-    Tapped,
-    /// A tap somewhere else.
-    Dismissed,
-}
-
-/// The dark "Paste" callout above a field, as iOS shows on a long press.
-fn paste_pill(ui: &mut Ui, row: Rect) -> Pill {
-    let size = Vec2::new(84.0, 38.0);
-    let at = Pos2::new(row.left() + INSET + LABEL_WIDTH + size.x / 2.0, row.top() - size.y / 2.0 - 4.0);
-    let rect = Rect::from_center_size(at, size);
-    let area = egui::Area::new(Id::new("connect-paste")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
-        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-        let p = ui.painter();
-        p.add(Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(r, 10));
-        let fill = if resp.is_pointer_button_down_on() { Color32::from_gray(70) } else { Color32::from_gray(52) };
-        p.rect_filled(r, 10, fill);
-        p.rect_stroke(r, 10, Stroke::new(1.0_f32, white_alpha(24)), StrokeKind::Inside);
-        p.text(r.center(), Align2::CENTER_CENTER, "Paste", FontId::proportional(15.0), Color32::WHITE);
-        resp.clicked()
-    });
-    if area.inner {
-        return Pill::Tapped;
-    }
-    let tapped_elsewhere = ui.input(|i| i.pointer.any_pressed())
-        && !area.response.contains_pointer()
-        && !ui.input(|i| i.pointer.any_down() && i.pointer.press_start_time().is_some_and(|t| i.time - t > 0.3));
-    if tapped_elsewhere { Pill::Dismissed } else { Pill::Open }
 }
 
 /// Put `text` in `value` at the field's cursor (over its selection), as one line, and move
