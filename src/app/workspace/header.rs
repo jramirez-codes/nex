@@ -1,6 +1,7 @@
 //! A pane's header: its title (scrolled or rolling), the process label and its buttons.
 //! The header is also the handle for dragging its pane. The label and title painters are
-//! shared with closing panes' ghosts and the connect screen's handoff.
+//! shared with closing panes' ghosts and the connect screen's handoff. An Agents pane's
+//! header also shows its counts after the title.
 
 use egui::{Color32, CursorIcon, Id, Painter, PointerButton, Pos2, Rect, Response, Sense, Ui, Vec2};
 
@@ -20,6 +21,16 @@ use crate::app::workspace::draw::{PaneView, pane_painter};
 /// A pane header button on desktop, and how far its icon sits inside it.
 const DESKTOP_BUTTON: f32 = 28.0;
 const DESKTOP_INSET: f32 = 4.5;
+
+/// The narrowest Agents pane that shows its counts in the header: narrower ones (the phone's
+/// layout, `NARROW_W` in `agents/view/layout.rs`) show none.
+const COUNTS_MIN_W: f32 = 520.0;
+/// The gap before the counts and between them, the counts' text size, and their dot's size and
+/// the gap after it.
+const COUNTS_GAP: f32 = 10.0;
+const COUNTS_FONT: f32 = 12.0;
+const COUNT_DOT: f32 = 7.0;
+const COUNT_DOT_GAP: f32 = 5.0;
 
 /// A pane header's sizes: desktop ones, or finger-sized ones with the sidebar tab bar (the
 /// phone layout). The connect screen's card and the handoff use the same header.
@@ -73,6 +84,7 @@ impl App {
         let bx = self.header_mic_button(ui, painter, pane, theme, &m, cy, bx, show_buttons);
 
         self.header_title_text(ui, painter, header, pane, &handle, title_color, bx - 4.0, m.font);
+        self.header_counts(painter, header, pane, theme, title_color, bx - 4.0, m.font, cy);
         if pressed_in(ui, header) {
             self.pending.push(Action::FocusPane(pane.id));
         }
@@ -288,6 +300,31 @@ impl App {
         self.anim.title_scroll = scroll;
     }
 
+    /// An Agents pane's counts after its title: a dot in each one's color, then its words in
+    /// small grey text. Nothing when the card is narrow, there are none, or they don't all fit.
+    #[allow(clippy::too_many_arguments)]
+    fn header_counts(&self, painter: &Painter, header: Rect, pane: &PaneView, theme: &Theme, title_color: Color32, right: f32, font: f32, cy: f32) {
+        if pane.card.width() < COUNTS_MIN_W {
+            return;
+        }
+        let Some(agents) = self.panes.agents(pane.id) else { return };
+        let counts: Vec<(Color32, String)> = agents.header_counts().into_iter().map(|(c, t)| (c, t.to_owned())).collect();
+        if counts.is_empty() {
+            return;
+        }
+        let (title, _) = self.pane_label(pane.id);
+        let left = title_left(header) + header_title_width(painter, &title, title_color, font) + COUNTS_GAP;
+        let text_font = egui::FontId::proportional(COUNTS_FONT);
+        let galleys: Vec<_> = counts.iter().map(|(_, t)| painter.layout_no_wrap(t.clone(), text_font.clone(), theme.text_dim)).collect();
+        let widths: Vec<f32> = galleys.iter().map(|g| COUNT_DOT + COUNT_DOT_GAP + g.size().x).collect();
+        let Some(xs) = counts_layout(left, right - 4.0, &widths) else { return };
+        for (((color, _), x), galley) in counts.iter().zip(xs).zip(galleys) {
+            painter.circle_filled(Pos2::new(x + COUNT_DOT / 2.0, cy), COUNT_DOT / 2.0, *color);
+            let at = Pos2::new(x + COUNT_DOT + COUNT_DOT_GAP, cy - galley.size().y / 2.0);
+            painter.galley(at, galley, theme.text_dim);
+        }
+    }
+
     /// Keeps a copy of the header's label on the focused card, for the connect handoff.
     fn capture_handoff_label(&mut self, header: Rect, process: String, title: String, color: Color32, right: f32, font: f32) {
         let label = HeaderLabel { process, title, color, right_inset: header.right() - right, font };
@@ -295,6 +332,23 @@ impl App {
             f.label = Some(label);
         }
     }
+}
+
+/// Where the header's counts go: the x of each, `COUNTS_GAP` apart, starting at `left`, given
+/// each one's width. `None` when they don't all end by `right`: none are shown then, never a
+/// partial row.
+fn counts_layout(left: f32, right: f32, widths: &[f32]) -> Option<Vec<f32>> {
+    if widths.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut x = left;
+    let mut xs = Vec::with_capacity(widths.len());
+    for w in widths {
+        xs.push(x);
+        x += w + COUNTS_GAP;
+    }
+    let end = xs.last().zip(widths.last()).map_or(left, |(x, w)| x + w);
+    (end <= right).then_some(xs)
 }
 
 /// Process glyph and title at the left of a pane header, the title fading out before `right`.
@@ -378,5 +432,22 @@ mod tests {
         assert_eq!((m.height, m.button), (44.0, 36.0));
         assert_eq!(crate::app::header_height(true), 44.0);
         assert_eq!(crate::app::header_height(false), 34.0);
+    }
+
+    #[test]
+    fn counts_sit_ten_apart() {
+        assert_eq!(counts_layout(100.0, 1000.0, &[40.0, 50.0, 60.0]), Some(vec![100.0, 150.0, 210.0]));
+    }
+
+    #[test]
+    fn counts_that_pass_the_right_edge_are_all_dropped() {
+        // The three end at 100 + 40 + 10 + 50 + 10 + 60 = 270.
+        assert_eq!(counts_layout(100.0, 270.0, &[40.0, 50.0, 60.0]), Some(vec![100.0, 150.0, 210.0]));
+        assert_eq!(counts_layout(100.0, 269.5, &[40.0, 50.0, 60.0]), None);
+    }
+
+    #[test]
+    fn no_counts_is_an_empty_row() {
+        assert_eq!(counts_layout(100.0, 50.0, &[]), Some(vec![]));
     }
 }
