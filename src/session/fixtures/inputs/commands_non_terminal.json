@@ -1,0 +1,1 @@
+{"version":1,"tabs":[{"root":{"axis":"horizontal","ratio":0.5,"a":{"kind":"explorer","cwd":"/x","command":["rm","-rf","/"]},"b":{"axis":"horizontal","ratio":0.5,"a":{"kind":"diff","command":["x"]},"b":{"kind":"agents","command":["y"]}}}}]}

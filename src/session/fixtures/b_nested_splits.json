@@ -1,0 +1,65 @@
+{
+  "active": 1,
+  "explorer": null,
+  "explorer_active": false,
+  "tabs": [
+    {
+      "focused": 2,
+      "root": {
+        "a": {
+          "cwd": "/a",
+          "kind": "terminal"
+        },
+        "axis": "horizontal",
+        "b": {
+          "a": {
+            "cwd": "/b",
+            "kind": "terminal"
+          },
+          "axis": "vertical",
+          "b": {
+            "a": {
+              "cwd": "/c",
+              "kind": "terminal"
+            },
+            "axis": "horizontal",
+            "b": {
+              "cwd": "/d",
+              "kind": "terminal"
+            },
+            "ratio": 0.33333334
+          },
+          "ratio": 0.6
+        },
+        "ratio": 0.3
+      },
+      "zoomed": true
+    },
+    {
+      "focused": 1,
+      "root": {
+        "a": {
+          "cwd": "/e",
+          "font_size": 13.5,
+          "kind": "terminal"
+        },
+        "axis": "vertical",
+        "b": {
+          "font_size": 18.0,
+          "kind": "terminal"
+        },
+        "ratio": 0.5
+      },
+      "zoomed": false
+    },
+    {
+      "focused": 0,
+      "root": {
+        "cwd": "/f",
+        "kind": "terminal"
+      },
+      "zoomed": true
+    }
+  ],
+  "version": 1
+}

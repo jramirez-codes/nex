@@ -1,0 +1,16 @@
+{
+  "active": 0,
+  "explorer": null,
+  "explorer_active": false,
+  "tabs": [
+    {
+      "focused": 0,
+      "root": {
+        "cwd": "/home/user",
+        "kind": "terminal"
+      },
+      "zoomed": false
+    }
+  ],
+  "version": 1
+}
