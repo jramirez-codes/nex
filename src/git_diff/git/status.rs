@@ -1,8 +1,13 @@
 //! The working tree's status: what `git status` says changed (staged and not), and how many
-//! lines each file gained and lost.
+//! lines each file gained and lost. A load runs `git rev-parse` (once per folder, then remembered),
+//! `git status`, and, unless the repository is as it was, two `git diff --numstat`s and a read of
+//! each new or changed untracked file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use crate::git_diff::git::{MAX_COUNT_BYTES, NUMSTAT_ARGS, NUMSTAT_STAGED_ARGS, RunError, STATUS_ARGS, TOPLEVEL_ARGS, run};
 
@@ -116,26 +121,124 @@ impl From<RunError> for Status {
     }
 }
 
-/// `git status` (and line counts) for the repository holding `dir`.
+/// What a Changes pane keeps between loads of one folder's status, so an unchanged repository costs one
+/// `git status`. Shared with the load running in the background (behind a mutex held only briefly).
+#[derive(Debug, Default)]
+pub struct StatusCache {
+    /// The folder last asked about, and the root of its repository.
+    root: Option<(PathBuf, PathBuf)>,
+    /// Untracked files' line counts, with the (modified time, size) they were counted at.
+    untracked: HashMap<PathBuf, (Option<SystemTime>, u64, Option<u32>)>,
+}
+
+/// What loading a status gave: a new status, or "the same as the one you have".
+#[derive(Debug, PartialEq)]
+pub enum StatusLoad {
+    /// `fingerprint` identifies the repository's state (see [`load_status_cached`]); `None` when there's none (not a
+    /// repository, an error, a folder on an ssh host).
+    Changed { status: Status, fingerprint: Option<u64> },
+    /// The fingerprint matched `known`: nothing was counted or parsed further.
+    Unchanged,
+}
+
+/// `git status` (and line counts) for the repository holding `dir`, in full (what the tests compare
+/// [`load_status_cached`] against).
+#[cfg(test)]
 pub fn load_status(dir: &Path) -> Status {
-    let root = match run(dir, &TOPLEVEL_ARGS) {
-        Ok((true, out)) => PathBuf::from(String::from_utf8_lossy(&out).trim()),
-        Ok((false, _)) => return Status::NotRepo,
-        Err(e) => return e.into(),
-    };
-    let out = match run(&root, &STATUS_ARGS) {
-        Ok((true, out)) => out,
-        Ok((false, _)) => return Status::Failed("git status failed".into()),
-        Err(RunError::Timeout) => return Status::Failed("git status took too long".into()),
-        Err(e) => return e.into(),
+    match load(dir, &Mutex::default(), None) {
+        Some((status, _)) => status,
+        // Only a known fingerprint can match, and none was given.
+        None => Status::Failed("git status failed".into()),
+    }
+}
+
+/// Like [`load_status`], but an unchanged repository costs one `git status` and a `stat` per listed file. The
+/// repository's root is remembered in `cache`. The status output plus the size and modified time of every
+/// listed file make a fingerprint; when it equals `known` the numstats, line counts and parsing are skipped
+/// and the answer is [`StatusLoad::Unchanged`].
+pub fn load_status_cached(dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> StatusLoad {
+    match load(dir, cache, known) {
+        Some((status, fingerprint)) => StatusLoad::Changed { status, fingerprint },
+        None => StatusLoad::Unchanged,
+    }
+}
+
+/// The work of [`load_status_cached`]; `None` for "unchanged".
+fn load(dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> Option<(Status, Option<u64>)> {
+    let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    let cached_root = lock().root.as_ref().filter(|(d, _)| d == dir).map(|(_, r)| r.clone());
+    let mut from_cache = cached_root.is_some();
+    let mut root = cached_root;
+    let (root, out) = loop {
+        let r = match root.take() {
+            Some(r) => r,
+            None => match run(dir, &TOPLEVEL_ARGS) {
+                Ok((true, out)) => {
+                    let r = PathBuf::from(String::from_utf8_lossy(&out).trim());
+                    lock().root = Some((dir.to_path_buf(), r.clone()));
+                    r
+                }
+                Ok((false, _)) => return Some((Status::NotRepo, None)),
+                Err(e) => return Some((e.into(), None)),
+            },
+        };
+        match run(&r, &STATUS_ARGS) {
+            Ok((true, out)) => break (r, out),
+            // The repository may be gone or moved: ask again from the folder, once.
+            _ if from_cache => {
+                lock().root = None;
+                from_cache = false;
+            }
+            Ok((false, _)) => return Some((Status::Failed("git status failed".into()), None)),
+            Err(RunError::Timeout) => return Some((Status::Failed("git status took too long".into()), None)),
+            Err(e) => return Some((e.into(), None)),
+        }
     };
     let mut snap = parse_status(&String::from_utf8_lossy(&out));
     snap.root = root.clone();
+    let fp = fingerprint(&out, &snap);
+    if known == Some(fp) {
+        return None;
+    }
     let numstat =
         |args: &[&str]| run(&root, args).ok().filter(|(ok, _)| *ok).map(|(_, out)| parse_numstat(&String::from_utf8_lossy(&out))).unwrap_or_default();
     let (staged, unstaged) = (numstat(&NUMSTAT_STAGED_ARGS), numstat(&NUMSTAT_ARGS));
-    attach_counts(&mut snap, staged, unstaged, |path| count_lines(&root.join(path)));
-    Status::Ready(snap)
+    attach_counts(&mut snap, staged, unstaged, |path| count_untracked(cache, &root, path, count_lines));
+    let listed: HashSet<PathBuf> = snap.unstaged.iter().filter(|f| f.change == Change::Untracked).map(|f| root.join(&f.path)).collect();
+    lock().untracked.retain(|p, _| listed.contains(p));
+    Some((Status::Ready(snap), Some(fp)))
+}
+
+/// A hash of `git status`'s output and of every listed file's size and modified time. The output alone misses
+/// a second edit to a file already listed as modified (its hashes are HEAD's and the index's); the `stat`
+/// catches that.
+fn fingerprint(status_out: &[u8], snap: &Snapshot) -> u64 {
+    let mut h = DefaultHasher::new();
+    status_out.hash(&mut h);
+    for f in snap.staged.iter().chain(&snap.unstaged) {
+        f.path.hash(&mut h);
+        let stat = std::fs::symlink_metadata(snap.root.join(&f.path)).ok().map(|m| (m.len(), m.modified().ok()));
+        stat.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// An untracked file's line count: the one cached for its (modified time, size), else `count`'s, which is then kept.
+/// The lock is held only around the map, never while counting.
+pub(crate) fn count_untracked(cache: &Mutex<StatusCache>, root: &Path, path: &str, count: impl Fn(&Path) -> Option<u32>) -> Option<u32> {
+    let full = root.join(path);
+    let Ok(meta) = std::fs::metadata(&full) else { return count(&full) };
+    let (modified, len) = (meta.modified().ok(), meta.len());
+    let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(m, l, n)) = lock().untracked.get(&full)
+        && m == modified
+        && l == len
+    {
+        return n;
+    }
+    let n = count(&full);
+    lock().untracked.insert(full, (modified, len, n));
+    n
 }
 
 /// Parse `git status --porcelain=v2 -z --branch`. Files come out sorted by path.

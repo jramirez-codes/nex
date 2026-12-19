@@ -2,10 +2,11 @@
 //! (`remote.rs`), in the one place that does; the machine comes from `remote::machine`.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::git_diff::git::diff::{self, FileDiff};
 use crate::git_diff::git::remote;
-use crate::git_diff::git::status::{self, FileChange, Status};
+use crate::git_diff::git::status::{self, FileChange, StatusCache, StatusLoad};
 use crate::remote::machine::Machine;
 
 /// Where the repository is, and how to read it there. Cheap to clone, so background loads
@@ -25,10 +26,20 @@ impl GitBackend {
     }
 
     /// The working tree's status for the repository holding `dir`.
-    pub fn load_status(&self, dir: &Path) -> Status {
+    #[cfg(test)]
+    pub fn load_status(&self, dir: &Path) -> status::Status {
         match &self.machine {
             Machine::Local => status::load_status(dir),
             Machine::Remote(t) => remote::load_status_remote(t, dir),
+        }
+    }
+
+    /// Like [`load_status`](Self::load_status), but `Unchanged` when the repository still has the fingerprint
+    /// `known` (folders on an ssh host have none, so they always load in full).
+    pub fn load_status_cached(&self, dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> StatusLoad {
+        match &self.machine {
+            Machine::Local => status::load_status_cached(dir, cache, known),
+            Machine::Remote(t) => StatusLoad::Changed { status: remote::load_status_remote(t, dir), fingerprint: None },
         }
     }
 
@@ -46,6 +57,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::git_diff::git::status::Status;
 
     #[test]
     fn local_by_default() {

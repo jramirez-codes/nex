@@ -8,6 +8,11 @@
 //! `backend`, which picks between them),
 //! `syntax` (syntax colors), `view/` (drawing and the mouse), `tests` (a real repository,
 //! syntax colors), and here: the state, background loading and keys.
+//!
+//! The status is re-read every couple of seconds in the background; the read remembers the repository's root and
+//! the line counts of untracked files, and when `git status` and the listed files' sizes and times are as they
+//! were it sends nothing, so an unchanged repository costs one `git status` and wakes no one. The diff on screen
+//! is compared by a hash computed on the loading thread.
 
 pub mod git;
 pub mod syntax;
@@ -16,8 +21,8 @@ mod tests;
 mod view;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
@@ -30,8 +35,8 @@ use crate::ui::nav::NavKey;
 use crate::ui::scroll::ScrollView;
 
 use crate::git_diff::git::backend::GitBackend;
-use crate::git_diff::git::diff::FileDiff;
-use crate::git_diff::git::status::{FileChange, Status};
+use crate::git_diff::git::diff::{FileDiff, content_hash};
+use crate::git_diff::git::status::{FileChange, Status, StatusCache, StatusLoad};
 
 /// What a diff job sends, tagged with its file.
 type DiffResult = (Sel, DiffMsg);
@@ -39,14 +44,10 @@ type DiffResult = (Sel, DiffMsg);
 /// A diff job's messages: the diff first, then its syntax colors a chunk at a time.
 #[derive(Debug)]
 enum DiffMsg {
-    Diff(Result<FileDiff, String>),
+    /// The diff, and its [`content_hash`] (taken before any colors, off the UI thread).
+    Diff(Result<FileDiff, String>, u64),
     /// Colors for lines `start..` of hunk `hunk`; `done` when that was the hunk's last line.
-    Colors {
-        hunk: usize,
-        start: usize,
-        lines: Vec<syntax::Tokens>,
-        done: bool,
-    },
+    Colors { hunk: usize, start: usize, lines: Vec<syntax::Tokens>, done: bool },
 }
 
 /// Lines colored between two messages (a few tens of milliseconds of work).
@@ -103,8 +104,15 @@ pub struct GitDiff {
     login: LoginLatch,
     ctx: egui::Context,
     status: Option<Arc<Status>>,
-    status_job: Job<Status>,
+    status_job: Job<(Status, Option<u64>)>,
+    /// When the last status read started.
     last_status: Option<Instant>,
+    /// What the status loads keep between reads of this folder.
+    status_cache: Arc<Mutex<StatusCache>>,
+    /// The fingerprint of the status shown: a timed re-read that finds the same sends nothing.
+    status_fp: Option<u64>,
+    /// [`content_hash`] of the diff on screen.
+    diff_hash: u64,
     selected: Option<Sel>,
     /// The diff on screen and the file it belongs to.
     diff: Option<(Sel, Arc<Result<FileDiff, String>>)>,
@@ -147,6 +155,9 @@ impl GitDiff {
             status: None,
             status_job: Job::new(),
             last_status: None,
+            status_cache: Arc::default(),
+            status_fp: None,
+            diff_hash: 0,
             selected: None,
             diff: None,
             diff_gen: 0,
@@ -198,6 +209,8 @@ impl GitDiff {
         if dir != self.dir || backend != self.backend {
             self.dir = dir;
             self.backend = backend;
+            self.status_cache = Arc::default();
+            self.status_fp = None;
             self.refresh();
         }
     }
@@ -205,17 +218,32 @@ impl GitDiff {
     /// Re-read the status if it's due (called every poll while the pane is on screen).
     pub fn refresh_if_stale(&mut self) {
         // Not while a diff is still being colored: a re-read would start it over.
+        // First take what finished: a read that found nothing new ends without sending.
+        self.poll();
         let interval = self.backend.machine().refresh_interval();
         if !self.status_job.running() && !self.diff_job.running() && self.last_status.is_none_or(|t| t.elapsed() >= interval) {
-            self.refresh();
+            self.start_status(self.status_fp);
         }
     }
 
     /// Re-read the status now (and then the selected file's diff).
     pub fn refresh(&mut self) {
+        self.start_status(None);
+    }
+
+    /// Read the status in the background; when it still has the fingerprint `known` nothing is sent, so the UI
+    /// isn't even woken.
+    fn start_status(&mut self, known: Option<u64>) {
+        // The interval runs from when a read starts: a read that finds nothing new sends nothing to note its end.
+        self.last_status = Some(Instant::now());
         let dir = self.dir.clone();
         let backend = self.backend.clone();
-        self.status_job.start("nex-git-status", self.ctx.clone(), move || backend.load_status(&dir));
+        let cache = Arc::clone(&self.status_cache);
+        self.status_job.stream("nex-git-status", self.ctx.clone(), move |tx: &Sender<(Status, Option<u64>)>| {
+            if let StatusLoad::Changed { status, fingerprint } = backend.load_status_cached(&dir, &cache, known) {
+                tx.send((status, fingerprint));
+            }
+        });
     }
 
     pub fn loading(&self) -> bool {
@@ -241,10 +269,12 @@ impl GitDiff {
         self.diff_job.stream("nex-git-diff", self.ctx.clone(), move |tx: &Sender<DiffResult>| {
             // Stops early once nobody listens (another file was picked, or a re-read began).
             let send = |msg: DiffMsg| tx.send((sel.clone(), msg));
-            let mut d = match backend.load_diff(&root, &file) {
+            let result = backend.load_diff(&root, &file);
+            let hash = content_hash(&result);
+            let mut d = match result {
                 Ok(d) if !d.binary => d,
                 other => {
-                    send(DiffMsg::Diff(other));
+                    send(DiffMsg::Diff(other, hash));
                     return;
                 }
             };
@@ -254,7 +284,7 @@ impl GitDiff {
             // Let go of it: holding it would make the pane copy the whole diff to color it.
             drop(prev);
             let Some(mut colorer) = syntax::Colorer::new(&d, &file.path) else {
-                send(DiffMsg::Diff(Ok(d)));
+                send(DiffMsg::Diff(Ok(d), hash));
                 return;
             };
             let focus = || focus.load(Ordering::Relaxed);
@@ -266,10 +296,10 @@ impl GitDiff {
                 colorer.step(&mut d, h, COLOR_CHUNK);
             }
             if syntax::next(&d, 0).is_none() {
-                send(DiffMsg::Diff(Ok(d)));
+                send(DiffMsg::Diff(Ok(d), hash));
                 return;
             }
-            if !send(DiffMsg::Diff(Ok(d.clone()))) {
+            if !send(DiffMsg::Diff(Ok(d.clone()), hash)) {
                 return;
             }
             // Then the rest a chunk at a time, always from wherever the view is now.
@@ -286,8 +316,8 @@ impl GitDiff {
 
     /// Pick up finished background work.
     fn poll(&mut self) {
-        if let Some(status) = self.status_job.poll() {
-            self.last_status = Some(Instant::now());
+        if let Some((status, fp)) = self.status_job.poll() {
+            self.status_fp = fp;
             self.set_status(status);
         }
         // A diff job sends the diff, then colors for the rest of it; it's done when it hangs up.
@@ -295,8 +325,8 @@ impl GitDiff {
             if Some(&sel) != self.selected.as_ref() {
                 continue;
             }
-            let diff = match msg {
-                DiffMsg::Diff(diff) => diff,
+            let (diff, hash) = match msg {
+                DiffMsg::Diff(diff, hash) => (diff, hash),
                 DiffMsg::Colors { hunk, start, lines, done } => {
                     // Usually not shared, so this colors the diff on screen in place.
                     if let Some((s, arc)) = &mut self.diff
@@ -318,8 +348,9 @@ impl GitDiff {
                 self.diff_scroll_x = 0.0;
                 self.view.fade_in(&self.ctx);
             }
-            let unchanged = self.diff.as_ref().is_some_and(|(s, d)| *s == sel && **d == diff);
+            let unchanged = self.diff.as_ref().is_some_and(|(s, _)| *s == sel) && self.diff_hash == hash;
             if !unchanged {
+                self.diff_hash = hash;
                 self.diff = Some((sel, Arc::new(diff)));
                 self.diff_gen += 1;
             }

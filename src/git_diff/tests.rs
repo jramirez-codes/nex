@@ -290,3 +290,161 @@ fn a_refused_login_here_asks_for_nothing() {
     g.set_status(Status::NeedsLogin);
     assert!(g.requests.is_empty());
 }
+
+fn append(path: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+fn unchanged_repository_is_one_status() {
+    use crate::git_diff::git::status::{StatusCache, StatusLoad, load_status_cached};
+    let Some(dir) = repo("unchanged") else { return };
+    std::fs::write(dir.join("a.txt"), "one\n2\nthree\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "x\ny\n").unwrap();
+    let cache = std::sync::Mutex::new(StatusCache::default());
+
+    let StatusLoad::Changed { status: Status::Ready(s), fingerprint: Some(fp) } = load_status_cached(&dir, &cache, None) else {
+        panic!("not loaded")
+    };
+    assert_eq!(s.unstaged[0].counts, Some((1, 1)));
+    assert_eq!(load_status_cached(&dir, &cache, Some(fp)), StatusLoad::Unchanged);
+
+    // Same status output, but the file changed again: only the stat tells.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    append(&dir.join("a.txt"), "four\n");
+    let StatusLoad::Changed { status: Status::Ready(s), fingerprint: Some(fp2) } = load_status_cached(&dir, &cache, Some(fp)) else {
+        panic!("edit not seen")
+    };
+    assert_ne!(fp, fp2);
+    assert_eq!(s.unstaged[0].counts, Some((2, 1)));
+
+    sh(&dir, &["add", "a.txt"]);
+    let StatusLoad::Changed { fingerprint: Some(fp3), .. } = load_status_cached(&dir, &cache, Some(fp2)) else { panic!("add not seen") };
+    assert_eq!(load_status_cached(&dir, &cache, Some(fp3)), StatusLoad::Unchanged);
+
+    std::fs::write(dir.join("other.txt"), "o\n").unwrap();
+    assert!(matches!(load_status_cached(&dir, &cache, Some(fp3)), StatusLoad::Changed { .. }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn untracked_counts_are_cached_by_mtime_and_size() {
+    use crate::git_diff::git::status::{StatusCache, count_untracked};
+    let dir = std::env::temp_dir().join(format!("nex-diff-{}-counts", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.txt"), "a\nb\n").unwrap();
+    let cache = std::sync::Mutex::new(StatusCache::default());
+    let calls = std::cell::Cell::new(0);
+    let count = |p: &Path| {
+        calls.set(calls.get() + 1);
+        Some(std::fs::read_to_string(p).unwrap().lines().count() as u32)
+    };
+    assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(2));
+    assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(2));
+    assert_eq!(calls.get(), 1);
+    std::fs::write(dir.join("f.txt"), "a\nb\nc\nd\n").unwrap();
+    assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(4));
+    assert_eq!(calls.get(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cached_root_survives_until_the_repository_goes() {
+    use crate::git_diff::git::status::{StatusCache, StatusLoad, load_status_cached};
+    let Some(dir) = repo("rootgone") else { return };
+    let cache = std::sync::Mutex::new(StatusCache::default());
+    assert!(matches!(load_status_cached(&dir, &cache, None), StatusLoad::Changed { status: Status::Ready(_), .. }));
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    // Not a repository any more (unless the temp folder sits inside one): what `load_status` says.
+    let expected = load_status(&dir);
+    assert_eq!(load_status_cached(&dir, &cache, None), StatusLoad::Changed { status: expected, fingerprint: None });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn content_hash_ignores_colors() {
+    use crate::git_diff::git::diff::content_hash;
+    let plain = parse_diff("@@ -1,2 +1,2 @@\n one\n-two\n+2\n");
+    let mut colored = plain.clone();
+    colored.hunks[0].colored = true;
+    colored.hunks[0].lines[1].syntax = vec![(0..1, Token::Keyword)];
+    assert_eq!(content_hash(&Ok(plain.clone())), content_hash(&Ok(colored)));
+    let changed = parse_diff("@@ -1,2 +1,2 @@\n one\n-two\n+3\n");
+    assert_ne!(content_hash(&Ok(plain.clone())), content_hash(&Ok(changed)));
+    assert_ne!(content_hash(&Ok(plain)), content_hash(&Err("x".into())));
+}
+
+/// Poll the pane until `done`, up to 10 s.
+fn settle(d: &mut super::GitDiff, done: impl Fn(&super::GitDiff) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < end {
+        d.poll();
+        if done(d) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("pane did not settle");
+}
+
+#[test]
+fn timed_reread_of_an_unchanged_repo_sends_nothing() {
+    use std::time::{Duration, Instant};
+    let Some(dir) = repo("reread") else { return };
+    std::fs::write(dir.join("a.txt"), "one\n2\nthree\n").unwrap();
+    let mut d = super::GitDiff::new(&egui::Context::default(), dir.clone());
+    settle(&mut d, |d| !d.loading() && d.diff.is_some());
+    let (gen_before, status_before) = (d.diff_gen, d.status.clone().unwrap());
+
+    d.last_status = Some(Instant::now() - Duration::from_secs(60));
+    d.refresh_if_stale();
+    assert!(d.status_job.running());
+    settle(&mut d, |d| !d.status_job.running());
+    assert!(!d.diff_job.running());
+    assert_eq!(d.diff_gen, gen_before);
+    assert!(std::sync::Arc::ptr_eq(&status_before, d.status.as_ref().unwrap()));
+
+    std::thread::sleep(Duration::from_millis(20));
+    append(&dir.join("a.txt"), "four\n");
+    d.last_status = Some(Instant::now() - Duration::from_secs(60));
+    d.refresh_if_stale();
+    settle(&mut d, |d| !d.loading() && d.diff_gen > gen_before);
+    assert!(!std::sync::Arc::ptr_eq(&status_before, d.status.as_ref().unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_unchanged_status() {
+    use crate::git_diff::git::status::{StatusCache, StatusLoad, load_status_cached};
+    let Some(dir) = repo("measure") else { return };
+    for i in 0..2000 {
+        std::fs::write(dir.join(format!("f{i}.txt")), format!("{i}\nline\n")).unwrap();
+    }
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["-c", "user.name=nex", "-c", "user.email=nex@example.com", "commit", "-q", "-m", "many"]);
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("f{i}.txt")), format!("{i}\nchanged\nmore\n")).unwrap();
+    }
+    for i in 0..200 {
+        std::fs::write(dir.join(format!("u{i}.txt")), "new\nfile\n").unwrap();
+    }
+    let best = |f: &dyn Fn()| {
+        (0..5)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let full = best(&|| drop(load_status(&dir)));
+    let cache = std::sync::Mutex::new(StatusCache::default());
+    let StatusLoad::Changed { fingerprint: Some(fp), .. } = load_status_cached(&dir, &cache, None) else { panic!() };
+    let same = best(&|| assert_eq!(load_status_cached(&dir, &cache, Some(fp)), StatusLoad::Unchanged));
+    println!("load_status (old path): {full:?}; load_status_cached, unchanged: {same:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
