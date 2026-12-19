@@ -66,7 +66,7 @@ fn sections_come_pipelines_first_then_by_status_with_empty_ones_left_out() {
         agent(6, Some(5)),
     ]);
     let titles: Vec<(&str, usize)> = r.sections.iter().map(|(s, teams)| (s.title(), teams.len())).collect();
-    assert_eq!(titles, [("Pipelines", 1), ("Needs you", 1), ("Idle", 1), ("Done", 1)]);
+    assert_eq!(titles, [("Pipelines", 1), ("Needs you", 1), ("Done", 1), ("Idle", 1)], "Idle last");
     assert_eq!(r.sections[0].0, Section::Pipelines);
     let team_of_5 = r.team_of(r.find(key(6)).unwrap());
     assert_eq!((team_of_5.key, team_of_5.rows.len(), team_of_5.is_team()), (key(5), 2, true));
@@ -153,12 +153,6 @@ fn meta_lines_say_where_an_agent_is() {
     agents[0].team.parent = None;
     let r = rows(agents.clone());
     assert_eq!(row(&r, 1).meta, [Meta::Text("nex".into()), Meta::Shell, Meta::Tab(0)]);
-
-    agents[0].team.parent = None;
-    agents[1].team.parent = Some(key(2));
-    agents[0].name = "lead".into();
-    let r = rows(agents);
-    assert_eq!(row(&r, 1).meta, [Meta::Text("nex".into()), Meta::From("lead".into()), Meta::Tab(0)]);
     // A plain agent: its kind, its folder, its tab.
     assert_eq!(row(&r, 2).meta, [Meta::Text("claude".into())]);
     let tabbed = Agent { tab: Some(2), ..at("/home/u/code/nex", agent(1, None)) };
@@ -223,21 +217,35 @@ fn a_pipelines_step_bar_counts_what_is_in() {
     assert!(row(&rows(vec![run("")]), 1).steps.is_empty());
 }
 
+/// An agent that started a run is listed once, in Pipelines, with its run nested under it
+/// (agent, run, its stage), its other helpers under it as ever; no link chips. A run from a
+/// shell is a top-level card in Pipelines.
 #[test]
-fn an_agent_links_to_the_pipelines_it_started_in_their_order() {
-    let mut first = pipeline(2, Status::Working);
-    first.team = Team { parent: Some(key(1)), started: 10, ..first.team };
-    first.name = "older".into();
-    let mut second = pipeline(3, Status::Done);
-    second.team = Team { parent: Some(key(1)), started: 20, ..second.team };
-    second.name = "newer".into();
-    let r = rows(vec![agent(1, None), first, second, helper(4, "h", None, 4)]);
-    let links: Vec<_> = row(&r, 1).links.iter().map(|l| (num(l.pipeline), l.name.as_str(), l.badge)).collect();
-    assert_eq!(links, [(3, "newer", Badge::Done), (2, "older", Badge::Working)]);
-    assert!(row(&r, 4).links.is_empty() && row(&r, 2).links.is_empty());
-    // The pipelines are rows of their own, in their own section, not in the agent's team.
-    assert_eq!(r.sections[0].0, Section::Pipelines);
-    assert_eq!(r.team_of(r.find(key(1)).unwrap()).rows.len(), 2);
+fn an_agent_with_a_pipeline_is_listed_once_in_pipelines_with_the_run_nested_under_it() {
+    let mut run = pipeline(2, Status::Working);
+    run.team = Team { parent: Some(key(1)), started: 10, ..run.team };
+    let mut stage = agent(5, None);
+    stage.team.parent = Some(key(2));
+    let shell = pipeline(3, Status::Working);
+    let r = rows(vec![agent(1, None), run, stage, shell, helper(4, "h", None, 4), agent(9, None)]);
+    let lead = r.find(key(1)).unwrap();
+    assert_eq!(r.rows.iter().filter(|x| x.key() == key(1)).count(), 1, "once");
+    let (section, teams) = &r.sections[0];
+    assert_eq!(*section, Section::Pipelines);
+    let tops: Vec<AgentKey> = r.teams[teams.clone()].iter().map(|t| t.key).collect();
+    assert!(tops.contains(&key(1)) && tops.contains(&key(3)), "{tops:?}");
+    let team: Vec<AgentKey> = r.rows[r.team_of(lead).rows.clone()].iter().map(|x| x.key()).collect();
+    assert_eq!(team[0], key(1));
+    for k in [2, 5, 4] {
+        assert!(team.contains(&key(k)), "{k} under the agent: {team:?}");
+    }
+    let run_row = &r.rows[r.find(key(2)).unwrap()];
+    let stage_row = &r.rows[r.find(key(5)).unwrap()];
+    assert_eq!(stage_row.parent, r.find(key(2)), "the stage hangs off the run");
+    assert!(run_row.parent == Some(lead));
+    // The shell's run leads its own team; the other agent is by its status, after.
+    assert_eq!(r.rows[r.find(key(3)).unwrap()].parent, None);
+    assert!(r.sections[1..].iter().any(|(_, t)| r.teams[t.clone()].iter().any(|t| t.key == key(9))));
 }
 
 #[test]
@@ -363,11 +371,6 @@ fn a_task_is_not_said_twice() {
     assert_eq!(first(idle.clone()), "Fix the login bug");
     assert_eq!(row(&rows(vec![idle]), 1).task.as_deref(), Some("Fix the login bug"));
 
-    // A pipeline it started says it's from that, not its task.
-    let mut run = pipeline(5, Status::Working);
-    run.team.parent = Some(key(1));
-    let r = rows(vec![busy(None, Some("/home/u/code/nex")), run]);
-    assert!(row(&r, 5).meta.contains(&Meta::From("nex".into())), "{:?}", row(&r, 5).meta);
     // A member with no session: its kind, not its task.
     let mut helper = busy(None, None);
     helper.pane = key(2);

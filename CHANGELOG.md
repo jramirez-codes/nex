@@ -8,21 +8,21 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
-- The Agents pane is redesigned. Pipelines come first, every pipeline run whoever started it,
-  and a run never moves between sections as it goes; then the other agents in Needs you,
-  Working, Idle and Done. Each agent and each pipeline is a card of Liquid Glass (a flat
-  card where glass can't draw), its sub-agents and stages inside it on the tree's connectors.
-  A card shows the agent's icon (round; a pipeline's stays a rounded square) with its status
-  as a small badge on the corner, its name and age, its task (orange when it needs you), and
-  its kind, folder or worktree and tab. An agent on screen has a "Viewing" pill and an accent
-  ring, strongest for the focused pane's; in a pinned pane the pill says "Pinned", on every
-  tab, the Agents tab too. A pipeline's card says where it came from (`from <agent>`, or
-  `from a shell`) and shows its run as one segmented bar, a segment per stage grouped under
-  its steps (`Plan ✓  Build 1 of 3 in  Merge`). An agent that started pipelines lists them on
-  its card as small links; following one (a click, or Enter on it) moves the selection to
-  that pipeline and flashes it. Teams open with Space or the chevron. The header counts what
-  needs you, what's working and what's in review. The status pills, capsule strip and
-  `Build-01` tags are gone.
+- The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
+  each agent that started runs with its runs nested under it (agent, run, stages, what they
+  started), listed there only; a run never moves between sections as it goes. Then the other
+  agents in Needs you, Working, Done and Idle. Each agent and each pipeline is a card as
+  before, its sub-agents and stages inside it on the tree's connectors. A card shows the
+  agent's tile with its status as a small badge on the corner, its whole title (with its
+  role, as `nex-host ls` gives it) and age, its task (orange when it needs you), and its
+  kind, folder or worktree and tab. The selected card is under a piece of accent-tinted
+  Liquid Glass (a translucent accent fill where glass can't draw) that glides from card to
+  card and opens and closes with its card. An agent on screen has a "Viewing" pill and an
+  accent ring, strongest for the focused pane's; in a pinned pane the pill says "Pinned", on
+  every tab, the Agents tab too. A pipeline's card shows its run as one segmented bar, a
+  segment per stage grouped under its steps (`Plan ✓  Build 1 of 3 in  Merge`). Teams open
+  with Space or the chevron. The header counts what needs you, what's working and what's in
+  review. The status pills, capsule strip and `Build-01` tags are gone.
 
 ## [0.19.1] - 2026-12-17
 

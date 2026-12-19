@@ -5,8 +5,8 @@
 //! - `rows`: what the list's rows show, worked out once per list.
 //! - `text`: the rows' words.
 //! - `layout`: sections, rows, groups, separators and connectors.
-//! - `paint`: rows, badges, step bars and links as painted.
-//! - `frame` (`view/mod.rs`): keys, clicks, links, motion, scrolling, notices, caching.
+//! - `paint`: rows, badges and step bars as painted.
+//! - `frame` (`view/mod.rs`): keys, clicks, the selection's glass, motion, scrolling, notices, caching.
 //! - `reveal`: holding or right-clicking to scroll cut-off lines.
 //! - `viewing`: what's on screen, and teams opening for it.
 

@@ -206,11 +206,6 @@ fn row_at(k: AgentKey, n: usize) -> (Target, egui::Rect) {
     (Target::Row(k), at(10.0, 66.0 * n as f32, 600.0, 66.0))
 }
 
-/// The stop of the link under the `n`th row to pipeline `p`.
-fn link_at(k: AgentKey, p: AgentKey, n: usize) -> (Target, egui::Rect) {
-    (Target::Link { row: k, pipeline: p }, at(10.0, 66.0 * n as f32, 600.0, 66.0))
-}
-
 #[test]
 fn keys_move_through_rows_in_reading_order_and_jump() {
     let mut a = AgentsPane::new();
@@ -244,36 +239,12 @@ fn keys_move_through_rows_in_reading_order_and_jump() {
 }
 
 #[test]
-fn a_rows_links_are_stops_right_after_it() {
+fn delete_on_a_row_asks_to_stop_it() {
     let mut a = AgentsPane::new();
-    let (lead, p1, p2, other) = (key(1), key(5), key(6), key(9));
-    a.targets = vec![row_at(p1, 0), row_at(p2, 1), row_at(lead, 2), link_at(lead, p1, 2), link_at(lead, p2, 2), row_at(other, 3)];
-    a.selected = Some(lead);
-    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!((a.selected, a.link), (Some(lead), Some(p1)));
-    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!((a.selected, a.link), (Some(lead), Some(p2)));
-    assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert_eq!((a.selected, a.link), (Some(other), None));
-    assert!(a.key(Key::ArrowUp, Modifiers::NONE) && a.key(Key::ArrowUp, Modifiers::NONE));
-    assert_eq!((a.selected, a.link), (Some(lead), Some(p1)));
-    // Enter on a link follows it: the pipeline's row is selected and flashed.
-    assert!(a.key(Key::Enter, Modifiers::NONE));
-    assert_eq!((a.selected, a.link), (Some(p1), None));
-    assert_eq!(a.view.follow, Some(p1));
-    assert!(a.requests.is_empty(), "following a link jumps nowhere");
-    assert!(a.view.reveal_selection && !a.view.jumped);
-    // Space does too; Delete on a link stops nothing.
-    (a.selected, a.link) = (Some(lead), Some(p2));
-    assert!(a.key(Key::Space, Modifiers::NONE));
-    assert_eq!((a.selected, a.link), (Some(p2), None));
-    (a.selected, a.link) = (Some(lead), Some(p2));
+    a.targets = vec![row_at(key(1), 0), row_at(key(9), 1)];
+    a.selected = Some(key(1));
     assert!(a.key(Key::Delete, Modifiers::NONE));
-    assert!(a.requests.is_empty());
-    // Delete on a row asks to stop it.
-    (a.selected, a.link) = (Some(lead), None);
-    assert!(a.key(Key::Delete, Modifiers::NONE));
-    assert_eq!(a.requests, vec![super::Request::Dismiss(lead)]);
+    assert_eq!(a.requests, vec![super::Request::Dismiss(key(1))]);
 }
 
 #[test]

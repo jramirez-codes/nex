@@ -3,11 +3,11 @@
 //! each helper's own helpers under it; a pipeline is a team of its stages. Everything else
 //! (an agent nobody started, whose helpers are gone) is a team of one.
 //!
-//! [`board`] sorts the teams for the pane: every pipeline run is the lead of its own team
-//! in a section of its own, newest first, and never moves between sections; the other teams
-//! are in sections by status ([`SECTIONS`]). A pipeline isn't in the team of the agent that
-//! started it: that agent lists it as a link instead ([`Board::runs`]), and the pipeline
-//! says who started it ([`Board::origins`]). A team's status is its most urgent member's,
+//! [`board`] sorts the teams for the pane: Pipelines first, newest run first, never moving
+//! between sections: each run started from a shell as the lead of its own team, and each
+//! agent that started runs as the lead of a team holding them (agent, run, its stages, what
+//! they started), listed there only, not again by its status. The other teams are in
+//! sections by status after it ([`SECTIONS`]), Idle last. A team's status is its most urgent member's,
 //! so a helper that needs you brings its whole team up to Needs You. Inside a team, helpers
 //! are ordered like the sections are (the ones that need you, then done, working and idle,
 //! each in the order they started, a helper's own helpers under it, sorted among
@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use super::model::{Agent, AgentKey, AgentKind, Status};
 
-/// The pane's sections, in order after Pipelines: standalone agents by status. An empty
-/// one is left out.
-pub const SECTIONS: [Status; 4] = [Status::NeedsYou, Status::Working, Status::Idle, Status::Done];
+/// The pane's sections, in order after Pipelines: standalone agents by status, Idle (and
+/// the sleeping agents in it) last. An empty one is left out.
+pub const SECTIONS: [Status; 4] = [Status::NeedsYou, Status::Working, Status::Done, Status::Idle];
 
 /// Where a pipeline came from: the agent that started it (`nex-host pipe` run by an agent,
 /// most are), or a shell (nothing listed started it).
@@ -34,39 +34,49 @@ pub enum Origin {
     Agent { pane: AgentKey, name: String },
 }
 
-/// The agents as the pane lists them: every pipeline run in Pipelines (its stages and what
-/// they started as its team; a pipeline never moves between sections), then the standalone
-/// agents' teams by status ([`SECTIONS`]). A pipeline isn't in the team of the agent that
-/// started it: that agent lists it as a link instead ([`Board::runs`]).
+/// The agents as the pane lists them: Pipelines (each run from a shell, its stages and what
+/// they started as its team, and each agent that started runs, its runs nested in its team),
+/// then the other agents' teams by status ([`SECTIONS`]).
 #[derive(Clone, Debug, Default)]
 pub struct Board {
-    /// Every pipeline run (each the lead of its own team), newest first.
+    /// The Pipelines section, newest run first: each run from a shell (the lead of its own
+    /// team), and each agent that started runs (the lead of a team holding them).
     pub pipelines: Vec<Arc<Group>>,
     /// The other teams, by section in [`SECTIONS`]' order, empty sections left out; within a
     /// section by tab, then pane.
     pub sections: Vec<(Status, Vec<Arc<Group>>)>,
     /// Each pipeline's origin, by the pipeline's key.
     pub origins: HashMap<AgentKey, Origin>,
-    /// The pipelines each agent started (a team's lead or any member), by that agent's
-    /// key, in [`Board::pipelines`]' order.
-    pub runs: HashMap<AgentKey, Vec<AgentKey>>,
+    /// How each pipeline's run stands ([`Group::run_status`] of the run as the lead of its
+    /// stages), by its key, wherever it's listed: its badge and its tab tile's.
+    pub runs: HashMap<AgentKey, Status>,
 }
 
 /// `agents` (as the tracker sorted them) as the pane lists them (see [`Board`]).
 pub fn board(agents: &[Arc<Agent>]) -> Board {
     let by_key: HashMap<AgentKey, &Arc<Agent>> = agents.iter().map(|a| (a.pane, a)).collect();
     let parent = |a: &Agent| a.team.parent.filter(|p| *p != a.pane && by_key.contains_key(p));
-    // A pipeline is the lead of its own team, never a member of another.
-    let children = children_of(agents, &parent, |a| a.kind != AgentKind::Pipeline);
+    // A run an agent started is in that agent's team, as main had it; one from a shell
+    // leads its own.
+    let children = children_of(agents, &parent, |_| true);
 
     let mut placed: HashSet<AgentKey> = HashSet::new();
-    let mut pipelines: Vec<Arc<Group>> = agents.iter().filter(|a| a.kind == AgentKind::Pipeline).map(|a| team(&children, a, &mut placed)).collect();
-    pipelines.sort_by_key(|g| (std::cmp::Reverse(g.lead.team.started), g.lead.pane));
-
+    let mut pipelines: Vec<Arc<Group>> = Vec::new();
     let mut teams = Vec::new();
-    for a in agents.iter().filter(|a| a.kind != AgentKind::Pipeline && parent(a).is_none()) {
-        teams.push(team(&children, a, &mut placed));
+    for a in agents.iter().filter(|a| parent(a).is_none()) {
+        let g = team(&children, a, &mut placed);
+        if g.is_pipeline() || g.members.iter().any(|m| m.agent.kind == AgentKind::Pipeline) {
+            pipelines.push(g);
+        } else {
+            teams.push(g);
+        }
     }
+    // Newest run first: an agent's team by its newest run.
+    let newest = |g: &Group| {
+        let runs = std::iter::once(&g.lead).chain(g.members.iter().map(|m| &m.agent)).filter(|a| a.kind == AgentKind::Pipeline);
+        runs.map(|a| a.team.started).max().unwrap_or(0)
+    };
+    pipelines.sort_by_key(|g| (std::cmp::Reverse(newest(g)), g.lead.pane));
     // Anything left was in a loop of parents (which nex-host never makes): on its own.
     for a in agents {
         if !placed.contains(&a.pane) {
@@ -83,16 +93,14 @@ pub fn board(agents: &[Arc<Agent>]) -> Board {
         .collect();
 
     let mut origins = HashMap::new();
-    let mut runs: HashMap<AgentKey, Vec<AgentKey>> = HashMap::new();
-    for g in &pipelines {
-        let origin = match parent(&g.lead).and_then(|p| by_key.get(&p)) {
-            Some(p) => {
-                runs.entry(p.pane).or_default().push(g.key());
-                Origin::Agent { pane: p.pane, name: p.label() }
-            }
+    let mut runs = HashMap::new();
+    for a in agents.iter().filter(|a| a.kind == AgentKind::Pipeline) {
+        runs.insert(a.pane, team(&children, a, &mut HashSet::new()).run_status());
+        let origin = match parent(a).and_then(|p| by_key.get(&p)) {
+            Some(p) => Origin::Agent { pane: p.pane, name: p.label() },
             None => Origin::Shell,
         };
-        origins.insert(g.key(), origin);
+        origins.insert(a.pane, origin);
     }
     Board { pipelines, sections, origins, runs }
 }
@@ -122,14 +130,21 @@ fn team(children: &HashMap<AgentKey, Vec<&Arc<Agent>>>, lead: &Arc<Agent>, place
     placed.insert(lead.pane);
     let mut members = Vec::new();
     // Depth first, so a helper's own helpers come right after it.
-    let mut stack: Vec<(&Arc<Agent>, usize)> = children.get(&lead.pane).map(|k| k.iter().rev().map(|a| (*a, 1)).collect()).unwrap_or_default();
-    while let Some((a, depth)) = stack.pop() {
+    // Each with whether it's under a pipeline (the pipeline itself included): an agent's
+    // card says its own status, not its runs'.
+    let mut piped_members = HashSet::new();
+    let mut stack: Vec<(&Arc<Agent>, usize, bool)> =
+        children.get(&lead.pane).map(|k| k.iter().rev().map(|a| (*a, 1, a.kind == AgentKind::Pipeline)).collect()).unwrap_or_default();
+    while let Some((a, depth, piped)) = stack.pop() {
         if !placed.insert(a.pane) {
             continue;
         }
+        if piped {
+            piped_members.insert(a.pane);
+        }
         members.push(Member { agent: Arc::clone(a), depth });
         if let Some(k) = children.get(&a.pane) {
-            stack.extend(k.iter().rev().map(|c| (*c, depth + 1)));
+            stack.extend(k.iter().rev().map(|c| (*c, depth + 1, piped || c.kind == AgentKind::Pipeline)));
         }
     }
     // A pipeline's own state is its runner's printing; its stages' is what matters (a
@@ -137,10 +152,11 @@ fn team(children: &HashMap<AgentKey, Vec<&Arc<Agent>>>, lead: &Arc<Agent>, place
     // A sub-agent only keeps its team working (its finishing isn't the team's: its
     // agent says when that is done).
     let counts = |a: &Agent| (a.kind != AgentKind::Pipeline || !children.contains_key(&a.pane)) && (!a.team.sub || a.status == Status::Working);
+    let own = |a: &Agent| lead.kind == AgentKind::Pipeline || !piped_members.contains(&a.pane);
     let status = members
         .iter()
         .map(|m| &*m.agent)
-        .filter(|a| counts(a))
+        .filter(|a| own(a) && counts(a))
         .map(|a| a.status)
         .chain(counts(lead).then_some(lead.status))
         .min()
@@ -167,6 +183,7 @@ pub struct Group {
 }
 
 impl Group {
+    #[cfg(test)]
     pub fn key(&self) -> AgentKey {
         self.lead.pane
     }
@@ -448,35 +465,34 @@ mod tests {
         groups.iter().map(|g| num(g.key())).collect()
     }
 
+    /// An agent that started a run is listed once, in Pipelines, its run nested under it
+    /// (agent, run, stages), as main had it; its card says its own status, not its run's.
     #[test]
-    fn a_pipeline_an_agent_started_is_listed_apart_and_the_agent_links_to_it() {
-        let agents = vec![agent(1, Status::Idle, None, 0), pipe(2, Some(1), 10), stage(3, 2, 20)];
-        let mut agents = agents;
+    fn a_pipeline_an_agent_started_is_nested_under_it_in_pipelines() {
+        let mut agents = vec![agent(1, Status::Idle, None, 0), pipe(2, Some(1), 10), stage(3, 2, 20), agent(4, Status::Working, Some(1), 5)];
         agents[2].status = Status::NeedsYou;
         let b = board(&agents);
-        assert_eq!(panes(&b.pipelines), [2]);
-        assert_eq!(shape(&b.pipelines), vec![(2, Status::NeedsYou, vec![(3, 1)])], "its stages' status");
+        assert_eq!(panes(&b.pipelines), [1]);
+        let (_, _, members) = &shape(&b.pipelines)[0];
+        assert!(members.contains(&(2, 1)) && members.contains(&(3, 2)) && members.contains(&(4, 1)), "{members:?}");
+        assert_eq!(b.pipelines[0].lead.status, Status::Working, "its own team's (its helper's), not its run's Needs you");
         assert_eq!(b.origins[&key(2)], Origin::Agent { pane: key(1), name: "a1".into() });
-        assert_eq!(b.runs[&key(1)], [key(2)]);
-        // The agent's team has no pipeline in it, and ignores what the pipeline needs.
-        assert_eq!(b.sections.len(), 1);
-        assert_eq!(b.sections[0].0, Status::Idle);
-        assert_eq!(shape(&b.sections[0].1), vec![(1, Status::Idle, vec![])]);
+        assert!(b.sections.is_empty(), "not listed again by its status");
     }
 
     #[test]
     fn a_pipeline_nobody_listed_started_is_from_a_shell() {
         let b = board(&[pipe(2, Some(77), 10), pipe(3, None, 20), pipe(4, Some(4), 30)]);
         assert!(b.origins.values().all(|o| *o == Origin::Shell), "{:?}", b.origins);
-        assert!(b.runs.is_empty() && b.sections.is_empty());
+        assert_eq!(panes(&b.pipelines).len(), 3, "each its own card");
+        assert!(b.sections.is_empty());
     }
 
     #[test]
     fn a_pipeline_a_stage_started_is_a_pipeline_of_its_own() {
         let b = board(&[pipe(1, None, 0), stage(2, 1, 10), pipe(3, Some(2), 20), stage(4, 3, 30)]);
-        assert_eq!(shape(&b.pipelines), vec![(3, Status::Idle, vec![(4, 1)]), (1, Status::Idle, vec![(2, 1)])]);
+        assert_eq!(shape(&b.pipelines), vec![(1, Status::Idle, vec![(2, 1), (3, 2), (4, 3)])], "nested under its stage");
         assert_eq!(b.origins[&key(3)], Origin::Agent { pane: key(2), name: "a2".into() });
-        assert_eq!(b.runs[&key(2)], [key(3)]);
         assert!(b.sections.is_empty());
     }
 
@@ -490,9 +506,9 @@ mod tests {
     }
 
     #[test]
-    fn a_started_pipelines_are_linked_in_pipelines_order() {
-        let b = board(&[agent(1, Status::Idle, None, 0), pipe(2, Some(1), 10), pipe(3, Some(1), 20), stage(4, 1, 5)]);
-        assert_eq!(b.runs[&key(1)], [key(3), key(2)]);
+    fn an_agent_with_runs_is_placed_by_its_newest_run() {
+        let b = board(&[agent(1, Status::Idle, None, 0), pipe(2, Some(1), 10), pipe(3, Some(1), 30), pipe(5, None, 20)]);
+        assert_eq!(panes(&b.pipelines), [1, 5]);
     }
 
     #[test]
@@ -508,7 +524,11 @@ mod tests {
         ];
         let b = board(&agents);
         let got: Vec<(Status, Vec<u64>)> = b.sections.iter().map(|(s, g)| (*s, panes(g))).collect();
-        assert_eq!(got, vec![(Status::NeedsYou, vec![4]), (Status::Idle, vec![6, 3, 5, 2]), (Status::Done, vec![1])], "no Working section");
+        assert_eq!(
+            got,
+            vec![(Status::NeedsYou, vec![4]), (Status::Done, vec![1]), (Status::Idle, vec![6, 3, 5, 2])],
+            "no Working section; Idle last"
+        );
         assert!(board(&[]).sections.is_empty() && board(&[]).pipelines.is_empty());
     }
 

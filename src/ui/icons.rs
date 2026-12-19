@@ -12,9 +12,7 @@ use crate::render::FONT_ICONS;
 use super::file_icons::paint_glyph_ink;
 
 pub use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, EXPLORER_PROCESS, PIPELINE_PROCESS, title_mark};
-pub use crate::ui::tile::{
-    SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_avatar, app_tile, check, header_glyph, icon_stack, pipeline_phase, sparkle,
-};
+pub use crate::ui::tile::{SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_tile, check, header_glyph, icon_stack, pipeline_phase, sparkle};
 
 /// Codicons (VS Code's icon set), from the embedded Nerd Font so the window chrome looks the
 /// same whatever font the grid uses, on desktop and Android alike.

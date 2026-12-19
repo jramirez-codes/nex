@@ -1,5 +1,5 @@
-//! Glossy per-process app tiles (tab icons and the pane-icon deck) and their round twin (the
-//! Agents pane's avatars), and the glyphs drawn on them and in pane headers.
+//! Glossy per-process app tiles (tab icons, the pane-icon deck and the Agents pane's
+//! avatars), and the glyphs drawn on them and in pane headers.
 
 use egui::epaint::{PathShape, Shadow};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
@@ -59,18 +59,7 @@ fn is_light(c: Color32) -> bool {
 /// `mark` (see [`title_mark`]) replaces the tile's own glyph. `phase` (see [`pipeline_phase`])
 /// is where a running pipeline's glyph is in its cycle; `None` draws it at rest.
 pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f32>) {
-    tile(p, r, process, mark, phase, (r.width().min(r.height()) * 0.26) as u8, false);
-}
-
-/// [`app_tile`]'s colors and glyph in a circle: a round avatar for an agent (a pipeline's
-/// stays a rounded square). It's still, so it takes no phase.
-pub fn app_avatar(p: &Painter, r: Rect, process: &str, mark: Option<&str>) {
-    tile(p, r, process, mark, None, (r.width().min(r.height()) / 2.0) as u8, true);
-}
-
-/// A tile `r` with corners `radius` points round; `round`, a circle (its gloss then a half
-/// disc, as a rect's top corners can't round past half its height).
-fn tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f32>, radius: u8, round: bool) {
+    let radius = tile_radius(r);
     let k = kind(process);
     let base = match k {
         Kind::Shell => Color32::from_rgb(0x22, 0x22, 0x25),
@@ -81,13 +70,8 @@ fn tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f
     p.add(shadow.as_shape(r, radius));
     p.rect_filled(r, radius, base);
     // Gloss: lighter upper half, darker lower edge.
-    let gloss = Color32::from_white_alpha(if is_light(base) { 40 } else { 22 });
-    if round {
-        p.add(PathShape::convex_polygon(upper_half_disc(r.center(), r.width().min(r.height()) / 2.0), gloss, Stroke::NONE));
-    } else {
-        let upper = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
-        p.rect_filled(upper, top_radius(radius), gloss);
-    }
+    let upper = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
+    p.rect_filled(upper, top_radius(radius), Color32::from_white_alpha(if is_light(base) { 40 } else { 22 }));
     p.rect_stroke(r, radius, Stroke::new(1.0_f32, Color32::from_white_alpha(38)), StrokeKind::Inside);
 
     // The glyph lives in a centered square; a squashed tile shrinks and fades it.
@@ -127,15 +111,9 @@ fn tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: Option<f
     }
 }
 
-/// The upper half of the disc at `c`, `radius` round, clockwise from its left end.
-fn upper_half_disc(c: Pos2, radius: f32) -> Vec<Pos2> {
-    const STEPS: usize = 24;
-    (0..=STEPS)
-        .map(|i| {
-            let a = std::f32::consts::PI * (1.0 + i as f32 / STEPS as f32);
-            c + Vec2::new(a.cos(), a.sin()) * radius
-        })
-        .collect()
+/// How round a tile `r`'s corners are: a quarter of its side, as an iOS app icon's.
+pub fn tile_radius(r: Rect) -> u8 {
+    (r.width().min(r.height()) * 0.26) as u8
 }
 
 /// The first `t` (0 to 1) of the polyline through `points`, by length.
@@ -366,14 +344,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_avatar_is_drawn_round_and_within_its_rect() {
+    fn a_tile_is_a_rounded_square_within_its_rect() {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
         let r = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(32.0));
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
-            app_avatar(&p, r, "claude", None);
+            app_tile(&p, r, "claude", None, None);
         });
         assert!(!out.shapes.is_empty());
         let mut rects = Vec::new();
@@ -383,7 +361,7 @@ mod tests {
         assert!(!rects.is_empty());
         for (rect, radius) in rects {
             assert!(rect.width() <= r.width() + 0.01, "{rect:?} wider than the avatar");
-            assert!(radius >= (rect.height().min(rect.width()) / 2.0).floor() as u8, "{rect:?} has corners {radius}, not round");
+            assert!(radius <= tile_radius(r), "{rect:?} has corners {radius}: a rounded square's, not a circle's");
         }
     }
 
@@ -393,18 +371,6 @@ mod tests {
             Shape::Rect(r) => out.push((r.rect, r.corner_radius.nw)),
             _ => {}
         }
-    }
-
-    /// A round avatar's gloss is its upper half and stays inside the circle: no square
-    /// corners stick out above it.
-    #[test]
-    fn a_round_avatars_gloss_is_its_upper_half_disc() {
-        let c = Pos2::new(16.0, 16.0);
-        let pts = upper_half_disc(c, 16.0);
-        assert!(pts.iter().all(|p| (p.distance(c) - 16.0).abs() < 1e-3 && p.y <= c.y + 1e-3), "{pts:?}");
-        let near = |a: Pos2, b: Pos2| a.distance(b) < 1e-3;
-        assert!(near(pts[0], Pos2::new(0.0, 16.0)) && near(*pts.last().unwrap(), Pos2::new(32.0, 16.0)), "left to right");
-        assert!(pts.iter().any(|p| (p.y - 0.0).abs() < 1e-3), "reaches the top");
     }
 
     #[test]

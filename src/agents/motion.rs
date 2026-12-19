@@ -9,8 +9,7 @@
 //! - one that goes away fades out where it was, from the data it was last given (the view
 //!   keeps whatever it needs to draw it), or, when its team closed, slides back up under the
 //!   team's top row as it fades;
-//! - a team's chevron turns with it ([`Openness`]);
-//! - a link that was followed flashes its pipeline's row ([`flash`]).
+//! - a team's chevron turns with it ([`Openness`]).
 //!
 //! With animations off everything is in place at once. The first list drawn isn't animated
 //! either: it was there already.
@@ -26,8 +25,6 @@ pub const MOVE: f64 = 0.3;
 pub const FADE: f64 = 0.2;
 /// A team opening or closing: its chevron turning.
 pub const OPEN: f64 = 0.3;
-/// A followed link's flash fading out.
-pub const FLASH: f64 = 1.1;
 
 /// Where something is headed, as the layout has it now.
 pub struct Slot<K, D> {
@@ -195,12 +192,6 @@ impl<K: Hash + Eq + Copy> Openness<K> {
     }
 }
 
-/// How strong a followed link's flash is, 1 as it starts to 0 after [`FLASH`] seconds,
-/// `now` being `since` seconds after it started.
-pub fn flash(since: f64, now: f64) -> f32 {
-    (1.0 - (now - since) / FLASH).clamp(0.0, 1.0) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn a_team_turns_open_and_a_flash_fades() {
+    fn a_team_turns_open() {
         let mut o: Openness<u8> = Openness::default();
         o.set(0.0, 1, false, true);
         assert_eq!(o.get(0.0, &1), 0.0);
@@ -265,8 +256,5 @@ mod tests {
         assert_eq!(o.get(2.0, &1), 1.0);
         o.set(3.0, 1, false, false);
         assert_eq!(o.get(3.0, &1), 0.0);
-        assert_eq!(flash(0.0, 0.0), 1.0);
-        assert!(flash(0.0, 0.5) < 1.0 && flash(0.0, 0.5) > 0.0);
-        assert_eq!(flash(0.0, 2.0), 0.0);
     }
 }

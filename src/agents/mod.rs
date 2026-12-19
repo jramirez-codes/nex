@@ -57,8 +57,6 @@ pub enum Request {
 enum Target {
     /// A row, by its agent's key.
     Row(AgentKey),
-    /// The link under `row` to the pipeline `pipeline`.
-    Link { row: AgentKey, pipeline: AgentKey },
 }
 
 pub struct AgentsPane {
@@ -69,11 +67,9 @@ pub struct AgentsPane {
     /// Where the pane was opened from, for focus to return to when it closes.
     pub origin: Option<PaneId>,
     scroll: ScrollView,
-    /// What the keys move through, as drawn last frame in reading order: each shown row, then
-    /// each of its links, with the row's rect (content coordinates).
+    /// What the keys move through, as drawn last frame in reading order: each shown row,
+    /// with its rect (content coordinates).
     targets: Vec<(Target, Rect)>,
-    /// When the keyboard is on one of the selected row's links: that link's pipeline.
-    link: Option<AgentKey>,
     /// The open teams, by their top row's key.
     expanded: HashSet<AgentKey>,
     /// Each row's team's top row's key, for the rows of teams (a top row's own), as of the
@@ -96,7 +92,6 @@ impl AgentsPane {
             origin: None,
             scroll: ScrollView::default(),
             targets: Vec::new(),
-            link: None,
             expanded: HashSet::new(),
             team_of: HashMap::new(),
             view: view::ViewState::new(),
@@ -107,45 +102,42 @@ impl AgentsPane {
         "Agents".into()
     }
 
-    /// Arrow keys (and j / k / h / l) move through the rows and their links, Home and End to
-    /// the first and last. Enter jumps to the agent (on a link: to the pipeline's row), Space
-    /// opens or closes a team (on a link it follows it, and on a sub-agent's row, or any
-    /// other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host (after
-    /// asking). Returns whether the key was used.
+    /// Arrow keys (and j / k / h / l) move through the rows, Home and End to the first and
+    /// last. Enter jumps to the agent, Space opens or closes a team (on a sub-agent's row, or
+    /// any other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host
+    /// (after asking). Returns whether the key was used.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         if modifiers.command || modifiers.alt || modifiers.ctrl {
             return false;
         }
         let selected = self.selected.filter(|p| self.targets.iter().any(|(t, _)| *t == Target::Row(*p)));
-        let link = selected.and(self.link);
         if let Some(nav) = NavKey::from(key, modifiers) {
             match nav {
                 NavKey::Down | NavKey::Right => self.move_by(1),
                 NavKey::Up | NavKey::Left => self.move_by(-1),
                 NavKey::Home => self.move_by(isize::MIN),
                 NavKey::End => self.move_by(isize::MAX),
-                NavKey::Activate => match (selected, link) {
-                    (_, Some(pipeline)) => self.follow(pipeline),
-                    (Some(pane), None) => self.jump(pane),
-                    _ => {}
-                },
+                NavKey::Activate => {
+                    if let Some(pane) = selected {
+                        self.jump(pane);
+                    }
+                }
                 NavKey::PageUp | NavKey::PageDown | NavKey::Back => return false,
             }
             return true;
         }
         match key {
-            Key::Space => match (selected, link) {
-                (_, Some(pipeline)) => self.follow(pipeline),
-                (Some(pane), None) if !matches!(pane, AgentKey::Sub(_)) && self.team_of.contains_key(&pane) => {
+            Key::Space => match selected {
+                Some(pane) if !matches!(pane, AgentKey::Sub(_)) && self.team_of.contains_key(&pane) => {
                     if let Some(lead) = self.team_of.get(&pane).copied() {
                         self.toggle_team(lead);
                     }
                 }
-                (Some(pane), None) => self.jump(pane),
-                _ => {}
+                Some(pane) => self.jump(pane),
+                None => {}
             },
             Key::Delete | Key::Backspace => {
-                if let (Some(pane), None) = (selected, link) {
+                if let Some(pane) = selected {
                     self.requests.push(Request::Dismiss(pane));
                 }
             }
@@ -164,21 +156,8 @@ impl AgentsPane {
     /// key moves it: you went to that agent, so its row isn't highlighted when you come back.
     fn jump(&mut self, pane: AgentKey) {
         self.selected = Some(pane);
-        self.link = None;
         self.view.jumped = true;
         self.requests.push(Request::Focus(pane));
-    }
-
-    /// Follow a link to `pipeline`: select its row, scroll it into view and flash it.
-    fn follow(&mut self, pipeline: AgentKey) {
-        if !self.targets.iter().any(|(t, _)| *t == Target::Row(pipeline)) {
-            return;
-        }
-        self.selected = Some(pipeline);
-        self.link = None;
-        self.view.reveal_selection = true;
-        self.view.jumped = false;
-        self.view.follow = Some(pipeline);
     }
 
     /// Open or close the team `lead` leads. Closing it moves the highlight from a member up
@@ -189,7 +168,6 @@ impl AgentsPane {
         }
         if !self.expanded.contains(&lead) && self.selected.is_some_and(|s| self.team_of.get(&s) == Some(&lead)) {
             self.selected = Some(lead);
-            self.link = None;
         }
         self.view.reveal_selection = true;
         self.view.jumped = false;
@@ -209,10 +187,8 @@ impl AgentsPane {
             (None, _) => 0,
             (Some(i), s) => (i as isize + s).clamp(0, last),
         };
-        match self.targets[next as usize].0 {
-            Target::Row(row) => (self.selected, self.link) = (Some(row), None),
-            Target::Link { row, pipeline } => (self.selected, self.link) = (Some(row), Some(pipeline)),
-        }
+        let Target::Row(row) = self.targets[next as usize].0;
+        self.selected = Some(row);
         self.view.reveal_selection = true;
         self.view.jumped = false;
     }
@@ -220,10 +196,6 @@ impl AgentsPane {
     /// Where the keyboard is among the targets.
     fn stop(&self) -> Option<usize> {
         let row = self.selected?;
-        let at = match self.link {
-            Some(pipeline) => Target::Link { row, pipeline },
-            None => Target::Row(row),
-        };
-        self.targets.iter().position(|(t, _)| *t == at)
+        self.targets.iter().position(|(t, _)| *t == Target::Row(row))
     }
 }

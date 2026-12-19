@@ -42,16 +42,9 @@ fn chevron(pane: &AgentsPane, k: u64) -> Pos2 {
     Pos2::new(r.right() - l.layout.metrics.pad - 6.0, r.top() + at.avatar.center().y - at.rect.top())
 }
 
-/// Where the first link of the row of `k` is (an agent's row: its third line's place).
-fn on_link(pane: &AgentsPane, k: u64) -> Pos2 {
-    let l = laid(pane);
-    let at = l.rows.find(key(k)).and_then(|i| l.layout.rows.iter().find(|p| p.row == i)).expect("shown");
-    Pos2::new(at.text_x + 20.0, row_rect(pane, k).top() + 76.0)
-}
-
 /// The keys of the rows in the order the pane's stops go.
 fn stops(pane: &AgentsPane) -> Vec<u64> {
-    pane.targets.iter().filter_map(|(t, _)| if let Target::Row(k) = t { Some(num(*k)) } else { None }).collect()
+    pane.targets.iter().map(|(Target::Row(k), _)| num(*k)).collect()
 }
 
 /// Where the row of `k` is drawn now, in content coordinates.
@@ -138,7 +131,7 @@ fn host_notices_push_the_list_down() {
 }
 
 #[test]
-fn the_keys_go_through_pipelines_then_needs_you_working_idle_and_done() {
+fn the_keys_go_through_pipelines_then_needs_you_working_done_and_idle() {
     let ctx = context(false);
     let agents = Agents::new(vec![
         with_status(agent(14, None), Status::Done),
@@ -155,15 +148,15 @@ fn the_keys_go_through_pipelines_then_needs_you_working_idle_and_done() {
         assert!(pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE));
         seen.push(num(pane.selected.unwrap()));
     }
-    assert_eq!(seen, [20, 11, 12, 13, 14]);
+    assert_eq!(seen, [20, 11, 12, 14, 13], "Idle last");
     assert!(pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE));
-    assert_eq!(num(pane.selected.unwrap()), 14, "nothing after the last");
+    assert_eq!(num(pane.selected.unwrap()), 13, "nothing after the last");
     assert!(pane.key(egui::Key::Home, egui::Modifiers::NONE));
     assert_eq!(num(pane.selected.unwrap()), 20);
     assert!(pane.key(egui::Key::ArrowUp, egui::Modifiers::NONE));
     assert_eq!(num(pane.selected.unwrap()), 20, "nothing before the first");
     assert!(pane.key(egui::Key::End, egui::Modifiers::NONE));
-    assert_eq!(num(pane.selected.unwrap()), 14);
+    assert_eq!(num(pane.selected.unwrap()), 13);
 }
 
 #[test]
@@ -228,107 +221,15 @@ fn space_on_a_sub_agents_row_jumps_to_its_tab_and_leaves_the_team_open() {
     assert_eq!(pane.requests, vec![Request::Focus(second)]);
 }
 
-/// Agent `lead` having started the pipeline 5 (and `lead` is idle), in a list of `n` idle
-/// agents before it.
-fn with_link(n: u64, lead: u64) -> Agents {
-    let mut run = pipeline(5, Status::Working);
-    run.team.parent = Some(key(lead));
-    run.name = "Feature".into();
-    Agents::new(std::iter::once(run).chain((1..=n).map(|p| agent(p, None))).collect())
-}
-
 #[test]
-fn enter_on_a_row_asks_to_focus_it_and_on_a_link_selects_the_pipeline_scrolls_to_it_and_flashes_it() {
+fn enter_on_a_row_asks_to_focus_it() {
     let ctx = context(true);
-    // The agent that started the run is last of forty, a long way under the pipeline.
-    let agents = with_link(40, 40);
+    let agents = Agents::new((1..=3).map(|k| agent(k, None)).collect());
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     settle(&ctx, &mut pane, &agents, &mut time);
-    pane.selected = Some(key(7));
-    assert!(pane.key(egui::Key::Enter, egui::Modifiers::NONE));
-    assert_eq!(pane.requests, vec![Request::Focus(key(7))]);
-    pane.requests.clear();
-
-    assert!(pane.key(egui::Key::End, egui::Modifiers::NONE));
-    for _ in 0..30 {
-        frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    }
-    assert_eq!((pane.selected, pane.link), (Some(key(40)), Some(key(5))), "the last stop is the link, right after its row");
-    assert!(pane.scroll.pos > 0.0, "scrolled down to it");
-    assert!(pane.key(egui::Key::Enter, egui::Modifiers::NONE));
-    assert!(pane.requests.is_empty(), "a link jumps nowhere");
-    frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    assert_eq!((pane.selected, pane.link), (Some(key(5)), None));
-    assert_eq!(pane.view.flash.map(|(k, _)| k), Some(key(5)), "flashing");
-    for _ in 0..30 {
-        frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    }
-    assert_eq!(pane.scroll.pos, 0.0, "scrolled up to the pipeline");
-    assert_eq!(pane.view.flash, None, "the flash has faded");
-
-    // With animations off the selection is enough.
-    set_animations(&ctx, false);
-    pane.selected = Some(key(40));
-    pane.link = Some(key(5));
-    assert!(pane.key(egui::Key::Space, egui::Modifiers::NONE));
-    frame(&ctx, &mut pane, &agents, &mut time, vec![]);
-    assert_eq!((pane.selected, pane.view.flash), (Some(key(5)), None));
-}
-
-/// An agent that started more pipelines than its row has room for: the keys stop on the
-/// links drawn and no others, so Down never lands on one that isn't there.
-#[test]
-fn only_the_links_drawn_are_stops() {
-    let ctx = context(false);
-    let runs = (10..22).map(|p| {
-        let mut run = pipeline(p, Status::Working);
-        run.team.parent = Some(key(1));
-        run.name = format!("a-long-pipeline-name-{p}");
-        run
-    });
-    let agents = Agents::new(std::iter::once(agent(1, None)).chain(runs).collect());
-    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    for _ in 0..3 {
-        frame_wide(&ctx, &mut pane, &agents, &mut time, 420.0);
-    }
-    let l = laid(&pane);
-    let shown = l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key(1)).unwrap().links;
-    let stops = pane.targets.iter().filter(|(t, _)| matches!(t, Target::Link { row, .. } if *row == key(1))).count();
-    assert!(shown > 0 && shown < 12, "{shown} of 12 fit");
-    assert_eq!(stops, shown);
-}
-
-#[test]
-fn a_link_stop_comes_right_after_its_row() {
-    let ctx = context(false);
-    let agents = with_link(3, 2);
-    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    settle(&ctx, &mut pane, &agents, &mut time);
-    let order: Vec<Target> = pane.targets.iter().map(|(t, _)| *t).collect();
-    assert_eq!(
-        order,
-        [Target::Row(key(5)), Target::Row(key(1)), Target::Row(key(2)), Target::Link { row: key(2), pipeline: key(5) }, Target::Row(key(3))]
-    );
     pane.selected = Some(key(2));
-    assert!(pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE));
-    assert_eq!((pane.selected, pane.link), (Some(key(2)), Some(key(5))));
-    assert!(pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE));
-    assert_eq!((pane.selected, pane.link), (Some(key(3)), None));
-}
-
-#[test]
-fn clicking_a_link_does_what_enter_on_it_does() {
-    let ctx = context(true);
-    let agents = with_link(3, 2);
-    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    settle(&ctx, &mut pane, &agents, &mut time);
-    pane.selected = Some(key(1));
-    let at = on_link(&pane, 2);
-    click(&ctx, &mut pane, &agents, &mut time, at);
-    assert!(pane.requests.is_empty(), "the capsule isn't the row");
-    assert_eq!((pane.selected, pane.link), (Some(key(5)), None));
-    assert_eq!(pane.view.flash.map(|(k, _)| k), Some(key(5)));
-    assert!(!pane.view.jumped);
+    assert!(pane.key(egui::Key::Enter, egui::Modifiers::NONE));
+    assert_eq!(pane.requests, vec![Request::Focus(key(2))]);
 }
 
 #[test]
@@ -917,4 +818,46 @@ fn a_sleeping_agents_card_shows_its_whole_title() {
     }
     shapes.iter().for_each(|s| walk(&s.shape, long, &mut rows));
     assert_eq!(rows, Some((2, false)), "two lines, nothing cut");
+}
+
+/// Each card's rect as drawn: the rects stroked with a card's corners.
+fn card_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+    fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius == egui::CornerRadius::same(crate::agents::view::paint::CARD_RADIUS) => {
+                out.push(r.rect)
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// While a selected team opens or closes, its glass is its card as drawn, frame by frame:
+/// they grow and shrink as one, not the glass easing after the card.
+#[test]
+fn the_glass_opens_and_closes_with_its_card() {
+    let ctx = context(true);
+    let list = Agents::new(vec![agent(1, None), helper(2, "build", None, 2), helper(3, "review", None, 3), agent(9, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.selected = Some(key(1));
+    for _ in 0..24 {
+        frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
+    }
+    for _ in 0..2 {
+        pane.toggle_team(key(1));
+        let mut heights = Vec::new();
+        for _ in 0..12 {
+            let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
+            let glass = selection_fills(&shapes);
+            assert_eq!(glass.len(), 1);
+            let card = card_rects(&shapes).into_iter().find(|c| (c.top() - glass[0].top()).abs() < 0.5).expect("its card");
+            assert!(close(glass[0], card), "glass {:?} vs card {card:?}", glass[0]);
+            heights.push(card.height());
+        }
+        assert!(heights.windows(2).any(|w| w[0] != w[1]), "it moved: {heights:?}");
+    }
 }

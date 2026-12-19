@@ -29,8 +29,8 @@ pub(super) const TOP_PAD: f32 = 6.0;
 pub(super) const CARD_GAP: f32 = 10.0;
 
 /// Where a top row's avatar is centred, from the row's top: on its middle line, as main's
-/// cards had it, so its top lines up with the card's top line whatever is under them (a step
-/// bar, links).
+/// cards had it, so its top lines up with the card's top line whatever is under it (a step
+/// bar).
 fn top_avatar_y(m: &Metrics) -> f32 {
     if m.narrow { 41.0 } else { 37.0 }
 }
@@ -58,8 +58,6 @@ pub(super) struct Metrics {
     pub(super) pipeline_h: f32,
     pub(super) agent_h: f32,
     pub(super) sub_h: f32,
-    /// Added to a row with pipeline links under it.
-    pub(super) links_h: f32,
     /// A section header's height.
     pub(super) section_h: f32,
     /// Font sizes: line 1 (name, age), line 2 (task), line 3 (meta), section headers.
@@ -84,7 +82,6 @@ impl Metrics {
         pipeline_h: 84.0,
         agent_h: 74.0,
         sub_h: 46.0,
-        links_h: 30.0,
         section_h: 34.0,
         font1: 14.0,
         font2: 13.0,
@@ -105,7 +102,6 @@ impl Metrics {
         pipeline_h: 92.0,
         agent_h: 82.0,
         sub_h: 54.0,
-        links_h: 30.0,
         section_h: 36.0,
         font1: 15.0,
         font2: 14.0,
@@ -129,14 +125,10 @@ pub(super) struct Placed {
     /// Its level, capped at [`Metrics::cap`].
     pub(super) level: usize,
     /// Its avatar: [`Metrics::avatar`] square for a top row, [`Metrics::sub_avatar`] for a
-    /// member, `pad + level × step` in from the row's left edge, centred on the row's
-    /// height without its links.
+    /// member, `pad + level × step` in from the row's left edge, centred on the row.
     pub(super) avatar: Rect,
     /// Where its text starts: the avatar's right edge plus [`Metrics::gap`].
     pub(super) text_x: f32,
-    /// How many of its links are drawn, and so stopped on by the keys: as many as fit, which
-    /// takes the fonts (the pane works it out once it's laid out); all of them until then.
-    pub(super) links: usize,
 }
 
 /// Where everything goes (see the module docs).
@@ -156,19 +148,13 @@ pub(super) struct Layout {
     pub(super) content_h: f32,
 }
 
-/// How tall `row` is: by its kind, plus [`Metrics::links_h`] when it has links.
+/// How tall `row` is: by its kind.
 pub(super) fn row_height(row: &Row, m: &Metrics) -> f32 {
-    let base = match row.kind {
+    match row.kind {
         RowKind::Pipeline => m.pipeline_h,
         RowKind::Agent => m.agent_h,
         RowKind::Sub => m.sub_h,
-    };
-    base + links_height(row, m)
-}
-
-/// The part of `row`'s height its links take, 0 when it has none.
-fn links_height(row: &Row, m: &Metrics) -> f32 {
-    if row.links.is_empty() { 0.0 } else { m.links_h }
+    }
 }
 
 /// Lay `rows` out `width` wide (the body's width), with the teams in `open` open.
@@ -195,10 +181,10 @@ pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layou
                 let level = row.level.min(m.cap);
                 let size = if row.parent.is_none() { m.avatar } else { m.sub_avatar };
                 let left = rect.left() + m.pad + level as f32 * m.step;
-                let centre_y = if row.parent.is_none() { rect.top() + top_avatar_y(&m) } else { rect.top() + (h - links_height(row, &m)) / 2.0 };
+                let centre_y = if row.parent.is_none() { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
-                placed.push(Placed { row: i, rect, level, avatar, text_x, links: row.links.len() });
+                placed.push(Placed { row: i, rect, level, avatar, text_x });
                 y += h;
             }
             cards.push((team.key, Rect::from_min_max(Pos2::new(m.side, top), Pos2::new(width - m.side, y))));

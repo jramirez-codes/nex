@@ -94,15 +94,6 @@ pub(super) struct StepGroup {
     pub(super) current: bool,
 }
 
-/// A link under an agent's row to a pipeline it started.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RunLink {
-    pub(super) pipeline: AgentKey,
-    pub(super) name: String,
-    /// The pipeline's own badge (its row's), for the link's dot.
-    pub(super) badge: Badge,
-}
-
 /// One row of the list.
 #[derive(Clone, Debug)]
 pub(super) struct Row {
@@ -132,8 +123,6 @@ pub(super) struct Row {
     pub(super) meta: Vec<Meta>,
     /// A pipeline's step bar; empty for anything else.
     pub(super) steps: Vec<StepGroup>,
-    /// The pipelines this agent started, as links under its row.
-    pub(super) links: Vec<RunLink>,
 }
 
 impl Row {
@@ -182,7 +171,6 @@ impl Rows {
     /// `agents` as rows (see the module docs).
     pub(super) fn new(agents: &Agents) -> Rows {
         let board = board(agents);
-        let pipeline_badges: HashMap<AgentKey, Badge> = board.pipelines.iter().map(|g| (g.key(), pipeline_badge(g))).collect();
 
         let mut rows = Rows {
             generation: agents.generation(),
@@ -196,7 +184,7 @@ impl Rows {
         let section = |rows: &mut Rows, which: Section, teams: &[Arc<Group>]| {
             let first = rows.teams.len();
             for g in teams {
-                rows.add_team(&board, g, &pipeline_badges);
+                rows.add_team(&board, g);
             }
             rows.sections.push((which, first..rows.teams.len()));
         };
@@ -216,18 +204,9 @@ impl Rows {
     }
 
     /// `g`'s rows: its top row, then its members.
-    fn add_team(&mut self, board: &Board, g: &Group, pipeline_badges: &HashMap<AgentKey, Badge>) {
+    fn add_team(&mut self, board: &Board, g: &Group) {
         let team = self.teams.len();
         let top = self.rows.len();
-        let links = |a: &Agent| -> Vec<RunLink> {
-            let runs = board.runs.get(&a.pane).map(Vec::as_slice).unwrap_or_default();
-            runs.iter()
-                .filter_map(|k| {
-                    let p = board.pipelines.iter().find(|p| p.key() == *k)?;
-                    Some(RunLink { pipeline: *k, name: p.lead.name.clone(), badge: pipeline_badges[k] })
-                })
-                .collect()
-        };
         // A pipeline's stages are its direct members that aren't sub-agents.
         let reviewing = if g.is_pipeline() { in_review(g) } else { HashSet::new() };
         let in_stage = |a: &Agent| stage_badge(a, &reviewing);
@@ -247,12 +226,16 @@ impl Rows {
             task,
             meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead, true) },
             steps,
-            links: links(lead),
         });
         for (m, b) in g.members.iter().zip(g.branches()) {
             let a = &m.agent;
             let stage = g.is_pipeline() && m.depth == 1 && !a.team.sub;
-            let badge = if stage { in_stage(a) } else { badge_of(a.status) };
+            let badge = match board.runs.get(&a.pane) {
+                // A run nested under the agent that started it: how the run stands.
+                Some(run) => badge_of(*run),
+                None if stage => in_stage(a),
+                None => badge_of(a.status),
+            };
             let name = if a.team.sub {
                 a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("sub-agent").to_string()
             } else {
@@ -271,7 +254,6 @@ impl Rows {
                 task: text::task(a),
                 meta: agent_meta(a, false),
                 steps: Vec::new(),
-                links: links(a),
             });
         }
         self.teams.push(TeamSpan { key: lead.pane, rows: top..self.rows.len() });

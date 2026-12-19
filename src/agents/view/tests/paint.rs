@@ -1,11 +1,11 @@
-//! Rows, badges, step bars and links as painted.
+//! Rows, badges and step bars as painted.
 
 use super::*;
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::paint::{
     BLUE, CardLook, GREEN, ORANGE, PURPLE, RowHits, RowLook, badge_color, card_border, label_rooms, row, run_phase, step_bar,
 };
-use crate::agents::view::rows::{Badge, Meta, Row, RowKind, RunLink, StepGroup};
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
 use crate::ui::theme::ACCENT;
 use egui::Shape;
 
@@ -24,14 +24,13 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
         task: None,
         meta: Vec::new(),
         steps: Vec::new(),
-        links: Vec::new(),
     }
 }
 
 fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(width, h));
     let avatar = Rect::from_min_size(rect.min + Vec2::new(m.pad, 10.0), Vec2::splat(m.avatar));
-    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, links: usize::MAX }
+    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap }
 }
 
 fn texts(s: &Shape, out: &mut Vec<(String, Color32)>) {
@@ -44,6 +43,12 @@ fn texts(s: &Shape, out: &mut Vec<(String, Color32)>) {
 
 /// What `row` paints: its hit boxes, and each text drawn with its color.
 fn paint_row(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Viewing) -> (RowHits, Vec<(String, Color32)>) {
+    let (hits, found, _) = paint_row_shapes(r, placed, m, look, viewing);
+    (hits, found)
+}
+
+/// [`paint_row`], with every shape it drew.
+fn paint_row_shapes(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Viewing) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
     let ctx = reveal_ctx();
     let theme = Theme::from_config(&crate::config::Config::default());
     let mut result = None;
@@ -64,19 +69,16 @@ fn paint_row(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Vi
             });
         }));
     }
+    let shapes: Vec<Shape> = out.unwrap().shapes.into_iter().map(|s| s.shape).collect();
     let mut found = Vec::new();
-    for s in &out.unwrap().shapes {
-        texts(&s.shape, &mut found);
+    for s in &shapes {
+        texts(s, &mut found);
     }
-    (result.unwrap(), found)
+    (result.unwrap(), found, shapes)
 }
 
 fn color_of(found: &[(String, Color32)], text: &str) -> Option<Color32> {
     found.iter().find(|(t, _)| t == text).map(|(_, c)| *c)
-}
-
-fn link(n: u64, name: &str) -> RunLink {
-    RunLink { pipeline: key(n), name: name.into(), badge: Badge::Working }
 }
 
 #[test]
@@ -131,55 +133,6 @@ fn a_teams_top_row_has_a_chevron_only_when_it_opens() {
     assert!((c.center().y - at.avatar.center().y).abs() < 0.01);
     let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
     assert_eq!(hits.chevron, None);
-}
-
-#[test]
-fn links_get_a_box_each_left_to_right_inside_the_row() {
-    let m = Metrics::WIDE;
-    let mut r = bare(agent(1, None), RowKind::Agent, Badge::Idle);
-    r.links = vec![link(2, "export"), link(3, "review"), link(4, "ship")];
-    let at = placed(&m, 500.0, m.agent_h + m.links_h);
-    let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
-    assert_eq!(hits.links.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [key(2), key(3), key(4)]);
-    for (_, c) in &hits.links {
-        assert_eq!(c.height(), 22.0);
-        assert!(c.left() >= at.text_x && c.right() <= at.rect.right() - m.pad);
-        assert_eq!(c.top(), hits.links[0].1.top());
-    }
-    for w in hits.links.windows(2) {
-        assert!((w[1].1.left() - w[0].1.right() - 6.0).abs() < 0.01);
-    }
-    assert!(hits.links[0].1.top() > at.rect.top() + 52.5);
-    assert!(hits.links[0].1.bottom() <= at.rect.bottom());
-
-    // A row with room for two of them leaves the third out.
-    let narrow = placed(&m, hits.links[1].1.right() - at.rect.left() + m.pad + 4.0, m.agent_h + m.links_h);
-    let (hits, _) = paint_row(&r, &narrow, &m, &RowLook::default(), &Viewing::default());
-    assert_eq!(hits.links.len(), 2);
-    // Only the ones the layout found room for (the keys stop on no others).
-    let (hits, _) = paint_row(&r, &Placed { links: 1, ..at.clone() }, &m, &RowLook::default(), &Viewing::default());
-    assert_eq!(hits.links.len(), 1);
-}
-
-/// Every kind of row draws its links in the band the layout keeps at its foot: a pipeline's
-/// (whose third line has no place) under its step bar, not over its first line.
-#[test]
-fn links_sit_in_the_rows_links_band_whatever_its_kind() {
-    for m in [Metrics::WIDE, Metrics::NARROW] {
-        for (kind, h) in [(RowKind::Pipeline, m.pipeline_h), (RowKind::Agent, m.agent_h), (RowKind::Sub, m.sub_h)] {
-            let mut r = bare(agent(1, None), kind, Badge::Working);
-            r.links = vec![link(2, "export")];
-            let at = placed(&m, 500.0, h + m.links_h);
-            let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
-            let cap = hits.links[0].1;
-            assert!(
-                cap.top() >= at.rect.top() + h - 3.0 && cap.bottom() <= at.rect.bottom(),
-                "{kind:?} narrow {}: {cap:?} in {:?}",
-                m.narrow,
-                at.rect
-            );
-        }
-    }
 }
 
 #[test]
@@ -325,4 +278,32 @@ fn a_cards_border_says_viewed_or_hovered_and_never_doubles_the_selection() {
     let shared = card_border(&CardLook { seen: 1.0, primary: 0.0, ..Default::default() });
     assert_eq!(primary, (ACCENT.gamma_multiply(0.75), 1.5));
     assert!(shared.0.a() < primary.0.a() && shared.1 < primary.1);
+}
+
+/// Every agent's avatar is a rounded square, as on main (a pipeline's as ever), corners a
+/// quarter of its side, not a circle; its status badge on its top-left corner.
+#[test]
+fn avatars_are_rounded_square_tiles_with_the_badge_on_a_corner() {
+    for (kind, size) in [(RowKind::Agent, Metrics::WIDE.avatar), (RowKind::Sub, Metrics::WIDE.sub_avatar), (RowKind::Pipeline, Metrics::WIDE.avatar)]
+    {
+        let m = Metrics::WIDE;
+        let r = bare(agent(1, None), kind, Badge::Working);
+        let mut at = placed(&m, 500.0, m.agent_h);
+        at.avatar = Rect::from_min_size(at.avatar.min, Vec2::splat(size));
+        let (_, _, shapes) = paint_row_shapes(&r, &at, &m, &RowLook::default(), &Viewing::default());
+        fn rects(s: &Shape, out: &mut Vec<(Rect, u8)>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| rects(s, out)),
+                Shape::Rect(r) => out.push((r.rect, r.corner_radius.nw)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        shapes.iter().for_each(|s| rects(s, &mut found));
+        let tile = found.iter().find(|(r, _)| *r == at.avatar).unwrap_or_else(|| panic!("{kind:?}: no tile at {:?}", at.avatar));
+        assert_eq!(tile.1, crate::ui::tile::tile_radius(at.avatar), "{kind:?}: a rounded square's corners");
+        assert!((tile.1 as f32) < size / 2.0 - 1.0, "{kind:?}: not a circle");
+        let badge = crate::agents::view::paint::badge_at(at.avatar);
+        assert!(badge.x < at.avatar.left() + 6.0 && badge.y < at.avatar.top() + 6.0, "{kind:?}: on its top-left corner: {badge:?}");
+    }
 }

@@ -10,7 +10,7 @@ use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use egui_glass::Material;
 
-use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
+use crate::agents::model::{AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::reveal;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
@@ -60,8 +60,6 @@ pub(super) struct CardLook {
     pub(super) selected: bool,
     /// Under the pointer, 0 to 1: a deeper shadow, a lighter fill and a brighter border.
     pub(super) hover: f32,
-    /// A link was just followed to it, 1 fading to 0: an accent flash.
-    pub(super) flash: f32,
     /// Its agent is on screen, 0 to 1 of the way in, and `primary` (0 to 1) of the way from
     /// a neighbour pane's look to the focused pane's: an accent ring, and for the focused
     /// pane's a glow.
@@ -81,9 +79,6 @@ pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
     p.rect_filled(r, CARD_RADIUS, white_alpha((8.0 + 7.0 * hover) as u8));
     let inset = CARD_RADIUS as f32 + 2.0;
     p.line_segment([Pos2::new(r.left() + inset, r.top() + 1.0), Pos2::new(r.right() - inset, r.top() + 1.0)], Stroke::new(1.0_f32, white_alpha(14)));
-    if look.flash > 0.0 {
-        p.rect_filled(r, CARD_RADIUS, ACCENT.gamma_multiply(0.30 * look.flash.min(1.0)));
-    }
     let (color, width) = card_border(look);
     // Inside the card, so no clip at its edge cuts it.
     p.rect_stroke(r, CARD_RADIUS, Stroke::new(width, color), StrokeKind::Inside);
@@ -199,8 +194,6 @@ pub(super) struct RowLook {
     pub(super) focused: bool,
     /// Under the pointer, 0 to 1: a member's fainter highlight.
     pub(super) hover: f32,
-    /// A link was just followed to it, 1 fading to 0: a member's accent flash.
-    pub(super) flash: f32,
     /// Its agent is on screen, 0 to 1 of the way in, `primary` (0 to 1) of the way to the
     /// focused pane's look, and `pinned` when the pane showing it is pinned: a top row's
     /// Viewing pill (`Pinned` with a pin), a member's ring and eye.
@@ -212,8 +205,6 @@ pub(super) struct RowLook {
     pub(super) open: Option<f32>,
     /// Pressed and held this many seconds: its cut-off lines scroll (see `reveal`).
     pub(super) held: Option<f64>,
-    /// The link under it the keyboard is on, drawn selected.
-    pub(super) link: Option<AgentKey>,
 }
 
 /// Where a drawn row takes clicks and hovers of its own (inside its rect, over its own
@@ -222,8 +213,6 @@ pub(super) struct RowLook {
 pub(super) struct RowHits {
     /// Its chevron's finger-sized box.
     pub(super) chevron: Option<Rect>,
-    /// Each link's capsule, by the pipeline it goes to.
-    pub(super) links: Vec<(AgentKey, Rect)>,
     /// Its worktree (branch glyph and short name), and the full path to show on hover.
     pub(super) worktree: Option<(Rect, String)>,
     /// How far along its lines were drawn while held (0 while they fit; see `reveal`).
@@ -231,8 +220,8 @@ pub(super) struct RowHits {
 }
 
 /// One row at `placed.rect` (already where the motion has it, scrolled), on its team's card:
-/// a member's highlight and Viewing mark, avatar and badge, a top row's Viewing pill, its lines (by its kind, wide or narrow), a pipeline's step
-/// bar, its links, a team's chevron.
+/// a member's highlight and Viewing mark, avatar and badge, a top row's Viewing pill, its
+/// lines (by its kind, wide or narrow), a pipeline's step bar, a team's chevron.
 pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
     let c = f.theme;
     let r = placed.rect;
@@ -337,11 +326,6 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
         }
     }
     hits.shifted = shifted;
-    if !row.links.is_empty() {
-        // In the band at the row's foot the layout keeps for them, whatever its lines.
-        let top = r.bottom() - m.links_h + (m.links_h - LINK_H) / 2.0 - 2.0;
-        hits.links = links(f, p, row, look, placed.text_x, top, r.right() - m.pad, placed.links);
-    }
     hits
 }
 
@@ -372,7 +356,7 @@ pub(super) fn member_rect(r: Rect) -> Rect {
     r.shrink2(Vec2::new(4.0, 1.5))
 }
 
-/// A member's highlight (selected, hovered), the flash of a followed link over it, and its
+/// A member's highlight (hovered) and its
 /// Viewing glow and ring while it's on screen.
 fn highlight(p: &Painter, r: Rect, look: &RowLook) {
     let radius = MEMBER_RADIUS;
@@ -385,9 +369,6 @@ fn highlight(p: &Painter, r: Rect, look: &RowLook) {
     // The selection itself is the glass drawn under the row (see `selection_glass`).
     if !look.selected && look.hover > 0.0 {
         p.rect_filled(r, radius, white_alpha((15.0 * look.hover.min(1.0)) as u8));
-    }
-    if look.flash > 0.0 {
-        p.rect_filled(r, radius, ACCENT.gamma_multiply(0.32 * look.flash.min(1.0)));
     }
 }
 
@@ -404,10 +385,10 @@ fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
     let a = placed.avatar;
     match row.kind {
         RowKind::Pipeline => icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.time)),
-        _ => icons::app_avatar(p, a, row.agent.kind.process(), row.agent.mark.as_deref()),
+        _ => icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None),
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
-    let at = Pos2::new(a.right() + 3.0 - size / 2.0, a.bottom() + 3.0 - size / 2.0);
+    let at = badge_at(a);
     p.circle_filled(at, size / 2.0, Color32::from_rgb(0x26, 0x24, 0x2c));
     let color = badge_color(row.badge);
     match row.badge {
@@ -426,6 +407,13 @@ fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
         }
         Badge::Done => icons::check(p, at, 1.2, Stroke::new(1.5_f32, color), 1.0),
     }
+}
+
+/// Where an avatar `a`'s status badge is centred: on its top-left corner, where main's tiles
+/// had their badges, a little in from the corner's curve.
+pub(super) fn badge_at(a: Rect) -> Pos2 {
+    let r = (a.width() * 0.2).max(5.5);
+    Pos2::new(a.left() + r * 0.25, a.top() + r * 0.25)
 }
 
 /// A piece of a line: some text, a little apart from the one before.
@@ -622,67 +610,6 @@ pub(super) fn step_bar(r: Rect, stages: &[usize]) -> Vec<(Rect, Vec<Rect>)> {
             (group, segs)
         })
         .collect()
-}
-
-/// A link capsule's height.
-const LINK_H: f32 = 22.0;
-/// The room between two link capsules.
-const LINK_GAP: f32 = 6.0;
-
-/// A link capsule's width around a name `name_w` wide: its tile, the name and its dot.
-fn link_w(name_w: f32) -> f32 {
-    4.0 + 15.0 + 6.0 + name_w + 6.0 + 6.0 + 9.0
-}
-
-fn link_font() -> FontId {
-    ui_font(11.5)
-}
-
-/// How many of `row`'s links fit in a row of capsules from `x` to `right`: the ones drawn,
-/// and the only ones the keys stop on.
-pub(super) fn links_fit(p: &Painter, row: &Row, x: f32, right: f32) -> usize {
-    let mut x = x;
-    let mut n = 0;
-    for link in &row.links {
-        let w = link_w(p.layout_no_wrap(link.name.clone(), link_font(), Color32::WHITE).size().x);
-        if x + w > right {
-            break;
-        }
-        x += w + LINK_GAP;
-        n += 1;
-    }
-    n
-}
-
-/// An agent's links to the pipelines it started: capsules in a row from `x` at `top`, the
-/// first `shown` of them (see [`links_fit`]), and no more than fit before `right`. Each drawn
-/// one's rect, by its pipeline.
-#[allow(clippy::too_many_arguments)]
-fn links(f: &Frame, p: &Painter, row: &Row, look: &RowLook, x: f32, top: f32, right: f32, shown: usize) -> Vec<(AgentKey, Rect)> {
-    let c = f.theme;
-    let mut hits = Vec::new();
-    let mut x = x;
-    for link in row.links.iter().take(shown) {
-        let name = p.layout_no_wrap(link.name.clone(), link_font(), c.text);
-        let w = link_w(name.size().x);
-        if x + w > right {
-            break;
-        }
-        let cap = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, LINK_H));
-        p.rect_filled(cap, 11, white_alpha(15));
-        p.rect_stroke(cap, 11, Stroke::new(1.0_f32, white_alpha(15)), StrokeKind::Inside);
-        if look.link == Some(link.pipeline) {
-            p.rect_stroke(cap, 11, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
-        }
-        let tile = Rect::from_center_size(Pos2::new(cap.left() + 4.0 + 7.5, cap.center().y), Vec2::splat(15.0));
-        icons::app_tile(p, tile, icons::PIPELINE_PROCESS, None, None);
-        let nx = tile.right() + 6.0;
-        p.galley(Pos2::new(nx, cap.center().y - name.size().y / 2.0), name.clone(), c.text);
-        p.circle_filled(Pos2::new(nx + name.size().x + 6.0 + 3.0, cap.center().y), 3.0, badge_color(link.badge));
-        hits.push((link.pipeline, cap));
-        x += w + LINK_GAP;
-    }
-    hits
 }
 
 /// [`branch_slots`](crate::agents::view::layout::branch_slots)' connectors, moved by

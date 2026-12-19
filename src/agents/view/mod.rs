@@ -1,14 +1,13 @@
-//! Drawing the Agents pane: a card of Liquid Glass per team (a flat card where glass can't
-//! draw) under small grey section headers. Pipelines come first (every pipeline run,
-//! whoever started it; a run never moves between sections), then the standalone agents in
-//! Needs you, Working, Idle and Done; an empty section is left out.
+//! Drawing the Agents pane: a card per team under small grey section headers, the selected
+//! one under a piece of accent-tinted Liquid Glass that glides from card to card. Pipelines
+//! come first (each run from a shell, and each agent that started runs, with its runs nested
+//! under it; a run never moves between sections), then the other agents in Needs you,
+//! Working, Done and Idle; an empty section is left out.
 //!
 //! Every row has one shape: an avatar (the agent kind's icon, round; a pipeline's tile a
 //! rounded square) with the status as a small badge on its corner; its name with its age
 //! right-aligned; its task (orange when it needs you); its kind, folder or worktree, and tab.
-//! A pipeline's row says where it came from (`from <agent>`) and has a segmented step bar;
-//! an agent's has a link under it per pipeline it started, which moves the selection to that
-//! pipeline's row and flashes it. A team's members hang off its top row by tree connectors
+//! A pipeline's row has a segmented step bar. A team's members hang off its top row by tree connectors
 //! (`layout::branch_slots`), in compact rows inside its card; Space or the chevron opens and
 //! closes a team. An agent on screen (`Viewing`) has a "Viewing" pill on its card (`Pinned`
 //! in a pinned pane) and an accent ring round it; a member on screen, an eye and a ring round
@@ -29,8 +28,8 @@
 //! fades in, a team's members slide out from under its top row as it opens and back under it
 //! as it closes, and one that goes is drawn from the rows and layout that last had it while
 //! it fades out. Clicks go where a row is drawn; the keys go by where the layout puts them.
-//! A click on a row jumps to its agent, on a team's chevron opens or closes it, on a link
-//! follows it (selecting and flashing the pipeline's row); pressing and holding a row, or
+//! A click on a row jumps to its agent, on a team's chevron opens or closes it; pressing and
+//! holding a row, or
 //! right-clicking it, scrolls its cut-off lines into view without opening anything.
 
 mod layout;
@@ -55,7 +54,7 @@ use crate::agents::view::paint::{CardLook, RowLook, branch_lines, empty_state, h
 use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::rows::{Row, Rows, Section};
 use crate::agents::{AgentsPane, Target};
-use crate::ui::glide::{Tween, animations, ease_in_out};
+use crate::ui::glide::{Lerp, animations, ease_in_out};
 use crate::ui::notice::{Notice, Notices};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
@@ -71,10 +70,6 @@ pub(super) struct ViewState {
     /// drawn, so coming back from that agent's tab no row is highlighted for it. It's still
     /// where Enter goes.
     pub(super) jumped: bool,
-    /// A link was followed to this pipeline's row: the next frame flashes it.
-    pub(super) follow: Option<AgentKey>,
-    /// The row flashing, and when it started.
-    flash: Option<(AgentKey, f64)>,
     /// The rows, made again only when the list's generation changes.
     rows: Option<Arc<Rows>>,
     /// Where they go: kept until the rows, the width or the open teams change.
@@ -89,9 +84,9 @@ pub(super) struct ViewState {
     reveal: Option<Reveal>,
     /// The host notices above the list, kept while they fade out.
     notices: Notices,
-    /// The selection's glass: where it is in the list (unscrolled) and how round, gliding
-    /// to the next card or row when the selection moves. `None` while nothing is selected.
-    glass: Option<(Tween<Rect>, Tween<f32>)>,
+    /// The selection's glass, gliding to the next card or row when the selection moves.
+    /// `None` while nothing is selected.
+    glass: Option<Glass>,
     /// The row pressed last frame (the pointer or a finger held down on it): the glass is
     /// on it while it's held.
     pressed: Option<AgentKey>,
@@ -102,8 +97,6 @@ impl ViewState {
         ViewState {
             reveal_selection: false,
             jumped: false,
-            follow: None,
-            flash: None,
             rows: None,
             laid: None,
             motion: Motion::default(),
@@ -129,14 +122,37 @@ impl ViewState {
 
     /// Where `rows` go `width` wide with `open` open: last frame's layout while none of them
     /// changed, else a new one. Says whether it's new, and whether only the width changed.
-    fn laid_out(&mut self, p: &Painter, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> (Arc<LaidOut>, bool, bool) {
+    fn laid_out(&mut self, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> (Arc<LaidOut>, bool, bool) {
         if let Some(laid) = self.laid.as_ref().filter(|l| l.fits(rows, width, open)) {
             return (Arc::clone(laid), false, false);
         }
         let resized = self.laid.as_ref().is_some_and(|l| l.width != width);
-        let laid = Arc::new(LaidOut::new(p, rows, width, open));
+        let laid = Arc::new(LaidOut::new(rows, width, open));
         self.laid = Some(Arc::clone(&laid));
         (laid, true, resized)
+    }
+}
+
+/// The selection's glass between frames. It's drawn on its card's rect as the card is
+/// drawn that frame (so it opens and closes with the card, on the same motion), blended from
+/// where it was when the selection moved there, over [`motion::MOVE`]: the glide is only
+/// between cards.
+struct Glass {
+    /// The row it's on.
+    key: AgentKey,
+    /// Where it was (in the list, unscrolled) and how round, when it set off for `key`.
+    from: (Rect, f32),
+    /// When it set off; minus infinity when it's simply there.
+    start: f64,
+    /// Where it was drawn last, and where it was heading.
+    drawn: (Rect, f32),
+    target: Rect,
+}
+
+impl Glass {
+    /// How far it is from `from` to its card, 0 to 1, eased.
+    fn t(&self, now: f64) -> f32 {
+        ease_in_out(((now - self.start) / motion::MOVE).clamp(0.0, 1.0) as f32)
     }
 }
 
@@ -151,16 +167,8 @@ struct LaidOut {
 }
 
 impl LaidOut {
-    /// `p` measures the links, for how many of each row's fit.
-    fn new(p: &Painter, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> LaidOut {
-        let mut layout = layout(rows, width, open);
-        let pad = layout.metrics.pad;
-        for placed in &mut layout.rows {
-            let row = &rows.rows[placed.row];
-            if !row.links.is_empty() {
-                placed.links = paint::links_fit(p, row, placed.text_x, placed.rect.right() - pad);
-            }
-        }
+    fn new(rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> LaidOut {
+        let layout = layout(rows, width, open);
         // Each connector is within the rows of its team: the one at its middle.
         let mut by_team: HashMap<usize, Vec<(Rect, bool)>> = HashMap::new();
         for &(r, last) in &layout.slots {
@@ -346,7 +354,7 @@ impl AgentsPane {
             let was = std::mem::replace(&mut self.view.viewing, viewing.clone());
             self.expanded.extend(viewing::teams_to_open(viewing, &was, &rows));
         }
-        let (laid, relaid, resized) = self.view.laid_out(painter, &rows, body.width(), &self.expanded);
+        let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded);
         if relaid {
             self.note_layout(&laid);
             // A resize puts everything in place at once: rows gliding behind a window's edge
@@ -354,12 +362,6 @@ impl AgentsPane {
             self.view.motion.update(f.time, f.animate && !resized, &laid);
         }
         self.fix_selection();
-        if let Some(pipeline) = self.view.follow.take() {
-            self.view.flash = f.animate.then_some((pipeline, f.time));
-        }
-        if self.view.flash.is_some_and(|(_, since)| f.time - since >= motion::FLASH) {
-            self.view.flash = None;
-        }
         // Empty once the last row has faded away.
         if self.view.motion.rows.is_empty() {
             empty_state(&f, painter, body);
@@ -396,16 +398,11 @@ impl AgentsPane {
         self.expanded.retain(|key| self.team_of.get(key) == Some(key));
     }
 
-    /// The layout changed: what the keys move through, each shown row then its links.
+    /// The layout changed: what the keys move through, each shown row.
     fn note_layout(&mut self, laid: &LaidOut) {
         self.targets.clear();
         for p in &laid.layout.rows {
-            let row = &laid.rows.rows[p.row];
-            self.targets.push((Target::Row(row.key()), p.rect));
-            // Only the links drawn: one cut off for room is no stop.
-            for link in row.links.iter().take(p.links) {
-                self.targets.push((Target::Link { row: row.key(), pipeline: link.pipeline }, p.rect));
-            }
+            self.targets.push((Target::Row(laid.rows.rows[p.row].key()), p.rect));
         }
     }
 
@@ -415,14 +412,8 @@ impl AgentsPane {
         let has = |targets: &[(Target, Rect)], t: Target| targets.iter().any(|(x, _)| *x == t);
         if self.selected.is_none_or(|p| !has(&self.targets, Target::Row(p))) {
             let top = self.selected.and_then(|p| self.team_of.get(&p).copied()).filter(|k| has(&self.targets, Target::Row(*k)));
-            let first = self.targets.iter().find_map(|(t, _)| if let Target::Row(k) = t { Some(*k) } else { None });
+            let first = self.targets.first().map(|(Target::Row(k), _)| *k);
             self.selected = top.or(first);
-            self.link = None;
-        }
-        if let (Some(row), Some(pipeline)) = (self.selected, self.link)
-            && !has(&self.targets, Target::Link { row, pipeline })
-        {
-            self.link = None;
         }
     }
 
@@ -503,20 +494,14 @@ impl AgentsPane {
             let (key, r, opacity) = (*key, *r, *opacity);
             let Some(top) = top.as_deref().filter(|_| r.intersects(body) && opacity > 0.0) else { continue };
             let (seen, primary, _) = Self::seen(f, key, top, None);
-            let look = CardLook {
-                selected: self.glass_key() == Some(key),
-                hover: card_hover(key, r),
-                flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
-                seen,
-                primary,
-            };
+            let look = CardLook { selected: self.glass_key() == Some(key), hover: card_hover(key, r), seen, primary };
             let mut p = bp.clone();
             p.multiply_opacity(opacity);
             paint::card(&p, r, &look);
         }
         // The selection's glass, over the cards and under what's on them, gliding to it.
         let target = self.glass_target(&motion, &cards, origin, now);
-        if let Some(r) = self.glide_glass(target.map(|(r, radius)| (r.translate(-origin), radius)), now, f.animate) {
+        if let Some(r) = self.glide_glass(target.map(|(k, r, radius)| (k, r.translate(-origin), radius)), now, f.animate) {
             paint::selection_glass(&bp, r.0.translate(origin), r.1);
         }
         // Each team's connectors move with its top row and fade with its members.
@@ -540,14 +525,8 @@ impl AgentsPane {
             if !rect.intersects(body) {
                 continue;
             }
-            let placed = Placed {
-                row: placed.row,
-                rect,
-                level: placed.level,
-                avatar: placed.avatar.translate(shift),
-                text_x: placed.text_x + shift.x,
-                links: placed.links,
-            };
+            let placed =
+                Placed { row: placed.row, rect, level: placed.level, avatar: placed.avatar.translate(shift), text_x: placed.text_x + shift.x };
             let leaving = item.leaving;
             let mut hovered = false;
             let mut held = None;
@@ -564,20 +543,17 @@ impl AgentsPane {
                     ui.ctx().request_repaint();
                 }
             }
-            let highlighted = !leaving && self.highlighted() == Some(key);
             let parent = row.parent.map(|i| &*item.data.rows.rows[i].agent);
             let (seen, primary, pinned) = Self::seen(f, key, &row.agent, parent);
             let look = RowLook {
                 selected: self.glass_key() == Some(key),
                 focused: f.focused,
                 hover: ui.ctx().animate_bool_with_time(f.id(("hover", key)), hovered, if f.animate { 0.12 } else { 0.0 }),
-                flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
                 seen,
                 primary,
                 pinned,
                 open: (row.parent.is_none() && item.data.rows.teams[row.team].is_team()).then(|| motion.teams.get(now, &key)),
                 held,
-                link: if highlighted { self.link } else { None },
             };
             let mut rp = bp.clone();
             rp.multiply_opacity(item.opacity(now));
@@ -597,15 +573,6 @@ impl AgentsPane {
                 }
                 h.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            for (pipeline, r) in &hits.links {
-                if let Some(h) = f.interact(*r, ("link", key, *pipeline)) {
-                    if h.clicked() {
-                        self.follow(*pipeline);
-                        ui.ctx().request_repaint();
-                    }
-                    h.on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
-            }
             if let Some((r, path)) = hits.worktree {
                 let r = r.intersect(f.clip);
                 if r.is_positive() {
@@ -623,51 +590,60 @@ impl AgentsPane {
             self.view.reveal = None;
         }
         motion.forget_gone(now);
-        let gliding = self.view.glass.as_ref().is_some_and(|(r, _)| r.moving(now));
-        let busy = motion.busy(now) || gliding || self.view.reveal.is_some() || self.view.flash.is_some();
+        let gliding = self.view.glass.as_ref().is_some_and(|g| g.t(now) < 1.0);
+        let busy = motion.busy(now) || gliding || self.view.reveal.is_some();
         self.view.motion = motion;
         busy
     }
 
     /// Where the selection's glass goes this frame (on screen) and how round: on the row held
     /// down, else the selected one; over its whole card if it's a team's top row, else
-    /// round the member's row. `None` with nothing selected, or while a link is.
-    fn glass_target(&self, motion: &Motion, cards: &[(AgentKey, Rect, f32, Option<Arc<Agent>>)], origin: Vec2, now: f64) -> Option<(Rect, f32)> {
+    /// round the member's row. `None` with nothing selected.
+    fn glass_target(
+        &self,
+        motion: &Motion,
+        cards: &[(AgentKey, Rect, f32, Option<Arc<Agent>>)],
+        origin: Vec2,
+        now: f64,
+    ) -> Option<(AgentKey, Rect, f32)> {
         let key = self.glass_key()?;
         if let Some((_, r, ..)) = cards.iter().find(|c| c.0 == key) {
-            return Some((*r, paint::CARD_RADIUS as f32));
+            return Some((key, *r, paint::CARD_RADIUS as f32));
         }
         let item = motion.rows.get(&key)?;
         let placed = item.data.placed();
         let r = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
-        Some((paint::member_rect(r), paint::MEMBER_RADIUS as f32))
+        Some((key, paint::member_rect(r), paint::MEMBER_RADIUS as f32))
     }
 
-    /// The row the selection's glass is on: the one held down, else the selected one (while
-    /// no link is).
+    /// The row the selection's glass is on: the one held down, else the selected one.
     fn glass_key(&self) -> Option<AgentKey> {
-        self.view.pressed.or_else(|| self.highlighted().filter(|_| self.link.is_none()))
+        self.view.pressed.or_else(|| self.highlighted())
     }
 
-    /// The selection's glass heading for `target` (in the list, unscrolled): it glides there
-    /// from the last card it was on, or appears there when nothing was selected. Returns where
-    /// it is now, and how round.
-    fn glide_glass(&mut self, target: Option<(Rect, f32)>, now: f64, animate: bool) -> Option<(Rect, f32)> {
-        let Some((r, radius)) = target else {
+    /// The selection's glass on `target` (its row's key, its rect as drawn this frame in
+    /// the list, unscrolled, and how round): exactly there while it stays on that row, so it
+    /// opens and closes with its card; blended to it from where it was when the selection
+    /// moved there; there at once when nothing was selected. Returns where it is now.
+    fn glide_glass(&mut self, target: Option<(AgentKey, Rect, f32)>, now: f64, animate: bool) -> Option<(Rect, f32)> {
+        let Some((key, r, radius)) = target else {
             self.view.glass = None;
             return None;
         };
-        let (at, round) =
-            self.view.glass.get_or_insert_with(|| (Tween::new(r, motion::MOVE, ease_in_out), Tween::new(radius, motion::MOVE, ease_in_out)));
-        at.set(now, r, animate);
-        round.set(now, radius, animate);
-        Some((at.get(now), round.get(now)))
+        let g = self.view.glass.get_or_insert(Glass { key, from: (r, radius), start: f64::NEG_INFINITY, drawn: (r, radius), target: r });
+        if g.key != key {
+            *g = Glass { key, from: g.drawn, start: if animate { now } else { f64::NEG_INFINITY }, drawn: g.drawn, target: r };
+        }
+        let t = g.t(now);
+        g.drawn = (Rect::lerp(g.from.0, r, t), f32::lerp(g.from.1, radius, t));
+        g.target = r;
+        Some(g.drawn)
     }
 
     /// Where the selection's glass is heading, in the list (unscrolled), for tests.
     #[cfg(test)]
     pub(super) fn glass_heading(&self) -> Option<Rect> {
-        self.view.glass.as_ref().map(|(r, _)| r.target())
+        self.view.glass.as_ref().map(|g| g.target)
     }
 
     /// How the row of `key` (showing `agent`) is on screen, eased: how far in its Viewing

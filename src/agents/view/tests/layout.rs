@@ -2,25 +2,25 @@
 
 use super::*;
 use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, TOP_PAD, branch_slots, layout, row_height};
-use crate::agents::view::rows::{Badge, Row, RowKind, Rows, RunLink, Section, TeamSpan};
+use crate::agents::view::rows::{Badge, Row, RowKind, Rows, Section, TeamSpan};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// One row to build: its kind, level, parent (an index in its team), whether it's linked
-/// and last, and how many links it has.
-type Spec = (RowKind, usize, Option<usize>, bool, bool, usize);
+/// One row to build: its kind, level, parent (an index in its team), and whether it's
+/// linked and last.
+type Spec = (RowKind, usize, Option<usize>, bool, bool);
 
-const TOP: Spec = (RowKind::Agent, 0, None, false, false, 0);
-const PIPE: Spec = (RowKind::Pipeline, 0, None, false, false, 0);
+const TOP: Spec = (RowKind::Agent, 0, None, false, false);
+const PIPE: Spec = (RowKind::Pipeline, 0, None, false, false);
 
 /// A member `level` steps in, off row `parent` of its team.
 fn member(level: usize, parent: usize, last: bool) -> Spec {
-    (RowKind::Sub, level, Some(parent), true, last, 0)
+    (RowKind::Sub, level, Some(parent), true, last)
 }
 
 /// A member that hangs off no connector (a pipeline an agent ran), at its parent's level.
 fn unlinked(level: usize, parent: usize) -> Spec {
-    (RowKind::Sub, level, Some(parent), false, false, 0)
+    (RowKind::Sub, level, Some(parent), false, false)
 }
 
 /// `Rows` for `sections`, each a list of teams, each a list of row specs (the first its top
@@ -34,7 +34,7 @@ fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
         let from = teams.len();
         for specs in list {
             let (start, team) = (rows.len(), teams.len());
-            for &(kind, level, parent, linked, last, links) in &specs {
+            for &(kind, level, parent, linked, last) in &specs {
                 pane += 1;
                 rows.push(Row {
                     agent: Arc::new(agent(pane, None)),
@@ -49,7 +49,6 @@ fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
                     task: None,
                     meta: Vec::new(),
                     steps: Vec::new(),
-                    links: (0..links).map(|n| RunLink { pipeline: key(100 + n as u64), name: format!("run{n}"), badge: Badge::Working }).collect(),
                 });
             }
             teams.push(TeamSpan { key: rows[start].key(), rows: start..rows.len() });
@@ -118,16 +117,12 @@ fn texts(v: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_row_is_as_tall_as_its_kind_and_links() {
-    let rows = rows_of(vec![(
-        Section::Pipelines,
-        vec![vec![PIPE, member(1, 0, true), (RowKind::Agent, 0, None, false, false, 2), (RowKind::Sub, 1, Some(0), true, true, 1)]],
-    )]);
+fn a_row_is_as_tall_as_its_kind() {
+    let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true), TOP]])]);
     for m in [Metrics::WIDE, Metrics::NARROW] {
         assert_eq!(row_height(&rows.rows[0], &m), m.pipeline_h);
         assert_eq!(row_height(&rows.rows[1], &m), m.sub_h);
-        assert_eq!(row_height(&rows.rows[2], &m), m.agent_h + m.links_h);
-        assert_eq!(row_height(&rows.rows[3], &m), m.sub_h + m.links_h);
+        assert_eq!(row_height(&rows.rows[2], &m), m.agent_h);
     }
 }
 
@@ -173,8 +168,7 @@ fn sections_stack_with_their_headers_and_a_closed_team_shows_its_top_row() {
 
 #[test]
 fn avatars_are_sized_by_top_or_member_and_set_in_by_level() {
-    let rows =
-        one_team(vec![(RowKind::Agent, 0, None, false, false, 0), member(1, 0, false), (RowKind::Sub, 2, Some(1), true, true, 1), unlinked(0, 0)]);
+    let rows = one_team(vec![(RowKind::Agent, 0, None, false, false), member(1, 0, false), (RowKind::Sub, 2, Some(1), true, true), unlinked(0, 0)]);
     let l = layout(&rows, WIDE_W, &open_all(&rows));
     let m = l.metrics;
     let at = |i: usize| &l.rows[i];
@@ -190,7 +184,6 @@ fn avatars_are_sized_by_top_or_member_and_set_in_by_level() {
     assert_eq!(at(0).avatar.center().y, at(0).rect.top() + 37.0);
     assert_eq!(at(1).avatar.center().y, at(1).rect.center().y);
     assert_eq!(at(2).avatar.center().y, at(2).rect.top() + m.sub_h / 2.0);
-    assert!(at(2).avatar.center().y < at(2).rect.center().y);
     for p in &l.rows {
         assert_eq!(p.text_x, p.avatar.right() + m.gap);
     }
@@ -237,19 +230,15 @@ fn each_team_is_a_card_round_its_rows() {
     }
 }
 
-/// A top row's avatar is centred between its first two lines, whatever is under them: an
-/// agent's with pipeline links has its avatar and badge where one without has them, clear
-/// of the links.
+/// A top row's avatar is at the same place on every card, whatever is under its lines: a
+/// pipeline's with its step bar as an agent's.
 #[test]
 fn a_top_rows_avatar_lines_up_with_its_first_lines() {
-    let with_links = (RowKind::Agent, 0, None, false, false, 2);
-    let rows = rows_of(vec![(Section::Status(Status::Idle), vec![vec![TOP], vec![with_links]])]);
+    let rows = rows_of(vec![(Section::Status(Status::Idle), vec![vec![TOP], vec![PIPE]])]);
     for width in [WIDE_W, NARROW_PX] {
         let l = layout(&rows, width, &open_all(&rows));
-        let m = l.metrics;
         let from_top = |i: usize| l.rows[i].avatar.center().y - l.rows[i].rect.top();
         assert_eq!(from_top(0), from_top(1));
-        assert!(l.rows[1].avatar.bottom() + 6.0 < l.rows[1].rect.bottom() - m.links_h, "clear of the links");
     }
 }
 
@@ -356,28 +345,6 @@ fn rows_past_the_cap_hang_off_one_column() {
             assert!(!inside || r.bottom() <= p.avatar.top() || r.top() >= p.avatar.bottom(), "{r:?} through {:?}", p.avatar);
         }
     }
-}
-
-/// A row with links is taller below its avatar's centre: its arm meets the avatar's
-/// centre, not the row's, and a parent's line starts under its avatar.
-#[test]
-fn an_arm_meets_the_avatar_centre_in_a_row_with_links() {
-    let rows = one_team(vec![
-        (RowKind::Agent, 0, None, false, false, 2),
-        (RowKind::Sub, 1, Some(0), true, false, 1),
-        (RowKind::Sub, 1, Some(0), true, true, 2),
-    ]);
-    let l = layout(&rows, WIDE_W, &open_all(&rows));
-    for i in [1, 2] {
-        let p = &l.rows[i];
-        assert_ne!(p.avatar.center().y, p.rect.center().y);
-        let arm = l.slots.iter().find(|(r, _)| r.width() > 0.0 && r.top() == p.rect.top()).unwrap().0;
-        assert_eq!(arm.center().y, p.avatar.center().y);
-    }
-    // The line starts under the lead's avatar, which is above its row's middle.
-    let (top, run) = (&l.rows[0], l.slots[0].0);
-    assert_eq!((run.top(), run.bottom()), (top.avatar.bottom() + 3.0, top.rect.bottom()));
-    assert_eq!(outline(&l), texts(&["0╷ ", "0├ ", "0└ "]));
 }
 
 #[test]
