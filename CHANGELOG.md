@@ -8,14 +8,17 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
-- Phones (and touch screens): when a finger lifts after selecting terminal text, a Liquid
-  Glass edit menu floats just above the selection (below it at the top of the pane), as
-  iOS's edit menu does: **Copy** (puts it on the clipboard), **Paste** (when the clipboard
-  has text or an image), **Select All** (the screen and its scrollback; the menu stays up for Copy),
-  **Open** (for a web address, in the browser, or a path, in a Files pane) and **Search**
-  (finds it in the scrollback), at most four at a time. It follows the selection as it
-  scrolls, hides while a finger is down, and goes away on a tap elsewhere, typing or Back. It
-  replaces the dark Copy | Paste callout over terminals; mouse selections are unchanged.
+- A Liquid Glass edit menu over terminal selections, as iOS's edit menu draws it: icon and
+  label buttons for **Copy** (puts it on the clipboard), **Paste** (on a phone, when the
+  clipboard has text or an image), **Select All** (the screen and its scrollback; the menu
+  stays up for Copy), **Open** (a web address in the browser, or a path in a Files pane) and
+  **Search** (finds it in the scrollback), at most four at a time. On a phone it floats just
+  above the selection (below it at the top of the pane) when the finger lifts, follows it as
+  it scrolls and hides while a finger is down; it replaces the dark Copy | Paste callout. On
+  desktop a smaller one shows after a mouse drag, double- or triple-click selection, or a
+  right-click on the selection, without taking the keyboard from the terminal. A tap or click
+  elsewhere, typing, Escape or Back puts it away; `Ctrl+Shift+C`/`Ctrl+Shift+V` and
+  copy-on-select work as before. `selection-menu = false` turns it off.
 - `accent` in the config sets the highlight color (`accent = #6ca8ff`, the default): the
   Agents pane's selection glass, Viewing and Tab N, and the accented chrome elsewhere (the
   explorer's selection and buttons, the Changes list, dialogs). It applies on reload; a value

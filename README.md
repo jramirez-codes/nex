@@ -304,7 +304,8 @@ ssh-mic = off        # no mic button in ssh panes
   selection into another folder, explorer or terminal pane. In a terminal, swipe up or down to
   scroll (a quick swipe flings on), long-press to select a word and drag to extend it (an
   edit menu with Copy, Paste, Select All, Open and Search floats over it when the finger
-  lifts; a mouse selection gets none), and tap to focus. The Changes and Agents panes scroll with a finger too. Swipe sideways on any pane
+  lifts), and tap to focus. With a mouse, a smaller edit menu shows over a selection when
+  you finish it, or right-click the selection (`selection-menu = false` turns it off). The Changes and Agents panes scroll with a finger too. Swipe sideways on any pane
   to go to the next or previous tab.
 - **Native-feeling chrome.** Tabs sit in a segmented track with a glass pill on the active
   one, glossy per-app icons and titles that fade out instead of being cut off. Press and hold
