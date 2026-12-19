@@ -71,7 +71,7 @@ pub(super) enum Meta {
     From(String),
     /// `from a shell`: a pipeline nothing listed started.
     Shell,
-    /// `⎇ <short>` in the monospace font, the full path shown on hover.
+    /// A branch glyph and `<short>` in the monospace font, the full path shown on hover.
     Worktree { short: String, path: String },
     /// `Tab N` (the tab's index here, drawn one-based), in the accent color while the agent
     /// is on screen.
@@ -128,7 +128,7 @@ pub(super) struct Row {
     /// the last thing that happened. Orange when the badge is [`Badge::NeedsYou`].
     pub(super) task: Option<String>,
     /// A pipeline's: on line 1 after its name (`<folder> · from <agent> · Tab N`); anyone
-    /// else's: line 3 (`<kind> · <folder or ⎇ worktree> · Tab N`).
+    /// else's: line 3 (`<kind> · <folder or worktree> · Tab N`).
     pub(super) meta: Vec<Meta>,
     /// A pipeline's step bar; empty for anything else.
     pub(super) steps: Vec<StepGroup>,
@@ -183,7 +183,7 @@ impl Rows {
     pub(super) fn new(agents: &Agents) -> Rows {
         let board = board(agents);
         let in_review = |lead: &Agent| text::counts(lead).contains("in review");
-        let pipeline_badges: HashMap<AgentKey, Badge> = board.pipelines.iter().map(|g| (g.key(), badge_of(g.lead.status))).collect();
+        let pipeline_badges: HashMap<AgentKey, Badge> = board.pipelines.iter().map(|g| (g.key(), pipeline_badge(g))).collect();
 
         let mut rows = Rows {
             generation: agents.generation(),
@@ -242,10 +242,10 @@ impl Rows {
             level: 0,
             linked: false,
             last: false,
-            badge: badge_of(lead.status),
+            badge: if g.is_pipeline() { pipeline_badge(g) } else { badge_of(lead.status) },
             name: lead.name.clone(),
             task: text::task(lead),
-            meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead) },
+            meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead, true) },
             steps,
             links: links(lead),
         });
@@ -272,7 +272,7 @@ impl Rows {
                 badge,
                 name,
                 task: text::task(a),
-                meta: agent_meta(a),
+                meta: agent_meta(a, false),
                 steps: Vec::new(),
                 links: links(a),
             });
@@ -290,6 +290,20 @@ impl Rows {
     #[cfg(test)]
     pub(super) fn team_of(&self, row: usize) -> &TeamSpan {
         &self.teams[self.rows[row].team]
+    }
+}
+
+/// A pipeline's own badge: how its run stands now. One of its stages needing you, else one at
+/// work, wins over the team's status, whose unseen Done (a stage that finished) would
+/// otherwise show a check while the others still work.
+fn pipeline_badge(g: &Group) -> Badge {
+    let members = || g.members.iter().map(|m| m.agent.status);
+    if members().any(|s| s == Status::NeedsYou) {
+        Badge::NeedsYou
+    } else if members().any(|s| s == Status::Working) {
+        Badge::Working
+    } else {
+        badge_of(g.lead.status)
     }
 }
 
@@ -339,9 +353,10 @@ fn pipeline_meta(a: &Agent, origin: Option<&Origin>) -> Vec<Meta> {
     meta
 }
 
-/// Anyone else's meta: its kind, its worktree or folder, its tab, or where it is when no
-/// pane shows it.
-fn agent_meta(a: &Agent) -> Vec<Meta> {
+/// Anyone else's meta: its kind, its worktree or folder, its tab, or (a team's top row,
+/// `top`) where it is when no pane shows it; a member's says nothing of that, as most stages
+/// run with no pane on them.
+fn agent_meta(a: &Agent, top: bool) -> Vec<Meta> {
     let mut meta = vec![Meta::Text(a.kind.process().to_string())];
     match text::worktree(a) {
         Some((short, path)) => meta.push(Meta::Worktree { short, path }),
@@ -349,7 +364,7 @@ fn agent_meta(a: &Agent) -> Vec<Meta> {
     }
     match (a.tab, &a.source) {
         (Some(tab), _) => meta.push(Meta::Tab(tab)),
-        (None, Source::Remote { pane: None, asleep, .. }) => meta.push(Meta::Text(if *asleep { "Asleep" } else { "Detached" }.into())),
+        (None, Source::Remote { pane: None, asleep, .. }) if top => meta.push(Meta::Text(if *asleep { "Asleep" } else { "Detached" }.into())),
         _ => {}
     }
     meta

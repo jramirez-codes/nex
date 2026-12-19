@@ -16,6 +16,9 @@ use crate::ui::notice::{self, Notice};
 use crate::ui::theme::{ACCENT, Theme, white_alpha};
 use crate::ui::{icons, paint};
 
+/// The Nerd Font's git-branch icon, before a worktree's name (as the Changes pane's branch).
+const BRANCH_GLYPH: char = '\u{e725}';
+
 /// The status colors, from the mockup (Apple's dark-mode system colors).
 pub(super) const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x0a);
 pub(super) const GREEN: Color32 = Color32::from_rgb(0x30, 0xd1, 0x58);
@@ -75,7 +78,7 @@ pub(super) struct RowHits {
     pub(super) chevron: Option<Rect>,
     /// Each link's capsule, by the pipeline it goes to.
     pub(super) links: Vec<(AgentKey, Rect)>,
-    /// Its `⎇ worktree`, and the full path to show on hover.
+    /// Its worktree (branch glyph and short name), and the full path to show on hover.
     pub(super) worktree: Option<(Rect, String)>,
     /// How far along its lines were drawn while held (0 while they fit; see `reveal`).
     pub(super) shifted: f32,
@@ -276,7 +279,7 @@ fn push_meta(f: &Frame, row: &Row, out: &mut Vec<Piece>, size: f32, lead: f32) -
             Meta::Shell => out.push(Piece::new("from a shell", font.clone(), c.text_dim, lead)),
             Meta::Worktree { short, path } => {
                 worktree = Some((out.len(), path.clone()));
-                out.push(Piece::new(format!("⎇ {short}"), FontId::monospace(11.0), c.text_dim, lead));
+                out.push(Piece::new(format!("{BRANCH_GLYPH} {short}"), FontId::monospace(11.0), c.text_dim, lead));
             }
             Meta::Tab(t) => {
                 let color = if f.viewing.of(&row.agent).is_some() { ACCENT } else { c.text_dim };

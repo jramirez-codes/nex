@@ -166,7 +166,7 @@ fn a_worktree_has_a_box_with_its_full_path() {
     let (rect, path) = hits.worktree.expect("a worktree box");
     assert_eq!(path, "/home/u/code/nex-fix-it");
     assert!(rect.width() > 10.0 && rect.left() > at.text_x);
-    assert!(found.iter().any(|(t, _)| t == "⎇ fix-it"));
+    assert!(found.iter().any(|(t, _)| t == "\u{e725} fix-it"));
     r.meta = vec![Meta::Text("claude".into())];
     let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
     assert_eq!(hits.worktree, None);

@@ -78,7 +78,7 @@ fn sections_come_pipelines_first_then_by_status_with_empty_ones_left_out() {
 fn badges_follow_status_and_a_stage_in_review_is_purple() {
     let list = |title: &str| vec![run(title), stage(2, "build", Status::Idle), stage(3, "build", Status::Working), stage(4, "merge", Status::Done)];
     let r = rows(list("2 building · 1 in review"));
-    assert_eq!(badges(&r), [(1, Badge::Done), (4, Badge::Done), (3, Badge::Working), (2, Badge::InReview)]);
+    assert_eq!(badges(&r), [(1, Badge::Working), (4, Badge::Done), (3, Badge::Working), (2, Badge::InReview)]);
     let r = rows(list("2 building"));
     assert_eq!(row(&r, 2).badge, Badge::Idle, "not while nothing is in review");
     // Only a pipeline's own stages, not a helper a stage started or a standalone agent.
@@ -258,4 +258,31 @@ fn breathing_find_and_index() {
     assert!(r.breathes, "a working member's badge breathes");
     assert_eq!(r.index.len(), 2);
     assert_eq!(r.team_of(1).key, key(1));
+}
+
+/// A stage that finished unseen (Done) makes the team's status Done, but the pipeline's own
+/// badge says its run is still at work; one needing you wins over that.
+#[test]
+fn a_pipelines_badge_is_its_run_not_an_unseen_finished_stage() {
+    let r = rows(vec![run("2 building"), stage(2, "plan", Status::Done), stage(3, "build", Status::Working)]);
+    assert_eq!(row(&r, 1).badge, Badge::Working);
+    let r = rows(vec![run("2 building"), stage(2, "plan", Status::Done), stage(3, "build", Status::Working), stage(4, "build", Status::NeedsYou)]);
+    assert_eq!(row(&r, 1).badge, Badge::NeedsYou);
+    let r = rows(vec![run(""), stage(2, "plan", Status::Done)]);
+    assert_eq!(row(&r, 1).badge, Badge::Done, "nothing at work: as the team stands");
+}
+
+/// A stage on an ssh host with no pane on it (most of them) doesn't say Detached.
+#[test]
+fn a_member_no_pane_shows_says_nothing_of_it() {
+    let mut s = stage(2, "build", Status::Working);
+    s.source = Source::Remote {
+        host: "devbox".into(),
+        target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+        session: "s".into(),
+        pane: None,
+        asleep: false,
+    };
+    let r = rows(vec![run("1 building"), s]);
+    assert!(!row(&r, 2).meta.iter().any(|m| matches!(m, Meta::Text(t) if t == "Detached" || t == "Asleep")), "{:?}", row(&r, 2).meta);
 }
