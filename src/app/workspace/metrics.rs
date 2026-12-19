@@ -109,6 +109,17 @@ impl App {
     }
 }
 
+/// Everything the metrics of a frame are computed from: the pixels per point, the font
+/// sizes in use (sorted `f32::to_bits`), the cell height adjustment, and the base font's
+/// measured cell (`M`'s width and the row height, as bits), which changes with the fonts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct MetricsKey {
+    pub(in crate::app) ppp: u32,
+    pub(in crate::app) sizes: Vec<u32>,
+    pub(in crate::app) cell_height_adjust: u32,
+    pub(in crate::app) base_cell: (u32, u32),
+}
+
 /// Cell size in physical pixels (reported to the pty for image protocols).
 pub(in crate::app) fn cell_px(ctx: &egui::Context, m: CellMetrics) -> (u16, u16) {
     let ppp = ctx.pixels_per_point();

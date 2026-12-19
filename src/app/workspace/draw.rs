@@ -28,7 +28,7 @@ use crate::app::actions::Action;
 use crate::app::animation::handoff::FocusedCard;
 use crate::app::animation::pane_motion::Ghost;
 use crate::app::animation::tab_switch::Shown;
-use crate::app::workspace::metrics::cell_px;
+use crate::app::workspace::metrics::{MetricsKey, cell_px};
 use crate::app::workspace::pane_drag::DragFrame;
 use crate::app::workspace::panes::PaneRequest;
 use crate::app::{App, PANE_GAP};
@@ -68,6 +68,8 @@ pub(super) struct PaneView {
 pub(in crate::app) struct FrameLayout {
     /// Cell metrics for every font size in use this frame, keyed by `f32::to_bits`.
     pub(in crate::app) metrics: HashMap<u32, CellMetrics>,
+    /// What `metrics` was last built from: it is rebuilt only when this changes.
+    pub(in crate::app) metrics_key: Option<MetricsKey>,
     /// Terminal (content) rects from the current frame, used for mouse hit-testing.
     pub(in crate::app) term_rects: Vec<(PaneId, Rect)>,
     /// Card rects (including header), used for directional focus.
@@ -87,6 +89,7 @@ impl Default for FrameLayout {
     fn default() -> Self {
         FrameLayout {
             metrics: HashMap::new(),
+            metrics_key: None,
             term_rects: Vec::new(),
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
