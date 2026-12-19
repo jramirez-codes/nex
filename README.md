@@ -451,7 +451,7 @@ your home server, and nothing else runs on the device.
   saved to the phone's Downloads (Android 11 or newer).
 - **Copy and paste in a terminal.** Long-press to select a word (drag on to select more).
   When your finger lifts, a glass edit menu floats over the selection: **Copy**, **Paste**
-  (when the clipboard has text), **Select All** (the screen and its scrollback), **Open** (a
+  (when the clipboard has text or an image), **Select All** (the screen and its scrollback), **Open** (a
   web address in the browser, or a path in a Files pane) and **Search** (finds the selection
   in the scrollback). It follows the selection as it scrolls, and a tap elsewhere, typing or
   Back puts it away.
