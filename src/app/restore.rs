@@ -87,6 +87,10 @@ pub(in crate::app) struct SessionState {
     /// Something the session file records may have changed since the last autosave (see
     /// [`App::mark_session_dirty`]): autosave builds no snapshot while this is `false`.
     pub(in crate::app) dirty: bool,
+    /// How many snapshots [`App::snapshot_session`] has built, for tests that check work is
+    /// skipped while nothing changed.
+    #[cfg(test)]
+    pub(in crate::app) snapshots: std::cell::Cell<usize>,
 }
 
 impl SessionState {
@@ -106,6 +110,8 @@ impl SessionState {
             last_user_input: None,
             saved_session: None,
             dirty: true,
+            #[cfg(test)]
+            snapshots: Default::default(),
         }
     }
 }
@@ -113,6 +119,8 @@ impl SessionState {
 impl App {
     /// The window as it is now, or `None` once every tab is closed.
     pub(in crate::app) fn snapshot_session(&self) -> Option<Session> {
+        #[cfg(test)]
+        self.session.snapshots.set(self.session.snapshots.get() + 1);
         let tabs: Vec<TabState> = self.tabs.iter().map(|t| self.tab_state(t)).collect();
         let explorer = self.tabs.home().map(|t| self.tab_state(t));
         if tabs.is_empty() && explorer.is_none() {
