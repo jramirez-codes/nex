@@ -473,7 +473,7 @@ impl AgentsPane {
             let r = item.data;
             let mut p = bp.clone();
             p.multiply_opacity(item.opacity(now));
-            section_header(&p, Rect::from_min_size(Pos2::new(r.left(), item.y(now)), r.size()).translate(origin), section.title(), &m, f.theme);
+            section_header(&p, Rect::from_min_size(Pos2::new(r.left(), item.y(now)), r.size()).translate(origin), *section, &m, f.theme);
         }
         // Each team's card, round its rows where the motion has them (so it grows as the team
         // opens and shrinks as it closes), all of them before anything on them: glass after

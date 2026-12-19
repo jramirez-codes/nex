@@ -13,7 +13,7 @@ use egui_glass::Material;
 use crate::agents::model::{AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::reveal;
-use crate::agents::view::rows::{Badge, Meta, Row, RowKind, StepGroup};
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Section, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::render::FONT_REGULAR;
 use crate::ui::glide::Lerp;
@@ -41,11 +41,31 @@ pub(super) fn badge_color(b: Badge) -> Color32 {
     }
 }
 
-/// A section's header: its title, small, semibold and grey, left-aligned with the rows' text
-/// of a top-level row (wide) or the group's inset (narrow).
-pub(super) fn section_header(p: &Painter, r: Rect, title: &str, m: &Metrics, c: &Theme) {
+/// A section's header: its glyph in its color, then its title, small, semibold and grey,
+/// left-aligned with the cards' content (wide) or the group's inset (narrow). Returns the
+/// glyph's rect.
+pub(super) fn section_header(p: &Painter, r: Rect, section: Section, m: &Metrics, c: &Theme) -> Rect {
     let x = if m.narrow { r.left() + 16.0 } else { r.left() + m.pad };
-    p.text(Pos2::new(x, r.bottom() - 6.0), Align2::LEFT_BOTTOM, title, paint::bold(m.font_section), c.text_dim);
+    let title = p.layout_no_wrap(section.title().into(), paint::bold(m.font_section), c.text_dim);
+    let baseline = r.bottom() - 6.0;
+    let size = (m.font_section + 5.0).round();
+    let icon = Rect::from_min_size(Pos2::new(x, baseline - title.size().y / 2.0 - size / 2.0), Vec2::splat(size));
+    let (glyph, color) = section_glyph(section);
+    icons::icon_section(p, icon, color, glyph);
+    p.galley(Pos2::new(icon.right() + 6.0, baseline - title.size().y), title, c.text_dim);
+    icon
+}
+
+/// A section's glyph and its color: its status's (a pipeline tile's for Pipelines).
+pub(super) fn section_glyph(section: Section) -> (icons::SectionGlyph, Color32) {
+    use icons::SectionGlyph as G;
+    match section {
+        Section::Pipelines => (G::Pipelines, crate::ui::tile::tile_color(icons::PIPELINE_PROCESS)),
+        Section::Status(Status::NeedsYou) => (G::NeedsYou, badge_color(Badge::NeedsYou)),
+        Section::Status(Status::Working) => (G::Working, badge_color(Badge::Working)),
+        Section::Status(Status::Done) => (G::Done, badge_color(Badge::Done)),
+        Section::Status(Status::Idle) => (G::Idle, badge_color(Badge::Idle)),
+    }
 }
 
 /// A card's corners.
@@ -357,9 +377,12 @@ pub(super) fn run_phase(row: &Row, animate: bool, time: f64) -> Option<f32> {
 /// The row's avatar, with its status badge on the corner.
 fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
     let a = placed.avatar;
-    match row.kind {
-        RowKind::Pipeline => icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.time)),
-        _ => icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None),
+    // A pipeline's tile, top-level or nested under the agent that started it, moves while
+    // its run works.
+    if row.agent.kind == AgentKind::Pipeline {
+        icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.time));
+    } else {
+        icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
     let at = badge_at(a);

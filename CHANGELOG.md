@@ -11,7 +11,8 @@ All notable changes to nex are documented here. The format follows
 - The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
   each agent that started runs with its runs nested under it (agent, run, stages, what they
   started), listed there only; a run never moves between sections as it goes. Then the other
-  agents in Needs you, Working, Done and Idle. Each agent and each pipeline is a card as
+  agents in Needs you, Working, Done and Idle, each section's header with its glyph in its
+  color. Each agent and each pipeline is a card as
   before, its sub-agents and stages inside it on the tree's connectors. A card shows the
   agent's tile with its status as a small badge on the corner, its whole title (with its
   role, as `nex-host ls` gives it) and age, its task (orange when it needs you), and its

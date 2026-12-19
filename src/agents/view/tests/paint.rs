@@ -49,11 +49,16 @@ fn paint_row(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Vi
 
 /// [`paint_row`], with every shape it drew.
 fn paint_row_shapes(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Viewing) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
+    paint_row_at(r, placed, m, look, viewing, 0.0)
+}
+
+/// [`paint_row_shapes`], its frames `at` seconds on.
+fn paint_row_at(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Viewing, at: f64) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
     let ctx = reveal_ctx();
     let theme = Theme::from_config(&crate::config::Config::default());
     let mut result = None;
     let mut out = None;
-    for time in [0.0, 0.1] {
+    for time in [at, at + 0.1] {
         let input =
             egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), time: Some(time), ..Default::default() };
         out = Some(ctx.run(input, |ctx| {
@@ -304,5 +309,39 @@ fn avatars_are_rounded_square_tiles_with_the_badge_on_a_corner() {
         assert!((tile.1 as f32) < size / 2.0 - 1.0, "{kind:?}: not a circle");
         let badge = crate::agents::view::paint::badge_at(at.avatar);
         assert!(badge.x < at.avatar.left() + 6.0 && badge.y < at.avatar.top() + 6.0, "{kind:?}: on its top-left corner: {badge:?}");
+    }
+}
+
+/// The shapes drawn inside a row's avatar (its tile and what's on it), as text.
+fn tile_shapes(r: &Row, at: &Placed, m: &Metrics, time: f64) -> Vec<String> {
+    let (_, _, shapes) = paint_row_at(r, at, m, &RowLook::default(), &Viewing::default(), time);
+    fn walk(s: &Shape, inside: Rect, out: &mut Vec<String>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, inside, out)),
+            Shape::Circle(c) if inside.contains(c.center) => out.push(format!("{c:?}")),
+            Shape::LineSegment { points, stroke } if inside.contains(points[0]) => out.push(format!("{points:?} {stroke:?}")),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(s, at.avatar.shrink(2.0), &mut out));
+    out
+}
+
+/// A pipeline's tile, a top-level run's or one nested under the agent that started it, is
+/// drawn moving while its run works (its glyph differs from moment to moment), and still
+/// otherwise.
+#[test]
+fn a_running_pipelines_tile_is_drawn_moving_top_level_or_nested() {
+    let m = Metrics::WIDE;
+    for (kind, size) in [(RowKind::Pipeline, m.avatar), (RowKind::Sub, m.sub_avatar)] {
+        let mut r = bare(pipeline(1, Status::Working), kind, Badge::Working);
+        let mut at = placed(&m, 500.0, m.agent_h);
+        at.avatar = Rect::from_min_size(at.avatar.min, Vec2::splat(size));
+        let (a, b) = (tile_shapes(&r, &at, &m, 0.3), tile_shapes(&r, &at, &m, 1.1));
+        assert!(!a.is_empty());
+        assert_ne!(a, b, "{kind:?}: a working run's tile moves");
+        r.badge = Badge::Done;
+        assert_eq!(tile_shapes(&r, &at, &m, 0.3), tile_shapes(&r, &at, &m, 1.1), "{kind:?}: a finished run's is still");
     }
 }

@@ -16,7 +16,7 @@ use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, Kind, PIPELINE_PROCESS, i
 const GIT_LOGO: char = '\u{e702}';
 
 /// Base color for a process' tile.
-fn tile_color(process: &str) -> Color32 {
+pub fn tile_color(process: &str) -> Color32 {
     match process {
         "node" | "nodejs" | "npm" | "npx" | "pnpm" | "yarn" => Color32::from_rgb(0x3c, 0x87, 0x3a),
         "deno" => Color32::from_rgb(0x30, 0x30, 0x34),

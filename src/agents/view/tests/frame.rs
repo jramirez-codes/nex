@@ -903,3 +903,97 @@ fn the_glass_opens_and_closes_with_its_card() {
         assert!(heights.windows(2).any(|w| w[0] != w[1]), "it moved: {heights:?}");
     }
 }
+
+/// The tile of a run nested under the agent that started it moves while a stage works,
+/// drawn by the whole pane (its badge from the run, its phase from the clock).
+#[test]
+fn a_nested_runs_tile_moves_in_the_pane_while_its_stage_works() {
+    let ctx = context(true);
+    let mut run = pipeline(2, Status::Idle);
+    run.team.parent = Some(key(1));
+    let mut stage = with_status(agent(5, None), Status::Working);
+    stage.team.parent = Some(key(2));
+    let list = Agents::new(vec![agent(1, None), run, stage]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.toggle_team(key(1));
+    settle(&ctx, &mut pane, &list, &mut time);
+    let tile = |pane: &AgentsPane| {
+        let l = laid(pane);
+        let at = l.rows.find(key(2)).and_then(|i| l.layout.rows.iter().find(|p| p.row == i)).expect("the run is shown");
+        at.avatar.translate(row_rect(pane, 2).min - at.rect.min).shrink(2.0)
+    };
+    let drawn = |shapes: &[egui::epaint::ClippedShape], inside: Rect| {
+        fn walk(s: &egui::Shape, inside: Rect, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, inside, out)),
+                egui::Shape::Circle(c) if inside.contains(c.center) => out.push(format!("{c:?}")),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|s| walk(&s.shape, inside, &mut out));
+        out
+    };
+    let a = drawn(&frame_wide(&ctx, &mut pane, &list, &mut time, 600.0), tile(&pane));
+    time += 0.7;
+    let b = drawn(&frame_wide(&ctx, &mut pane, &list, &mut time, 600.0), tile(&pane));
+    assert!(!a.is_empty());
+    assert_ne!(a, b, "it moves");
+}
+
+/// Each section header draws its glyph, in its status's color, left of its title and level
+/// with it: Pipelines, Needs you, Working, Done, Idle.
+#[test]
+fn each_section_header_draws_its_icon() {
+    use crate::agents::view::paint::section_glyph;
+    use crate::agents::view::rows::Section;
+    let ctx = context(false);
+    let list = Agents::new(vec![
+        pipeline(20, Status::Working),
+        with_status(agent(11, None), Status::NeedsYou),
+        with_status(agent(12, None), Status::Working),
+        with_status(agent(13, None), Status::Done),
+        agent(14, None),
+    ]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+    let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+    let mut texts: Vec<(String, Color32, Rect)> = Vec::new();
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, Color32, Rect)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.fallback_color, t.visual_bounding_rect())),
+            _ => {}
+        }
+    }
+    shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
+    for section in [
+        Section::Pipelines,
+        Section::Status(Status::NeedsYou),
+        Section::Status(Status::Working),
+        Section::Status(Status::Done),
+        Section::Status(Status::Idle),
+    ] {
+        let (glyph, color) = section_glyph(section);
+        let icon = texts.iter().find(|(t, _, _)| *t == glyph.char().to_string()).unwrap_or_else(|| panic!("{section:?}: no icon"));
+        assert_eq!(icon.1, color, "{section:?}: in its color");
+        let title = texts.iter().find(|(t, _, _)| t == section.title()).expect("its title");
+        assert!(
+            icon.2.right() <= title.2.left() && (icon.2.center().y - title.2.center().y).abs() < 3.0,
+            "{section:?}: left of its title, level with it: {:?} {:?}",
+            icon.2,
+            title.2
+        );
+    }
+    let glyphs: Vec<char> = [
+        Section::Pipelines,
+        Section::Status(Status::NeedsYou),
+        Section::Status(Status::Working),
+        Section::Status(Status::Done),
+        Section::Status(Status::Idle),
+    ]
+    .iter()
+    .map(|s| section_glyph(*s).0.char())
+    .collect();
+    assert_eq!(glyphs.iter().collect::<HashSet<_>>().len(), 5, "each its own");
+}

@@ -47,6 +47,34 @@ fn codicon(p: &Painter, r: Rect, c: Color32, ch: char) {
     paint_glyph_ink(p, icons_family(), r.center(), codicon_side(r), ch, c);
 }
 
+/// The Agents pane's section glyphs (codicons): a branch merging for Pipelines, a bell for
+/// Needs you, a bolt for Working, a check for Done, a pause for Idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionGlyph {
+    Pipelines,
+    NeedsYou,
+    Working,
+    Done,
+    Idle,
+}
+
+impl SectionGlyph {
+    pub fn char(self) -> char {
+        match self {
+            SectionGlyph::Pipelines => '\u{eafe}', // git-merge
+            SectionGlyph::NeedsYou => '\u{eaa2}',  // bell
+            SectionGlyph::Working => '\u{ea86}',   // symbol-event (a bolt)
+            SectionGlyph::Done => '\u{eab2}',      // check
+            SectionGlyph::Idle => '\u{ead1}',      // debug-pause
+        }
+    }
+}
+
+/// Section glyph `g` in icon rect `r`, drawn as the other codicons are.
+pub fn icon_section(p: &Painter, r: Rect, c: Color32, g: SectionGlyph) {
+    codicon(p, r, c, g.char());
+}
+
 pub fn icon_close(p: &Painter, r: Rect, c: Color32) {
     codicon(p, r, c, COD_CLOSE);
 }
