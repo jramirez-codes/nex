@@ -1004,3 +1004,65 @@ fn each_section_header_draws_its_icon() {
     .collect();
     assert_eq!(glyphs.iter().collect::<HashSet<_>>().len(), 5, "each its own");
 }
+
+/// A helper `nex-host spawn` started from an agent on an ssh host is drawn in its parent's
+/// card, under it, with the connector between them, whatever their statuses (Done and Idle
+/// too).
+#[test]
+fn a_remote_agents_nex_host_child_is_drawn_under_it_on_a_connector() {
+    use crate::agents::model::remote_key;
+    let remote = |session: &str, status: Status| {
+        let mut a = with_status(agent(1, None), status);
+        a.pane = remote_key("devbox", session);
+        a.source = Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: session.into(),
+            pane: None,
+            asleep: false,
+        };
+        a
+    };
+    let (parent_key, child_key) = (remote_key("devbox", "a1b2c3d4"), remote_key("devbox", "e5f6a7b8"));
+    for (parent_status, child_status) in
+        [(Status::Idle, Status::Working), (Status::Done, Status::Idle), (Status::Idle, Status::Done), (Status::Idle, Status::Idle)]
+    {
+        let parent = remote("a1b2c3d4", parent_status);
+        let mut child = remote("e5f6a7b8", child_status);
+        child.team.parent = Some(parent_key);
+        child.team.role = Some("demo-helper".into());
+        let list = Agents::new(vec![parent, child]);
+        let ctx = context(false);
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+        pane.toggle_team(parent_key);
+        frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+        let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 600.0);
+        let l = laid(&pane);
+        let row = |k| l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == k).unwrap_or_else(|| panic!("{k:?} shown"));
+        let (top, under) = (row(parent_key), row(child_key));
+        assert_eq!(l.rows.rows[under.row].parent, Some(top.row), "{parent_status:?}/{child_status:?}: in its card, under it");
+        assert!(under.rect.top() >= top.rect.bottom() && under.level == 1);
+        // Its connector: an arm to it, and the line from its parent down to it.
+        let arm = l.layout.slots.iter().find(|(r, _)| r.width() > 0.0 && r.top() == under.rect.top()).expect("an arm to it").0;
+        assert_eq!(arm.center().y, under.avatar.center().y);
+        assert!(l.layout.slots.iter().any(|(r, _)| r.width() <= 0.0 && r.top() < under.rect.top()), "the line down to it");
+        // And they're drawn: line segments left of its avatar, at its arm.
+        let on_screen =
+            pane.targets.iter().find(|(t, _)| *t == Target::Row(child_key)).expect("a stop").1.translate(Vec2::new(0.0, 6.0 - pane.scroll.pos));
+        let off = on_screen.min - under.rect.min;
+        let arm = arm.translate(off);
+        let mut drawn = 0;
+        fn walk(s: &egui::Shape, arm: Rect, n: &mut usize) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, arm, n)),
+                egui::Shape::LineSegment { points, .. } if points.iter().any(|p| arm.expand(2.0).contains(*p)) => *n += 1,
+                egui::Shape::Path(p) if p.points.iter().any(|q| arm.expand(2.0).contains(*q)) => *n += 1,
+                egui::Shape::Rect(r) if r.fill == crate::ui::theme::white_alpha(46) && r.rect.intersects(arm.expand(2.0)) => *n += 1,
+                _ => {}
+            }
+        }
+        shapes.iter().for_each(|s| walk(&s.shape, arm, &mut drawn));
+        assert!(drawn > 0, "{parent_status:?}/{child_status:?}: the connector is drawn at {arm:?}");
+    }
+}

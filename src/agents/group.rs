@@ -218,13 +218,10 @@ impl Group {
         self.members.iter().filter(|m| m.depth == 1)
     }
 
-    /// Each member's place in the open card's tree, in `members`' order. A sub-agent hangs
-    /// off the agent running it by a connector, a step further in, and so does everything
-    /// under a pipeline at any depth: its stages, the helpers a stage started (`nex-host
-    /// spawn` or a sub-agent), theirs, and a pipeline a stage ran. A pipeline an agent ran
-    /// sits at its agent's level, with no connector (only what's under it hangs off it), and
-    /// so does a plain helper with no pipeline above it: at the lead's level, or a step in
-    /// under a helper.
+    /// Each member's place in the open card's tree, in `members`' order. Every member hangs
+    /// off the agent that started it by a connector, a step further in: a sub-agent, a helper
+    /// `nex-host spawn` started (on this machine or an ssh host, whatever its status), a
+    /// pipeline an agent ran, its stages, and what they started, at any depth.
     pub fn branches(&self) -> Vec<Branch> {
         let mut out: Vec<Branch> = Vec::with_capacity(self.members.len());
         // The members above the current one, by depth.
@@ -232,16 +229,8 @@ impl Group {
         for (i, m) in self.members.iter().enumerate() {
             path.truncate(m.depth.saturating_sub(1));
             let parent = path.last().copied().filter(|_| path.len() + 1 == m.depth);
-            let is_pipe = |a: &Agent| a.kind == AgentKind::Pipeline;
-            // Anywhere under a pipeline (its stages, what they started, and so on down).
-            let piped = self.is_pipeline() || path.iter().any(|&j| is_pipe(&self.members[j].agent));
-            let linked = m.agent.team.sub || piped;
-            let level = match (parent.map(|j| out[j].level), linked, is_pipe(&m.agent)) {
-                (above, true, _) => above.map_or(1, |l| l + 1),
-                (above, false, true) => above.unwrap_or(0),
-                (above, false, false) => above.map_or(0, |l| l + 1),
-            };
-            out.push(Branch { parent, level, linked, last: true });
+            let level = parent.map_or(1, |j| out[j].level + 1);
+            out.push(Branch { parent, level, linked: true, last: true });
             path.push(i);
         }
         // A connector ends (`└`) at the last one hanging off the same parent.
@@ -631,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pipeline_an_agent_ran_sits_at_its_level_and_one_a_stage_ran_hangs_off_it() {
+    fn a_pipeline_an_agent_ran_and_one_a_stage_ran_hang_off_them() {
         // A lead with a plain helper, a sub-agent, and a pipeline whose build stage runs a
         // pipeline of its own (with a stage that spawned a helper) and a sub-agent.
         let agents = vec![
@@ -649,12 +638,22 @@ mod tests {
         ];
         let g = groups(&agents);
         assert_eq!(g.len(), 1);
-        // (The pipeline is at work, so it comes before the idle helper.) The lead's pipeline
-        // is flush with no connector, its stages one step in; the pipeline its stage ran hangs
-        // off that stage, and so does the helper its stage spawned; plain helpers outside a
-        // pipeline have none; sub-agents hang off their agent.
-        let rows =
-            [(3, "·"), (4, "  ├"), (5, "    ├"), (6, "      ├"), (7, "        └"), (8, "      └"), (9, "    └"), (10, "  └"), (2, "·"), (11, "  └")];
+        // (The pipeline is at work, so it comes before the idle helper.) Everything hangs off
+        // what started it by a connector: the lead's pipeline, its stages under it, the
+        // pipeline a stage ran and the helper its stage spawned, the lead's plain helper and
+        // its sub-agent.
+        let rows = [
+            (3, "  ├"),
+            (4, "    ├"),
+            (5, "      ├"),
+            (6, "        ├"),
+            (7, "          └"),
+            (8, "        └"),
+            (9, "      └"),
+            (10, "    └"),
+            (2, "  ├"),
+            (11, "  └"),
+        ];
         assert_eq!(tree(&g[0]), want(&rows));
     }
 
@@ -675,18 +674,19 @@ mod tests {
             stage(9, 2, 80),
         ];
         let g = groups(&agents);
-        let rows = [(2, "·"), (3, "  ├"), (4, "  ├"), (5, "    ├"), (7, "      └"), (8, "        └"), (6, "    └"), (9, "  └")];
+        let rows = [(2, "  └"), (3, "    ├"), (4, "    ├"), (5, "      ├"), (7, "        └"), (8, "          └"), (6, "      └"), (9, "    └")];
         assert_eq!(tree(&g[0]), want(&rows));
         let b = g[0].branches();
         let at = |pane| g[0].members.iter().position(|m| m.agent.pane == key(pane)).unwrap();
         assert_eq!((b[at(5)].parent, b[at(6)].parent, b[at(8)].parent), (Some(at(4)), Some(at(4)), Some(at(7))));
-        // The same on the pipeline's own card.
+        // The same on the pipeline's own card, a step out.
         let g = groups(&agents[1..]);
-        assert_eq!(tree(&g[0]), want(&rows[1..]));
+        let own: Vec<(u64, &str)> = rows[1..].iter().map(|(k, t)| (*k, &t[2..])).collect();
+        assert_eq!(tree(&g[0]), want(&own));
     }
 
     #[test]
-    fn plain_helpers_have_no_connector_and_go_a_step_in_under_a_helper() {
+    fn nex_host_helpers_hang_off_what_started_them_by_a_connector() {
         let agents = vec![
             agent(1, Status::Idle, None, 0),
             agent(2, Status::Idle, Some(1), 10),
@@ -696,10 +696,10 @@ mod tests {
             sub(6, Status::Idle, 2, 50),
         ];
         let g = groups(&agents);
-        assert_eq!(tree(&g[0]), want(&[(2, "·"), (3, "  ·"), (4, "    ·"), (5, "    ·"), (6, "  └")]));
-        // A pipeline a helper ran sits at the helper's level.
+        assert_eq!(tree(&g[0]), want(&[(2, "  └"), (3, "    ├"), (4, "      ├"), (5, "      └"), (6, "    └")]));
+        // A pipeline a helper ran hangs off the helper.
         let g = groups(&[agent(1, Status::Idle, None, 0), agent(2, Status::Idle, Some(1), 10), pipe(3, Some(2), 20), stage(4, 3, 30)]);
-        assert_eq!(tree(&g[0]), want(&[(2, "·"), (3, "·"), (4, "  └")]));
+        assert_eq!(tree(&g[0]), want(&[(2, "  └"), (3, "    └"), (4, "      └")]));
         // On its own, a single agent's card has no tree.
         assert!(groups(&agents[..1])[0].branches().is_empty());
     }

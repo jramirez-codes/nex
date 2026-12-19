@@ -687,3 +687,36 @@ fn a_host_that_stops_answering_shows_in_the_frame_its_watch_wakes() {
     let notes: Vec<_> = h.app.ssh.agent_notes.iter().map(|n| (n.title.as_str(), n.detail.as_str())).collect();
     assert_eq!(notes, vec![("Not connected", "nex-test.invalid \u{00b7} trying again \u{00b7} the host stopped answering")]);
 }
+
+/// A helper `nex-host spawn` started from an agent on an ssh host, as the host lists it (its
+/// parent's id from the host's tree): its parent is that agent, whatever either is doing
+/// (asleep too), so the pane draws it in its parent's card on a connector
+/// (`a_remote_agents_nex_host_child_is_drawn_under_it_on_a_connector`).
+#[test]
+fn a_nex_host_child_of_an_agent_on_an_ssh_host_has_it_as_its_parent() {
+    use crate::remote::host::{Snapshot, State};
+    const PARENT: &str = "a1b2c3d4";
+    const CHILD: &str = "e5f6a7b8";
+    let session = |id: &str, parent: Option<&str>, status: &str| -> nex_host::proto::Session {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "claude", "name": format!("agent {id}"), "cwd": "/", "argv": ["claude"], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": status, "parent": parent, "role": parent.map(|_| "demo-helper")
+        }))
+        .unwrap()
+    };
+    for (parent_status, child_status) in [("idle", "working"), ("working", "idle"), ("sleeping", "sleeping"), ("idle", "needs_you")] {
+        let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+        h.frames(1);
+        h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+        let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
+        let sessions = vec![session(PARENT, None, parent_status), session(CHILD, Some(PARENT), child_status)];
+        let _wake = h.app.ssh.remote_hosts.watch_fake(target, Snapshot { state: State::Live, sessions, ..Default::default() });
+        h.app.track_agents();
+        let agents = h.app.agents.tracker.agents();
+        let (parent, child) = (remote_key("nex-test.invalid", PARENT), remote_key("nex-test.invalid", CHILD));
+        let a = agents.iter().find(|a| a.pane == child).unwrap_or_else(|| panic!("{child_status}: the child is listed"));
+        assert_eq!(a.team.parent, Some(parent), "{parent_status}/{child_status}: its parent, from the host's tree");
+        assert_eq!(a.team.role.as_deref(), Some("demo-helper"));
+        assert!(agents.iter().any(|a| a.pane == parent && a.team.parent.is_none()), "its parent is listed, at the top");
+    }
+}
