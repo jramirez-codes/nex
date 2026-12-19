@@ -109,6 +109,11 @@ impl App {
     /// (in a local pane) or that is plausibly there (in a remote one, which can't be asked
     /// from here; the Files pane shows if it is missing).
     fn openable(&mut self, id: PaneId, text: &str) -> Option<OpenTarget> {
+        // A long press selects a word, which stops at `:`: the link under the selection's
+        // start is the whole address.
+        if let Some(url) = self.link_under_selection(id) {
+            return Some(OpenTarget::Url(url));
+        }
         match open_target(text)? {
             url @ OpenTarget::Url(_) => Some(url),
             OpenTarget::Path(path) => {
@@ -123,11 +128,25 @@ impl App {
         }
     }
 
+    /// The `http(s)` link the one-line selection in pane `id` starts in, if any.
+    fn link_under_selection(&mut self, id: PaneId) -> Option<String> {
+        let t = self.panes.terminal(id)?;
+        let term = t.term.lock();
+        let range = term.selection.as_ref()?.to_range(&term)?;
+        if range.start.line != range.end.line {
+            return None;
+        }
+        let uri = self.input.links.link_at(&term, range.start)?.uri;
+        let lower = uri.to_ascii_lowercase();
+        (lower.starts_with("http://") || lower.starts_with("https://")).then_some(uri)
+    }
+
     /// The buttons for pane `id`'s selection now, and what Open would open.
     fn menu_for(&mut self, id: PaneId) -> (Vec<MenuItem>, Option<OpenTarget>) {
         let selected = self.panes.terminal(id).and_then(|t| t.selection_text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let open = selected.as_deref().and_then(|s| self.openable(id, s));
-        let items = menu_items(selected.as_deref(), crate::platform::clipboard_text().is_some(), open.is_some());
+        let items =
+            menu_items(selected.as_deref(), crate::platform::clipboard_text().is_some() || crate::platform::clipboard_has_image(), open.is_some());
         (items, open)
     }
 
