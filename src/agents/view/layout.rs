@@ -4,8 +4,10 @@
 //!
 //! A section is a header, then its teams' cards, [`CARD_GAP`] apart: each team's top row,
 //! and its members after it, inside the card, while the team is open. Cards sit `side` in
-//! from the body's edges and the list starts [`TOP_PAD`] down, so a card's border (and the
-//! glow round one on screen) is never cut by the pane's edge; an avatar sits
+//! from the body's edges and the list starts at the body's top: the first header's room above
+//! its title is the same gap as above any other section's, and its height keeps the first
+//! card's border (stroked inside it, and the glow round one on screen) clear of the pane's
+//! edge; an avatar sits
 //! `pad + level × step` in, so a member's connector has room for its arm.
 //!
 //! Coordinates are the list's content coordinates: x from 0 at the body's left edge, y from
@@ -20,10 +22,6 @@ use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 
 /// Narrower than this, the list is the phone's: bigger type, tighter levels.
 pub(super) const NARROW_W: f32 = 520.0;
-
-/// From the body's top to the first section's header: room for the first card's border and
-/// glow, which the scroll area's edge would otherwise cut.
-pub(super) const TOP_PAD: f32 = 6.0;
 
 /// Between two cards.
 pub(super) const CARD_GAP: f32 = 10.0;
@@ -208,7 +206,7 @@ pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layou
 pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, long: &HashSet<AgentKey>) -> Layout {
     let m = Metrics::for_width(width);
     let row_w = width - 2.0 * m.side;
-    let mut y = TOP_PAD;
+    let mut y = 0.0;
     let mut headers = Vec::with_capacity(rows.sections.len());
     let mut cards = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();

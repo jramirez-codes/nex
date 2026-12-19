@@ -23,10 +23,11 @@ fn laid(pane: &AgentsPane) -> Arc<LaidOut> {
     Arc::clone(pane.view.laid.as_ref().expect("painted"))
 }
 
-/// Where the row of `k` is on screen (the body starts 6 down, and its content below the notices).
+/// Where the row of `k` is on screen (the body starts at the pane's top, and its content below
+/// the notices).
 pub(super) fn row_rect(pane: &AgentsPane, k: u64) -> Rect {
     let r = pane.targets.iter().find(|(t, _)| *t == Target::Row(key(k))).expect("a stop").1;
-    r.translate(Vec2::new(0.0, 6.0 + pane.view.inset - pane.scroll.pos))
+    r.translate(Vec2::new(0.0, pane.view.inset - pane.scroll.pos))
 }
 
 /// A point on the row of `k` clear of its chevron and links.
@@ -478,8 +479,7 @@ fn space_on_a_sub_agents_row_jumps_to_its_tab_and_leaves_the_team_open() {
     assert!(pane.expanded.contains(&key(1)));
     // Clicking its row asks for it too.
     pane.requests.clear();
-    let at =
-        pane.targets.iter().find(|(t, _)| *t == Target::Row(second)).unwrap().1.translate(Vec2::new(0.0, 6.0)).left_top() + Vec2::new(120.0, 15.0);
+    let at = pane.targets.iter().find(|(t, _)| *t == Target::Row(second)).unwrap().1.left_top() + Vec2::new(120.0, 15.0);
     click(&ctx, &mut pane, &agents, &mut time, at);
     assert_eq!(pane.requests, vec![Request::Focus(second)]);
 }
@@ -854,6 +854,70 @@ fn a_cards_border_is_never_cut_by_the_lists_edge() {
     }
 }
 
+/// The top of each section header's title as drawn, top to bottom (its glyph is level with
+/// it, but each glyph's bounds differ).
+fn header_ink_tops(shapes: &[egui::epaint::ClippedShape], pane: &AgentsPane) -> Vec<f32> {
+    let l = laid(pane);
+    let texts = texts_at(shapes);
+    l.layout
+        .headers
+        .iter()
+        .map(|(section, _)| texts.iter().filter(|(t, _)| t == section.title()).map(|(_, r)| r.top()).fold(f32::INFINITY, f32::min))
+        .collect()
+}
+
+/// With no notices, the first section header sits right under the pane's bar: its ink as far
+/// below the body's top as a later header's is below the card above it (the gap between
+/// sections), at every pane width and on a phone. Before, two 6 pt pads came on top of it.
+#[test]
+fn the_first_section_header_sits_a_section_gap_below_the_top() {
+    let ctx = context(false);
+    let list = Agents::new(vec![with_status(agent(1, None), Status::NeedsYou), agent(2, None), agent(3, None)]);
+    for width in [200.0, 320.0, 390.0, 519.0, 600.0, 800.0, 1200.0] {
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let inks = header_ink_tops(&shapes, &pane);
+        assert_eq!(inks.len(), 2, "{width}: two sections");
+        // With no notices and at scroll 0, content coordinates are the screen's.
+        assert_eq!((pane.view.inset, pane.scroll.pos), (0.0, 0.0));
+        let l = laid(&pane);
+        let above = l.layout.cards.iter().map(|(_, c)| c.bottom()).filter(|b| *b <= inks[1]).fold(f32::NEG_INFINITY, f32::max);
+        let section_gap = inks[1] - above;
+        assert!(section_gap > 4.0 && section_gap < 20.0, "{width}: a small gap between sections: {section_gap}");
+        // The body's top is the pane's (the screen's) top here.
+        let top_gap = inks[0];
+        assert!(top_gap <= section_gap + 0.5 && top_gap >= section_gap - 1.0, "{width}: {top_gap} below the top, {section_gap} between sections");
+    }
+}
+
+/// With a notice showing, the first section header and the first card at scroll 0 sit fully
+/// below it, at every width; once it's dismissed and gone, the list is back at the top.
+#[test]
+fn the_list_starts_below_a_notice_at_every_width() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None), agent(2, None)]);
+    let notes = [note("devbox", "Not connected", "devbox \u{00b7} trying again in a while, it has been down for some time")];
+    for width in [200.0, 360.0, 800.0, 1200.0] {
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let bare = header_ink_tops(&frame_wide(&ctx, &mut pane, &list, &mut time, width), &pane)[0];
+        frame_wide_with(&ctx, &mut pane, &list, &mut time, width, &notes);
+        let shapes = frame_wide_with(&ctx, &mut pane, &list, &mut time, width, &notes);
+        let notice = pane.view.drawn_notes[0].1;
+        let first = card_rects(&shapes)
+            .into_iter()
+            .filter(|c| c.top() > notice.top())
+            .fold(None, |a: Option<Rect>, c| Some(a.map_or(c, |a| if c.top() < a.top() { c } else { a })));
+        let first = first.expect("a card");
+        assert!(first.top() >= notice.bottom(), "{width}: {first:?} under {notice:?}");
+        assert!(row_rect(&pane, 1).top() >= notice.bottom() || row_rect(&pane, 2).top() >= notice.bottom());
+        let ink = header_ink_tops(&shapes, &pane)[0];
+        assert!(ink >= notice.bottom(), "{width}: the header's {ink} under {notice:?}");
+        assert!(ink - notice.bottom() <= bare + 0.5, "{width}: no more room under the notice than at the top");
+    }
+}
+
 /// Every shape drawn once the pane has settled with `viewing` on screen (`focused` or not).
 fn viewing_shapes(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, viewing: &Viewing, focused: bool) -> Vec<egui::Shape> {
     let theme = Theme::from_config(&crate::config::Config::default());
@@ -1076,7 +1140,7 @@ fn the_glass_follows_the_selection() {
     pane.selected = Some(key(3));
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     let heading = pane.glass_heading().expect("glass");
-    assert!((heading.top() - (last.top() - 6.0 + pane.scroll.pos)).abs() < 0.5, "heading for card 3: {heading:?} vs {last:?}");
+    assert!((heading.top() - (last.top() + pane.scroll.pos)).abs() < 0.5, "heading for card 3: {heading:?} vs {last:?}");
     assert!(fills.len() == 1 && close(fills[0], first), "it sets off from card 1: {fills:?}");
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     assert!(fills.len() == 1 && fills[0].top() > first.top() && fills[0].top() < last.top(), "gliding: {fills:?}");
