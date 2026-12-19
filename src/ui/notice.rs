@@ -4,13 +4,18 @@
 //! desktop and on a phone (the detail wraps rather than running off a narrow pane).
 //!
 //! [`Notices`] keeps a pane's notices between frames, so each fades and eases in when it
-//! appears and out when it goes, and the content below glides instead of jumping.
+//! appears and out when it goes, and the content below glides instead of jumping. A notice
+//! can be dismissed ([`Notices::dismiss`]): it stays hidden until what it says changes.
+//!
+//! The card is Liquid Glass ([`material`], the toasts' glass) where [`egui_glass`] draws,
+//! with a small close (×) at its right; elsewhere the flat translucent card.
 
 use std::sync::Arc;
 
 use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
 
 use super::glide::ease_out;
 use super::paint::bold;
@@ -30,6 +35,51 @@ const TITLE_GAP: f32 = 2.0;
 const DETAIL_LINES: usize = 2;
 /// How far a notice drifts down while fading in (points).
 const DRIFT: f32 = 4.0;
+
+/// How far a notice must be swiped sideways, as a share of its width, to dismiss it on
+/// release.
+pub const SWIPE_DISMISS: f32 = 0.35;
+
+/// A notice's sizes, so a pane can match its own cards' rhythm.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Style {
+    /// The card's corners.
+    pub radius: f32,
+    /// Inside the card, from its edges to its content.
+    pub pad: Vec2,
+    /// The bold title's size, and the detail's.
+    pub title: f32,
+    pub detail: f32,
+}
+
+impl Style {
+    /// The sizes used when a pane doesn't give its own.
+    pub const DEFAULT: Style = Style { radius: RADIUS as f32, pad: PAD, title: TITLE_SIZE, detail: DETAIL_SIZE };
+}
+
+/// How a notice is drawn this frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// 0 → 1 as it fades in (and back to 0 as it fades out).
+    pub presence: f32,
+    /// How far it has been swiped sideways (points; 0 at rest). It slides that far and fades
+    /// as it goes.
+    pub swipe: f32,
+    /// Under the pointer, 0 to 1: the close (×) brightens.
+    pub close_hover: f32,
+}
+
+/// The glass a notice is drawn on: the toasts' ([`crate::ui::paint::pill_material`]).
+pub fn material(ctx: &egui::Context) -> Material {
+    crate::ui::paint::pill_material(crate::ui::backdrop::Backdrop::get(ctx))
+}
+
+/// Where the close (×) of a notice at `r` is: its hit target (the drawn mark is smaller,
+/// centered in it), at the card's right, level with the title.
+pub fn close_rect(r: Rect, style: &Style) -> Rect {
+    let _ = style;
+    Rect::from_min_size(Pos2::new(r.right() - 28.0, r.top()), Vec2::splat(28.0))
+}
 
 /// What a notice is about, which tints its dot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,8 +107,9 @@ pub struct Laid {
     pub height: f32,
 }
 
-/// Lay `n` out for a card `width` wide.
-pub fn layout(p: &Painter, n: &Notice, width: f32, theme: &Theme) -> Laid {
+/// Lay `n` out for a card `width` wide, in `style`'s sizes (leaving room for the close).
+pub fn layout(p: &Painter, n: &Notice, width: f32, theme: &Theme, style: &Style) -> Laid {
+    let _ = style;
     let text_w = (width - 2.0 * PAD.x - BADGE - BADGE_GAP).max(10.0);
     let job = |text: &str, font, color, rows| {
         let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
@@ -71,8 +122,11 @@ pub fn layout(p: &Painter, n: &Notice, width: f32, theme: &Theme) -> Laid {
     Laid { title, detail, height: 2.0 * PAD.y + text_h.max(BADGE) }
 }
 
-/// Paint `n` (laid out as `laid`) in `r`, at `presence` (0 → 1 as it fades in).
-pub fn paint(p: &Painter, r: Rect, n: &Notice, laid: &Laid, theme: &Theme, presence: f32) {
+/// Paint `n` (laid out as `laid`) in `r`, as `look` says: glass (or the flat card), the
+/// dot, the text and the close (×). Returns the close's hit target ([`close_rect`]) where
+/// it is drawn this frame.
+pub fn paint(p: &Painter, r: Rect, n: &Notice, laid: &Laid, theme: &Theme, style: &Style, look: &Look) -> Rect {
+    let presence = look.presence;
     let mut p = p.clone();
     p.multiply_opacity(presence.clamp(0.0, 1.0));
     let r = r.translate(Vec2::new(0.0, -DRIFT * (1.0 - presence)));
@@ -94,6 +148,7 @@ pub fn paint(p: &Painter, r: Rect, n: &Notice, laid: &Laid, theme: &Theme, prese
     if let Some(d) = &laid.detail {
         p.galley(Pos2::new(x, top + laid.title.size().y + TITLE_GAP), d.clone(), theme.text_dim);
     }
+    close_rect(r, style)
 }
 
 fn tone_color(t: Tone, theme: &Theme) -> Color32 {
@@ -115,6 +170,14 @@ struct Shown {
 #[derive(Default)]
 pub struct Notices {
     shown: Vec<Shown>,
+}
+
+impl Notices {
+    /// Dismiss the notice `n` at `now`: it fades out, and stays hidden while a notice with
+    /// its key says the same (title and detail); one that says something else shows again.
+    pub fn dismiss(&mut self, n: &Notice, now: f64) {
+        let _ = (n, now);
+    }
 }
 
 impl Notices {

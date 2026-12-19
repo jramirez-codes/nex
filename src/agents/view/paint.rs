@@ -711,9 +711,10 @@ pub(super) fn host_notes(f: &Frame, p: &Painter, area: Rect, notices: &[(&Notice
     let width = (area.width() - 2.0 * SIDE).max(0.0);
     let mut y = area.top() + 6.0;
     for &(n, presence) in notices {
-        let laid = notice::layout(p, n, width, f.theme);
+        let style = notice::Style::DEFAULT;
+        let laid = notice::layout(p, n, width, f.theme, &style);
         let r = Rect::from_min_size(Pos2::new(area.left() + SIDE, y), Vec2::new(width, laid.height));
-        notice::paint(p, r, n, &laid, f.theme, presence);
+        notice::paint(p, r, n, &laid, f.theme, &style, &notice::Look { presence, swipe: 0.0, close_hover: 0.0 });
         y += (laid.height + GAP) * presence;
     }
     if notices.iter().any(|&(_, presence)| presence < 1.0) {
