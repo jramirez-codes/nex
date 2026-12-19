@@ -1,5 +1,5 @@
-//! The floating edit menu over a terminal selection: a finger that selects gets it, a mouse
-//! doesn't; Copy puts the selection on the clipboard and closes it; Open is offered for a
+//! The floating edit menu over a terminal selection: a finger's or a mouse's selection gets
+//! it (a right click on one too), unless `selection-menu = false`; Copy puts the selection on the clipboard and closes it; Open is offered for a
 //! URL only; it sits inside the pane, above the selection or below it at the top; and a tap
 //! elsewhere, typing or Escape closes it.
 
@@ -48,24 +48,97 @@ impl TestApp {
 }
 
 #[test]
-fn a_touch_selection_shows_the_menu_and_a_mouse_selection_doesnt() {
+fn a_touch_selection_shows_the_menu() {
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let (id, r) = s.terminal();
+    s.fill_with(id, "hello world from a terminal");
+    s.long_press(Pos2::new(r.left() + 20.0, r.center().y));
+    assert!(s.has_selection(id), "the long press didn't select");
+    let items = s.menu().expect("no menu after a touch selection");
+    assert_eq!(items.first(), Some(&MenuItem::Copy), "{items:?}");
+    assert!(items.len() <= crate::ui::edit_menu::MAX_ITEMS);
+}
+
+#[test]
+fn a_mouse_selection_shows_the_menu_too_and_a_plain_click_doesnt() {
     let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world from a terminal");
     let p = Pos2::new(r.left() + 20.0, r.center().y);
 
-    // A mouse drag selects, and nothing floats over it.
+    s.click(p);
+    s.frames(FADE_IN);
+    assert_eq!(s.menu(), None, "a plain click got the menu");
+
     s.drag(p, p + Vec2::new(120.0, 0.0), 6, 2);
     s.frames(FADE_IN);
     assert!(s.has_selection(id), "the drag didn't select");
-    assert_eq!(s.menu(), None, "a mouse selection got the menu");
+    assert_eq!(s.menu().as_ref().and_then(|m| m.first()), Some(&MenuItem::Copy), "no menu after a mouse drag");
+    let rect = s.menu_rect();
+    assert!(rect.height() < 40.0, "the mouse menu should be the smaller one: {rect:?}");
 
-    // A long press with a finger selects a word and gets the menu when it lifts.
+    // A click elsewhere closes it.
+    s.click(Pos2::new(r.right() - 40.0, r.bottom() - 40.0));
+    s.frames(FADE_IN);
+    assert_eq!(s.menu(), None, "a click elsewhere left the menu up");
+}
+
+#[test]
+fn a_double_click_word_shows_the_menu() {
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let (id, r) = s.terminal();
+    s.fill_with(id, "hello world from a terminal");
+    let p = Pos2::new(r.left() + 20.0, r.center().y);
+    s.click(p);
+    s.click(p);
+    s.frames(FADE_IN);
+    assert!(s.has_selection(id), "the double click didn't select");
+    assert!(s.menu().is_some(), "no menu after a double click");
+}
+
+#[test]
+fn a_right_click_on_a_selection_opens_the_menu() {
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let (id, r) = s.terminal();
+    s.fill_with(id, "hello world from a terminal");
+    let p = Pos2::new(r.left() + 20.0, r.center().y);
+    s.drag(p, p + Vec2::new(120.0, 0.0), 6, 2);
+    s.frames(FADE_IN);
+    let key = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    s.frame(vec![key(true), key(false)]);
+    s.frames(FADE_IN);
+    assert_eq!(s.menu(), None, "Escape left the menu up");
+
+    // Escape cleared that selection; select again, close the menu by typing, then right-click.
+    s.drag(p, p + Vec2::new(120.0, 0.0), 6, 2);
+    s.frames(FADE_IN);
+    s.app.close_edit_menu(false);
+    s.frames(FADE_IN);
+    assert!(s.has_selection(id) && s.menu().is_none());
+    let at = p + Vec2::new(40.0, 0.0);
+    s.frame(vec![Event::PointerMoved(at), right(at, true)]);
+    s.frame(vec![right(at, false)]);
+    s.frames(FADE_IN);
+    assert!(s.menu().is_some(), "a right click on the selection didn't open the menu");
+}
+
+fn right(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn selection_menu_off_shows_nothing_for_mouse_or_finger() {
+    let cfg = Config { selection_menu: false, ..Config::default() };
+    let mut s = TestApp::with_tabs(cfg, DESKTOP, 1);
+    let (id, r) = s.terminal();
+    s.fill_with(id, "hello world from a terminal");
+    let p = Pos2::new(r.left() + 20.0, r.center().y);
+    s.drag(p, p + Vec2::new(120.0, 0.0), 6, 2);
+    s.frames(FADE_IN);
+    assert!(s.has_selection(id));
+    assert_eq!(s.menu(), None, "selection-menu = false, but a mouse selection got the menu");
     s.long_press(p);
-    assert!(s.has_selection(id), "the long press didn't select");
-    let items = s.menu().expect("no menu after a touch selection");
-    assert_eq!(items.first(), Some(&MenuItem::Copy), "{items:?}");
-    assert!(items.len() <= crate::ui::edit_menu::MAX_ITEMS);
+    assert_eq!(s.menu(), None, "selection-menu = false, but a touch selection got the menu");
 }
 
 #[test]

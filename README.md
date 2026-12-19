@@ -614,6 +614,7 @@ cursor-style = block                         # block | bar | underline
 window-controls = false                      # hide the close / minimize / maximize buttons
 copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
+selection-menu = false                       # no edit menu over a terminal selection
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell
 animations = false                           # turn off pane and tab animations

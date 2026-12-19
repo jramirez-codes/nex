@@ -194,6 +194,9 @@ pub struct Config {
     pub copy_on_select: bool,
     /// Show a "Copied …" / "Pasted …" toast for terminal copy and paste.
     pub clipboard_toasts: bool,
+    /// The glass edit menu (Copy, Paste, Select All, Open, Search) over a terminal selection
+    /// when it ends, by mouse or finger (`app/input/edit_menu.rs`).
+    pub selection_menu: bool,
     /// Files dropped or pasted into a pane running `ssh` are copied to the remote host,
     /// and their remote paths typed (see `remote`).
     pub ssh_upload: bool,
@@ -275,6 +278,7 @@ impl Default for Config {
             cursor_blink: true,
             copy_on_select: false,
             clipboard_toasts: true,
+            selection_menu: true,
             ssh_upload: true,
             ssh_follow: true,
             ssh_agents: true,
@@ -410,6 +414,7 @@ impl Config {
                 }
             }
             "clipboard-toasts" => self.clipboard_toasts = boolean(value)?,
+            "selection-menu" => self.selection_menu = boolean(value)?,
             "ssh-upload" => self.ssh_upload = boolean(value)?,
             "ssh-follow" => self.ssh_follow = boolean(value)?,
             "ssh-agents" => self.ssh_agents = boolean(value)?,
@@ -592,6 +597,16 @@ mod tests {
         assert_eq!(cfg.ssh_agent_shim, AgentShim::Off);
         cfg.apply("ssh-mic", "true").unwrap();
         assert_eq!(cfg.ssh_mic, SshMic::Manual);
+    }
+
+    #[test]
+    fn selection_menu_is_on_by_default_and_a_boolean() {
+        let mut cfg = Config::default();
+        assert!(cfg.selection_menu);
+        cfg.apply("selection-menu", "false").unwrap();
+        assert!(!cfg.selection_menu);
+        assert!(cfg.apply("selection-menu", "maybe").is_err());
+        assert!(Config::parse("selection-menu = false\n", "config").warnings.is_empty());
     }
 
     #[test]
