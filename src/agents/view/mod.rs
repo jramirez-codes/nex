@@ -504,7 +504,7 @@ impl AgentsPane {
             let Some(top) = top.as_deref().filter(|_| r.intersects(body) && opacity > 0.0) else { continue };
             let (seen, primary, _) = Self::seen(f, key, top, None);
             let look = CardLook {
-                selected: self.highlighted() == Some(key) && self.link.is_none(),
+                selected: self.glass_key() == Some(key),
                 hover: card_hover(key, r),
                 flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
                 seen,
@@ -517,7 +517,7 @@ impl AgentsPane {
         // The selection's glass, over the cards and under what's on them, gliding to it.
         let target = self.glass_target(&motion, &cards, origin, now);
         if let Some(r) = self.glide_glass(target.map(|(r, radius)| (r.translate(-origin), radius)), now, f.animate) {
-            paint::selection_glass(&bp, r.0.translate(origin), r.1, f.focused);
+            paint::selection_glass(&bp, r.0.translate(origin), r.1);
         }
         // Each team's connectors move with its top row and fade with its members.
         for (_, item) in motion.connectors.iter() {
@@ -568,7 +568,7 @@ impl AgentsPane {
             let parent = row.parent.map(|i| &*item.data.rows.rows[i].agent);
             let (seen, primary, pinned) = Self::seen(f, key, &row.agent, parent);
             let look = RowLook {
-                selected: highlighted && self.link.is_none(),
+                selected: self.glass_key() == Some(key),
                 focused: f.focused,
                 hover: ui.ctx().animate_bool_with_time(f.id(("hover", key)), hovered, if f.animate { 0.12 } else { 0.0 }),
                 flash: self.view.flash.filter(|(k, _)| *k == key).map_or(0.0, |(_, since)| motion::flash(since, now)),
@@ -633,7 +633,7 @@ impl AgentsPane {
     /// down, else the selected one; over its whole card if it's a team's top row, else
     /// round the member's row. `None` with nothing selected, or while a link is.
     fn glass_target(&self, motion: &Motion, cards: &[(AgentKey, Rect, f32, Option<Arc<Agent>>)], origin: Vec2, now: f64) -> Option<(Rect, f32)> {
-        let key = self.view.pressed.or_else(|| self.highlighted().filter(|_| self.link.is_none()))?;
+        let key = self.glass_key()?;
         if let Some((_, r, ..)) = cards.iter().find(|c| c.0 == key) {
             return Some((*r, paint::CARD_RADIUS as f32));
         }
@@ -641,6 +641,12 @@ impl AgentsPane {
         let placed = item.data.placed();
         let r = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
         Some((paint::member_rect(r), paint::MEMBER_RADIUS as f32))
+    }
+
+    /// The row the selection's glass is on: the one held down, else the selected one (while
+    /// no link is).
+    fn glass_key(&self) -> Option<AgentKey> {
+        self.view.pressed.or_else(|| self.highlighted().filter(|_| self.link.is_none()))
     }
 
     /// The selection's glass heading for `target` (in the list, unscrolled): it glides there

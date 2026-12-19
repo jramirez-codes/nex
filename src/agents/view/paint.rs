@@ -54,8 +54,9 @@ pub(super) const CARD_RADIUS: u8 = 14;
 /// How a team's card is drawn this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct CardLook {
-    /// Its top row is the selected one: a brighter border (the selection's glass is drawn
-    /// over it apart, see [`selection_glass`]).
+    /// Its top row is the selected one (or held down): the selection's glass is drawn over
+    /// it apart (see [`selection_glass`]), and it's the only mark the card has; no accent
+    /// border, ring or glow under or round it, even while its agent is on screen.
     pub(super) selected: bool,
     /// Under the pointer, 0 to 1: a deeper shadow, a lighter fill and a brighter border.
     pub(super) hover: f32,
@@ -71,7 +72,9 @@ pub(super) struct CardLook {
 /// A team's card at `r`, as main's cards are: its glow while on screen in the focused pane,
 /// a soft shadow, a faint fill, a light edge along its top, its border.
 pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
-    glow(p, r, CARD_RADIUS, look.seen * look.primary);
+    if !look.selected {
+        glow(p, r, CARD_RADIUS, look.seen * look.primary);
+    }
     let hover = look.hover.min(1.0);
     let shadow = Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha((28.0 + 24.0 * hover) as u8) };
     p.add(shadow.as_shape(r, CARD_RADIUS));
@@ -86,34 +89,43 @@ pub(super) fn card(p: &Painter, r: Rect, look: &CardLook) {
     p.rect_stroke(r, CARD_RADIUS, Stroke::new(width, color), StrokeKind::Inside);
 }
 
-/// The border a card has: the viewing ring while its agent is on screen (the accent is only
-/// for that), a hairline otherwise, brighter selected or under the pointer.
+/// The border a card has: the viewing ring while its agent is on screen, a hairline
+/// otherwise, brighter under the pointer. Selected, only the hairline: the tinted glass over
+/// it is the selection's one mark, so no blue edge doubles it.
 pub(super) fn card_border(look: &CardLook) -> (Color32, f32) {
-    let base = if look.selected { (white_alpha(46), 1.0) } else { (Color32::lerp(white_alpha(14), white_alpha(30), look.hover.min(1.0)), 1.0) };
-    ring_over(base, look.seen, look.primary)
+    let base = (Color32::lerp(white_alpha(14), white_alpha(30), look.hover.min(1.0)), 1.0);
+    if look.selected { base } else { ring_over(base, look.seen, look.primary) }
 }
 
-/// The glass the selection is made of: clear and light, a bright rim and what's behind it
-/// bent at its edge, so it reads as a lens over the selected card, never as the accent ring
-/// that marks what's on screen.
+/// The glass the selection is made of: light glass tinted the accent, a bright rim and
+/// what's behind it bent at its edge. It's the selection's only mark.
 pub(super) fn selection_material() -> Material {
-    Material { body: 0.05, glow: 0.12, highlight: 0.22, highlight_height: 0.45, rim_far: 0.5, shadow: 0.10, ..Material::CLEAR }
+    Material {
+        tint: ACCENT.gamma_multiply(0.30),
+        body: 0.05,
+        glow: 0.12,
+        highlight: 0.22,
+        highlight_height: 0.45,
+        rim_far: 0.5,
+        shadow: 0.10,
+        ..Material::CLEAR
+    }
 }
 
-/// The selection at `r` (`radius` round): a piece of Liquid Glass over its card, the card's
-/// content painted on it after; where glass can't draw, the selection's fill, accent-tinted
-/// while the pane has `focused`.
-pub(super) fn selection_glass(p: &Painter, r: Rect, radius: f32, focused: bool) {
+/// The selection at `r` (`radius` round): a piece of accent-tinted Liquid Glass over its
+/// card, the card's content painted on it after; where glass can't draw, a translucent
+/// accent fill, with no border.
+pub(super) fn selection_glass(p: &Painter, r: Rect, radius: f32) {
     if egui_glass::is_active(p.ctx()) {
         egui_glass::paint(p, r, radius, &selection_material());
     } else {
-        p.rect_filled(r, radius, selection_fill(focused));
+        p.rect_filled(r, radius, selection_fill());
     }
 }
 
 /// The selection's flat fill (where glass can't draw).
-pub(super) fn selection_fill(focused: bool) -> Color32 {
-    if focused { ACCENT.gamma_multiply(0.28) } else { white_alpha(22) }
+pub(super) fn selection_fill() -> Color32 {
+    ACCENT.gamma_multiply(0.24)
 }
 
 /// The ring a viewed card or row heads for: full for the focused pane's, fainter for a
@@ -291,9 +303,17 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
             bars(f, p, placed, row, m, right);
         }
         RowKind::Agent => {
-            draw(&[name()], 0, room1);
-            if let Some(t) = task(0.0) {
-                draw(&[t], 1, room);
+            // A top row with no task (asleep, or idle at a bare prompt) says its name on line
+            // 2 as well; a title too long for line 1 runs on into line 2 instead, whole.
+            let wraps = row.parent.is_none() && row.agent.task.is_none() && look.held.is_none();
+            let one = p.layout_no_wrap(row.name.clone(), paint::bold(m.font1), c.text_bright);
+            if wraps && one.size().x > room1 {
+                wrapped_title(p, at(0), &row.name, paint::bold(m.font1), c.text_bright, room1, ys[1] - ys[0]);
+            } else {
+                draw(&[name()], 0, room1);
+                if let Some(t) = task(0.0) {
+                    draw(&[t], 1, room);
+                }
             }
             let mut l3 = Vec::new();
             let wt = push_meta(f, row, &mut l3, m.font3, 0.0);
@@ -356,7 +376,8 @@ pub(super) fn member_rect(r: Rect) -> Rect {
 /// Viewing glow and ring while it's on screen.
 fn highlight(p: &Painter, r: Rect, look: &RowLook) {
     let radius = MEMBER_RADIUS;
-    if look.seen > 0.01 {
+    // Selected, the tinted glass is its only mark: no ring or glow as well.
+    if look.seen > 0.01 && !look.selected {
         glow(p, r, radius, look.seen * look.primary);
         let (color, width) = ring_over((Color32::TRANSPARENT, 0.0), look.seen, look.primary);
         p.rect_stroke(r, radius, Stroke::new(width, color), StrokeKind::Inside);
@@ -490,6 +511,16 @@ fn line(f: &Frame, p: &Painter, at: Pos2, pieces: &[Piece], room: f32, held: Opt
         x += g.size().x;
     }
     (0.0, rects)
+}
+
+/// `text` over two lines `pitch` apart from `first` (line 1's left centre), broken at a
+/// word to fit `width`: an ellipsis only if it's too long even for two.
+fn wrapped_title(p: &Painter, first: Pos2, text: &str, font: FontId, color: Color32, width: f32, pitch: f32) {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('\u{2026}') };
+    job.sections[0].format.line_height = Some(pitch);
+    let g = p.layout_job(job);
+    p.galley(Pos2::new(first.x, first.y - pitch / 2.0), g, color);
 }
 
 /// `q` laid out to fit `width`, its end cut off with an ellipsis.

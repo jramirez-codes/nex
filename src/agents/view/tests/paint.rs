@@ -307,15 +307,20 @@ fn a_top_row_on_screen_says_viewing_or_pinned() {
 }
 
 /// A card's border: the accent only for what's on screen (the ring, stronger for the
-/// focused pane's), never for the selection, which is glass; a hairline otherwise, brighter
-/// under the pointer or selected.
+/// focused pane's), and never on the selected card, even on screen: its tinted glass is its
+/// one mark. A hairline otherwise, brighter under the pointer.
 #[test]
-fn a_cards_border_says_selected_viewed_or_hovered() {
+fn a_cards_border_says_viewed_or_hovered_and_never_doubles_the_selection() {
     let plain = card_border(&CardLook::default());
     let hovered = card_border(&CardLook { hover: 1.0, ..Default::default() });
     assert!(hovered.0.a() > plain.0.a());
-    let selected = card_border(&CardLook { selected: true, ..Default::default() });
-    assert!(selected.0.a() > plain.0.a() && selected.0.r() == selected.0.b(), "brighter, not the accent: {selected:?}");
+    let selected = card_border(&CardLook { selected: true, seen: 1.0, primary: 1.0, ..Default::default() });
+    assert_eq!(selected, plain, "selected and on screen: no ring");
+    // The selection's glass is the accent, tinted; its fallback the accent, translucent.
+    let tint = crate::agents::view::paint::selection_material().tint;
+    assert!(tint.a() > 0 && tint.b() > tint.r(), "{tint:?}");
+    let fill = crate::agents::view::paint::selection_fill();
+    assert!(fill.a() > 0 && fill.a() < 255 && fill.b() > fill.r(), "{fill:?}");
     let primary = card_border(&CardLook { seen: 1.0, primary: 1.0, ..Default::default() });
     let shared = card_border(&CardLook { seen: 1.0, primary: 0.0, ..Default::default() });
     assert_eq!(primary, (ACCENT.gamma_multiply(0.75), 1.5));

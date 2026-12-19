@@ -723,6 +723,8 @@ fn an_agent_on_screen_has_its_card_ringed() {
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    // The selected card has no ring (its glass is its mark): select one off screen.
+    pane.selected = Some(key(3));
     let accent = |c: &Color32| c.r() < c.b() && c.a() > 40;
     let none = card_borders(&ctx, &mut pane, &list, &mut time, &Viewing::default());
     assert_eq!(none.iter().filter(|c| accent(c)).count(), 0, "{none:?}");
@@ -801,7 +803,7 @@ fn selection_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
     fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::selection_fill(true) => out.push(r.rect),
+            egui::Shape::Rect(r) if r.fill == crate::agents::view::paint::selection_fill() => out.push(r.rect),
             _ => {}
         }
     }
@@ -856,4 +858,63 @@ fn the_glass_follows_the_selection() {
     }
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     assert!(fills.len() == 1 && close(fills[0], last), "there: {fills:?}");
+}
+
+/// The card selected while its agent is on screen has one mark, the tinted glass: no accent
+/// ring round it as well. The other card on screen keeps its ring.
+#[test]
+fn a_selected_card_on_screen_has_no_ring_as_well_as_its_glass() {
+    let ctx = context(false);
+    let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let accent = |c: &Color32| c.r() < c.b() && c.a() > 40;
+    let on = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![] };
+    pane.selected = Some(key(1));
+    let borders = card_borders(&ctx, &mut pane, &list, &mut time, &on);
+    assert_eq!(borders.iter().filter(|c| accent(c)).count(), 1, "only card 2 ringed: {borders:?}");
+    pane.selected = Some(key(3));
+    let borders = card_borders(&ctx, &mut pane, &list, &mut time, &on);
+    assert_eq!(borders.iter().filter(|c| accent(c)).count(), 2, "both ringed once 3 is selected: {borders:?}");
+}
+
+/// A sleeping agent's card says its whole title, as `nex-host ls` does (its name and its
+/// role): on one line where it fits, run on into the next where it doesn't, never cut short
+/// at a pane's usual widths.
+#[test]
+fn a_sleeping_agents_card_shows_its_whole_title() {
+    let title = "Agents pane redesign (build)";
+    let mut a = Agent { name: "Agents pane redesign".into(), task: None, session: Some("Agents pane redesign".into()), ..agent(1, None) };
+    a.team.role = Some("build".into());
+    a.source = Source::Remote {
+        host: "devbox".into(),
+        target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+        session: "s".into(),
+        pane: None,
+        asleep: true,
+    };
+    let ctx = context(false);
+    let list = Agents::new(vec![a.clone()]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    for width in [760.0, 420.0] {
+        frame_wide(&ctx, &mut pane, &list, &mut time, width);
+        let texts = drawn_texts(&frame_wide(&ctx, &mut pane, &list, &mut time, width));
+        assert!(texts.iter().any(|(t, cut, bold)| t == title && !cut && *bold), "{width}: {texts:?}");
+    }
+    // Too long for its line: on two, whole.
+    let long = "Rework the tracker so remote panes follow their transcripts (build)";
+    let mut b = Agent { name: long.trim_end_matches(" (build)").into(), ..a };
+    b.session = Some(b.name.clone());
+    let list = Agents::new(vec![b]);
+    frame_wide(&ctx, &mut pane, &list, &mut time, 420.0);
+    let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 420.0);
+    let mut rows = None;
+    fn walk(s: &egui::Shape, long: &str, rows: &mut Option<(usize, bool)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, long, rows)),
+            egui::Shape::Text(t) if t.galley.text() == long => *rows = Some((t.galley.rows.len(), t.galley.elided)),
+            _ => {}
+        }
+    }
+    shapes.iter().for_each(|s| walk(&s.shape, long, &mut rows));
+    assert_eq!(rows, Some((2, false)), "two lines, nothing cut");
 }

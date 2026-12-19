@@ -315,7 +315,17 @@ fn top_lines(a: &Agent) -> (String, Option<String>) {
     if a.kind == AgentKind::Pipeline {
         return (a.name.clone(), text::task(a));
     }
-    (a.label(), text::task(a).or_else(|| Some(a.name.clone())))
+    (full_title(a), text::task(a).or_else(|| Some(a.name.clone())))
+}
+
+/// An agent's whole title, as `nex-host ls` gives it: what it's called, then its role in
+/// brackets when that says something more (`Hello Agent (dev)`), never shortened.
+fn full_title(a: &Agent) -> String {
+    let label = a.label();
+    match a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(role) if role != label && !label.ends_with(&format!("({role})")) => format!("{label} ({role})"),
+        _ => label,
+    }
 }
 
 /// A pipeline's stage's badge: its status's, except for the stages in review (`reviewing`).
