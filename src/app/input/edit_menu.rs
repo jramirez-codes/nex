@@ -1,8 +1,9 @@
-//! The floating edit menu over a terminal selection on a touch screen (`ui::edit_menu` draws
-//! it): it opens when a finger lifts after selecting, offers Copy, Paste, Select All, Open and
+//! The floating edit menu over a terminal selection (`ui::edit_menu` draws it): it opens when
+//! a finger lifts after selecting, or (smaller) when a mouse drag or double or triple click
+//! ends, or on a right click over the selection; it offers Copy, Paste, Select All, Open and
 //! Search as they apply, follows the selection while it scrolls, hides while a finger is down
 //! and goes away on a tap elsewhere, typing, Back (Escape) or when the selection is cleared.
-//! Mice never see it.
+//! A key typed while it shows closes it and goes on to the shell.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use crate::app::workspace::panes::Pane;
 use crate::pane::{Axis, PaneId};
 use crate::remote::machine::{Location, Machine};
 use crate::terminal::search::Search;
-use crate::ui::edit_menu::{MAX_ITEMS, MenuItem, MenuOutcome};
+use crate::ui::edit_menu::{MAX_ITEMS, MenuItem, MenuOutcome, MenuStyle, edit_menu_styled};
 
 /// The edit menu over pane `pane`'s selection.
 pub(in crate::app) struct EditMenu {
@@ -28,6 +29,8 @@ pub(in crate::app) struct EditMenu {
     pub(in crate::app) rect: Option<Rect>,
     /// Going away: fading out, taking no taps.
     pub(in crate::app) closing: bool,
+    /// A finger's menu, or a mouse's.
+    style: MenuStyle,
     /// What Open opens, when the selection is a URL or an existing path.
     open: Option<OpenTarget>,
     /// Where the selection was last seen, so a fading menu stays put.
@@ -142,11 +145,12 @@ impl App {
     }
 
     /// The buttons for pane `id`'s selection now, and what Open would open.
-    fn menu_for(&mut self, id: PaneId) -> (Vec<MenuItem>, Option<OpenTarget>) {
+    fn menu_for(&mut self, id: PaneId, style: MenuStyle) -> (Vec<MenuItem>, Option<OpenTarget>) {
         let selected = self.panes.terminal(id).and_then(|t| t.selection_text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let open = selected.as_deref().and_then(|s| self.openable(id, s));
-        let items =
-            menu_items(selected.as_deref(), crate::platform::clipboard_text().is_some() || crate::platform::clipboard_has_image(), open.is_some());
+        // Desktops can't be asked what the clipboard holds (egui owns it): a mouse menu always offers Paste.
+        let paste = style == MenuStyle::Mouse || crate::platform::clipboard_text().is_some() || crate::platform::clipboard_has_image();
+        let items = menu_items(selected.as_deref(), paste, open.is_some());
         (items, open)
     }
 
@@ -174,9 +178,12 @@ impl App {
     }
 
     /// A finger lifted after selecting in terminal `id`: show the menu over the selection.
-    pub(in crate::app) fn open_edit_menu(&mut self, id: PaneId) {
-        let (items, open) = self.menu_for(id);
-        self.input.edit_menu = (!items.is_empty()).then_some(EditMenu { pane: id, items, rect: None, closing: false, open, target: None });
+    pub(in crate::app) fn open_edit_menu(&mut self, id: PaneId, style: MenuStyle) {
+        if !self.cfg.selection_menu {
+            return;
+        }
+        let (items, open) = self.menu_for(id, style);
+        self.input.edit_menu = (!items.is_empty()).then_some(EditMenu { pane: id, items, rect: None, closing: false, style, open, target: None });
     }
 
     /// Each frame: draw the menu (hidden while a finger is down), follow the selection, run
@@ -208,7 +215,8 @@ impl App {
         let bounds = pane_rect.intersect(ctx.content_rect());
         let visible = !menu.closing && !finger;
         let items = menu.items.clone();
-        let shown = crate::ui::edit_menu::edit_menu(ctx, egui::Id::new(("edit-menu", pane)), target, bounds, avoid, &items, visible);
+        let style = menu.style;
+        let shown = edit_menu_styled(ctx, egui::Id::new(("edit-menu", pane)), target, bounds, avoid, &items, visible, style);
         let Some(menu) = self.input.edit_menu.as_mut() else { return };
         menu.rect = shown.rect;
         match shown.outcome {
@@ -235,8 +243,14 @@ impl App {
                 self.close_edit_menu(true);
             }
             MenuItem::Paste => {
+                let desktop = self.input.edit_menu.as_ref().is_some_and(|m| m.style == MenuStyle::Mouse);
                 self.close_edit_menu(true);
-                self.paste_clipboard(ctx, pane);
+                if desktop {
+                    // egui owns the clipboard here: the Paste event comes next frame.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                } else {
+                    self.paste_clipboard(ctx, pane);
+                }
             }
             MenuItem::SelectAll => {
                 if let Some(t) = self.panes.terminal(pane) {
@@ -245,7 +259,8 @@ impl App {
                     sel.update(Point::new(term.bottommost_line(), term.last_column()), Side::Right);
                     term.selection = Some(sel);
                 }
-                let (items, open) = self.menu_for(pane);
+                let style = self.input.edit_menu.as_ref().map_or(MenuStyle::Touch, |m| m.style);
+                let (items, open) = self.menu_for(pane, style);
                 if let Some(menu) = self.input.edit_menu.as_mut() {
                     menu.items = items;
                     menu.open = open;

@@ -4,7 +4,8 @@
 //! selects a word (and a following drag extends it), and a tap focuses (and clicks in
 //! programs that take the mouse, or with Ctrl armed on the keyboard button, opens a link).
 //! Lifting the finger after a long press shows the edit menu (`edit_menu.rs`: Copy, Paste,
-//! Select All, Open, Search), as text fields on a touch screen do; a mouse never does.
+//! Select All, Open, Search), as text fields on a touch screen do; a mouse gets a smaller one
+//! after a drag or a double or triple click, and on a right click over the selection.
 
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use crate::pane::PaneId;
 use crate::render;
 use crate::terminal::input::{self, MouseAction, MouseButton};
 use crate::terminal::search::Link;
+use crate::ui::edit_menu::MenuStyle;
 
 use crate::app::App;
 use crate::app::actions::Action;
@@ -213,6 +215,15 @@ impl App {
         self.input.mouse.reporting = None;
         if btn != MouseButton::Left {
             self.input.mouse.capture = None;
+            // A right click on the selection offers the edit menu, and leaves the selection.
+            if btn == MouseButton::Right {
+                let term = t.term.lock();
+                let on_selection = term.selection.as_ref().and_then(|s| s.to_range(&term)).is_some_and(|r| r.contains(point));
+                drop(term);
+                if on_selection {
+                    self.open_edit_menu(id, MenuStyle::Mouse);
+                }
+            }
             return;
         }
 
@@ -308,6 +319,7 @@ impl App {
         let Some((id, rect)) = self.input.mouse.capture.take() else { return };
         let m = self.pane_metrics(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
+        let mut mouse_menu = false;
         if let Some(btn) = self.input.mouse.reporting.take() {
             let mode = *t.term.lock().mode();
             let (_, _, col, line) = render::point_at(pos, rect, m, t);
@@ -318,16 +330,24 @@ impl App {
             if self.input.mouse.click_count == 1 && !self.input.mouse.moved {
                 // A plain click (no drag) clears the selection.
                 t.term.lock().selection = None;
-            } else if self.cfg.copy_on_select
-                && let Some(text) = t.selection_text()
-            {
-                self.clipboard_toast(ctx, "Copied", &text);
-                ctx.copy_text(text);
+            } else {
+                // A drag, or a double or triple click, left a selection.
+                let text = t.selection_text().filter(|s| !s.is_empty());
+                mouse_menu = text.is_some();
+                if self.cfg.copy_on_select
+                    && let Some(text) = text
+                {
+                    self.clipboard_toast(ctx, "Copied", &text);
+                    ctx.copy_text(text);
+                }
             }
         }
-        // A long press ends: offer the edit menu over what it selected.
+        // A long press ends: offer the edit menu over what it selected (a mouse's selection
+        // gets the smaller one).
         if touch.is_some() {
-            self.open_edit_menu(id);
+            self.open_edit_menu(id, MenuStyle::Touch);
+        } else if mouse_menu {
+            self.open_edit_menu(id, MenuStyle::Mouse);
         }
     }
 
