@@ -8,6 +8,7 @@
 //! - `paint`: rows, badges and step bars as painted.
 //! - `frame` (`view/mod.rs`): keys, clicks, the selection's glass, motion, scrolling, notices, caching.
 //! - `glass`: the selection's glass gliding to every kind of row, asleep agents' too.
+//! - `perf`: what a frame saves (the pulse's repaints, caches), pinned.
 //! - `reveal`: holding or right-clicking to scroll cut-off lines.
 //! - `viewing`: what's on screen, and teams opening for it.
 
@@ -22,6 +23,7 @@ mod frame;
 mod glass;
 mod layout;
 mod paint;
+mod perf;
 mod reveal;
 mod rows;
 mod text;

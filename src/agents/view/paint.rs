@@ -387,10 +387,9 @@ fn worktree_hit(wt: Option<(usize, String)>, rects: &[Rect]) -> Option<(Rect, St
 /// at `width` (so it runs on into line 2 and the row is that much taller): its line 1 as
 /// [`row`] lays it out, beside its age, its chevron if it's a team's and its Viewing pill if
 /// it's on screen.
-pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewing) -> HashSet<AgentKey> {
+pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewing, now: Instant) -> HashSet<AgentKey> {
     let m = Metrics::for_width(width);
     let text_x = m.side + m.pad + m.avatar + m.gap;
-    let now = Instant::now();
     rows.rows
         .iter()
         .filter(|r| r.kind == RowKind::Agent && r.task.is_none())
@@ -450,12 +449,12 @@ fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
     // A pipeline's tile, top-level or nested under the agent that started it, moves while
     // its run works.
     if row.agent.kind == AgentKind::Pipeline {
-        icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.time));
+        icons::app_tile(p, a, icons::PIPELINE_PROCESS, row.agent.mark.as_deref(), run_phase(row, f.animate, f.pulse));
     } else {
         icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
-    let breath = if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.time / 2.4).cos() as f32 } else { 1.0 };
+    let breath = if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.pulse / 2.4).cos() as f32 } else { 1.0 };
     badge(p, badge_at(a), size, row.badge, breath);
 }
 

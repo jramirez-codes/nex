@@ -15,11 +15,14 @@
 //! has a "Viewing" pill on its card (`Pinned` in a pinned pane), a member an eye. Narrow (a phone), the type is bigger and the levels tighter.
 //!
 //! The work divides by role: `rows` (what each row shows, worked out once per change of
-//! the list), `text` (the words), `layout` (where everything goes), `paint` (the leaf
-//! painters), `viewing` (what's on screen), `reveal` (a press and hold scrolling cut-off
-//! lines), and here the state kept between frames ([`ViewState`]), what a frame shares
-//! (`Frame`), and the orchestration: `paint`, scrolling, clicks and motion. Tests are in
-//! `tests`, a file for each of these.
+//! the list), `text` (the words), `layout` (where everything goes), `titles` (which titles
+//! run on into line 2, kept between frames), `paint` (the leaf painters), `viewing` (what's
+//! on screen), `reveal` (a press and hold scrolling cut-off lines), `motion_state` (where
+//! everything that moves is, and the selection's glass), `notes` (the host notices: swipes,
+//! closes, drawing), `pulse` (the breathing badges' clock and the repaints it asks for), and
+//! here the state kept between frames ([`ViewState`]), what a frame shares (`Frame`), and the
+//! orchestration: `paint`, scrolling, clicks and motion. Tests are in `tests`, a file for each
+//! of these.
 //!
 //! A frame does as little as it can: the rows are made again only when the list's generation
 //! changes, the layout (and what the keys move through) only when the rows, the width or the
@@ -39,29 +42,37 @@
 //! gliding up as it fades.
 
 mod layout;
+mod motion_state;
+mod notes;
 mod paint;
+mod pulse;
 mod reveal;
 mod rows;
 #[cfg(test)]
 mod tests;
 mod text;
+mod titles;
 mod viewing;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use egui::{Color32, FontId, Painter, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
-use crate::agents::motion::{self, Glide, Openness, Slot};
+use crate::agents::motion;
 use crate::agents::view::layout::{Layout, Placed};
-use crate::agents::view::paint::{CardLook, NotesLaid, RowLook, branch_lines, empty_state, notes_layout, paint_notes, section_header};
+use crate::agents::view::motion_state::{Connectors, Glass, Motion};
+use crate::agents::view::notes::{NoticeKey, Swipe};
+use crate::agents::view::paint::{CardLook, RowLook, branch_lines, empty_state, notes_layout, section_header};
+use crate::agents::view::pulse::Pulse;
 use crate::agents::view::reveal::{Held, Reveal};
-use crate::agents::view::rows::{Row, Rows, Section};
+use crate::agents::view::rows::Rows;
+use crate::agents::view::titles::Titles;
 use crate::agents::{AgentsPane, Target};
-use crate::ui::glide::{Lerp, animations, ease_in_out};
-use crate::ui::notice::{self, Notice, Notices};
+use crate::ui::glide::{Lerp, animations};
+use crate::ui::notice::{Notice, Notices};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
 
@@ -84,6 +95,8 @@ pub(super) struct ViewState {
     painted: Option<u64>,
     /// The rows, made again only when the list's generation changes.
     rows: Option<Arc<Rows>>,
+    /// The top rows whose title runs on into line 2, kept until what they depend on changes.
+    titles: Titles,
     /// Where they go: kept until the rows, the width or the open teams change.
     laid: Option<Arc<LaidOut>>,
     /// Where each row, header and team's connectors is on its way to.
@@ -100,12 +113,14 @@ pub(super) struct ViewState {
     swipe: Option<Swipe>,
     /// Notices swiped away, by key: how far they went and what they said, kept while they
     /// fade out (and dropped if one comes back saying something else).
-    flung: HashMap<String, (f32, Notice)>,
+    flung: HashMap<NoticeKey, (f32, Notice)>,
     /// How far below the body's top the list's content starts this frame (the notices'
     /// height).
     pub(super) inset: f32,
     /// The notices drawn this frame: key, card (where it is, swiped) and close target.
-    pub(super) drawn_notes: Vec<(String, Rect, Rect)>,
+    pub(super) drawn_notes: Vec<(NoticeKey, Rect, Rect)>,
+    /// The breathing badges' clock, kept still while the window isn't focused.
+    pulse: Pulse,
     /// The selection's glass, gliding to the next card or row when the selection moves.
     /// `None` while nothing is selected.
     glass: Option<Glass>,
@@ -133,6 +148,7 @@ impl ViewState {
             jumping: None,
             painted: None,
             rows: None,
+            titles: Titles::default(),
             laid: None,
             motion: Motion::default(),
             viewing: Viewing::default(),
@@ -143,6 +159,7 @@ impl ViewState {
             flung: HashMap::new(),
             inset: 0.0,
             drawn_notes: Vec::new(),
+            pulse: Pulse::default(),
             glass: None,
             pressed: None,
             focus: None,
@@ -188,29 +205,6 @@ pub(super) struct Jump {
     away: bool,
 }
 
-/// The selection's glass between frames. It's drawn on its card's rect as the card is
-/// drawn that frame (so it opens and closes with the card, on the same motion), blended from
-/// where it was when the selection moved there, over [`motion::MOVE`]: the glide is only
-/// between cards.
-struct Glass {
-    /// The row it's on.
-    key: AgentKey,
-    /// Where it was (in the list, unscrolled) and how round, when it set off for `key`.
-    from: (Rect, f32),
-    /// When it set off; minus infinity when it's simply there.
-    start: f64,
-    /// Where it was drawn last, and where it was heading.
-    drawn: (Rect, f32),
-    target: Rect,
-}
-
-impl Glass {
-    /// How far it is from `from` to its card, 0 to 1, eased.
-    fn t(&self, now: f64) -> f32 {
-        ease_in_out(((now - self.start) / motion::GLASS_GLIDE).clamp(0.0, 1.0) as f32)
-    }
-}
-
 /// A layout of the rows, and what it was made from (see [`ViewState::laid_out`]).
 struct LaidOut {
     rows: Arc<Rows>,
@@ -252,116 +246,6 @@ impl LaidOut {
     }
 }
 
-/// What it takes to draw a row (also while it fades out after the list lost it): the rows
-/// and layout that last had it, and its place in the layout.
-struct Drawn {
-    rows: Arc<Rows>,
-    layout: Arc<Layout>,
-    /// Its index in [`Layout::rows`].
-    at: usize,
-}
-
-impl Drawn {
-    fn placed(&self) -> &Placed {
-        &self.layout.rows[self.at]
-    }
-
-    fn row(&self) -> &Row {
-        &self.rows.rows[self.placed().row]
-    }
-}
-
-/// A team's connectors, with the top of the team's top row they were laid out for.
-struct Connectors {
-    top: f32,
-    slots: Vec<(Rect, bool)>,
-}
-
-/// Where everything that moves is.
-#[derive(Default)]
-struct Motion {
-    rows: Glide<AgentKey, Drawn>,
-    /// Each section's header (its rect as laid out, for its x and size); in the narrow list
-    /// the height is the whole section's, for its group.
-    headers: Glide<Section, Rect>,
-    connectors: Glide<AgentKey, Connectors>,
-    /// How open each team is, for its chevron.
-    teams: Openness<AgentKey>,
-}
-
-impl Motion {
-    /// Head for `laid`; `animate` false puts everything in place at once.
-    fn update(&mut self, now: f64, animate: bool, laid: &LaidOut) {
-        let (rows, layout) = (&laid.rows, &laid.layout);
-        let top_of = |p: &Placed| rows.teams[rows.rows[p.row].team].key;
-        let slots = layout
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(at, p)| {
-                let row = &rows.rows[p.row];
-                let anchor = row.parent.map(|_| top_of(p));
-                Slot {
-                    key: row.key(),
-                    y: p.rect.top(),
-                    h: p.rect.height(),
-                    anchor,
-                    data: Drawn { rows: Arc::clone(rows), layout: Arc::clone(layout), at },
-                }
-            })
-            .collect();
-        let closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
-        self.rows.update(now, animate, slots, &closed);
-
-        let headers = layout.headers.iter().map(|(section, r)| Slot { key: *section, y: r.top(), h: r.height(), anchor: None, data: *r }).collect();
-        self.headers.update(now, animate, headers, &HashSet::new());
-
-        let connectors = laid
-            .connectors
-            .iter()
-            .map(|(key, c)| Slot { key: *key, y: c.top, h: 0.0, anchor: None, data: Connectors { top: c.top, slots: c.slots.clone() } })
-            .collect();
-        self.connectors.update(now, animate, connectors, &HashSet::new());
-
-        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team()).map(|t| t.key).collect();
-        for key in &teams {
-            self.teams.set(now, *key, laid.open.contains(key), animate);
-        }
-        self.teams.keep(&teams);
-    }
-
-    fn busy(&self, now: f64) -> bool {
-        self.rows.busy(now) || self.headers.busy(now) || self.connectors.busy(now) || self.teams.busy(now)
-    }
-
-    fn forget_gone(&mut self, now: f64) {
-        self.rows.forget_gone(now);
-        self.headers.forget_gone(now);
-        self.connectors.forget_gone(now);
-    }
-}
-
-/// How far a drag on a notice goes before its direction decides whether it's a swipe
-/// (sideways) or the list's scroll (up or down), as [`crate::ui::touch_pan::TouchPan`] does.
-const SWIPE_SLOP: f32 = 8.0;
-
-/// A drag that started on a notice.
-struct Swipe {
-    /// The notice's key.
-    key: String,
-    /// How far sideways the pointer has gone since the press (points).
-    dx: f32,
-    /// Once past [`SWIPE_SLOP`]: sideways (a swipe) or not (left to the list).
-    sideways: Option<bool>,
-}
-
-impl Swipe {
-    /// The swipe moving the notice `key` sideways, if this is one.
-    fn of(&self, key: &str) -> Option<f32> {
-        (self.key == key && self.sideways == Some(true)).then_some(self.dx)
-    }
-}
-
 /// What [`AgentsPane::paint`] draws, besides where.
 pub struct PaintArgs<'a> {
     /// The pane's id, for its widgets' ids.
@@ -384,8 +268,11 @@ struct Frame<'a> {
     /// Which agents are on screen, for their rows' `Tab N`.
     viewing: &'a Viewing,
     now: Instant,
-    /// Seconds, for the breathing badges.
+    /// Seconds, for what moves.
     time: f64,
+    /// Seconds on the pulse's clock ([`pulse`]), for the breathing badges and moving tiles:
+    /// `time` in steps, still while the window isn't focused.
+    pulse: f64,
     animate: bool,
 }
 
@@ -407,11 +294,13 @@ impl AgentsPane {
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: PaintArgs) {
         let PaintArgs { pane, focused, c, agents, notes, viewing } = args;
         let ctx = ui.ctx().clone();
+        let (time, window_focused) = ctx.input(|i| (i.time, i.focused));
         let f = Frame {
             base: PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused },
             viewing,
             now: Instant::now(),
-            time: ctx.input(|i| i.time),
+            time,
+            pulse: self.view.pulse.tick(time, window_focused),
             animate: animations(&ctx),
         };
         let painter = &painter.with_clip_rect(f.clip);
@@ -437,7 +326,7 @@ impl AgentsPane {
             let was = std::mem::replace(&mut self.view.viewing, viewing.clone());
             self.expanded.extend(viewing::teams_to_open(viewing, &was, &rows));
         }
-        let long = paint::long_titles(painter, &rows, body.width(), viewing);
+        let long = self.view.titles.long(painter, &rows, body.width(), viewing, f.now);
         let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded, &long);
         if relaid {
             self.note_layout(&laid);
@@ -460,9 +349,15 @@ impl AgentsPane {
         if busy {
             ctx.request_repaint();
         }
-        // Ages tick by the second; working badges breathe smoothly.
-        let next = if rows.breathes && f.animate { Duration::from_millis(33) } else { Duration::from_secs(1) };
-        ctx.request_repaint_after(next);
+        // Working badges breathe, a step of the pulse at a time, while the window has the focus
+        // and the pane shows (a hidden pane isn't drawn, so asks for nothing); ages tick when
+        // one of them would read differently.
+        if rows.breathes && f.animate && window_focused && f.clip.is_positive() {
+            ctx.request_repaint_after(pulse::delay_to_next(f.time, ctx.input(|i| i.predicted_dt)));
+        }
+        if let Some(next) = pulse::next_age_change(&rows, f.now) {
+            ctx.request_repaint_after(next);
+        }
     }
 
     /// The header's counts after the pane's title, each in its color: `2 need you`,
@@ -734,80 +629,6 @@ impl AgentsPane {
         let busy = motion.busy(now) || gliding || self.view.reveal.is_some();
         self.view.motion = motion;
         busy
-    }
-
-    /// The notices over the list: their clicks (registered after the rows', so they win),
-    /// swipes and closes, then drawn over what the list drew, so their glass takes it in.
-    fn float_notes(&mut self, f: &Frame, painter: &Painter, notes: &NotesLaid) {
-        let ui = f.ui;
-        let ctx = ui.ctx();
-        let time = |t: f32| if f.animate { t } else { 0.0 };
-        let mut looks = Vec::with_capacity(notes.items.len());
-        for (n, _, r, presence) in &notes.items {
-            let key = &n.key;
-            // Swiped away, then back saying something else: it's at rest again.
-            if self.view.flung.get(key).is_some_and(|(_, was)| was != n) {
-                self.view.flung.remove(key);
-            }
-            let mut close = None;
-            // A notice still coming or going takes no clicks.
-            if *presence >= 1.0 {
-                let body = ui.interact(r.intersect(f.clip), f.id(("notice", key)), Sense::click_and_drag());
-                close = f.interact(notice::close_rect(*r, &notes.style), ("notice-close", key));
-                if body.dragged() {
-                    // From the press: the first clear direction decides, so a drag up or down
-                    // that starts on a notice still scrolls the list.
-                    let d = ui.input(|i| i.pointer.interact_pos().zip(i.pointer.press_origin()).map(|(p, o)| p - o)).unwrap_or_default();
-                    let s = self.view.swipe.get_or_insert_with(|| Swipe { key: key.clone(), dx: 0.0, sideways: None });
-                    if s.key == *key {
-                        if s.sideways.is_none() && d.length() > SWIPE_SLOP {
-                            s.sideways = Some(d.x.abs() > d.y.abs());
-                        }
-                        if s.sideways == Some(true) {
-                            s.dx = d.x;
-                        }
-                    }
-                }
-                if body.drag_stopped()
-                    && let Some(dx) = self.view.swipe.take_if(|s| s.key == *key).and_then(|s| s.of(key))
-                    && dx.abs() > notice::SWIPE_DISMISS * r.width()
-                {
-                    self.view.flung.insert(key.clone(), (dx, n.clone()));
-                    self.view.notices.dismiss(n, f.time);
-                    ctx.request_repaint();
-                }
-                if close.as_ref().is_some_and(|c| c.clicked()) {
-                    self.view.notices.dismiss(n, f.time);
-                    ctx.request_repaint();
-                }
-            }
-            let hovered = close.as_ref().is_some_and(|c| c.hovered());
-            if let Some(c) = close {
-                c.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            let close_hover = ctx.animate_bool_with_time(f.id(("notice-close-hover", key)), hovered, time(0.12));
-            let (target, secs) = match (self.view.swipe.as_ref().and_then(|s| s.of(key)), self.view.flung.get(key)) {
-                (Some(dx), _) | (None, Some(&(dx, _))) => (dx, 0.0),
-                _ => (0.0, time(0.15)),
-            };
-            let swipe = ctx.animate_value_with_time(f.id(("notice-swipe", key)), target, secs);
-            if swipe != target {
-                ctx.request_repaint();
-            }
-            looks.push(notice::Look { presence: *presence, swipe, close_hover });
-        }
-        // A swiped-away notice is kept only while it's still shown.
-        self.view.flung.retain(|k, _| notes.items.iter().any(|(n, ..)| n.key == *k));
-        // A drag is over once nothing is down, or once its notice is gone, wherever it let go
-        // (a notice fading takes no input, so its own release may never come).
-        let down = ui.input(|i| i.pointer.any_down());
-        if self.view.swipe.as_ref().is_some_and(|s| !down || !notes.items.iter().any(|(n, ..)| n.key == s.key)) {
-            self.view.swipe = None;
-        }
-        let closes = paint_notes(f, painter, notes, &looks);
-        for (((n, _, r, _), look), close) in notes.items.iter().zip(&looks).zip(closes) {
-            self.view.drawn_notes.push((n.key.clone(), r.translate(Vec2::new(look.swipe, 0.0)), close));
-        }
     }
 
     /// Where the selection's glass goes this frame (on screen) and how round: on the row held
