@@ -171,6 +171,21 @@ impl Group {
         self.lead.pane
     }
 
+    /// How a pipeline's run stands now: one of its stages (or what they started) needing
+    /// you, else one at work, wins over the team's status, whose unseen Done (a stage that
+    /// finished) would otherwise say done while the others still work. The Agents pane's
+    /// badge for the run, and its tab tile's.
+    pub fn run_status(&self) -> Status {
+        let members = || self.members.iter().map(|m| m.agent.status);
+        if members().any(|s| s == Status::NeedsYou) {
+            Status::NeedsYou
+        } else if members().any(|s| s == Status::Working) {
+            Status::Working
+        } else {
+            self.lead.status
+        }
+    }
+
     #[cfg(test)]
     pub fn is_team(&self) -> bool {
         !self.members.is_empty()
@@ -296,6 +311,7 @@ fn by_step(mut stages: Vec<&Arc<Agent>>) -> Vec<&Arc<Agent>> {
 /// started it: each agent under the one that started it, when that one is listed too, and
 /// teams sorted by their most urgent member. The tracker's view of which team needs you;
 /// the pane lists [`board`].
+#[cfg(test)]
 pub fn groups(agents: &[Arc<Agent>]) -> Vec<Arc<Group>> {
     let keys: HashSet<AgentKey> = agents.iter().map(|a| a.pane).collect();
     let parent = |a: &Agent| a.team.parent.filter(|p| *p != a.pane && keys.contains(p));

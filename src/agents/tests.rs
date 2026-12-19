@@ -637,6 +637,17 @@ fn a_pipelines_status_is_its_cards_working_while_a_stage_works() {
     // Without stages yet, its own.
     t.update(vec![pipe(Status::Working)], now);
     assert_eq!(t.pipeline_status(key), Some(Status::Working));
+    // A stage finished unseen while another works: still working, as its badge says.
+    t.update(vec![pipe(Status::Idle), stage("a", Status::Done), stage("b", Status::Working)], now);
+    assert_eq!(t.pipeline_status(key), Some(Status::Working));
     // Not a pipeline: none.
     assert_eq!(t.pipeline_status(remote_key("box", "a")), None);
+
+    // One an agent started goes by its own run too, not by the agent's team.
+    let mut runner = remote("box", "r", Status::NeedsYou, now);
+    runner.team.parent = None;
+    let mut started = pipe(Status::Idle);
+    started.team.parent = Some(remote_key("box", "r"));
+    t.update(vec![runner, started, stage("a", Status::Working)], now);
+    assert_eq!(t.pipeline_status(key), Some(Status::Working));
 }

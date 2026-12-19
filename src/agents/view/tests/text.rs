@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::agents::view::text::{capitalized, counts, folder, session_name, task, worktree};
+use crate::agents::view::text::{capitalized, counts, folder, in_review, session_name, task, worktree};
 
 fn at(path: &str) -> Agent {
     Agent { cwd: Some(PathBuf::from(path)), ..agent(1, None) }
@@ -52,4 +52,13 @@ fn tasks_and_how_a_run_stands() {
     assert_eq!((task(&p), counts(&p)), (Some("build-2 finished".into()), "2 building \u{00b7} 1 in review"));
     assert_eq!(counts(&pipeline(1, Status::Idle)), "");
     assert_eq!(task(&Agent { task: Some(" fix it ".into()), ..agent(1, None) }), Some("fix it".into()));
+}
+
+#[test]
+fn how_many_a_run_says_are_in_review() {
+    let run = |title: &str| Agent { task: Some(title.into()), ..agent(1, None) };
+    assert_eq!(in_review(&run("2 building · 3 in review — build-2 finished")), 3);
+    assert_eq!(in_review(&run("1 in review")), 1);
+    assert_eq!(in_review(&run("2 building")), 0);
+    assert_eq!(in_review(&Agent { task: None, ..agent(1, None) }), 0);
 }

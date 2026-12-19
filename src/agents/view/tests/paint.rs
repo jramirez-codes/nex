@@ -29,7 +29,7 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
 fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(width, h));
     let avatar = Rect::from_min_size(rect.min + Vec2::new(m.pad, 10.0), Vec2::splat(m.avatar));
-    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, separator: Some(avatar.right() + m.gap) }
+    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, separator: Some(avatar.right() + m.gap), links: usize::MAX }
 }
 
 fn texts(s: &Shape, out: &mut Vec<(String, Color32)>) {
@@ -154,6 +154,30 @@ fn links_get_a_box_each_left_to_right_inside_the_row() {
     let narrow = placed(&m, hits.links[1].1.right() - at.rect.left() + m.pad + 4.0, m.agent_h + m.links_h);
     let (hits, _) = paint_row(&r, &narrow, &m, &RowLook::default(), &Viewing::default());
     assert_eq!(hits.links.len(), 2);
+    // Only the ones the layout found room for (the keys stop on no others).
+    let (hits, _) = paint_row(&r, &Placed { links: 1, ..at.clone() }, &m, &RowLook::default(), &Viewing::default());
+    assert_eq!(hits.links.len(), 1);
+}
+
+/// Every kind of row draws its links in the band the layout keeps at its foot: a pipeline's
+/// (whose third line has no place) under its step bar, not over its first line.
+#[test]
+fn links_sit_in_the_rows_links_band_whatever_its_kind() {
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        for (kind, h) in [(RowKind::Pipeline, m.pipeline_h), (RowKind::Agent, m.agent_h), (RowKind::Sub, m.sub_h)] {
+            let mut r = bare(agent(1, None), kind, Badge::Working);
+            r.links = vec![link(2, "export")];
+            let at = placed(&m, 500.0, h + m.links_h);
+            let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
+            let cap = hits.links[0].1;
+            assert!(
+                cap.top() >= at.rect.top() + h - 3.0 && cap.bottom() <= at.rect.bottom(),
+                "{kind:?} narrow {}: {cap:?} in {:?}",
+                m.narrow,
+                at.rect
+            );
+        }
+    }
 }
 
 #[test]

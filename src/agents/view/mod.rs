@@ -119,12 +119,12 @@ impl ViewState {
 
     /// Where `rows` go `width` wide with `open` open: last frame's layout while none of them
     /// changed, else a new one. Says whether it's new, and whether only the width changed.
-    fn laid_out(&mut self, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> (Arc<LaidOut>, bool, bool) {
+    fn laid_out(&mut self, p: &Painter, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> (Arc<LaidOut>, bool, bool) {
         if let Some(laid) = self.laid.as_ref().filter(|l| l.fits(rows, width, open)) {
             return (Arc::clone(laid), false, false);
         }
         let resized = self.laid.as_ref().is_some_and(|l| l.width != width);
-        let laid = Arc::new(LaidOut::new(rows, width, open));
+        let laid = Arc::new(LaidOut::new(p, rows, width, open));
         self.laid = Some(Arc::clone(&laid));
         (laid, true, resized)
     }
@@ -141,8 +141,16 @@ struct LaidOut {
 }
 
 impl LaidOut {
-    fn new(rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> LaidOut {
-        let layout = layout(rows, width, open);
+    /// `p` measures the links, for how many of each row's fit.
+    fn new(p: &Painter, rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>) -> LaidOut {
+        let mut layout = layout(rows, width, open);
+        let pad = layout.metrics.pad;
+        for placed in &mut layout.rows {
+            let row = &rows.rows[placed.row];
+            if !row.links.is_empty() {
+                placed.links = paint::links_fit(p, row, placed.text_x, placed.rect.right() - pad);
+            }
+        }
         // Each connector is within the rows of its team: the one at its middle.
         let mut by_team: HashMap<usize, Vec<(Rect, bool)>> = HashMap::new();
         for &(r, last) in &layout.slots {
@@ -337,7 +345,7 @@ impl AgentsPane {
             let was = std::mem::replace(&mut self.view.viewing, viewing.clone());
             self.expanded.extend(viewing::teams_to_open(viewing, &was, &rows));
         }
-        let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded);
+        let (laid, relaid, resized) = self.view.laid_out(painter, &rows, body.width(), &self.expanded);
         if relaid {
             self.note_layout(&laid);
             // A resize puts everything in place at once: rows gliding behind a window's edge
@@ -393,7 +401,8 @@ impl AgentsPane {
         for p in &laid.layout.rows {
             let row = &laid.rows.rows[p.row];
             self.targets.push((Target::Row(row.key()), p.rect));
-            for link in &row.links {
+            // Only the links drawn: one cut off for room is no stop.
+            for link in row.links.iter().take(p.links) {
                 self.targets.push((Target::Link { row: row.key(), pipeline: link.pipeline }, p.rect));
             }
         }
@@ -511,6 +520,7 @@ impl AgentsPane {
                 avatar: placed.avatar.translate(shift),
                 text_x: placed.text_x + shift.x,
                 separator: placed.separator.map(|x| x + shift.x),
+                links: placed.links,
             };
             let leaving = item.leaving;
             let mut hovered = false;

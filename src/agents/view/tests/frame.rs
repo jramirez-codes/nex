@@ -275,6 +275,29 @@ fn enter_on_a_row_asks_to_focus_it_and_on_a_link_selects_the_pipeline_scrolls_to
     assert_eq!((pane.selected, pane.view.flash), (Some(key(5)), None));
 }
 
+/// An agent that started more pipelines than its row has room for: the keys stop on the
+/// links drawn and no others, so Down never lands on one that isn't there.
+#[test]
+fn only_the_links_drawn_are_stops() {
+    let ctx = context(false);
+    let runs = (10..22).map(|p| {
+        let mut run = pipeline(p, Status::Working);
+        run.team.parent = Some(key(1));
+        run.name = format!("a-long-pipeline-name-{p}");
+        run
+    });
+    let agents = Agents::new(std::iter::once(agent(1, None)).chain(runs).collect());
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    for _ in 0..3 {
+        frame_wide(&ctx, &mut pane, &agents, &mut time, 420.0);
+    }
+    let l = laid(&pane);
+    let shown = l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key(1)).unwrap().links;
+    let stops = pane.targets.iter().filter(|(t, _)| matches!(t, Target::Link { row, .. } if *row == key(1))).count();
+    assert!(shown > 0 && shown < 12, "{shown} of 12 fit");
+    assert_eq!(stops, shown);
+}
+
 #[test]
 fn a_link_stop_comes_right_after_its_row() {
     let ctx = context(false);

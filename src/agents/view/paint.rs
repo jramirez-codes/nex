@@ -173,13 +173,9 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     }
     hits.shifted = shifted;
     if !row.links.is_empty() {
-        let (line_i, font) = match (row.kind, m.narrow) {
-            (RowKind::Sub, true) => (1, m.font2),
-            (RowKind::Sub, false) => (1, m.font3),
-            _ => (2, m.font3),
-        };
-        let top = r.top() + ys[line_i] + font * 0.6 + 6.0;
-        hits.links = links(f, p, row, look, placed.text_x, top, r.right() - m.pad);
+        // In the band at the row's foot the layout keeps for them, whatever its lines.
+        let top = r.bottom() - m.links_h + (m.links_h - LINK_H) / 2.0 - 2.0;
+        hits.links = links(f, p, row, look, placed.text_x, top, r.right() - m.pad, placed.links);
     }
     hits
 }
@@ -406,19 +402,51 @@ pub(super) fn step_bar(r: Rect, stages: &[usize]) -> Vec<(Rect, Vec<Rect>)> {
         .collect()
 }
 
-/// An agent's links to the pipelines it started: capsules in a row from `x` at `top`, as many
-/// as fit before `right`. Each drawn one's rect, by its pipeline.
-fn links(f: &Frame, p: &Painter, row: &Row, look: &RowLook, x: f32, top: f32, right: f32) -> Vec<(AgentKey, Rect)> {
-    let c = f.theme;
-    let mut hits = Vec::new();
+/// A link capsule's height.
+const LINK_H: f32 = 22.0;
+/// The room between two link capsules.
+const LINK_GAP: f32 = 6.0;
+
+/// A link capsule's width around a name `name_w` wide: its tile, the name and its dot.
+fn link_w(name_w: f32) -> f32 {
+    4.0 + 15.0 + 6.0 + name_w + 6.0 + 6.0 + 9.0
+}
+
+fn link_font() -> FontId {
+    ui_font(11.5)
+}
+
+/// How many of `row`'s links fit in a row of capsules from `x` to `right`: the ones drawn,
+/// and the only ones the keys stop on.
+pub(super) fn links_fit(p: &Painter, row: &Row, x: f32, right: f32) -> usize {
     let mut x = x;
+    let mut n = 0;
     for link in &row.links {
-        let name = p.layout_no_wrap(link.name.clone(), ui_font(11.5), c.text);
-        let w = 4.0 + 15.0 + 6.0 + name.size().x + 6.0 + 6.0 + 9.0;
+        let w = link_w(p.layout_no_wrap(link.name.clone(), link_font(), Color32::WHITE).size().x);
         if x + w > right {
             break;
         }
-        let cap = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, 22.0));
+        x += w + LINK_GAP;
+        n += 1;
+    }
+    n
+}
+
+/// An agent's links to the pipelines it started: capsules in a row from `x` at `top`, the
+/// first `shown` of them (see [`links_fit`]), and no more than fit before `right`. Each drawn
+/// one's rect, by its pipeline.
+#[allow(clippy::too_many_arguments)]
+fn links(f: &Frame, p: &Painter, row: &Row, look: &RowLook, x: f32, top: f32, right: f32, shown: usize) -> Vec<(AgentKey, Rect)> {
+    let c = f.theme;
+    let mut hits = Vec::new();
+    let mut x = x;
+    for link in row.links.iter().take(shown) {
+        let name = p.layout_no_wrap(link.name.clone(), link_font(), c.text);
+        let w = link_w(name.size().x);
+        if x + w > right {
+            break;
+        }
+        let cap = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, LINK_H));
         p.rect_filled(cap, 11, white_alpha(15));
         p.rect_stroke(cap, 11, Stroke::new(1.0_f32, white_alpha(15)), StrokeKind::Inside);
         if look.link == Some(link.pipeline) {
@@ -430,7 +458,7 @@ fn links(f: &Frame, p: &Painter, row: &Row, look: &RowLook, x: f32, top: f32, ri
         p.galley(Pos2::new(nx, cap.center().y - name.size().y / 2.0), name.clone(), c.text);
         p.circle_filled(Pos2::new(nx + name.size().x + 6.0 + 3.0, cap.center().y), 3.0, badge_color(link.badge));
         hits.push((link.pipeline, cap));
-        x += w + 6.0;
+        x += w + LINK_GAP;
     }
     hits
 }

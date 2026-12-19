@@ -37,6 +37,12 @@ pub(super) fn counts(pipeline: &Agent) -> &str {
     pipeline.task.as_deref().map_or("", |t| nex_host::proto::split_pipeline_title(t).0)
 }
 
+/// How many of a pipeline's stages its run says are in review: the `N` of `N in review` in
+/// its [`counts`], 0 when it says none.
+pub(super) fn in_review(pipeline: &Agent) -> usize {
+    counts(pipeline).split('\u{00b7}').find_map(|part| part.trim().strip_suffix(" in review")?.trim().parse().ok()).unwrap_or(0)
+}
+
 /// The last part of the folder an agent works in (`nex`, or a worktree's own folder), so
 /// which checkout each one is in reads at a glance.
 pub(super) fn folder(a: &Agent) -> Option<String> {

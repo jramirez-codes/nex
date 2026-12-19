@@ -239,14 +239,14 @@ impl Tracker {
     }
 }
 
-/// Each pipeline's status as the Agents pane shows it: a team's lead by its stages, any
-/// other by its own.
+/// Each pipeline's status as the Agents pane's badge shows it: how its run stands
+/// ([`Group::run_status`](crate::agents::group::Group::run_status)), on the board where every
+/// pipeline leads its own team, wherever it was started from.
 fn pipeline_statuses(agents: &[Arc<Agent>]) -> HashMap<AgentKey, Status> {
     if !agents.iter().any(|a| a.kind == AgentKind::Pipeline) {
         return HashMap::new();
     }
-    let leads: HashMap<AgentKey, Status> = crate::agents::group::groups(agents).iter().map(|g| (g.key(), g.lead.status)).collect();
-    agents.iter().filter(|a| a.kind == AgentKind::Pipeline).map(|a| (a.pane, leads.get(&a.pane).copied().unwrap_or(a.status))).collect()
+    crate::agents::group::board(agents).pipelines.iter().map(|g| (g.key(), g.run_status())).collect()
 }
 
 /// The order the list is in: by status, then tab, then pane.

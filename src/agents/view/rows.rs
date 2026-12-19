@@ -182,7 +182,6 @@ impl Rows {
     /// `agents` as rows (see the module docs).
     pub(super) fn new(agents: &Agents) -> Rows {
         let board = board(agents);
-        let in_review = |lead: &Agent| text::counts(lead).contains("in review");
         let pipeline_badges: HashMap<AgentKey, Badge> = board.pipelines.iter().map(|g| (g.key(), pipeline_badge(g))).collect();
 
         let mut rows = Rows {
@@ -194,12 +193,10 @@ impl Rows {
             breathes: false,
             index: HashMap::new(),
         };
-        let mut reviewing: HashSet<AgentKey> = HashSet::new();
-        let mut section = |rows: &mut Rows, which: Section, teams: &[Arc<Group>]| {
+        let section = |rows: &mut Rows, which: Section, teams: &[Arc<Group>]| {
             let first = rows.teams.len();
             for g in teams {
-                let review = g.is_pipeline() && in_review(&g.lead);
-                rows.add_team(&board, g, review, &pipeline_badges, &mut reviewing);
+                rows.add_team(&board, g, &pipeline_badges);
             }
             rows.sections.push((which, first..rows.teams.len()));
         };
@@ -212,13 +209,14 @@ impl Rows {
 
         rows.index = rows.rows.iter().enumerate().map(|(i, r)| (r.key(), i)).collect();
         rows.breathes = rows.rows.iter().any(|r| r.badge == Badge::Working);
-        rows.counts = header_counts(agents, &reviewing);
+        // In review: as many as the runs themselves say, not the stages marked for them.
+        let review = board.pipelines.iter().map(|g| text::in_review(&g.lead)).sum();
+        rows.counts = header_counts(agents, review);
         rows
     }
 
-    /// `g`'s rows: its top row, then its members; `review` when it's a pipeline whose run has
-    /// work in review (its idle stages are then in review too, and noted in `reviewing`).
-    fn add_team(&mut self, board: &Board, g: &Group, review: bool, pipeline_badges: &HashMap<AgentKey, Badge>, reviewing: &mut HashSet<AgentKey>) {
+    /// `g`'s rows: its top row, then its members.
+    fn add_team(&mut self, board: &Board, g: &Group, pipeline_badges: &HashMap<AgentKey, Badge>) {
         let team = self.teams.len();
         let top = self.rows.len();
         let links = |a: &Agent| -> Vec<RunLink> {
@@ -231,7 +229,8 @@ impl Rows {
                 .collect()
         };
         // A pipeline's stages are its direct members that aren't sub-agents.
-        let in_stage = |a: &Agent| stage_badge(a, review);
+        let reviewing = if g.is_pipeline() { in_review(g) } else { HashSet::new() };
+        let in_stage = |a: &Agent| stage_badge(a, &reviewing);
         let steps = if g.is_pipeline() { step_bar(g, &in_stage) } else { Vec::new() };
         let lead = &g.lead;
         self.rows.push(Row {
@@ -253,9 +252,6 @@ impl Rows {
             let a = &m.agent;
             let stage = g.is_pipeline() && m.depth == 1 && !a.team.sub;
             let badge = if stage { in_stage(a) } else { badge_of(a.status) };
-            if badge == Badge::InReview {
-                reviewing.insert(a.pane);
-            }
             let name = if a.team.sub {
                 a.team.role.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("sub-agent").to_string()
             } else {
@@ -297,14 +293,7 @@ impl Rows {
 /// work, wins over the team's status, whose unseen Done (a stage that finished) would
 /// otherwise show a check while the others still work.
 fn pipeline_badge(g: &Group) -> Badge {
-    let members = || g.members.iter().map(|m| m.agent.status);
-    if members().any(|s| s == Status::NeedsYou) {
-        Badge::NeedsYou
-    } else if members().any(|s| s == Status::Working) {
-        Badge::Working
-    } else {
-        badge_of(g.lead.status)
-    }
+    badge_of(g.run_status())
 }
 
 /// How `status` shows.
@@ -317,13 +306,27 @@ fn badge_of(status: Status) -> Badge {
     }
 }
 
-/// A pipeline's stage's badge: its status's, except that one that's idle (finished its turn)
-/// while its run has work in review (`review`) is in review.
-fn stage_badge(a: &Agent, review: bool) -> Badge {
+/// A pipeline's stage's badge: its status's, except for the stages in review (`reviewing`).
+fn stage_badge(a: &Agent, reviewing: &HashSet<AgentKey>) -> Badge {
     match badge_of(a.status) {
-        Badge::Idle if review => Badge::InReview,
+        Badge::Idle if reviewing.contains(&a.pane) => Badge::InReview,
         badge => badge,
     }
+}
+
+/// The stages of pipeline `g` in review: as many as its run says ([`text::in_review`]), the
+/// ones idle the shortest while. A stage goes idle as it reports its work and the run takes
+/// the reports first come, first served, so the latest are the ones still waiting; a plan
+/// that finished long ago, or a builder whose work was merged, isn't.
+fn in_review(g: &Group) -> HashSet<AgentKey> {
+    let n = text::in_review(&g.lead);
+    if n == 0 {
+        return HashSet::new();
+    }
+    let mut idle: Vec<&Agent> =
+        g.members.iter().filter(|m| m.depth == 1 && !m.agent.team.sub && m.agent.status == Status::Idle).map(|m| &*m.agent).collect();
+    idle.sort_by(|a, b| b.since.cmp(&a.since).then(a.pane.cmp(&b.pane)));
+    idle.into_iter().take(n).map(|a| a.pane).collect()
 }
 
 /// A pipeline's step bar: [`Group::steps`] with each stage's badge.
@@ -371,12 +374,11 @@ fn agent_meta(a: &Agent, top: bool) -> Vec<Meta> {
 }
 
 /// The header's counts over the listed agents that aren't pipelines, each by its own status
-/// (`reviewing` holds the stages in review).
-fn header_counts(agents: &[Arc<Agent>], reviewing: &HashSet<AgentKey>) -> Vec<(Badge, String)> {
+/// (`review` is how many stages the runs say are in review).
+fn header_counts(agents: &[Arc<Agent>], review: usize) -> Vec<(Badge, String)> {
     let listed = || agents.iter().filter(|a| a.kind != AgentKind::Pipeline);
     let needs = listed().filter(|a| a.status == Status::NeedsYou).count();
     let working = listed().filter(|a| a.status == Status::Working).count();
-    let review = listed().filter(|a| reviewing.contains(&a.pane)).count();
     [
         (Badge::NeedsYou, needs, if needs == 1 { "1 needs you".to_string() } else { format!("{needs} need you") }),
         (Badge::Working, working, format!("{working} working")),

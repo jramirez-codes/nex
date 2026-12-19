@@ -60,10 +60,14 @@ fn holding_a_row_scrolls_its_cut_off_task_until_the_finger_lifts() {
     let r = pane.view.reveal.expect("still held");
     assert!(r.since - start < 0.45, "the hold restarted at egui's long press: {}", r.since - start);
     assert_eq!((r.held, r.touch), (Held::Row(key(1)), true));
+    // How far it is at any one moment depends on how much is cut off (the system's font):
+    // it may be home, pausing, when looked at. Somewhere along the way it's moved.
+    let mut most = 0.0_f32;
     for _ in 0..30 {
         touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::Move, at);
+        most = most.max(pane.view.reveal.expect("still held").shifted);
     }
-    assert!(pane.view.reveal.unwrap().shifted > 0.0, "the cut-off name scrolls along");
+    assert!(most > 0.0, "the cut-off name scrolls along");
     // The finger drifts up the list while it holds: the list stays where it is.
     for k in 1..=10 {
         touch(&ctx, &mut pane, &agents, &mut time, egui::TouchPhase::Move, at - Vec2::new(0.0, 20.0 * k as f32));

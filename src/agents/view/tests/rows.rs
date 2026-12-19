@@ -286,3 +286,28 @@ fn a_member_no_pane_shows_says_nothing_of_it() {
     let r = rows(vec![run("1 building"), s]);
     assert!(!row(&r, 2).meta.iter().any(|m| matches!(m, Meta::Text(t) if t == "Detached" || t == "Asleep")), "{:?}", row(&r, 2).meta);
 }
+
+/// A run that says `1 in review` with three idle stages (a plan done long ago, a builder
+/// merged, one whose work waits): only the one idle the shortest while is in review, and the
+/// header says what the run says.
+#[test]
+fn only_as_many_stages_as_the_run_says_are_in_review() {
+    let then = std::time::Instant::now();
+    let idle_at = |pane, role: &str, secs| Agent { since: then + std::time::Duration::from_secs(secs), ..stage(pane, role, Status::Idle) };
+    let agents = vec![
+        run("1 building · 1 in review"),
+        idle_at(2, "plan", 0),
+        idle_at(3, "build", 10),
+        idle_at(4, "build", 20),
+        stage(5, "build", Status::Working),
+    ];
+    let r = rows(agents);
+    let purple: Vec<u64> = badges(&r).into_iter().filter(|(_, b)| *b == Badge::InReview).map(|(n, _)| n).collect();
+    assert_eq!(purple, [4]);
+    assert_eq!(r.counts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["1 working", "1 in review"]);
+    // Two in review: the two latest.
+    let agents = vec![run("2 in review"), idle_at(2, "plan", 0), idle_at(3, "build", 10), idle_at(4, "build", 20)];
+    let mut purple: Vec<u64> = badges(&rows(agents)).into_iter().filter(|(_, b)| *b == Badge::InReview).map(|(n, _)| n).collect();
+    purple.sort();
+    assert_eq!(purple, [3, 4]);
+}

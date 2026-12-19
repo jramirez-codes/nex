@@ -121,6 +121,9 @@ pub(super) struct Placed {
     /// The hairline along its top, from this x (its own `text_x`) to the row's right edge
     /// less `pad`; `None` for the first row of a section (wide) or group (narrow).
     pub(super) separator: Option<f32>,
+    /// How many of its links are drawn, and so stopped on by the keys: as many as fit, which
+    /// takes the fonts (the pane works it out once it's laid out); all of them until then.
+    pub(super) links: usize,
 }
 
 /// Where everything goes (see the module docs).
@@ -180,7 +183,7 @@ pub(super) fn layout(rows: &Rows, width: f32, open: &HashSet<AgentKey>) -> Layou
                 let centre_y = rect.top() + (h - links_height(row, &m)) / 2.0;
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
-                placed.push(Placed { row: i, rect, level, avatar, text_x, separator: (!first).then_some(text_x) });
+                placed.push(Placed { row: i, rect, level, avatar, text_x, separator: (!first).then_some(text_x), links: row.links.len() });
                 first = false;
                 y += h;
             }
