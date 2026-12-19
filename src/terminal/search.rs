@@ -149,7 +149,6 @@ pub struct HoverKey {
 
 pub struct LinkFinder {
     regex: Option<RegexSearch>,
-    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
     /// The last lookup made under the pointer and what it found (see [`LinkFinder::cached`]).
     last: Option<(HoverKey, Option<Link>)>,
 }
@@ -162,13 +161,11 @@ impl LinkFinder {
     /// The answer remembered for `key`: `Some(link or none)` when the last lookup was made
     /// for the same key, else `None` (look it up with [`LinkFinder::link_at`], then
     /// [`LinkFinder::remember`] it).
-    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
     pub fn cached(&self, key: &HoverKey) -> Option<Option<Link>> {
         self.last.as_ref().filter(|(k, _)| k == key).map(|(_, link)| link.clone())
     }
 
     /// Remember what a lookup for `key` found.
-    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
     pub fn remember(&mut self, key: HoverKey, link: Option<Link>) {
         self.last = Some((key, link));
     }

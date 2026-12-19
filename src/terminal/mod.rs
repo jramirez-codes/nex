@@ -298,7 +298,6 @@ impl Terminal {
     /// The scrollback offset of the screen last drawn for this pane (see
     /// [`Terminal::frame_shapes`]), read without locking the terminal; `None` before the
     /// first frame.
-    #[allow(dead_code)] // STUB(run K part 3): remove once mouse.rs uses it.
     pub fn drawn_display_offset(&self) -> Option<usize> {
         self.snapshot.as_ref().map(|s| s.display_offset)
     }

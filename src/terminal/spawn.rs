@@ -35,6 +35,24 @@ impl Default for Scan {
     }
 }
 
+/// What [`Terminal::start`] wraps: the PTY and what's known about what runs in it.
+struct SpawnSpec<P> {
+    /// The PTY the terminal reads and writes.
+    pty: P,
+    /// Where the output scanner reports what it found.
+    scan: Scan,
+    /// The process id of the shell; 0 for a remote pane.
+    pid: u32,
+    /// The grid's size in cells.
+    size: GridSize,
+    /// A cell's size in pixels.
+    cell_px: (u16, u16),
+    /// The directory the shell started in, if known.
+    cwd: Option<PathBuf>,
+    /// The host and session, for a remote pane.
+    remote: Option<RemotePane>,
+}
+
 impl Terminal {
     pub fn spawn(
         id: u64,
@@ -101,7 +119,7 @@ impl Terminal {
         let pid = platform::pty_pid(&pty);
         let scan = Scan::default();
         let pty = platform::scan_pty(pty, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone())?;
-        let mut t = Self::start(cfg, pty, scan, pid, size, cell_px, cwd, None)?;
+        let mut t = Self::start(cfg, SpawnSpec { pty, scan, pid, size, cell_px, cwd, remote: None })?;
         t.refresh_process_info();
         Ok(t)
     }
@@ -128,7 +146,7 @@ impl Terminal {
             rows: size.lines as u16,
         };
         let pty = remote::open(start, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone())?;
-        let mut t = Self::start(cfg, pty, scan, 0, size, cell_px, None, Some(remote))?;
+        let mut t = Self::start(cfg, SpawnSpec { pty, scan, pid: 0, size, cell_px, cwd: None, remote: Some(remote) })?;
         t.process = "shell".into();
         t.rebuild_title();
         t.attach(ctx);
@@ -136,20 +154,11 @@ impl Terminal {
     }
 
     /// The terminal around `pty`, reading it on a thread of its own from now on.
-    #[allow(clippy::too_many_arguments)]
-    fn start<P>(
-        cfg: &Config,
-        pty: P,
-        scan: Scan,
-        pid: u32,
-        size: GridSize,
-        cell_px: (u16, u16),
-        cwd: Option<PathBuf>,
-        remote: Option<RemotePane>,
-    ) -> std::io::Result<Self>
+    fn start<P>(cfg: &Config, spec: SpawnSpec<P>) -> std::io::Result<Self>
     where
         P: tty::EventedPty + OnResize + Send + 'static,
     {
+        let SpawnSpec { pty, scan, pid, size, cell_px, cwd, remote } = spec;
         let Scan { osc7, alert, agent_tag, repaint } = scan;
         let (tx, events) = mpsc::channel();
         let visible = Arc::new(AtomicBool::new(true));

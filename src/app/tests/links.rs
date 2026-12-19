@@ -522,3 +522,54 @@ fn a_cold_start_link_to_another_host_than_the_saved_one_fills_the_form() {
     assert!(asked(&h));
     assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", true), "the saved host's own login goes on");
 }
+
+/// Clear terminal `id` and print `text` on its first line, as the program in it would.
+fn print(h: &mut TestApp, id: crate::pane::PaneId, text: &str) {
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+    let t = h.app.panes.terminal(id).unwrap();
+    let mut parser: Processor<StdSyncHandler> = Processor::new();
+    parser.advance(&mut *t.term.lock(), format!("\x1b[2J\x1b[H{text}").as_bytes());
+}
+
+/// `n` frames with Ctrl held and the pointer at `pos`.
+fn hover(h: &mut TestApp, pos: egui::Pos2, n: usize) {
+    for _ in 0..n {
+        let mut input = h.input(vec![egui::Event::PointerMoved(pos)]);
+        input.modifiers = egui::Modifiers::COMMAND;
+        h.frame_with(input);
+    }
+}
+
+/// Ctrl+hover over a URL looks it up once, not on every frame: again only when the hovered
+/// cell moves or the terminal's contents change.
+#[test]
+fn hovering_the_same_cell_looks_the_link_up_once() {
+    use crate::app::input::mouse::LINK_LOOKUPS;
+    // A program that stays quiet, so no output of its own changes the terminal meanwhile.
+    let cfg = Config { command: Some("sleep 1000".into()), ..Default::default() };
+    let mut h = TestApp::new(cfg, Vec2::new(1400.0, 800.0));
+    h.frames(5);
+    let (id, rect) = h.terminal();
+    print(&mut h, id, "see https://example.com/x");
+    h.frames(3);
+    let m = h.app.pane_metrics(id);
+    let at = |col: f32| egui::Pos2::new(rect.left() + (col + 0.5) * m.width, rect.top() + 0.5 * m.height);
+    let uri = |h: &TestApp| h.app.input.hover_link.as_ref().map(|(_, l)| l.uri.clone());
+    let lookups = || LINK_LOOKUPS.with(|n| n.get());
+
+    let before = lookups();
+    hover(&mut h, at(10.0), 10);
+    assert_eq!(lookups() - before, 1, "one lookup for ten frames over the same cell");
+    assert_eq!(uri(&h).as_deref(), Some("https://example.com/x"));
+
+    hover(&mut h, at(12.0), 10);
+    assert_eq!(lookups() - before, 2, "a new cell is looked up");
+    assert_eq!(uri(&h).as_deref(), Some("https://example.com/x"));
+
+    h.app.panes.terminal_mut(id).unwrap().generation += 1;
+    hover(&mut h, at(12.0), 10);
+    assert_eq!(lookups() - before, 3, "new output is looked up");
+
+    hover(&mut h, at(1.0), 2);
+    assert_eq!(uri(&h), None, "no link over plain text");
+}
