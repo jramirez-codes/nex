@@ -12,6 +12,7 @@ background = #1f1b1e
 foreground = #d9d4dd
 cursor-color = #e8e3ec
 selection-background = #4a4048
+accent = #6ca8ff             # the highlight: the Agents pane's selection glass, Viewing, Tab N, and the like
 # selection-foreground = #ffffff
 
 # palette = 0=#2b2830

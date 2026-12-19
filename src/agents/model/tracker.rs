@@ -93,6 +93,8 @@ pub struct Tracker {
     /// the last change.
     pipelines: HashMap<AgentKey, Status>,
     since: HashMap<AgentKey, (Status, Instant)>,
+    /// When each stopped working (see [`Agent::finished`]).
+    finished: HashMap<AgentKey, Instant>,
     /// The pane being looked at (the shown tab's focused pane, window focused).
     seen: Option<PaneId>,
     /// Agents that became done or started needing you since their pane was last looked at.
@@ -107,6 +109,7 @@ impl Tracker {
     /// (and its generation) as it is.
     pub fn update(&mut self, probes: Vec<Probe>, now: Instant) {
         let mut since = HashMap::with_capacity(probes.len());
+        let mut finished = HashMap::with_capacity(probes.len());
         let mut unseen = HashSet::new();
         let mut agents: Vec<Agent> = probes
             .into_iter()
@@ -132,6 +135,13 @@ impl Tracker {
                     _ => now,
                 };
                 since.insert(p.pane, (status, at));
+                // Still stopped (Done, then Idle once seen): when it stopped, not when it was seen.
+                let stopped = |s: Option<Status>| matches!(s, Some(Status::Idle | Status::Done));
+                let done_at = match self.finished.get(&p.pane) {
+                    Some(&t) if stopped(Some(status)) && stopped(was) => t,
+                    _ => at,
+                };
+                finished.insert(p.pane, done_at);
                 Agent {
                     pane: p.pane,
                     tab: p.tab,
@@ -143,6 +153,7 @@ impl Tracker {
                     cwd: p.cwd.clone(),
                     status,
                     since: at,
+                    finished: done_at,
                     source: p.source.clone(),
                     team: p.team.clone(),
                 }
@@ -150,6 +161,7 @@ impl Tracker {
             .collect();
         agents.sort_by_key(order);
         self.since = since;
+        self.finished = finished;
         self.unseen = unseen;
         let same = agents.len() == self.agents.len() && agents.iter().zip(self.agents.iter()).all(|(new, old)| *new == **old);
         if !same {
@@ -239,14 +251,14 @@ impl Tracker {
     }
 }
 
-/// Each pipeline's status as the Agents pane shows it: a team's lead by its stages, any
-/// other by its own.
+/// Each pipeline's status as the Agents pane's badge shows it: how its run stands
+/// ([`Group::run_status`](crate::agents::group::Group::run_status)) of the run as the lead of
+/// its stages, wherever it's listed ([`Board::runs`](crate::agents::group::Board::runs)).
 fn pipeline_statuses(agents: &[Arc<Agent>]) -> HashMap<AgentKey, Status> {
     if !agents.iter().any(|a| a.kind == AgentKind::Pipeline) {
         return HashMap::new();
     }
-    let leads: HashMap<AgentKey, Status> = crate::agents::group::groups(agents).iter().map(|g| (g.key(), g.lead.status)).collect();
-    agents.iter().filter(|a| a.kind == AgentKind::Pipeline).map(|a| (a.pane, leads.get(&a.pane).copied().unwrap_or(a.status))).collect()
+    crate::agents::group::board(agents).runs
 }
 
 /// The order the list is in: by status, then tab, then pane.

@@ -1,250 +1,395 @@
-//! Where things go: connectors and their lines, grid cells, capsules, rows and levels.
+//! Sections, rows, cards and connectors.
 
 use super::*;
+use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, TOP_PAD, branch_slots, layout, row_height};
+use crate::agents::view::rows::{Badge, Row, RowKind, Rows, Section, TeamSpan};
+use std::collections::HashSet;
+use std::sync::Arc;
 
-/// A pipeline's card: its stages one step in, so each tile starts right of the column the
-/// connector comes down; a stage's sub-agent one more, off a line from under the stage's
-/// tile, with the pipeline's own line running on past it to the next stage.
-#[test]
-fn a_pipelines_stages_hang_off_it_by_one_connector_each() {
-    let mut pipe = agent(1, None);
-    pipe.kind = AgentKind::Pipeline;
-    let stage = |pane| Agent { team: Team { role: Some(format!("s{pane}")), ..agent(pane, Some(1)).team }, ..agent(pane, Some(1)) };
-    let sub = |pane, parent| Agent { team: Team { sub: true, ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
-    let teams = groups(&Agents::new(vec![pipe, stage(2), sub(4, 2), stage(3)]));
-    let g = &teams[0];
-    let levels = |cap| g.branches().iter().map(|b| row_level(b, cap)).collect::<Vec<_>>();
-    assert_eq!(levels(5), [1, 2, 1]);
+/// One row to build: its kind, level, parent (an index in its team), and whether it's
+/// linked and last.
+type Spec = (RowKind, usize, Option<usize>, bool, bool);
 
-    let list = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(600.0, 3.0 * ROW_H));
-    let column = |level: usize| list.left() + 12.0 + row_indent(level) + 13.0;
-    let tile_left = |level: usize| list.left() + 12.0 + row_indent(level);
-    assert!(tile_left(1) - column(0) >= 8.0, "room for the arm: {} vs {}", tile_left(1), column(0));
-    let slot = |i: usize, level: usize| {
-        Rect::from_min_max(Pos2::new(column(level - 1), i as f32 * ROW_H), Pos2::new(tile_left(level) - 3.0, (i + 1) as f32 * ROW_H))
-    };
-    let run = |x: f32, top: f32, bottom: f32| Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom));
-    let lead_in = run(column(1), ROW_H / 2.0 + 16.0, ROW_H);
-    let past = run(column(0), ROW_H, 2.0 * ROW_H);
-    assert_eq!(branch_slots(list, &g.branches(), 3), [(slot(0, 1), false), (lead_in, false), (past, false), (slot(1, 2), true), (slot(2, 1), true)]);
-    // The separators clear the lines: each starts at its row's text, right of its column.
-    assert!(levels(5).iter().all(|&l| row_text_x(list.left(), l) > column(l - 1)));
+const TOP: Spec = (RowKind::Agent, 0, None, false, false);
+const PIPE: Spec = (RowKind::Pipeline, 0, None, false, false);
 
-    // Cut off after the first stage: its line still runs on, out of the list.
-    assert_eq!(branch_slots(list, &g.branches(), 1), [(slot(0, 1), false)]);
+/// A member `level` steps in, off row `parent` of its team.
+fn member(level: usize, parent: usize, last: bool) -> Spec {
+    (RowKind::Sub, level, Some(parent), true, last)
 }
 
-/// A pipeline nested in a pipeline, its list at a fractional place and any scale: every
-/// piece of one connector line (├, └ and the runs between) lands on the same pixel column,
-/// at each depth, and each piece starts on the pixel boundary the one above it ends on.
-#[test]
-fn a_connector_lines_pieces_stack_into_one_pixel_column_at_every_depth() {
-    let stage = |pane, parent| Agent { team: Team { role: Some(format!("s{pane}")), ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
-    let inner = Agent { kind: AgentKind::Pipeline, ..stage(2, 1) };
-    let deeper = Agent { kind: AgentKind::Pipeline, ..stage(4, 2) };
-    let teams = groups(&Agents::new(vec![pipeline(1, Status::Idle), inner, deeper, stage(6, 4), stage(7, 4), stage(5, 2), stage(8, 5), stage(3, 1)]));
-    let g = &teams[0];
-    assert_eq!(g.members.iter().map(|m| m.depth).collect::<Vec<_>>(), [1, 2, 3, 3, 2, 3, 1]);
-    for ppp in [1.0, 1.25, 1.5, 2.0, 2.625, 3.0] {
-        for origin in [Pos2::new(100.0, 0.0), Pos2::new(57.37, 211.61), Pos2::new(18.5, 0.25)] {
-            let list = Rect::from_min_size(origin, Vec2::new(600.0, 7.0 * ROW_H));
-            // Each slot's vertical piece, by the column its slot is at.
-            let mut columns: Vec<(f32, Vec<Rect>)> = Vec::new();
-            for (r, last) in branch_slots(list, &g.branches(), 7) {
-                let stem =
-                    if r.width() > 0.0 { icons::branch_geometry(r, last, ppp).stem } else { icons::branch_stem(r.left(), r.top(), r.bottom(), ppp) };
-                match columns.iter_mut().find(|(x, _)| *x == r.left()) {
-                    Some((_, pieces)) => pieces.push(stem),
-                    None => columns.push((r.left(), vec![stem])),
-                }
+/// A member that hangs off no connector (a pipeline an agent ran), at its parent's level.
+fn unlinked(level: usize, parent: usize) -> Spec {
+    (RowKind::Sub, level, Some(parent), false, false)
+}
+
+/// `Rows` for `sections`, each a list of teams, each a list of row specs (the first its top
+/// row). Panes are numbered from 1 in order.
+fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
+    let mut rows = Vec::new();
+    let mut teams = Vec::new();
+    let mut spans = Vec::new();
+    let mut pane = 1;
+    for (section, list) in sections {
+        let from = teams.len();
+        for specs in list {
+            let (start, team) = (rows.len(), teams.len());
+            for &(kind, level, parent, linked, last) in &specs {
+                pane += 1;
+                rows.push(Row {
+                    agent: Arc::new(agent(pane, None)),
+                    kind,
+                    team,
+                    parent: parent.map(|p| start + p),
+                    level,
+                    linked,
+                    last,
+                    badge: Badge::Idle,
+                    name: format!("a{pane}"),
+                    // Something for line 2, so a top agent row is full height.
+                    task: Some(format!("task {pane}")),
+                    meta: Vec::new(),
+                    steps: Vec::new(),
+                });
             }
-            assert_eq!(columns.len(), 3, "one column a level");
-            for (_, pieces) in &mut columns {
-                pieces.sort_by(|a, b| a.top().total_cmp(&b.top()));
-                assert!(pieces.len() >= 2, "{pieces:?}");
-                for w in pieces.windows(2) {
-                    assert_eq!((w[0].left(), w[0].right()), (w[1].left(), w[1].right()), "one column at {ppp}x: {pieces:?}");
-                    // Pieces of one line meet edge to edge; separate lines in the column
-                    // (two pipelines' stages) leave a gap but never overlap.
-                    assert!(w[0].bottom() <= w[1].top(), "no overlap at {ppp}x: {pieces:?}");
-                }
-            }
+            teams.push(TeamSpan { key: rows[start].key(), rows: start..rows.len() });
         }
+        spans.push((section, from..teams.len()));
     }
+    Rows { generation: 0, rows, teams, sections: spans, counts: Vec::new(), breathes: false, index: HashMap::new() }
 }
 
-/// The lines a list draws in an agent's card with pipelines, stages, helpers and sub-agents
-/// mixed: the pipeline the agent ran sits at its level with no connector, its stages hang
-/// off it (the line leaving from under its tile), a stage's sub-agent and the helper it
-/// spawned off the stage. Each row's own piece and the runs through it, as an outline's text.
-#[test]
-fn a_mixed_tree_draws_its_lines_at_every_depth() {
-    let stage = |pane, parent| Agent { team: Team { role: Some(format!("s{pane}")), ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
-    let sub = |pane, parent| Agent { team: Team { sub: true, ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
-    let agents = vec![
-        agent(1, None),
-        Agent { kind: AgentKind::Pipeline, ..agent(2, Some(1)) },
-        stage(3, 2),
-        sub(4, 3),
-        agent(5, Some(3)),
-        stage(6, 2),
-        sub(7, 1),
-    ];
-    let teams = groups(&Agents::new(agents));
-    let g = &teams[0];
-    let list = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 6.0 * ROW_H));
-    let column = |x: f32| (0..6).find(|&l| (list.left() + 12.0 + row_indent(l) + 13.0 - x).abs() < 0.01).unwrap();
-    // Per row: each piece's column, `├`/`└` for its own and `│` for a run through it
-    // (lead-ins, which start under the tile, as `╷`).
-    let mut rows = vec![String::new(); 6];
-    for (r, last) in branch_slots(list, &g.branches(), 6) {
-        let i = (r.top() / ROW_H).floor() as usize;
-        let glyph = match (r.width() > 0.0, last, r.top() > i as f32 * ROW_H) {
+/// One section holding one team.
+fn one_team(specs: Vec<Spec>) -> Rows {
+    rows_of(vec![(Section::Pipelines, vec![specs])])
+}
+
+/// The key of team `t`'s top row.
+fn team_key(rows: &Rows, t: usize) -> AgentKey {
+    rows.teams[t].key
+}
+
+fn open_all(rows: &Rows) -> HashSet<AgentKey> {
+    rows.teams.iter().map(|t| t.key).collect()
+}
+
+const WIDE_W: f32 = 800.0;
+const NARROW_PX: f32 = 400.0;
+
+/// A pipeline of three stages, the middle one with two sub-agents.
+fn pipeline_specs() -> Vec<Spec> {
+    vec![PIPE, member(1, 0, false), member(2, 1, false), member(2, 1, true), member(1, 0, false), member(1, 0, true)]
+}
+
+/// Each shown row's connector pieces as outline text, by column from the left: the
+/// column's level (that of the avatar whose centre it is) and `├`/`└` for the row's own
+/// connector, `│` for a line running through the row, `╷` for one starting under an avatar.
+/// The plain run a `├` carries down to the row's bottom is part of the `├`, not shown.
+fn outline(l: &Layout) -> Vec<String> {
+    let level_of =
+        |x: f32| l.rows.iter().find(|p| (p.avatar.center().x - x).abs() < 0.01).map(|p| p.level).unwrap_or_else(|| panic!("no avatar at {x}"));
+    let mut pieces: Vec<Vec<(usize, char)>> = vec![Vec::new(); l.rows.len()];
+    for &(r, last) in &l.slots {
+        let i = l.rows.iter().position(|p| r.top() >= p.rect.top() && r.top() < p.rect.bottom()).expect("a slot in a row");
+        let p = &l.rows[i];
+        let carried = r.width() == 0.0
+            && r.top() > p.rect.top()
+            && l.slots.iter().any(|&(o, _)| o.width() > 0.0 && o.left() == r.left() && o.bottom() == r.top());
+        let glyph = match (r.width() > 0.0, last, r.top() > p.rect.top()) {
+            _ if carried => continue,
             (true, true, _) => '└',
             (true, false, _) => '├',
             (false, _, true) => '╷',
             (false, _, false) => '│',
         };
-        rows[i].push_str(&format!("{}{glyph} ", column(r.left())));
+        pieces[i].push((level_of(r.left()), glyph));
     }
-    let panes: Vec<u64> = g.members.iter().map(|m| num(m.agent.pane)).collect();
-    assert_eq!(panes, [2, 3, 4, 5, 6, 7]);
-    assert_eq!(g.branches().iter().map(|b| row_level(b, 3)).collect::<Vec<_>>(), [0, 1, 2, 2, 1, 1]);
-    assert_eq!(rows, ["0╷ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ ", "0└ ", "0└ "]);
+    pieces
+        .into_iter()
+        .map(|mut row| {
+            row.sort_by_key(|&(level, _)| level);
+            row.iter().map(|(level, glyph)| format!("{level}{glyph} ")).collect()
+        })
+        .collect()
 }
 
-/// The feature pipeline as an agent runs it: its stages hang off its row, and the parts a
-/// build stage started with `nex-host spawn` hang off that stage, each a step further in,
-/// down to a part's own helper's helper.
-#[test]
-fn a_pipelines_stages_and_the_helpers_they_spawned_draw_their_connectors() {
-    let working = |a: Agent| Agent { status: Status::Working, ..a };
-    let agents = vec![
-        agent(1, None),
-        Agent { kind: AgentKind::Pipeline, ..agent(2, Some(1)) },
-        working(agent(3, Some(2))),
-        working(agent(4, Some(2))),
-        agent(5, Some(4)),
-        agent(6, Some(4)),
-        agent(7, Some(6)),
-        agent(8, Some(7)),
-        agent(9, Some(2)),
-    ];
-    let teams = groups(&Agents::new(agents));
-    let g = &teams[0];
-    assert_eq!(g.members.iter().map(|m| num(m.agent.pane)).collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7, 8, 9]);
-    assert_eq!(g.branches().iter().map(|b| row_level(b, 5)).collect::<Vec<_>>(), [0, 1, 1, 2, 2, 3, 4, 1]);
-    let list = Rect::from_min_size(Pos2::new(40.0, 120.0), Vec2::new(700.0, 8.0 * ROW_H));
-    assert_eq!(outline(list, g, 8), ["0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2└ 3╷ ", "0│ 3└ ", "0└ "]);
-    // In a phone-narrow list the deepest rows line up at the cap, hung off one column.
-    let narrow = Rect::from_min_size(Pos2::new(40.0, 120.0), Vec2::new(360.0, 8.0 * ROW_H));
-    assert_eq!(g.branches().iter().map(|b| row_level(b, indent_cap(360.0))).collect::<Vec<_>>(), [0, 1, 1, 2, 2, 3, 3, 1]);
-    let rows = outline(narrow, g, 8);
-    assert_eq!(rows, ["0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2├ ", "0│ 2└ ", "0└ "]);
+fn texts(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
 }
 
-/// The card's lead's own line, past a pipeline it ran that sits on it: around the
-/// pipeline's tile, never through it, and on to the sub-agent after it.
+/// A pipeline is as tall as its kind; an agent's card and a member's row are their padding
+/// and the lines they draw, the same pitch apart at every width.
 #[test]
-fn a_leads_line_goes_round_a_pipeline_sitting_on_it() {
-    let sub = |pane, parent| Agent { team: Team { sub: true, ..agent(pane, Some(parent)).team }, ..agent(pane, Some(parent)) };
-    let working = |a: Agent| Agent { status: Status::Working, ..a };
-    let agents = vec![agent(1, None), working(sub(2, 1)), working(Agent { kind: AgentKind::Pipeline, ..agent(3, Some(1)) }), sub(4, 1)];
-    let teams = groups(&Agents::new(agents));
-    let g = &teams[0];
-    assert_eq!(g.members.iter().map(|m| num(m.agent.pane)).collect::<Vec<_>>(), [2, 3, 4]);
-    let list = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 3.0 * ROW_H));
-    let x = 12.0 + 13.0;
-    let mid = ROW_H + ROW_H / 2.0;
+fn a_row_is_as_tall_as_its_lines() {
+    let mut rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true), TOP]])]);
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        assert_eq!(m.pitch, Metrics::WIDE.pitch, "the same spacing at every width");
+        assert_eq!(row_height(&rows.rows[0], &m, false), m.pipeline_h);
+        // With a task: title, task, meta (a wide member's task beside its name).
+        let member_lines = if m.narrow { 3.0 } else { 2.0 };
+        assert_eq!(row_height(&rows.rows[1], &m, false), 2.0 * m.sub_pad + member_lines * m.pitch);
+        assert_eq!(row_height(&rows.rows[2], &m, false), 2.0 * m.agent_pad + 3.0 * m.pitch);
+        assert_eq!(row_height(&rows.rows[2], &m, false), m.agent_h);
+    }
+    // Without: title and meta (a long title on two lines).
+    for r in &mut rows.rows {
+        r.task = None;
+    }
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        assert_eq!(row_height(&rows.rows[1], &m, false), 2.0 * m.sub_pad + 2.0 * m.pitch);
+        assert_eq!(row_height(&rows.rows[1], &m, false), m.sub_h);
+        assert_eq!(row_height(&rows.rows[2], &m, false), 2.0 * m.agent_pad + 2.0 * m.pitch);
+        assert_eq!(row_height(&rows.rows[2], &m, false), m.agent_short_h);
+        assert_eq!(row_height(&rows.rows[2], &m, true), m.agent_h);
+    }
+}
+
+#[test]
+fn a_body_under_520_is_the_phones() {
+    assert!(Metrics::for_width(519.0).narrow);
+    assert!(!Metrics::for_width(520.0).narrow);
+    assert_eq!(NARROW_W, 520.0);
+    assert!(layout(&one_team(vec![TOP]), 519.0, &HashSet::new()).metrics.narrow);
+    assert!(!layout(&one_team(vec![TOP]), 520.0, &HashSet::new()).metrics.narrow);
+}
+
+#[test]
+fn sections_stack_with_their_headers_and_a_closed_team_shows_its_top_row() {
+    let rows = rows_of(vec![
+        (Section::Pipelines, vec![pipeline_specs()]),
+        (Section::Status(Status::Working), vec![vec![TOP, member(1, 0, true)], vec![TOP]]),
+    ]);
+    let m = Metrics::WIDE;
+    let closed = layout(&rows, WIDE_W, &HashSet::new());
+    assert_eq!(closed.rows.iter().map(|p| p.row).collect::<Vec<_>>(), [0, 6, 8]);
+    let h0 = Rect::from_min_size(Pos2::new(m.side, TOP_PAD), Vec2::new(WIDE_W - 2.0 * m.side, m.section_h));
+    assert_eq!(closed.headers[0], (Section::Pipelines, h0));
+    assert_eq!(closed.rows[0].rect, Rect::from_min_size(Pos2::new(m.side, TOP_PAD + m.section_h), Vec2::new(WIDE_W - 2.0 * m.side, m.pipeline_h)));
+    // The next header starts right under the closed pipeline's card.
+    assert_eq!(closed.headers[1].1.top(), closed.rows[0].rect.bottom());
+    assert_eq!(closed.rows[1].rect.top(), closed.headers[1].1.bottom());
+    // The working team's card, then the lone agent's, a gap apart.
+    assert_eq!(closed.rows[2].rect.top(), closed.rows[1].rect.bottom() + CARD_GAP);
+    assert!(closed.slots.is_empty());
+
+    let open = layout(&rows, WIDE_W, &HashSet::from([team_key(&rows, 0)]));
+    assert_eq!(open.rows.iter().map(|p| p.row).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 8]);
+    assert_eq!(open.rows[1].rect.top(), open.rows[0].rect.bottom());
+    assert_eq!(open.rows[1].rect.height(), m.sub_h);
+    let last_open = open.rows[5].rect.bottom();
+    assert_eq!(open.headers[1].1.top(), last_open, "the next section starts below the last member");
+    assert_eq!(open.headers[1].1.top() - closed.headers[1].1.top(), 5.0 * m.sub_h);
+    // A lone agent has nothing to open.
+    let lone = layout(&rows, WIDE_W, &open_all(&rows));
+    assert_eq!(lone.rows.len(), 9);
+}
+
+#[test]
+fn avatars_are_sized_by_top_or_member_and_set_in_by_level() {
+    let rows = one_team(vec![(RowKind::Agent, 0, None, false, false), member(1, 0, false), (RowKind::Sub, 2, Some(1), true, true), unlinked(0, 0)]);
+    let l = layout(&rows, WIDE_W, &open_all(&rows));
+    let m = l.metrics;
+    let at = |i: usize| &l.rows[i];
+    assert_eq!(at(0).avatar.size(), Vec2::splat(m.avatar));
+    assert_eq!(at(1).avatar.size(), Vec2::splat(m.sub_avatar));
+    assert_eq!(at(0).avatar.left(), m.side + m.pad);
+    assert_eq!(at(1).avatar.left(), m.side + m.pad + m.step);
+    assert_eq!(at(2).avatar.left(), m.side + m.pad + 2.0 * m.step);
+    assert_eq!(at(3).avatar.left(), m.side + m.pad, "an unlinked member sits at its parent's level");
+    assert_eq!((at(1).level, at(2).level), (1, 2));
+    // A top row's on its middle line, as on main's cards; a member's centred on its row, or
+    // on the row without its links.
+    assert_eq!(at(0).avatar.center().y, at(0).rect.top() + 37.0);
+    assert_eq!(at(1).avatar.center().y, at(1).rect.center().y);
+    assert_eq!(at(2).avatar.center().y, at(2).rect.top() + m.sub_h / 2.0);
+    for p in &l.rows {
+        assert_eq!(p.text_x, p.avatar.right() + m.gap);
+    }
+}
+
+#[test]
+fn levels_stop_at_the_cap() {
+    let deep: Vec<Spec> = std::iter::once(TOP).chain((1..=6).map(|n| member(n, n - 1, true))).collect();
+    let rows = one_team(deep);
+    for (width, cap) in [(WIDE_W, 5), (NARROW_PX, 3)] {
+        let l = layout(&rows, width, &open_all(&rows));
+        assert_eq!(l.metrics.cap, cap);
+        let levels: Vec<usize> = l.rows.iter().map(|p| p.level).collect();
+        assert_eq!(levels, (0..=6).map(|n| n.min(cap)).collect::<Vec<_>>());
+        let lefts: Vec<f32> = l.rows.iter().map(|p| p.avatar.left()).collect();
+        assert_eq!(lefts[6], lefts[cap], "the deepest rows line up");
+        assert_eq!(lefts[cap] - lefts[cap - 1], l.metrics.step);
+    }
+}
+
+/// Each team is a card of its own, wide or narrow: round its top row and, while it's open,
+/// its members; cards are [`CARD_GAP`] apart, and the first starts below [`TOP_PAD`] and the
+/// header, `side` in, so its border (stroked inside it) is never cut by the pane's edge.
+#[test]
+fn each_team_is_a_card_round_its_rows() {
+    let rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true)]]), (Section::Status(Status::Idle), vec![vec![TOP], vec![TOP]])]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = layout(&rows, width, &open_all(&rows));
+        let m = l.metrics;
+        let span =
+            |a: usize, b: usize| Rect::from_min_max(Pos2::new(m.side, l.rows[a].rect.top()), Pos2::new(width - m.side, l.rows[b].rect.bottom()));
+        let cards: Vec<Rect> = l.cards.iter().map(|(_, r)| *r).collect();
+        assert_eq!(cards, [span(0, 1), span(2, 2), span(3, 3)], "{width}");
+        assert_eq!(l.cards[0].0, rows.teams[0].key);
+        assert_eq!(cards[2].top() - cards[1].bottom(), CARD_GAP, "apart within a section");
+        assert!(cards[0].bottom() <= l.headers[1].1.top());
+        assert_eq!(l.headers[0].1.top(), TOP_PAD, "the list starts a little down");
+        assert!(cards[0].top() >= TOP_PAD && cards[0].left() >= 4.0 && cards[0].right() <= width - 4.0, "room for its border at the edges");
+        let closed = layout(&rows, width, &HashSet::new());
+        assert_eq!(
+            closed.cards[0].1,
+            Rect::from_min_max(Pos2::new(m.side, closed.rows[0].rect.top()), Pos2::new(width - m.side, closed.rows[0].rect.bottom()))
+        );
+    }
+}
+
+/// A top row's avatar is at the same place on every card, whatever is under its lines: a
+/// pipeline's with its step bar as an agent's.
+#[test]
+fn a_top_rows_avatar_lines_up_with_its_first_lines() {
+    let rows = rows_of(vec![(Section::Status(Status::Idle), vec![vec![TOP], vec![PIPE]])]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = layout(&rows, width, &open_all(&rows));
+        let from_top = |i: usize| l.rows[i].avatar.center().y - l.rows[i].rect.top();
+        assert_eq!(from_top(0), from_top(1));
+    }
+}
+
+#[test]
+fn the_content_ends_below_its_last_row() {
+    for width in [WIDE_W, NARROW_PX] {
+        let rows = one_team(pipeline_specs());
+        let l = layout(&rows, width, &open_all(&rows));
+        assert!(l.content_h > l.rows.last().unwrap().rect.bottom());
+        let empty = layout(&rows_of(Vec::new()), width, &HashSet::new());
+        assert!(empty.content_h > 0.0 && empty.rows.is_empty());
+    }
+}
+
+/// A pipeline's three stages (├ ├ └), the middle one's two sub-agents a step further in,
+/// its line running through them and merging with the stage's own.
+#[test]
+fn a_pipelines_stages_and_a_stages_sub_agents_hang_off_connectors() {
+    let rows = one_team(pipeline_specs());
+    let l = layout(&rows, WIDE_W, &open_all(&rows));
+    assert_eq!(outline(&l), texts(&["0╷ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ ", "0├ ", "0└ "]));
+    // Each arm runs from its parent's column to just short of its avatar, level with it.
+    for &(r, _) in l.slots.iter().filter(|(r, _)| r.width() > 0.0) {
+        let p = l.rows.iter().find(|p| r.top() == p.rect.top()).unwrap();
+        assert_eq!(r.right(), p.avatar.left() - 3.0);
+        assert_eq!(r.center().y, p.avatar.center().y);
+        assert!(r.left() < r.right() - 8.0, "room for the arm: {r:?}");
+    }
+    // A line's pieces in one column meet edge to edge, with no overlap.
+    let top_x = l.rows[0].avatar.center().x;
+    let mut pieces: Vec<Rect> = l.slots.iter().filter(|(r, _)| r.left() == top_x).map(|s| s.0).collect();
+    pieces.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert!(pieces.windows(2).all(|w| w[0].bottom() <= w[1].top()), "{pieces:?}");
+    let line = |from: usize, to: usize| (l.rows[from].avatar.bottom() + 3.0, l.rows[to].rect.bottom());
+    assert_eq!(
+        (pieces[0].top(), pieces.last().unwrap().bottom()),
+        (line(0, 0).0 + 0.0, l.rows[5].rect.top() + 2.0 * (l.rows[5].avatar.center().y - l.rows[5].rect.top()))
+    );
+}
+
+/// An agent with a plain helper (no connector, sitting on the agent's line) and a
+/// sub-agent: the line goes around the helper's avatar, never through it, to the sub-agent.
+#[test]
+fn a_line_goes_round_an_avatar_sitting_on_it() {
+    let rows = one_team(vec![TOP, unlinked(0, 0), member(1, 0, true)]);
+    let l = layout(&rows, WIDE_W, &open_all(&rows));
+    let x = l.rows[0].avatar.center().x;
+    let helper = &l.rows[1];
+    assert!(helper.avatar.left() < x && x < helper.avatar.right(), "the helper's avatar is on the line");
     let run = |top: f32, bottom: f32| (Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)), false);
-    let slots = branch_slots(list, &g.branches(), 3);
-    assert_eq!(slots[1..3], [run(ROW_H, mid - 16.0), run(mid + 16.0, 2.0 * ROW_H)]);
-    assert_eq!((slots[0].1, slots[3].1, slots.len()), (false, true, 4), "├ then └");
+    let arm = Rect::from_min_max(
+        Pos2::new(x, l.rows[2].rect.top()),
+        Pos2::new(l.rows[2].avatar.left() - 3.0, l.rows[2].rect.top() + 2.0 * (l.rows[2].avatar.center().y - l.rows[2].rect.top())),
+    );
+    assert_eq!(
+        l.slots,
+        [
+            run(l.rows[0].avatar.bottom() + 3.0, l.rows[0].rect.bottom()),
+            run(helper.rect.top(), helper.avatar.top() - 3.0),
+            run(helper.avatar.bottom() + 3.0, helper.rect.bottom()),
+            (arm, true),
+        ]
+    );
 }
 
-/// Past the levels it indents (three in a phone-narrow list), a row lines up with the
-/// deepest and hangs off that level's column: the line runs on into it, never through a tile.
+/// Rows past the cap line up with the deepest and hang off one column: the first capped
+/// row's, with a line on into the next. Compared with the same tree where it all fits.
 #[test]
-fn rows_deeper_than_the_cap_line_up_and_keep_their_connector() {
-    let chain: Vec<Agent> = (1..=6).map(|p| Agent { team: Team { sub: p > 1, ..agent(p, (p > 1).then(|| p - 1)).team }, ..agent(p, None) }).collect();
-    let teams = groups(&Agents::new(chain));
-    let g = &teams[0];
-    assert_eq!((indent_cap(360.0), indent_cap(700.0)), (3, 5));
-    let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 5.0 * ROW_H));
-    let branches = g.branches();
-    assert_eq!(branches.iter().map(|b| row_level(b, 3)).collect::<Vec<_>>(), [1, 2, 3, 3, 3]);
-    let tile_left = |level: usize| 12.0 + row_indent(level);
-    for (r, _) in branch_slots(narrow, &g.branches(), 5) {
-        let i = (r.top() / ROW_H).floor() as usize;
-        let level = row_level(&branches[i], 3);
-        // Nothing runs through a row's tile (a lead-in starts under it).
-        let tile_y = (i as f32 * ROW_H + ROW_H / 2.0 - 13.0, i as f32 * ROW_H + ROW_H / 2.0 + 13.0);
-        let beside = r.left() < tile_left(level) || r.left() > tile_left(level) + 26.0;
-        assert!(beside || r.top() >= tile_y.1 || r.bottom() <= tile_y.0, "row {i}: {r:?}");
+fn rows_past_the_cap_hang_off_one_column() {
+    let specs = vec![
+        TOP,
+        unlinked(0, 0),
+        member(1, 1, false),
+        member(1, 1, false),
+        member(2, 3, false),
+        member(2, 3, true),
+        member(3, 5, true),
+        member(4, 6, true),
+        member(1, 1, true),
+    ];
+    let rows = one_team(specs);
+    let wide = layout(&rows, WIDE_W, &open_all(&rows));
+    assert_eq!(wide.rows.iter().map(|p| p.level).collect::<Vec<_>>(), [0, 0, 1, 1, 2, 2, 3, 4, 1]);
+    assert_eq!(outline(&wide), texts(&["", "0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2└ 3╷ ", "0│ 3└ ", "0└ "]));
+    // Phone-narrow: three levels, so the last two rows share the level-3 avatar column and
+    // hang off the level-2 row's column.
+    let narrow = layout(&rows, NARROW_PX, &open_all(&rows));
+    assert_eq!(narrow.rows.iter().map(|p| p.level).collect::<Vec<_>>(), [0, 0, 1, 1, 2, 2, 3, 3, 1]);
+    assert_eq!(outline(&narrow), texts(&["", "0╷ ", "0├ ", "0├ 1╷ ", "0│ 1├ ", "0│ 1└ 2╷ ", "0│ 2├ ", "0│ 2└ ", "0└ "]));
+    // The capped rows' own connectors are one column, none of them backwards.
+    let col = narrow.rows[5].avatar.center().x;
+    let own: Vec<(f32, bool)> = narrow
+        .slots
+        .iter()
+        .filter(|(r, _)| r.width() > 0.0 && r.top() >= narrow.rows[6].rect.top() && r.top() < narrow.rows[8].rect.top())
+        .map(|&(r, l)| (r.left(), l))
+        .collect();
+    assert_eq!(own, [(col, false), (col, true)]);
+    assert!(narrow.slots.iter().all(|(r, _)| r.width() >= 0.0 && r.height() >= 0.0));
+    // Nothing runs through a row's avatar.
+    for &(r, _) in narrow.slots.iter().filter(|(r, _)| r.width() == 0.0) {
+        for p in &narrow.rows {
+            let inside = p.avatar.left() < r.left() && r.left() < p.avatar.right();
+            assert!(!inside || r.bottom() <= p.avatar.top() || r.top() >= p.avatar.bottom(), "{r:?} through {:?}", p.avatar);
+        }
     }
-    // The capped rows' own pieces are one column, a ├ into the next and an └ at the end.
-    let own: Vec<(f32, bool)> =
-        branch_slots(narrow, &g.branches(), 5).into_iter().filter(|(r, _)| r.width() > 0.0).map(|(r, l)| (r.left(), l)).collect();
-    let col2 = 12.0 + row_indent(2) + 13.0;
-    assert_eq!(&own[2..], [(col2, false), (col2, false), (col2, true)]);
 }
 
 #[test]
-fn a_closed_team_is_a_cell_of_the_grid_and_spans_the_row_when_open() {
-    // Two single cards, two teams (8 and 2 helpers), another single: 2 columns at 700.
-    let mut agents = vec![agent(1, None), agent(2, None), agent(3, None), agent(4, None), agent(9, None)];
-    agents.extend((10..18).map(|p| agent(p, Some(3))));
-    agents.extend((20..22).map(|p| agent(p, Some(4))));
-    let teams = groups(&Agents::new(agents));
-    let closed = layout(&teams, 700.0, &HashMap::new());
-    let rect = |l: &Layout<Group>, id| l.cards.iter().find(|(g, _)| g.key() == key(id)).unwrap().1;
-    assert_eq!(closed.cards.len(), 5, "helpers are inside their team's card");
-    let (t3, t4) = (rect(&closed, 3), rect(&closed, 4));
-    assert_eq!((t3.width(), t3.height()), (rect(&closed, 1).width(), CARD_H + STRIP_H), "as wide as a card, taller");
-    assert!(t3.width() < 400.0 && t3.top() == t4.top(), "the teams share a row");
-    let singles = [1, 2, 9].map(|k| rect(&closed, k));
-    assert!(singles.iter().all(|r| r.top() > t3.bottom()), "singles come after, on rows of their own");
-    assert!(singles[0].top() == singles[1].top() && singles[2].top() > singles[0].bottom());
-
-    let open = layout(&teams, 700.0, &HashMap::from([(key(3), false)]));
-    let o3 = rect(&open, 3);
-    assert_eq!((o3.width(), o3.height()), (700.0, CARD_H + 2.0 + ROWS_SHOWN as f32 * ROW_H + MORE_H + LIST_INSET), "open, it spans the row");
-    assert!(rect(&open, 4).top() > o3.bottom(), "nothing beside an open team");
-    let all = layout(&teams, 700.0, &HashMap::from([(key(3), true)]));
-    assert_eq!(rect(&all, 3).height(), CARD_H + 2.0 + 8.0 * ROW_H + MORE_H + LIST_INSET);
-    assert!(all.content_h > open.content_h && open.content_h > closed.content_h);
-    assert_eq!(row_rect(o3, 1).top() - row_rect(o3, 0).top(), ROW_H);
-
-    // One column (a phone): every card is the full width, as before.
-    let narrow = layout(&teams, 320.0, &HashMap::new());
-    assert!(narrow.cards.iter().all(|(_, r)| r.width() == 320.0));
+fn a_closed_team_has_no_connectors_and_a_lone_row_neither() {
+    let rows = rows_of(vec![(Section::Pipelines, vec![pipeline_specs(), vec![TOP]])]);
+    assert!(layout(&rows, WIDE_W, &HashSet::new()).slots.is_empty());
+    let l = layout(&rows, WIDE_W, &HashSet::from([team_key(&rows, 1)]));
+    assert!(l.slots.is_empty(), "the open team has no members");
+    assert!(!layout(&rows, WIDE_W, &HashSet::from([team_key(&rows, 0)])).slots.is_empty());
+    assert!(branch_slots(&[], &rows, &Metrics::WIDE).is_empty());
 }
 
+/// A top agent row with nothing for line 2 is shorter, its avatar centred on its name and
+/// meta lines; one whose title runs on into line 2 is full height.
 #[test]
-fn capsules_are_laid_along_the_strip_with_a_count_for_the_rest() {
-    let stage = |pane, role: &str| {
-        let mut a = agent(pane, Some(1));
-        a.team.role = Some(role.into());
-        a
-    };
-    let (b1, b2, merge, other) = (stage(2, "build"), stage(3, "build"), stage(4, "merge"), agent(5, Some(1)));
-    let (b1, b2, merge, other) = (Arc::new(b1), Arc::new(b2), Arc::new(merge), Arc::new(other));
-    let stages = [Step::Stage(Arc::clone(&b1)), Step::Stage(b2), Step::Stage(Arc::clone(&merge))];
-    // The builders side by side, a hairline on to the merge stage.
-    let laid = capsule_layout(&stages, &[60.0, 60.0, 60.0], 300.0);
-    assert_eq!(laid, CapsuleLayout { xs: vec![0.0, 66.0, 142.0], joins: vec![(129.0, 139.0)], more: None });
-    // The last one fits exactly; a point less and it's a +1 after the builders.
-    assert_eq!(capsule_layout(&stages, &[60.0, 60.0, 60.0], 202.0).more, None);
-    let tight = capsule_layout(&stages, &[60.0, 60.0, 60.0], 201.0);
-    assert_eq!(tight, CapsuleLayout { xs: vec![0.0, 66.0], joins: vec![], more: Some((132.0, 1)) });
-    // Room is kept for the +N while agents are left: here only the first fits beside it.
-    let narrow = capsule_layout(&stages, &[60.0, 60.0, 60.0], 170.0);
-    assert_eq!((narrow.xs, narrow.more), (vec![0.0], Some((66.0, 2))));
-    assert_eq!(capsule_layout(&stages, &[60.0, 60.0, 60.0], 40.0).more, Some((0.0, 3)), "nothing fits");
-
-    // A helper, then a pipeline's name before its stages (a name is no agent).
-    let nested = [Step::Helper(other), Step::Heading("feature".into()), Step::Stage(b1), Step::Stage(merge)];
-    let laid = capsule_layout(&nested, &[50.0, 40.0, 60.0, 60.0], 400.0);
-    assert_eq!(laid, CapsuleLayout { xs: vec![0.0, 64.0, 112.0, 188.0], joins: vec![(175.0, 185.0)], more: None });
-    assert_eq!(capsule_layout(&nested, &[50.0, 40.0, 60.0, 60.0], 150.0).more, Some((56.0, 2)));
+fn a_top_row_with_nothing_for_line_2_is_shorter() {
+    let mut rows = rows_of(vec![(Section::Status(Status::Idle), vec![vec![TOP], vec![TOP]])]);
+    for r in &mut rows.rows {
+        r.task = None;
+    }
+    let long = HashSet::from([rows.rows[1].key()]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = crate::agents::view::layout::layout_titled(&rows, width, &HashSet::new(), &long);
+        let m = l.metrics;
+        assert_eq!(l.rows[0].rect.height(), m.agent_short_h);
+        assert!(m.agent_short_h < m.agent_h);
+        assert_eq!(l.rows[0].avatar.center().y, l.rows[0].rect.center().y);
+        assert_eq!(l.rows[1].rect.height(), m.agent_h, "its title runs on into line 2");
+    }
 }

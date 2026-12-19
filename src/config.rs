@@ -159,6 +159,9 @@ pub struct Config {
     pub cursor_color: Color32,
     pub selection_background: Color32,
     pub selection_foreground: Option<Color32>,
+    /// The highlight color (`accent`): the Agents pane's selection glass, Viewing and Tab N,
+    /// and the other accented chrome.
+    pub accent: Color32,
     pub palette: [Color32; 16],
     /// The dot on a tab whose program is waiting for input; unset follows `palette` 3 (yellow).
     pub tab_attention_color: Option<Color32>,
@@ -233,6 +236,7 @@ impl Default for Config {
             cursor_color: hex("e8e3ec"),
             selection_background: hex("4a4048"),
             selection_foreground: None,
+            accent: crate::ui::theme::ACCENT,
             tab_attention_color: None,
             palette: [
                 hex("2b2830"), // black
@@ -370,6 +374,7 @@ impl Config {
             "cursor-color" => self.cursor_color = color(value)?,
             "selection-background" => self.selection_background = color(value)?,
             "selection-foreground" => self.selection_foreground = Some(color(value)?),
+            "accent" => self.accent = color(value)?,
             "tab-attention-color" => self.tab_attention_color = Some(color(value)?),
             "palette" => {
                 // Ghostty syntax: `palette = 4=#6cb6ff`
@@ -603,6 +608,21 @@ mod tests {
         cfg.apply("copy-on-select", "clipboard").unwrap();
         assert!(cfg.copy_on_select);
         assert!(Config::parse("copy-on-select = clipboard\n", "config").warnings.is_empty());
+    }
+
+    #[test]
+    fn accent_is_a_color_and_a_bad_one_warns_and_keeps_the_default() {
+        assert_eq!(Config::default().accent, crate::ui::theme::ACCENT);
+        let cfg = Config::parse("accent = #ff8800\n", "config");
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        assert_eq!(cfg.accent, Color32::from_rgb(0xff, 0x88, 0x00));
+        assert_eq!(crate::ui::theme::Theme::from_config(&cfg).accent, cfg.accent);
+        for bad in ["orange-ish", "#12345", ""] {
+            let cfg = Config::parse(&format!("accent = {bad}\n"), "config");
+            assert_eq!(cfg.warnings.len(), 1, "{bad:?}: {:?}", cfg.warnings);
+            assert!(cfg.warnings[0].starts_with("config:1:"), "{:?}", cfg.warnings);
+            assert_eq!(cfg.accent, crate::ui::theme::ACCENT, "{bad:?}: the default");
+        }
     }
 
     #[test]

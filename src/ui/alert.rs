@@ -10,7 +10,7 @@ use egui::{Align, Color32, CursorIcon, FontId, Id, Key, Layout, Painter, Pos2, R
 
 use super::paint::bold;
 use super::sheet;
-use super::theme::{ACCENT, Theme, lighten, white_alpha};
+use super::theme::{Theme, lighten, white_alpha};
 
 const WIDTH: f32 = 300.0;
 const RADIUS: u8 = 16;
@@ -116,8 +116,8 @@ fn steps(ui: &mut Ui, steps: &[String], scale: f32, theme: &Theme) {
             ui.horizontal_top(|ui| {
                 let d = 18.0 * scale;
                 let (badge, _) = ui.allocate_exact_size(Vec2::splat(d), Sense::hover());
-                ui.painter().circle_filled(badge.center(), d / 2.0, ACCENT.gamma_multiply(0.22));
-                ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, n + 1, bold(10.5 * scale), ACCENT);
+                ui.painter().circle_filled(badge.center(), d / 2.0, theme.accent.gamma_multiply(0.22));
+                ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, n + 1, bold(10.5 * scale), theme.accent);
                 ui.add_space(10.0);
                 ui.add(egui::Label::new(step_text(step, scale, theme)).wrap());
             });

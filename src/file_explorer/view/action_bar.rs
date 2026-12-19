@@ -175,7 +175,7 @@ impl FileExplorer {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *label));
             let hot = resp.hovered();
             let fill = match style {
-                Style::Primary => Some(ACCENT.gamma_multiply(if hot { 1.0 } else { 0.8 })),
+                Style::Primary => Some(f.c.accent.gamma_multiply(if hot { 1.0 } else { 0.8 })),
                 Style::Danger => hot.then(|| ERROR.gamma_multiply(0.25)),
                 Style::Plain => hot.then(|| Color32::from_white_alpha(26)),
             };

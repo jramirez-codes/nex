@@ -5,7 +5,7 @@
 use egui::text::CCursor;
 use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::ui::theme::{ACCENT, Theme};
+use crate::ui::theme::Theme;
 
 pub(in crate::file_explorer) struct LineEdit {
     pub(in crate::file_explorer) text: String,
@@ -171,7 +171,7 @@ impl LineEdit {
     /// extends the selection); a double-click selects everything.
     pub(in crate::file_explorer) fn paint(&mut self, p: &Painter, r: Rect, font: FontId, c: &Theme) {
         p.rect_filled(r, 6, Color32::from_black_alpha(90));
-        p.rect_stroke(r, 6, Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.85)), StrokeKind::Inside);
+        p.rect_stroke(r, 6, Stroke::new(1.0_f32, c.accent.gamma_multiply(0.85)), StrokeKind::Inside);
         let inner = r.shrink2(Vec2::new(6.0, 0.0));
         let galley = p.layout_no_wrap(self.text.clone(), font, c.text_bright);
         let x_of = |i: usize| galley.pos_from_cursor(CCursor::new(i)).min.x;
@@ -201,11 +201,11 @@ impl LineEdit {
         let (a, b) = self.selection();
         if a != b {
             let sel = Rect::from_min_max(Pos2::new(origin.x + x_of(a), origin.y), Pos2::new(origin.x + x_of(b), origin.y + h));
-            clip.rect_filled(sel, 2, ACCENT.gamma_multiply(0.4));
+            clip.rect_filled(sel, 2, c.accent.gamma_multiply(0.4));
         }
         let x = origin.x + x_of(self.cursor);
         clip.galley(origin, galley, c.text_bright);
-        clip.line_segment([Pos2::new(x, origin.y + 1.0), Pos2::new(x, origin.y + h - 1.0)], Stroke::new(1.5_f32, ACCENT));
+        clip.line_segment([Pos2::new(x, origin.y + 1.0), Pos2::new(x, origin.y + h - 1.0)], Stroke::new(1.5_f32, c.accent));
     }
 }
 

@@ -145,6 +145,10 @@ pub struct Agent {
     pub status: Status,
     /// Since when it has been in `status`.
     pub since: Instant,
+    /// When it last stopped working (finished its turn), else `since`. Unlike `since`, being
+    /// looked at (Done turning Idle) doesn't move it: what a pipeline's stages are ranked by
+    /// for which are still in review.
+    pub finished: Instant,
     pub source: Source,
     pub team: Team,
 }
@@ -160,15 +164,22 @@ impl Agent {
         matches!(self.source, Source::Remote { asleep: true, .. })
     }
 
-    /// Whether its app tile moves: a pipeline's does while it's running.
-    pub fn tile_animates(&self) -> bool {
-        tile_animates(self.kind, self.status)
-    }
-
-    /// Where its app tile's motion is at `time` (seconds), or `None` when the tile is still
-    /// (see [`tile_phase`]).
-    pub fn tile_phase(&self, animate: bool, time: f64) -> Option<f32> {
-        tile_phase(self.kind, self.status, animate, time)
+    /// What its row calls it (and an agent's pipelines say they're from): its `name`, except
+    /// while its title says a task, when `name` is that task (see [`Probe`]'s): then its
+    /// session's name, else its folder, else its kind, so the task isn't said twice.
+    pub fn label(&self) -> String {
+        if self.kind == AgentKind::Pipeline || self.task.is_none() {
+            return self.name.clone();
+        }
+        if let Some(s) = self.session.as_deref().filter(|s| !s.is_empty()) {
+            return s.to_string();
+        }
+        self.cwd
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.kind.process().to_string())
     }
 }
 
@@ -186,15 +197,17 @@ pub fn tile_phase(kind: AgentKind, status: Status, animate: bool, time: f64) -> 
     (animate && tile_animates(kind, status)).then(|| crate::ui::icons::pipeline_phase(time))
 }
 
-/// The panes the Agents pane marks "Viewing": those of the tab on screen (on the Agents tab,
-/// the terminals opened there, not the pinned pane). Every pane of a split counts; the one
-/// with focus is the primary.
+/// The panes the Agents pane marks "Viewing": those of the tab on screen, the pinned ones
+/// with them (on the Agents tab too). Every pane of a split counts; the one with focus is
+/// the primary.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Viewing {
     /// In the tab's layout order (only the focused one when it's zoomed).
     pub panes: Vec<PaneId>,
     /// The pane with focus (when that's the Agents pane itself, the one it was opened from).
     pub primary: Option<PaneId>,
+    /// Those of `panes` that are pinned (they follow you from tab to tab).
+    pub pinned: Vec<PaneId>,
 }
 
 /// How an agent is on screen: in the focused pane, or in another pane of the same tab.
@@ -216,6 +229,11 @@ impl Viewing {
         } else {
             None
         }
+    }
+
+    /// Whether `a` is on screen in a pinned pane.
+    pub fn pinned(&self, a: &Agent) -> bool {
+        a.shown_pane().is_some_and(|p| self.pinned.contains(&p))
     }
 }
 

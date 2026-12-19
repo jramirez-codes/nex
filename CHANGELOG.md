@@ -6,6 +6,53 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `accent` in the config sets the highlight color (`accent = #6ca8ff`, the default): the
+  Agents pane's selection glass, Viewing and Tab N, and the accented chrome elsewhere (the
+  explorer's selection and buttons, the Changes list, dialogs). It applies on reload; a value
+  that isn't a color warns and keeps the default.
+- Agents pane: pressing and holding a card with the mouse reveals its cut-off lines, as a
+  finger's hold and a right click do.
+- Agents pane: each notice at the top ("Not connected", "Update waiting") has a close (×),
+  and on a phone also goes with a sideways swipe. A dismissed notice stays hidden until what
+  it says changes (a host goes down again, the update text changes); the list glides up as
+  it fades.
+
+### Changed
+
+- Agents pane: the notices at the top are Liquid Glass, the toasts' glass, and float over the
+  list: the cards scroll underneath and show through them, and at rest the first card starts
+  below the last notice. Where glass can't draw, they stay the flat translucent card. They
+  share the cards' corners, padding and type sizes at every width.
+- Agents pane: every status badge on a tile (working, needs you, in review, done, failed,
+  idle) is one family: a disc of its color in a ring of the card's color, as big and on the
+  same corner, with a check on done and an × on failed.
+- The Agents pane is redesigned. Pipelines come first: each run started from a shell, and
+  each agent that started runs with its runs nested under it (agent, run, stages, what they
+  started), listed there only; a run never moves between sections as it goes. Then the other
+  agents in Needs you, Working, Done and Idle, each section's header with its glyph in its
+  color. Each agent and each pipeline is a card as
+  before, its helpers first, each on a connector from its tile (`nex-host spawn` helpers, here or on an
+  ssh host, and its sub-agents), then its runs at its level as before, their stages hanging off them. A card says its title once (a second line only for a task that says more), an
+  asleep agent keeps its CLI's glyph dimmed, and a finished run says how it ended in words
+  (`Finished · build not approved`) with a check or a red cross. A card shows the
+  agent's tile with its status as a small badge on the corner, its whole title (with its
+  role, as `nex-host ls` gives it) and age, its task (orange when it needs you), and its
+  kind, folder or worktree and tab. Accent-tinted Liquid Glass (a translucent accent fill
+  where glass can't draw) is the only highlight: the selected card, or else the one whose
+  agent is in the focused pane, is under a piece that glides from card to card and opens and
+  closes with its card, and an agent on screen in another pane has fainter glass of its own.
+  An agent on screen also has a "Viewing" pill ("Pinned" in a pinned pane), on every tab, the
+  Agents tab too. A pipeline's card shows its run as one segmented bar, a
+  segment per stage grouped under its steps (`Plan ✓  Build 1 of 3 in  Merge`). Teams open
+  with Space or the chevron. The header counts what needs you, what's working and what's in
+  review. The status pills, capsule strip and `Build-01` tags are gone. However narrow the
+  pane, every line (a title, a task, a meta line, a member's or a pipeline's) shows, cut
+  short with an ellipsis, and a hold scrolls each of them into view. The selection's glass
+  glides from card to card as main's highlight moved, and fades in and out; a card's fainter
+  glass fades too, handing over to the gliding glass without a pop.
+
 ## [0.19.1] - 2026-12-17
 
 The iPhone and Mac apps catch up with Android.
