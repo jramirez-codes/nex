@@ -3,8 +3,8 @@
 //! the finger lifts), a swipe sideways is left to `swipe.rs` (it switches tabs), a long press
 //! selects a word (and a following drag extends it), and a tap focuses (and clicks in
 //! programs that take the mouse, or with Ctrl armed on the keyboard button, opens a link).
-//! On a phone, lifting the finger after a long press shows the edit callout (Copy, when
-//! something is selected, and Paste), as text fields there do.
+//! Lifting the finger after a long press shows the edit menu (`edit_menu.rs`: Copy, Paste,
+//! Select All, Open, Search), as text fields on a touch screen do; a mouse never does.
 
 use std::time::{Duration, Instant};
 
@@ -51,14 +51,6 @@ enum TouchGesture {
     Selecting,
 }
 
-/// The edit callout over a terminal (phones), after a long press: which pane, the point it
-/// floats above, and where it was last drawn.
-struct EditCallout {
-    id: PaneId,
-    anchor: Pos2,
-    rect: Option<Rect>,
-}
-
 /// A terminal scrolling on after a swipe: which pane, where, and the fling moving it.
 struct TouchFling {
     id: PaneId,
@@ -84,14 +76,17 @@ pub(in crate::app) struct MouseState {
     touch: Option<TouchPress>,
     /// Scrolling on after a swipe.
     fling: Option<TouchFling>,
-    /// The edit callout, while it shows (phones).
-    callout: Option<EditCallout>,
 }
 
 impl MouseState {
     /// A two-finger pinch is in progress.
     pub(in crate::app) fn pinching(&self) -> bool {
         self.pinching
+    }
+
+    /// A finger is down on a terminal, or a press is being tracked.
+    pub(in crate::app) fn finger_down(&self) -> bool {
+        self.touch.is_some() || self.capture.is_some()
     }
 }
 
@@ -126,7 +121,7 @@ impl App {
                 _ => {}
             }
         }
-        self.show_edit_callout(ctx);
+        self.show_edit_menu(ctx);
         self.update_hover_link(ctx, hover);
         self.update_pointer_cursor(ctx, hover);
     }
@@ -171,11 +166,9 @@ impl App {
     fn on_press(&mut self, ctx: &egui::Context, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
         // Any press stops a fling, as a finger on a scrolling list does.
         self.input.mouse.fling = None;
-        // The keyboard button floats over the terminal, and so does the edit callout: their
+        // The keyboard button floats over the terminal, and so does the edit menu: their
         // taps are their own.
-        if self.chrome.keyboard_button.rect.is_some_and(|r| r.contains(pos))
-            || self.input.mouse.callout.as_ref().and_then(|c| c.rect).is_some_and(|r| r.contains(pos))
-        {
+        if self.chrome.keyboard_button.rect.is_some_and(|r| r.contains(pos)) || self.edit_menu_rect().is_some_and(|r| r.contains(pos)) {
             return;
         }
         let Some((id, rect)) = self.terminal_at(pos) else { return };
@@ -186,6 +179,7 @@ impl App {
             self.input.mouse.touch = Some(TouchPress { id, rect, origin: pos, last: pos, at, velocity: Vec2::ZERO, gesture: TouchGesture::Pending });
             return;
         }
+        self.close_edit_menu(false);
         if modifiers.command
             && button == PointerButton::Primary
             && let Some((link_pane, link)) = &self.input.hover_link
@@ -313,12 +307,6 @@ impl App {
         }
         let Some((id, rect)) = self.input.mouse.capture.take() else { return };
         let m = self.pane_metrics(id);
-        // A long press ends: offer to copy what it selected, or to paste (phones). The callout
-        // floats a line above the finger, clear of it.
-        if touch.is_some() && crate::platform::SOFT_KEYBOARD {
-            let anchor = Pos2::new(pos.x, pos.y - m.height - 28.0);
-            self.input.mouse.callout = Some(EditCallout { id, anchor, rect: None });
-        }
         let Some(t) = self.panes.terminal_mut(id) else { return };
         if let Some(btn) = self.input.mouse.reporting.take() {
             let mode = *t.term.lock().mode();
@@ -337,38 +325,9 @@ impl App {
                 ctx.copy_text(text);
             }
         }
-    }
-
-    /// The edit callout after a long press on a phone: Copy (when the press selected
-    /// something) and Paste. Either closes it, as does a tap anywhere else.
-    fn show_edit_callout(&mut self, ctx: &egui::Context) {
-        let Some(EditCallout { id, anchor, .. }) = self.input.mouse.callout else { return };
-        let Some(t) = self.panes.terminal(id) else {
-            self.input.mouse.callout = None;
-            return;
-        };
-        let selected = t.selection_text().filter(|s| !s.trim().is_empty());
-        let words: &[&str] = if selected.is_some() { &["Copy", "Paste"] } else { &["Paste"] };
-        let (shown, rect) = crate::ui::callout::callout(ctx, egui::Id::new(("edit-callout", id)), anchor, ctx.content_rect(), words);
-        match shown {
-            crate::ui::callout::Callout::Open => {
-                if let Some(c) = self.input.mouse.callout.as_mut() {
-                    c.rect = Some(rect);
-                }
-                return;
-            }
-            crate::ui::callout::Callout::Tapped(i) => match (words[i], selected) {
-                ("Copy", Some(text)) => {
-                    self.clipboard_toast(ctx, "Copied", &text);
-                    ctx.copy_text(text);
-                }
-                _ => self.paste_clipboard(ctx, id),
-            },
-            crate::ui::callout::Callout::Dismissed => {}
-        }
-        self.input.mouse.callout = None;
-        if let Some(t) = self.panes.terminal_mut(id) {
-            t.term.lock().selection = None;
+        // A long press ends: offer the edit menu over what it selected.
+        if touch.is_some() {
+            self.open_edit_menu(id);
         }
     }
 
@@ -502,6 +461,7 @@ impl App {
                     (self.input.open_link)(link.uri.as_ref());
                     return;
                 }
+                self.close_edit_menu(false);
                 let m = self.pane_metrics(press.id);
                 let Some(t) = self.panes.terminal_mut(press.id) else { return };
                 let mode = *t.term.lock().mode();

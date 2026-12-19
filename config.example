@@ -48,6 +48,7 @@ cursor-style = block        # block | bar | underline
 cursor-style-blink = true
 copy-on-select = false      # true | false | clipboard (same as true)
 clipboard-toasts = true     # "Copied …" / "Pasted …" toasts for terminal copy and paste
+selection-menu = true       # glass Copy / Paste / Select All / Open / Search menu over a selection (mouse and touch)
 # Files dropped (or an image or files pasted) into a pane running `ssh` are copied to a temp
 # folder on the remote host, and the remote paths typed. Keys and agents just work; for a
 # host that wants a password, nex offers to turn on connection sharing in ~/.ssh/config so

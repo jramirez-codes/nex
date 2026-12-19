@@ -229,6 +229,11 @@ impl App {
     /// A key press goes to the first taker: a shortcut, a file explorer, the search field, or
     /// the shell. Returns whether it ran a shortcut.
     fn on_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        // Escape (and so Back) closes the edit menu and clears its selection, without reaching the shell.
+        if key == Key::Escape && self.edit_menu_items().is_some() {
+            self.close_edit_menu(true);
+            return true;
+        }
         if key == Key::Escape && self.input.pane_drag.is_some() {
             self.pending.push(Action::CancelPaneDrag);
             return true;
@@ -245,6 +250,7 @@ impl App {
     /// file explorer pane, the search field while it's open, else the shell.
     pub(in crate::app) fn key_to_pane(&mut self, key: Key, modifiers: Modifiers) {
         let searching = self.input.search.is_some();
+        let mut to_shell = false;
         match self.focused_pane().and_then(|id| self.panes.get_mut(id)) {
             Some(Pane::Agents(a)) => {
                 a.key(key, modifiers);
@@ -261,8 +267,12 @@ impl App {
                 if let Some(bytes) = input::encode_key(key, modifiers, mode) {
                     t.input(bytes);
                 }
+                to_shell = true;
             }
             None => {}
+        }
+        if to_shell {
+            self.close_edit_menu(false);
         }
     }
 
@@ -307,6 +317,7 @@ impl App {
             s.query.push_str(text);
             return;
         }
+        self.close_edit_menu(false);
         let Some(t) = self.focused_terminal() else { return };
         let mut bytes = Vec::with_capacity(text.len() + 1);
         if mods.alt && platform::SHORTCUTS.alt_sends_esc() {

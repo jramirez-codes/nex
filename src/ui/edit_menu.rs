@@ -82,14 +82,14 @@ struct Metrics {
     pad_x: f32,
     icon: f32,
     font: f32,
-    hover: bool,
+    gap: f32,
 }
 
 impl MenuStyle {
     fn metrics(self) -> Metrics {
         match self {
-            MenuStyle::Touch => Metrics { height: HEIGHT, pad_x: PAD_X, icon: ICON, font: FONT, hover: false },
-            MenuStyle::Mouse => Metrics { height: MOUSE_HEIGHT, pad_x: 10.0, icon: 14.0, font: 13.0, hover: true },
+            MenuStyle::Touch => Metrics { height: HEIGHT, pad_x: PAD_X, icon: ICON, font: FONT, gap: ICON_GAP },
+            MenuStyle::Mouse => Metrics { height: MOUSE_HEIGHT, pad_x: 10.0, icon: 14.0, font: 13.0, gap: 5.0 },
         }
     }
 }
@@ -167,7 +167,7 @@ fn layout(ctx: &egui::Context, items: &[MenuItem], bounds: Rect, m: &Metrics) ->
         .iter()
         .map(|it| {
             let label = ctx.fonts_mut(|f| f.layout_no_wrap(it.label().to_owned(), bold(m.font), Color32::WHITE).size().x);
-            2.0 * m.pad_x + m.icon + ICON_GAP + label
+            2.0 * m.pad_x + m.icon + m.gap + label
         })
         .collect();
     if widths.iter().sum::<f32>() > bounds.width() - 2.0 * GAP { (vec![m.height; items.len()], true) } else { (widths, false) }
@@ -240,7 +240,7 @@ pub fn edit_menu_styled(
             let resp = ui.interact(cell, id.with(i), Sense::click());
             if resp.is_pointer_button_down_on() {
                 p.rect_filled(cell, radius, white_alpha(30));
-            } else if m.hover && resp.hovered() {
+            } else if resp.hovered() {
                 p.rect_filled(cell, radius, white_alpha(18));
             }
             if i > 0 {
@@ -252,7 +252,7 @@ pub fn edit_menu_styled(
             } else {
                 let icon = Rect::from_min_size(Pos2::new(cell.left() + m.pad_x, cell.center().y - m.icon / 2.0), Vec2::splat(m.icon));
                 paint_icon(&p, *item, icon, white);
-                p.text(Pos2::new(icon.right() + ICON_GAP, cell.center().y), Align2::LEFT_CENTER, item.label(), font.clone(), white);
+                p.text(Pos2::new(icon.right() + m.gap, cell.center().y), Align2::LEFT_CENTER, item.label(), font.clone(), white);
             }
             if resp.clicked() {
                 tapped = Some(*item);
