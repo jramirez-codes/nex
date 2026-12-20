@@ -198,7 +198,7 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// A transcript file, read as it grows.
+/// A transcript file, read as it grows. A poll that finds nothing new reads nothing.
 pub struct Follower {
     path: PathBuf,
     offset: u64,
@@ -237,21 +237,26 @@ impl Follower {
             self.offset = 0;
             self.partial.clear();
         }
+        if len == self.offset {
+            return Vec::new();
+        }
         if f.seek(SeekFrom::Start(self.offset)).is_err() {
             return Vec::new();
         }
-        let mut buf = Vec::new();
-        let Ok(n) = f.take(len - self.offset).read_to_end(&mut buf) else { return Vec::new() };
+        let old = self.partial.len();
+        let Ok(n) = (&mut f).take(len - self.offset).read_to_end(&mut self.partial) else { return Vec::new() };
         self.offset += n as u64;
-        self.partial.extend_from_slice(&buf);
-        let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return Vec::new() };
-        let complete: Vec<u8> = self.partial.drain(..=end).collect();
-        let text = String::from_utf8_lossy(&complete);
+        // The old part of `partial` has no newline: only the new bytes need a scan.
+        let Some(end) = self.partial[old..].iter().rposition(|&b| b == b'\n').map(|i| i + old) else { return Vec::new() };
+        let text = String::from_utf8_lossy(&self.partial[..=end]);
+        let renderer = &mut self.renderer;
         let mut out = Vec::new();
         for line in text.lines() {
-            let r = self.renderer.get_or_insert_with(|| Renderer::new(crate::clis::of_transcript(line)));
+            let r = renderer.get_or_insert_with(|| Renderer::new(crate::clis::of_transcript(line)));
             out.extend(r.line(line));
         }
+        drop(text);
+        self.partial.drain(..=end);
         out
     }
 
@@ -477,6 +482,99 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("\x1b]2;Given\x07") && text.contains("Map the view code"));
         assert!(!text.contains("Finished"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn write_all(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write as _;
+        std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_poll_with_nothing_new_returns_nothing_and_stays_put() {
+        let dir = tmp("idle");
+        let path = dir.join("agent-i1.jsonl");
+        write_all(&path, &format!("{TASK}\n"));
+        let mut f = Follower::new(path.clone());
+        assert_eq!(strip(&f.poll()).len(), 3);
+        let offset = f.offset;
+        assert!(f.poll().is_empty());
+        assert_eq!(f.offset, offset);
+        append(&path, &format!("{TEXT}\n"));
+        assert_eq!(strip(&f.poll()), ["", "\u{25cf} Looking at view.rs first."]);
+        assert!(f.poll().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_written_in_two_pieces_comes_out_once_whole() {
+        let dir = tmp("pieces");
+        let path = dir.join("agent-p1.jsonl");
+        write_all(&path, &format!("{TASK}\n{}", &TEXT[..30]));
+        let mut f = Follower::new(path.clone());
+        assert_eq!(strip(&f.poll()).len(), 3);
+        assert_eq!(f.partial, TEXT.as_bytes()[..30]);
+        append(&path, &format!("{}\n", &TEXT[30..]));
+        assert_eq!(strip(&f.poll()), ["", "\u{25cf} Looking at view.rs first."]);
+        assert!(f.partial.is_empty());
+        assert!(f.poll().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_read_buffer_is_kept_between_polls() {
+        let dir = tmp("buffer");
+        let path = dir.join("agent-b1.jsonl");
+        write_all(&path, &format!("{TASK}\n{TEXT}\n"));
+        let mut f = Follower::new(path.clone());
+        assert!(!f.poll().is_empty());
+        assert!(f.partial.is_empty());
+        let cap = f.partial.capacity();
+        assert!(cap > 0);
+        append(&path, "{\"type\":\"x\"}\n");
+        f.poll();
+        assert!(f.partial.is_empty());
+        assert_eq!(f.partial.capacity(), cap, "a short line fits: no new allocation");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_rewritten_shorter_is_read_again_from_the_start() {
+        let dir = tmp("rewrite");
+        let path = dir.join("agent-r1.jsonl");
+        write_all(&path, &format!("{TASK}\n{TEXT}\n"));
+        let mut f = Follower::new(path.clone());
+        assert!(!f.poll().is_empty());
+        write_all(&path, &format!("{TASK}\n"));
+        let again = strip(&f.poll()).join("\n");
+        assert!(again.contains("Map the view code"), "read again from the start: {again}");
+        assert_eq!(f.offset, TASK.len() as u64 + 1);
+        assert!(f.poll().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "measures; run with --ignored --nocapture"]
+    fn measure_idle_polls() {
+        let dir = tmp("measure");
+        let path = dir.join("agent-m1.jsonl");
+        let mut body = format!("{TASK}\n");
+        while body.len() < 1_000_000 {
+            body.push_str(TEXT);
+            body.push('\n');
+        }
+        std::fs::write(&path, &body).unwrap();
+        let mut f = Follower::new(path);
+        assert!(!f.poll().is_empty());
+        let start = std::time::Instant::now();
+        for _ in 0..10_000 {
+            assert!(f.poll().is_empty());
+        }
+        println!("10000 idle polls of a {} byte transcript: {:?}", body.len(), start.elapsed());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
