@@ -21,7 +21,7 @@ use crate::git_diff::git::status::{Change, Status};
 use crate::git_diff::{Column, GitDiff};
 
 mod diff;
-mod list;
+pub(in crate::git_diff) mod list;
 mod toolbar;
 
 const TOOLBAR_H: f32 = 42.0;
@@ -129,12 +129,6 @@ pub struct PaintArgs<'a> {
 }
 
 impl GitDiff {
-    /// Kept for the app's call; [`paint_with`](Self::paint_with) is the same with its arguments named.
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, pane: u64, focused: bool, corner: u8, c: &Theme, code_size: f32) {
-        self.paint_with(PaintArgs { ui, painter, rect, pane, focused, corner, theme: c, code_size });
-    }
-
     /// Draw the pane into `a.rect` (below the pane header, edge to edge of the card; `a.corner`
     /// rounds the bottom corners). `a.code_size` is the diff's font size (the pane's zoom).
     pub fn paint_with(&mut self, a: PaintArgs) {

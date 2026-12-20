@@ -444,14 +444,10 @@ impl App {
         pending.panes.retain(|p| wanted.contains(&p.id));
     }
 
-    /// Open pending pane `p` under its reserved id. The helpers that spawn a pane (in
-    /// `workspace/`) take no id and use the next one, so the counter is pointed at the
-    /// reserved id for the call and put back after. (Known follow-up: a `spawn_pane_as(id)`.)
+    /// Open pending pane `p` under its reserved id.
     fn open_pending_pane(&mut self, ctx: &egui::Context, p: &PendingPane) -> bool {
-        let next = std::mem::replace(&mut self.next_id, p.id);
-        let id = self.restore_pane(ctx, &p.state, p.card);
+        let id = self.restore_pane(ctx, p.id, &p.state, p.card);
         debug_assert!(id.is_none_or(|id| id == p.id), "pane opened as {id:?}, reserved {}", p.id);
-        self.next_id = next;
         id.is_some()
     }
 
@@ -497,19 +493,30 @@ impl App {
         self.session.pending.tabs.retain(|t| t.ids.iter().any(|id| waiting.contains(id)));
     }
 
-    fn restore_pane(&mut self, ctx: &egui::Context, p: &PaneState, card: egui::Rect) -> Option<PaneId> {
+    /// Open pane `p` under `id`.
+    fn restore_pane(&mut self, ctx: &egui::Context, id: PaneId, p: &PaneState, card: egui::Rect) -> Option<PaneId> {
         let dir = restore_dir(p.cwd.as_ref());
         match p.kind {
             PaneKind::Terminal => {
-                let id = self.spawn_pane(ctx, Some(dir), None, card, p.font_size)?;
+                let id = self.spawn_pane_as(ctx, id, Some(dir), None, card, p.font_size)?;
                 if let (Some(cmd), Some(t)) = (&p.command, self.panes.terminal_mut(id)) {
                     t.queue_command(cmd);
                 }
                 Some(id)
             }
-            PaneKind::Explorer => Some(self.add_pane(Pane::Explorer(self.explorer_at(ctx, Location::local(dir))), p.font_size)),
-            PaneKind::Diff => Some(self.add_pane(Pane::Diff(crate::git_diff::GitDiff::new(ctx, dir)), p.font_size)),
-            PaneKind::Agents => Some(self.add_pane(Pane::Agents(crate::agents::AgentsPane::new()), None)),
+            PaneKind::Explorer => {
+                let pane = Pane::Explorer(self.explorer_at(ctx, Location::local(dir)));
+                self.add_pane_as(id, pane, p.font_size);
+                Some(id)
+            }
+            PaneKind::Diff => {
+                self.add_pane_as(id, Pane::Diff(crate::git_diff::GitDiff::new(ctx, dir)), p.font_size);
+                Some(id)
+            }
+            PaneKind::Agents => {
+                self.add_pane_as(id, Pane::Agents(crate::agents::AgentsPane::new()), None);
+                Some(id)
+            }
         }
     }
 

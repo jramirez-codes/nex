@@ -22,7 +22,7 @@ use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use crate::app::connect::DrawnCard;
-use crate::app::workspace::draw::{PANE_RADIUS, header_label, header_title};
+use crate::app::workspace::draw::{PANE_RADIUS, TitleStyle, header_label, header_title};
 use crate::app::{App, header_height};
 use crate::ui::backdrop::Backdrop;
 use crate::ui::glide::{Lerp, ease_in, ease_in_out, ease_out};
@@ -332,13 +332,13 @@ fn paint_handoff_header(f: &HandoffFrame<'_>, inside: &Painter, old_title: &str,
         let mut old = inside.clone();
         old.multiply_opacity(1.0 - title);
         let font = if sidebar { 15.0 } else { 13.5 };
-        header_title(&old, header, old_title, f.theme.text_bright, header.right() - 20.0, font);
+        header_title(&old, header, old_title, TitleStyle { color: f.theme.text_bright, right: header.right() - 20.0, font });
         old.hline(header.x_range().shrink(1.0), header.bottom(), Stroke::new(1.0_f32, HAIRLINE));
     }
     if let Some(l) = label.filter(|_| title > 0.0) {
         let mut new = inside.clone();
         new.multiply_opacity(title);
-        header_label(&new, header, &l.process, &l.title, l.color, header.right() - l.right_inset, l.font);
+        header_label(&new, header, &l.process, &l.title, TitleStyle { color: l.color, right: header.right() - l.right_inset, font: l.font });
     }
 }
 

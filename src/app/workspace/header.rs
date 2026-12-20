@@ -83,10 +83,10 @@ struct HeaderCtx<'a> {
 
 /// How a header's title is drawn: its color, where it has faded out by, and its size.
 #[derive(Clone, Copy)]
-struct TitleStyle {
-    color: Color32,
-    right: f32,
-    font: f32,
+pub(in crate::app) struct TitleStyle {
+    pub(in crate::app) color: Color32,
+    pub(in crate::app) right: f32,
+    pub(in crate::app) font: f32,
 }
 
 impl App {
@@ -285,7 +285,7 @@ impl App {
                 header_title_scrolled(painter, header, text, style, offset);
             }
             (None, Some(frame)) => header_title_rolling(painter, header, frame, style),
-            (None, None) => header_title(painter, header, text, title_color, right, font),
+            (None, None) => header_title(painter, header, text, style),
         }
         // The connect handoff draws the same label on its card as it lands here: a copy it
         // keeps, made only while it plays.
@@ -351,10 +351,10 @@ fn counts_layout(left: f32, right: f32, widths: &[f32]) -> Option<Vec<f32>> {
 }
 
 /// Process glyph and title at the left of a pane header, the title fading out before `right`.
-pub(in crate::app) fn header_label(painter: &Painter, header: Rect, process: &str, title: &str, color: Color32, right: f32, font: f32) {
+pub(in crate::app) fn header_label(painter: &Painter, header: Rect, process: &str, title: &str, style: TitleStyle) {
     let (mark, title) = icons::title_mark(process, title);
-    icons::header_glyph(painter, header_glyph_rect(header), process, mark, color);
-    header_title(painter, header, title, color, right, font);
+    icons::header_glyph(painter, header_glyph_rect(header), process, mark, style.color);
+    header_title(painter, header, title, style);
 }
 
 /// Where a pane header's process glyph goes (the connect card puts the dog there).
@@ -373,7 +373,8 @@ fn header_title_width(painter: &Painter, title: &str, color: Color32, font: f32)
 }
 
 /// A pane header's title, after the glyph, faded out before `right`.
-pub(in crate::app) fn header_title(painter: &Painter, header: Rect, title: &str, color: Color32, right: f32, font: f32) {
+pub(in crate::app) fn header_title(painter: &Painter, header: Rect, title: &str, style: TitleStyle) {
+    let TitleStyle { color, right, font } = style;
     let glyph = header_glyph_rect(header);
     let text_left = title_left(header);
     if right > text_left {

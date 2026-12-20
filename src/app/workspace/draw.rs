@@ -35,7 +35,7 @@ use crate::app::workspace::pane_drag::DragFrame;
 use crate::app::workspace::panes::PaneRequest;
 use crate::app::{App, PANE_GAP};
 
-pub(in crate::app) use crate::app::workspace::header::{header_glyph_rect, header_label, header_title};
+pub(in crate::app) use crate::app::workspace::header::{TitleStyle, header_glyph_rect, header_label, header_title};
 
 pub(in crate::app) const PANE_RADIUS: u8 = 12;
 const BLINK_INTERVAL: Duration = Duration::from_millis(600);
@@ -547,7 +547,16 @@ impl App {
         let size = self.render_font(id);
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             if let Some(d) = app.panes.diff_mut(id) {
-                d.paint(ui, painter, content, id, focused, PANE_RADIUS - 1, theme, size);
+                d.paint_with(crate::git_diff::PaintArgs {
+                    ui,
+                    painter,
+                    rect: content,
+                    pane: id,
+                    focused,
+                    corner: PANE_RADIUS - 1,
+                    theme,
+                    code_size: size,
+                });
                 app.pane_requests.extend(d.requests.drain(..).map(|r| (id, PaneRequest::Diff(r))));
             }
         });
@@ -607,7 +616,13 @@ fn paint_ghost(painter: &Painter, g: &Ghost, now: f64, theme: &Theme, header: Op
     let clip = p.with_clip_rect(card.shrink(1.0));
     if let Some(h) = header {
         let header = Rect::from_min_size(card.min, Vec2::new(card.width(), h));
-        header_label(&clip, header, &g.process, &g.title, theme.text.gamma_multiply(0.85), header.right() - 20.0, 13.5);
+        header_label(
+            &clip,
+            header,
+            &g.process,
+            &g.title,
+            TitleStyle { color: theme.text.gamma_multiply(0.85), right: header.right() - 20.0, font: 13.5 },
+        );
     }
     clip.extend(g.shapes.iter().cloned().map(|mut s| {
         s.translate(shift);

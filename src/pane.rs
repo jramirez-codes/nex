@@ -29,11 +29,9 @@ pub enum SoftKeys {
 
 impl PaneKind {
     /// Every kind, in the order sessions name them.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for session/mod.rs, see Follow-ups in wave 4 run D"))]
     pub const ALL: [PaneKind; 4] = [PaneKind::Terminal, PaneKind::Explorer, PaneKind::Diff, PaneKind::Agents];
 
     /// The name a session file saves this kind under.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for session/mod.rs, see Follow-ups in wave 4 run D"))]
     pub fn name(self) -> &'static str {
         match self {
             PaneKind::Terminal => "terminal",
@@ -45,7 +43,6 @@ impl PaneKind {
 
     /// The kind a session file names `name` ([`name`](Self::name)), `None` for one nex
     /// doesn't know.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for session/mod.rs, see Follow-ups in wave 4 run D"))]
     pub fn from_name(name: &str) -> Option<PaneKind> {
         Self::ALL.into_iter().find(|k| k.name() == name)
     }
@@ -95,8 +92,9 @@ mod tests {
         for kind in PaneKind::ALL {
             assert_eq!(PaneKind::from_name(kind.name()), Some(kind));
         }
-        assert_eq!(PaneKind::Diff.name(), "diff");
-        assert_eq!(PaneKind::from_name("browser"), None);
+        let names: Vec<_> = PaneKind::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(names, ["terminal", "explorer", "diff", "agents"]);
+        assert_eq!(PaneKind::from_name("bogus"), None);
     }
 
     #[test]

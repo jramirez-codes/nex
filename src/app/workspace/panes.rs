@@ -316,8 +316,14 @@ impl App {
     /// [`insert_pane`](Self::insert_pane) under a fresh id, which it returns.
     pub(in crate::app) fn add_pane(&mut self, pane: Pane, font_size: Option<f32>) -> PaneId {
         let id = self.alloc_pane_id();
-        self.insert_pane(id, pane, font_size);
+        self.add_pane_as(id, pane, font_size);
         id
+    }
+
+    /// [`insert_pane`](Self::insert_pane) under the given `id`, without touching the id
+    /// counter (for a pane the session restore reserved an id for).
+    pub(in crate::app) fn add_pane_as(&mut self, id: PaneId, pane: Pane, font_size: Option<f32>) {
+        self.insert_pane(id, pane, font_size);
     }
 
     /// Drop everything kept for pane `id` (its state and its zoom level).

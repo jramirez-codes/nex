@@ -9,7 +9,7 @@ use egui_glass::Material;
 use crate::app::connect::model::{FINGERPRINT_COMMAND, Step};
 use crate::app::connect::{Connect, DrawnCard};
 use crate::app::header_height;
-use crate::app::workspace::draw::{PANE_RADIUS, header_glyph_rect, header_title};
+use crate::app::workspace::draw::{PANE_RADIUS, TitleStyle, header_glyph_rect, header_title};
 use crate::config::Config;
 use crate::ui::alert::{self, BLUE};
 use crate::ui::backdrop::Backdrop;
@@ -297,7 +297,7 @@ fn pane_card<R>(
     let font = if sidebar { 15.0 } else { 13.5 };
     let dog = dog_rect(header);
     dog::paint(ui.painter(), dog, dog_t, (theme.card, 0.0));
-    header_title(ui.painter(), header, title, theme.text_bright, header.right() - 20.0, font);
+    header_title(ui.painter(), header, title, TitleStyle { color: theme.text_bright, right: header.right() - 20.0, font });
     ui.painter().hline(header.x_range().shrink(1.0), header.bottom(), Stroke::new(1.0_f32, HAIRLINE));
     let body_start = ui.painter().add(Shape::Noop);
     let inner = egui::Frame::new().inner_margin(BODY).show(ui, |ui| {
