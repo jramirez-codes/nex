@@ -23,6 +23,7 @@ src/
 ├── link.rs           nex's own links: reading `nex://agent/<host>/<agent-id>` (`AgentLink`)
 ├── jobs.rs           background jobs: `Job` (one at a time; a superseded one's result is
 │                     dropped) and `Jobs` (many at once), each repainting when done
+├── startup_trace.rs  `NEX_TRACE_STARTUP=1`: how long each step of starting took, to stderr
 ├── session/          the saved window layout (session.json): its format, saving and loading,
 │                     the single-writer lock
 ├── app/              the application: state and frame loop (mod.rs; `App` keeps its state
@@ -63,9 +64,14 @@ src/
 │   ├── search.rs         scrollback search, URL and OSC 8 link detection
 │   └── snapshot.rs       copy of the visible screen, taken under the lock
 ├── render/           drawing the terminal grid
-│   ├── mod.rs            runs, colors, cursor, selection, search highlights
-│   ├── glyphs.rs         glyph cache + per-pane mesh
-│   ├── boxdraw.rs        procedural box / block / braille / Powerline glyphs
+│   ├── mod.rs            runs, colors, selection, search highlights; the pane's shapes,
+│   │                     cached until what's drawn changes (`FrameKey`)
+│   ├── cursor.rs         the cursor, drawn each frame over the cached shapes (a blink
+│   │                     rebuilds nothing)
+│   ├── moved.rs          a pane's cached shapes moved for one frame, without copying them
+│   ├── glyphs.rs         glyph cache + per-pane mesh (its buffers reused between rebuilds)
+│   ├── boxdraw.rs        procedural box / block / braille / Powerline glyphs, a table of
+│   │                     specs; rects go into the pane's mesh
 │   └── fonts.rs          font setup + embedded Nerd Font
 ├── file_explorer/    the explorer pane
 │   ├── mod.rs            state, navigation, selection
@@ -93,7 +99,11 @@ src/
 │   ├── motion.rs         rows gliding and fading, teams opening, a followed link's flash
 │   ├── notify.rs         the Agents tab's badge, and when to send a system notification
 │   └── view/             drawing and the mouse: mod.rs (state, the frame, orchestration),
-│                         rows.rs (what each row shows, worked out once per change of the
+│                         list.rs (the list's painters in order: headers, team cards, the
+│                         selection's glass, connectors, rows), motion_state.rs (what glides
+│                         between frames), notes.rs (the floating notices and their swipes),
+│                         pulse.rs (the 12-a-second clock badges breathe on), titles.rs
+│                         (long titles, kept between frames), rows.rs (what each row shows, worked out once per change of the
 │                         list), text.rs (the rows' words), layout.rs (where things go, the
 │                         tree connectors), paint.rs (leaf painters), viewing.rs (what's on
 │                         screen), reveal.rs (press and hold to scroll cut-off lines), tests/
@@ -108,6 +118,7 @@ src/
 │                     mic/; pump.rs: the reader threads they share; machine.rs: Machine (here
 │                     or a host) and Location for the Files and Changes panes, and LoginLatch
 ├── ui/               shared UI kit: theme, glide/ink animation, painting, icons, widgets, toasts, notices;
+│                     glass.rs (the glass materials by role: pill, pane, notice, sheet);
 │                     for the panes that draw their own content: scroll.rs (ScrollView: wheel,
 │                     finger, fling, scrollbar), nav.rs (NavKey), sheet.rs (glass dialogs),
 │                     PaneFrame and Segmented in widgets.rs, fling.rs (`ui::Fling`);
@@ -139,6 +150,10 @@ egui-glass/           nex's Liquid Glass for egui: a GL glass shader ported from
                       Layered bottom to top: wallpaper, the OS's blur, pane glass
                       (`egui_glass::panel`), chrome glass (`egui_glass::paint`);
                       `src/ui/backdrop.rs` says each frame whether the wallpaper shows
+                      A glass keeps its blurred backdrop between frames while the shapes
+                      under it are unchanged (backdrop.rs tracks them, gl/cache.rs keeps the
+                      blur; `egui_glass::invalidate` for what egui's shapes don't show), and
+                      `egui_glass::restyle` lets a transition move and fade glass (restyle.rs)
 nex-android/          the Android app: nex's library as NativeActivity's shared library, under
                       NexActivity (java/), which hands it new intents; build-apk.sh builds the
                       APK and adds that class (see nex-android/README.md)

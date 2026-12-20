@@ -8,6 +8,8 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- `NEX_TRACE_STARTUP=1` prints how long each step of starting nex took (config, session,
+  window, glass, fonts, restore, first frame painted) to stderr. Off, it costs nothing.
 - A Liquid Glass edit menu over terminal selections, as iOS's edit menu draws it: icon and
   label buttons for **Copy** (puts it on the clipboard), **Paste** (on a phone, when the
   clipboard has text or an image), **Select All** (the screen and its scrollback; the menu
@@ -32,6 +34,37 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- nex is faster and quieter. On a 5-tab, 8-pane session the window shows its first frame in
+  42–102 ms (it was 210–372 ms): fonts are looked up while the window is being made, and only
+  the shown tab's panes open before it; the other tabs open over the next frames, or at once
+  when you show one. The session autosaves off the UI thread.
+- An idle window doesn't redraw. The once-a-second redraw is gone; the process poll runs
+  only while something can change (input, output, a Files or Changes pane on screen, an agent
+  running). The tab strip's attention dot and the Agents tab's badge pulse three times while
+  the window is focused, then rest as a still dot (a new request pulses again); running
+  pipeline tiles draw 10 frames a second, and the Agents pane's breathing badges 12, none
+  while the window is unfocused. Toasts and the overlay scrollbar no longer wake the window
+  while they're just showing.
+- Typing: a key's echo is drawn in the same frame as the key (on Wayland, a frame with input
+  no longer waits for the pacer). Terminals in hidden tabs that retitle themselves (Claude
+  Code's spinner) no longer wake the window several times a second.
+- The terminal grid costs less to draw: a blinking cursor is drawn on top of the cached
+  pane instead of rebuilding it, box-drawing and block characters go into the pane's mesh,
+  and its buffers are reused from frame to frame. Scrollback search keeps its pattern and
+  rescans at most every 150 ms while output streams.
+- Liquid Glass reuses its blurred backdrop from frame to frame while nothing behind it has
+  changed, and compiles its shaders on first use, so a window with `glass = false` never
+  does.
+- Files: folders are listed off the UI thread, so a big folder or a slow mount no longer
+  freezes the window (a quiet "Loading…" shows after 150 ms). Watched folders aren't
+  re-read every 2 s.
+- Changes: an unchanged repository costs one `git status` every 2 s (it ran five git
+  commands, re-read every untracked file and reloaded the diff).
+- nex-host hands an agent all its waiting messages in one round trip, and closing an ssh
+  connection no longer holds the window up to 3 s while it says goodbye.
+- Agents pane: a team's selection glass sits on its top row (the agent that started the
+  subagents or the pipeline), not over the whole card, so it glides between a team's rows at
+  one size.
 - Agents pane: the notices at the top are Liquid Glass, the toasts' glass, and float over the
   list: the cards scroll underneath and show through them, and at rest the first card starts
   below the last notice. Where glass can't draw, they stay the flat translucent card. They
@@ -74,6 +107,11 @@ All notable changes to nex are documented here. The format follows
 
 ### Fixed
 
+- Liquid Glass (the Agents pane's notices, and any glass on a tab) moves and fades with the
+  tab-switch animation, glide or ink, instead of staying put at full strength while the rest
+  of the tab slid.
+- A tap on a list whose fling had slowed to a crawl, or whose fling was left running when
+  its tab was hidden, opens what was tapped instead of only stopping the fling.
 - Agents pane: the selection glass glides to an asleep agent's card when you click it (or
   press Enter on it), as it does to any other. It used to fade out on the old card while the
   tab opened for the agent attached, then appear on the new one without gliding.
