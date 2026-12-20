@@ -174,13 +174,38 @@ fn a_read_for_a_replaced_pane_is_dropped() {
     let id = win.app.cur_tab().unwrap().root.panes()[0];
     let t = win.app.panes.terminal_mut(id).unwrap();
     t.process = "mine".into();
-    let (pid, polls) = (t.pid().expect("a local shell"), t.proc_polls);
+    let (pid, polls, stamp) = (t.pid().expect("a local shell"), t.proc_polls, t.process_stamp());
     let stale = crate::platform::ProcInfo { name: Some("stale".into()), ..Default::default() };
     let wake = win.ctx.clone();
-    win.app.timers.proc_reads.start("test-proc-read", wake, move || vec![(id, pid + 1, stale)]);
+    win.app.timers.proc_reads.start("test-proc-read", wake, move || vec![(id, pid + 1, stamp, stale)]);
     win.finish_proc_poll();
     let t = win.app.panes.terminal(id).unwrap();
     assert_eq!((t.process.as_str(), t.proc_polls), ("mine", polls), "a read for another pid was applied");
+}
+
+#[test]
+fn a_read_older_than_a_ui_refresh_is_dropped() {
+    use crate::platform::ProcInfo;
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    settle_shells(&mut win);
+    let id = win.app.cur_tab().unwrap().root.panes()[0];
+    let t = win.app.panes.terminal_mut(id).unwrap();
+    let (pid, old) = (t.pid().expect("a local shell"), t.process_stamp());
+    // A refresh on the UI thread (a title arriving) lands while a read is out.
+    t.apply_process_info(ProcInfo { name: Some("claude".into()), ..Default::default() });
+    let read = |name: &str, stamp| {
+        let info = ProcInfo { name: Some(name.into()), ..Default::default() };
+        vec![(id, pid, stamp, info)]
+    };
+    let (wake, stale) = (win.ctx.clone(), read("zsh", old));
+    win.app.timers.proc_reads.start("test-proc-read", wake, move || stale);
+    win.finish_proc_poll();
+    assert_eq!(win.app.panes.terminal(id).unwrap().process, "claude", "a read from before the refresh won");
+    let current = win.app.panes.terminal(id).unwrap().process_stamp();
+    let (wake, fresh) = (win.ctx.clone(), read("zsh", current));
+    win.app.timers.proc_reads.start("test-proc-read", wake, move || fresh);
+    win.finish_proc_poll();
+    assert_eq!(win.app.panes.terminal(id).unwrap().process, "zsh", "a current read was dropped");
 }
 
 #[test]

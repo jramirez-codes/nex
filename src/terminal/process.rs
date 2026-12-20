@@ -21,6 +21,13 @@ impl Terminal {
         self.remote.is_none().then_some(self.pid)
     }
 
+    /// How many process reads this terminal has applied: an off-thread read compares it with
+    /// the value from when it started, to know whether something newer was applied since
+    /// (a refresh on the UI thread), and drops its stale answer.
+    pub fn process_stamp(&self) -> u64 {
+        self.proc_stamp
+    }
+
     /// Take a process poll's result (`platform::proc_info` of [`pid`](Self::pid)): what
     /// [`refresh_process_info`](Self::refresh_process_info) does after reading it.
     pub fn apply_process_info(&mut self, info: platform::ProcInfo) {
@@ -28,6 +35,7 @@ impl Terminal {
         {
             self.proc_polls += 1;
         }
+        self.proc_stamp += 1;
         let mut changed = false;
         if let Some(name) = info.name {
             changed = name != self.process;

@@ -135,10 +135,11 @@ struct Timers {
     config_changed: Arc<AtomicBool>,
     /// When the terminals in tabs that aren't shown were last refreshed.
     hidden_polled: Instant,
-    /// The process poll's read of the terminals' shells (pane, shell pid, what it runs), on
-    /// its own thread: `/proc` is never read on the UI thread. A result for a pid that is no
-    /// longer the pane's is dropped.
-    proc_reads: Job<Vec<(PaneId, u32, ProcInfo)>>,
+    /// The process poll's read of the terminals' shells (pane, shell pid, the terminal's
+    /// process stamp when the read started, what it runs), on its own thread: `/proc` is
+    /// never read on the UI thread. A result for a pid that is no longer the pane's, or
+    /// older than a refresh applied since it started, is dropped.
+    proc_reads: Job<Vec<(PaneId, u32, u64, ProcInfo)>>,
     /// When to hand memory freed during startup (font loading) back to the OS; `None` once done.
     trim_heap_at: Option<Instant>,
     /// Modification time of the config file when it was last read; a change triggers a reload.
@@ -174,10 +175,10 @@ fn poll_wait(since: Duration) -> Option<Duration> {
 }
 
 /// Read what each shell runs (`platform::proc_info`), on the thread of the process poll.
-fn read_processes(shells: Vec<(PaneId, u32)>) -> Vec<(PaneId, u32, ProcInfo)> {
+fn read_processes(shells: Vec<(PaneId, u32, u64)>) -> Vec<(PaneId, u32, u64, ProcInfo)> {
     #[cfg(test)]
     PROC_READS_HERE.with(|n| n.set(n.get() + 1));
-    shells.into_iter().map(|(id, pid)| (id, pid, crate::platform::proc_info(pid))).collect()
+    shells.into_iter().map(|(id, pid, stamp)| (id, pid, stamp, crate::platform::proc_info(pid))).collect()
 }
 
 #[cfg(test)]
@@ -717,9 +718,9 @@ impl App {
     fn poll_background(&mut self, ctx: &egui::Context) -> Option<Duration> {
         if let Some(read) = self.timers.proc_reads.poll() {
             let mut any = false;
-            for (id, pid, info) in read {
+            for (id, pid, stamp, info) in read {
                 let Some(t) = self.panes.terminal_mut(id) else { continue };
-                if t.pid() != Some(pid) {
+                if t.pid() != Some(pid) || t.process_stamp() != stamp {
                     continue;
                 }
                 let state = |t: &Terminal| (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
@@ -763,7 +764,7 @@ impl App {
                 continue;
             }
             if let Some(pid) = t.pid() {
-                shells.push((id, pid));
+                shells.push((id, pid, t.process_stamp()));
             }
         }
         // A read still running is not started again: the next poll will.
