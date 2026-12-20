@@ -31,6 +31,7 @@ kind = "pi"
 parallel = true
 worktree = true
 command = ["@STUB@", "export", "3"]
+env = { NEEDS_SECS = "5" }
 task = "Add an `export` command (CSV). The plan: {plan}"
 
 [[stage]]

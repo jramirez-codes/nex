@@ -76,6 +76,41 @@ pub(in crate::app) fn zone(r: Rect, p: Pos2) -> Option<Direction> {
         .map(|(_, dir)| dir)
 }
 
+/// What the opening checks of a drag found out.
+struct DragSetup {
+    pane: PaneId,
+    /// The uid of the dragged pane's own tab.
+    home: u64,
+    roams: bool,
+    /// The uid of the tab showing.
+    shown: u64,
+    at_home: bool,
+    /// The pane's rect in the shown tab's layout, if it has one.
+    slot: Option<Rect>,
+}
+
+/// The pointer this frame.
+struct PointerNow {
+    /// Where the button came up, if it did.
+    released: Option<Pos2>,
+    down: bool,
+    now: f64,
+    /// Where the drag is now.
+    at: Pos2,
+}
+
+/// What a drop at `at`, inside the layout slot `r` of pane `id`, does: the nearest edge's
+/// side, else the middle, which swaps within the pane's own tab (`at_home`), or from another
+/// tab moves in beside it (right of a wide pane, below a tall one).
+fn slot_target(id: PaneId, r: Rect, at: Pos2, at_home: bool) -> DropTarget {
+    match zone(r, at) {
+        Some(dir) => DropTarget::Edge(id, dir),
+        None if at_home => DropTarget::Swap(id),
+        None if r.height() > r.width() => DropTarget::Edge(id, Direction::Down),
+        None => DropTarget::Edge(id, Direction::Right),
+    }
+}
+
 impl App {
     /// Pick up `pane` (in the shown tab, laid out at `slot`) by its header, held at `at`.
     pub(in crate::app) fn start_pane_drag(&mut self, pane: PaneId, at: Pos2, slot: Rect) {
@@ -89,9 +124,32 @@ impl App {
     /// a tab it is held over, and finish when the button is let go. `rects` is the shown
     /// tab's layout in `area`.
     pub(in crate::app) fn track_pane_drag(&mut self, ctx: &egui::Context, area: Rect, rects: &[(PaneId, Rect)]) -> DragFrame {
-        let none = DragFrame::default();
-        let Some((pane, home, roams)) = self.input.pane_drag.as_ref().map(|d| (d.pane, d.home, d.roams)) else { return none };
-        let Some((shown, zoomed)) = self.cur_tab().map(|t| (t.uid, t.zoomed)) else { return none };
+        let Some(setup) = self.drag_context(ctx, rects) else { return DragFrame::default() };
+        let pointer = self.follow_pointer(ctx, setup.slot);
+        let over = self.drop_target_at(area, rects, &setup, pointer.at);
+
+        // Held over another tab: open it once the delay is up.
+        let spring = self.spring_tab(ctx, over, setup.shown, pointer.now);
+        let over = if spring.is_some() { None } else { over };
+        let changed = self.input.pane_drag.as_mut().is_some_and(|d| std::mem::replace(&mut d.over, over) != over);
+        if changed {
+            self.kick_shown(ctx);
+        }
+
+        if pointer.released.is_some() || !pointer.down {
+            return self.finish_drop(ctx, &setup);
+        }
+        if let Some(uid) = spring {
+            self.show_tab_uid(uid);
+        }
+        self.held_frame(area, &setup)
+    }
+
+    /// The opening checks: the drag's pane and tabs. `None` (the drag cleared, the cards
+    /// eased) when it is over.
+    fn drag_context(&mut self, ctx: &egui::Context, rects: &[(PaneId, Rect)]) -> Option<DragSetup> {
+        let (pane, home, roams) = self.input.pane_drag.as_ref().map(|d| (d.pane, d.home, d.roams))?;
+        let (shown, zoomed) = self.cur_tab().map(|t| (t.uid, t.zoomed))?;
         let at_home = shown == home;
         let owner = self.tabs.all().find(|t| t.uid == home && t.contains(pane)).map(|t| t.uid);
         let slot = rects.iter().find(|(id, _)| *id == pane).map(|&(_, r)| r);
@@ -101,9 +159,13 @@ impl App {
             // The pane closed or moved, or its tab was zoomed.
             self.input.pane_drag = None;
             self.kick_shown(ctx);
-            return none;
+            return None;
         }
+        Some(DragSetup { pane, home, roams, shown, at_home, slot })
+    }
 
+    /// Reads the pointer and moves the drag's position (and slot, if it has a new one) to it.
+    fn follow_pointer(&mut self, ctx: &egui::Context, slot: Option<Rect>) -> PointerNow {
         // Where the button came up, if it did this frame: after a touch lifts, some compositors
         // move the pointer back to the parked mouse cursor in the same frame.
         let (released, latest, down, now) = ctx.input(|i| {
@@ -123,78 +185,75 @@ impl App {
             }
             d.at
         };
+        PointerNow { released, down, now, at }
+    }
 
+    /// What a drop at `at` would do: onto a layout slot, or onto the title bar's tabs.
+    fn drop_target_at(&self, area: Rect, rects: &[(PaneId, Rect)], s: &DragSetup, at: Pos2) -> Option<DropTarget> {
         // Hit-test the layout's slots, not the moving cards, so the preview can't flicker.
         // The middle of a pane swaps with it in the pane's own tab; brought from another
         // tab, the pane moves in beside it (right of a wide pane, below a tall one).
-        let over = if area.contains(at) {
-            rects.iter().find(|(id, r)| *id != pane && r.contains(at)).map(|&(id, r)| match zone(r, at) {
-                Some(dir) => DropTarget::Edge(id, dir),
-                None if at_home => DropTarget::Swap(id),
-                None if r.height() > r.width() => DropTarget::Edge(id, Direction::Down),
-                None => DropTarget::Edge(id, Direction::Right),
-            })
-        } else if roams {
-            self.strip_target(at, shown, home)
+        if area.contains(at) {
+            rects.iter().find(|(id, r)| *id != s.pane && r.contains(at)).map(|&(id, r)| slot_target(id, r, at, s.at_home))
+        } else if s.roams {
+            self.strip_target(at, s.shown, s.home)
         } else {
             None
-        };
+        }
+    }
 
-        // Held over another tab: open it once the delay is up.
+    /// The held-over-another-tab timer: the uid of the tab to open now, once `SPRING_DELAY` is up.
+    fn spring_tab(&mut self, ctx: &egui::Context, over: Option<DropTarget>, shown: u64, now: f64) -> Option<u64> {
         let mut spring = None;
-        {
-            let d = self.input.pane_drag.as_mut().expect("drag checked above");
-            match over {
-                Some(DropTarget::Tab(uid)) if uid != shown => {
-                    let since = match d.hover {
-                        Some((u, t)) if u == uid => t,
-                        _ => {
-                            d.hover = Some((uid, now));
-                            now
-                        }
-                    };
-                    if now - since >= SPRING_DELAY {
-                        spring = Some(uid);
-                        d.hover = None;
-                    } else {
-                        ctx.request_repaint();
+        let d = self.input.pane_drag.as_mut().expect("drag checked above");
+        match over {
+            Some(DropTarget::Tab(uid)) if uid != shown => {
+                let since = match d.hover {
+                    Some((u, t)) if u == uid => t,
+                    _ => {
+                        d.hover = Some((uid, now));
+                        now
                     }
+                };
+                if now - since >= SPRING_DELAY {
+                    spring = Some(uid);
+                    d.hover = None;
+                } else {
+                    ctx.request_repaint();
                 }
-                _ => d.hover = None,
             }
+            _ => d.hover = None,
         }
-        let over = if spring.is_some() { None } else { over };
-        let changed = self.input.pane_drag.as_mut().is_some_and(|d| std::mem::replace(&mut d.over, over) != over);
-        if changed {
-            self.kick_shown(ctx);
-        }
+        spring
+    }
 
-        if released.is_some() || !down {
-            let d = self.input.pane_drag.take().expect("drag checked above");
-            let dropped = match d.over {
-                Some(DropTarget::Swap(t)) => Some(Action::SwapPanes(pane, t)),
-                Some(DropTarget::Edge(t, dir)) => Some(Action::MovePane(pane, t, dir)),
-                Some(DropTarget::Tab(uid)) if uid != home => Some(Action::PaneToTab(pane, uid)),
-                Some(DropTarget::NewTab) => Some(Action::PaneToNewTab(pane)),
-                _ => None,
-            };
-            // Let go on nothing after opening another tab: back to the pane's own.
-            if dropped.is_none() && !at_home {
-                self.show_tab_uid(home);
-            }
-            self.kick_shown(ctx);
-            return DragFrame { dropped, ..none };
+    /// The button came up: ends the drag, with the action its drop target calls for.
+    fn finish_drop(&mut self, ctx: &egui::Context, s: &DragSetup) -> DragFrame {
+        let (pane, home) = (s.pane, s.home);
+        let d = self.input.pane_drag.take().expect("drag checked above");
+        let dropped = match d.over {
+            Some(DropTarget::Swap(t)) => Some(Action::SwapPanes(pane, t)),
+            Some(DropTarget::Edge(t, dir)) => Some(Action::MovePane(pane, t, dir)),
+            Some(DropTarget::Tab(uid)) if uid != home => Some(Action::PaneToTab(pane, uid)),
+            Some(DropTarget::NewTab) => Some(Action::PaneToNewTab(pane)),
+            _ => None,
+        };
+        // Let go on nothing after opening another tab: back to the pane's own.
+        if dropped.is_none() && !s.at_home {
+            self.show_tab_uid(home);
         }
-        if let Some(uid) = spring {
-            self.show_tab_uid(uid);
-        }
+        self.kick_shown(ctx);
+        DragFrame { dropped, ..DragFrame::default() }
+    }
 
+    /// The frame of a drag going on: the held card, and where the other cards head.
+    fn held_frame(&self, area: Rect, s: &DragSetup) -> DragFrame {
         let d = self.input.pane_drag.as_ref().expect("drag checked above");
         let mini = !area.contains(d.at);
-        let s = if mini { (MINI.x / d.slot.width()).min(MINI.y / d.slot.height()).min(1.0) } else { 1.0 };
-        let held = Rect::from_min_size(d.at - d.grab * s, d.slot.size() * s);
-        let goals = self.drop_preview(area, at_home);
-        DragFrame { goals, held: Some((pane, held)), mini, dropped: None }
+        let scale = if mini { (MINI.x / d.slot.width()).min(MINI.y / d.slot.height()).min(1.0) } else { 1.0 };
+        let held = Rect::from_min_size(d.at - d.grab * scale, d.slot.size() * scale);
+        let goals = self.drop_preview(area, s.at_home);
+        DragFrame { goals, held: Some((s.pane, held)), mini, dropped: None }
     }
 
     /// The drop target in the title bar (or sidebar) at `at`: a tab, or the empty strip
@@ -254,5 +313,26 @@ mod tests {
         assert_eq!(zone(r, Pos2::new(200.0, 190.0)), Some(Direction::Down));
         // A corner goes to the nearer edge (by fraction of the pane's size).
         assert_eq!(zone(r, Pos2::new(8.0, 190.0)), Some(Direction::Left));
+    }
+
+    #[test]
+    fn slot_target_near_an_edge_is_that_side() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+        assert_eq!(slot_target(7, r, Pos2::new(20.0, 100.0), true), DropTarget::Edge(7, Direction::Left));
+        assert_eq!(slot_target(7, r, Pos2::new(200.0, 190.0), false), DropTarget::Edge(7, Direction::Down));
+    }
+
+    #[test]
+    fn slot_target_middle_swaps_at_home() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+        assert_eq!(slot_target(7, r, Pos2::new(200.0, 100.0), true), DropTarget::Swap(7));
+    }
+
+    #[test]
+    fn slot_target_middle_from_another_tab_goes_beside() {
+        let tall = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 400.0));
+        assert_eq!(slot_target(7, tall, Pos2::new(100.0, 200.0), false), DropTarget::Edge(7, Direction::Down));
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+        assert_eq!(slot_target(7, wide, Pos2::new(200.0, 100.0), false), DropTarget::Edge(7, Direction::Right));
     }
 }

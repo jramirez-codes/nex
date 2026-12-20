@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use crate::app::App;
 use crate::app::chrome::keyboard_button::KeyboardButton;
+use crate::app::chrome::tabs::AttentionSources;
 use crate::app::chrome::titlebar::{TabScroll, TabStrip};
 use crate::ui::glide::Glide;
 use crate::ui::toast::Toast;
@@ -49,6 +50,8 @@ impl Default for Chrome {
                 strip_rect: None,
                 scroll: TabScroll::new(crate::platform::WINDOW.scroll_tabs),
                 badge: None,
+                tab_attention: HashMap::new(),
+                badge_attention: AttentionSources::default(),
             },
             keyboard_button: KeyboardButton::default(),
             soft_keyboard: crate::platform::SOFT_KEYBOARD,

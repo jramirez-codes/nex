@@ -19,7 +19,7 @@
 //! are this frame.
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, Id, LayerId, Order, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Color32, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use crate::app::connect::DrawnCard;
 use crate::app::workspace::draw::{PANE_RADIUS, header_label, header_title};
@@ -204,28 +204,28 @@ fn frame_around(window: Rect, card: Rect, radius: f32, color: Color32) -> Vec<Sh
     shapes
 }
 
+/// One frame of the handoff: what every step of painting it needs.
+struct HandoffFrame<'a> {
+    theme: &'a Theme,
+    ph: Phases,
+    backdrop: Backdrop,
+    window_fill: Color32,
+    card_fill: Color32,
+    /// The morphing card's rect now.
+    card: Rect,
+    /// The connect card's rect, where it started.
+    from: Rect,
+    /// The landing pane's border focus, and its glass's.
+    ring: f32,
+    focus: f32,
+    elapsed: f32,
+}
+
 impl App {
     /// Paint the handoff over everything drawn this frame, or end it.
     pub(in crate::app) fn paint_handoff(&mut self, ctx: &egui::Context) {
-        let Some(h) = &mut self.anim.handoff else { return };
-        let now = ctx.input(|i| i.time);
-        // The clock starts with the overlay's second frame: the first one is drawn along with
-        // the workspace's first, which is slow (panes spawn, glyphs are rasterized), and would
-        // otherwise eat the start of the motion.
-        match h.painted {
-            0 => h.start = now,
-            1 => h.start = now - ctx.input(|i| i.predicted_dt) as f64,
-            _ => {}
-        }
-        h.painted = h.painted.saturating_add(1);
-        let elapsed = h.elapsed(now);
-        if elapsed >= END || !crate::ui::glide::animations(ctx) {
-            self.chrome.strip.dog_wake = Some(h.dog_wake());
-            self.anim.handoff = None;
-            ctx.request_repaint();
-            return;
-        }
-        ctx.request_repaint();
+        let Some(elapsed) = self.advance_handoff_clock(ctx) else { return };
+        let Some(h) = &self.anim.handoff else { return };
         let theme = Theme::from_config(&self.cfg);
         let ph = phases(elapsed);
         let backdrop = Backdrop::get(ctx);
@@ -243,73 +243,129 @@ impl App {
         if backdrop.wallpaper {
             fade_workspace(ctx, layer, target, ease_out(ph.chrome), ease_out(ph.content));
         }
+        let f = HandoffFrame { theme: &theme, ph, backdrop, window_fill, card_fill, card, from, ring, focus, elapsed };
 
-        // The cover, around the card only, and the card's shadow with it: the pane's own
-        // shadow takes over as the cover goes.
-        let mut cover = painter.clone();
-        cover.multiply_opacity(1.0 - ease_out(ph.chrome));
-        cover.extend(frame_around(ctx.viewport_rect(), card, PANE_RADIUS as f32, window_fill));
-        // Pane glass brings its own shadow.
+        let cover = paint_handoff_cover(ctx, &f, &painter);
+        let (over, inside) = paint_handoff_card(&f, &painter, &self.cfg);
+        paint_handoff_body(&f, &inside, &h.drawn.body);
+        paint_handoff_header(&f, &inside, h.drawn.title, h.sidebar, label);
         if !backdrop.wallpaper {
-            paint::card_shadow(&cover, card, PANE_RADIUS);
+            paint::card_edge(&over, card, PANE_RADIUS, morph_focus(f.ring, ph.morph), None);
         }
+        paint_handoff_dog(&f, &painter, cover, (self.chrome.strip.dog_rect, h.drawn.dog), self.handoff_dog_dim());
+    }
 
-        // The card: opaque until it has landed, then fading over the identical pane under it.
-        let mut over = painter.clone();
-        over.multiply_opacity(1.0 - ease_out(ph.content));
-        if backdrop.wallpaper {
-            let mat = paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, morph_focus(focus, ph.morph));
-            paint::pane_glass(&over, card, PANE_RADIUS, &mat, None);
-        } else {
-            over.rect_filled(card, PANE_RADIUS, card_fill);
+    /// Counts the overlay's frames and reads its clock. `None` when it is over (the overlay
+    /// ended, the Files dog woken), else the seconds since it started.
+    fn advance_handoff_clock(&mut self, ctx: &egui::Context) -> Option<f32> {
+        let h = self.anim.handoff.as_mut()?;
+        let now = ctx.input(|i| i.time);
+        // The clock starts with the overlay's second frame: the first one is drawn along with
+        // the workspace's first, which is slow (panes spawn, glyphs are rasterized), and would
+        // otherwise eat the start of the motion.
+        match h.painted {
+            0 => h.start = now,
+            1 => h.start = now - ctx.input(|i| i.predicted_dt) as f64,
+            _ => {}
         }
-        let inside = over.with_clip_rect(card.shrink(1.0));
+        h.painted = h.painted.saturating_add(1);
+        let elapsed = h.elapsed(now);
+        if elapsed >= END || !crate::ui::glide::animations(ctx) {
+            self.chrome.strip.dog_wake = Some(h.dog_wake());
+            self.anim.handoff = None;
+            ctx.request_repaint();
+            return None;
+        }
+        ctx.request_repaint();
+        Some(elapsed)
+    }
+}
 
-        // The connect card's body, riding along with the card's corner as it fades and drifts up.
-        if ph.body < 1.0 {
-            let mut body = inside.clone();
-            body.multiply_opacity(1.0 - ease_in(ph.body));
-            let shift = card.min - from.min - Vec2::new(0.0, DRIFT * ease_in(ph.body));
-            for s in &h.drawn.body {
-                let clip = s.clip_rect.translate(shift).intersect(body.clip_rect());
-                let mut shape = s.shape.clone();
-                shape.translate(shift);
-                body.with_clip_rect(clip).add(shape);
-            }
-        }
+/// The cover, around the card only, and the card's shadow with it: the pane's own shadow
+/// takes over as the cover goes. Returns the cover's painter.
+fn paint_handoff_cover(ctx: &egui::Context, f: &HandoffFrame<'_>, painter: &Painter) -> Painter {
+    let mut cover = painter.clone();
+    cover.multiply_opacity(1.0 - ease_out(f.ph.chrome));
+    cover.extend(frame_around(ctx.viewport_rect(), f.card, PANE_RADIUS as f32, f.window_fill));
+    // Pane glass brings its own shadow.
+    if !f.backdrop.wallpaper {
+        paint::card_shadow(&cover, f.card, PANE_RADIUS);
+    }
+    cover
+}
 
-        // The header: the connect title and hairline out, the pane's label in.
-        let header = Rect::from_min_size(card.min, Vec2::new(card.width(), header_height(h.sidebar)));
-        let title = ease_in_out(ph.title);
-        if title < 1.0 {
-            let mut old = inside.clone();
-            old.multiply_opacity(1.0 - title);
-            let font = if h.sidebar { 15.0 } else { 13.5 };
-            header_title(&old, header, h.drawn.title, theme.text_bright, header.right() - 20.0, font);
-            old.hline(header.x_range().shrink(1.0), header.bottom(), Stroke::new(1.0_f32, HAIRLINE));
-        }
-        if let Some(l) = label.filter(|_| title > 0.0) {
-            let mut new = inside.clone();
-            new.multiply_opacity(title);
-            header_label(&new, header, &l.process, &l.title, l.color, header.right() - l.right_inset, l.font);
-        }
-        if !backdrop.wallpaper {
-            paint::card_edge(&over, card, PANE_RADIUS, morph_focus(ring, ph.morph), None);
-        }
+/// The card: opaque until it has landed, then fading over the identical pane under it.
+/// Returns the card's painter, and the one clipped to inside its border.
+fn paint_handoff_card(f: &HandoffFrame<'_>, painter: &Painter, cfg: &crate::config::Config) -> (Painter, Painter) {
+    let mut over = painter.clone();
+    over.multiply_opacity(1.0 - ease_out(f.ph.content));
+    if f.backdrop.wallpaper {
+        let mat = paint::pane_material(cfg.background, cfg.background_opacity, f.backdrop.blurred, morph_focus(f.focus, f.ph.morph));
+        paint::pane_glass(&over, f.card, PANE_RADIUS, &mat, None);
+    } else {
+        over.rect_filled(f.card, PANE_RADIUS, f.card_fill);
+    }
+    let inside = over.with_clip_rect(f.card.shrink(1.0));
+    (over, inside)
+}
 
-        // The dog stays opaque on the tile once it's there; without a tile it fades with the cover.
-        let (to, dog_painter) = match self.chrome.strip.dog_rect {
-            Some(r) => (r, painter.clone()),
-            None => (h.drawn.dog, cover),
-        };
-        let glide = ease_in_out(ph.morph);
-        let at = Rect::lerp(h.drawn.dog, to, glide);
-        let dim = (if self.tabs.home_shown() { 0.0 } else { 0.3 }) * glide;
-        // Dimmed toward what's behind it: the card it starts on, the window it lands on.
-        // Over the wallpaper the cover is clear, but the dog still dims as the chrome's does.
-        let window_dim = if backdrop.wallpaper { theme.window } else { window_fill };
-        let bg = card_fill.lerp_to_gamma(window_dim, glide);
-        dog::paint(&dog_painter, at, dog::BLEP_START + elapsed, (bg, dim));
+/// The connect card's body, riding along with the card's corner as it fades and drifts up.
+fn paint_handoff_body(f: &HandoffFrame<'_>, inside: &Painter, drawn: &[egui::epaint::ClippedShape]) {
+    if f.ph.body < 1.0 {
+        let mut body = inside.clone();
+        body.multiply_opacity(1.0 - ease_in(f.ph.body));
+        let shift = f.card.min - f.from.min - Vec2::new(0.0, DRIFT * ease_in(f.ph.body));
+        for s in drawn {
+            let clip = s.clip_rect.translate(shift).intersect(body.clip_rect());
+            let mut shape = s.shape.clone();
+            shape.translate(shift);
+            body.with_clip_rect(clip).add(shape);
+        }
+    }
+}
+
+/// The header: the connect title and hairline out, the pane's label in.
+fn paint_handoff_header(f: &HandoffFrame<'_>, inside: &Painter, old_title: &str, sidebar: bool, label: Option<&HeaderLabel>) {
+    let header = Rect::from_min_size(f.card.min, Vec2::new(f.card.width(), header_height(sidebar)));
+    let title = ease_in_out(f.ph.title);
+    if title < 1.0 {
+        let mut old = inside.clone();
+        old.multiply_opacity(1.0 - title);
+        let font = if sidebar { 15.0 } else { 13.5 };
+        header_title(&old, header, old_title, f.theme.text_bright, header.right() - 20.0, font);
+        old.hline(header.x_range().shrink(1.0), header.bottom(), Stroke::new(1.0_f32, HAIRLINE));
+    }
+    if let Some(l) = label.filter(|_| title > 0.0) {
+        let mut new = inside.clone();
+        new.multiply_opacity(title);
+        header_label(&new, header, &l.process, &l.title, l.color, header.right() - l.right_inset, l.font);
+    }
+}
+
+/// The dog stays opaque on the tile once it's there; without a tile it fades with the cover.
+/// `dog` is the tile's rect, if shown, and the rect the dog started at.
+/// `dim` is how dimmed it lands (see [`App::handoff_dog_dim`]).
+fn paint_handoff_dog(f: &HandoffFrame<'_>, painter: &Painter, cover: Painter, dog: (Option<Rect>, Rect), dim: f32) {
+    let (dog_rect, started) = dog;
+    let (to, dog_painter) = match dog_rect {
+        Some(r) => (r, painter.clone()),
+        None => (started, cover),
+    };
+    let glide = ease_in_out(f.ph.morph);
+    let at = Rect::lerp(started, to, glide);
+    let dim = dim * glide;
+    // Dimmed toward what's behind it: the card it starts on, the window it lands on.
+    // Over the wallpaper the cover is clear, but the dog still dims as the chrome's does.
+    let window_dim = if f.backdrop.wallpaper { f.theme.window } else { f.window_fill };
+    let bg = f.card_fill.lerp_to_gamma(window_dim, glide);
+    dog::paint(&dog_painter, at, dog::BLEP_START + f.elapsed, (bg, dim));
+}
+
+impl App {
+    /// How dimmed the handoff's dog lands on the Files tab: not at all while that tab shows,
+    /// else as dimmed as the dog of a hidden Files tab rests. It dims along with its glide.
+    pub(in crate::app) fn handoff_dog_dim(&self) -> f32 {
+        if self.tabs.home_shown() { 0.0 } else { 0.3 }
     }
 }
 
@@ -319,6 +375,19 @@ mod tests {
 
     const ZERO: Phases = Phases { body: 0.0, morph: 0.0, title: 0.0, chrome: 0.0, content: 0.0 };
     const DONE: Phases = Phases { body: 1.0, morph: 1.0, title: 1.0, chrome: 1.0, content: 1.0 };
+
+    #[test]
+    fn the_dog_dims_only_onto_a_hidden_files_tab() {
+        use crate::app::actions::Action;
+        use crate::app::tests::{SETTLE, TestApp};
+        let mut win = TestApp::with_tabs(crate::config::Config::default(), egui::Vec2::new(1200.0, 800.0), 1);
+        assert!(!win.app.tabs.home_shown(), "a terminal tab shows");
+        assert_eq!(win.app.handoff_dog_dim(), 0.3, "Files hidden: it lands dimmed, as the tab's dog rests");
+        win.act(Action::ToggleAgentsTab);
+        win.frames(SETTLE);
+        assert!(win.app.tabs.home_shown(), "the Files (Agents) tab shows");
+        assert_eq!(win.app.handoff_dog_dim(), 0.0, "Files showing: the dog lands bright");
+    }
 
     #[test]
     fn phases_clamp_to_0_1() {
