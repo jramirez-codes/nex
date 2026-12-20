@@ -5,6 +5,8 @@
 //! For panes that draw their own content: `scroll` (a scrolled view: wheel, finger and fling,
 //! scrollbar), `nav` (the keys that move around a list), `sheet` (dialogs on glass) and, in
 //! `widgets`, `PaneFrame` and the `Segmented` control. `Fling` is the momentum after a swipe.
+//! `glass` names the glass materials (pills, panes, notices, sheets), so every surface of one
+//! kind is the same glass.
 
 pub mod alert;
 pub mod backdrop;
@@ -13,6 +15,7 @@ pub mod dog;
 pub mod edit_menu;
 pub mod file_icons;
 pub mod fling;
+pub mod glass;
 pub mod glide;
 pub mod hold;
 pub mod icons;

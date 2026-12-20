@@ -245,6 +245,26 @@ mod tests {
     }
 
     #[test]
+    fn a_glide_stops_asking_for_frames_once_it_has_landed() {
+        let ctx = egui::Context::default();
+        let mut g = Glide::new(0.2);
+        let frame = |time: f64, g: &mut Glide| {
+            let _ = ctx.run(egui::RawInput { time: Some(time - 0.001), ..Default::default() }, |_| {});
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let out = ctx.run(input, |ctx| {
+                g.value(ctx, 1.0);
+            });
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        frame(0.0, &mut g); // first call snaps to 1.0
+        g.to = 0.0;
+        g.from = 0.0;
+        assert_eq!(frame(1.0, &mut g), std::time::Duration::ZERO, "retarget starts moving");
+        assert_eq!(frame(1.1, &mut g), std::time::Duration::ZERO, "mid-glide");
+        assert_eq!(frame(1.3, &mut g), std::time::Duration::MAX, "landed");
+    }
+
+    #[test]
     fn a_cycle_phase_restarts_each_period() {
         assert_eq!(cycle_phase(0.0, 1.6), 0.0);
         assert_eq!(cycle_phase(0.8, 1.6), 0.5);

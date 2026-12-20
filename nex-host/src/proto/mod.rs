@@ -55,6 +55,9 @@
 //!   (`daemon/serve.rs`, `daemon/state.rs`), and the client tries once more
 //!   (`client::retrying`).
 //! - A `recv` that finds nothing in time answers [`TIMED_OUT`] (`daemon/serve.rs`).
+//! - A `recv` is answered with more than one message only when it asks with `max`; an older
+//!   daemon ignores `max` and answers with one, which the client takes as a batch of one
+//!   (`client::recv_all`, `daemon/serve.rs`).
 //! - Error texts never change, as older peers match on them: [`Failure::of`] reads them
 //!   (by their start; [`RESTARTING`] anywhere in the text), for [`Response::failure`], and
 //!   [`Response::into_result`] turns them into [`std::io::ErrorKind`]s.
@@ -75,7 +78,7 @@ mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
 pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
-pub use request::{BAD_REQUEST, Failure, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, read_response, write_request};
+pub use request::{BAD_REQUEST, Failure, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, read_response, write_request};
 pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
 pub use status::{BUSY_WINDOW_MS, status, title_mark};
 

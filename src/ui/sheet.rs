@@ -2,7 +2,6 @@
 //! frosted glass behind it. The alerts, and the explorer's delete and Properties dialogs.
 
 use egui::{Color32, Id, ModalResponse, Ui};
-use egui_glass::Material;
 
 use crate::ui::theme::Theme;
 
@@ -23,7 +22,7 @@ pub fn show<R>(
     backdrop: Option<Color32>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> ModalResponse<R> {
-    let mat = Material::SHEET.tinted(frame.fill.gamma_multiply(0.6));
+    let mat = crate::ui::glass::sheet(frame.fill);
     let mut modal = egui::Modal::new(id).frame(egui::Frame::NONE);
     if let Some(color) = backdrop {
         modal = modal.backdrop_color(color);
