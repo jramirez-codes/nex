@@ -53,3 +53,30 @@ fn only_explorers_on_screen_are_reread() {
         poll(&mut s.app);
     }
 }
+
+/// A folder with a live watch isn't re-read when the interval passes: the watch says when it
+/// changes.
+#[cfg(target_os = "linux")]
+#[test]
+fn watched_files_pane_is_not_reread_on_the_timer() {
+    let dir = TempDir::new("watched");
+    std::fs::write(dir.join("one.txt"), "1").unwrap();
+
+    let mut s = TestApp::new(Config::default(), Vec2::new(400.0, 800.0));
+    s.frames(1);
+    s.app.toggle_explorer(&s.ctx);
+    let id = s.app.panes.ids(PaneKind::Explorer).next().unwrap();
+    s.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
+    assert_eq!(names(&s.app), ["one.txt"]);
+
+    let explorer = s.app.panes.explorer_mut(id).unwrap();
+    if !explorer.watched() {
+        // The user's inotify instances are used up (other programs): nothing to check.
+        return;
+    }
+    // Every inotify event in the process (other tests' folders too) makes every explorer
+    // re-read through `files_changed`, so what is checked is the timer's own say.
+    explorer.age_last_read();
+    assert!(!explorer.due_by_timer(), "a watched folder is due on the timer");
+    poll(&mut s.app);
+}

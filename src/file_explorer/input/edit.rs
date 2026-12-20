@@ -2,13 +2,12 @@
 //! type-to-find. Also loading the "Open With" list for the right-click menu.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::platform::AppChoice;
 
 use crate::file_explorer::fs::ops::{complete_location, expand_home, expand_location, invalid_name};
-use crate::file_explorer::fs::transfer::{FS_GENERATION, clipboard_owned, set_clipboard};
+use crate::file_explorer::fs::transfer::{clipboard_owned, files_changed_in, set_clipboard};
 use crate::file_explorer::input::line_edit::LineEdit;
 use crate::file_explorer::{After, FileExplorer};
 use crate::jobs::Job;
@@ -43,6 +42,11 @@ impl OpenWith {
     pub(in crate::file_explorer) fn known(path: PathBuf, apps: Vec<AppChoice>) -> Self {
         Self { path, apps: Some(apps), job: Job::new() }
     }
+}
+
+/// The folder `path` is in.
+fn parent_of(path: &Path) -> PathBuf {
+    path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 /// The part of `name` a rename selects first: everything before the extension.
@@ -104,9 +108,9 @@ impl FileExplorer {
             }
             set_clipboard(Some(clip));
         }
-        FS_GENERATION.fetch_add(1, Ordering::Relaxed);
+        files_changed_in(&[parent_of(&new)]);
+        self.after_listing(After::Select(new.clone()));
         self.refresh();
-        self.select_path(&new);
         Ok(new)
     }
 
@@ -119,7 +123,8 @@ impl FileExplorer {
         let backend = self.backend.clone();
         let (path, new_name) = (path.to_path_buf(), new_name.to_string());
         let new = path.with_file_name(&new_name);
-        self.spawn_job_then(&self.ctx_for_jobs(), format!("Renaming to “{new_name}”"), false, move |_| {
+        let folders = vec![parent_of(&path)];
+        self.spawn_job_then(&self.ctx_for_jobs(), format!("Renaming to “{new_name}”"), false, folders, move |_| {
             let new = backend.rename_path(&path, &new_name).map_err(|e| e.to_string())?;
             Ok((format!("Renamed to “{new_name}”"), Some(After::Select(new))))
         });
@@ -140,7 +145,7 @@ impl FileExplorer {
             // On an ssh host, in the background; naming starts once the folder is read again.
             let (backend, dest) = (self.backend.clone(), self.dir.clone());
             let what = if folder { "folder" } else { "file" };
-            self.spawn_job_then(&self.ctx_for_jobs(), format!("Creating a {what}"), false, move |_| {
+            self.spawn_job_then(&self.ctx_for_jobs(), format!("Creating a {what}"), false, vec![dest.clone()], move |_| {
                 let path = backend.create_new(&dest, folder).map_err(|e| e.to_string())?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Ok((format!("Created “{name}”"), Some(After::Rename(path))))
@@ -149,9 +154,9 @@ impl FileExplorer {
         }
         match self.backend.create_new(&self.dir, folder) {
             Ok(path) => {
-                FS_GENERATION.fetch_add(1, Ordering::Relaxed);
+                files_changed_in(&[self.dir.clone()]);
+                self.after_listing(After::Rename(path));
                 self.refresh();
-                self.select_and_name(&path);
             }
             Err(e) => self.set_status(e.to_string(), true),
         }
@@ -197,7 +202,11 @@ impl FileExplorer {
             if let Some(parent) = path.parent().filter(|p| *p != self.dir) {
                 self.navigate(parent.to_path_buf());
             }
-            self.select_path(&path);
+            if self.listing.running() {
+                self.after_listing(After::Select(path.clone()));
+            } else {
+                self.select_path(&path);
+            }
             crate::platform::open_uri(path.as_os_str());
         } else {
             self.set_status(format!("Can't find “{}”", field.text.trim()), true);

@@ -160,7 +160,7 @@ impl FileExplorer {
             return;
         };
         let label = format!("Downloading “{}”", entry.name);
-        self.spawn_job(ctx, label, true, move |progress| {
+        self.spawn_job(ctx, label, true, vec![dir.clone()], move |progress| {
             let saved = download(&t, &entry.path, entry.size.unwrap_or(0), &dir, progress)?;
             Ok(format!("Saved “{}” to {}", saved.file_name().unwrap_or_default().to_string_lossy(), crate::platform::DOWNLOADS_NAME))
         });
