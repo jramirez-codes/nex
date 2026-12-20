@@ -1,7 +1,15 @@
 //! The file clipboard (copy / cut / paste between explorer panes) and copy / move / delete
 //! jobs running on background threads, with the progress they report.
+//!
+//! What changed on disk is told per folder: a job (or a rename, or a new item) says what it
+//! changed ([`Touched`]): the folders whose contents changed ([`files_changed_in`]), and the
+//! items that moved or went away, which changes them and everything inside them
+//! ([`items_changed`]). An explorer re-reads when the [`generation`] of its folder differs from
+//! the one it saw at its last read. [`files_changed`] bumps every folder at once, for changes
+//! nobody can place.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,25 +36,113 @@ pub struct Clip {
     pub origin: MachineKey,
 }
 
-pub(in crate::file_explorer) static CLIPBOARD: Mutex<Option<Clip>> = Mutex::new(None);
+/// Shared, so reading it (every frame of every explorer pane) copies no paths.
+pub(in crate::file_explorer) static CLIPBOARD: Mutex<Option<Arc<Clip>>> = Mutex::new(None);
 
-pub fn clipboard() -> Option<Clip> {
+/// What's on the file clipboard. Cheap: a shared handle, not a copy of its paths.
+pub fn clipboard() -> Option<Arc<Clip>> {
     CLIPBOARD.lock().map(|c| c.clone()).unwrap_or(None)
+}
+
+/// A copy of the clipboard to change and put back with [`set_clipboard`].
+pub(in crate::file_explorer) fn clipboard_owned() -> Option<Clip> {
+    clipboard().map(Arc::unwrap_or_clone)
 }
 
 pub(in crate::file_explorer) fn set_clipboard(clip: Option<Clip>) {
     if let Ok(mut c) = CLIPBOARD.lock() {
-        *c = clip;
+        *c = clip.map(Arc::new);
     }
 }
 
-/// Bumped whenever a file operation finishes, so every explorer re-reads its listing.
-pub(in crate::file_explorer) static FS_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Bumped by [`files_changed`]: something changed and nobody said where, so every explorer re-reads.
+static ALL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Files changed outside the explorers' own jobs (another window moved them away): every
-/// explorer re-reads its listing on its next frame.
+/// Bumped per folder by the file operations that change its contents, so only the explorers
+/// showing it re-read. Keyed by path alone: the same path on two machines costs at most one
+/// extra re-read.
+static FOLDER_GENERATIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// Bumped per item that moved away or was deleted: the explorers showing it, or any folder
+/// inside it, re-read (and find it gone).
+static SUBTREE_GENERATIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+fn bump(map: &Mutex<BTreeMap<PathBuf, u64>>, paths: &[PathBuf]) {
+    if let Ok(mut generations) = map.lock() {
+        for path in paths {
+            *generations.entry(path.clone()).or_insert(0) += 1;
+        }
+    }
+}
+
+/// Files changed and nobody said where (another window moved them away, a folder's watch
+/// fired): every explorer re-reads its listing on its next frame.
 pub fn files_changed() {
-    FS_GENERATION.fetch_add(1, Ordering::Relaxed);
+    ALL_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The folders in `dirs` changed (a copy landed, an item was renamed or deleted there): the
+/// explorers showing them re-read on their next frame.
+pub fn files_changed_in(dirs: &[PathBuf]) {
+    bump(&FOLDER_GENERATIONS, dirs);
+}
+
+/// The items at `paths` moved away or were deleted: the explorers showing one of them, or a
+/// folder inside one, re-read on their next frame.
+pub fn items_changed(paths: &[PathBuf]) {
+    bump(&SUBTREE_GENERATIONS, paths);
+}
+
+/// What changes whenever `dir` may have: compared with the value seen at its last read. Every
+/// counter only grows, so the sum changes whenever one of them does.
+pub(in crate::file_explorer) fn generation(dir: &Path) -> u64 {
+    let own = FOLDER_GENERATIONS.lock().ok().and_then(|g| g.get(dir).copied()).unwrap_or(0);
+    let above = SUBTREE_GENERATIONS.lock().map(|g| if g.is_empty() { 0 } else { dir.ancestors().filter_map(|a| g.get(a)).sum() }).unwrap_or(0);
+    ALL_GENERATION.load(Ordering::Relaxed) + own + above
+}
+
+/// What a file operation changes, told to the explorers once it is done.
+#[derive(Debug, Default)]
+pub(in crate::file_explorer) struct Touched {
+    /// Folders whose contents changed.
+    folders: Vec<PathBuf>,
+    /// Items that moved away or went away, with everything inside them.
+    items: Vec<PathBuf>,
+}
+
+impl Touched {
+    /// Something landed in, or was made in, `dir`.
+    pub(in crate::file_explorer) fn folder(dir: PathBuf) -> Touched {
+        Touched { folders: vec![dir], items: Vec::new() }
+    }
+
+    /// `paths` moved away or were deleted: their folders changed, and so did they.
+    pub(in crate::file_explorer) fn gone(paths: &[PathBuf]) -> Touched {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for parent in paths.iter().filter_map(|p| p.parent()) {
+            if !folders.iter().any(|f| f == parent) {
+                folders.push(parent.to_path_buf());
+            }
+        }
+        Touched { folders, items: paths.to_vec() }
+    }
+
+    /// Both at once.
+    pub(in crate::file_explorer) fn and(mut self, other: Touched) -> Touched {
+        for f in other.folders {
+            if !self.folders.contains(&f) {
+                self.folders.push(f);
+            }
+        }
+        self.items.extend(other.items);
+        self
+    }
+
+    /// Tell the explorers.
+    pub(in crate::file_explorer) fn announce(&self) {
+        files_changed_in(&self.folders);
+        items_changed(&self.items);
+    }
 }
 
 /// How far a job has got, written by its thread and read by the action bar. Copies and
@@ -147,7 +243,7 @@ impl FileExplorer {
     pub fn paste(&mut self, ctx: &egui::Context, dest: Option<PathBuf>, text: Option<&str>) {
         self.find = None;
         let dest = dest.unwrap_or_else(|| self.dir.clone());
-        match clipboard() {
+        match clipboard_owned() {
             Some(clip) => {
                 if !self.accepts_from(&clip.origin) {
                     return;
@@ -195,7 +291,9 @@ impl FileExplorer {
         let label = format!("{verb} {}", count(paths.len()));
         let backend = self.backend.clone();
         let shown = self.shown_path(&dest);
-        self.spawn_job(ctx, label, backend.progress_in_bytes(), move |progress| {
+        let touched = Touched::folder(dest.clone());
+        let touched = if op == Op::Move { touched.and(Touched::gone(&paths)) } else { touched };
+        self.spawn_job(ctx, label, backend.progress_in_bytes(), touched, move |progress| {
             let total = paths.len();
             backend.run_op(op, &paths, &dest, progress).map_err(|e| e.to_string()).map(|n| {
                 if progress.cancelled() {
@@ -210,15 +308,17 @@ impl FileExplorer {
         });
     }
 
-    /// Run `work` on a new thread as a job the action bar follows.
+    /// Run `work` on a new thread as a job the action bar follows. `touched` is what it
+    /// changes: the explorers showing that re-read when it is done.
     pub(in crate::file_explorer) fn spawn_job(
         &mut self,
         ctx: &egui::Context,
         label: String,
         bytes: bool,
+        touched: Touched,
         work: impl FnOnce(&Progress) -> Result<String, String> + Send + 'static,
     ) {
-        self.spawn_job_then(ctx, label, bytes, move |p| work(p).map(|msg| (msg, None)));
+        self.spawn_job_then(ctx, label, bytes, touched, move |p| work(p).map(|msg| (msg, None)));
     }
 
     /// [`spawn_job`](Self::spawn_job) for work that also says what to select once the
@@ -228,6 +328,7 @@ impl FileExplorer {
         ctx: &egui::Context,
         label: String,
         bytes: bool,
+        touched: Touched,
         work: impl FnOnce(&Progress) -> Result<Done, String> + Send + 'static,
     ) {
         let progress = Arc::new(Progress::default());
@@ -236,7 +337,7 @@ impl FileExplorer {
         let transfer = Transfer { progress, label, bytes, started: Instant::now() };
         self.jobs.push("nex-files", ctx.clone(), transfer, move || {
             let result = work(&p);
-            FS_GENERATION.fetch_add(1, Ordering::Relaxed);
+            touched.announce();
             result
         });
     }
@@ -266,14 +367,15 @@ impl FileExplorer {
     pub(in crate::file_explorer) fn confirm_delete(&mut self, ctx: &egui::Context) {
         let Some(paths) = self.confirm_delete.take() else { return };
         // Deleted files can't be pasted any more.
-        if let Some(mut clip) = clipboard() {
+        if let Some(mut clip) = clipboard_owned() {
             clip.paths.retain(|p| !paths.contains(p));
             set_clipboard((!clip.paths.is_empty()).then_some(clip));
         }
         self.clear_selection();
         let label = format!("Deleting {}", count(paths.len()));
         let backend = self.backend.clone();
-        self.spawn_job(ctx, label, false, move |progress| {
+        let touched = Touched::gone(&paths);
+        self.spawn_job(ctx, label, false, touched, move |progress| {
             backend.delete_paths(&paths, progress).map_err(|e| e.to_string()).map(|n| {
                 if progress.cancelled() { format!("Cancelled — deleted {n} of {}", count(paths.len())) } else { format!("Deleted {}", count(n)) }
             })
@@ -297,9 +399,7 @@ impl FileExplorer {
                 Err(msg) => self.set_status(msg, true),
             }
         }
-        let generation = FS_GENERATION.load(Ordering::Relaxed);
-        if generation != self.seen_generation {
-            self.seen_generation = generation;
+        if generation(&self.dir) != self.seen_generation {
             self.refresh_in_background();
         }
         if !self.jobs.is_empty() {
@@ -361,5 +461,20 @@ mod tests {
         assert_eq!(eta(Duration::from_secs(10), 0.5).as_deref(), Some("~10 s left"));
         assert_eq!(eta(Duration::from_secs(60), 0.25).as_deref(), Some("~3 min left"));
         assert_eq!(eta(Duration::from_secs(10), 1.0), None);
+    }
+
+    /// Reading the clipboard (every frame, in every explorer) shares it instead of copying
+    /// its paths; changing it goes through a copy.
+    #[test]
+    fn clipboard_reads_share_one_copy() {
+        let paths: Vec<PathBuf> = (0..1000).map(|i| PathBuf::from(format!("/data/file-{i}"))).collect();
+        set_clipboard(Some(Clip { paths: paths.clone(), cut: false, origin: MachineKey::default() }));
+        let (a, b) = (clipboard().unwrap(), clipboard().unwrap());
+        assert!(Arc::ptr_eq(&a, &b));
+        let mut owned = clipboard_owned().unwrap();
+        owned.paths.truncate(1);
+        assert_eq!(a.paths, paths, "the shared copy is untouched");
+        set_clipboard(None);
+        assert!(clipboard().is_none());
     }
 }
