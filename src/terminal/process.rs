@@ -12,11 +12,22 @@ impl Terminal {
             // Nothing runs here to look at.
             return;
         }
+        self.apply_process_info(platform::proc_info(self.pid));
+    }
+
+    /// The local shell's pid, for reading what it runs off the UI thread
+    /// (`platform::proc_info`); `None` for a remote pane, where nothing runs here.
+    pub fn pid(&self) -> Option<u32> {
+        self.remote.is_none().then_some(self.pid)
+    }
+
+    /// Take a process poll's result (`platform::proc_info` of [`pid`](Self::pid)): what
+    /// [`refresh_process_info`](Self::refresh_process_info) does after reading it.
+    pub fn apply_process_info(&mut self, info: platform::ProcInfo) {
         #[cfg(test)]
         {
             self.proc_polls += 1;
         }
-        let info = platform::proc_info(self.pid);
         let mut changed = false;
         if let Some(name) = info.name {
             changed = name != self.process;

@@ -56,7 +56,11 @@ fn poll(win: &mut TestApp, focused: bool) -> egui::FullOutput {
     win.app.timers.last_proc_poll = Instant::now() - PROCESS_POLL_INTERVAL * 2;
     // The hidden tab's terminal is due too: skipping it would keep the poll armed.
     win.app.timers.hidden_polled = Instant::now() - HIDDEN_POLL_INTERVAL;
-    frame(win, focused)
+    let out = frame(win, focused);
+    win.finish_proc_poll_with(|win| {
+        frame(win, focused);
+    });
+    out
 }
 
 /// Due polls until one finds nothing to follow, then lets what the others started finish on

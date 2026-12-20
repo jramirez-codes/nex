@@ -105,6 +105,22 @@ impl TestApp {
         self.ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut eframe::Frame::_new_kittest()))
     }
 
+    /// Frames, run by `frame`, until the process poll's read (it runs on its own thread) is
+    /// in and applied; panics if it takes more than a few seconds.
+    pub(in crate::app) fn finish_proc_poll_with(&mut self, mut frame: impl FnMut(&mut Self)) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.app.timers.proc_reads.running() {
+            assert!(std::time::Instant::now() < deadline, "the process read never came in");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            frame(self);
+        }
+    }
+
+    /// [`finish_proc_poll_with`](Self::finish_proc_poll_with) in plain frames.
+    pub(in crate::app) fn finish_proc_poll(&mut self) {
+        self.finish_proc_poll_with(|win| win.frames(1));
+    }
+
     /// `n` frames with nothing happening.
     pub(in crate::app) fn frames(&mut self, n: usize) {
         for _ in 0..n {
