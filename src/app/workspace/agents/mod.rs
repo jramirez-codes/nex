@@ -2,7 +2,7 @@
 //! jumping to an agent (or opening a pane on one). A sub-agent has no terminal: its tab runs
 //! a follower of its transcript (`nex_host::transcript`), here for an agent in a local pane,
 //! over ssh (`nex-host subagent`) for one on a host. Finding the agents is `tracking.rs`;
-//! this file is what the user does with them.
+//! this file is what the user does with them. Its tests are `tests.rs`.
 
 use crate::agents::model::{AgentKey, AgentKind, Source, Viewing, remote_key};
 use crate::agents::{AgentsPane, local};
@@ -12,6 +12,8 @@ use crate::app::App;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tab::Tab;
 
+#[cfg(test)]
+mod tests;
 pub(in crate::app) mod tracking;
 
 impl App {
@@ -31,7 +33,7 @@ impl App {
     /// are gone: it has a terminal or a file explorer (an Agents pane alone has nothing
     /// left to watch).
     pub(in crate::app) fn home_keeps_window(&self) -> bool {
-        self.tabs.home().is_some_and(|t| t.root.iter().any(|id| matches!(self.pane_kind(id), Some(PaneKind::Terminal | PaneKind::Explorer))))
+        self.tabs.home().is_some_and(|t| t.root.iter().any(|id| self.pane_kind(id).is_some_and(PaneKind::keeps_window)))
     }
 
     /// What the Agents pane `id` marks "Viewing": the terminals of the tab on screen (only

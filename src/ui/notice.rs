@@ -7,7 +7,7 @@
 //! appears and out when it goes, and the content below glides instead of jumping. A notice
 //! can be dismissed ([`Notices::dismiss`]): it stays hidden until what it says changes.
 //!
-//! The card is Liquid Glass ([`material`], the toasts' glass) where [`egui_glass`] draws,
+//! The card is Liquid Glass ([`material`], `glass::notice`, the toasts' glass) where [`egui_glass`] draws,
 //! with a small close (×) at its right; elsewhere the flat translucent card.
 
 use std::sync::Arc;
@@ -63,9 +63,9 @@ pub struct Look {
     pub close_hover: f32,
 }
 
-/// The glass a notice is drawn on: the toasts' ([`crate::ui::paint::pill_material`]).
+/// The glass a notice is drawn on: the toasts' ([`crate::ui::glass::notice`]).
 pub fn material(ctx: &egui::Context) -> Material {
-    crate::ui::paint::pill_material(crate::ui::backdrop::Backdrop::get(ctx))
+    crate::ui::glass::notice(ctx)
 }
 
 /// Where the close (×) of a notice at `r` is: its hit target (the drawn mark is smaller,

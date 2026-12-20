@@ -311,3 +311,74 @@ fn sideways_drag_on_a_pane_header_doesnt_switch_tabs() {
     s.frames(SETTLE);
     assert_eq!(s.app.tabs.active(), 1);
 }
+
+impl TestApp {
+    /// The Files tab on a throwaway folder of 40 subfolders (so the listing scrolls), and the
+    /// folder it shows.
+    fn open_long_files(&mut self) -> TempDir {
+        let dir = TempDir::new("touch-long");
+        for i in 0..40 {
+            std::fs::create_dir_all(dir.join(format!("d{i:02}"))).unwrap();
+        }
+        self.app.toggle_explorer(&self.ctx);
+        for id in self.app.panes.ids(PaneKind::Explorer).collect::<Vec<_>>() {
+            self.app.panes.explorer_mut(id).unwrap().navigate(dir.to_path_buf());
+        }
+        self.frames(SETTLE);
+        assert!(self.app.tabs.home_shown(), "the Files tab didn't open");
+        dir
+    }
+
+    /// The folder the Files pane shows.
+    fn files_dir(&self) -> std::path::PathBuf {
+        let id = self.app.panes.ids(PaneKind::Explorer).next().expect("no Files pane");
+        self.app.panes.explorer(id).unwrap().dir.clone()
+    }
+
+    /// A quick swipe up on the Files listing, so it flings on.
+    fn fling_files(&mut self) {
+        let c = self.other_pane_body().center();
+        self.swipe(c, c - Vec2::new(0.0, 200.0), 4);
+    }
+}
+
+/// Seconds of app time after the swipe lifts at which its fling is crawling: still going, but
+/// below `FLING_VISIBLE`. Measured: it crawls from about 1.2 s to 1.6 s (before that a tap
+/// rightly stops it; after, it's over), so this is the middle. The explorer's scroll isn't
+/// reachable from here to read the speed.
+const CRAWL_AFTER: f64 = 1.4;
+
+#[test]
+fn a_tap_on_a_fling_that_has_slowed_opens_the_folder() {
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let dir = s.open_long_files();
+    let shown = s.files_dir();
+    s.fling_files();
+    s.frames((CRAWL_AFTER / super::STEP) as usize);
+    assert_eq!(s.files_dir(), shown);
+    s.tap(s.other_pane_body().center());
+    s.frames(SETTLE);
+    assert_ne!(s.files_dir(), shown, "a tap on a crawling fling was dropped");
+    drop(dir);
+}
+
+/// Frames the Files pane is hidden for in the test below.
+const AWAY: usize = 3;
+
+#[test]
+fn a_tap_after_a_fling_went_unseen_opens_the_folder() {
+    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let dir = s.open_long_files();
+    let shown = s.files_dir();
+    s.fling_files();
+    // The Files pane isn't drawn for a few frames (another tab is shown), then it is again and,
+    // after a frame with no input, a tap.
+    s.app.show_tab(0);
+    s.frames(AWAY);
+    s.app.tabs.show_home();
+    s.frames(1);
+    s.tap(s.other_pane_body().center());
+    s.frames(SETTLE);
+    assert_ne!(s.files_dir(), shown, "a tap on a fling nobody saw was dropped");
+    drop(dir);
+}

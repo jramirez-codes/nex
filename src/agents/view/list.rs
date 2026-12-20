@@ -3,12 +3,11 @@
 //! their clicks. What the painters share in a frame is [`List`].
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use egui::{Painter, Pos2, Rect, Sense, Vec2};
 
 use crate::agents::AgentsPane;
-use crate::agents::model::{Agent, AgentKey};
+use crate::agents::model::AgentKey;
 use crate::agents::motion;
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::motion_state::Motion;
@@ -31,17 +30,16 @@ struct List<'a> {
     m: Metrics,
 }
 
-/// A team's card: its key, where it is (on screen), how opaque, and its top row's agent
+/// A team's card: its key, where it is (on screen), how opaque, and its top row's rect
 /// once that is known (a card with none isn't drawn).
-type Card = (AgentKey, Rect, f32, Option<Arc<Agent>>);
+type Card = (AgentKey, Rect, f32, Option<Rect>);
 
 /// How each row's agent is on screen (see [`AgentsPane::seen`]).
 type Marks = HashMap<AgentKey, (f32, f32, bool)>;
 
-/// What the cards' painter hands on: the cards, how each row is on screen, and the row the
-/// selection's glass is on.
+/// What the cards' painter hands on: how each row is on screen, and the row the selection's
+/// glass is on.
 struct Cards {
-    cards: Vec<Card>,
     marks: Marks,
     glide_key: Option<AgentKey>,
 }
@@ -86,8 +84,8 @@ impl AgentsPane {
         let mut motion = std::mem::take(&mut self.view.motion);
 
         self.paint_headers(&l, &motion);
-        let Cards { cards, marks, glide_key } = self.paint_team_cards(&l, &motion);
-        self.paint_selection_glass(&l, &motion, &cards, glide_key);
+        let Cards { marks, glide_key } = self.paint_team_cards(&l, &motion);
+        self.paint_selection_glass(&l, &motion, glide_key);
         self.paint_connectors(&l, &motion);
         self.paint_rows(&l, &motion, &marks, glide_key, holding);
         // A hold whose row isn't drawn (or a right click's the pointer left) is over.
@@ -111,7 +109,7 @@ impl AgentsPane {
         }
     }
 
-    /// Each team's card and its own glass; notes how every row is on screen and which row
+    /// Each team's card and its top row's own glass; notes how every row is on screen and which row
     /// the selection's glass is on.
     fn paint_team_cards(&mut self, l: &List, motion: &Motion) -> Cards {
         let (f, now, origin) = (l.f, l.now, l.origin);
@@ -123,7 +121,7 @@ impl AgentsPane {
             let (placed, row) = (item.data.placed(), item.data.row());
             let team = item.data.rows.teams[row.team].key;
             let rect = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
-            let top = (*key == team).then(|| Arc::clone(&row.agent));
+            let top = (*key == team).then_some(rect);
             let opacity = if top.is_some() { item.opacity(now) } else { 0.0 };
             match cards.iter_mut().find(|c| c.0 == team) {
                 Some(card) => {
@@ -151,31 +149,32 @@ impl AgentsPane {
         self.end_jump(focus, f.focused, f.ui.ctx().cumulative_pass_nr(), motion);
         let glide_key = self.glass_key();
         self.view.drawn_glass.clear();
-        for (key, r, opacity, top) in &cards {
-            let (key, r, opacity) = (*key, *r, *opacity);
-            if top.is_none() || !r.intersects(l.body) || opacity <= 0.0 {
+        for (key, r, opacity, top) in cards {
+            let Some(t) = top else { continue };
+            if !r.intersects(l.body) || opacity <= 0.0 {
                 continue;
             }
             let look = CardLook { hover: l.card_hover(key, r) };
             let mut p = l.bp.clone();
             p.multiply_opacity(opacity);
             paint::card(&p, r, &look);
-            // On screen, not where the gliding glass is: glass of its own, full for the focused
-            // pane's agent, fainter for another pane's.
+            // On screen, not where the gliding glass is: glass of its own on the top row (not
+            // the whole card), full for the focused pane's agent, fainter for another pane's.
             let (seen, primary, _) = marks.get(&key).copied().unwrap_or_default();
             let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
             if strength > 0.01 {
-                paint::glass(&p, r, paint::CARD_RADIUS as f32, strength, f.theme.accent);
-                self.view.drawn_glass.push((key, r, strength * opacity));
+                let (at, radius) = paint::row_glass(t, true);
+                paint::glass(&p, at, radius, strength, f.theme.accent);
+                self.view.drawn_glass.push((key, at, strength * opacity));
             }
         }
-        Cards { cards, marks, glide_key }
+        Cards { marks, glide_key }
     }
 
     /// The selection's glass, over the cards and under what's on them, gliding to it.
-    fn paint_selection_glass(&mut self, l: &List, motion: &Motion, cards: &[Card], glide_key: Option<AgentKey>) {
+    fn paint_selection_glass(&mut self, l: &List, motion: &Motion, glide_key: Option<AgentKey>) {
         let (f, now, origin) = (l.f, l.now, l.origin);
-        let target = self.glass_target(motion, cards, origin, now);
+        let target = self.glass_target(motion, origin, now);
         // It fades in where it first lands and out where it was last.
         let on = f.ui.ctx().animate_bool_with_time(f.id("glass-on"), target.is_some(), if f.animate { motion::GLASS_FADE as f32 } else { 0.0 });
         let glided = self.glide_glass(target.map(|(k, r, radius)| (k, r.translate(-origin), radius)), now, f.animate);
@@ -243,8 +242,8 @@ impl AgentsPane {
             // A member on screen: its own glass under it, as a card's.
             let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
             if row.parent.is_some() && strength > 0.01 {
-                let at = paint::member_rect(rect);
-                paint::glass(&rp, at, paint::MEMBER_RADIUS as f32, strength, f.theme.accent);
+                let (at, radius) = paint::row_glass(rect, false);
+                paint::glass(&rp, at, radius, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
             }
             let look = RowLook {

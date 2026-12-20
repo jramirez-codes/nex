@@ -4,7 +4,18 @@
 //! In the paint callback [`Renderer::paint`] blits the region the glass reads
 //! ([`geometry::capture_region`]) from the framebuffer into level 0, halves it level by level
 //! with the blur shader, then draws one quad over the callback's rect with the glass shader,
-//! which samples the levels. A capture of the same region in the same pass is reused.
+//! which samples the levels.
+//!
+//! Captures are kept across frames: [`cache`] holds one blurred chain per glass region while
+//! [`crate::backdrop::Tracker`]'s snapshot of what is behind the glass stays equal, so an
+//! unchanged backdrop is drawn from its chain without capturing again. A changed snapshot
+//! recaptures into the same chain. Where the tracker can't vouch for the backdrop (`None`), the
+//! glass captures into the renderer's scratch chain as it always did, and a capture of the same
+//! region in the same pass is reused there. Entries not drawn from for a frame are freed. The GL
+//! programs are compiled on the first glass paint, not when the renderer is made. A region is
+//! admitted to the cache only when seen in two frames in a row; glass that moves (a region not
+//! seen the frame before) captures into the scratch chain as before, without allocating. The
+//! scratch chain's textures only grow, as on main.
 //!
 //! [`Quality`] sets the chain's length and the capture's resolution. On `Mobile` (OpenGL ES)
 //! the capture is half size, and glass close together that is painted one right after another
@@ -22,21 +33,24 @@
 //! the first capture on each context is checked for GL errors. Either failure, or any capture
 //! error later, marks the renderer broken, and glass draws the fallback.
 //!
-//! Files: `mod.rs` the renderer and its passes, `program.rs` compiling the shaders,
+//! Files: `mod.rs` the renderer and its passes, `cache.rs` the cross-frame capture cache, `program.rs` compiling the shaders,
 //! `targets.rs` the chain's textures and framebuffers, `shaders/` the GLSL.
 
+mod cache;
 mod program;
 mod targets;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use egui::{PaintCallbackInfo, Rect};
 use egui_glow::ShaderVersion;
 use glow::HasContext as _;
 
+use crate::backdrop::{Snapshot, Tracker};
 use crate::geometry::{self, PxRect};
 use crate::material::Material;
-use crate::{Quality, Slot};
+use crate::{Quality, Slot, Stats};
+use cache::{Cache, Entry, Key, Lookup};
 use targets::Target;
 
 /// The shaders, without their `#version` line (see [`version_line`]).
@@ -100,13 +114,19 @@ struct GlassProgram {
     mobile: Option<glow::UniformLocation>,
 }
 
-/// Everything the renderer holds on one GL context.
-struct Objects {
+/// The programs the renderer draws with on one GL context.
+struct Programs {
     blur: BlurProgram,
     glass: GlassProgram,
     /// Empty: the quads have no vertex attributes, but core profiles need one bound.
     vao: glow::VertexArray,
-    /// Level 0 (the capture) first.
+}
+
+/// Everything the renderer holds on one GL context.
+struct Objects {
+    programs: Programs,
+    /// The scratch chain, level 0 (the capture) first: where a capture goes that the cache
+    /// doesn't keep.
     chain: Vec<Target>,
 }
 
@@ -145,7 +165,7 @@ impl Objects {
         };
         let levels = (quality.blur_levels() as usize + 1).min(MAX_LEVELS);
         let chain = (0..levels).map(|_| Target::new(gl)).collect::<Result<_, _>>()?;
-        Ok(Self { blur, glass, vao, chain })
+        Ok(Self { programs: Programs { blur, glass, vao }, chain })
     }
 }
 
@@ -154,42 +174,64 @@ pub(crate) struct Renderer {
     /// To repaint with the fallback as soon as the renderer breaks.
     ctx: egui::Context,
     quality: Quality,
-    /// `None` only once broken.
+    /// The `#version` line the shaders get.
+    line: &'static str,
+    /// `None` until the first glass paint builds them (and again after a context loss).
     objects: Option<Objects>,
+    /// Chains kept across frames, by the backdrop they were captured for.
+    cache: Cache<Vec<Target>, Snapshot>,
+    /// The frame (`Tracker::frame`) the cache was last evicted for.
+    evicted: u64,
+    /// The version of the scratch chain's capture (see `Tracker::painted`).
+    scratch_version: u64,
     broken: bool,
     logged: bool,
     /// The pass being built and its glass.
     planned: (u64, Vec<(Rect, Material, Option<Slot>)>),
     /// The pass [`share_runs`] last ran for, and its result.
     runs: (u64, Vec<(usize, Option<PxRect>)>),
-    /// The pass and run (its first glass) whose capture the chain holds.
+    /// The pass and run (its first glass) whose capture the scratch chain holds.
     last_capture: Option<(u64, usize)>,
     /// Whether the first capture on this context was checked for GL errors.
     checked: bool,
+    /// The frame's shapes, to tell whether a glass's backdrop changed (see `crate::backdrop`).
+    tracker: Arc<Mutex<Tracker>>,
+    stats: Stats,
 }
 
 impl Renderer {
-    /// A renderer for `gl`, its programs compiled; `None` where glass can't draw (see
-    /// [`version_line`]) or a shader fails to compile (logged once).
-    pub(crate) fn new(gl: &Arc<glow::Context>, ctx: egui::Context) -> Option<Self> {
-        match build(gl)? {
-            (quality, Ok(objects)) => Some(Self {
+    /// A renderer for `gl`; `None` where glass can't draw (see [`version_line`]) or the window's
+    /// framebuffer is multisampled (logged once). The programs are compiled on the first paint.
+    pub(crate) fn new(gl: &Arc<glow::Context>, ctx: egui::Context, tracker: Arc<Mutex<Tracker>>) -> Option<Self> {
+        match probe(gl)? {
+            (quality, line, Ok(())) => Some(Self {
                 gl: gl.clone(),
                 ctx,
                 quality,
-                objects: Some(objects),
+                line,
+                objects: None,
+                cache: Cache::new(),
+                evicted: 0,
+                scratch_version: 0,
                 broken: false,
                 logged: false,
                 planned: (0, Vec::new()),
                 runs: (0, Vec::new()),
                 last_capture: None,
                 checked: false,
+                tracker,
+                stats: Stats::default(),
             }),
-            (_, Err(err)) => {
+            (_, _, Err(err)) => {
                 log::error!("egui-glass: {err}");
                 None
             }
         }
+    }
+
+    /// Its counters (see [`Stats`]).
+    pub(crate) fn stats(&self) -> Stats {
+        self.stats
     }
 
     pub(crate) fn quality(&self) -> Quality {
@@ -213,12 +255,15 @@ impl Renderer {
     }
 
     /// Draws the glass at `rect` (points) with corners of `radius` points, from inside its
-    /// egui_glow paint callback. `planned` is the pass it was planned in and what
-    /// [`Renderer::plan`] returned for it; `None` (restyled glass) captures alone.
+    /// egui_glow paint callback. `serial` is its call's (see `restyle::Call::serial`).
+    /// `planned` is the pass it was planned in and what [`Renderer::plan`] returned for it;
+    /// `None` (restyled glass) captures alone.
+    #[allow(clippy::too_many_arguments)] // One glass callback's call: restyle.rs passes each part.
     pub(crate) fn paint(
         &mut self,
         info: &PaintCallbackInfo,
         painter: &egui_glow::Painter,
+        serial: u64,
         planned: Option<(u64, usize)>,
         rect: Rect,
         radius: f32,
@@ -229,18 +274,41 @@ impl Renderer {
         }
         if !Arc::ptr_eq(painter.gl(), &self.gl) {
             self.rebuild(painter.gl());
+            if self.broken {
+                return;
+            }
+        }
+        if self.objects.is_none() {
+            match Objects::new(&self.gl, self.line, self.quality) {
+                Ok(objects) => {
+                    self.objects = Some(objects);
+                    self.stats.built = true;
+                }
+                Err(err) => {
+                    self.fail(&err);
+                    return;
+                }
+            }
         }
         let ppp = info.pixels_per_point;
-        let Some(region) = geometry::capture_region(rect, mat, ppp, info.screen_size_px) else { return };
+        let screen = info.screen_size_px;
+        let Some(region) = geometry::capture_region(rect, mat, ppp, screen) else { return };
         // The capture this glass reads, and the key under which glass after it may reuse it.
         let (region, key) = match self.quality {
-            Quality::Mobile => {
-                planned.and_then(|(pass, planned)| self.shared_region(pass, planned, rect, ppp, info.screen_size_px)).unwrap_or((region, None))
-            }
+            Quality::Mobile => planned.and_then(|(pass, planned)| self.shared_region(pass, planned, rect, ppp, screen)).unwrap_or((region, None)),
             Quality::Desktop => (region, None),
         };
+        let frame = self.tracker.lock().map_or(self.evicted, |t| t.frame());
+        if frame != self.evicted {
+            self.evicted = frame;
+            for chain in self.cache.evict(frame) {
+                delete_chain(&self.gl, chain);
+            }
+        }
         let Some(objects) = self.objects.as_mut() else { return };
-        let gl = &*self.gl;
+        let Objects { programs, chain: scratch } = objects;
+        let gl_arc = self.gl.clone();
+        let gl = &*gl_arc;
         let quality = self.quality;
         let fbo = painter.intermediate_fbo();
         let size0 = match quality {
@@ -248,59 +316,120 @@ impl Renderer {
             Quality::Desktop => [region.w, region.h],
         };
         let sizes: Vec<[i32; 2]> =
-            (0..objects.chain.len()).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect();
+            (0..scratch.len()).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect();
 
-        if key.is_none() || self.last_capture != key {
-            let first = !self.checked;
-            if first {
-                // Errors left by earlier drawing would be taken for the capture's.
-                // SAFETY: only reads and clears the current context's error flags.
-                for _ in 0..16 {
-                    if unsafe { gl.get_error() } == glow::NO_ERROR {
-                        break;
-                    }
+        // Where the chain this glass draws from comes from.
+        let source: Result<Source, String> = 'pick: {
+            if let Some(run) = key {
+                // A glass of the run already drew from a capture this frame.
+                if let Some(i) = self.cache.run_entry(run, frame) {
+                    self.stats.reuses += 1;
+                    note_painted(&self.tracker, serial, self.cache.entries[i].version);
+                    break 'pick Ok(Source::Cache(i));
+                }
+                if self.last_capture == key {
+                    self.stats.reuses += 1;
+                    note_painted(&self.tracker, serial, self.scratch_version);
+                    break 'pick Ok(Source::Scratch);
                 }
             }
-            let result = capture(gl, objects, fbo, region, &sizes).and_then(|_| {
-                // The first blit on a context is where an unsupported framebuffer shows.
-                // SAFETY: only reads the current context's error flag.
-                let error = if first { unsafe { gl.get_error() } } else { glow::NO_ERROR };
-                if error == glow::NO_ERROR { Ok(()) } else { Err(format!("GL error {error:#x} while capturing the backdrop")) }
-            });
-            self.checked = true;
-            if let Err(err) = result {
-                // Glass that can't capture would draw nothing every frame: give the fallback.
-                self.last_capture = None;
-                self.broken = true;
-                self.ctx.request_repaint();
-                if !self.logged {
-                    log::error!("egui-glass: {err}; drawing the flat fallback");
-                    self.logged = true;
+            // The 2 points are the blit's linear filter and the feathering.
+            let area = geometry::region_points(region, ppp, screen[1] as i32).expand(2.0);
+            let snapshot = self.tracker.lock().ok().and_then(|t| t.snapshot(serial, area));
+            if let Some(snapshot) = snapshot {
+                let ckey = Key { region, screen, ppp, levels: scratch.len() };
+                match self.cache.lookup(&ckey, &snapshot, frame) {
+                    Lookup::Hit(i) => {
+                        let entry = &mut self.cache.entries[i];
+                        entry.used = frame;
+                        entry.run = key;
+                        self.stats.reuses += 1;
+                        note_painted(&self.tracker, serial, entry.version);
+                        break 'pick Ok(Source::Cache(i));
+                    }
+                    Lookup::Stale(i) => {
+                        let result = capture_checked(gl, programs, &mut self.cache.entries[i].chain, fbo, region, &sizes, &mut self.checked);
+                        if let Err(err) = result {
+                            delete_chain(gl, self.cache.entries.remove(i).chain);
+                            break 'pick Err(err);
+                        }
+                        let version = self.cache.next_version();
+                        let entry = &mut self.cache.entries[i];
+                        (entry.snapshot, entry.version, entry.used, entry.run) = (snapshot, version, frame, key);
+                        self.stats.captures += 1;
+                        note_painted(&self.tracker, serial, version);
+                        break 'pick Ok(Source::Cache(i));
+                    }
+                    Lookup::Miss => {
+                        let mut chain = match (0..scratch.len()).map(|_| Target::new(gl)).collect::<Result<Vec<_>, _>>() {
+                            Ok(chain) => chain,
+                            Err(err) => break 'pick Err(err),
+                        };
+                        if let Err(err) = capture_checked(gl, programs, &mut chain, fbo, region, &sizes, &mut self.checked) {
+                            delete_chain(gl, chain);
+                            break 'pick Err(err);
+                        }
+                        let version = self.cache.next_version();
+                        self.cache.entries.push(Entry { key: ckey, snapshot, chain, version, used: frame, run: key });
+                        self.stats.captures += 1;
+                        note_painted(&self.tracker, serial, version);
+                        break 'pick Ok(Source::Cache(self.cache.entries.len() - 1));
+                    }
+                    Lookup::Scratch => {}
                 }
-                restore(gl, fbo, info.screen_size_px);
-                return;
+            }
+            if let Err(err) = capture_checked(gl, programs, scratch, fbo, region, &sizes, &mut self.checked) {
+                break 'pick Err(err);
             }
             self.last_capture = key;
-        }
-        let shape = Shape { rect, radius, ppp, screen: info.screen_size_px };
-        draw_glass(gl, objects, info, fbo, &shape, mat, region, quality, &sizes);
-        restore(gl, fbo, info.screen_size_px);
+            self.scratch_version = self.cache.next_version();
+            self.stats.captures += 1;
+            note_painted(&self.tracker, serial, self.scratch_version);
+            Ok(Source::Scratch)
+        };
+        let chain: &[Target] = match source {
+            Ok(Source::Cache(i)) => &self.cache.entries[i].chain,
+            Ok(Source::Scratch) => scratch,
+            Err(err) => {
+                // Glass that can't capture would draw nothing every frame: give the fallback.
+                self.fail(&err);
+                restore(gl, fbo, screen);
+                return;
+            }
+        };
+        let shape = Shape { rect, radius, ppp, screen };
+        draw_glass(gl, programs, &GlassDraw { info, fbo, shape, mat, region, quality, sizes: &sizes, chain });
+        restore(gl, fbo, screen);
     }
 
-    /// Moves to the context `gl` after the old one was lost.
+    /// Marks the renderer broken after `err` (logged once) and repaints with the fallback.
+    fn fail(&mut self, err: &str) {
+        self.last_capture = None;
+        self.broken = true;
+        self.ctx.request_repaint();
+        if !self.logged {
+            log::error!("egui-glass: {err}; drawing the flat fallback");
+            self.logged = true;
+        }
+    }
+
+    /// Moves to the context `gl` after the old one was lost; the next paint builds the
+    /// programs on it.
     fn rebuild(&mut self, gl: &Arc<glow::Context>) {
         // Dropping the handles deletes nothing: they belong to the dead context.
         self.objects = None;
+        drop(self.cache.clear());
+        self.stats.built = false;
         self.last_capture = None;
         self.checked = false;
         self.gl = gl.clone();
-        match build(gl) {
-            Some((quality, Ok(objects))) => {
+        match probe(gl) {
+            Some((quality, line, Ok(()))) => {
                 self.quality = quality;
-                self.objects = Some(objects);
+                self.line = line;
                 return;
             }
-            Some((_, Err(err))) if !self.logged => log::error!("egui-glass: {err}"),
+            Some((_, _, Err(err))) if !self.logged => log::error!("egui-glass: {err}"),
             None if !self.logged => log::error!("egui-glass: the new GL context is too old for glass"),
             _ => {}
         }
@@ -327,8 +456,9 @@ impl Renderer {
     }
 }
 
-/// The quality and GL objects for `gl`; `None` where glass can't draw.
-fn build(gl: &glow::Context) -> Option<(Quality, Result<Objects, String>)> {
+/// What `gl` is: its quality, the `#version` line and whether it can be captured from (the
+/// `Err` says why not). `None` where glass can't draw. Compiles nothing.
+fn probe(gl: &glow::Context) -> Option<(Quality, &'static str, Result<(), String>)> {
     let version = ShaderVersion::get(gl);
     // SAFETY: only queries a string of the current context.
     let glsl = unsafe { gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION) };
@@ -337,9 +467,28 @@ fn build(gl: &glow::Context) -> Option<(Quality, Result<Objects, String>)> {
     // SAFETY: only queries the current context's bound framebuffer.
     let samples = unsafe { gl.get_parameter_i32(glow::SAMPLE_BUFFERS) };
     if samples > 0 {
-        return Some((quality, Err("the window's framebuffer is multisampled, which glass can't capture".into())));
+        return Some((quality, line, Err("the window's framebuffer is multisampled, which glass can't capture".into())));
     }
-    Some((quality, Objects::new(gl, line, quality)))
+    Some((quality, line, Ok(())))
+}
+
+/// Where a glass's chain is: entry `i` of the cache, or the scratch chain.
+enum Source {
+    Cache(usize),
+    Scratch,
+}
+
+/// Tells the tracker glass `serial` drew from the capture `version`. A poisoned lock skips it.
+fn note_painted(tracker: &Mutex<Tracker>, serial: u64, version: u64) {
+    if let Ok(mut t) = tracker.lock() {
+        t.painted(serial, version);
+    }
+}
+
+fn delete_chain(gl: &glow::Context, chain: Vec<Target>) {
+    for target in chain {
+        target.delete(gl);
+    }
 }
 
 /// For each planned glass (its slot and capture region), the first glass of the run it is
@@ -393,17 +542,54 @@ fn chain_uniforms(used: &[[i32; 2]], textures: &[[i32; 2]]) -> ([f32; 2 * MAX_LE
     (uv_scale, texel)
 }
 
-/// Copies `region` of `fbo` into level 0 and blurs it down the chain, whose levels are
-/// `sizes`. Returns whether a texture was reallocated.
-fn capture(gl: &glow::Context, objects: &mut Objects, fbo: Option<glow::Framebuffer>, region: PxRect, sizes: &[[i32; 2]]) -> Result<bool, String> {
+/// [`capture`], and on the first capture on a context (`checked` false) a check for GL errors.
+fn capture_checked(
+    gl: &glow::Context,
+    programs: &Programs,
+    chain: &mut [Target],
+    fbo: Option<glow::Framebuffer>,
+    region: PxRect,
+    sizes: &[[i32; 2]],
+    checked: &mut bool,
+) -> Result<(), String> {
+    let first = !*checked;
+    if first {
+        // Errors left by earlier drawing would be taken for the capture's.
+        // SAFETY: only reads and clears the current context's error flags.
+        for _ in 0..16 {
+            if unsafe { gl.get_error() } == glow::NO_ERROR {
+                break;
+            }
+        }
+    }
+    let result = capture(gl, programs, chain, fbo, region, sizes).and_then(|_| {
+        // The first blit on a context is where an unsupported framebuffer shows.
+        // SAFETY: only reads the current context's error flag.
+        let error = if first { unsafe { gl.get_error() } } else { glow::NO_ERROR };
+        if error == glow::NO_ERROR { Ok(()) } else { Err(format!("GL error {error:#x} while capturing the backdrop")) }
+    });
+    *checked = true;
+    result
+}
+
+/// Copies `region` of `fbo` into level 0 of `chain` and blurs it down the chain, whose levels
+/// are `sizes`. Returns whether a texture was reallocated.
+fn capture(
+    gl: &glow::Context,
+    programs: &Programs,
+    chain: &mut [Target],
+    fbo: Option<glow::Framebuffer>,
+    region: PxRect,
+    sizes: &[[i32; 2]],
+) -> Result<bool, String> {
     // SAFETY: egui_glow's context is current inside its paint callback.
     unsafe { gl.active_texture(glow::TEXTURE0) };
     // Before any binding below: reallocating rebinds the framebuffer and texture.
     let mut reallocated = false;
-    for (target, size) in objects.chain.iter_mut().zip(sizes) {
+    for (target, size) in chain.iter_mut().zip(sizes) {
         reallocated |= target.ensure(gl, *size)?;
     }
-    let (Some(first), Some(size0)) = (objects.chain.first(), sizes.first()) else { return Ok(reallocated) };
+    let (Some(first), Some(size0)) = (chain.first(), sizes.first()) else { return Ok(reallocated) };
     // SAFETY: the context is current and every object belongs to it. No level is sampled
     // while it's the one being drawn to.
     unsafe {
@@ -413,13 +599,13 @@ fn capture(gl: &glow::Context, objects: &mut Objects, fbo: Option<glow::Framebuf
         let PxRect { x, y, w, h } = region;
         gl.blit_framebuffer(x, y, x + w, y + h, 0, 0, size0[0], size0[1], glow::COLOR_BUFFER_BIT, glow::LINEAR);
 
-        let blur = &objects.blur;
+        let blur = &programs.blur;
         gl.disable(glow::BLEND);
         gl.use_program(Some(blur.program));
-        gl.bind_vertex_array(Some(objects.vao));
+        gl.bind_vertex_array(Some(programs.vao));
         gl.uniform_1_i32(blur.src.as_ref(), 0);
         gl.uniform_4_f32_slice(blur.quad.as_ref(), &FULL_QUAD);
-        for (pair, used) in objects.chain.windows(2).zip(sizes.windows(2)) {
+        for (pair, used) in chain.windows(2).zip(sizes.windows(2)) {
             let ([source, target], [source_used, target_used]) = (pair, used) else { continue };
             let [tw, th] = source.size.map(|v| v.max(1) as f32);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
@@ -441,28 +627,31 @@ struct Shape {
     screen: [u32; 2],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_glass(
-    gl: &glow::Context,
-    objects: &Objects,
-    info: &PaintCallbackInfo,
+/// One glass to draw, from the chain it samples.
+struct GlassDraw<'a> {
+    info: &'a PaintCallbackInfo,
     fbo: Option<glow::Framebuffer>,
-    shape: &Shape,
-    mat: &Material,
+    shape: Shape,
+    mat: &'a Material,
     region: PxRect,
     quality: Quality,
-    sizes: &[[i32; 2]],
-) {
-    let Some(first) = objects.chain.first() else { return };
-    let Shape { rect, radius, ppp, screen } = *shape;
+    sizes: &'a [[i32; 2]],
+    /// The chain to sample: the scratch chain or a cache entry's.
+    chain: &'a [Target],
+}
+
+fn draw_glass(gl: &glow::Context, programs: &Programs, draw: &GlassDraw<'_>) {
+    let GlassDraw { info, fbo, shape: _, mat, region, quality, sizes, chain } = *draw;
+    let Some(first) = chain.first() else { return };
+    let Shape { rect, radius, ppp, screen } = draw.shape;
     let squircle = geometry::squircle([rect.width() * ppp, rect.height() * ppp], radius * ppp, mat.corner_smoothing);
     let center = rect.center();
     let screen_h = screen[1] as i32;
-    let textures: Vec<[i32; 2]> = objects.chain.iter().map(|t| t.size).collect();
+    let textures: Vec<[i32; 2]> = chain.iter().map(|t| t.size).collect();
     let (uv_scale, texel) = chain_uniforms(sizes, &textures);
     let viewport = info.viewport_in_pixels();
     let clip = info.clip_rect_in_pixels();
-    let glass = &objects.glass;
+    let glass = &programs.glass;
     // SAFETY: the context is current and every object belongs to it. `fbo`, drawn to, is not
     // one of the sampled levels' framebuffers.
     unsafe {
@@ -474,20 +663,20 @@ fn draw_glass(
         gl.blend_equation(glow::FUNC_ADD);
         gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         gl.use_program(Some(glass.program));
-        gl.bind_vertex_array(Some(objects.vao));
+        gl.bind_vertex_array(Some(programs.vao));
 
         gl.uniform_4_f32_slice(glass.quad.as_ref(), &FULL_QUAD);
         gl.uniform_4_f32_slice(glass.params.as_ref(), mat.to_uniforms(ppp).as_flattened());
         gl.uniform_4_f32(glass.shape0.as_ref(), center.x * ppp, center.y * ppp, squircle.half[0], squircle.half[1]);
         gl.uniform_4_f32(glass.shape1.as_ref(), squircle.radii[0], squircle.radii[1], squircle.power, screen_h as f32);
         gl.uniform_4_f32(glass.region.as_ref(), region.x as f32, region.top(screen_h) as f32, region.w as f32, region.h as f32);
-        gl.uniform_1_i32(glass.levels.as_ref(), objects.chain.len() as i32);
+        gl.uniform_1_i32(glass.levels.as_ref(), chain.len() as i32);
         gl.uniform_2_f32_slice(glass.uv_scale.as_ref(), &uv_scale);
         gl.uniform_2_f32_slice(glass.texel_size.as_ref(), &texel);
         gl.uniform_1_f32(glass.level0_scale.as_ref(), quality.capture_scale());
         gl.uniform_1_f32(glass.mobile.as_ref(), if quality == Quality::Mobile { 1.0 } else { 0.0 });
         for ((unit, sampler), slot) in (0u32..).zip(&glass.samplers).zip(0usize..) {
-            let level = objects.chain.get(slot).unwrap_or(first);
+            let level = chain.get(slot).unwrap_or(first);
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, Some(level.texture));
             gl.uniform_1_i32(sampler.as_ref(), unit as i32);

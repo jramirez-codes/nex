@@ -60,6 +60,10 @@ impl Failure {
 /// How long a `recv` waits when it doesn't say.
 pub const RECV_DEFAULT_MS: u64 = 600 * 1000;
 
+/// The most messages one `recv` asking for a batch (`max`) is answered with: what a client
+/// asks for, and the daemon's cap on any larger `max`.
+pub const RECV_BATCH_MAX: u32 = 64;
+
 /// A request: the first line a client sends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -143,6 +147,10 @@ pub enum Request {
     },
     /// Take the next message for `me` (none: [`USER`]) that matches, waiting up to
     /// `timeout_ms` for one. Answered with it in `messages`, or an error when time runs out.
+    /// With `max`, the answer also carries the other matching messages already waiting, up
+    /// to `max` in all (capped at [`RECV_BATCH_MAX`]): one round trip for a batch. Without
+    /// it (every client before it) the answer carries exactly one, and an older daemon
+    /// ignores it and answers with one: either way nothing is lost.
     Recv {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         me: Option<String>,
@@ -154,6 +162,8 @@ pub enum Request {
         kind: Option<MessageKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<u32>,
     },
     /// What a session's screen shows, as plain text: its last `lines` lines (scrollback
     /// included). Answered in `text`.

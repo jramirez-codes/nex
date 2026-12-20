@@ -1,4 +1,5 @@
-//! Pinch zoom (touchscreen, touchpad) and Ctrl+wheel, for terminals and file explorers.
+//! Pinch zoom (touchscreen, touchpad) and Ctrl+wheel, for the panes that zoom (see
+//! `Pane::zoom`).
 //! egui folds all three into `InputState::zoom_delta`.
 
 use egui::Pos2;
@@ -6,14 +7,14 @@ use egui::Pos2;
 use crate::pane::PaneId;
 
 use crate::app::App;
-use crate::app::workspace::panes::Pane;
+use crate::app::workspace::panes::Zoom;
 
 /// How much one Ctrl+= / Ctrl+- zooms a file explorer.
 pub(in crate::app) const EXPLORER_ZOOM_STEP: f32 = 1.1;
 
 impl App {
-    /// Zoom the pane under the pinch (or pointer): explorers smoothly, terminals in whole
-    /// font points.
+    /// Zoom the pane under the pinch (or pointer) the way it zooms ([`Zoom`]): explorers and
+    /// Changes panes smoothly, terminals in whole font points.
     pub(in crate::app) fn handle_pinch(&mut self, ctx: &egui::Context) {
         let (delta, at, pinching) = ctx.input(|i| {
             let multi = i.multi_touch();
@@ -26,18 +27,18 @@ impl App {
             return;
         }
         let Some(id) = self.pane_at(at).or_else(|| self.focused_pane()) else { return };
-        match self.panes.get_mut(id) {
-            Some(Pane::Explorer(b)) => {
-                b.zoom_by(delta, at);
+        let Some(pane) = self.panes.get_mut(id) else { return };
+        match pane.zoom() {
+            Zoom::Own => {
+                pane.zoom_by(delta, at);
                 ctx.request_repaint();
             }
-            Some(Pane::Diff(_)) => {
-                // Smooth, like the explorer: the diff is laid out every frame anyway.
+            Zoom::Font { smooth: true } => {
                 self.set_pane_font(ctx, id, Some(self.pane_font(id) * delta));
                 ctx.request_repaint();
             }
-            Some(Pane::Terminal(_)) => self.pinch_terminal(ctx, id, delta),
-            Some(Pane::Agents(_)) | None => {}
+            Zoom::Font { smooth: false } => self.pinch_terminal(ctx, id, delta),
+            Zoom::Fixed => {}
         }
     }
 

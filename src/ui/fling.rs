@@ -39,6 +39,11 @@ impl Fling {
         d
     }
 
+    /// How fast it's going, in points a second.
+    pub fn speed(&self) -> f32 {
+        self.velocity.abs()
+    }
+
     /// Whether it has slowed below [`FLING_STOP`] (drop it).
     pub fn done(&self) -> bool {
         self.velocity.abs() < FLING_STOP

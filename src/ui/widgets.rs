@@ -134,6 +134,10 @@ pub fn pressed_in(ui: &Ui, rect: Rect) -> bool {
     ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.primary_pressed())
 }
 
+/// How long the overlay scrollbar stays fully shown after the last scroll or hover (seconds);
+/// it fades out after that.
+const SHOWN_FOR: f32 = 0.9;
+
 /// Where a scrolled view is: `offset` into `content` points, `view` of them visible.
 #[derive(Clone, Copy)]
 pub struct ScrollSpan {
@@ -165,7 +169,7 @@ pub fn overlay_scrollbar(ui: &Ui, painter: &Painter, track: Rect, id: Id, span: 
     // egui hands out a press by the last frame's widgets, so a finger landing on a thumb the
     // mouse could grab is given to it all the same: a touch never moves it.
     let touch = ui.input(|i| i.any_touches());
-    let shown = now - *active_at < 0.9 || ui.rect_contains_pointer(track);
+    let shown = now - *active_at < f64::from(SHOWN_FOR) || ui.rect_contains_pointer(track);
     let grabbable = !touch && (shown || ctx.is_being_dragged(id));
     let resp = ui.interact(grab, id, if grabbable { Sense::drag() } else { Sense::hover() });
     let held = !touch && resp.dragged();
@@ -174,11 +178,12 @@ pub fn overlay_scrollbar(ui: &Ui, painter: &Painter, track: Rect, id: Id, span: 
         *active_at = now;
     }
     let idle = (now - *active_at) as f32;
-    let target = if idle < 0.9 { 1.0 } else { 0.0 };
+    let target = if idle < SHOWN_FOR { 1.0 } else { 0.0 };
     let alpha = ctx.animate_value_with_time(id.with("alpha"), target, if target > 0.5 { 0.12 } else { 0.35 });
     let width = ctx.animate_value_with_time(id.with("width"), if near { 9.0 } else { 6.0 }, 0.12);
-    if idle < 1.4 {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    // One wake-up for when the fade-out should start; the fade itself asks for its frames.
+    if idle < SHOWN_FOR {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(SHOWN_FOR - idle));
     }
     let thumb = Rect::from_min_size(Pos2::new(track.right() - width - 3.0, top), Vec2::new(width, thumb_h));
     if alpha > 0.01 {
@@ -351,5 +356,44 @@ impl<'a> Segmented<'a> {
             }
         }
         picked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// One frame at `time` with the scrollbar of a long view; returns the repaint delay asked for.
+    fn frame(ctx: &egui::Context, time: f64, active_at: &mut f64) -> Duration {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0));
+        // An idle frame first: a request made by an earlier frame is still pending until one passes.
+        let _ = ctx.run(egui::RawInput { time: Some(time - 0.001), screen_rect: Some(area), ..Default::default() }, |_| {});
+        let input = egui::RawInput { time: Some(time), screen_rect: Some(area), ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let span = ScrollSpan { offset: 100.0, content: 2000.0, view: 600.0 };
+                overlay_scrollbar(ui, ui.painter(), area, Id::new("bar"), span, active_at);
+            });
+        });
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn the_scrollbar_wakes_once_to_fade_not_ten_times_a_second() {
+        let ctx = egui::Context::default();
+        let mut active_at = 10.0;
+        let d = frame(&ctx, 10.0, &mut active_at);
+        assert!((d.as_secs_f64() - 0.9).abs() < 0.03, "{d:?}");
+        // Fading out: frames until the alpha reaches 0.
+        let d = frame(&ctx, 10.95, &mut active_at);
+        assert_eq!(d, Duration::ZERO);
+        // Long after, with the alpha at 0: nothing requested.
+        let mut ctx_active = 10.0;
+        for t in [11.0, 11.2, 11.4, 11.6, 11.8, 12.0] {
+            frame(&ctx, t, &mut ctx_active);
+        }
+        assert_eq!(frame(&ctx, 12.5, &mut ctx_active), Duration::MAX);
     }
 }
