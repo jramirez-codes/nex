@@ -122,7 +122,7 @@ default-members = [".", "nex-host"]
 # What every crate shares. nex-host's version must stay equal to nex's: nex reinstalls the
 # helper on a host when they differ.
 [workspace.package]
-version = "0.19.1"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
