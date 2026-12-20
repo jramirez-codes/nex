@@ -6,6 +6,13 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A pipeline's icon is now a 3x3 grid of rounded blocks instead of three steps. While the
+  pipeline runs, a bright block travels the grid in a snake (along the top row, back along
+  the middle, along the bottom) with a fading trail, one lap about every 2.7 seconds. At rest
+  all nine blocks are evenly dim.
+
 ## [0.20.0] - 2026-12-20
 
 The Agents pane is redesigned (sections, cards with status badges, pipeline progress bars,
