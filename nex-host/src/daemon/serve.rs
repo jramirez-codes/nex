@@ -97,7 +97,7 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
             }
             Err(e) => Response::error(e),
         },
-        Request::Recv { me, from, reply_to, kind, timeout_ms } => {
+        Request::Recv { me, from, reply_to, kind, timeout_ms, max: _ } => {
             let me = me.filter(|m| state.get(m).is_some()).unwrap_or_else(|| USER.into());
             // Exited agents count: one that ended without reporting still sends its `done`.
             // One forgotten since is matched on the id given.
@@ -236,7 +236,7 @@ mod tests {
     use nex_host::proto::Failure;
 
     fn recv(me: &str) -> Request {
-        Request::Recv { me: Some(me.into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10) }
+        Request::Recv { me: Some(me.into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10), max: None }
     }
 
     #[test]

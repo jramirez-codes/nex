@@ -266,13 +266,14 @@ fn requests() -> Vec<(&'static str, Request)> {
     };
     let send = Request::Send { from: None, to: "lead".into(), kind: MessageKind::Note, payload: Payload::text("hi"), force: false };
     let send_full = Request::Send { from: Some("a1b2c3d4".into()), to: "@task".into(), kind: MessageKind::Done, payload: payload(), force: true };
-    let recv = Request::Recv { me: None, from: None, reply_to: None, kind: None, timeout_ms: None };
+    let recv = Request::Recv { me: None, from: None, reply_to: None, kind: None, timeout_ms: None, max: None };
     let recv_full = Request::Recv {
         me: Some("a1b2c3d4".into()),
         from: Some("reviewer".into()),
         reply_to: Some("m9".into()),
         kind: Some(MessageKind::Reply),
         timeout_ms: Some(5_000),
+        max: None,
     };
     let id = || "a1b2c3d4".to_string();
     vec![

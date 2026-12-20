@@ -223,7 +223,7 @@ pub fn recv(
     timeout: Duration,
 ) -> io::Result<Option<Message>> {
     let timeout_ms = Some(timeout.as_millis() as u64);
-    match request(&Request::Recv { me, from, reply_to, kind, timeout_ms }, true) {
+    match request(&Request::Recv { me, from, reply_to, kind, timeout_ms, max: None }, true) {
         Ok(r) => Ok(r.messages.and_then(|m| m.into_iter().next())),
         Err(e) if e.kind() == ErrorKind::TimedOut => Ok(None),
         Err(e) => Err(e),
