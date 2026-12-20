@@ -10,6 +10,7 @@
 //! - [`glass_in`] reads it back, for tests.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use egui::{PaintCallback, Painter, Rect, Shape};
@@ -35,6 +36,9 @@ pub(crate) struct Call {
     /// The pass the renderer planned it in and its number there, so it can share a capture
     /// with the glass painted next to it (`Quality::Mobile`). `None`: it captures alone.
     pub(crate) planned: Option<(u64, usize)>,
+    /// Which glass this is, unique per callback: [`callback`] sets it, so make it 0. The
+    /// renderer finds the glass in the frame's shapes by it (see `crate::backdrop`).
+    pub(crate) serial: u64,
 }
 
 impl Call {
@@ -79,7 +83,7 @@ fn record(callback: &Arc<dyn Any + Send + Sync>, call: Call, renderer: Option<Re
 
 /// The recorded glass `cb` draws, if it is one. An entry's `Weak` keeps its allocation, so a
 /// live callback at the same address is that very callback.
-fn find(cb: &PaintCallback) -> Option<(Call, Option<Renderer>)> {
+pub(crate) fn find(cb: &PaintCallback) -> Option<(Call, Option<Renderer>)> {
     let reg = REGISTRY.lock().ok()?;
     let ptr = Arc::as_ptr(&cb.callback);
     reg.entries.iter().rev().find(|e| std::ptr::addr_eq(e.callback.as_ptr(), ptr)).map(|e| (e.call, e.renderer.clone()))
@@ -88,6 +92,8 @@ fn find(cb: &PaintCallback) -> Option<(Call, Option<Renderer>)> {
 /// The glass callback shape for `call`, drawn by `renderer`; with none it draws nothing (for
 /// tests without GL).
 pub(crate) fn callback(call: Call, renderer: Option<Renderer>) -> Shape {
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    let call = Call { serial: SERIAL.fetch_add(1, Ordering::Relaxed), ..call };
     let cb = make(call, renderer.clone());
     record(&cb, call, renderer);
     Shape::Callback(PaintCallback { rect: call.draw, callback: cb })
@@ -99,7 +105,7 @@ fn make(call: Call, renderer: Option<Renderer>) -> Arc<dyn Any + Send + Sync> {
         let Some(renderer) = &renderer else { return };
         let (rect, radius) = call.follow(info.viewport);
         if let Ok(mut r) = renderer.lock() {
-            r.paint(&info, p, call.planned, rect, radius, &call.mat);
+            r.paint(&info, p, call.serial, call.planned, rect, radius, &call.mat);
         }
     }))
 }
@@ -164,7 +170,7 @@ pub fn restyle(shape: &mut Shape, alpha: f32) {
             }
             let (rect, radius) = call.follow(cb.rect);
             let mat = Material { opacity, ..call.mat };
-            *shape = callback(Call { rect, draw: cb.rect, radius, mat, planned: None }, renderer);
+            *shape = callback(Call { rect, draw: cb.rect, radius, mat, planned: None, serial: 0 }, renderer);
         }
         _ => {}
     }
@@ -186,7 +192,7 @@ pub mod testing {
         }
         let idx = painter.add(Shape::Noop);
         let planned = Some((painter.ctx().cumulative_pass_nr(), idx.0));
-        let call = Call { rect, draw: crate::geometry::draw_rect(rect, &mat), radius, mat, planned };
+        let call = Call { rect, draw: crate::geometry::draw_rect(rect, &mat), radius, mat, planned, serial: 0 };
         painter.set(idx, callback(call, None));
     }
 }
