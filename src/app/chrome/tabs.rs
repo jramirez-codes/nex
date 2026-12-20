@@ -1,17 +1,19 @@
 //! The title bar's tab strip: its slots, scrolling on phones, and the ghosts of closing tabs.
 //! The sidebar draws its vertical strip with the same code. Also here: the strip's state
 //! between frames ([`TabStrip`]), each tab's icon and attention dot, and the new-tab button.
-//! Attention marks pulse only while the window is focused and settle to a still dot after
-//! [`ATTENTION_CYCLES`] pulses; moving tiles redraw at [`TILE_FPS`].
+//! Attention marks pulse only while the window is focused, settle to a still dot after
+//! [`ATTENTION_CYCLES`] pulses, and pulse again when something new asks for the user
+//! ([`AttentionSources`]); moving tiles redraw at [`TILE_FPS`].
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::time::Duration;
 
 use egui::emath::TSTransform;
 use egui::{Color32, FontId, Id, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::agents::model::{AgentKind, Status, tile_phase};
+use crate::agents::model::{AgentKey, AgentKind, Status, tile_phase};
 use crate::agents::notify;
 use crate::pane::PaneId;
 use crate::ui::glide::Glide;
@@ -117,6 +119,49 @@ pub(in crate::app) struct TabStrip {
     pub(in crate::app) scroll: TabScroll,
     /// What the Agents tab's badge showed last (it keeps showing it while it fades out).
     pub(in crate::app) badge: Option<notify::Badge>,
+    /// What asks for the user in each tab (its panes that rang or have an agent wanting
+    /// them), by tab uid: its attention dot pulses again when something new asks.
+    pub(in crate::app) tab_attention: HashMap<u64, AttentionSources<(PaneId, bool)>>,
+    /// The agents that need the user, for the Agents tab's badge in the same way.
+    pub(in crate::app) badge_attention: AttentionSources<AgentKey>,
+}
+
+/// What asks for the user's attention, and a generation that moves on each time something
+/// asks that wasn't asking when last updated: an attention mark's pulse (see
+/// [`attention_phase`]) starts over then, and only then, whether the count went up or one
+/// source took another's place.
+#[derive(Debug)]
+pub(in crate::app) struct AttentionSources<K> {
+    asking: HashSet<K>,
+    generation: u64,
+}
+
+impl<K> Default for AttentionSources<K> {
+    fn default() -> Self {
+        Self { asking: HashSet::new(), generation: 0 }
+    }
+}
+
+impl<K: Eq + Hash> AttentionSources<K> {
+    /// Takes what asks now (`now`, gathered by the caller); returns the generation, moved on
+    /// if any of it is new. Nothing asking costs no allocation.
+    pub(in crate::app) fn update(&mut self, now: Vec<K>) -> u64 {
+        if now.iter().any(|k| !self.asking.contains(k)) {
+            self.generation += 1;
+        }
+        self.asking.clear();
+        self.asking.extend(now);
+        self.generation
+    }
+
+    /// Whether anything asks (the mark shows).
+    pub(in crate::app) fn any(&self) -> bool {
+        !self.asking.is_empty()
+    }
+
+    pub(in crate::app) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 /// Title-bar tabs that keep one width, [`SCROLL_TABS_ACROSS`] to the track, and swipe
@@ -332,6 +377,7 @@ impl App {
 
     /// The terminal tabs, drawn into `slots` over the track and pill.
     pub(in crate::app) fn tab_strip(&mut self, ui: &Ui, slots: &TabSlots, theme: &Theme) {
+        self.update_tab_attention();
         self.chrome.strip.tab_rects.clear();
         self.chrome.strip.tab_hits.clear();
         for i in 0..slots.shown {
@@ -398,9 +444,9 @@ impl App {
         // The title borrows `self`, so the steps only draw and say what the tab was asked to
         // do; it is done once they have let go of the label.
         let click = if slots.vertical {
-            self.sidebar_tab(ui, &resp, i, &parts, theme)
+            self.sidebar_tab(ui, &resp, &parts, theme)
         } else {
-            let (drawn, click) = self.title_bar_tab(ui, &resp, i, &parts, theme);
+            let (drawn, click) = self.title_bar_tab(ui, &resp, &parts, theme);
             self.chrome.strip.tab_rects.insert(uid, drawn);
             click
         };
@@ -459,16 +505,15 @@ impl App {
     }
 
     /// A sidebar tab: a large icon (or pane deck) with the title underneath. Returns its click.
-    fn sidebar_tab(&self, ui: &Ui, resp: &Response, i: usize, tab: &TabParts<'_>, theme: &Theme) -> Option<TabClick> {
+    fn sidebar_tab(&self, ui: &Ui, resp: &Response, tab: &TabParts<'_>, theme: &Theme) -> Option<TabClick> {
         let painter = ui.painter();
         // A large icon (or pane deck) with the title underneath.
         let (icon, text) = sidebar_tile_parts(tab.r);
         // A tad smaller than the tile's icon square, leaving room for the deck to fan out.
         let icon = Rect::from_center_size(icon.center(), icon.size() * 0.84);
         self.tab_icon(painter, tab.deck, tab.tile, icon, icons::SIDEBAR_STACK_STEP, true);
-        let level = self.tab_attention(i);
-        if level > 0 {
-            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", tab.uid)), self.cfg.animations, level);
+        if let Some(generation) = self.tab_attention(tab.uid) {
+            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", tab.uid)), self.cfg.animations, generation);
             paint_attention(painter, icon.left_top() + Vec2::splat(2.0), self.cfg.attention_color(), theme, pulse);
         }
         let color = if tab.active { theme.text_bright } else { theme.text_dim };
@@ -478,7 +523,7 @@ impl App {
     }
 
     /// A title-bar tab: icon (or pane deck), title, attention dot, hover close button. Returns where it was drawn and its click.
-    fn title_bar_tab(&self, ui: &Ui, resp: &Response, i: usize, tab: &TabParts<'_>, theme: &Theme) -> (TabDrawn, Option<TabClick>) {
+    fn title_bar_tab(&self, ui: &Ui, resp: &Response, tab: &TabParts<'_>, theme: &Theme) -> (TabDrawn, Option<TabClick>) {
         let painter = ui.painter();
         let TabParts { r, uid, active, hovered, title, deck, tile } = *tab;
         let icon = Rect::from_center_size(Pos2::new(r.left() + 19.0, r.center().y), Vec2::splat(20.0));
@@ -492,9 +537,8 @@ impl App {
         paint::faded_text(painter, Pos2::new(text_left, r.center().y), title, FontId::proportional(13.5), title_color, text_right - text_left, 26.0);
         let drawn = TabDrawn { rect: r, close: close_r, icon, text_left, active };
 
-        let level = self.tab_attention(i);
-        if level > 0 {
-            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", uid)), self.cfg.animations, level);
+        if let Some(generation) = self.tab_attention(uid) {
+            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", uid)), self.cfg.animations, generation);
             paint_attention(painter, icon.left_top() + Vec2::splat(1.0), self.cfg.attention_color(), theme, pulse);
         }
 
@@ -562,18 +606,39 @@ impl App {
         text_left
     }
 
-    /// How many panes in tab `i` rang the bell or sent a notification the user hasn't seen,
-    /// or show an agent that finished or started needing you since it was last looked at
-    /// (agents over ssh rarely ring the local bell). Above 0, the tab shows its attention dot,
-    /// and the dot pulses again whenever this grows.
-    fn tab_attention(&self, i: usize) -> usize {
+    /// What asks for the user in tab `i`: each pane that rang the bell or sent a notification
+    /// the user hasn't seen (`false`), and each that shows an agent that finished or started
+    /// needing you since it was last looked at (`true`; agents over ssh rarely ring the local
+    /// bell).
+    fn tab_attention_sources(&self, i: usize) -> Vec<(PaneId, bool)> {
+        let mut out = Vec::new();
         // Not the sticky pane, which every tab has.
-        self.tabs[i]
-            .root
-            .iter()
-            .filter(|&id| !self.is_sticky(id))
-            .filter(|&id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agents.tracker.wants_you(id))
-            .count()
+        for id in self.tabs[i].root.iter().filter(|&id| !self.is_sticky(id)) {
+            if self.panes.terminal(id).is_some_and(|t| t.attention) {
+                out.push((id, false));
+            }
+            if self.agents.tracker.wants_you(id) {
+                out.push((id, true));
+            }
+        }
+        out
+    }
+
+    /// Brings every tab's attention sources up to date, drawn or not (a reorder ends the strip
+    /// early), and forgets closed tabs'.
+    fn update_tab_attention(&mut self) {
+        for i in 0..self.tabs.len() {
+            let now = self.tab_attention_sources(i);
+            let uid = self.tabs[i].uid;
+            self.chrome.strip.tab_attention.entry(uid).or_default().update(now);
+        }
+        let tabs = &self.tabs;
+        self.chrome.strip.tab_attention.retain(|uid, _| tabs.all().any(|t| t.uid == *uid));
+    }
+
+    /// Tab `uid`'s attention generation, while something in it asks for the user (its dot shows).
+    fn tab_attention(&self, uid: u64) -> Option<u64> {
+        self.chrome.strip.tab_attention.get(&uid).filter(|a| a.any()).map(AttentionSources::generation)
     }
 
     pub(super) fn new_tab_button(&mut self, ui: &Ui, rect: Rect, cy: f32, theme: &Theme) {
@@ -598,35 +663,30 @@ pub(in crate::app) const ATTENTION_CYCLES: f64 = 3.0;
 /// How often a pulse is redrawn: ~30 fps is plenty for a slow pulse.
 const PULSE_FRAME: Duration = Duration::from_millis(33);
 
-/// Where an attention mark is in its pulse (see [`attention_phase`]): when it started, the
-/// pass it was last drawn in, and how much attention it showed then.
+/// Where an attention mark is in its pulse (see [`attention_phase`]): when it started, and
+/// the attention generation it is pulsing for.
 #[derive(Clone, Copy)]
 struct Pulse {
     start: Option<f64>,
-    pass: u64,
-    level: usize,
+    generation: u64,
 }
 
 /// Where attention mark `id` (a tab's dot, the Agents badge) is in its pulse, 0 to 1, or
 /// `None` while it is still: `animate` off, the window not focused, or done pulsing. It
 /// pulses [`ATTENTION_CYCLES`] times, counted from the first frame it shows in a focused
-/// window; a mark that wasn't drawn in the previous pass starts over, and so does one whose
-/// `level` (how many things want the user: panes, agents) grew since the last pass. Asks for
-/// the next pulse frame only while it returns `Some`, so a still mark costs no frames.
-pub(super) fn attention_phase(ctx: &egui::Context, id: Id, animate: bool, level: usize) -> Option<f32> {
-    let pass = ctx.cumulative_pass_nr();
+/// window, for each `generation` of its [`AttentionSources`]: something new asking for the
+/// user starts it over, and nothing else does (not a pass it wasn't drawn in). Asks for the
+/// next pulse frame only while it returns `Some`, so a still mark costs no frames.
+pub(super) fn attention_phase(ctx: &egui::Context, id: Id, animate: bool, generation: u64) -> Option<f32> {
     let now = ctx.input(|i| i.time);
     let focused = ctx.input(|i| i.focused);
-    let stored = ctx.data_mut(|d| d.get_temp::<Pulse>(id));
-    let mut pulse = match stored {
-        Some(p) if p.pass + 1 >= pass && level <= p.level => p,
-        _ => Pulse { start: None, pass, level },
+    let mut pulse = match ctx.data_mut(|d| d.get_temp::<Pulse>(id)) {
+        Some(p) if p.generation == generation => p,
+        _ => Pulse { start: None, generation },
     };
     if animate && focused && pulse.start.is_none() {
         pulse.start = Some(now);
     }
-    pulse.pass = pass;
-    pulse.level = level;
     ctx.data_mut(|d| d.insert_temp(id, pulse));
     if !animate || !focused {
         return None;
@@ -749,13 +809,13 @@ mod tests {
         pass_at(ctx, time, focused, call.map(|animate| (animate, 1)))
     }
 
-    /// As [`pass`], with the mark's attention `level` too.
-    fn pass_at(ctx: &egui::Context, time: f64, focused: bool, call: Option<(bool, usize)>) -> (Option<f32>, Duration) {
+    /// As [`pass`], with the mark's attention `generation` too.
+    fn pass_at(ctx: &egui::Context, time: f64, focused: bool, call: Option<(bool, u64)>) -> (Option<f32>, Duration) {
         let mut phase = None;
         let input = egui::RawInput { time: Some(time), focused, ..Default::default() };
         let out = ctx.run(input, |ctx| {
-            if let Some((animate, level)) = call {
-                phase = attention_phase(ctx, Id::new("mark"), animate, level);
+            if let Some((animate, generation)) = call {
+                phase = attention_phase(ctx, Id::new("mark"), animate, generation);
             }
         });
         (phase, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay)
@@ -794,55 +854,62 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_not_drawn_starts_over() {
+    fn a_mark_not_drawn_for_a_while_stays_settled() {
+        // The strip stops early after a reorder, so a tab's dot can miss passes: that alone
+        // doesn't pulse it again.
         let ctx = warm();
-        let end = ATTENTION_CYCLES * ATTENTION_PULSE;
-        let mut t = 0.0;
-        while t < end + 0.5 {
-            pass(&ctx, t, true, Some(true));
-            t += 0.05;
-        }
-        assert_eq!(pass(&ctx, t, true, Some(true)).0, None);
-        t += 0.05;
+        let t = settle_at(&ctx, 0.0, 1);
         assert_eq!(pass(&ctx, t, true, None).0, None);
-        t += 0.05;
-        // It is the next pass but one: not drawn in the previous pass.
-        let phase = pass(&ctx, t, true, Some(true)).0.expect("pulses again");
-        assert!(phase < 0.01, "starts at the beginning: {phase}");
+        assert_eq!(pass(&ctx, t + 0.05, true, None).0, None);
+        assert_eq!(pass_at(&ctx, t + 0.1, true, Some((true, 1))), (None, Duration::MAX));
     }
 
-    /// Passes 0.05 s apart from `t`, at `level`, until the pulse has settled; the time after.
-    fn settle_at(ctx: &egui::Context, mut t: f64, level: usize) -> f64 {
+    /// Passes 0.05 s apart from `t`, at `generation`, until the pulse has settled; the time after.
+    fn settle_at(ctx: &egui::Context, mut t: f64, generation: u64) -> f64 {
         let end = t + ATTENTION_CYCLES * ATTENTION_PULSE + 0.5;
         while t < end {
-            pass_at(ctx, t, true, Some((true, level)));
+            pass_at(ctx, t, true, Some((true, generation)));
             t += 0.05;
         }
-        assert_eq!(pass_at(ctx, t, true, Some((true, level))), (None, Duration::MAX), "settled");
+        assert_eq!(pass_at(ctx, t, true, Some((true, generation))), (None, Duration::MAX), "settled");
         t + 0.05
     }
 
     #[test]
-    fn more_attention_pulses_again() {
+    fn a_new_generation_pulses_again() {
         let ctx = warm();
         let t = settle_at(&ctx, 0.0, 1);
         let (phase, delay) = pass_at(&ctx, t, true, Some((true, 2)));
         assert!(phase.is_some_and(|p| p < 0.01) && delay <= PULSE_FRAME, "{phase:?} {delay:?}");
-        // And settles again.
-        let t = settle_at(&ctx, t + 0.05, 2);
-        // Less attention (one was looked at) doesn't pulse; it growing back does.
-        assert_eq!(pass_at(&ctx, t, true, Some((true, 1))), (None, Duration::MAX));
-        assert!(pass_at(&ctx, t + 0.05, true, Some((true, 2))).0.is_some());
+        settle_at(&ctx, t + 0.05, 2);
     }
 
     #[test]
-    fn more_attention_unfocused_stays_quiet_until_focused() {
+    fn a_new_generation_unfocused_stays_quiet_until_focused() {
         let ctx = warm();
         let t = settle_at(&ctx, 0.0, 1);
         for k in 0..5 {
             assert_eq!(pass_at(&ctx, t + f64::from(k) * 0.05, false, Some((true, 2))), (None, Duration::MAX));
         }
         assert!(pass_at(&ctx, t + 0.25, true, Some((true, 2))).0.is_some(), "pulses once focused");
+    }
+
+    #[test]
+    fn sources_move_on_only_when_something_new_asks() {
+        let mut a = AttentionSources::<u32>::default();
+        assert_eq!(a.update(Vec::new()), 0);
+        assert!(!a.any());
+        let first = a.update(vec![1]);
+        assert!(first > 0 && a.any());
+        assert_eq!(a.update(vec![1]), first, "the same one still asking");
+        let more = a.update(vec![1, 2]);
+        assert!(more > first, "a second asks");
+        assert_eq!(a.update(vec![2]), more, "one looked at");
+        let swapped = a.update(vec![3]);
+        assert!(swapped > more, "one clears as another asks: the count stays 1, but it is new");
+        assert_eq!(a.update(Vec::new()), swapped);
+        assert!(!a.any());
+        assert!(a.update(vec![3]) > swapped, "asking again after it was looked at is new");
     }
 
     #[test]

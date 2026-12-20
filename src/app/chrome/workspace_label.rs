@@ -3,6 +3,7 @@
 
 use egui::{Color32, FontId, Id, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
+use crate::agents::model::{AgentKind, Status};
 use crate::agents::notify;
 use crate::config::AgentsTab;
 use crate::ui::glide::Lerp;
@@ -83,6 +84,16 @@ impl App {
     /// in and out, and keeps showing what it last showed while it goes.
     pub(in crate::app) fn agents_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter, center: Pos2, count: bool, theme: &Theme) {
         let shown = notify::badge(self.agents.tracker.counts(), self.tabs.home_shown());
+        // The agents that need you, as the badge counts them: one newly asking pulses it again.
+        let asking = self
+            .agents
+            .tracker
+            .agents()
+            .iter()
+            .filter(|a| a.status == Status::NeedsYou && a.kind != AgentKind::Pipeline && !a.team.sub)
+            .map(|a| a.pane)
+            .collect();
+        let generation = self.chrome.strip.badge_attention.update(asking);
         if shown.is_some() {
             self.chrome.strip.badge = shown;
         }
@@ -105,7 +116,7 @@ impl App {
             let galley = painter.layout_no_wrap(notify::badge_count(n), font, theme.window.gamma_multiply(t));
             let height = 14.0 * scale;
             let r = Rect::from_center_size(center, Vec2::new((galley.size().x + 7.0 * scale).max(height), height));
-            if let Some(phase) = attention_phase(ctx, id.with("pulse"), self.cfg.animations && t >= 1.0, n) {
+            if let Some(phase) = attention_phase(ctx, id.with("pulse"), self.cfg.animations && t >= 1.0, generation) {
                 painter.rect_filled(r.expand(5.0 * phase), 12, color.gamma_multiply(0.4 * (1.0 - phase)));
             }
             painter.rect(r, 7.0 * scale, color, ring, StrokeKind::Outside);

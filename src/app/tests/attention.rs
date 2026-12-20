@@ -1,6 +1,6 @@
 //! Attention dots at rest: an unfocused window asks for no repaint for them, and a focused one
-//! pulses a few times and then settles (see `tabs::attention_phase`), and again when more
-//! attention comes.
+//! pulses a few times and then settles (see `tabs::attention_phase`), and again when something
+//! new asks for the user (not when a tab is merely reordered).
 
 use std::time::{Duration, Instant};
 
@@ -16,18 +16,24 @@ fn repaint_delay(out: &egui::FullOutput) -> Duration {
     out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
 }
 
-/// Frames, with a pause between them, until every shell has printed its prompt and nothing
-/// more arrives.
+/// All the shells' output so far.
+fn output(win: &TestApp) -> u64 {
+    win.app.panes.terminals().map(|(_, t)| t.generation).sum()
+}
+
+/// Frames, with a pause between them, until every shell has printed (its prompt) and nothing
+/// more has arrived for half a second: on a loaded machine a shell's late title would ask for
+/// a repaint of its own (`HIDDEN_TITLE_REPAINT`) in the middle of a test.
 fn settle_shells(win: &mut TestApp) {
-    let output = |win: &TestApp| win.app.panes.terminals().map(|(_, t)| t.generation).sum::<u64>();
     let (mut last, mut quiet) = (u64::MAX, 0);
-    for _ in 0..200 {
+    for _ in 0..400 {
         std::thread::sleep(Duration::from_millis(25));
         win.frame(Vec::new());
         let now = output(win);
-        quiet = if now == last && now > 0 { quiet + 1 } else { 0 };
+        let all_printed = win.app.panes.terminals().all(|(_, t)| t.generation > 0);
+        quiet = if now == last && all_printed { quiet + 1 } else { 0 };
         last = now;
-        if quiet >= 8 {
+        if quiet >= 20 {
             break;
         }
     }
@@ -72,6 +78,23 @@ fn poll_until_quiet(win: &mut TestApp, focused: bool) {
     }
 }
 
+/// A frame, in a window that is `focused`, that no shell had a part in: on a loaded machine a
+/// shell can print late, which asks for its own repaint and arms the process poll. Such frames
+/// are let run until the poll has nothing more to follow. Returns how long the quiet frame
+/// asked to wait.
+fn quiet_frame(win: &mut TestApp, focused: bool) -> Duration {
+    for _ in 0..50 {
+        let before = output(win);
+        let out = frame(win, focused);
+        if !win.app.timers.poll_armed && output(win) == before {
+            return repaint_delay(&out);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        poll(win, focused);
+    }
+    panic!("the shells never went quiet");
+}
+
 fn quiet_config() -> Config {
     Config { cursor_blink: false, ..Default::default() }
 }
@@ -101,8 +124,8 @@ fn dot_is_set(win: &TestApp) -> bool {
 fn an_unfocused_window_with_an_attention_dot_asks_for_no_repaint() {
     let mut win = with_a_dot(false);
     for _ in 0..5 {
-        let out = frame(&mut win, false);
-        assert_eq!(repaint_delay(&out), Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
+        let delay = quiet_frame(&mut win, false);
+        assert_eq!(delay, Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
     }
     assert!(dot_is_set(&win), "the dot stays until the tab is looked at");
 }
@@ -119,8 +142,8 @@ fn a_focused_window_pulses_then_settles() {
     // A poll that came due meanwhile (on the real clock) is let to finish.
     poll_until_quiet(&mut win, true);
     for _ in 0..3 {
-        let out = frame(&mut win, true);
-        assert_eq!(repaint_delay(&out), Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
+        let delay = quiet_frame(&mut win, true);
+        assert_eq!(delay, Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
     }
     assert!(dot_is_set(&win), "the dot stays until the tab is looked at");
 }
@@ -132,8 +155,8 @@ fn settle_the_pulse(win: &mut TestApp) {
         frame(win, true);
     }
     poll_until_quiet(win, true);
-    let out = frame(win, true);
-    assert_eq!(repaint_delay(&out), Duration::MAX, "settled; asked to repaint by {:?}", win.ctx.repaint_causes());
+    let delay = quiet_frame(win, true);
+    assert_eq!(delay, Duration::MAX, "settled; asked to repaint by {:?}", win.ctx.repaint_causes());
 }
 
 /// More attention on the tab with the settled dot: its second pane rings too.
@@ -158,10 +181,55 @@ fn more_attention_in_an_unfocused_window_stays_quiet() {
     settle_the_pulse(&mut win);
     ring_second_pane(&mut win);
     for _ in 0..5 {
-        let out = frame(&mut win, false);
-        assert_eq!(repaint_delay(&out), Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
+        let delay = quiet_frame(&mut win, false);
+        assert_eq!(delay, Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
     }
     // Back in focus, the new attention gets its pulse.
     let out = frame(&mut win, true);
     assert!(repaint_delay(&out) <= Duration::from_millis(33), "asked to wait {:?}", repaint_delay(&out));
+}
+
+#[test]
+fn reordering_tabs_does_not_pulse_a_settled_dot_again() {
+    // Three tabs, the last showing, a settled dot on the middle one.
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 3);
+    settle_shells(&mut win);
+    poll_until_quiet(&mut win, true);
+    let id = win.app.tabs[1].root.panes()[0];
+    win.app.panes.terminal_mut(id).unwrap().attention = true;
+    settle_the_pulse(&mut win);
+    // Drag the first tab onto the second: the strip stops drawing the pass it reorders in, so
+    // the dot misses that pass.
+    let (first, second) = (win.app.tabs[0].uid, win.app.tabs[1].uid);
+    let from = win.app.chrome.strip.tab_rects[&first].rect.center();
+    let to = win.app.chrome.strip.tab_rects[&second].rect.center();
+    win.drag(from, to, 6, 0);
+    assert_eq!(win.app.tabs[1].uid, first, "the tabs were reordered");
+    // The strip's own motion is done well within a second; a pulse would run for 4.8 s. The
+    // tab shown by the drag arms the process poll: let it run out, on the same clock.
+    for _ in 0..(1.0 / STEP) as usize {
+        frame(&mut win, true);
+    }
+    for _ in 0..10 {
+        if !win.app.timers.poll_armed {
+            break;
+        }
+        poll(&mut win, true);
+    }
+    let delay = quiet_frame(&mut win, true);
+    assert_eq!(delay, Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
+    assert!(win.app.panes.terminal(id).is_some_and(|t| t.attention), "the dot is still there");
+}
+
+#[test]
+fn one_attention_taking_anothers_place_pulses_again() {
+    // The count stays at one: the first pane is looked at as the second rings.
+    let mut win = with_a_dot(true);
+    settle_the_pulse(&mut win);
+    let [a, b] = [0, 1].map(|k| win.app.tabs[0].root.panes()[k]);
+    win.app.panes.terminal_mut(a).unwrap().attention = false;
+    win.app.panes.terminal_mut(b).unwrap().attention = true;
+    let out = frame(&mut win, true);
+    assert!(repaint_delay(&out) <= Duration::from_millis(33), "pulses again; asked to wait {:?}", repaint_delay(&out));
+    settle_the_pulse(&mut win);
 }
