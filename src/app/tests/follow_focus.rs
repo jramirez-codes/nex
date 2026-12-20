@@ -73,11 +73,11 @@ fn follow_focus_timing() {
         h.app.follow_focus();
     }
     let after = t.elapsed().as_nanos() / u128::from(N);
+    // Before: the work itself, every frame, as follow_focus did before it kept a key.
     let t = Instant::now();
     for _ in 0..N {
-        h.app.panes.followed = None;
-        h.app.follow_focus();
+        h.app.follow_tabs();
     }
     let before = t.elapsed().as_nanos() / u128::from(N);
-    eprintln!("follow_focus: {after} ns/call with the key, {before} ns/call without");
+    eprintln!("follow_focus: {after} ns/call with the key, {before} ns/call doing the work");
 }

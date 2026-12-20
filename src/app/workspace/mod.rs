@@ -18,6 +18,7 @@ pub(super) mod tab;
 pub(super) mod tab_set;
 
 use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -357,6 +358,15 @@ impl App {
         if self.panes.followed == Some(key) {
             return false;
         }
+        self.follow_tabs();
+        // Recomputed: following can move a Changes pane's folder, which is in the key.
+        self.panes.followed = Some(self.follow_key());
+        true
+    }
+
+    /// Point each tab's Changes panes at the folder of the tab's focused pane: the work
+    /// [`follow_focus`](Self::follow_focus) skips while nothing moved.
+    pub(in crate::app) fn follow_tabs(&mut self) {
         let mut tabs: Vec<(Vec<PaneId>, PaneId)> =
             self.tabs.home().into_iter().chain(self.tabs.iter()).map(|t| (t.root.panes(), t.focused)).collect();
         // The shown tab goes last, so a pinned (sticky) Changes pane, which is in every tab,
@@ -379,9 +389,6 @@ impl App {
                 }
             }
         }
-        // Recomputed: following can move a Changes pane's folder, which is in the key.
-        self.panes.followed = Some(self.follow_key());
-        true
     }
 
     /// A hash of everything [`follow_focus`](Self::follow_focus) reads: which tab is shown,
@@ -389,10 +396,11 @@ impl App {
     /// panes' locations (a terminal's cwd, foreground job and, in an ssh session or on a
     /// connected host, its remote folder). Cheap: no allocation for local panes, no parsing.
     fn follow_key(&self) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
         let ptr = |t: Option<&Arc<Transport>>| t.map(|t| Arc::as_ptr(t) as usize);
         let host = |t: &Terminal| t.remote.as_ref().map(|r| Arc::as_ptr(&r.host) as usize);
-        let mut h = DefaultHasher::new();
+        // Folders are hashed as bytes, not as `Path`s (which hash component by component, a
+        // few times slower): two spellings of one folder only cost one more run.
+        let mut h = KeyHasher::default();
         self.cur_tab().map(|t| t.uid).hash(&mut h);
         let tabs = || self.tabs.home().into_iter().chain(self.tabs.iter());
         for t in tabs() {
@@ -400,19 +408,21 @@ impl App {
             t.focused.hash(&mut h);
             for id in t.root.iter() {
                 id.hash(&mut h);
-                if let Some(d) = self.panes.diff(id) {
-                    d.dir.hash(&mut h);
-                    ptr(d.transport()).hash(&mut h);
-                }
             }
             u64::MAX.hash(&mut h);
+        }
+        // One pass over the store, rather than a lookup per pane of every tab.
+        for (id, d) in self.panes.diffs() {
+            id.hash(&mut h);
+            d.dir.as_os_str().hash(&mut h);
+            ptr(d.transport()).hash(&mut h);
         }
         for t in tabs() {
             let focused = t.focused;
             match self.panes.get(focused) {
                 Some(Pane::Diff(_)) | Some(Pane::Agents(_)) => {}
                 Some(Pane::Terminal(term)) => {
-                    term.cwd.hash(&mut h);
+                    term.cwd.as_deref().map(Path::as_os_str).hash(&mut h);
                     term.process.hash(&mut h);
                     term.foreground_job().hash(&mut h);
                     host(term).hash(&mut h);
@@ -421,7 +431,7 @@ impl App {
                     }
                 }
                 Some(Pane::Explorer(b)) => {
-                    b.dir.hash(&mut h);
+                    b.dir.as_os_str().hash(&mut h);
                     ptr(b.transport()).hash(&mut h);
                 }
                 None => 0u8.hash(&mut h),
@@ -647,5 +657,51 @@ impl App {
     /// rehomes them).
     fn take_tab(&mut self, index: usize) -> Option<Tab> {
         self.tabs.remove(index)
+    }
+}
+
+/// The hasher [`App::follow_key`] runs every frame: FxHash's mix, one multiply per word.
+/// SipHash (`DefaultHasher`) over its few dozen small values took longer than the work the key
+/// saves. Nothing here is attacker-chosen, and a collision only skips one follow until the
+/// next change.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl KeyHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        for w in &mut words {
+            self.add(u64::from_le_bytes(w.try_into().unwrap_or_default()));
+        }
+        let mut tail = [0u8; 8];
+        let rest = words.remainder();
+        tail[..rest.len()].copy_from_slice(rest);
+        self.add(u64::from_le_bytes(tail) ^ ((rest.len() as u64) << 56));
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.add(n.into());
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.add(n.into());
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
     }
 }

@@ -4,8 +4,9 @@
 //! for code that wants one kind. What differs by kind is a method on [`Pane`] here (its
 //! label, folder, location, zoom, Escape, refresh) or on [`PaneKind`] (`crate::pane`), each
 //! an exhaustive match, so a new kind is a compile error in these two files rather than
-//! across the app. Only painting (`draw.rs`), key handling and restoring a session still
-//! match on kinds themselves.
+//! across the app. Painting (`draw.rs`) and restoring a session still match on kinds
+//! themselves; key handling (`input/keyboard.rs`), the poll's refresh (`app/mod.rs`) and the
+//! session file's kind names (`session/`) have methods here waiting for them.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -269,6 +270,11 @@ impl Panes {
     /// Every file-explorer pane.
     pub(in crate::app) fn explorers(&self) -> impl Iterator<Item = &FileExplorer> {
         self.by_id.values().filter_map(Pane::explorer)
+    }
+
+    /// Every Changes pane, with its id.
+    pub(in crate::app) fn diffs(&self) -> impl Iterator<Item = (PaneId, &GitDiff)> {
+        self.by_id.iter().filter_map(|(&id, p)| Some((id, p.diff()?)))
     }
 
     /// Changes pane `id`, if it is one.
