@@ -228,7 +228,10 @@ impl GitDiff {
         // From when the last read ended, so a slow `git status` doesn't run back to back.
         let since = self.status_ended.lock().ok().and_then(|t| *t).or(self.last_status);
         if !self.status_job.running() && !self.diff_job.running() && since.is_none_or(|t| t.elapsed() >= interval) {
-            self.start_status(self.status_fp);
+            // A diff that failed (git timed out, the index was locked) is tried again: a full read
+            // reloads it even when the repository looks the same.
+            let failed = self.diff.as_ref().is_some_and(|(_, d)| d.is_err());
+            self.start_status(if failed { None } else { self.status_fp });
         }
     }
 

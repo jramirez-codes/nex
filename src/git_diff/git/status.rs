@@ -166,7 +166,7 @@ pub fn load_status_cached(dir: &Path, cache: &Mutex<StatusCache>, known: Option<
 /// The work of [`load_status_cached`]; `None` for "unchanged".
 fn load(dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> Option<(Status, Option<u64>)> {
     let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
-    let cached_root = lock().root.as_ref().filter(|(d, r)| d == dir && !nested_repository(dir, r)).map(|(_, r)| r.clone());
+    let cached_root = lock().root.as_ref().filter(|(d, r)| d == dir && r.join(".git").exists() && !nested_repository(dir, r)).map(|(_, r)| r.clone());
     let mut from_cache = cached_root.is_some();
     let mut root = cached_root;
     let (root, out) = loop {
@@ -220,14 +220,19 @@ fn racy(modified: Option<SystemTime>) -> bool {
 
 /// A hash of `git status`'s output and of every listed file's size and modified time. The output alone misses
 /// a second edit to a file already listed as modified (its hashes are HEAD's and the index's); the `stat`
-/// catches that. `None` while a listed file was modified too recently to tell (see [`RACY`]): the status
-/// is read in full until it settles.
+/// catches that. `None` while a listed file was modified too recently to tell (see [`RACY`]), or when a
+/// submodule is listed: the status is read in full then.
 fn fingerprint(status_out: &[u8], snap: &Snapshot) -> Option<u64> {
     let mut h = DefaultHasher::new();
     status_out.hash(&mut h);
     for f in snap.staged.iter().chain(&snap.unstaged) {
         f.path.hash(&mut h);
-        let stat = std::fs::symlink_metadata(snap.root.join(&f.path)).ok().map(|m| (m.len(), m.modified().ok()));
+        let meta = std::fs::symlink_metadata(snap.root.join(&f.path)).ok();
+        // A submodule's folder: what changes inside it doesn't change the folder's own size or time.
+        if meta.as_ref().is_some_and(|m| m.is_dir()) {
+            return None;
+        }
+        let stat = meta.map(|m| (m.len(), m.modified().ok()));
         if let Some((_, modified)) = stat
             && racy(modified)
         {

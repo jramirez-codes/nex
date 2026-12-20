@@ -442,9 +442,11 @@ impl FileExplorer {
     /// listing shown, its selection and scroll position stay until the new one is in. A read
     /// already on its way is let finish rather than started over: files changing all the time
     /// elsewhere would otherwise keep a big folder from ever being listed. What changed while
-    /// it ran is read once it lands (its generation was taken when it started).
+    /// it ran is read once it lands (its generation was taken when it started). Unless
+    /// something waits to be selected (`after`): the read on its way may predate what is to be
+    /// selected, so it is started over and the `after` goes with the new one.
     pub(in crate::file_explorer) fn refresh_in_background(&mut self) {
-        if self.listing.running() {
+        if self.listing.running() && self.after.is_none() {
             return;
         }
         self.last_refresh = Instant::now();
@@ -587,6 +589,8 @@ impl FileExplorer {
         self.location = None;
         self.rename = None;
         self.find = None;
+        // The folder left's error isn't this one's (it would show while a big folder loads).
+        self.error = None;
         self.awaiting = Some(Instant::now());
         // Whatever the folder left is still being read is no longer wanted.
         self.listing.cancel();

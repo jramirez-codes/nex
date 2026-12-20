@@ -380,6 +380,25 @@ fn cached_root_survives_until_the_repository_goes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A listed submodule's own folder doesn't change when what's inside it does: no fingerprint then.
+#[test]
+fn a_listed_submodule_gives_no_fingerprint() {
+    use crate::git_diff::git::status::{StatusCache, StatusLoad, load_status_cached};
+    let Some(dir) = repo("gitlink") else { return };
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    sh(&sub, &["init", "-q"]);
+    std::fs::write(sub.join("s.txt"), "s\n").unwrap();
+    sh(&sub, &["add", "."]);
+    sh(&sub, &["-c", "user.name=nex", "-c", "user.email=nex@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "s"]);
+    sh(&dir, &["add", "sub"]);
+    let cache = std::sync::Mutex::new(StatusCache::default());
+    let StatusLoad::Changed { status: Status::Ready(s), fingerprint } = load_status_cached(&dir, &cache, None) else { panic!("not loaded") };
+    assert!(s.staged.iter().any(|f| f.path == "sub"), "{s:?}");
+    assert_eq!(fingerprint, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `git init` (or a submodule) in a subfolder after the root was found: the subfolder's own
 /// repository is shown, not the one found before.
 #[test]
@@ -469,6 +488,17 @@ fn timed_reread_of_an_unchanged_repo_sends_nothing() {
     d.refresh_if_stale();
     settle(&mut d, |d| !d.loading() && d.diff_gen > gen_before);
     assert!(!std::sync::Arc::ptr_eq(&status_before, d.status.as_ref().unwrap()));
+
+    // A diff that failed (git timed out, the index was locked) is tried again on the timer, even
+    // though the repository looks the same.
+    settle(&mut d, |d| !d.loading());
+    let sel = d.diff.as_ref().unwrap().0.clone();
+    let failed: Result<FileDiff, String> = Err("git took too long".into());
+    d.diff_hash = crate::git_diff::git::diff::content_hash(&failed);
+    d.diff = Some((sel, std::sync::Arc::new(failed)));
+    *d.status_ended.lock().unwrap() = Some(Instant::now() - Duration::from_secs(60));
+    d.refresh_if_stale();
+    settle(&mut d, |d| !d.loading() && d.diff.as_ref().is_some_and(|(_, r)| r.is_ok()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

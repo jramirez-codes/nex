@@ -435,6 +435,42 @@ fn late_listing_scrolls_to_where_we_came_from() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What waits to be selected (an item made or renamed on an ssh host, once its job is done)
+/// isn't taken by a read that was already on its way: that read is started over.
+#[test]
+fn a_pending_selection_waits_for_a_fresh_read() {
+    let dir = fixture("pending-after");
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    files_changed();
+    b.refresh_if_stale();
+    assert!(b.listing.running());
+    let started = b.reads_started;
+    // The job made the item, then says to select it (as `poll_jobs` does).
+    std::fs::write(dir.join("made.txt"), "m").unwrap();
+    b.after_listing(After::Select(dir.join("made.txt")));
+    files_changed_in(std::slice::from_ref(&dir));
+    b.refresh_in_background();
+    assert_eq!(b.reads_started, started + 1, "the read on its way kept going");
+    settle(&mut b);
+    assert_eq!(b.entries[b.selected].name, "made.txt");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opening a folder forgets the error of the one left: it doesn't show while a big folder is read.
+#[test]
+fn opening_a_folder_forgets_the_last_error() {
+    let dir = fixture("error-gone");
+    let mut b = FileExplorer::new(dir.join("missing"));
+    assert!(b.error.is_some());
+    b.sync_budget = Duration::ZERO;
+    b.navigate(dir.clone());
+    assert_eq!(b.error, None);
+    settle(&mut b);
+    assert_eq!(b.error, None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Files changing elsewhere while a big folder is read don't start its read over (it would
 /// never finish under a steady stream of changes): it lands, then is read once more.
 #[test]
