@@ -99,11 +99,7 @@ impl App {
             return true;
         }
         let Some(id) = self.focused_pane() else { return false };
-        match self.panes.get(id) {
-            Some(Pane::Explorer(b)) => b.escape_closes(),
-            Some(Pane::Diff(d)) => d.escape_closes(),
-            Some(Pane::Terminal(_) | Pane::Agents(_)) | None => false,
-        }
+        self.panes.get(id).is_some_and(Pane::escape_closes)
     }
 
     /// The system Back key (`Key::BrowserBack`, where `system_back` is on): while something

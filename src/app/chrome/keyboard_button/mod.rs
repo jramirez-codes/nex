@@ -44,7 +44,7 @@ use crate::app::chrome::keyboard_button::gesture::{
     DEAD_ZONE, Lift, SPRING_TIME, Settle, Spin, Talk, direction, hold_turns_to_talk, knob_travel, lift, nudge, repeat_interval, tap_due,
 };
 use crate::app::input::press::{DOUBLE_TAP, FIRST_REPEAT, HOLD_TO_TALK};
-use crate::pane::{PaneId, PaneKind};
+use crate::pane::{PaneId, SoftKeys};
 use crate::platform::{self, Haptic};
 use crate::ui::glide::{animations, damped_spring};
 
@@ -179,10 +179,9 @@ impl App {
         {
             return None;
         }
-        match self.pane_kind(self.focused_pane()?)? {
-            PaneKind::Terminal => Some(Target::Terminal),
-            PaneKind::Agents => Some(Target::Agents),
-            _ => None,
+        match self.pane_kind(self.focused_pane()?)?.soft_keys()? {
+            SoftKeys::Shell => Some(Target::Terminal),
+            SoftKeys::Commands => Some(Target::Agents),
         }
     }
 
