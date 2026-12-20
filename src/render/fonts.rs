@@ -104,18 +104,54 @@ struct Lookup {
     sans_bold: Option<FontData>,
 }
 
-/// A lookup started by [`prefetch`], with the family it is for.
-static PREFETCHED: Mutex<Option<(String, std::thread::JoinHandle<Lookup>)>> = Mutex::new(None);
+/// Where a lookup started by [`prefetch`] waits for [`install`], with the family it is for.
+/// The app has one ([`PREFETCHED`]); a test makes its own, so tests that install fonts in
+/// parallel don't take each other's lookups.
+#[derive(Default)]
+struct Prefetch {
+    slot: Mutex<Option<(String, std::thread::JoinHandle<Lookup>)>>,
+    /// How many lookups went through this slot (started by a prefetch or done by an install).
+    #[cfg(test)]
+    lookups: std::sync::atomic::AtomicUsize,
+}
 
-#[cfg(test)]
-static LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PREFETCHED: Prefetch = Prefetch {
+    slot: Mutex::new(None),
+    #[cfg(test)]
+    lookups: std::sync::atomic::AtomicUsize::new(0),
+};
+
+impl Prefetch {
+    fn counted(&self) {
+        #[cfg(test)]
+        self.lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn start(&self, font_family: &str) {
+        let name = font_family.to_string();
+        let Ok(handle) = std::thread::Builder::new().name("nex-fonts".into()).spawn(move || lookup(&name)) else { return };
+        self.counted();
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((font_family.to_string(), handle));
+    }
+
+    /// The prefetched lookup when it is for `font_family`, else a lookup now.
+    fn take(&self, font_family: &str) -> Lookup {
+        let prefetched = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let found = match prefetched {
+            Some((family, handle)) if family == font_family => handle.join().ok(),
+            _ => None,
+        };
+        found.unwrap_or_else(|| {
+            self.counted();
+            lookup(font_family)
+        })
+    }
+}
 
 /// Every lookup runs at once. On Linux each one is an `fc-match` process that loads the
 /// fontconfig cache (around 10 ms apiece), and run one after another they held the window
 /// back by over 100 ms.
 fn lookup(font_family: &str) -> Lookup {
-    #[cfg(test)]
-    LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     std::thread::scope(|s| {
         let grid = s.spawn(|| grid_faces(font_family));
         let symbols: Vec<_> =
@@ -135,19 +171,11 @@ fn lookup(font_family: &str) -> Lookup {
 /// Start looking up the fonts `cfg` asks for on a thread (`nex-fonts`), so that the
 /// [`install`] that follows (in `App::new`) finds them ready instead of waiting on fontconfig.
 pub fn prefetch(cfg: &Config) {
-    let font_family = cfg.font_family.clone();
-    let name = font_family.clone();
-    let Ok(handle) = std::thread::Builder::new().name("nex-fonts".into()).spawn(move || lookup(&name)) else { return };
-    *PREFETCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some((font_family, handle));
+    PREFETCHED.start(&cfg.font_family);
 }
 
 pub fn install(ctx: &egui::Context, cfg: &Config) {
-    let prefetched = PREFETCHED.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let found = match prefetched {
-        Some((family, handle)) if family == cfg.font_family => handle.join().ok(),
-        _ => None,
-    };
-    apply(ctx, found.unwrap_or_else(|| lookup(&cfg.font_family)));
+    apply(ctx, PREFETCHED.take(&cfg.font_family));
 }
 
 fn apply(ctx: &egui::Context, found: Lookup) {
@@ -226,7 +254,6 @@ mod tests {
     /// draw too, rather than showing boxes.
     #[test]
     fn ui_draws_the_symbols_the_grid_does() {
-        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
         super::install(&ctx, &crate::config::Config::default());
         let _ = ctx.run(Default::default(), |_| {});
@@ -242,26 +269,17 @@ mod tests {
         }
     }
 
-    fn config(family: &str) -> crate::config::Config {
-        crate::config::Config { font_family: family.into(), ..Default::default() }
-    }
-
-    /// Every test that installs fonts takes this: they share the prefetch slot and the lookup counter.
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn install_uses_the_prefetched_lookup() {
         use std::sync::atomic::Ordering::SeqCst;
-        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let ctx = egui::Context::default();
-        let before = super::LOOKUPS.load(SeqCst);
-        super::prefetch(&config(""));
-        super::install(&ctx, &config(""));
-        assert_eq!(super::LOOKUPS.load(SeqCst) - before, 1, "prefetch + install look up once");
-        let before = super::LOOKUPS.load(SeqCst);
-        super::prefetch(&config("monospace"));
-        super::install(&ctx, &config(""));
-        assert_eq!(super::LOOKUPS.load(SeqCst) - before, 2, "a prefetch for another family is dropped");
+        // A slot of its own: other tests install fonts through the app's at the same time.
+        let fonts = super::Prefetch::default();
+        fonts.start("");
+        let _ = fonts.take("");
+        assert_eq!(fonts.lookups.load(SeqCst), 1, "prefetch + install look up once");
+        fonts.start("monospace");
+        let _ = fonts.take("");
+        assert_eq!(fonts.lookups.load(SeqCst), 3, "a prefetch for another family is dropped");
     }
 
     /// `cargo test --release -p nex --lib fonts_measure -- --ignored --nocapture`
@@ -269,16 +287,15 @@ mod tests {
     #[ignore]
     fn fonts_measure() {
         use std::time::{Duration, Instant};
-        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
-        let cfg = config("");
+        let fonts = super::Prefetch::default();
         let t = Instant::now();
-        super::install(&ctx, &cfg);
+        super::apply(&ctx, fonts.take(""));
         let cold = t.elapsed();
-        super::prefetch(&cfg);
+        fonts.start("");
         std::thread::sleep(Duration::from_millis(150));
         let t = Instant::now();
-        super::install(&ctx, &cfg);
+        super::apply(&ctx, fonts.take(""));
         let warm = t.elapsed();
         println!("install without prefetch: {cold:?}; with a prefetch started 150 ms earlier: {warm:?}");
     }

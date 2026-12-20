@@ -105,13 +105,11 @@ struct PendingPane {
     card: egui::Rect,
 }
 
-/// A restored tab whose panes aren't all tried yet, with what rebuilds its tree if some fail.
+/// A restored tab whose panes aren't all tried yet: where focus goes if a pane fails.
 struct PendingTab {
     uid: u64,
-    saved: TabState,
-    /// The reserved id of each leaf of `saved`, in `leaves` order.
+    /// The reserved id of each leaf of the saved tree, in `leaves` order.
     ids: Vec<PaneId>,
-    zoomed: bool,
 }
 
 /// What a lazy restore still has to do.
@@ -316,7 +314,7 @@ impl App {
             tab.root = build(&t.root, &open, &mut 0).unwrap_or(Node::Leaf(focused));
             built.push(tab);
             cards.push(leaf_cards(t, zoomed, area));
-            pending.tabs.push(PendingTab { uid: *uid, saved: (*t).clone(), ids: ids.clone(), zoomed });
+            pending.tabs.push(PendingTab { uid: *uid, ids: ids.clone() });
         }
         // The panes to open, the shown tab's first; a pinned one opens once, with its first leaf.
         let mut listed = HashSet::new();
@@ -403,6 +401,7 @@ impl App {
                 self.session.pending.failed.push(p.id);
                 // A pinned pane that didn't open isn't pinned.
                 self.sticky.retain(|&s| s != p.id);
+                self.drop_failed_pane(p.id);
             }
         }
         self.finish_pending_tabs();
@@ -429,46 +428,46 @@ impl App {
         id.is_some()
     }
 
-    /// A tab whose panes have all been tried is final: if some failed, its tree is rebuilt
-    /// without them (the sibling takes the place), and a tab with none left is removed.
-    fn finish_pending_tabs(&mut self) {
-        let waiting: HashSet<PaneId> = self.session.pending.panes.iter().map(|p| p.id).collect();
-        let (done, rest): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.session.pending.tabs).into_iter().partition(|t| !t.ids.iter().any(|id| waiting.contains(id)));
-        self.session.pending.tabs = rest;
-        let mut changed = false;
-        for t in done {
-            let failed = &self.session.pending.failed;
-            let ids: Vec<Option<PaneId>> = t.ids.iter().map(|&id| (!failed.contains(&id)).then_some(id)).collect();
-            if ids.iter().all(Option::is_some) {
+    /// Pending pane `id` failed to open: it leaves every tree it is in now, as a closed pane
+    /// would (its sibling takes its place), so the trees keep whatever changed since the
+    /// restore and a snapshot never lists it. Focus on it moves to the nearest pane in the
+    /// saved order. A tab left with nothing is closed.
+    fn drop_failed_pane(&mut self, id: PaneId) {
+        let pending = &self.session.pending;
+        let mut empty = Vec::new();
+        for tab in self.tabs.all_mut() {
+            if !tab.root.contains(id) {
                 continue;
             }
-            changed = true;
-            let tab = match (build(&t.saved.root, &ids, &mut 0), nearest_open(&ids, t.saved.focused)) {
-                (Some(root), Some(focused)) => Some((root, focused)),
-                _ => None,
-            };
-            match tab {
-                Some((root, focused)) => {
-                    if let Some(tab) = self.tabs.all_mut().find(|tab| tab.uid == t.uid) {
-                        tab.zoomed = t.zoomed && root.len() > 1;
-                        tab.root = root;
-                        tab.focused = focused;
-                    }
-                }
-                None if self.tabs.home().is_some_and(|h| h.uid == t.uid) => {
-                    self.tabs.take_home();
-                }
-                None => {
-                    if let Some(i) = self.tabs.index_of_uid(t.uid) {
-                        self.tabs.remove(i);
-                    }
-                }
+            if !tab.root.remove(id) {
+                // It was the tab's only pane.
+                empty.push(tab.uid);
+                continue;
+            }
+            tab.zoomed &= tab.root.len() > 1;
+            if tab.focused == id {
+                let root = &tab.root;
+                let nearest = pending.tabs.iter().find(|t| t.uid == tab.uid).and_then(|t| {
+                    let open: Vec<Option<PaneId>> = t.ids.iter().map(|&i| (!pending.failed.contains(&i) && root.contains(i)).then_some(i)).collect();
+                    nearest_open(&open, t.ids.iter().position(|&i| i == id)?)
+                });
+                tab.focused = nearest.or_else(|| root.iter().next()).unwrap_or(tab.focused);
             }
         }
-        if changed {
-            self.prune_sticky_tabs();
+        for uid in empty {
+            if self.tabs.home().is_some_and(|h| h.uid == uid) {
+                self.tabs.take_home();
+            } else if let Some(i) = self.tabs.index_of_uid(uid) {
+                self.tabs.remove(i);
+            }
         }
+        self.prune_sticky_tabs();
+    }
+
+    /// Forget the tabs whose panes have all been tried.
+    fn finish_pending_tabs(&mut self) {
+        let waiting: HashSet<PaneId> = self.session.pending.panes.iter().map(|p| p.id).collect();
+        self.session.pending.tabs.retain(|t| t.ids.iter().any(|id| waiting.contains(id)));
     }
 
     fn restore_pane(&mut self, ctx: &egui::Context, p: &PaneState, card: egui::Rect) -> Option<PaneId> {

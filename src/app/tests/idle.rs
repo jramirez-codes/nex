@@ -43,6 +43,26 @@ fn poll(win: &mut TestApp) -> egui::FullOutput {
     win.frame(Vec::new())
 }
 
+/// Due polls until one finds nothing to follow, then lets what the others started (a title
+/// rolling in) finish on egui's clock. The first poll may still be the one that learns the
+/// shells' names (where they print their prompt before any poll ran, as on macOS): forget
+/// them, so every OS goes through that.
+fn poll_until_quiet(win: &mut TestApp) {
+    for (_, t) in win.app.panes.terminals_mut() {
+        t.process.clear();
+    }
+    poll(win);
+    assert!(win.app.timers.poll_armed, "a poll that learned something stays armed");
+    for _ in 0..10 {
+        if !win.app.timers.poll_armed {
+            break;
+        }
+        poll(win);
+    }
+    win.t += 60.0;
+    win.frames(2);
+}
+
 fn quiet_config() -> Config {
     Config { cursor_blink: false, ..Default::default() }
 }
@@ -51,7 +71,7 @@ fn quiet_config() -> Config {
 fn an_idle_window_asks_for_no_repaint() {
     let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
     settle_shells(&mut win);
-    poll(&mut win);
+    poll_until_quiet(&mut win);
     assert!(!win.app.timers.poll_armed, "the poll found nothing to follow");
     for _ in 0..5 {
         let out = win.frame(Vec::new());
@@ -63,7 +83,7 @@ fn an_idle_window_asks_for_no_repaint() {
 fn activity_arms_the_poll() {
     let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
     settle_shells(&mut win);
-    poll(&mut win);
+    poll_until_quiet(&mut win);
     assert_eq!(repaint_delay(&win.frame(Vec::new())), Duration::MAX);
     let out = win.frame(vec![Event::PointerMoved(Pos2::new(300.0, 300.0))]);
     assert!(win.app.timers.poll_armed);

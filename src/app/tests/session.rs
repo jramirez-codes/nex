@@ -372,3 +372,38 @@ fn autosave_ui_thread_time() {
     }
     println!("autosave on the UI thread, {} terminal tabs: before {:?}, after {:?}", win.app.tabs.len(), inline / runs, handed_off / runs);
 }
+
+#[test]
+fn a_pane_that_fails_to_open_leaves_the_tab_as_it_is_now() {
+    use crate::app::workspace::layout::Node;
+    let (_guard, dir) = dir_of("session-failed");
+    // Every shell fails to spawn: the shown tab is a Files pane alone; the other's terminal fails.
+    let cfg = crate::config::Config { command: Some("/nonexistent/nex-test-shell".into()), ..Default::default() };
+    let split = |ratio, x, y| PaneNode::Split { axis: Axis::Horizontal, ratio, a: Box::new(x), b: Box::new(y) };
+    let explorer = || leaf(PaneKind::Explorer, &dir, None);
+    let s = Session {
+        tabs: vec![
+            TabState { root: explorer(), focused: 0, zoomed: false },
+            TabState { root: split(0.5, split(0.5, explorer(), explorer()), leaf(PaneKind::Terminal, &dir, None)), focused: 2, zoomed: false },
+        ],
+        active: 0,
+        explorer: None,
+        explorer_active: false,
+    };
+    let mut win = TestApp::restoring(cfg, Some(s), DESKTOP);
+    win.frames(1);
+    // Changed while its panes wait: the inner split is dragged.
+    win.pass(|app, _| {
+        let Node::Split { a, .. } = &mut app.tabs.get_mut(1).unwrap().root else { panic!("a split") };
+        let Node::Split { ratio, .. } = &mut **a else { panic!("a split") };
+        *ratio = 0.7;
+    });
+    win.frames(SETTLE);
+    assert!(win.app.session.pending.is_empty());
+    let tab = &win.app.tabs[1];
+    assert_eq!(tab.root.len(), 2, "the terminal that failed is gone");
+    assert!(matches!(tab.root, Node::Split { ratio, .. } if ratio == 0.7), "and the drag is kept");
+    assert!(tab.root.contains(tab.focused), "focus moved to a pane that opened");
+    let saved = win.app.snapshot_session().unwrap();
+    assert!(saved.tabs.iter().flat_map(|t| t.root.leaves()).all(|p| p.kind == PaneKind::Explorer), "no bare terminal saved for it");
+}

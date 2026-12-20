@@ -25,6 +25,8 @@ pub(crate) mod workspace;
 pub(crate) use input::press;
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Vec2, ViewportCommand};
@@ -126,6 +128,9 @@ struct Timers {
     /// This frame saw input, PTY output or a request: it arms the poll if it falls between
     /// two (set by `update` before `poll_background`).
     frame_active: bool,
+    /// Set by the `nex-config-watch` thread when the config file changed: the next frame
+    /// polls at once, so the reload doesn't wait for input.
+    config_changed: Arc<AtomicBool>,
     /// When the terminals in tabs that aren't shown were last refreshed.
     hidden_polled: Instant,
     /// When to hand memory freed during startup (font loading) back to the OS; `None` once done.
@@ -140,13 +145,16 @@ struct Timers {
 /// Wake the window when the config file changes while nothing else is happening: an idle
 /// window asks for no repaints, and the frame is what notices the new modification time and
 /// reloads. A detached thread that does nothing else; it holds only the context.
-fn watch_config(ctx: egui::Context, mut seen: Option<SystemTime>) {
+/// `changed` is set before the wake, so the frame it brings runs the poll at once (see
+/// `App::update`) rather than taking it for a frame with nothing to do.
+fn watch_config(ctx: egui::Context, mut seen: Option<SystemTime>, changed: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("nex-config-watch".into()).spawn(move || {
         loop {
             std::thread::sleep(PROCESS_POLL_INTERVAL);
             let now = config::modified();
             if now != seen {
                 seen = now;
+                changed.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
             }
         }
@@ -200,7 +208,8 @@ impl App {
             repaint.request_repaint();
         });
 
-        watch_config(ctx.clone(), config::modified());
+        let config_changed = Arc::new(AtomicBool::new(false));
+        watch_config(ctx.clone(), config::modified(), config_changed.clone());
 
         let hostname = crate::platform::hostname();
 
@@ -224,6 +233,7 @@ impl App {
                 last_proc_poll: Instant::now(),
                 poll_armed: true,
                 frame_active: false,
+                config_changed,
                 hidden_polled: Instant::now(),
                 trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
                 config_mtime: config::modified(),
@@ -365,6 +375,10 @@ impl eframe::App for App {
         }
         let active = had_input || had_requests || self.output_generation() != output_before;
         self.timers.frame_active = active;
+        if self.timers.config_changed.swap(false, Ordering::Relaxed) {
+            // The config file changed: poll now, which notices it and reloads.
+            self.timers.last_proc_poll = Instant::now().checked_sub(PROCESS_POLL_INTERVAL * 2).unwrap_or(self.timers.last_proc_poll);
+        }
         if let Some(after) = self.poll_background() {
             ctx.request_repaint_after(after);
         }
@@ -687,9 +701,9 @@ impl App {
                 hidden_skipped = true;
                 continue;
             }
-            let before = (t.title().to_string(), t.process.clone(), t.running_command(|_, _| None));
+            let before = (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
             t.refresh_process_info();
-            changed |= before != (t.title().to_string(), t.process.clone(), t.running_command(|_, _| None));
+            changed |= before != (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
         }
         if hidden_due {
             self.timers.hidden_polled = Instant::now();
