@@ -138,7 +138,6 @@ impl Pane {
 
     /// Re-read a listing pane (Files, Changes) if it's due; `false` for a pane that lists
     /// nothing. Called every poll while the pane is on screen.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for app/mod.rs, see Follow-ups in wave 4 run D"))]
     pub(in crate::app) fn refresh_if_stale(&mut self) -> bool {
         match self {
             Pane::Explorer(b) => b.refresh_if_stale(),
@@ -150,7 +149,6 @@ impl Pane {
 
     /// A key for a pane that handles keys itself (Files, Changes, Agents); `false` for a
     /// terminal, whose keys the app encodes for the shell (or the search field).
-    #[cfg_attr(not(test), allow(dead_code, reason = "for input/keyboard.rs, see Follow-ups in wave 4 run D"))]
     pub(in crate::app) fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         match self {
             Pane::Explorer(b) => {

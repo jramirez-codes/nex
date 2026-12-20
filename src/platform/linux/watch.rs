@@ -28,9 +28,9 @@ const MASK: u32 = libc::IN_CREATE
 
 struct Watcher {
     fd: i32,
-    /// Watch descriptor → how many `DirWatch`es use it, and the folder as first passed to
-    /// `DirWatch::new`.
-    dirs: Mutex<HashMap<i32, (usize, PathBuf)>>,
+    /// Watch descriptor → how many `DirWatch`es use it, and every path `DirWatch::new` was
+    /// given for it (one folder reached by a link and by its own path is one watch).
+    dirs: Mutex<HashMap<i32, (usize, Vec<PathBuf>)>>,
 }
 
 static WATCHER: OnceLock<Option<Watcher>> = OnceLock::new();
@@ -105,7 +105,7 @@ fn read_events(fd: i32) {
             let folders: Vec<PathBuf> = match watcher() {
                 Some(w) => {
                     let dirs = w.dirs.locked();
-                    wds.iter().filter_map(|wd| dirs.get(wd).map(|(_, dir)| dir.clone())).collect()
+                    wds.iter().filter_map(|wd| dirs.get(wd)).flat_map(|(_, paths)| paths.iter().cloned()).collect()
                 }
                 None => Vec::new(),
             };
@@ -137,7 +137,11 @@ impl DirWatch {
         if wd < 0 {
             return None;
         }
-        dirs.entry(wd).or_insert_with(|| (0, dir.to_path_buf())).0 += 1;
+        let (n, paths) = dirs.entry(wd).or_default();
+        *n += 1;
+        if !paths.iter().any(|p| p == dir) {
+            paths.push(dir.to_path_buf());
+        }
         Some(Self { wd })
     }
 }
@@ -249,7 +253,23 @@ mod tests {
         let before = CHANGES.load(Ordering::SeqCst);
         std::fs::write(dir.join("b.txt"), "b").unwrap();
         assert!(wait_for_change(before), "watch removed while still in use");
+
+        // The same folder through a link is the same watch, and a change is reported under
+        // both paths, so the explorer showing either re-reads.
+        let link = std::env::temp_dir().join(format!("nex-watch-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let linked = DirWatch::new(&link).unwrap();
+        assert_eq!(linked.wd, second.wd);
+        DIRS.locked().clear();
+        let before = CHANGES.load(Ordering::SeqCst);
+        std::fs::write(dir.join("c.txt"), "c").unwrap();
+        assert!(wait_for_change(before), "no event for a file written");
+        let seen = DIRS.locked().clone();
+        assert!(seen.contains(&dir) && seen.contains(&link), "not reported under both paths: {seen:?}");
+        drop(linked);
         drop(second);
+        std::fs::remove_file(&link).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
