@@ -1,12 +1,15 @@
 //! Attention dots at rest: an unfocused window asks for no repaint for them, and a focused one
-//! pulses a few times and then settles (see `tabs::attention_phase`).
+//! pulses a few times and then settles (see `tabs::attention_phase`), and again when more
+//! attention comes.
 
 use std::time::{Duration, Instant};
 
+use crate::app::actions::Action;
 use crate::app::chrome::tabs::{ATTENTION_CYCLES, ATTENTION_PULSE};
 use crate::app::tests::{DESKTOP, STEP, TestApp};
 use crate::app::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
 use crate::config::Config;
+use crate::pane::Axis;
 
 /// How long the frame asked to wait before the next one (`Duration::MAX`: for ever).
 fn repaint_delay(out: &egui::FullOutput) -> Duration {
@@ -73,9 +76,15 @@ fn quiet_config() -> Config {
     Config { cursor_blink: false, ..Default::default() }
 }
 
-/// Two tabs at rest in a window that is `focused` or not, the first (hidden) with an attention dot.
+/// Two tabs at rest in a window that is `focused` or not, the first (hidden, split in two) with
+/// an attention dot on its first pane.
 fn with_a_dot(focused: bool) -> TestApp {
     let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    win.app.show_tab(0);
+    win.act(Action::Split(Axis::Horizontal));
+    win.app.show_tab(1);
+    win.frames(2);
+    assert_eq!(win.app.tabs[0].root.panes().len(), 2, "the hidden tab is split");
     settle_shells(&mut win);
     poll_until_quiet(&mut win, focused);
     let id = win.app.tabs[0].root.panes()[0];
@@ -114,4 +123,45 @@ fn a_focused_window_pulses_then_settles() {
         assert_eq!(repaint_delay(&out), Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
     }
     assert!(dot_is_set(&win), "the dot stays until the tab is looked at");
+}
+
+/// Lets a focused window's dot pulse out and settle.
+fn settle_the_pulse(win: &mut TestApp) {
+    let frames = ((ATTENTION_CYCLES * ATTENTION_PULSE + 0.5) / STEP) as usize;
+    for _ in 0..frames {
+        frame(win, true);
+    }
+    poll_until_quiet(win, true);
+    let out = frame(win, true);
+    assert_eq!(repaint_delay(&out), Duration::MAX, "settled; asked to repaint by {:?}", win.ctx.repaint_causes());
+}
+
+/// More attention on the tab with the settled dot: its second pane rings too.
+fn ring_second_pane(win: &mut TestApp) {
+    let id = win.app.tabs[0].root.panes()[1];
+    win.app.panes.terminal_mut(id).unwrap().attention = true;
+}
+
+#[test]
+fn more_attention_pulses_the_settled_dot_again() {
+    let mut win = with_a_dot(true);
+    settle_the_pulse(&mut win);
+    ring_second_pane(&mut win);
+    let out = frame(&mut win, true);
+    assert!(repaint_delay(&out) <= Duration::from_millis(33), "pulses again; asked to wait {:?}", repaint_delay(&out));
+    settle_the_pulse(&mut win);
+}
+
+#[test]
+fn more_attention_in_an_unfocused_window_stays_quiet() {
+    let mut win = with_a_dot(true);
+    settle_the_pulse(&mut win);
+    ring_second_pane(&mut win);
+    for _ in 0..5 {
+        let out = frame(&mut win, false);
+        assert_eq!(repaint_delay(&out), Duration::MAX, "asked to repaint by {:?}", win.ctx.repaint_causes());
+    }
+    // Back in focus, the new attention gets its pulse.
+    let out = frame(&mut win, true);
+    assert!(repaint_delay(&out) <= Duration::from_millis(33), "asked to wait {:?}", repaint_delay(&out));
 }

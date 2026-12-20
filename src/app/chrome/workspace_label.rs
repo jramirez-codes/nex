@@ -105,7 +105,7 @@ impl App {
             let galley = painter.layout_no_wrap(notify::badge_count(n), font, theme.window.gamma_multiply(t));
             let height = 14.0 * scale;
             let r = Rect::from_center_size(center, Vec2::new((galley.size().x + 7.0 * scale).max(height), height));
-            if let Some(phase) = attention_phase(ctx, id.with("pulse"), self.cfg.animations && t >= 1.0) {
+            if let Some(phase) = attention_phase(ctx, id.with("pulse"), self.cfg.animations && t >= 1.0, n) {
                 painter.rect_filled(r.expand(5.0 * phase), 12, color.gamma_multiply(0.4 * (1.0 - phase)));
             }
             painter.rect(r, 7.0 * scale, color, ring, StrokeKind::Outside);

@@ -466,8 +466,9 @@ impl App {
         // A tad smaller than the tile's icon square, leaving room for the deck to fan out.
         let icon = Rect::from_center_size(icon.center(), icon.size() * 0.84);
         self.tab_icon(painter, tab.deck, tab.tile, icon, icons::SIDEBAR_STACK_STEP, true);
-        if self.tab_needs_attention(i) {
-            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", tab.uid)), self.cfg.animations);
+        let level = self.tab_attention(i);
+        if level > 0 {
+            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", tab.uid)), self.cfg.animations, level);
             paint_attention(painter, icon.left_top() + Vec2::splat(2.0), self.cfg.attention_color(), theme, pulse);
         }
         let color = if tab.active { theme.text_bright } else { theme.text_dim };
@@ -491,8 +492,9 @@ impl App {
         paint::faded_text(painter, Pos2::new(text_left, r.center().y), title, FontId::proportional(13.5), title_color, text_right - text_left, 26.0);
         let drawn = TabDrawn { rect: r, close: close_r, icon, text_left, active };
 
-        if self.tab_needs_attention(i) {
-            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", uid)), self.cfg.animations);
+        let level = self.tab_attention(i);
+        if level > 0 {
+            let pulse = attention_phase(ui.ctx(), Id::new(("tab-attention", uid)), self.cfg.animations, level);
             paint_attention(painter, icon.left_top() + Vec2::splat(1.0), self.cfg.attention_color(), theme, pulse);
         }
 
@@ -560,16 +562,18 @@ impl App {
         text_left
     }
 
-    /// Whether a pane in tab `i` rang the bell or sent a notification the user hasn't seen,
-    /// or shows an agent that finished or started needing you since it was last looked at
-    /// (agents over ssh rarely ring the local bell).
-    fn tab_needs_attention(&self, i: usize) -> bool {
+    /// How many panes in tab `i` rang the bell or sent a notification the user hasn't seen,
+    /// or show an agent that finished or started needing you since it was last looked at
+    /// (agents over ssh rarely ring the local bell). Above 0, the tab shows its attention dot,
+    /// and the dot pulses again whenever this grows.
+    fn tab_attention(&self, i: usize) -> usize {
         // Not the sticky pane, which every tab has.
         self.tabs[i]
             .root
             .iter()
             .filter(|&id| !self.is_sticky(id))
-            .any(|id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agents.tracker.wants_you(id))
+            .filter(|&id| self.panes.terminal(id).is_some_and(|t| t.attention) || self.agents.tracker.wants_you(id))
+            .count()
     }
 
     pub(super) fn new_tab_button(&mut self, ui: &Ui, rect: Rect, cy: f32, theme: &Theme) {
@@ -594,32 +598,35 @@ pub(in crate::app) const ATTENTION_CYCLES: f64 = 3.0;
 /// How often a pulse is redrawn: ~30 fps is plenty for a slow pulse.
 const PULSE_FRAME: Duration = Duration::from_millis(33);
 
-/// Where an attention mark is in its pulse (see [`attention_phase`]): when it started, and the
-/// pass it was last drawn in.
+/// Where an attention mark is in its pulse (see [`attention_phase`]): when it started, the
+/// pass it was last drawn in, and how much attention it showed then.
 #[derive(Clone, Copy)]
 struct Pulse {
     start: Option<f64>,
     pass: u64,
+    level: usize,
 }
 
 /// Where attention mark `id` (a tab's dot, the Agents badge) is in its pulse, 0 to 1, or
 /// `None` while it is still: `animate` off, the window not focused, or done pulsing. It
 /// pulses [`ATTENTION_CYCLES`] times, counted from the first frame it shows in a focused
-/// window; a mark that wasn't drawn in the previous pass starts over. Asks for the next
-/// pulse frame only while it returns `Some`, so a still mark costs no frames.
-pub(super) fn attention_phase(ctx: &egui::Context, id: Id, animate: bool) -> Option<f32> {
+/// window; a mark that wasn't drawn in the previous pass starts over, and so does one whose
+/// `level` (how many things want the user: panes, agents) grew since the last pass. Asks for
+/// the next pulse frame only while it returns `Some`, so a still mark costs no frames.
+pub(super) fn attention_phase(ctx: &egui::Context, id: Id, animate: bool, level: usize) -> Option<f32> {
     let pass = ctx.cumulative_pass_nr();
     let now = ctx.input(|i| i.time);
     let focused = ctx.input(|i| i.focused);
     let stored = ctx.data_mut(|d| d.get_temp::<Pulse>(id));
     let mut pulse = match stored {
-        Some(p) if p.pass + 1 >= pass => p,
-        _ => Pulse { start: None, pass },
+        Some(p) if p.pass + 1 >= pass && level <= p.level => p,
+        _ => Pulse { start: None, pass, level },
     };
     if animate && focused && pulse.start.is_none() {
         pulse.start = Some(now);
     }
     pulse.pass = pass;
+    pulse.level = level;
     ctx.data_mut(|d| d.insert_temp(id, pulse));
     if !animate || !focused {
         return None;
@@ -739,11 +746,16 @@ mod tests {
     /// One pass at `time` in a window that is `focused`: what `attention_phase` says for
     /// `animate`, and how long the pass asks to wait for the next one.
     fn pass(ctx: &egui::Context, time: f64, focused: bool, call: Option<bool>) -> (Option<f32>, Duration) {
+        pass_at(ctx, time, focused, call.map(|animate| (animate, 1)))
+    }
+
+    /// As [`pass`], with the mark's attention `level` too.
+    fn pass_at(ctx: &egui::Context, time: f64, focused: bool, call: Option<(bool, usize)>) -> (Option<f32>, Duration) {
         let mut phase = None;
         let input = egui::RawInput { time: Some(time), focused, ..Default::default() };
         let out = ctx.run(input, |ctx| {
-            if let Some(animate) = call {
-                phase = attention_phase(ctx, Id::new("mark"), animate);
+            if let Some((animate, level)) = call {
+                phase = attention_phase(ctx, Id::new("mark"), animate, level);
             }
         });
         (phase, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay)
@@ -797,6 +809,40 @@ mod tests {
         // It is the next pass but one: not drawn in the previous pass.
         let phase = pass(&ctx, t, true, Some(true)).0.expect("pulses again");
         assert!(phase < 0.01, "starts at the beginning: {phase}");
+    }
+
+    /// Passes 0.05 s apart from `t`, at `level`, until the pulse has settled; the time after.
+    fn settle_at(ctx: &egui::Context, mut t: f64, level: usize) -> f64 {
+        let end = t + ATTENTION_CYCLES * ATTENTION_PULSE + 0.5;
+        while t < end {
+            pass_at(ctx, t, true, Some((true, level)));
+            t += 0.05;
+        }
+        assert_eq!(pass_at(ctx, t, true, Some((true, level))), (None, Duration::MAX), "settled");
+        t + 0.05
+    }
+
+    #[test]
+    fn more_attention_pulses_again() {
+        let ctx = warm();
+        let t = settle_at(&ctx, 0.0, 1);
+        let (phase, delay) = pass_at(&ctx, t, true, Some((true, 2)));
+        assert!(phase.is_some_and(|p| p < 0.01) && delay <= PULSE_FRAME, "{phase:?} {delay:?}");
+        // And settles again.
+        let t = settle_at(&ctx, t + 0.05, 2);
+        // Less attention (one was looked at) doesn't pulse; it growing back does.
+        assert_eq!(pass_at(&ctx, t, true, Some((true, 1))), (None, Duration::MAX));
+        assert!(pass_at(&ctx, t + 0.05, true, Some((true, 2))).0.is_some());
+    }
+
+    #[test]
+    fn more_attention_unfocused_stays_quiet_until_focused() {
+        let ctx = warm();
+        let t = settle_at(&ctx, 0.0, 1);
+        for k in 0..5 {
+            assert_eq!(pass_at(&ctx, t + f64::from(k) * 0.05, false, Some((true, 2))), (None, Duration::MAX));
+        }
+        assert!(pass_at(&ctx, t + 0.25, true, Some((true, 2))).0.is_some(), "pulses once focused");
     }
 
     #[test]
