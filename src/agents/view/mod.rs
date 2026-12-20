@@ -426,23 +426,16 @@ impl AgentsPane {
     }
 
     /// Where the selection's glass goes this frame (on screen) and how round: on the row held
-    /// down, else the selected one; over its whole card if it's a team's top row, else
-    /// round the member's row. `None` with nothing selected.
-    fn glass_target(
-        &self,
-        motion: &Motion,
-        cards: &[(AgentKey, Rect, f32, Option<Arc<Agent>>)],
-        origin: Vec2,
-        now: f64,
-    ) -> Option<(AgentKey, Rect, f32)> {
+    /// down, else the selected one; on its own row, as round as its card, if it's a team's
+    /// top row, else inset round the member's row. `None` with nothing selected.
+    fn glass_target(&self, motion: &Motion, origin: Vec2, now: f64) -> Option<(AgentKey, Rect, f32)> {
         let key = self.glass_key()?;
-        if let Some((_, r, ..)) = cards.iter().find(|c| c.0 == key) {
-            return Some((key, *r, paint::CARD_RADIUS as f32));
-        }
         let item = motion.rows.get(&key)?;
         let placed = item.data.placed();
         let r = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
-        Some((key, paint::member_rect(r), paint::MEMBER_RADIUS as f32))
+        let top = item.data.rows.teams[item.data.row().team].key == key;
+        let (r, radius) = paint::row_glass(r, top);
+        Some((key, r, radius))
     }
 
     /// Whether the jump the glass is held on is over, this frame: its row is gone (or
@@ -474,7 +467,7 @@ impl AgentsPane {
 
     /// The selection's glass on `target` (its row's key, its rect as drawn this frame in
     /// the list, unscrolled, and how round): exactly there while it stays on that row, so it
-    /// opens and closes with its card; blended to it from where it was when the selection
+    /// moves with its row; blended to it from where it was when the selection
     /// moved there; there at once when nothing was selected. Returns where it is now.
     fn glide_glass(&mut self, target: Option<(AgentKey, Rect, f32)>, now: f64, animate: bool) -> Option<(Rect, f32)> {
         let Some((key, r, radius)) = target else {
