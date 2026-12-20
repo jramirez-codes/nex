@@ -150,7 +150,7 @@ fn logs_in_with_the_device_key_and_keeps_a_shell_through_a_dropped_connection() 
     let watch = crate::remote::host::Watch::start_direct(remote.clone(), || {});
     let deadline = Instant::now() + Duration::from_secs(10);
     while !watch.with_snapshot(|s| s.state == crate::remote::host::State::Live) || !watching() {
-        assert!(Instant::now() < deadline, "the watch never started: {:?}", watch.snapshot().state);
+        assert!(Instant::now() < deadline, "the watch never started: {:?}", watch.with_snapshot(|s| s.state.clone()));
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(watch);

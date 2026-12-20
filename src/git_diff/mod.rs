@@ -20,6 +20,8 @@ pub mod syntax;
 mod tests;
 mod view;
 
+pub use view::PaintArgs;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -416,15 +418,7 @@ impl GitDiff {
 
     /// Sections the filter shows, in order: `(staged, files)`.
     fn sections(&self) -> Vec<(bool, &[FileChange])> {
-        let Some(s) = self.snapshot() else { return Vec::new() };
-        let mut out = Vec::new();
-        if self.filter != Filter::Unstaged && !s.staged.is_empty() {
-            out.push((true, s.staged.as_slice()));
-        }
-        if self.filter != Filter::Staged && !s.unstaged.is_empty() {
-            out.push((false, s.unstaged.as_slice()));
-        }
-        out
+        self.snapshot().map(|s| view::list::sections(s, self.filter)).unwrap_or_default()
     }
 
     /// The files the keyboard can step through: those in open sections, in list order.

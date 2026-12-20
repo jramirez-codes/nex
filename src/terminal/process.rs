@@ -12,11 +12,36 @@ impl Terminal {
             // Nothing runs here to look at.
             return;
         }
+        self.apply_process_info(platform::proc_info(self.pid));
+    }
+
+    /// The local shell's pid, for reading what it runs off the UI thread
+    /// (`platform::proc_info`); `None` for a remote pane, where nothing runs here.
+    pub fn pid(&self) -> Option<u32> {
+        self.remote.is_none().then_some(self.pid)
+    }
+
+    /// How many process reads this terminal has applied: an off-thread read compares it with
+    /// the value from when it started, to know whether something newer was applied since
+    /// (a refresh on the UI thread), and drops its stale answer.
+    pub fn process_stamp(&self) -> u64 {
+        self.proc_stamp
+    }
+
+    /// What the last applied process read found, as [`platform::proc_info`] reports it: for an
+    /// off-thread read to tell whether its answer changes anything ([`process_info_differs`]).
+    pub fn process_info(&self) -> platform::ProcInfo {
+        platform::ProcInfo { name: Some(self.process.clone()), cwd: self.cwd.clone(), argv: self.process_argv.clone(), job: self.job }
+    }
+
+    /// Take a process poll's result (`platform::proc_info` of [`pid`](Self::pid)): what
+    /// [`refresh_process_info`](Self::refresh_process_info) does after reading it.
+    pub fn apply_process_info(&mut self, info: platform::ProcInfo) {
         #[cfg(test)]
         {
             self.proc_polls += 1;
         }
-        let info = platform::proc_info(self.pid);
+        self.proc_stamp += 1;
         let mut changed = false;
         if let Some(name) = info.name {
             changed = name != self.process;
@@ -148,6 +173,15 @@ impl Terminal {
     }
 }
 
+/// Whether applying process read `read` ([`Terminal::apply_process_info`]) to a terminal that
+/// last found `seen` ([`Terminal::process_info`]) changes anything: a read that answers no
+/// name or cwd keeps the old ones, as applying it does.
+pub fn process_info_differs(seen: &platform::ProcInfo, read: &platform::ProcInfo) -> bool {
+    read.name.as_ref().is_some_and(|n| Some(n) != seen.name.as_ref() || read.argv != seen.argv)
+        || read.job != seen.job
+        || read.cwd.as_ref().is_some_and(|c| Some(c) != seen.cwd.as_ref())
+}
+
 /// Whether an OSC 7 host names this machine (an empty host means the shell left it out,
 /// which only a local shell would do).
 fn is_local_host(host: &str) -> bool {
@@ -165,7 +199,20 @@ fn reattach_command(argv: &[String], tagged: Option<String>) -> Option<Vec<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::reattach_command;
+    use super::{process_info_differs, reattach_command};
+    use crate::platform::ProcInfo;
+
+    #[test]
+    fn a_read_differs_only_where_applying_it_changes_something() {
+        let seen = ProcInfo { name: Some("zsh".into()), cwd: Some("/w".into()), argv: vec!["zsh".into()], job: None };
+        assert!(!process_info_differs(&seen, &seen.clone()));
+        // A read that couldn't tell the name or the cwd keeps them: no change.
+        assert!(!process_info_differs(&seen, &ProcInfo { name: None, cwd: None, argv: Vec::new(), job: None }));
+        assert!(process_info_differs(&seen, &ProcInfo { name: Some("node".into()), ..seen.clone() }));
+        assert!(process_info_differs(&seen, &ProcInfo { argv: vec!["zsh".into(), "-l".into()], ..seen.clone() }));
+        assert!(process_info_differs(&seen, &ProcInfo { job: Some(42), ..seen.clone() }));
+        assert!(process_info_differs(&seen, &ProcInfo { cwd: Some("/x".into()), ..seen.clone() }));
+    }
 
     #[test]
     fn an_ssh_showing_an_agent_reattaches_to_it() {

@@ -65,9 +65,7 @@ use input::line_edit::LineEdit;
 use view::items::Layout;
 use view::properties::Properties;
 
-#[allow(unused_imports, reason = "for the app's callers that know which folders changed")]
-pub use fs::transfer::files_changed_in;
-pub use fs::transfer::{Op, files_changed};
+pub use fs::transfer::{Op, files_changed, files_changed_in};
 pub use input::{ExplorerDrag, release_pos};
 pub use view::items::{drag_image, paint_drag_ghost};
 

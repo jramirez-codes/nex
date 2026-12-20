@@ -95,7 +95,11 @@ impl App {
         } else {
             // The host by the name the link gives it, else by another of its names (a short
             // one for a full one).
-            let hosts: Vec<SshTarget> = self.ssh.remote_hosts.snapshots().into_iter().map(|(t, _)| t).collect();
+            let hosts: Vec<SshTarget> = {
+                let mut v = Vec::new();
+                self.ssh.remote_hosts.for_each_snapshot(|t, _| v.push(t.clone()));
+                v
+            };
             let found = hosts.iter().find(|t| link.names_host([t.host(), t.destination.as_str()])).or_else(|| {
                 hosts.iter().find(|t| {
                     let bare = link.host.rsplit('@').next().unwrap_or(&link.host);
@@ -136,11 +140,11 @@ impl App {
         // The list is read once: whether it is newer than the link and whether it has the agent
         // come from the same one (a list newer than the one the tracker had may have it: the
         // tracker catches up next frame).
-        let (state, updated, listed) =
-            self.ssh.remote_hosts.snapshots().into_iter().find(|(t, _)| *t == target).map_or((State::Connecting, None, false), |(_, s)| {
-                let listed = s.sessions.iter().any(|x| x.id.eq_ignore_ascii_case(&link.agent));
-                (s.state, s.updated, listed)
-            });
+        let (state, updated, listed) = self
+            .ssh
+            .remote_hosts
+            .with_snapshot_of(&target, |s| (s.state.clone(), s.updated, s.sessions.iter().any(|x| x.id.eq_ignore_ascii_case(&link.agent))))
+            .unwrap_or((State::Connecting, None, false));
         let timed_out = now - waiting_since > LINK_WAIT_SECS;
         let failure = match state {
             State::Live if timed_out || (!listed && updated.is_some_and(|u| u >= arrived)) => {

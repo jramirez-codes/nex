@@ -630,8 +630,8 @@ impl App {
             }
             if self.agents.tracker.wants_you(id) {
                 out.push(Asking::AgentPane(id));
-                let agents = self.agents.tracker.agents();
-                let wanting = agents.iter().filter(|a| a.shown_pane() == Some(id) && matches!(a.status, Status::NeedsYou | Status::Done));
+                // An unseen agent that went back to work still lights the tab but asks for nothing.
+                let wanting = self.agents.tracker.unseen_in(id).filter(|a| matches!(a.status, Status::NeedsYou | Status::Done));
                 out.extend(wanting.map(|a| Asking::Agent(a.pane, a.status)));
             }
         }

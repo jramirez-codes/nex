@@ -209,7 +209,7 @@ fn layout(snap: &Snapshot, filter: Filter, collapsed: [bool; 2]) -> ListLayout<'
     ListLayout { sections: out, content_h: y + LIST_PAD }
 }
 
-fn sections(snap: &Snapshot, filter: Filter) -> Vec<(bool, &[FileChange])> {
+pub(in crate::git_diff) fn sections(snap: &Snapshot, filter: Filter) -> Vec<(bool, &[FileChange])> {
     let mut out = Vec::new();
     if filter != Filter::Unstaged && !snap.staged.is_empty() {
         out.push((true, snap.staged.as_slice()));

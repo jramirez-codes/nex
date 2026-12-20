@@ -74,7 +74,7 @@
 //! | `symlink(src, dst)` / `shell_quote(path)` | file explorer helpers |
 //! | `find_font(..)` / `nerd_mono_families()` | system font lookup ([`FontFace`]) |
 //! | `Dnd` | drag and drop with other apps, where winit doesn't do it |
-//! | `DirWatch` / `on_dir_change(f)` | being told when a folder's contents change |
+//! | `DirWatch` / `on_dir_change(f)` | being told when a folder's contents change, and which folders (`None`: can't tell) |
 //! | `tune_allocator()` / `trim_heap()` | allocator setup at launch; return freed heap to the OS |
 //! | `MIC_PERMISSION_HINT` | where to allow microphone access, after the OS refused it |
 //! | `mic_allowed()` / `ask_mic()` | whether nex may record from the microphone, and asking the user (phones; desktops ask when the mic opens) |
@@ -248,7 +248,7 @@ const _: fn() -> Option<PathBuf> = backend::downloads_dir;
 /// each backend bounds its argument differently.
 #[allow(dead_code)] // never called: it only has to compile
 fn generic_contract(dnd: &mut backend::Dnd, ctx: &egui::Context, raw: &mut egui::RawInput) {
-    backend::on_dir_change(|| {});
+    backend::on_dir_change(|_| {});
     dnd.feed(ctx, raw, || false);
     let _: Option<ClipboardFiles> = dnd.clipboard_files();
 }

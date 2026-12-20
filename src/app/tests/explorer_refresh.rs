@@ -14,9 +14,9 @@ fn names(app: &crate::app::App) -> Vec<String> {
 }
 
 /// A background poll, as if the interval had passed.
-fn poll(app: &mut crate::app::App) {
+fn poll(app: &mut crate::app::App, ctx: &egui::Context) {
     app.timers.last_proc_poll = Instant::now() - Duration::from_secs(60);
-    app.poll_background();
+    app.poll_background(ctx);
 }
 
 #[test]
@@ -36,21 +36,21 @@ fn only_explorers_on_screen_are_reread() {
     assert!(!s.app.tabs.home_shown());
     std::fs::write(dir.join("two.txt"), "2").unwrap();
     crate::file_explorer::files_changed();
-    poll(&mut s.app);
+    poll(&mut s.app, &s.ctx);
     std::thread::sleep(Duration::from_millis(100));
-    poll(&mut s.app);
+    poll(&mut s.app, &s.ctx);
     assert_eq!(names(&s.app), ["one.txt"]);
 
     // Shown again, it is re-read: in the background, so not by the time the poll returns.
     s.app.toggle_explorer(&s.ctx);
     assert!(s.app.tabs.home_shown());
-    poll(&mut s.app);
+    poll(&mut s.app, &s.ctx);
     assert_eq!(names(&s.app), ["one.txt"]);
     let deadline = Instant::now() + Duration::from_secs(10);
     while names(&s.app) != ["one.txt", "two.txt"] {
         assert!(Instant::now() < deadline, "the explorer on screen wasn't re-read");
         std::thread::sleep(Duration::from_millis(5));
-        poll(&mut s.app);
+        poll(&mut s.app, &s.ctx);
     }
 }
 
@@ -78,5 +78,5 @@ fn watched_files_pane_is_not_reread_on_the_timer() {
     // re-read through `files_changed`, so what is checked is the timer's own say.
     explorer.age_last_read();
     assert!(!explorer.due_by_timer(), "a watched folder is due on the timer");
-    poll(&mut s.app);
+    poll(&mut s.app, &s.ctx);
 }

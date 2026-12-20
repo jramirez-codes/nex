@@ -60,11 +60,20 @@ pub struct Job<T> {
     generation: u64,
     /// The job sends one result and is done with it (else it streams until it hangs up).
     once: bool,
+    /// The current job's thread, for tests to know it has ended (its wake included).
+    #[cfg(test)]
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl<T> Default for Job<T> {
     fn default() -> Self {
-        Job { rx: None, generation: 0, once: true }
+        Job {
+            rx: None,
+            generation: 0,
+            once: true,
+            #[cfg(test)]
+            thread: None,
+        }
     }
 }
 
@@ -92,7 +101,12 @@ impl<T: Send + 'static> Job<T> {
         self.once = once;
         let (tx, rx) = mpsc::channel();
         let tx = Sender { tx, generation: self.generation, wake: Box::new(wake) };
-        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || work(&tx)).is_ok();
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || work(&tx));
+        let spawned = thread.is_ok();
+        #[cfg(test)]
+        {
+            self.thread = thread.ok();
+        }
         self.rx = spawned.then_some(rx);
         spawned
     }
@@ -122,6 +136,14 @@ impl<T: Send + 'static> Job<T> {
     /// A job is on its way (started, and its result not yet taken).
     pub fn running(&self) -> bool {
         self.rx.is_some()
+    }
+
+    /// Whether the last job's thread has ended. A result can be taken before its thread has
+    /// woken the window, and that wake asks for a repaint after: tests that count repaints
+    /// wait for this too.
+    #[cfg(test)]
+    pub fn thread_ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
     }
 
     /// Forget the job running: whatever it still sends is dropped.

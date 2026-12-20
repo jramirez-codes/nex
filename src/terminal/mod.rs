@@ -7,6 +7,7 @@
 pub mod input;
 pub mod osc7;
 mod process;
+pub use process::process_info_differs;
 #[cfg(unix)]
 pub mod remote;
 pub mod search;
@@ -119,6 +120,8 @@ pub struct Terminal {
     pub title_builds: usize,
     #[cfg(test)]
     pub proc_polls: usize,
+    /// How many process reads were applied (see [`Terminal::process_stamp`]).
+    proc_stamp: u64,
     /// Title set by the program via OSC 0/2.
     pub osc_title: Option<String>,
     /// Foreground process at the time the title was set; the title only applies while that

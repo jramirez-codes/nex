@@ -445,7 +445,8 @@ impl<'a> Layers<'a> {
 }
 
 /// Convert a position inside the terminal rect into a grid point (accounting for
-/// scrollback) and which half of the cell was hit.
+/// scrollback) and which half of the cell was hit. It hit-tests against the live grid, which
+/// output may have moved since the last draw, so it reads the offset under the lock.
 pub fn point_at(pos: Pos2, rect: Rect, m: CellMetrics, terminal: &Terminal) -> (Point, alacritty_terminal::index::Side, usize, usize) {
     let offset = terminal.term.lock().grid().display_offset();
     point_in(pos, rect, m, terminal.size(), offset)

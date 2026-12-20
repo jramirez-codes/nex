@@ -181,7 +181,7 @@ impl Serialize for NodeOut<'_> {
                 command: p.command.as_deref().filter(|_| p.kind == PaneKind::Terminal),
                 cwd: p.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
                 font_size: p.font_size.map(Short),
-                kind: kind_name(p.kind),
+                kind: p.kind.name(),
                 pin: p.sticky.filter(|&n| n != 0),
                 sticky: p.sticky.map(|_| true),
             }
@@ -194,15 +194,6 @@ impl Serialize for NodeOut<'_> {
                 Split { a: NodeOut(a), axis, b: NodeOut(b), ratio: Short(*ratio) }.serialize(s)
             }
         }
-    }
-}
-
-fn kind_name(kind: PaneKind) -> &'static str {
-    match kind {
-        PaneKind::Terminal => "terminal",
-        PaneKind::Explorer => "explorer",
-        PaneKind::Diff => "diff",
-        PaneKind::Agents => "agents",
     }
 }
 
@@ -350,13 +341,7 @@ fn sanitize_node(raw: RawNode, depth: usize) -> Option<PaneNode> {
     }
     // A node with a `kind` key, of any value, is a leaf; that value must then be a known kind.
     if !matches!(raw.kind, Loose::Missing) {
-        let kind = match raw.kind.ok()?.as_str() {
-            "terminal" => PaneKind::Terminal,
-            "explorer" => PaneKind::Explorer,
-            "diff" => PaneKind::Diff,
-            "agents" => PaneKind::Agents,
-            _ => return None,
-        };
+        let kind = PaneKind::from_name(raw.kind.ok()?.as_str())?;
         let cwd = match raw.cwd {
             Loose::Missing | Loose::Null => None,
             Loose::Ok(c) => Some(PathBuf::from(c)).filter(|p| !p.as_os_str().is_empty()),

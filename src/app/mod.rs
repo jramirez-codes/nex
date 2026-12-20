@@ -35,7 +35,9 @@ use crate::agents;
 use crate::config::{self, Config};
 use crate::file_explorer;
 use crate::git_diff;
+use crate::jobs::Job;
 use crate::pane::PaneId;
+use crate::platform::ProcInfo;
 use crate::terminal::Terminal;
 use crate::ui::backdrop::Backdrop;
 use crate::ui::theme::{Theme, white_alpha};
@@ -133,6 +135,11 @@ struct Timers {
     config_changed: Arc<AtomicBool>,
     /// When the terminals in tabs that aren't shown were last refreshed.
     hidden_polled: Instant,
+    /// The process poll's read of the terminals' shells (pane, shell pid, the terminal's
+    /// process stamp when the read started, what it runs), on its own thread: `/proc` is
+    /// never read on the UI thread. A result for a pid that is no longer the pane's, or
+    /// older than a refresh applied since it started, is dropped.
+    proc_reads: Job<Vec<(PaneId, u32, u64, ProcInfo)>>,
     /// When to hand memory freed during startup (font loading) back to the OS; `None` once done.
     trim_heap_at: Option<Instant>,
     /// Modification time of the config file when it was last read; a change triggers a reload.
@@ -167,12 +174,61 @@ fn poll_wait(since: Duration) -> Option<Duration> {
     (since <= PROCESS_POLL_INTERVAL).then(|| PROCESS_POLL_INTERVAL.saturating_sub(since))
 }
 
-/// Whether the window keeps polling after a poll: it found a change, a Files or Changes pane
+/// A shell for the process poll to read: its pane, pid, the terminal's process stamp, and what
+/// the terminal last found (to tell whether the read changes anything).
+type Shell = (PaneId, u32, u64, ProcInfo);
+
+/// Read what each shell runs (`platform::proc_info`), on the thread of the process poll.
+/// `changed` is set when a read differs from what its terminal shows, before the job wakes the
+/// window ([`WakeIfChanged`]).
+fn read_processes(shells: Vec<Shell>, changed: &AtomicBool) -> Vec<(PaneId, u32, u64, ProcInfo)> {
+    #[cfg(test)]
+    PROC_READS_HERE.with(|n| n.set(n.get() + 1));
+    shells
+        .into_iter()
+        .map(|(id, pid, stamp, seen)| {
+            let read = crate::platform::proc_info(pid);
+            if crate::terminal::process_info_differs(&seen, &read) {
+                changed.store(true, Ordering::Relaxed);
+            }
+            (id, pid, stamp, read)
+        })
+        .collect()
+}
+
+/// Wakes the window for a process read only when it found something new: a read that changes
+/// nothing waits for the next frame, so a poll on an idle window costs no frame of its own.
+struct WakeIfChanged {
+    ctx: egui::Context,
+    changed: Arc<AtomicBool>,
+}
+
+impl crate::jobs::Wake for WakeIfChanged {
+    fn wake(&self) {
+        if self.changed.load(Ordering::Relaxed) {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read process info: the UI thread must stay at 0.
+    static PROC_READS_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the window's clear color changes from `old` to `new` (see `clear_color`).
+fn clear_color_changed(old: Backdrop, new: Backdrop) -> bool {
+    old.translucent != new.translucent
+}
+
+/// Whether the window keeps polling after a poll: it found a change (a config reload, or a
+/// process read applied in the same frame that changed something), a Files or Changes pane
 /// is on screen (they refresh on their own intervals), a terminal runs an agent (agents change
-/// state without nex's input) or hidden terminals were skipped (they are polled within
-/// [`HIDDEN_POLL_INTERVAL`]).
-fn stays_armed(changed: bool, listing_shown: bool, agent_pane: bool, hidden_skipped: bool) -> bool {
-    changed || listing_shown || agent_pane || hidden_skipped
+/// state without nex's input) or terminals were skipped: hidden ones (they are polled within
+/// [`HIDDEN_POLL_INTERVAL`]), or all of them while the last read was still out.
+fn stays_armed(changed: bool, listing_shown: bool, agent_pane: bool, skipped: bool) -> bool {
+    changed || listing_shown || agent_pane || skipped
 }
 
 /// For a frame between polls: whether the poll is armed after it (`active` frames, ones that
@@ -201,10 +257,14 @@ impl App {
         reload::apply_to_ctx(ctx, &cfg, None);
         crate::startup_trace::mark("fonts installed");
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
-        // every explorer re-reads its listing on the next frame.
+        // the explorers showing it re-read their listing on the next frame (every explorer,
+        // when the watcher can't tell which folder it was).
         let repaint = ctx.clone();
-        crate::platform::on_dir_change(move || {
-            file_explorer::files_changed();
+        crate::platform::on_dir_change(move |dirs| {
+            match dirs {
+                Some(dirs) => file_explorer::files_changed_in(dirs),
+                None => file_explorer::files_changed(),
+            }
             repaint.request_repaint();
         });
 
@@ -235,6 +295,7 @@ impl App {
                 frame_active: false,
                 config_changed,
                 hidden_polled: Instant::now(),
+                proc_reads: Job::new(),
                 trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
                 config_mtime: config::modified(),
                 config_warnings_due: true,
@@ -379,7 +440,7 @@ impl eframe::App for App {
             // The config file changed: poll now, which notices it and reloads.
             self.timers.last_proc_poll = Instant::now().checked_sub(PROCESS_POLL_INTERVAL * 2).unwrap_or(self.timers.last_proc_poll);
         }
-        if let Some(after) = self.poll_background() {
+        if let Some(after) = self.poll_background(ctx) {
             ctx.request_repaint_after(after);
         }
         self.trim_heap_when_due();
@@ -450,8 +511,14 @@ impl App {
             self.backdrop_asked = Some(want);
         }
         let backdrop = Backdrop::new(&self.cfg, &crate::platform::WINDOW, crate::platform::backdrop_blurred(ctx));
-        if Backdrop::get(ctx) != backdrop {
+        let old = Backdrop::get(ctx);
+        if old != backdrop {
             ctx.request_repaint();
+        }
+        if clear_color_changed(old, backdrop) {
+            // The clear color is behind every glass and egui's shapes don't show it, so
+            // glass's cached backdrop would be stale.
+            egui_glass::invalidate(ctx);
         }
         backdrop.set(ctx);
     }
@@ -678,7 +745,29 @@ impl App {
     ///
     /// Returns when the window should repaint for the next poll, `None` to sleep until
     /// something happens.
-    fn poll_background(&mut self) -> Option<Duration> {
+    fn poll_background(&mut self, ctx: &egui::Context) -> Option<Duration> {
+        // A process read that came in and changed something: it keeps the poll armed, also
+        // through a poll that comes due in this same frame.
+        let mut read_changed = false;
+        if let Some(read) = self.timers.proc_reads.poll() {
+            let mut any = false;
+            for (id, pid, stamp, info) in read {
+                let Some(t) = self.panes.terminal_mut(id) else { continue };
+                if t.pid() != Some(pid) || t.process_stamp() != stamp {
+                    continue;
+                }
+                let state = |t: &Terminal| (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
+                let before = state(t);
+                t.apply_process_info(info);
+                any |= before != state(t);
+            }
+            if any {
+                self.mark_session_dirty();
+                self.timers.poll_armed = true;
+                ctx.request_repaint();
+            }
+            read_changed = any;
+        }
         let active = std::mem::take(&mut self.timers.frame_active);
         if let Some(left) = poll_wait(self.timers.last_proc_poll.elapsed()) {
             let answered = self.agents.local_reads.take_answer();
@@ -693,7 +782,7 @@ impl App {
         }
         self.ssh.remote_hosts.take_heard();
         self.timers.last_proc_poll = Instant::now();
-        let mut changed = false;
+        let mut changed = read_changed;
         let mtime = config::modified();
         if mtime != self.timers.config_mtime {
             self.pending.push(Action::ReloadConfig);
@@ -702,32 +791,31 @@ impl App {
         let shown = self.cur_tab().map(|t| t.root.panes()).unwrap_or_default();
         let hidden_due = self.timers.hidden_polled.elapsed() >= HIDDEN_POLL_INTERVAL;
         let mut hidden_skipped = false;
+        let mut shells = Vec::new();
         for (id, t) in self.panes.terminals_mut() {
             if !hidden_due && !shown.contains(&id) {
                 hidden_skipped = true;
                 continue;
             }
-            let before = (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
-            t.refresh_process_info();
-            changed |= before != (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
+            if let Some(pid) = t.pid() {
+                shells.push((id, pid, t.process_stamp(), t.process_info()));
+            }
         }
-        if hidden_due {
+        // A read still running is not started again: the next poll will, so the poll stays
+        // armed, and hidden tabs still count as due until a read of theirs starts.
+        let read_waits = !shells.is_empty() && self.timers.proc_reads.running();
+        if !shells.is_empty() && !read_waits {
+            let changed = Arc::new(AtomicBool::new(false));
+            let wake = WakeIfChanged { ctx: ctx.clone(), changed: changed.clone() };
+            self.timers.proc_reads.start("nex-proc-poll", wake, move || read_processes(shells, &changed));
+        }
+        if hidden_due && !read_waits {
             self.timers.hidden_polled = Instant::now();
         }
         // Only Files and Changes panes on screen keep asking.
         let mut listing_shown = false;
         for id in shown {
-            match self.panes.get_mut(id) {
-                Some(Pane::Explorer(b)) => {
-                    listing_shown = true;
-                    b.refresh_if_stale();
-                }
-                Some(Pane::Diff(d)) => {
-                    listing_shown = true;
-                    d.refresh_if_stale();
-                }
-                Some(Pane::Terminal(_) | Pane::Agents(_)) | None => {}
-            }
+            listing_shown |= self.panes.get_mut(id).is_some_and(Pane::refresh_if_stale);
         }
         self.track_agents();
         let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
@@ -741,7 +829,7 @@ impl App {
         // A change the autosave couldn't take yet (one was still being written) waits for the
         // next poll.
         let unsaved = self.session.dirty && self.keeps_session();
-        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, hidden_skipped);
+        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, hidden_skipped || read_waits);
         self.timers.poll_armed.then_some(PROCESS_POLL_INTERVAL)
     }
 
@@ -861,6 +949,35 @@ mod poll_tests {
     use super::*;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    /// A read that finds what the terminal already shows wakes nothing (an idle window's poll
+    /// costs no frame); one that finds something new wakes the window.
+    #[test]
+    fn a_process_read_wakes_the_window_only_for_a_change() {
+        use crate::jobs::Wake;
+        let me = std::process::id();
+        let seen = crate::platform::proc_info(me);
+        let changed = Arc::new(AtomicBool::new(false));
+        read_processes(vec![(1, me, 0, seen)], &changed);
+        assert!(!changed.load(Ordering::Relaxed), "the same answer counted as a change");
+        read_processes(vec![(1, me, 0, ProcInfo::default())], &changed);
+        assert!(changed.load(Ordering::Relaxed), "a new answer didn't count");
+
+        let ctx = egui::Context::default();
+        // A new context asks for a few passes of its own first.
+        for _ in 0..5 {
+            if !ctx.has_requested_repaint() && ctx.cumulative_pass_nr() > 0 {
+                break;
+            }
+            let _ = ctx.run(egui::RawInput::default(), |_| {});
+        }
+        assert!(!ctx.has_requested_repaint(), "the context never settled");
+        let quiet = Arc::new(AtomicBool::new(false));
+        WakeIfChanged { ctx: ctx.clone(), changed: quiet }.wake();
+        assert!(!ctx.has_requested_repaint(), "an unchanged read asked for a frame");
+        WakeIfChanged { ctx: ctx.clone(), changed }.wake();
+        assert!(ctx.has_requested_repaint());
+    }
 
     #[test]
     fn the_poll_is_due_after_the_interval() {

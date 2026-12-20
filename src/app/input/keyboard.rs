@@ -3,7 +3,7 @@
 use egui::{Event, Key, Modifiers};
 
 use crate::file_explorer::FileExplorer;
-use crate::pane::PaneKind;
+use crate::pane::{PaneKind, SoftKeys};
 use crate::platform;
 use crate::terminal::Terminal;
 use crate::terminal::input;
@@ -113,7 +113,7 @@ impl App {
     /// Text the on-screen keyboard typed (outside of key events): as typed text for a
     /// terminal, file explorer or the search field, as keys for an Agents pane (`j`, `k`...).
     fn type_text(&mut self, text: &str) {
-        if self.focused_pane().is_some_and(|id| self.pane_kind(id) == Some(PaneKind::Agents)) {
+        if self.focused_pane().and_then(|id| self.pane_kind(id)).and_then(PaneKind::soft_keys) == Some(SoftKeys::Commands) {
             for c in text.chars() {
                 let key = if c == ' ' { Some(Key::Space) } else { Key::from_name(&c.to_ascii_uppercase().to_string()) };
                 if let Some(key) = key {
@@ -263,31 +263,21 @@ impl App {
     /// A key for the focused pane (no shortcut lookup): its own keys for an Agents, Changes or
     /// file explorer pane, the search field while it's open, else the shell.
     pub(in crate::app) fn key_to_pane(&mut self, key: Key, modifiers: Modifiers) {
-        let searching = self.input.search.is_some();
-        let mut to_shell = false;
-        match self.focused_pane().and_then(|id| self.panes.get_mut(id)) {
-            Some(Pane::Agents(a)) => {
-                a.key(key, modifiers);
-            }
-            Some(Pane::Diff(d)) => {
-                d.key(key, modifiers);
-            }
-            Some(Pane::Explorer(b)) => {
-                b.key(key, modifiers);
-            }
-            Some(Pane::Terminal(_)) | None if searching => self.search_key(key, modifiers),
-            Some(Pane::Terminal(t)) => {
-                let mode = *t.term.lock().mode();
-                if let Some(bytes) = input::encode_key(key, modifiers, mode) {
-                    t.input(bytes);
-                }
-                to_shell = true;
-            }
-            None => {}
+        let pane = self.focused_pane().and_then(|id| self.panes.get_mut(id));
+        // Files, Changes and Agents panes take the key themselves.
+        if pane.is_some_and(|p| p.key(key, modifiers)) {
+            return;
         }
-        if to_shell {
-            self.close_edit_menu(false);
+        if self.input.search.is_some() {
+            self.search_key(key, modifiers);
+            return;
         }
+        let Some(Pane::Terminal(t)) = self.focused_pane().and_then(|id| self.panes.get_mut(id)) else { return };
+        let mode = *t.term.lock().mode();
+        if let Some(bytes) = input::encode_key(key, modifiers, mode) {
+            t.input(bytes);
+        }
+        self.close_edit_menu(false);
     }
 
     /// Keys while the search field is open.

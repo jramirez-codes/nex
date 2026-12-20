@@ -183,6 +183,7 @@ impl Terminal {
             title_builds: 0,
             #[cfg(test)]
             proc_polls: 0,
+            proc_stamp: 0,
             osc_title: None,
             osc_title_owner: String::new(),
             title_dir: None,

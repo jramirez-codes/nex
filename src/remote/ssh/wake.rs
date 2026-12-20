@@ -1,5 +1,5 @@
 //! The runtime russh runs on, the connections that are up, and the check of each of them
-//! after the device wakes ([`woke`]). Dropping a connection queues its goodbye without waiting.
+//! after the device wakes ([`woke`]). Dropping a connection sends its goodbye without waiting.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -10,6 +10,8 @@ use russh::client::Handle;
 
 use super::connect::Checker;
 
+/// How long a dropped connection's goodbye may wait for room in the queue.
+const GOODBYE_WAIT: Duration = Duration::from_secs(3);
 /// How long a connection has to answer the check [`woke`] makes.
 pub(super) const WAKE_PING: Duration = Duration::from_secs(3);
 /// [`woke`] checks the connections at most this often (resume and focus both call it).
@@ -61,16 +63,16 @@ pub fn woke() {
         // From here on, the check notices any channel that falls behind.
         c.backlog.start_check();
         runtime().spawn(async move {
-            let answered = tokio::time::timeout(WAKE_PING, c.handle.send_ping()).await;
+            let answered = tokio::time::timeout(WAKE_PING, c.handle().send_ping()).await;
             // A ping also "returns" when the session ended under it: check that too.
-            let answered = matches!(answered, Ok(Ok(()))) && !c.handle.is_closed();
+            let answered = matches!(answered, Ok(Ok(()))) && !c.handle().is_closed();
             if answered {
                 return;
             }
             // One with a channel whose reader was far behind during the check couldn't answer
             // (russh wasn't reading it): it's left to its keepalives, which end it if it's
             // gone, instead of failing what it was busy with here.
-            if !c.handle.is_closed() && c.backlog.busy() {
+            if !c.handle().is_closed() && c.backlog.busy() {
                 eprintln!("nex: a busy connection didn't answer after the sleep; leaving it to its keepalives");
                 return;
             }
@@ -106,7 +108,8 @@ pub fn wait_for_wake(seen: u64, d: Duration) -> bool {
 
 /// A connection, as [`woke`] sees it.
 pub(super) struct Live {
-    pub(super) handle: Handle<Checker>,
+    /// Taken only by `Drop`, to say goodbye with it.
+    handle: Option<Handle<Checker>>,
     /// Found dead by [`woke`]: treated as closed, and its commands are ended.
     pub(super) dead: AtomicBool,
     pub(super) killed: tokio::sync::watch::Sender<bool>,
@@ -149,6 +152,14 @@ impl Backlog {
 }
 
 impl Live {
+    pub(super) fn new(handle: Handle<Checker>) -> Self {
+        Live { handle: Some(handle), dead: AtomicBool::new(false), killed: tokio::sync::watch::Sender::new(false), backlog: Arc::default() }
+    }
+
+    pub(super) fn handle(&self) -> &Handle<Checker> {
+        self.handle.as_ref().expect("the handle is only taken when the connection is dropped")
+    }
+
     fn kill(&self) {
         self.dead.store(true, Ordering::Relaxed);
         self.killed.send_replace(true);
@@ -162,18 +173,38 @@ fn finished_now<F: std::future::Future>(f: F) -> bool {
     f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready()
 }
 
+/// What says goodbye on a connection: the russh handle, or a stand-in in tests.
+trait Farewell: Send + 'static {
+    fn say(&self) -> impl std::future::Future<Output = ()> + Send;
+}
+
+impl Farewell for Handle<Checker> {
+    async fn say(&self) {
+        let _ = self.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    }
+}
+
+/// Say goodbye on `connection` without waiting: queued at once if the queue has room (no task
+/// needed), else by a task on the ssh runtime that gives up after [`GOODBYE_WAIT`].
+fn say_goodbye<C: Farewell>(connection: C) {
+    if finished_now(connection.say()) {
+        return;
+    }
+    runtime().spawn(async move {
+        let _ = tokio::time::timeout(GOODBYE_WAIT, connection.say()).await;
+    });
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         // Nobody is listening at the other end of a dead one: saying goodbye would only wait.
         if self.dead.load(Ordering::Relaxed) {
             return;
         }
-        // The goodbye is queued for the session task on the ssh runtime, which sends it after
-        // this returns: nothing here waits, so the caller (often the UI thread) never blocks,
-        // and it is safe inside the runtime too.
-        if !finished_now(self.handle.disconnect(russh::Disconnect::ByApplication, "", "en")) {
-            eprintln!("nex: a connection too busy to take its goodbye; closing it without one");
-        }
+        let Some(handle) = self.handle.take() else { return };
+        // Nothing here waits, so the caller (often the UI thread) never blocks, and it is safe
+        // inside the runtime too.
+        say_goodbye(handle);
     }
 }
 
@@ -230,5 +261,27 @@ mod tests {
     fn a_goodbye_inside_the_runtime_is_fine() {
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         assert!(runtime().block_on(async { finished_now(tx.send(1)) }));
+    }
+
+    impl Farewell for tokio::sync::mpsc::Sender<u8> {
+        async fn say(&self) {
+            let _ = self.send(2).await;
+        }
+    }
+
+    #[test]
+    fn a_full_queue_still_says_goodbye() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(1).unwrap();
+        let start = Instant::now();
+        say_goodbye(tx);
+        assert!(start.elapsed() < Duration::from_millis(50), "returned without waiting");
+        let got = runtime().block_on(async {
+            let first = rx.recv().await;
+            let second = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+            (first, second)
+        });
+        assert_eq!(got.0, Some(1));
+        assert_eq!(got.1, Ok(Some(2)), "delivered once the queue drained");
     }
 }

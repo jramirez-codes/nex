@@ -218,15 +218,13 @@ fn keepalives_keep_a_quiet_watch_going() {
     assert_eq!(w.with_snapshot(|s| s.sessions.len()), 1);
 }
 
-/// Looking at a snapshot copies nothing (the sessions stay where they are), where
-/// `snapshot()` copies every session on every call.
+/// Looking at a snapshot copies nothing (the sessions stay where they are).
 #[test]
 fn with_snapshot_looks_without_copying() {
     let sessions: Vec<Session> = (0..200).map(|i| session(&format!("s{i}"))).collect();
     let w = Watch::fake(Snapshot { state: State::Live, sessions, ..Default::default() });
     let held = w.with_snapshot(|s| s.sessions.as_ptr());
     assert_eq!(w.with_snapshot(|s| s.sessions.as_ptr()), held, "the watch's own sessions, in place");
-    assert_ne!(w.snapshot().sessions.as_ptr(), held, "a snapshot is a copy");
     assert_eq!(w.with_snapshot(|s| s.sessions.len()), 200);
 }
 
@@ -354,15 +352,15 @@ fn installs_and_watches_a_host() {
     let w = Watch::start(t.clone(), || {});
     let wait = |what: &str, ok: &dyn Fn(&Snapshot) -> bool| {
         let end = Instant::now() + Duration::from_secs(15);
-        while !ok(&w.snapshot()) {
-            assert!(Instant::now() < end, "timed out waiting for {what}: {:?}", w.snapshot());
+        while !w.with_snapshot(ok) {
+            assert!(Instant::now() < end, "timed out waiting for {what}: {:?}", w.with_snapshot(Clone::clone));
             std::thread::sleep(Duration::from_millis(100));
         }
     };
     wait("the watch", &|s| s.state == State::Live);
     let id = run(&Transport::Ssh(t.clone()), &format!("{REMOTE_BIN_SH} launch --name demo -- sh -c 'sleep 30'"), None).unwrap().trim().to_string();
     wait("the agent", &|s| s.sessions.iter().any(|a| a.id == id && a.name == "demo"));
-    assert_eq!(w.snapshot().home.as_deref(), Some(home.to_str().unwrap()));
+    assert_eq!(w.with_snapshot(|s| s.home.clone()).as_deref(), Some(home.to_str().unwrap()));
     kill(Reach::Ssh(&t), &id).unwrap();
     wait("it to go", &|s| s.sessions.is_empty());
     drop(w);

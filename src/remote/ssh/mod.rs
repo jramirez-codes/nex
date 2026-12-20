@@ -39,7 +39,7 @@ mod wake;
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -175,8 +175,7 @@ impl Client {
             (Ok(Err(e)), _) => Err(ConnectError::Unreachable(e.to_string())),
             (Ok(Ok((_, false))), _) => Err(ConnectError::Denied),
             (Ok(Ok((handle, true))), _) => {
-                let conn =
-                    Arc::new(Live { handle, dead: AtomicBool::new(false), killed: tokio::sync::watch::Sender::new(false), backlog: Arc::default() });
+                let conn = Arc::new(Live::new(handle));
                 let mut all = live().locked();
                 all.retain(|c| c.strong_count() > 0);
                 all.push(Arc::downgrade(&conn));
@@ -188,7 +187,7 @@ impl Client {
     /// The connection has ended (the host hung up, stopped answering keepalives, or didn't
     /// answer the check after a wake).
     pub fn is_closed(&self) -> bool {
-        self.live.dead.load(Ordering::Relaxed) || self.live.handle.is_closed()
+        self.live.dead.load(Ordering::Relaxed) || self.live.handle().is_closed()
     }
 
     /// Run `command` (through the user's shell on the host), with its stdin and stdout as
@@ -203,7 +202,7 @@ impl Client {
     /// which a channel whose reader is far behind stops (see `channel.rs`).
     pub fn exec_with(&self, command: &str, within: Duration) -> io::Result<Exec> {
         let command = command.to_string();
-        let handle = &self.live.handle;
+        let handle = self.live.handle();
         let channel = runtime().block_on(async {
             let opening = async {
                 let channel = handle.channel_open_session().await?;

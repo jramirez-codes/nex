@@ -138,7 +138,6 @@ impl Pane {
 
     /// Re-read a listing pane (Files, Changes) if it's due; `false` for a pane that lists
     /// nothing. Called every poll while the pane is on screen.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for app/mod.rs, see Follow-ups in wave 4 run D"))]
     pub(in crate::app) fn refresh_if_stale(&mut self) -> bool {
         match self {
             Pane::Explorer(b) => b.refresh_if_stale(),
@@ -150,7 +149,6 @@ impl Pane {
 
     /// A key for a pane that handles keys itself (Files, Changes, Agents); `false` for a
     /// terminal, whose keys the app encodes for the shell (or the search field).
-    #[cfg_attr(not(test), allow(dead_code, reason = "for input/keyboard.rs, see Follow-ups in wave 4 run D"))]
     pub(in crate::app) fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         match self {
             Pane::Explorer(b) => {
@@ -316,8 +314,14 @@ impl App {
     /// [`insert_pane`](Self::insert_pane) under a fresh id, which it returns.
     pub(in crate::app) fn add_pane(&mut self, pane: Pane, font_size: Option<f32>) -> PaneId {
         let id = self.alloc_pane_id();
-        self.insert_pane(id, pane, font_size);
+        self.add_pane_as(id, pane, font_size);
         id
+    }
+
+    /// [`insert_pane`](Self::insert_pane) under the given `id`, without touching the id
+    /// counter (for a pane the session restore reserved an id for).
+    pub(in crate::app) fn add_pane_as(&mut self, id: PaneId, pane: Pane, font_size: Option<f32>) {
+        self.insert_pane(id, pane, font_size);
     }
 
     /// Drop everything kept for pane `id` (its state and its zoom level).
