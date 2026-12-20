@@ -2,7 +2,8 @@
 //! fades out, while the new one drifts in behind it, from the other side, and fades in.
 //!
 //! Whole sheets only move and fade, so nothing is tessellated: shapes are translated and
-//! their colors scaled, as egui's own `Painter::multiply_opacity` does.
+//! their colors scaled, as egui's own `Painter::multiply_opacity` does. Liquid Glass moves with
+//! its callback's rect and fades through `egui_glass::restyle`.
 
 use std::ops::Range;
 
@@ -45,7 +46,12 @@ impl GlideSwitch {
     pub(super) fn new(s: Switch) -> Self {
         let extent = (s.travel.x.abs() * s.area.width() + s.travel.y.abs() * s.area.height()).max(0.0);
         let drift = s.travel * (DRIFT * extent).min(MAX_DRIFT);
-        Self { old: s.old, area: s.area, drift, start: s.start }
+        let mut old = s.old;
+        // Glass painted last frame is replayed in later passes: it must not use that pass's plan.
+        for cs in &mut old {
+            egui_glass::restyle(&mut cs.shape, 1.0);
+        }
+        Self { old, area: s.area, drift, start: s.start }
     }
 
     fn at(&self, now: f64) -> Frame {
@@ -92,7 +98,8 @@ impl Transition for GlideSwitch {
     }
 }
 
-/// Scale every color of `shape` to `alpha` opacity.
+/// Scale every color of `shape` to `alpha` opacity. Glass (a paint callback colors can't reach)
+/// gets the same opacity through `egui_glass::restyle`.
 ///
 /// Text laid out in the placeholder color keeps it: the tessellator swaps in the text's
 /// fallback color (faded here like any other) only where it finds the placeholder untouched,
@@ -104,6 +111,7 @@ fn fade(shape: &mut Shape, alpha: f32) {
                 *c = c.gamma_multiply(alpha);
             }
         });
+        egui_glass::restyle(shape, alpha);
     }
 }
 
@@ -111,6 +119,7 @@ fn fade(shape: &mut Shape, alpha: f32) {
 mod tests {
     use super::*;
     use egui::Pos2;
+    use egui_glass::{Glass, Material, glass_in};
 
     fn glide(travel: Vec2) -> GlideSwitch {
         let area = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 1000.0));
@@ -168,5 +177,117 @@ mod tests {
         for c in glyph_colors.chain(section_colors) {
             assert_eq!(c, Color32::PLACEHOLDER);
         }
+    }
+
+    const CARD: Rect = Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(300.0, 300.0));
+
+    /// A glass card with a white rect on it ("text"), painted in one pass.
+    fn glass_sheet() -> Vec<ClippedShape> {
+        let ctx = egui::Context::default();
+        ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            egui_glass::testing::paint(&p, CARD, 12.0, &Material::REGULAR);
+            p.add(Shape::rect_filled(CARD.shrink(8.0), 0.0, Color32::WHITE));
+        })
+        .shapes
+    }
+
+    fn glass_of(shapes: &[ClippedShape]) -> Vec<Glass> {
+        shapes.iter().flat_map(|cs| glass_in(&cs.shape)).collect()
+    }
+
+    fn rects_of(shapes: &[ClippedShape]) -> Vec<egui::epaint::RectShape> {
+        fn walk(s: &Shape, out: &mut Vec<egui::epaint::RectShape>) {
+            match s {
+                Shape::Rect(r) => out.push(r.clone()),
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|cs| walk(&cs.shape, &mut out));
+        out
+    }
+
+    fn glass_switch() -> GlideSwitch {
+        let area = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 1000.0));
+        GlideSwitch::new(Switch { old: glass_sheet(), area, origin: Pos2::ZERO, travel: Vec2::new(-1.0, 0.0), start: 0.0 })
+    }
+
+    /// What `paint_old` paints at `now`.
+    fn old_painted(g: &mut GlideSwitch, now: f64) -> Vec<ClippedShape> {
+        let ctx = egui::Context::default();
+        ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            g.paint_old(ctx, &p, now);
+        })
+        .shapes
+    }
+
+    fn assert_glass_follows(shapes: &[ClippedShape], offset: Vec2, alpha: f32) {
+        assert!(offset.x != 0.0 && alpha > 0.0 && alpha < 1.0);
+        let glass = glass_of(shapes);
+        assert_eq!(glass.len(), 1);
+        assert_eq!(glass[0].rect, CARD.translate(offset));
+        assert!((glass[0].opacity - Material::REGULAR.opacity * alpha).abs() < 1e-5, "{} vs {alpha}", glass[0].opacity);
+        let rects = rects_of(shapes);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0].rect, CARD.shrink(8.0).translate(offset));
+        assert_eq!(rects[0].fill, Color32::WHITE.gamma_multiply(alpha));
+    }
+
+    #[test]
+    fn the_old_sheets_glass_moves_and_fades_with_it() {
+        let mut g = glass_switch();
+        let t = GLIDE_ANIM * 0.3;
+        let (offset, alpha) = g.at(t).old;
+        let shapes = old_painted(&mut g, t);
+        assert_glass_follows(&shapes, offset, alpha);
+    }
+
+    #[test]
+    fn the_new_sheets_glass_moves_and_fades_with_it() {
+        let g = glass_switch();
+        let sheet = glass_sheet();
+        let n = sheet.len();
+        let mut list = PaintList::default();
+        for cs in sheet {
+            list.add(cs.clip_rect, cs.shape);
+        }
+        let t = GLIDE_ANIM * 0.5;
+        g.style_new(&mut list, 0..n, None, t);
+        let (offset, alpha) = g.at(t).new;
+        let shapes: Vec<ClippedShape> = list.all_entries().cloned().collect();
+        assert_glass_follows(&shapes, offset, alpha);
+    }
+
+    #[test]
+    fn the_replayed_old_sheets_glass_is_not_planned_for_a_stale_pass() {
+        let sheet = glass_sheet();
+        assert!(glass_of(&sheet).iter().all(|g| g.planned.is_some()) && !glass_of(&sheet).is_empty());
+        let mut g = glass_switch();
+        let kept = glass_of(&g.old);
+        assert_eq!(kept.len(), 1);
+        assert!(kept.iter().all(|g| g.planned.is_none()));
+        for t in [0.0, GLIDE_ANIM * 0.3] {
+            let painted = glass_of(&old_painted(&mut g, t));
+            assert_eq!(painted.len(), 1);
+            assert!(painted.iter().all(|g| g.planned.is_none()), "at {t}");
+        }
+    }
+
+    #[test]
+    fn glass_gone_with_its_sheet() {
+        let mut g = glass_switch();
+        assert!(glass_of(&old_painted(&mut g, GLIDE_ANIM)).is_empty());
+        let sheet = glass_sheet();
+        let n = sheet.len();
+        let mut list = PaintList::default();
+        for cs in sheet {
+            list.add(cs.clip_rect, cs.shape);
+        }
+        g.style_new(&mut list, 0..n, None, 0.0);
+        let shapes: Vec<ClippedShape> = list.all_entries().cloned().collect();
+        assert!(glass_of(&shapes).is_empty());
     }
 }
