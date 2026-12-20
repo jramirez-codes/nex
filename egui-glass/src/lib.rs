@@ -10,12 +10,15 @@
 //! - `geometry.rs`: pure geometry the renderer uses (regions, squircles, blur levels).
 //! - `fallback.rs`: the flat look.
 //! - `panel.rs`: the capture-free pane glass mesh.
+//! - `restyle.rs`: glass callbacks kept reachable, so moving, fading or replaying a shape
+//!   takes its glass along ([`restyle`], [`glass_in`]).
 //! - `gl/`: the egui_glow renderer and its GLSL shaders (feature `glow`).
 
 pub mod fallback;
 pub mod geometry;
 mod material;
 mod panel;
+mod restyle;
 
 #[cfg(feature = "glow")]
 mod gl;
@@ -26,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Context, Frame, Id, InnerResponse, Painter, Rect, Shape, Ui};
 
 pub use material::Material;
+pub use restyle::{Glass, glass_in, restyle, testing};
 
 /// How much work the renderer does per glass element. Chosen by [`install`]: `Mobile` on
 /// OpenGL ES, `Desktop` on desktop OpenGL.
@@ -198,13 +202,8 @@ fn glass_shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material, slot:
         let Ok(planned) = installed.0.lock().map(|mut r| r.plan(pass, rect, &mat, slot)) else {
             return fallback::shapes(rect, radius, &mat);
         };
-        let renderer = installed.0;
-        let callback = egui_glow::CallbackFn::new(move |info, p| {
-            if let Ok(mut r) = renderer.lock() {
-                r.paint(&info, p, pass, planned, rect, radius, &mat);
-            }
-        });
-        return Shape::Callback(egui::PaintCallback { rect: geometry::draw_rect(rect, &mat), callback: Arc::new(callback) });
+        let call = restyle::Call { rect, draw: geometry::draw_rect(rect, &mat), radius, mat, planned: Some((pass, planned)) };
+        return restyle::callback(call, Some(installed.0));
     }
     #[cfg(not(feature = "glow"))]
     let _ = painter;
