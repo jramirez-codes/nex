@@ -3,8 +3,11 @@
 //!
 //! A message wider than its area (a phone held upright) wraps onto more lines rather than
 //! running off the sides, so the whole toast stays on screen.
+//!
+//! It asks for frames only while it fades; in between it sleeps until the fade-out starts.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Galley, Id, LayerId, Order, Pos2, Rect, Vec2};
@@ -76,7 +79,15 @@ impl Toast {
         glass_pill(&painter, rect, radius(&galley, rect));
         painter.galley(rect.min + PAD, galley, Color32::PLACEHOLDER);
 
-        ctx.request_repaint();
+        // Nothing changes between the fades: wake up when the fade-out starts (or, with
+        // animations off, when the toast expires) instead of repainting every frame.
+        if !animations(ctx) {
+            ctx.request_repaint_after(Duration::from_secs_f64(self.time - age));
+        } else if age < FADE_TIME || age >= self.time - FADE_TIME {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f64(self.time - FADE_TIME - age));
+        }
         true
     }
 }
@@ -118,7 +129,7 @@ pub fn describe(verb: &str, text: &str) -> String {
 mod tests {
     use egui::{Color32, Pos2, Rect, Vec2};
 
-    use super::{MARGIN, SIDE_MARGIN, describe, layout};
+    use super::{FADE_TIME, MARGIN, SIDE_MARGIN, TOAST_TIME, Toast, describe, layout};
 
     /// A context with nex's fonts, after one pass so they are loaded.
     fn ctx() -> egui::Context {
@@ -186,6 +197,36 @@ mod tests {
         let (galley, rect) = layout(&ctx, LONG, short, Color32::WHITE);
         assert!(galley.rows.len() < super::MAX_LINES);
         assert!(short.contains_rect(rect), "toast {rect:?} leaves {short:?}");
+    }
+
+    /// The repaint delay the toast asks for in a frame at `time`, and whether it was painted.
+    fn delay_at(ctx: &egui::Context, toast: &Toast, time: f64) -> (std::time::Duration, bool) {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 700.0));
+        let theme = crate::ui::theme::Theme::from_config(&crate::config::Config::default());
+        let mut painted = false;
+        // An idle frame first: a request made by an earlier frame is still pending until one passes.
+        let _ = ctx.run(egui::RawInput { time: Some(time - 0.001), screen_rect: Some(area), ..Default::default() }, |_| {});
+        let input = egui::RawInput { time: Some(time), screen_rect: Some(area), ..Default::default() };
+        let out = ctx.run(input, |ctx| painted = toast.paint(ctx, area, &theme));
+        (out.viewport_output[&egui::ViewportId::ROOT].repaint_delay, painted)
+    }
+
+    #[test]
+    fn a_shown_toast_sleeps_until_it_fades_out() {
+        let ctx = ctx();
+        let toast = Toast { text: "Copied 5 characters".into(), shown_at: 100.0, time: TOAST_TIME };
+        let near = |d: std::time::Duration, secs: f64| (d.as_secs_f64() - secs).abs() < 0.03; // egui shaves off about a frame
+        // Fading in and out: a frame right away.
+        assert_eq!(delay_at(&ctx, &toast, 100.05).0, std::time::Duration::ZERO);
+        assert_eq!(delay_at(&ctx, &toast, 100.0 + TOAST_TIME - 0.05).0, std::time::Duration::ZERO);
+        // Shown: asleep until the fade-out starts.
+        let (d, painted) = delay_at(&ctx, &toast, 100.5);
+        assert!(painted && near(d, TOAST_TIME - FADE_TIME - 0.5), "{d:?}");
+        // Animations off: asleep until it expires, then gone.
+        super::super::glide::set_animations(&ctx, false);
+        let (d, painted) = delay_at(&ctx, &toast, 100.5);
+        assert!(painted && near(d, TOAST_TIME - 0.5), "{d:?}");
+        assert!(!delay_at(&ctx, &toast, 100.0 + TOAST_TIME).1);
     }
 
     #[test]

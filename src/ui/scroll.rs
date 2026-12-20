@@ -229,6 +229,27 @@ mod tests {
     }
 
     #[test]
+    fn a_settled_view_asks_for_no_frames() {
+        let mut s = Sim::new();
+        let delay = |s: &mut Sim| {
+            s.t += 0.016;
+            let input = RawInput { time: Some(s.t), ..Default::default() };
+            let view = &mut s.view;
+            let out = s.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| view.update(ui, AREA, CONTENT, None));
+            });
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        s.view.ease_to(300.0);
+        assert_eq!(delay(&mut s), std::time::Duration::ZERO, "moving");
+        for _ in 0..200 {
+            delay(&mut s);
+        }
+        assert_eq!(s.view.pos, s.view.target);
+        assert_eq!(delay(&mut s), std::time::Duration::MAX);
+    }
+
+    #[test]
     fn without_animations_a_key_jump_is_instant() {
         let mut s = Sim::new();
         glide::set_animations(&s.ctx, false);
