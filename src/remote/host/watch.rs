@@ -151,12 +151,6 @@ impl Watch {
         Watch { snapshot: Arc::new(Mutex::new(snapshot)), stop: Arc::default(), running: Arc::default() }
     }
 
-    /// A copy of everything known about the host, its sessions included: for showing them.
-    /// To only look at it (its state, whether it has sessions), use [`Self::with_snapshot`].
-    pub fn snapshot(&self) -> Snapshot {
-        self.with_snapshot(Snapshot::clone)
-    }
-
     /// What `read` makes of the snapshot, looked at in place: nothing is copied. `read` runs
     /// with the snapshot locked, so it should only look.
     pub fn with_snapshot<R>(&self, read: impl FnOnce(&Snapshot) -> R) -> R {

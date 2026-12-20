@@ -179,14 +179,6 @@ impl Hosts {
         self.direct.as_ref().filter(|(t, _)| t == target).map(|(_, h)| h.clone())
     }
 
-    /// Every watched host and a copy of what's known about it, sessions included. Kept for
-    /// callers that need owned copies; to only look, use [`Self::for_each_snapshot`].
-    pub(in crate::app) fn snapshots(&self) -> Vec<(SshTarget, Snapshot)> {
-        let mut v: Vec<_> = self.watches.iter().map(|(t, w)| (t.clone(), w.snapshot())).collect();
-        v.sort_by(|a, b| a.0.destination.cmp(&b.0.destination));
-        v
-    }
-
     /// Every watched host and what's known about it, looked at in place (nothing is copied), in
     /// the order of their destinations. `visit` runs with that host's snapshot locked: only look.
     pub(in crate::app) fn for_each_snapshot(&self, mut visit: impl FnMut(&SshTarget, &Snapshot)) {
@@ -195,6 +187,12 @@ impl Hosts {
         for t in targets {
             self.watches[t].with_snapshot(|s| visit(t, s));
         }
+    }
+
+    /// What `read` makes of one watched host's snapshot, looked at in place (nothing is copied);
+    /// `None` if `target` isn't watched. `read` runs with the snapshot locked: only look.
+    pub(in crate::app) fn with_snapshot_of<R>(&self, target: &SshTarget, read: impl FnOnce(&Snapshot) -> R) -> Option<R> {
+        self.watches.get(target).map(|w| w.with_snapshot(read))
     }
 
     /// A remote pane's directory: the one its shell `reported`, else that of the agent it's
@@ -555,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn visits_hosts_in_destination_order_as_snapshots_does() {
+    fn visits_hosts_in_destination_order() {
         let mut hosts = Hosts::default();
         for (name, state) in
             [("prod.example", State::Live), ("devbox", State::Connecting), ("mid", State::Failed(HostError::Remote(RemoteError::NeedsLogin)))]
@@ -564,8 +562,6 @@ mod tests {
         }
         let mut seen = Vec::new();
         hosts.for_each_snapshot(|t, s| seen.push((t.clone(), s.state.clone())));
-        let copied: Vec<_> = hosts.snapshots().into_iter().map(|(t, s)| (t, s.state)).collect();
-        assert_eq!(seen, copied);
         let names: Vec<_> = seen.iter().map(|(t, _)| t.destination.as_str()).collect();
         assert_eq!(names, ["devbox", "mid", "prod.example"]);
     }
@@ -581,6 +577,15 @@ mod tests {
         let mut visited = None;
         hosts.for_each_snapshot(|_, s| visited = Some(s.sessions.as_ptr()));
         assert_eq!(visited, Some(direct));
+        assert_eq!(hosts.with_snapshot_of(&devbox, |s| s.sessions.as_ptr()), Some(direct));
+    }
+
+    #[test]
+    fn reads_one_host_in_place() {
+        let mut hosts = Hosts::default();
+        hosts.watches.insert(target("devbox"), Watch::fake(Snapshot { state: State::Live, sessions: vec![session("a1")], ..Default::default() }));
+        assert_eq!(hosts.with_snapshot_of(&target("devbox"), |s| (s.state.clone(), s.sessions.len())), Some((State::Live, 1)));
+        assert_eq!(hosts.with_snapshot_of(&target("other"), |s| s.sessions.len()), None);
     }
 
     fn note(state: State, daemon_version: Option<&str>, sharing: bool) -> Option<(String, String, Tone)> {
@@ -612,10 +617,10 @@ mod tests {
         assert_eq!(note(State::Connecting, None, false), None);
     }
 
-    /// Run with `--ignored --nocapture`: what copying every snapshot costs against looking.
+    /// Run with `--ignored --nocapture`: what looking at every host costs.
     #[test]
     #[ignore]
-    fn measure_snapshots_vs_visitor() {
+    fn measure_visitor() {
         let mut hosts = Hosts::default();
         for name in ["devbox", "prod.example", "gpu.example", "build.example"] {
             let sessions = (0..500).map(|i| session(&format!("s{i}"))).collect();
@@ -624,13 +629,8 @@ mod tests {
         let mut live = 0;
         let start = std::time::Instant::now();
         for _ in 0..1_000 {
-            live += hosts.snapshots().iter().filter(|(_, s)| s.state == State::Live).count();
-        }
-        let copied = start.elapsed();
-        let start = std::time::Instant::now();
-        for _ in 0..1_000 {
             hosts.for_each_snapshot(|_, s| live += usize::from(s.state == State::Live));
         }
-        println!("snapshots(): {copied:?}; for_each_snapshot: {:?} (live {live})", start.elapsed());
+        println!("for_each_snapshot: {:?} (live {live})", start.elapsed());
     }
 }

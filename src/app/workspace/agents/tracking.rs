@@ -219,7 +219,7 @@ impl App {
     fn remote_probes(&self, showing: &HashMap<String, (PaneId, Option<usize>, bool)>, now: Instant) -> Vec<Probe> {
         let mut probes = Vec::new();
         let mut listed = HashSet::new();
-        for (target, snap) in self.ssh.remote_hosts.snapshots() {
+        self.ssh.remote_hosts.for_each_snapshot(|target, snap| {
             let host = target.host().to_string();
             for s in &snap.sessions {
                 let Some(kind) = AgentKind::from_name(s.agent_kind()) else { continue };
@@ -256,7 +256,7 @@ impl App {
                 probes.extend(self.sub_probes(&lead, &s.subagents));
                 probes.push(lead);
             }
-        }
+        });
         probes
     }
 
