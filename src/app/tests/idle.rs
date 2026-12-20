@@ -40,7 +40,9 @@ fn settle_shells(win: &mut TestApp) {
 /// A frame as the next process poll comes due.
 fn poll(win: &mut TestApp) -> egui::FullOutput {
     win.app.timers.last_proc_poll = Instant::now() - PROCESS_POLL_INTERVAL * 2;
-    win.frame(Vec::new())
+    let out = win.frame(Vec::new());
+    win.finish_proc_poll();
+    out
 }
 
 /// Due polls until one finds nothing to follow, then lets what the others started (a title
@@ -130,4 +132,66 @@ fn no_snapshot_while_nothing_changes() {
     win.app.session.save_session = false;
     win.act(Action::Split(Axis::Horizontal));
     assert!(win.app.session.dirty, "a split marks the session dirty");
+}
+
+#[test]
+fn the_process_poll_reads_off_the_ui_thread() {
+    use crate::app::PROC_READS_HERE;
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    settle_shells(&mut win);
+    let shown = win.app.cur_tab().unwrap().root.panes()[0];
+    let polls = |win: &TestApp| win.app.panes.terminal(shown).unwrap().proc_polls;
+    let before = polls(&win);
+    win.app.timers.last_proc_poll = Instant::now() - PROCESS_POLL_INTERVAL * 2;
+    win.frame(Vec::new());
+    assert!(win.app.timers.proc_reads.running(), "a due poll starts the read");
+    assert_eq!(PROC_READS_HERE.with(|n| n.get()), 0, "the UI thread read process info");
+    win.finish_proc_poll();
+    assert_eq!(polls(&win), before + 1, "the read's result was applied once");
+    assert_eq!(PROC_READS_HERE.with(|n| n.get()), 0, "the UI thread read process info");
+}
+
+#[test]
+fn a_process_change_arms_the_poll_and_marks_the_session() {
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    settle_shells(&mut win);
+    poll_until_quiet(&mut win);
+    assert!(!win.app.timers.poll_armed);
+    let id = win.app.cur_tab().unwrap().root.panes()[0];
+    let real = win.app.panes.terminal(id).unwrap().process.clone();
+    win.app.panes.terminal_mut(id).unwrap().process = "wrong".into();
+    win.app.session.dirty = false;
+    poll(&mut win);
+    assert!(win.app.timers.poll_armed, "a change found by the read arms the poll");
+    assert!(win.app.session.dirty, "a change found by the read marks the session");
+    assert_eq!(win.app.panes.terminal(id).unwrap().process, real);
+}
+
+#[test]
+fn a_read_for_a_replaced_pane_is_dropped() {
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    settle_shells(&mut win);
+    let id = win.app.cur_tab().unwrap().root.panes()[0];
+    let t = win.app.panes.terminal_mut(id).unwrap();
+    t.process = "mine".into();
+    let (pid, polls) = (t.pid().expect("a local shell"), t.proc_polls);
+    let stale = crate::platform::ProcInfo { name: Some("stale".into()), ..Default::default() };
+    let wake = win.ctx.clone();
+    win.app.timers.proc_reads.start("test-proc-read", wake, move || vec![(id, pid + 1, stale)]);
+    win.finish_proc_poll();
+    let t = win.app.panes.terminal(id).unwrap();
+    assert_eq!((t.process.as_str(), t.proc_polls), ("mine", polls), "a read for another pid was applied");
+}
+
+#[test]
+fn the_clear_color_changes_with_translucency_only() {
+    use crate::app::clear_color_changed;
+    use crate::ui::backdrop::Backdrop;
+    let solid = Backdrop::default();
+    let clear = Backdrop { translucent: true, ..solid };
+    assert!(clear_color_changed(solid, clear));
+    assert!(clear_color_changed(clear, solid));
+    let wallpaper = Backdrop { wallpaper: true, blurred: true, translucent: true };
+    assert!(!clear_color_changed(clear, wallpaper));
+    assert!(!clear_color_changed(solid, Backdrop { blurred: true, ..solid }));
 }
