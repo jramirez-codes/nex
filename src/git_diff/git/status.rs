@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::git_diff::git::{MAX_COUNT_BYTES, NUMSTAT_ARGS, NUMSTAT_STAGED_ARGS, RunError, STATUS_ARGS, TOPLEVEL_ARGS, run};
 
@@ -166,7 +166,7 @@ pub fn load_status_cached(dir: &Path, cache: &Mutex<StatusCache>, known: Option<
 /// The work of [`load_status_cached`]; `None` for "unchanged".
 fn load(dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> Option<(Status, Option<u64>)> {
     let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
-    let cached_root = lock().root.as_ref().filter(|(d, _)| d == dir).map(|(_, r)| r.clone());
+    let cached_root = lock().root.as_ref().filter(|(d, r)| d == dir && !nested_repository(dir, r)).map(|(_, r)| r.clone());
     let mut from_cache = cached_root.is_some();
     let mut root = cached_root;
     let (root, out) = loop {
@@ -197,7 +197,7 @@ fn load(dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> Option<(S
     let mut snap = parse_status(&String::from_utf8_lossy(&out));
     snap.root = root.clone();
     let fp = fingerprint(&out, &snap);
-    if known == Some(fp) {
+    if known.is_some() && known == fp {
         return None;
     }
     let numstat =
@@ -206,21 +206,42 @@ fn load(dir: &Path, cache: &Mutex<StatusCache>, known: Option<u64>) -> Option<(S
     attach_counts(&mut snap, staged, unstaged, |path| count_untracked(cache, &root, path, count_lines));
     let listed: HashSet<PathBuf> = snap.unstaged.iter().filter(|f| f.change == Change::Untracked).map(|f| root.join(&f.path)).collect();
     lock().untracked.retain(|p, _| listed.contains(p));
-    Some((Status::Ready(snap), Some(fp)))
+    Some((Status::Ready(snap), fp))
+}
+
+/// A file modified this recently may be modified again without its modified time changing (file systems
+/// that keep it to the second, or to two seconds), so its size and time don't say it's the same.
+const RACY: Duration = Duration::from_secs(3);
+
+/// Whether a modified time is too recent (or in the future, or unknown) to vouch for a file's contents.
+fn racy(modified: Option<SystemTime>) -> bool {
+    modified.and_then(|m| SystemTime::now().duration_since(m).ok()).is_none_or(|age| age < RACY)
 }
 
 /// A hash of `git status`'s output and of every listed file's size and modified time. The output alone misses
 /// a second edit to a file already listed as modified (its hashes are HEAD's and the index's); the `stat`
-/// catches that.
-fn fingerprint(status_out: &[u8], snap: &Snapshot) -> u64 {
+/// catches that. `None` while a listed file was modified too recently to tell (see [`RACY`]): the status
+/// is read in full until it settles.
+fn fingerprint(status_out: &[u8], snap: &Snapshot) -> Option<u64> {
     let mut h = DefaultHasher::new();
     status_out.hash(&mut h);
     for f in snap.staged.iter().chain(&snap.unstaged) {
         f.path.hash(&mut h);
         let stat = std::fs::symlink_metadata(snap.root.join(&f.path)).ok().map(|m| (m.len(), m.modified().ok()));
+        if let Some((_, modified)) = stat
+            && racy(modified)
+        {
+            return None;
+        }
         stat.hash(&mut h);
     }
-    h.finish()
+    Some(h.finish())
+}
+
+/// Whether a folder between `dir` (included) and the repository root `root` (not included) holds a `.git`
+/// of its own (`git init` or a submodule there since the root was found): the root found before is wrong.
+fn nested_repository(dir: &Path, root: &Path) -> bool {
+    dir.ancestors().take_while(|a| *a != root).any(|a| a.join(".git").exists())
 }
 
 /// An untracked file's line count: the one cached for its (modified time, size), else `count`'s, which is then kept.
@@ -229,6 +250,10 @@ pub(crate) fn count_untracked(cache: &Mutex<StatusCache>, root: &Path, path: &st
     let full = root.join(path);
     let Ok(meta) = std::fs::metadata(&full) else { return count(&full) };
     let (modified, len) = (meta.modified().ok(), meta.len());
+    // Too recent to vouch for the contents: count, and don't keep it.
+    if racy(modified) {
+        return count(&full);
+    }
     let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(&(m, l, n)) = lock().untracked.get(&full)
         && m == modified

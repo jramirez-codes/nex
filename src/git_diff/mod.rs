@@ -107,6 +107,8 @@ pub struct GitDiff {
     status_job: Job<(Status, Option<u64>)>,
     /// When the last status read started.
     last_status: Option<Instant>,
+    /// When the last status read ended (written by the read's thread): the interval runs from there.
+    status_ended: Arc<Mutex<Option<Instant>>>,
     /// What the status loads keep between reads of this folder.
     status_cache: Arc<Mutex<StatusCache>>,
     /// The fingerprint of the status shown: a timed re-read that finds the same sends nothing.
@@ -155,6 +157,7 @@ impl GitDiff {
             status: None,
             status_job: Job::new(),
             last_status: None,
+            status_ended: Arc::default(),
             status_cache: Arc::default(),
             status_fp: None,
             diff_hash: 0,
@@ -210,6 +213,7 @@ impl GitDiff {
             self.dir = dir;
             self.backend = backend;
             self.status_cache = Arc::default();
+            self.status_ended = Arc::default();
             self.status_fp = None;
             self.refresh();
         }
@@ -221,7 +225,9 @@ impl GitDiff {
         // First take what finished: a read that found nothing new ends without sending.
         self.poll();
         let interval = self.backend.machine().refresh_interval();
-        if !self.status_job.running() && !self.diff_job.running() && self.last_status.is_none_or(|t| t.elapsed() >= interval) {
+        // From when the last read ended, so a slow `git status` doesn't run back to back.
+        let since = self.status_ended.lock().ok().and_then(|t| *t).or(self.last_status);
+        if !self.status_job.running() && !self.diff_job.running() && since.is_none_or(|t| t.elapsed() >= interval) {
             self.start_status(self.status_fp);
         }
     }
@@ -234,13 +240,18 @@ impl GitDiff {
     /// Read the status in the background; when it still has the fingerprint `known` nothing is sent, so the UI
     /// isn't even woken.
     fn start_status(&mut self, known: Option<u64>) {
-        // The interval runs from when a read starts: a read that finds nothing new sends nothing to note its end.
         self.last_status = Some(Instant::now());
         let dir = self.dir.clone();
         let backend = self.backend.clone();
         let cache = Arc::clone(&self.status_cache);
+        // A read that finds nothing new sends nothing, so it notes its end here instead.
+        let ended = Arc::clone(&self.status_ended);
         self.status_job.stream("nex-git-status", self.ctx.clone(), move |tx: &Sender<(Status, Option<u64>)>| {
-            if let StatusLoad::Changed { status, fingerprint } = backend.load_status_cached(&dir, &cache, known) {
+            let load = backend.load_status_cached(&dir, &cache, known);
+            if let Ok(mut t) = ended.lock() {
+                *t = Some(Instant::now());
+            }
+            if let StatusLoad::Changed { status, fingerprint } = load {
                 tx.send((status, fingerprint));
             }
         });
@@ -349,7 +360,14 @@ impl GitDiff {
                 self.view.fade_in(&self.ctx);
             }
             let unchanged = self.diff.as_ref().is_some_and(|(s, _)| *s == sel) && self.diff_hash == hash;
-            if !unchanged {
+            if unchanged {
+                // The same diff, but this one may be colored where the one shown isn't yet.
+                if let (Some((_, arc)), Ok(new)) = (&mut self.diff, diff)
+                    && let Ok(shown) = Arc::make_mut(arc)
+                {
+                    take_colors(shown, new);
+                }
+            } else {
                 self.diff_hash = hash;
                 self.diff = Some((sel, Arc::new(diff)));
                 self.diff_gen += 1;
@@ -559,6 +577,22 @@ impl GitDiff {
             _ => return false,
         }
         true
+    }
+}
+
+/// Give `shown` the colors `new` (the same diff, by its hash) has that it lacks: a re-read diff arrives
+/// colored where it was in view, and dropping it whole would leave those hunks plain.
+fn take_colors(shown: &mut FileDiff, new: FileDiff) {
+    for (sh, nh) in shown.hunks.iter_mut().zip(new.hunks) {
+        if sh.colored {
+            continue;
+        }
+        for (sl, nl) in sh.lines.iter_mut().zip(nh.lines) {
+            if sl.syntax.is_empty() && !nl.syntax.is_empty() {
+                sl.syntax = nl.syntax;
+            }
+        }
+        sh.colored = nh.colored;
     }
 }
 

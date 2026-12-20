@@ -296,6 +296,12 @@ fn append(path: &Path, text: &str) {
     std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
 }
 
+/// Set `path`'s modified time `secs` seconds back: old enough to vouch for its contents (see `RACY`).
+fn age(path: &Path, secs: u64) {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+}
+
 #[test]
 fn unchanged_repository_is_one_status() {
     use crate::git_diff::git::status::{StatusCache, StatusLoad, load_status_cached};
@@ -303,6 +309,10 @@ fn unchanged_repository_is_one_status() {
     std::fs::write(dir.join("a.txt"), "one\n2\nthree\n").unwrap();
     std::fs::write(dir.join("new.txt"), "x\ny\n").unwrap();
     let cache = std::sync::Mutex::new(StatusCache::default());
+    // Just written: too recent to vouch for, so no fingerprint (every read is a full one).
+    assert!(matches!(load_status_cached(&dir, &cache, None), StatusLoad::Changed { status: Status::Ready(_), fingerprint: None }));
+    age(&dir.join("a.txt"), 60);
+    age(&dir.join("new.txt"), 60);
 
     let StatusLoad::Changed { status: Status::Ready(s), fingerprint: Some(fp) } = load_status_cached(&dir, &cache, None) else {
         panic!("not loaded")
@@ -311,8 +321,8 @@ fn unchanged_repository_is_one_status() {
     assert_eq!(load_status_cached(&dir, &cache, Some(fp)), StatusLoad::Unchanged);
 
     // Same status output, but the file changed again: only the stat tells.
-    std::thread::sleep(std::time::Duration::from_millis(20));
     append(&dir.join("a.txt"), "four\n");
+    age(&dir.join("a.txt"), 30);
     let StatusLoad::Changed { status: Status::Ready(s), fingerprint: Some(fp2) } = load_status_cached(&dir, &cache, Some(fp)) else {
         panic!("edit not seen")
     };
@@ -335,6 +345,7 @@ fn untracked_counts_are_cached_by_mtime_and_size() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("f.txt"), "a\nb\n").unwrap();
+    age(&dir.join("f.txt"), 60);
     let cache = std::sync::Mutex::new(StatusCache::default());
     let calls = std::cell::Cell::new(0);
     let count = |p: &Path| {
@@ -345,8 +356,14 @@ fn untracked_counts_are_cached_by_mtime_and_size() {
     assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(2));
     assert_eq!(calls.get(), 1);
     std::fs::write(dir.join("f.txt"), "a\nb\nc\nd\n").unwrap();
+    // Just written: counted every time until its modified time is old enough to vouch for it.
     assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(4));
-    assert_eq!(calls.get(), 2);
+    assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(4));
+    assert_eq!(calls.get(), 3);
+    age(&dir.join("f.txt"), 30);
+    assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(4));
+    assert_eq!(count_untracked(&cache, &dir, "f.txt", count), Some(4));
+    assert_eq!(calls.get(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -361,6 +378,40 @@ fn cached_root_survives_until_the_repository_goes() {
     let expected = load_status(&dir);
     assert_eq!(load_status_cached(&dir, &cache, None), StatusLoad::Changed { status: expected, fingerprint: None });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `git init` (or a submodule) in a subfolder after the root was found: the subfolder's own
+/// repository is shown, not the one found before.
+#[test]
+fn cached_root_gives_way_to_a_nested_repository() {
+    use crate::git_diff::git::status::{StatusCache, StatusLoad, load_status_cached};
+    let Some(dir) = repo("nested") else { return };
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/inner.txt"), "i\n").unwrap();
+    let cache = std::sync::Mutex::new(StatusCache::default());
+    let StatusLoad::Changed { status: Status::Ready(s), .. } = load_status_cached(&dir.join("sub"), &cache, None) else { panic!("not loaded") };
+    assert_eq!(s.root.canonicalize().unwrap(), dir.canonicalize().unwrap());
+    sh(&dir.join("sub"), &["init", "-q"]);
+    let StatusLoad::Changed { status: Status::Ready(s), .. } = load_status_cached(&dir.join("sub"), &cache, None) else { panic!("not loaded") };
+    assert_eq!(s.root.canonicalize().unwrap(), dir.join("sub").canonicalize().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A re-read diff that hashes the same but came colored gives its colors to the one shown.
+#[test]
+fn unchanged_diff_gives_its_colors() {
+    let mut shown = parse_diff("@@ -1,2 +1,2 @@\n one\n-two\n+2\n");
+    let mut new = shown.clone();
+    new.hunks[0].colored = true;
+    new.hunks[0].lines[1].syntax = vec![(0..1, Token::Keyword)];
+    super::take_colors(&mut shown, new.clone());
+    assert_eq!(shown, new);
+    // Colors already there stay.
+    let mut plain = new.clone();
+    plain.hunks[0].colored = false;
+    plain.hunks[0].lines[1].syntax.clear();
+    super::take_colors(&mut shown, plain);
+    assert_eq!(shown, new);
 }
 
 #[test]
@@ -394,11 +445,17 @@ fn timed_reread_of_an_unchanged_repo_sends_nothing() {
     use std::time::{Duration, Instant};
     let Some(dir) = repo("reread") else { return };
     std::fs::write(dir.join("a.txt"), "one\n2\nthree\n").unwrap();
+    age(&dir.join("a.txt"), 60);
     let mut d = super::GitDiff::new(&egui::Context::default(), dir.clone());
     settle(&mut d, |d| !d.loading() && d.diff.is_some());
     let (gen_before, status_before) = (d.diff_gen, d.status.clone().unwrap());
 
+    // A read that ended just now isn't due again, however long ago it started (a slow `git status`).
     d.last_status = Some(Instant::now() - Duration::from_secs(60));
+    *d.status_ended.lock().unwrap() = Some(Instant::now());
+    d.refresh_if_stale();
+    assert!(!d.status_job.running(), "the interval ran from the start of a read");
+    *d.status_ended.lock().unwrap() = Some(Instant::now() - Duration::from_secs(60));
     d.refresh_if_stale();
     assert!(d.status_job.running());
     settle(&mut d, |d| !d.status_job.running());
@@ -406,9 +463,9 @@ fn timed_reread_of_an_unchanged_repo_sends_nothing() {
     assert_eq!(d.diff_gen, gen_before);
     assert!(std::sync::Arc::ptr_eq(&status_before, d.status.as_ref().unwrap()));
 
-    std::thread::sleep(Duration::from_millis(20));
     append(&dir.join("a.txt"), "four\n");
-    d.last_status = Some(Instant::now() - Duration::from_secs(60));
+    age(&dir.join("a.txt"), 30);
+    *d.status_ended.lock().unwrap() = Some(Instant::now() - Duration::from_secs(60));
     d.refresh_if_stale();
     settle(&mut d, |d| !d.loading() && d.diff_gen > gen_before);
     assert!(!std::sync::Arc::ptr_eq(&status_before, d.status.as_ref().unwrap()));
@@ -430,6 +487,10 @@ fn measure_unchanged_status() {
     }
     for i in 0..200 {
         std::fs::write(dir.join(format!("u{i}.txt")), "new\nfile\n").unwrap();
+        age(&dir.join(format!("u{i}.txt")), 60);
+    }
+    for i in 0..300 {
+        age(&dir.join(format!("f{i}.txt")), 60);
     }
     let best = |f: &dyn Fn()| {
         (0..5)

@@ -207,6 +207,9 @@ pub struct FileExplorer {
     seen_generation: u64,
     /// The listing being read in the background.
     listing: Job<Result<Listing, FsError>>,
+    /// How many listings were started (tests).
+    #[cfg(test)]
+    reads_started: usize,
     /// How long opening a folder on this machine waits for its listing before it carries on
     /// without (see `SYNC_LISTING`). Tests that check the background path set it to zero; the
     /// others get a long one, so they stay deterministic (the wait ends as soon as the listing
@@ -306,6 +309,8 @@ impl FileExplorer {
             last_refresh: Instant::now(),
             seen_generation,
             listing: Job::new(),
+            #[cfg(test)]
+            reads_started: 0,
             sync_budget: if cfg!(test) { Duration::from_secs(5) } else { SYNC_LISTING },
             awaiting: Some(Instant::now()),
             after: None,
@@ -434,8 +439,14 @@ impl FileExplorer {
     }
 
     /// Re-read the directory without holding up the UI thread, on this machine too: the
-    /// listing shown, its selection and scroll position stay until the new one is in.
+    /// listing shown, its selection and scroll position stay until the new one is in. A read
+    /// already on its way is let finish rather than started over: files changing all the time
+    /// elsewhere would otherwise keep a big folder from ever being listed. What changed while
+    /// it ran is read once it lands (its generation was taken when it started).
     pub(in crate::file_explorer) fn refresh_in_background(&mut self) {
+        if self.listing.running() {
+            return;
+        }
         self.last_refresh = Instant::now();
         if !self.backend.machine().is_remote() {
             self.watch_dir();
@@ -453,6 +464,10 @@ impl FileExplorer {
     /// Read the folder on another thread; [`poll_listing`](Self::poll_listing) takes the
     /// answer. A listing already on its way is forgotten.
     fn start_listing(&mut self) {
+        #[cfg(test)]
+        {
+            self.reads_started += 1;
+        }
         self.seen_generation = generation(&self.dir);
         let (dir, show_hidden) = (self.dir.clone(), self.show_hidden);
         let backend = self.backend.clone();

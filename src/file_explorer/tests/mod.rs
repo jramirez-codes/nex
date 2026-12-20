@@ -435,6 +435,33 @@ fn late_listing_scrolls_to_where_we_came_from() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Files changing elsewhere while a big folder is read don't start its read over (it would
+/// never finish under a steady stream of changes): it lands, then is read once more.
+#[test]
+fn changes_during_a_read_wait_for_it_to_land() {
+    let dir = fixture("busy");
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    files_changed();
+    b.refresh_if_stale();
+    assert!(b.listing.running());
+    let started = b.reads_started;
+    for _ in 0..5 {
+        files_changed();
+        b.refresh_if_stale();
+    }
+    // Still the same read (unless it already landed and one more began).
+    assert!(b.reads_started <= started + 1, "a running read was started over");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while b.listing.running() || generation(&b.dir) != b.seen_generation {
+        assert!(Instant::now() < deadline, "the changes were never read");
+        std::thread::sleep(Duration::from_millis(1));
+        b.refresh_if_stale();
+    }
+    assert!(b.reads_started > started, "what changed during the read wasn't read after it");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new item in a folder still being read is named at once: what is typed right after goes
 /// into its name, not to type-to-find, and it is selected once the listing is in.
 #[test]
