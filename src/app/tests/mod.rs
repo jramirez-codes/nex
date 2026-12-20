@@ -114,6 +114,15 @@ impl TestApp {
             std::thread::sleep(std::time::Duration::from_millis(2));
             frame(self);
         }
+        // The read's thread wakes the window after sending; a result taken before that wake
+        // would leave it to land in a later frame, as a repaint nothing else asked for.
+        if !self.app.timers.proc_reads.thread_ended() {
+            while !self.app.timers.proc_reads.thread_ended() {
+                assert!(std::time::Instant::now() < deadline, "the process read's thread never ended");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            frame(self);
+        }
     }
 
     /// [`finish_proc_poll_with`](Self::finish_proc_poll_with) in plain frames.

@@ -174,11 +174,41 @@ fn poll_wait(since: Duration) -> Option<Duration> {
     (since <= PROCESS_POLL_INTERVAL).then(|| PROCESS_POLL_INTERVAL.saturating_sub(since))
 }
 
+/// A shell for the process poll to read: its pane, pid, the terminal's process stamp, and what
+/// the terminal last found (to tell whether the read changes anything).
+type Shell = (PaneId, u32, u64, ProcInfo);
+
 /// Read what each shell runs (`platform::proc_info`), on the thread of the process poll.
-fn read_processes(shells: Vec<(PaneId, u32, u64)>) -> Vec<(PaneId, u32, u64, ProcInfo)> {
+/// `changed` is set when a read differs from what its terminal shows, before the job wakes the
+/// window ([`WakeIfChanged`]).
+fn read_processes(shells: Vec<Shell>, changed: &AtomicBool) -> Vec<(PaneId, u32, u64, ProcInfo)> {
     #[cfg(test)]
     PROC_READS_HERE.with(|n| n.set(n.get() + 1));
-    shells.into_iter().map(|(id, pid, stamp)| (id, pid, stamp, crate::platform::proc_info(pid))).collect()
+    shells
+        .into_iter()
+        .map(|(id, pid, stamp, seen)| {
+            let read = crate::platform::proc_info(pid);
+            if crate::terminal::process_info_differs(&seen, &read) {
+                changed.store(true, Ordering::Relaxed);
+            }
+            (id, pid, stamp, read)
+        })
+        .collect()
+}
+
+/// Wakes the window for a process read only when it found something new: a read that changes
+/// nothing waits for the next frame, so a poll on an idle window costs no frame of its own.
+struct WakeIfChanged {
+    ctx: egui::Context,
+    changed: Arc<AtomicBool>,
+}
+
+impl crate::jobs::Wake for WakeIfChanged {
+    fn wake(&self) {
+        if self.changed.load(Ordering::Relaxed) {
+            self.ctx.request_repaint();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -764,12 +794,14 @@ impl App {
                 continue;
             }
             if let Some(pid) = t.pid() {
-                shells.push((id, pid, t.process_stamp()));
+                shells.push((id, pid, t.process_stamp(), t.process_info()));
             }
         }
         // A read still running is not started again: the next poll will.
         if !shells.is_empty() && !self.timers.proc_reads.running() {
-            self.timers.proc_reads.start("nex-proc-poll", ctx.clone(), move || read_processes(shells));
+            let changed = Arc::new(AtomicBool::new(false));
+            let wake = WakeIfChanged { ctx: ctx.clone(), changed: changed.clone() };
+            self.timers.proc_reads.start("nex-proc-poll", wake, move || read_processes(shells, &changed));
         }
         if hidden_due {
             self.timers.hidden_polled = Instant::now();
@@ -911,6 +943,35 @@ mod poll_tests {
     use super::*;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    /// A read that finds what the terminal already shows wakes nothing (an idle window's poll
+    /// costs no frame); one that finds something new wakes the window.
+    #[test]
+    fn a_process_read_wakes_the_window_only_for_a_change() {
+        use crate::jobs::Wake;
+        let me = std::process::id();
+        let seen = crate::platform::proc_info(me);
+        let changed = Arc::new(AtomicBool::new(false));
+        read_processes(vec![(1, me, 0, seen)], &changed);
+        assert!(!changed.load(Ordering::Relaxed), "the same answer counted as a change");
+        read_processes(vec![(1, me, 0, ProcInfo::default())], &changed);
+        assert!(changed.load(Ordering::Relaxed), "a new answer didn't count");
+
+        let ctx = egui::Context::default();
+        // A new context asks for a few passes of its own first.
+        for _ in 0..5 {
+            if !ctx.has_requested_repaint() && ctx.cumulative_pass_nr() > 0 {
+                break;
+            }
+            let _ = ctx.run(egui::RawInput::default(), |_| {});
+        }
+        assert!(!ctx.has_requested_repaint(), "the context never settled");
+        let quiet = Arc::new(AtomicBool::new(false));
+        WakeIfChanged { ctx: ctx.clone(), changed: quiet }.wake();
+        assert!(!ctx.has_requested_repaint(), "an unchanged read asked for a frame");
+        WakeIfChanged { ctx: ctx.clone(), changed }.wake();
+        assert!(ctx.has_requested_repaint());
+    }
 
     #[test]
     fn the_poll_is_due_after_the_interval() {

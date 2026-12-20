@@ -7,6 +7,7 @@
 pub mod input;
 pub mod osc7;
 mod process;
+pub use process::process_info_differs;
 #[cfg(unix)]
 pub mod remote;
 pub mod search;
