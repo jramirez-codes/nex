@@ -5,7 +5,7 @@ use egui::epaint::{PathShape, Shadow};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 use crate::ui::file_icons::paint_glyph;
-use crate::ui::glide::Lerp;
+use crate::ui::glide::smoothstep;
 use crate::ui::icons::icon_folder;
 use crate::ui::paint::{bold, top_radius};
 #[cfg(doc)]
@@ -106,7 +106,7 @@ pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: 
         Kind::Folder => icon_folder(&p, Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.6, r.height() * 0.48)), fg),
         Kind::Diff => paint_glyph(&p, r.center(), r.width() * 0.56, GIT_LOGO, fg),
         Kind::Agents => sparkles(&p, r, fg),
-        Kind::Pipeline => steps(&p, r, fg, phase),
+        Kind::Pipeline => blocks(&p, r, fg, phase),
         Kind::Other => {
             p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, initial(process), bold(r.height() * 0.58), fg);
         }
@@ -229,7 +229,7 @@ pub fn header_glyph(p: &Painter, r: Rect, process: &str, mark: Option<&str>, col
         Kind::Folder => icon_folder(p, Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.82)), color),
         Kind::Diff => paint_glyph(p, r.center(), r.width() * 1.05, GIT_LOGO, color),
         Kind::Agents => sparkles(p, r.expand(r.width() * 0.2), color),
-        Kind::Pipeline => steps(p, r.expand(r.width() * 0.15), color, None),
+        Kind::Pipeline => blocks(p, r.expand(r.width() * 0.15), color, None),
         Kind::Shell => {
             let rr = Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.82));
             p.rect_filled(rr, 3, color);
@@ -267,70 +267,82 @@ fn sparkles(p: &Painter, r: Rect, color: Color32) {
     sparkle(p, r.center() + Vec2::new(s * 0.22, -s * 0.22), s * 0.12, color);
 }
 
-/// How long a running pipeline's highlight takes to travel along its steps and back.
-pub const PIPELINE_CYCLE: f64 = 2.2;
+/// How long a running pipeline's highlight takes to travel its glyph's nine blocks.
+pub const PIPELINE_CYCLE: f64 = 2.7;
 
 /// Where a running pipeline's glyph is in its cycle at `time` (seconds): 0 to 1.
 pub fn pipeline_phase(time: f64) -> f32 {
     (time / PIPELINE_CYCLE).rem_euclid(1.0) as f32
 }
 
-/// The share of a cycle the highlight rests at each end (on the last dot at the turn, and on
-/// the first as the cycle closes and the next opens).
-const STEPS_HOLD: f32 = 0.05;
+/// The order the running highlight visits a pipeline glyph's cells (row-major, 0 top left):
+/// along the top row, back along the middle, along the bottom.
+const SNAKE: [usize; 9] = [0, 1, 2, 5, 4, 3, 6, 7, 8];
 
-/// Where the highlight is along the steps (0 = first dot, 2 = last) at `phase`: out to the
-/// last dot over the first half of the cycle and back over the second, eased each way, so one
-/// cycle ends where the next begins.
-fn steps_highlight(phase: f32) -> f32 {
-    let phase = phase.clamp(0.0, 1.0);
-    let half = (phase.min(1.0 - phase) * 2.0 - STEPS_HOLD * 2.0) / (1.0 - STEPS_HOLD * 4.0);
-    2.0 * super::glide::ease_in_out(half)
+/// How many cells behind the highlight its trail fades out over.
+const TRAIL: f32 = 3.0;
+
+/// How lit a cell's block is at rest (no phase), and while running when the highlight is
+/// nowhere near it.
+const BLOCK_REST: f32 = 0.55;
+const BLOCK_IDLE: f32 = 0.28;
+
+/// Where the highlight is along [`SNAKE`] at `phase`: 0 on its first cell, rising evenly to
+/// just under 9; phase 1 wraps to 0.
+fn snake_head(phase: f32) -> f32 {
+    phase.rem_euclid(1.0) * SNAKE.len() as f32
 }
 
-/// How lit dot `i` is with the highlight at `pos`: 1 under it, easing to 0 a dot away.
-fn steps_glow(pos: f32, i: usize) -> f32 {
-    super::glide::smoothstep(1.0 - (pos - i as f32).abs())
+/// How lit the block at step `k` of [`SNAKE`] is (0 to 1) with the highlight at `head`:
+/// 1 under it, fading to 0 over [`TRAIL`] cells behind it, and easing in over the last cell
+/// before the highlight reaches it. Distances wrap, so the trail of the last cells carries
+/// over into the next cycle.
+fn snake_glow(head: f32, k: usize) -> f32 {
+    let n = SNAKE.len() as f32;
+    let d = (head - k as f32).rem_euclid(n); // how far the head has gone past step k
+    if d > n - 1.0 { smoothstep(d - (n - 1.0)) } else { (1.0 - d / TRAIL).max(0.0) }
 }
 
-/// A pipeline: three steps joined by a line, the first two done (filled), the last to come.
-/// With a `phase` (it's running), a highlight travels along them and back: each dot in turn
-/// swells and brightens, and the line is lit from the first dot up to it.
-fn steps(p: &Painter, r: Rect, color: Color32, phase: Option<f32>) {
+/// How much the block at step `k` swells (0 to 1): only the highlight's own cell, easing
+/// across one cell either way.
+fn snake_swell(head: f32, k: usize) -> f32 {
+    let n = SNAKE.len() as f32;
+    let d = (head - k as f32).rem_euclid(n);
+    smoothstep(1.0 - d.min(n - d))
+}
+
+/// A pipeline: nine rounded blocks in a 3x3 grid. At rest they are all evenly dim. With a
+/// `phase` (it's running), a highlight travels them in a snake ([`SNAKE`]): the block under
+/// it is fully bright and a little larger, and those it passed fade behind it.
+fn blocks(p: &Painter, r: Rect, color: Color32, phase: Option<f32>) {
     let s = r.width().min(r.height());
-    let y = r.center().y;
-    let xs = [-0.27, 0.0, 0.27].map(|f| r.center().x + s * f);
-    let radius = s * 0.085;
-    let stroke = Stroke::new((s * 0.055).max(1.0), color);
-    let Some(phase) = phase else {
-        p.line_segment([Pos2::new(xs[0] + radius, y), Pos2::new(xs[2] - radius, y)], stroke);
-        p.circle_filled(Pos2::new(xs[0], y), radius, color);
-        p.circle_filled(Pos2::new(xs[1], y), radius, color);
-        p.circle_stroke(Pos2::new(xs[2], y), radius, stroke);
-        return;
-    };
-    let pos = steps_highlight(phase);
-    let dim = color.gamma_multiply(0.55);
-    // The line: dim, then lit from the first dot up to the highlight.
-    p.line_segment([Pos2::new(xs[0] + radius, y), Pos2::new(xs[2] - radius, y)], Stroke::new(stroke.width, dim));
-    let head = xs[0] + (xs[2] - xs[0]) * pos / 2.0;
-    if head > xs[0] + radius {
-        p.line_segment([Pos2::new(xs[0] + radius, y), Pos2::new(head.min(xs[2] - radius), y)], Stroke::new(stroke.width, color));
+    let small = s < 24.0;
+    let side = s * 0.62;
+    let mut gap = (side * 0.1).max(1.0);
+    let mut block = ((side - 2.0 * gap) / 3.0).max(2.0);
+    if small {
+        gap = gap.round().max(1.0);
+        block = block.floor().max(2.0);
     }
-    for (i, &x) in xs.iter().enumerate() {
-        let glow = steps_glow(pos, i);
-        let at = Pos2::new(x, y);
-        let rad = radius * (1.0 + 0.3 * glow);
-        let c = Color32::lerp(dim, color, glow.max(if i < 2 { 0.3 } else { 0.0 }));
-        if i < 2 {
-            p.circle_filled(at, rad, c);
-        } else {
-            // The step to come fills in while the highlight is on it.
-            p.circle_stroke(at, rad, Stroke::new(stroke.width, c));
-            if glow > 0.0 {
-                p.circle_filled(at, rad, color.gamma_multiply(glow));
+    let grid = 3.0 * block + 2.0 * gap;
+    let mut origin = r.center() - Vec2::splat(grid / 2.0);
+    if small {
+        origin.x = origin.x.round();
+        origin.y = origin.y.round();
+    }
+    let radius = if small { 0.0 } else { block * 0.28 };
+    let head = phase.map(snake_head);
+    for (k, &cell) in SNAKE.iter().enumerate() {
+        let (row, col) = (cell / 3, cell % 3);
+        let c = origin + Vec2::new(col as f32 * (block + gap) + block / 2.0, row as f32 * (block + gap) + block / 2.0);
+        let (alpha, size) = match head {
+            None => (BLOCK_REST, block),
+            Some(h) => {
+                let glow = if small { snake_swell(h, k) } else { snake_glow(h, k) };
+                (BLOCK_IDLE + (1.0 - BLOCK_IDLE) * glow, block * (1.0 + 0.15 * snake_swell(h, k)))
             }
-        }
+        };
+        p.rect_filled(Rect::from_center_size(c, Vec2::splat(size)), radius, color.gamma_multiply(alpha));
     }
 }
 
@@ -391,27 +403,83 @@ mod tests {
     }
 
     #[test]
-    fn the_pipeline_highlight_travels_the_steps_and_back() {
+    fn the_pipeline_snake_visits_the_cells_in_order() {
+        assert_eq!(SNAKE, [0, 1, 2, 5, 4, 3, 6, 7, 8]);
+        for k in 0..9 {
+            let head = snake_head(k as f32 / 9.0);
+            assert!((head - k as f32).abs() < 1e-4);
+            assert!((snake_glow(head, k) - 1.0).abs() < 1e-5);
+            assert_eq!(snake_swell(head, k), 1.0);
+            for j in (0..9).filter(|&j| j != k) {
+                assert_eq!(snake_swell(head, j), 0.0, "step {j} with the head on {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn phase_zero_lights_the_first_cell() {
+        assert_eq!(snake_head(0.0), 0.0);
+        assert_eq!(snake_glow(0.0, 0), 1.0);
+        for k in 1..=5 {
+            assert_eq!(snake_glow(0.0, k), 0.0, "step {k} is ahead of the head");
+        }
+    }
+
+    #[test]
+    fn the_pipeline_phase_wraps() {
         assert_eq!(pipeline_phase(0.0), 0.0);
         assert!((pipeline_phase(PIPELINE_CYCLE * 2.5) - 0.5).abs() < 1e-5);
         assert!((0.0..1.0).contains(&pipeline_phase(-0.3)));
-        // On the first dot at the start, the last at the midpoint, the first again at the end.
-        assert_eq!(steps_highlight(0.0), 0.0);
-        assert_eq!(steps_highlight(0.5), 2.0);
-        assert_eq!(steps_highlight(1.0), 0.0);
-        // So the loop is seamless: one cycle ends where the next begins.
-        assert_eq!(steps_highlight(0.0), steps_highlight(1.0));
-        assert!((steps_highlight(0.25) - 1.0).abs() < 1e-5);
-        assert!((steps_highlight(0.75) - 1.0).abs() < 1e-5);
-        // Forward over the first half, back over the second.
-        let at = |i: usize| steps_highlight(i as f32 / 32.0);
-        assert!((0..16).all(|i| at(i + 1) >= at(i)));
-        assert!((16..32).all(|i| at(i + 1) <= at(i)));
-        assert!(at(4) > at(0) && at(28) < at(20));
-        // Each dot in turn is the lit one.
-        for i in 0..3 {
-            assert_eq!(steps_glow(i as f32, i), 1.0);
-            assert_eq!(steps_glow(i as f32, (i + 1) % 3), 0.0);
+        assert_eq!(snake_head(1.0), snake_head(0.0));
+        // The head eases into the first cell as the cycle closes.
+        assert!(snake_glow(8.999, 0) > 0.99);
+        // And the trail of the last cells carries over.
+        let g = snake_glow(0.5, 8);
+        assert!(g > 0.0 && g < 1.0, "{g}");
+    }
+
+    #[test]
+    fn the_trail_fades_monotonically() {
+        let g = |k| snake_glow(8.0, k);
+        assert!(g(8) > g(7) && g(7) > g(6) && g(6) > g(5));
+        assert_eq!(g(5), 0.0);
+        let mut prev = f32::MAX;
+        for i in 0..64 {
+            let now = snake_glow(4.0 + i as f32 / 64.0, 4);
+            assert!(now <= prev, "step 4 brightened at sample {i}");
+            prev = now;
+        }
+    }
+
+    #[test]
+    fn the_pipeline_tile_draws_nine_blocks() {
+        let ctx = egui::Context::default();
+        crate::render::fonts::install(&ctx, &crate::config::Config::default());
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        for size in [16.0, 48.0] {
+            let r = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(size));
+            for phase in [None, Some(3.0 / 9.0)] {
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    let p = ctx.layer_painter(egui::LayerId::background());
+                    app_tile(&p, r, PIPELINE_PROCESS, None, phase);
+                });
+                let mut rects = Vec::new();
+                for s in &out.shapes {
+                    collect_rects(&s.shape, &mut rects);
+                }
+                let blocks: Vec<Rect> = rects.into_iter().map(|(rect, _)| rect).filter(|rect| rect.width() < r.width() / 2.0).collect();
+                let what = format!("size {size}, phase {phase:?}");
+                assert_eq!(blocks.len(), 9, "{what}");
+                for (i, a) in blocks.iter().enumerate() {
+                    assert!(r.contains_rect(*a), "{what}: {a:?} outside {r:?}");
+                    for b in &blocks[i + 1..] {
+                        assert!(!a.shrink(0.01).intersects(b.shrink(0.01)), "{what}: {a:?} overlaps {b:?}");
+                    }
+                }
+                let base = blocks.iter().map(|b| b.width()).fold(f32::MAX, f32::min);
+                let larger = blocks.iter().filter(|b| b.width() > base + 0.01).count();
+                assert_eq!(larger, usize::from(phase.is_some()), "{what}");
+            }
         }
     }
 }
