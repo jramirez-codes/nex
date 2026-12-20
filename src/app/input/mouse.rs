@@ -652,32 +652,34 @@ mod tests {
         }
     }
 
-    /// Once a frame was drawn, hit-testing reads the drawn offset and doesn't wait for the
-    /// terminal lock (a reader thread or the PTY may hold it for long).
+    /// Output arriving while the view is scrolled back moves the live offset (the view stays
+    /// still) before the next draw: hit-testing must use the live offset, not the drawn one.
     #[test]
-    fn point_at_needs_no_lock_once_drawn() {
+    fn point_at_follows_output_that_arrives_while_scrolled_back() {
+        use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
         let mut h = crate::app::tests::TestApp::new(crate::config::Config::default(), crate::app::tests::DESKTOP);
         h.frames(5);
         let (id, rect) = *h.app.frame.term_rects.first().expect("no terminal shown");
+        let lines = |from: usize, to: usize| (from..to).map(|n| format!("line {n}\r\n")).collect::<String>();
+        {
+            let t = h.app.panes.terminal(id).unwrap();
+            let mut parser: Processor<StdSyncHandler> = Processor::new();
+            parser.advance(&mut *t.term.lock(), lines(0, 400).as_bytes());
+        }
+        h.app.panes.terminal_mut(id).unwrap().scroll(5);
+        h.frames(3);
         let m = h.app.pane_metrics(id);
         let t = h.app.panes.terminal(id).unwrap();
-        assert!(t.drawn_display_offset().is_some(), "no frame drawn");
-        let term = t.term.clone();
-        // `Terminal` isn't `Sync`, so the lock is held on another thread (for a while, then it
-        // lets go by itself) and `point_at` runs here; a hit-test that waited would take as
-        // long as the hold.
-        let hold = Duration::from_millis(1500);
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            let _guard = term.lock();
-            held_tx.send(()).unwrap();
-            std::thread::sleep(hold);
-        });
-        held_rx.recv().unwrap();
-        let start = Instant::now();
-        let _ = render::point_at(rect.center(), rect, m, t);
-        let took = start.elapsed();
-        holder.join().unwrap();
-        assert!(took < Duration::from_secs(1), "point_at waited {took:?} for the terminal lock");
+        let drawn = t.drawn_display_offset().expect("no frame drawn");
+        assert!(drawn > 0, "not scrolled back");
+        // Output as the PTY thread delivers it, with no frame drawn after.
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+        parser.advance(&mut *t.term.lock(), lines(400, 410).as_bytes());
+        let live = t.term.lock().grid().display_offset();
+        assert_ne!(live, drawn, "the output didn't move the offset");
+        assert_eq!(t.drawn_display_offset(), Some(drawn));
+        let pos = rect.min + Vec2::new(m.width * 2.5, m.height * 3.5);
+        let (point, ..) = render::point_at(pos, rect, m, t);
+        assert_eq!(point.line.0, 3 - live as i32);
     }
 }
