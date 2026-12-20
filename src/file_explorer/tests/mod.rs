@@ -155,12 +155,14 @@ fn stale_listing_is_reread_in_the_background() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A listing not read for a while is re-read the same way.
+/// A listing not read for a while (and not watched) is re-read the same way.
 #[test]
 fn old_listing_is_reread_in_the_background() {
     let dir = fixture("old");
     let mut b = FileExplorer::new(dir.clone());
     std::fs::write(dir.join("Banana.md"), "b").unwrap();
+    // Not watched (as on an ssh host or another OS): only the timer says it is stale.
+    b.watch = None;
     b.last_refresh = Instant::now() - b.backend.machine().refresh_interval();
     b.refresh_if_stale();
     assert!(b.listing.running(), "nothing is being read");
@@ -243,5 +245,221 @@ fn local_explorers_share_an_origin() {
     let (a, b) = (FileExplorer::new(dir.clone()), FileExplorer::new(dir.join("beta")));
     assert_eq!(a.origin(), b.origin());
     assert!(!a.origin().is_remote());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opening a folder doesn't wait for a read that is slow: the folder shows empty (and says
+/// so once it has been a moment), and the listing comes in later with what to select.
+#[test]
+fn opening_a_big_folder_returns_before_its_listing() {
+    let dir = fixture("big-open");
+    let mut b = FileExplorer::new(dir.join("beta"));
+    b.sync_budget = Duration::ZERO;
+    b.up();
+    assert!(b.listing.running());
+    assert!(b.entries.is_empty());
+    assert!(b.loading());
+    assert!(b.loading_text_in().is_some());
+    settle(&mut b);
+    assert_eq!(b.dir, dir);
+    assert_eq!(names(&b), ["Alpha", "beta", "Apple.md", "zeta.txt"]);
+    // The folder we came from is selected, though the listing came in late.
+    assert_eq!(b.entries[b.selected].name, "beta");
+    assert!(!b.loading());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A small folder is listed within the wait, as if it had been read right away.
+#[test]
+fn small_folders_list_within_the_budget() {
+    let dir = fixture("small-open");
+    let mut b = FileExplorer::new(dir.clone());
+    b.navigate(dir.join("beta"));
+    assert!(!b.listing.running());
+    assert!(!b.loading());
+    b.up();
+    assert!(!b.listing.running());
+    assert_eq!(names(&b), ["Alpha", "beta", "Apple.md", "zeta.txt"]);
+    assert_eq!(b.entries[b.selected].name, "beta");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A re-read that comes in late keeps the item selected (by name), the scroll position and
+/// the rename in progress, though the order shifted under them.
+#[test]
+fn late_listing_keeps_selection_scroll_and_rename() {
+    let dir = fixture("late");
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    b.selected = 3;
+    b.start_rename();
+    b.scroll.set(17.0);
+    std::fs::create_dir(dir.join("Aardvark")).unwrap();
+
+    files_changed();
+    b.refresh_if_stale();
+    assert!(b.listing.running());
+    settle(&mut b);
+    assert_eq!(names(&b), ["Aardvark", "Alpha", "beta", "Apple.md", "zeta.txt"]);
+    assert_eq!(b.entries[b.selected].name, "zeta.txt");
+    assert_eq!(b.rename.as_ref().map(|r| r.path.clone()), Some(dir.join("zeta.txt")));
+    assert_eq!(b.scroll.pos, 17.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opening one folder and then another at once: only the second one's listing is shown.
+#[test]
+fn superseded_listing_is_dropped() {
+    let dir = fixture("superseded");
+    std::fs::write(dir.join("beta/in-beta.txt"), "x").unwrap();
+    std::fs::write(dir.join("Alpha/in-alpha.txt"), "x").unwrap();
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    b.navigate(dir.join("beta"));
+    b.navigate(dir.join("Alpha"));
+    settle(&mut b);
+    std::thread::sleep(Duration::from_millis(50));
+    b.poll_listing();
+    assert_eq!(b.dir, dir.join("Alpha"));
+    assert_eq!(names(&b), ["in-alpha.txt"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A new item and a renamed one are selected (and a new one named) once the listing is in,
+/// however late it comes.
+#[test]
+fn rename_and_create_select_after_a_late_listing() {
+    let dir = fixture("late-create");
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    b.create_item(true);
+    settle(&mut b);
+    let made = b.rename.as_ref().map(|r| r.path.clone()).expect("the new folder isn't being named");
+    assert_eq!(b.entries[b.selected].path, made);
+    assert!(made.is_dir());
+
+    b.rename.as_mut().unwrap().field.text = "Zulu".into();
+    b.commit_rename();
+    settle(&mut b);
+    assert_eq!(b.entries[b.selected].name, "Zulu");
+    assert!(b.rename.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A folder with a live watch isn't re-read on the timer: the watch says when it changes.
+#[cfg(target_os = "linux")]
+#[test]
+fn watched_folder_is_not_polled() {
+    let dir = fixture("watched");
+    let mut b = FileExplorer::new(dir.clone());
+    if !b.watched() {
+        // The user's inotify instances are used up (other programs): nothing to check.
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    b.last_refresh = Instant::now() - b.backend.machine().refresh_interval() * 2;
+    assert!(!b.due_by_timer(), "a watched folder is due on the timer");
+    // Other tests call `files_changed` (every explorer of the process re-reads then): when one
+    // does in between, a re-read says nothing about the timer, so look again.
+    let mut quiet = false;
+    for _ in 0..10 {
+        b.last_refresh = Instant::now() - b.backend.machine().refresh_interval() * 2;
+        b.seen_generation = generation(&b.dir);
+        b.refresh_if_stale();
+        quiet = !b.listing.running();
+        if quiet {
+            break;
+        }
+        settle(&mut b);
+    }
+    assert!(quiet, "a watched folder was re-read on the timer");
+
+    b.watch = None;
+    b.last_refresh = Instant::now() - b.backend.machine().refresh_interval() * 2;
+    assert!(b.due_by_timer());
+    b.refresh_if_stale();
+    assert!(b.listing.running(), "an unwatched folder wasn't re-read on the timer");
+    settle(&mut b);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file operation makes only the explorers showing its folders re-read; `files_changed`
+/// (nobody knows where) makes them all.
+#[test]
+fn operations_reread_only_their_folders() {
+    let dir = fixture("per-folder");
+    let (mut a, mut b) = (FileExplorer::new(dir.join("beta")), FileExplorer::new(dir.join("Alpha")));
+    // Other tests call `files_changed` (every explorer re-reads then): when one does in
+    // between, look again.
+    let mut only_a = false;
+    for _ in 0..10 {
+        a.seen_generation = generation(&a.dir);
+        b.seen_generation = generation(&b.dir);
+        files_changed_in(&[dir.join("beta")]);
+        a.refresh_if_stale();
+        b.refresh_if_stale();
+        assert!(a.listing.running(), "the changed folder wasn't re-read");
+        only_a = !b.listing.running();
+        settle(&mut a);
+        settle(&mut b);
+        if only_a {
+            break;
+        }
+    }
+    assert!(only_a, "another folder was re-read");
+
+    files_changed();
+    a.refresh_if_stale();
+    b.refresh_if_stale();
+    assert!(a.listing.running() && b.listing.running());
+    settle(&mut a);
+    settle(&mut b);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// "Loading…" waits for `LOADING_DELAY`, and the pane asks to be painted when it is due.
+#[test]
+fn quiet_loading_text_until_due() {
+    let dir = fixture("quiet");
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    b.navigate(dir.join("beta"));
+    assert!(b.loading());
+    assert!(b.loading_text_in().is_some_and(|d| d <= LOADING_DELAY));
+    b.awaiting = Some(Instant::now() - Duration::from_millis(200));
+    assert!(b.loading());
+    assert_eq!(b.loading_text_in(), None);
+    settle(&mut b);
+    assert!(!b.loading());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Measures opening a big folder: `cargo test --release --locked -p nex --lib -- --ignored measure_listing --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_listing_a_big_folder() {
+    let dir = fixture("measure");
+    let big = dir.join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    for i in 0..20_000 {
+        std::fs::write(big.join(format!("file-{i:05}.txt")), "x").unwrap();
+    }
+    let best = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            let n = fs::ops::read_entries(&big, false).unwrap().len();
+            assert_eq!(n, 20_000);
+            t.elapsed()
+        })
+        .min()
+        .unwrap();
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = SYNC_LISTING;
+    let t = Instant::now();
+    b.navigate(big);
+    let held = t.elapsed();
+    settle(&mut b);
+    println!("read_entries of 20000 files, best of 5: {best:?}");
+    println!("navigate held the caller for: {held:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }

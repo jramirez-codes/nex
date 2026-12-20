@@ -22,11 +22,15 @@
 //! Files can't be copied between the host and this machine, or opened with a local app; a file
 //! there can be downloaded to this device's Downloads folder (`fs/download.rs`).
 //!
-//! Folders are read off the UI thread wherever nobody is waiting for the answer: a folder on
-//! an ssh host always, and one on this machine when it is re-read because time passed or
-//! files changed (`refresh_if_stale`, which the app calls for the explorers on screen only).
-//! The listing shown, its selection and its scroll position stay as they are until the new
-//! one arrives. Opening a folder here reads it right away.
+//! Folders are read off the UI thread, on this machine too (a `Job`, `listing`). Opening a
+//! folder waits for the read for a moment (`SYNC_LISTING`), so a small folder shows at once; a
+//! big one shows "Loading…" (after `LOADING_DELAY`) and its listing comes in when it is read,
+//! with what to select then (`After`) applied to it. A folder re-read because time passed or
+//! files changed (`refresh_if_stale`, which the app calls for the explorers on screen only)
+//! keeps showing the listing, its selection and its scroll position until the new one
+//! arrives. A folder on this machine with a live watch isn't re-read on a timer: the watch
+//! says when it changes (through `files_changed`), and file operations name the folders they
+//! changed (`files_changed_in`).
 
 pub mod fs;
 mod input;
@@ -36,9 +40,8 @@ mod view;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, Pos2, Rect};
 
@@ -55,19 +58,28 @@ use fs::backend::FsBackend;
 use fs::error::FsError;
 use fs::ops::human_size;
 use fs::remote::Listing;
-use fs::transfer::{Done, FS_GENERATION, Transfer};
+use fs::transfer::{Done, Transfer, generation};
 use input::Press;
 use input::edit::{Find, OpenWith, Rename};
 use input::line_edit::LineEdit;
 use view::items::Layout;
 use view::properties::Properties;
 
+#[allow(unused_imports, reason = "for the app's callers that know which folders changed")]
+pub use fs::transfer::files_changed_in;
 pub use fs::transfer::{Op, files_changed};
 pub use input::{ExplorerDrag, release_pos};
 pub use view::items::{drag_image, paint_drag_ghost};
 
 /// How many folders Back remembers.
 const HISTORY: usize = 100;
+
+/// How long opening a folder may wait for its listing on the UI thread before it shows it
+/// once it's in: small folders show at once.
+const SYNC_LISTING: Duration = Duration::from_millis(30);
+
+/// A folder still being read says so only after this long, so a quick read doesn't flash "Loading…".
+pub(in crate::file_explorer) const LOADING_DELAY: Duration = Duration::from_millis(150);
 
 /// Something an explorer asks the app to do (the app owns the other panes).
 #[derive(Clone, Debug, PartialEq)]
@@ -84,8 +96,6 @@ pub enum Request {
 struct HostState {
     /// The home folder there, once a listing has said.
     home: Option<PathBuf>,
-    /// What to select once the next listing arrives.
-    after: Option<After>,
     /// A login failure was reported to the app (once until a listing works again).
     login: LoginLatch,
 }
@@ -187,9 +197,19 @@ pub struct FileExplorer {
     page_items: usize,
     layout: Option<Layout>,
     last_refresh: Instant,
+    /// `generation` of the folder at its last read: when it differs, something changed there.
     seen_generation: u64,
     /// The listing being read in the background.
     listing: Job<Result<Listing, FsError>>,
+    /// How long opening a folder on this machine waits for its listing before it carries on
+    /// without (see `SYNC_LISTING`). Tests that check the background path set it to zero; the
+    /// others get a long one, so they stay deterministic (the wait ends as soon as the listing
+    /// lands, so it costs nothing).
+    sync_budget: Duration,
+    /// The folder shown has no listing yet: when it began to be read.
+    awaiting: Option<Instant>,
+    /// What to select once the listing on its way arrives.
+    after: Option<After>,
     /// The context to repaint when a background listing is in: the one this was last
     /// painted in (an explorer on an ssh host has it from the start).
     repaint: Arc<OnceLock<egui::Context>>,
@@ -258,6 +278,7 @@ impl FileExplorer {
         if let Some(ctx) = ctx {
             let _ = repaint.set(ctx.clone());
         }
+        let seen_generation = generation(&dir);
         let mut b = Self {
             dir,
             entries: Vec::new(),
@@ -277,8 +298,11 @@ impl FileExplorer {
             page_items: 10,
             layout: None,
             last_refresh: Instant::now(),
-            seen_generation: FS_GENERATION.load(Ordering::Relaxed),
+            seen_generation,
             listing: Job::new(),
+            sync_budget: if cfg!(test) { Duration::from_secs(5) } else { SYNC_LISTING },
+            awaiting: Some(Instant::now()),
+            after: None,
             repaint,
             watch: None,
             press: None,
@@ -356,26 +380,51 @@ impl FileExplorer {
         self.repaint.get().filter(|_| self.backend.machine().is_remote()).cloned().unwrap_or_default()
     }
 
-    /// The folder is still being read (on an ssh host; one on this machine keeps showing
-    /// what it has while it is re-read).
+    /// The folder is still being read. On this machine only while a folder just opened has
+    /// no listing yet: a re-read keeps showing what it has.
     pub fn loading(&self) -> bool {
-        self.backend.machine().is_remote() && self.listing.running()
+        self.listing.running() && (self.backend.machine().is_remote() || self.awaiting.is_some())
     }
 
-    /// Re-read the directory, keeping the same entry selected if it still exists. A folder on
-    /// this machine is read right away (someone opened it and is waiting); one on an ssh
-    /// host in the background.
+    /// As if the interval had passed since the last read and nothing had changed since (app tests).
+    #[cfg(test)]
+    pub fn age_last_read(&mut self) {
+        self.last_refresh = Instant::now() - self.backend.machine().refresh_interval();
+        self.seen_generation = generation(&self.dir);
+    }
+
+    /// How long until "Loading…" is due, while a folder on this machine is being read and
+    /// hasn't been for [`LOADING_DELAY`] yet (`None` once it is, or when nothing is loading).
+    pub(in crate::file_explorer) fn loading_text_in(&self) -> Option<Duration> {
+        if self.backend.machine().is_remote() || !self.loading() {
+            return None;
+        }
+        LOADING_DELAY.checked_sub(self.awaiting?.elapsed())
+    }
+
+    /// Re-read the directory, keeping the same entry selected if it still exists. The read
+    /// is on another thread; a folder on this machine is waited for up to `sync_budget`
+    /// (someone opened it and is waiting), so a small one is listed when this returns, and a
+    /// big one comes in later (see [`poll_listing`](Self::poll_listing)). One on an ssh host
+    /// is never waited for.
     pub fn refresh(&mut self) {
         self.last_refresh = Instant::now();
-        if self.backend.machine().is_remote() {
-            self.start_listing();
+        let local = !self.backend.machine().is_remote();
+        if local {
+            self.watch_dir();
+        }
+        self.start_listing();
+        if !local {
             return;
         }
-        self.watch_dir();
-        // A background read on its way is older than this one: forget it.
-        self.listing.cancel();
-        let entries = self.backend.list(&self.dir, self.show_hidden).map(|l| l.entries).map_err(|e| e.to_string());
-        self.set_entries(entries);
+        let start = Instant::now();
+        while start.elapsed() < self.sync_budget {
+            self.poll_listing();
+            if !self.listing.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
     }
 
     /// Re-read the directory without holding up the UI thread, on this machine too: the
@@ -398,6 +447,7 @@ impl FileExplorer {
     /// Read the folder on another thread; [`poll_listing`](Self::poll_listing) takes the
     /// answer. A listing already on its way is forgotten.
     fn start_listing(&mut self) {
+        self.seen_generation = generation(&self.dir);
         let (dir, show_hidden) = (self.dir.clone(), self.show_hidden);
         let backend = self.backend.clone();
         self.listing.start("nex-listing", self.repaint.clone(), move || backend.list(&dir, show_hidden));
@@ -406,7 +456,8 @@ impl FileExplorer {
     /// Show a listing read in the background once it's there.
     pub(in crate::file_explorer) fn poll_listing(&mut self) {
         let Some(listing) = self.listing.poll() else { return };
-        let after = self.host.after.take();
+        self.awaiting = None;
+        let after = self.after.take();
         let entries = match listing {
             Ok(l) => {
                 if l.home.is_some() {
@@ -438,9 +489,7 @@ impl FileExplorer {
 
     /// What to do once the listing on its way (or the next one) arrives.
     pub(in crate::file_explorer) fn after_listing(&mut self, after: After) {
-        if self.backend.machine().is_remote() {
-            self.host.after = Some(after);
-        }
+        self.after = Some(after);
     }
 
     /// Show `entries` (or why the folder couldn't be read), keeping the same entry selected
@@ -465,16 +514,24 @@ impl FileExplorer {
         self.marked.retain(|p| entries.iter().any(|e| &e.path == p));
     }
 
+    /// The folder shown is watched, so it says itself when it changes.
+    pub fn watched(&self) -> bool {
+        !self.backend.machine().is_remote() && self.watch.as_ref().is_some_and(|(d, _)| *d == self.dir)
+    }
+
+    /// The folder is due for a re-read because time passed, whatever else changed. A live
+    /// watch says when the folder changes (through `files_changed`), so the timer is only for
+    /// folders that can't be watched (ssh hosts, other OSes, out of inotify watches).
+    pub fn due_by_timer(&self) -> bool {
+        // A slow host or disk: one read at a time, unless files changed meanwhile.
+        !self.watched() && self.last_refresh.elapsed() >= self.backend.machine().refresh_interval() && !self.listing.running()
+    }
+
     /// Refresh, in the background, if the listing hasn't been read for a while or a file
     /// operation finished. Also takes a listing that has arrived.
     pub fn refresh_if_stale(&mut self) {
         self.poll_listing();
-        let generation = FS_GENERATION.load(Ordering::Relaxed);
-        let interval = self.backend.machine().refresh_interval();
-        // A slow host or disk: one read at a time, unless files changed meanwhile.
-        let due = self.last_refresh.elapsed() >= interval && !self.listing.running();
-        if generation != self.seen_generation || due {
-            self.seen_generation = generation;
+        if generation(&self.dir) != self.seen_generation || self.due_by_timer() {
             self.refresh_in_background();
         }
     }
@@ -502,13 +559,13 @@ impl FileExplorer {
         self.location = None;
         self.rename = None;
         self.find = None;
+        self.awaiting = Some(Instant::now());
+        // Whatever the folder left is still being read is no longer wanted.
+        self.listing.cancel();
+        // Applied when the listing lands, within the wait or later.
+        self.after_listing(After::Towards(from));
         self.refresh();
         self.reveal = true;
-        if self.backend.machine().is_remote() {
-            self.after_listing(After::Towards(from));
-        } else {
-            self.select_towards(&from);
-        }
     }
 
     /// When `from` is inside the folder now shown, select the item that leads back to it
@@ -531,7 +588,7 @@ impl FileExplorer {
             self.show_hidden = true;
             self.refresh();
         }
-        if self.loading() {
+        if self.listing.running() {
             self.after_listing(After::Select(item.to_path_buf()));
         } else {
             self.select_path(item);

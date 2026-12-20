@@ -210,8 +210,13 @@ impl FileExplorer {
         if let Some(err) = &self.error {
             painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, err, message, ERROR);
         } else if len == 0 {
-            let text = if self.loading() { "Loading…" } else { "Empty folder" };
-            painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, text, message, c.text_dim);
+            if let Some(wait) = self.loading_text_in() {
+                // A quick read shouldn't flash "Loading…": say nothing until it is due.
+                f.ui.ctx().request_repaint_after(wait);
+            } else {
+                let text = if self.loading() { "Loading…" } else { "Empty folder" };
+                painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, text, message, c.text_dim);
+            }
         }
 
         let clip_p = painter.with_clip_rect(list);
