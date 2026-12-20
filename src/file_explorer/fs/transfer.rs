@@ -1,10 +1,12 @@
 //! The file clipboard (copy / cut / paste between explorer panes) and copy / move / delete
 //! jobs running on background threads, with the progress they report.
 //!
-//! What changed on disk is told per folder: a job (or a rename, or a new item) bumps the
-//! generation of the folders it changed ([`files_changed_in`]), and an explorer re-reads when
-//! the generation of its folder differs from the one it saw at its last read ([`generation`]).
-//! [`files_changed`] bumps every folder at once, for changes nobody can place.
+//! What changed on disk is told per folder: a job (or a rename, or a new item) says what it
+//! changed ([`Touched`]): the folders whose contents changed ([`files_changed_in`]), and the
+//! items that moved or went away, which changes them and everything inside them
+//! ([`items_changed`]). An explorer re-reads when the [`generation`] of its folder differs from
+//! the one it saw at its last read. [`files_changed`] bumps every folder at once, for changes
+//! nobody can place.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,9 +58,22 @@ pub(in crate::file_explorer) fn set_clipboard(clip: Option<Clip>) {
 /// Bumped by [`files_changed`]: something changed and nobody said where, so every explorer re-reads.
 static ALL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Bumped per folder by the file operations that change it, so only the explorers showing it re-read.
-/// Keyed by path alone: the same path on two machines costs at most one extra re-read.
+/// Bumped per folder by the file operations that change its contents, so only the explorers
+/// showing it re-read. Keyed by path alone: the same path on two machines costs at most one
+/// extra re-read.
 static FOLDER_GENERATIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// Bumped per item that moved away or was deleted: the explorers showing it, or any folder
+/// inside it, re-read (and find it gone).
+static SUBTREE_GENERATIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+fn bump(map: &Mutex<BTreeMap<PathBuf, u64>>, paths: &[PathBuf]) {
+    if let Ok(mut generations) = map.lock() {
+        for path in paths {
+            *generations.entry(path.clone()).or_insert(0) += 1;
+        }
+    }
+}
 
 /// Files changed and nobody said where (another window moved them away, a folder's watch
 /// fired): every explorer re-reads its listing on its next frame.
@@ -69,17 +84,65 @@ pub fn files_changed() {
 /// The folders in `dirs` changed (a copy landed, an item was renamed or deleted there): the
 /// explorers showing them re-read on their next frame.
 pub fn files_changed_in(dirs: &[PathBuf]) {
-    if let Ok(mut generations) = FOLDER_GENERATIONS.lock() {
-        for dir in dirs {
-            *generations.entry(dir.clone()).or_insert(0) += 1;
-        }
-    }
+    bump(&FOLDER_GENERATIONS, dirs);
 }
 
-/// What changes whenever `dir` may have: compared with the value seen at its last read.
+/// The items at `paths` moved away or were deleted: the explorers showing one of them, or a
+/// folder inside one, re-read on their next frame.
+pub fn items_changed(paths: &[PathBuf]) {
+    bump(&SUBTREE_GENERATIONS, paths);
+}
+
+/// What changes whenever `dir` may have: compared with the value seen at its last read. Every
+/// counter only grows, so the sum changes whenever one of them does.
 pub(in crate::file_explorer) fn generation(dir: &Path) -> u64 {
     let own = FOLDER_GENERATIONS.lock().ok().and_then(|g| g.get(dir).copied()).unwrap_or(0);
-    ALL_GENERATION.load(Ordering::Relaxed) + own
+    let above = SUBTREE_GENERATIONS.lock().map(|g| if g.is_empty() { 0 } else { dir.ancestors().filter_map(|a| g.get(a)).sum() }).unwrap_or(0);
+    ALL_GENERATION.load(Ordering::Relaxed) + own + above
+}
+
+/// What a file operation changes, told to the explorers once it is done.
+#[derive(Debug, Default)]
+pub(in crate::file_explorer) struct Touched {
+    /// Folders whose contents changed.
+    folders: Vec<PathBuf>,
+    /// Items that moved away or went away, with everything inside them.
+    items: Vec<PathBuf>,
+}
+
+impl Touched {
+    /// Something landed in, or was made in, `dir`.
+    pub(in crate::file_explorer) fn folder(dir: PathBuf) -> Touched {
+        Touched { folders: vec![dir], items: Vec::new() }
+    }
+
+    /// `paths` moved away or were deleted: their folders changed, and so did they.
+    pub(in crate::file_explorer) fn gone(paths: &[PathBuf]) -> Touched {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for parent in paths.iter().filter_map(|p| p.parent()) {
+            if !folders.iter().any(|f| f == parent) {
+                folders.push(parent.to_path_buf());
+            }
+        }
+        Touched { folders, items: paths.to_vec() }
+    }
+
+    /// Both at once.
+    pub(in crate::file_explorer) fn and(mut self, other: Touched) -> Touched {
+        for f in other.folders {
+            if !self.folders.contains(&f) {
+                self.folders.push(f);
+            }
+        }
+        self.items.extend(other.items);
+        self
+    }
+
+    /// Tell the explorers.
+    pub(in crate::file_explorer) fn announce(&self) {
+        files_changed_in(&self.folders);
+        items_changed(&self.items);
+    }
 }
 
 /// How far a job has got, written by its thread and read by the action bar. Copies and
@@ -228,15 +291,9 @@ impl FileExplorer {
         let label = format!("{verb} {}", count(paths.len()));
         let backend = self.backend.clone();
         let shown = self.shown_path(&dest);
-        let mut folders = vec![dest.clone()];
-        if op == Op::Move {
-            for parent in paths.iter().filter_map(|p| p.parent()) {
-                if !folders.iter().any(|f| f == parent) {
-                    folders.push(parent.to_path_buf());
-                }
-            }
-        }
-        self.spawn_job(ctx, label, backend.progress_in_bytes(), folders, move |progress| {
+        let touched = Touched::folder(dest.clone());
+        let touched = if op == Op::Move { touched.and(Touched::gone(&paths)) } else { touched };
+        self.spawn_job(ctx, label, backend.progress_in_bytes(), touched, move |progress| {
             let total = paths.len();
             backend.run_op(op, &paths, &dest, progress).map_err(|e| e.to_string()).map(|n| {
                 if progress.cancelled() {
@@ -251,17 +308,17 @@ impl FileExplorer {
         });
     }
 
-    /// Run `work` on a new thread as a job the action bar follows. `folders` are the ones it
-    /// changes: the explorers showing them re-read when it is done.
+    /// Run `work` on a new thread as a job the action bar follows. `touched` is what it
+    /// changes: the explorers showing that re-read when it is done.
     pub(in crate::file_explorer) fn spawn_job(
         &mut self,
         ctx: &egui::Context,
         label: String,
         bytes: bool,
-        folders: Vec<PathBuf>,
+        touched: Touched,
         work: impl FnOnce(&Progress) -> Result<String, String> + Send + 'static,
     ) {
-        self.spawn_job_then(ctx, label, bytes, folders, move |p| work(p).map(|msg| (msg, None)));
+        self.spawn_job_then(ctx, label, bytes, touched, move |p| work(p).map(|msg| (msg, None)));
     }
 
     /// [`spawn_job`](Self::spawn_job) for work that also says what to select once the
@@ -271,7 +328,7 @@ impl FileExplorer {
         ctx: &egui::Context,
         label: String,
         bytes: bool,
-        folders: Vec<PathBuf>,
+        touched: Touched,
         work: impl FnOnce(&Progress) -> Result<Done, String> + Send + 'static,
     ) {
         let progress = Arc::new(Progress::default());
@@ -280,7 +337,7 @@ impl FileExplorer {
         let transfer = Transfer { progress, label, bytes, started: Instant::now() };
         self.jobs.push("nex-files", ctx.clone(), transfer, move || {
             let result = work(&p);
-            files_changed_in(&folders);
+            touched.announce();
             result
         });
     }
@@ -317,13 +374,8 @@ impl FileExplorer {
         self.clear_selection();
         let label = format!("Deleting {}", count(paths.len()));
         let backend = self.backend.clone();
-        let mut folders: Vec<PathBuf> = Vec::new();
-        for parent in paths.iter().filter_map(|p| p.parent()) {
-            if !folders.iter().any(|f| f == parent) {
-                folders.push(parent.to_path_buf());
-            }
-        }
-        self.spawn_job(ctx, label, false, folders, move |progress| {
+        let touched = Touched::gone(&paths);
+        self.spawn_job(ctx, label, false, touched, move |progress| {
             backend.delete_paths(&paths, progress).map_err(|e| e.to_string()).map(|n| {
                 if progress.cancelled() { format!("Cancelled — deleted {n} of {}", count(paths.len())) } else { format!("Deleted {}", count(n)) }
             })

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::platform::AppChoice;
 
 use crate::file_explorer::fs::ops::{complete_location, expand_home, expand_location, invalid_name};
-use crate::file_explorer::fs::transfer::{clipboard_owned, files_changed_in, set_clipboard};
+use crate::file_explorer::fs::transfer::{Touched, clipboard_owned, files_changed_in, set_clipboard};
 use crate::file_explorer::input::line_edit::LineEdit;
 use crate::file_explorer::{After, FileExplorer};
 use crate::jobs::Job;
@@ -42,11 +42,6 @@ impl OpenWith {
     pub(in crate::file_explorer) fn known(path: PathBuf, apps: Vec<AppChoice>) -> Self {
         Self { path, apps: Some(apps), job: Job::new() }
     }
-}
-
-/// The folder `path` is in.
-fn parent_of(path: &Path) -> PathBuf {
-    path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 /// The part of `name` a rename selects first: everything before the extension.
@@ -108,7 +103,8 @@ impl FileExplorer {
             }
             set_clipboard(Some(clip));
         }
-        files_changed_in(&[parent_of(&new)]);
+        // The old name is gone (and any listing of a folder at or inside it); its folder changed.
+        Touched::gone(&[path.to_path_buf()]).announce();
         self.after_listing(After::Select(new.clone()));
         self.refresh();
         Ok(new)
@@ -123,8 +119,8 @@ impl FileExplorer {
         let backend = self.backend.clone();
         let (path, new_name) = (path.to_path_buf(), new_name.to_string());
         let new = path.with_file_name(&new_name);
-        let folders = vec![parent_of(&path)];
-        self.spawn_job_then(&self.ctx_for_jobs(), format!("Renaming to “{new_name}”"), false, folders, move |_| {
+        let touched = Touched::gone(std::slice::from_ref(&path));
+        self.spawn_job_then(&self.ctx_for_jobs(), format!("Renaming to “{new_name}”"), false, touched, move |_| {
             let new = backend.rename_path(&path, &new_name).map_err(|e| e.to_string())?;
             Ok((format!("Renamed to “{new_name}”"), Some(After::Select(new))))
         });
@@ -145,7 +141,7 @@ impl FileExplorer {
             // On an ssh host, in the background; naming starts once the folder is read again.
             let (backend, dest) = (self.backend.clone(), self.dir.clone());
             let what = if folder { "folder" } else { "file" };
-            self.spawn_job_then(&self.ctx_for_jobs(), format!("Creating a {what}"), false, vec![dest.clone()], move |_| {
+            self.spawn_job_then(&self.ctx_for_jobs(), format!("Creating a {what}"), false, Touched::folder(dest.clone()), move |_| {
                 let path = backend.create_new(&dest, folder).map_err(|e| e.to_string())?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Ok((format!("Created “{name}”"), Some(After::Rename(path))))
@@ -154,12 +150,30 @@ impl FileExplorer {
         }
         match self.backend.create_new(&self.dir, folder) {
             Ok(path) => {
-                files_changed_in(&[self.dir.clone()]);
-                self.after_listing(After::Rename(path));
+                files_changed_in(std::slice::from_ref(&self.dir));
+                self.after_listing(After::Select(path.clone()));
                 self.refresh();
+                if self.entries.iter().any(|e| e.path == path) {
+                    self.select_and_name(&path);
+                } else {
+                    // A big folder still being read: the name field opens now anyway, so what
+                    // is typed next names the item rather than searching the listing.
+                    self.name_new(path);
+                }
             }
             Err(e) => self.set_status(e.to_string(), true),
         }
+    }
+
+    /// Start naming the new item at `path` before it is in the listing (it is selected once it
+    /// is), its whole name selected.
+    fn name_new(&mut self, path: PathBuf) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.rename = Some(Rename { path, field: LineEdit::new(name) });
+        self.location = None;
+        self.marked.clear();
+        self.selecting = false;
+        self.find = None;
     }
 
     /// Select a new item and start naming it.

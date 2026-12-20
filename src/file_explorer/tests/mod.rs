@@ -374,12 +374,86 @@ fn watched_folder_is_not_polled() {
     }
     assert!(quiet, "a watched folder was re-read on the timer");
 
+    // It is re-read on a slower timer, for what a watch misses (a file growing, a network
+    // mount, the folder made again under the same path, which also gets a live watch then).
+    b.last_refresh = Instant::now() - WATCHED_REFRESH;
+    assert!(b.due_by_timer(), "a watched folder is never re-read on the timer");
+    b.refresh_if_stale();
+    assert!(b.listing.running());
+    settle(&mut b);
+    assert!(b.watched());
+
     b.watch = None;
     b.last_refresh = Instant::now() - b.backend.machine().refresh_interval() * 2;
     assert!(b.due_by_timer());
     b.refresh_if_stale();
     assert!(b.listing.running(), "an unwatched folder wasn't re-read on the timer");
     settle(&mut b);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Moving, renaming or deleting a folder tells the explorers showing it, or a folder inside
+/// it (they find it gone), and those showing the folder it was in; not the others.
+#[test]
+fn gone_items_reach_explorers_inside_them() {
+    let dir = fixture("gone-items");
+    std::fs::create_dir_all(dir.join("beta/deep")).unwrap();
+    let (beta, deep, alpha) = (dir.join("beta"), dir.join("beta/deep"), dir.join("Alpha"));
+    let mut told = false;
+    for _ in 0..10 {
+        let before: Vec<u64> = [&dir, &beta, &deep, &alpha].iter().map(|d| generation(d)).collect();
+        crate::file_explorer::fs::transfer::Touched::gone(std::slice::from_ref(&beta)).announce();
+        let after: Vec<u64> = [&dir, &beta, &deep, &alpha].iter().map(|d| generation(d)).collect();
+        // Other tests call `files_changed` (every folder changes then): look again.
+        if after[3] != before[3] {
+            continue;
+        }
+        assert!(after[0] != before[0], "the folder it was in wasn't told");
+        assert!(after[1] != before[1], "the explorer showing it wasn't told");
+        assert!(after[2] != before[2], "an explorer showing a folder inside it wasn't told");
+        told = true;
+        break;
+    }
+    assert!(told, "an unrelated folder was told every time");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Up or Back into a folder whose listing comes in late still scrolls to the folder we came
+/// from: a paint while the folder was empty had nothing to scroll to and used up the request.
+#[test]
+fn late_listing_scrolls_to_where_we_came_from() {
+    let dir = fixture("late-reveal");
+    let mut b = FileExplorer::new(dir.join("beta"));
+    b.sync_budget = Duration::ZERO;
+    b.up();
+    assert!(b.entries.is_empty());
+    // What `update_scroll` does on a paint while the listing is empty.
+    b.reveal = false;
+    settle(&mut b);
+    assert_eq!(b.entries[b.selected].name, "beta");
+    assert!(b.reveal, "the folder we came from isn't scrolled into view");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A new item in a folder still being read is named at once: what is typed right after goes
+/// into its name, not to type-to-find, and it is selected once the listing is in.
+#[test]
+fn new_item_in_a_slow_folder_is_named_at_once() {
+    let dir = fixture("slow-create");
+    let mut b = FileExplorer::new(dir.clone());
+    b.sync_budget = Duration::ZERO;
+    b.create_item(false);
+    let made = b.rename.as_ref().map(|r| r.path.clone()).expect("the name field didn't open at once");
+    assert!(b.editing());
+    assert!(b.text("notes.txt"));
+    assert!(b.find.is_none());
+    settle(&mut b);
+    assert_eq!(b.entries[b.selected].path, made);
+    let r = b.rename.as_ref().expect("the name field closed when the listing came in");
+    assert_eq!(r.field.text, "notes.txt");
+    b.commit_rename();
+    settle(&mut b);
+    assert_eq!(b.entries[b.selected].name, "notes.txt");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -78,6 +78,12 @@ const HISTORY: usize = 100;
 /// once it's in: small folders show at once.
 const SYNC_LISTING: Duration = Duration::from_millis(30);
 
+/// How often a watched folder is re-read anyway. The watch doesn't see everything: a file
+/// growing (writes aren't watched, or a copy would wake the app thousands of times), changes on
+/// network and FUSE mounts, a folder deleted and made again (its watch dies with the old one;
+/// the re-read watches the new one).
+const WATCHED_REFRESH: Duration = Duration::from_secs(10);
+
 /// A folder still being read says so only after this long, so a quick read doesn't flash "Loading…".
 pub(in crate::file_explorer) const LOADING_DELAY: Duration = Duration::from_millis(150);
 
@@ -387,7 +393,7 @@ impl FileExplorer {
     }
 
     /// As if the interval had passed since the last read and nothing had changed since (app tests).
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn age_last_read(&mut self) {
         self.last_refresh = Instant::now() - self.backend.machine().refresh_interval();
         self.seen_generation = generation(&self.dir);
@@ -437,11 +443,11 @@ impl FileExplorer {
         self.start_listing();
     }
 
-    /// Watch the folder shown, if it isn't watched yet.
+    /// Watch the folder shown. Asked again at every read: the same folder keeps its watch (the
+    /// new one is made before the old one is let go, and they share it), and one deleted and
+    /// made again under the same path gets a live watch instead of its dead one.
     fn watch_dir(&mut self) {
-        if self.watch.as_ref().is_none_or(|(d, _)| *d != self.dir) {
-            self.watch = crate::platform::DirWatch::new(&self.dir).map(|w| (self.dir.clone(), w));
-        }
+        self.watch = crate::platform::DirWatch::new(&self.dir).map(|w| (self.dir.clone(), w));
     }
 
     /// Read the folder on another thread; [`poll_listing`](Self::poll_listing) takes the
@@ -479,11 +485,15 @@ impl FileExplorer {
             }
         };
         self.set_entries(entries);
-        match after {
-            Some(After::Towards(from)) => self.select_towards(&from),
-            Some(After::Select(path)) => self.select_path(&path),
-            Some(After::Rename(path)) => self.select_and_name(&path),
-            None => {}
+        if let Some(after) = after {
+            match after {
+                After::Towards(from) => self.select_towards(&from),
+                After::Select(path) => self.select_path(&path),
+                After::Rename(path) => self.select_and_name(&path),
+            }
+            // What was opened or picked comes into view: a paint while the folder was still
+            // empty had nothing to scroll to.
+            self.reveal = true;
         }
     }
 
@@ -520,11 +530,14 @@ impl FileExplorer {
     }
 
     /// The folder is due for a re-read because time passed, whatever else changed. A live
-    /// watch says when the folder changes (through `files_changed`), so the timer is only for
-    /// folders that can't be watched (ssh hosts, other OSes, out of inotify watches).
+    /// watch says when the folder changes (through `files_changed`), so a watched folder is
+    /// re-read on the timer only every [`WATCHED_REFRESH`], for what the watch misses; folders
+    /// that can't be watched (ssh hosts, other OSes, out of inotify watches) every
+    /// `refresh_interval`.
     pub fn due_by_timer(&self) -> bool {
+        let interval = if self.watched() { WATCHED_REFRESH } else { self.backend.machine().refresh_interval() };
         // A slow host or disk: one read at a time, unless files changed meanwhile.
-        !self.watched() && self.last_refresh.elapsed() >= self.backend.machine().refresh_interval() && !self.listing.running()
+        self.last_refresh.elapsed() >= interval && !self.listing.running()
     }
 
     /// Refresh, in the background, if the listing hasn't been read for a while or a file
