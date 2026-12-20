@@ -29,7 +29,6 @@ pub(in crate::app) struct Panes {
     by_id: HashMap<PaneId, Pane>,
     /// What Changes panes last followed (`App::follow_focus`): a hash of the tabs' focus and
     /// the focused panes' places, so a frame where none of it moved skips the work.
-    #[allow(dead_code, reason = "read by follow_focus once part 1 lands")]
     pub(in crate::app) followed: Option<u64>,
 }
 
