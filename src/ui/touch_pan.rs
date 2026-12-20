@@ -2,10 +2,8 @@
 //! swipe flings on after it lifts, slowing down. For panes that draw their own scrolling
 //! (Agents, Changes) and so get no touch scrolling from egui. A finger that starts sideways
 //! is left alone, since a sideways swipe on a pane switches tabs; a pinch, too. A fling that
-//! has slowed to a crawl, or that wasn't stepped lately (its pane wasn't drawn), doesn't eat the
+//! has slowed to a crawl, or that missed a pass (its pane wasn't drawn), doesn't eat the
 //! next tap: only a visibly moving fling does.
-
-use std::time::{Duration, Instant};
 
 use egui::{Pos2, Rect, Ui};
 
@@ -16,9 +14,6 @@ pub const SLOP: f32 = 10.0;
 
 /// Below this speed (points a second; half a point a frame at 60 Hz) a fling barely moves the content, so a press on it is a tap, not a press that stops it.
 pub const FLING_VISIBLE: f32 = 30.0;
-
-/// A fling not stepped for this long is stale: its pane wasn't drawn, so nobody saw it moving.
-const STALE: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Phase {
@@ -43,8 +38,9 @@ pub struct TouchPan {
     last_y: f32,
     /// Points a second, in scroll direction (positive moves the content up).
     velocity: f32,
-    /// When a fling last moved (set each time it is stepped); `None` when not flinging.
-    stepped_at: Option<Instant>,
+    /// The egui pass in which a fling started or last moved; `None` when not flinging. A pass
+    /// that goes by without a step means its pane wasn't drawn, so the fling is stale.
+    stepped_pass: Option<u64>,
 }
 
 impl TouchPan {
@@ -63,11 +59,12 @@ impl TouchPan {
                 i.stable_dt.min(0.1),
             )
         });
+        let pass = ui.ctx().cumulative_pass_nr();
         if pressed {
             // Any press stops a fling; a finger in the area may start a pan.
             self.phase = Phase::Idle;
             if let Some(o) = origin.filter(|&o| touching && area.contains(o)) {
-                *self = TouchPan { phase: Phase::Pending, origin: o, last_y: o.y, velocity: 0.0, stepped_at: None };
+                *self = TouchPan { phase: Phase::Pending, origin: o, last_y: o.y, velocity: 0.0, stepped_pass: None };
             }
         }
         if pinching && matches!(self.phase, Phase::Pending | Phase::Panning) {
@@ -76,7 +73,7 @@ impl TouchPan {
         match self.phase {
             Phase::Pending | Phase::Panning if !down => {
                 let fling = if self.phase == Phase::Panning { Fling::start(ui.ctx(), self.velocity) } else { None };
-                self.stepped_at = fling.map(|_| Instant::now());
+                self.stepped_pass = fling.map(|_| pass);
                 self.phase = fling.map_or(Phase::Idle, Phase::Flinging);
                 0.0
             }
@@ -101,19 +98,19 @@ impl TouchPan {
                 0.0
             }
             Phase::Flinging(mut fling) => {
-                if self.stepped_at.is_none_or(|t| t.elapsed() > STALE) {
-                    // Its pane wasn't drawn for a while: drop the old fling rather than carry on.
+                if self.stepped_pass.is_none_or(|p| pass > p + 1) {
+                    // A pass went by without a step (its pane wasn't drawn): drop the old fling rather than carry on.
                     self.phase = Phase::Idle;
-                    self.stepped_at = None;
+                    self.stepped_pass = None;
                     return 0.0;
                 }
                 let d = fling.step(ui.ctx(), dt);
                 if fling.done() {
                     self.phase = Phase::Idle;
-                    self.stepped_at = None;
+                    self.stepped_pass = None;
                 } else {
                     self.phase = Phase::Flinging(fling);
-                    self.stepped_at = Some(Instant::now());
+                    self.stepped_pass = Some(pass);
                 }
                 d
             }
@@ -137,16 +134,16 @@ impl TouchPan {
         }
     }
 
-    /// Whether it's visibly scrolling on after a finger lifted: a fling stepped in a recent frame at a visible speed. A press now stops it, and is no tap. A fling slowed below [`FLING_VISIBLE`], or one not stepped lately (its pane wasn't drawn), doesn't count: a press on it is a tap.
+    /// Whether it's visibly scrolling on after a finger lifted: a fling at a visible speed. A press now stops it, and is no tap. A fling slowed below [`FLING_VISIBLE`] doesn't count: a press on it is a tap. A fling whose pane wasn't drawn for a pass is dropped by [`TouchPan::delta`] the first pass the pane is drawn again; the one edge is a press landing on that very pass (a pane calls this before `delta`), which still counts as stopping the old fling. From the next pass on it's gone.
     pub fn flinging(&self) -> bool {
-        matches!(self.phase, Phase::Flinging(f) if f.speed() >= FLING_VISIBLE) && self.stepped_at.is_some_and(|t| t.elapsed() <= STALE)
+        matches!(self.phase, Phase::Flinging(f) if f.speed() >= FLING_VISIBLE) && self.stepped_pass.is_some()
     }
 
     /// Stop a fling (the content reached its end).
     pub fn stop(&mut self) {
         if matches!(self.phase, Phase::Flinging(_)) {
             self.phase = Phase::Idle;
-            self.stepped_at = None;
+            self.stepped_pass = None;
         }
     }
 }
@@ -172,12 +169,22 @@ mod tests {
             Sim { ctx: egui::Context::default(), pan: TouchPan::default(), t: 0.0, scrolled: 0.0 }
         }
         fn frame(&mut self, events: Vec<Event>) {
-            self.t += 0.016;
+            self.frame_after(0.016, events);
+        }
+        /// A frame `dt` seconds after the last (a hitch when it's long).
+        fn frame_after(&mut self, dt: f64, events: Vec<Event>) {
+            self.t += dt;
             let input = RawInput { events, time: Some(self.t), ..Default::default() };
             let (pan, scrolled) = (&mut self.pan, &mut self.scrolled);
             let _ = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| *scrolled += pan.delta(ui, AREA));
             });
+        }
+        /// A pass of the context in which the pan isn't asked (its pane wasn't drawn).
+        fn skip_frame(&mut self) {
+            self.t += 0.016;
+            let input = RawInput { time: Some(self.t), ..Default::default() };
+            let _ = self.ctx.run(input, |_| {});
         }
         fn touch(&mut self, id: u64, phase: TouchPhase, pos: Pos2) {
             let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(id), phase, pos, force: None }];
@@ -254,17 +261,29 @@ mod tests {
     }
 
     #[test]
-    fn a_fling_not_stepped_lately_is_stale() {
+    fn a_fling_whose_pane_wasnt_drawn_is_stale() {
         let mut s = Sim::new();
         let p = Pos2::new(200.0, 400.0);
         s.swipe(p, p - Vec2::new(0.0, 200.0), 4);
         assert!(s.pan.flinging());
-        std::thread::sleep(STALE + Duration::from_millis(50));
-        assert!(!s.pan.flinging(), "a stale fling still counts");
+        s.skip_frame();
         let before = s.scrolled;
         s.frame(vec![]);
         assert_eq!(s.pan.phase, Phase::Idle);
         assert_eq!(s.scrolled, before, "the stale fling was resumed");
+        assert!(!s.pan.flinging());
+    }
+
+    #[test]
+    fn a_slow_frame_doesnt_stop_a_fling() {
+        let mut s = Sim::new();
+        let p = Pos2::new(200.0, 400.0);
+        s.swipe(p, p - Vec2::new(0.0, 200.0), 4);
+        assert!(s.pan.flinging());
+        let before = s.scrolled;
+        s.frame_after(0.5, vec![]);
+        assert!(s.scrolled > before, "the hitch frame didn't scroll on");
+        assert!(s.pan.flinging(), "a hitch stopped the fling");
     }
 
     #[test]

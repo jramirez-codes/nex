@@ -362,14 +362,21 @@ fn a_tap_on_a_fling_that_has_slowed_opens_the_folder() {
     drop(dir);
 }
 
+/// Frames the Files pane is hidden for in the test below.
+const AWAY: usize = 3;
+
 #[test]
 fn a_tap_after_a_fling_went_unseen_opens_the_folder() {
     let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let dir = s.open_long_files();
     let shown = s.files_dir();
     s.fling_files();
-    // Nothing is drawn for a while (the pane was hidden), then a tap.
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    // The Files pane isn't drawn for a few frames (another tab is shown), then it is again and,
+    // after a frame with no input, a tap.
+    s.app.show_tab(0);
+    s.frames(AWAY);
+    s.app.tabs.show_home();
+    s.frames(1);
     s.tap(s.other_pane_body().center());
     s.frames(SETTLE);
     assert_ne!(s.files_dir(), shown, "a tap on a fling nobody saw was dropped");
