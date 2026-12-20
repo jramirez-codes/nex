@@ -14,8 +14,7 @@ use alacritty_terminal::term::TermMode;
 use egui::{CursorIcon, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
 
 use crate::pane::PaneId;
-use crate::render::{self, CellMetrics};
-use crate::terminal::GridSize;
+use crate::render;
 use crate::terminal::input::{self, MouseAction, MouseButton};
 use crate::terminal::search::{HoverKey, Link};
 use crate::ui::edit_menu::MenuStyle;
@@ -96,7 +95,7 @@ impl MouseState {
 impl App {
     pub(in crate::app) fn handle_mouse(&mut self, ctx: &egui::Context) {
         self.schedule_search_rescan(ctx);
-        let (events, hover) = ctx.input(|i| (i.events.clone(), i.pointer.hover_pos()));
+        let (events, hover) = ctx.input(|i| (super::pointer_events(i), i.pointer.hover_pos()));
         if self.track_pinch(ctx) {
             return;
         }
@@ -535,7 +534,10 @@ impl App {
         let t = self.panes.terminal(id)?;
         let key = t.drawn_display_offset().map(|display_offset| HoverKey {
             pane: id,
-            cell: screen_cell(pos, rect, m, t.size()),
+            cell: {
+                let (.., col, line) = render::point_in(pos, rect, m, t.size(), 0);
+                (col, line)
+            },
             display_offset,
             grid: (t.size().cols, t.size().lines),
             generation: t.generation,
@@ -547,8 +549,10 @@ impl App {
         }
         #[cfg(test)]
         LINK_LOOKUPS.with(|n| n.set(n.get() + 1));
-        let (point, ..) = render::point_at(pos, rect, m, t);
-        let link = self.input.links.link_at(&t.term.lock(), point);
+        let term = t.term.lock();
+        let (point, ..) = render::point_in(pos, rect, m, t.size(), term.grid().display_offset());
+        let link = self.input.links.link_at(&term, point);
+        drop(term);
         if let Some(key) = key {
             self.input.links.remember(key, link.clone());
         }
@@ -579,15 +583,6 @@ impl App {
             ctx.set_cursor_icon(CursorIcon::Text);
         }
     }
-}
-
-/// The column and line on screen of the cell under `pos` in a terminal shown in `rect`: the
-/// same as `render::point_at`, without the lock.
-fn screen_cell(pos: Pos2, rect: Rect, m: CellMetrics, size: GridSize) -> (usize, usize) {
-    let rel = pos - rect.min;
-    let col = ((rel.x / m.width).max(0.0) as usize).min(size.cols.saturating_sub(1));
-    let line = ((rel.y / m.height).max(0.0) as usize).min(size.lines.saturating_sub(1));
-    (col, line)
 }
 
 #[cfg(test)]
@@ -631,14 +626,14 @@ mod tests {
         assert!(!rescan_asked(&mut h), "not drawn: no frames asked for");
     }
 
-    /// `screen_cell` finds the cell `render::point_at` does, also outside the rect (clamped).
+    /// The cell under a position doesn't depend on the scroll offset; the point's line does.
     #[test]
-    fn screen_cell_matches_point_at() {
+    fn point_in_cell_ignores_the_offset() {
         let mut h = crate::app::tests::TestApp::new(crate::config::Config::default(), crate::app::tests::DESKTOP);
         h.frames(5);
         let (id, rect) = *h.app.frame.term_rects.first().expect("no terminal shown");
         let m = h.app.pane_metrics(id);
-        let t = h.app.panes.terminal(id).unwrap();
+        let size = h.app.panes.terminal(id).unwrap().size();
         let positions = [
             rect.min,
             rect.min + Vec2::new(m.width * 3.4, m.height * 2.6),
@@ -649,8 +644,40 @@ mod tests {
             Pos2::new(rect.left() - 10.0, rect.center().y),
         ];
         for pos in positions {
-            let (_, _, col, line) = render::point_at(pos, rect, m, t);
-            assert_eq!(screen_cell(pos, rect, m, t.size()), (col, line), "at {pos:?}");
+            let (p0, _, col0, line0) = render::point_in(pos, rect, m, size, 0);
+            let (p7, _, col7, line7) = render::point_in(pos, rect, m, size, 7);
+            assert_eq!((col0, line0), (col7, line7), "at {pos:?}");
+            assert_eq!(p0.line.0 - p7.line.0, 7, "at {pos:?}");
+            assert_eq!(p0.column, p7.column, "at {pos:?}");
         }
+    }
+
+    /// Once a frame was drawn, hit-testing reads the drawn offset and doesn't wait for the
+    /// terminal lock (a reader thread or the PTY may hold it for long).
+    #[test]
+    fn point_at_needs_no_lock_once_drawn() {
+        let mut h = crate::app::tests::TestApp::new(crate::config::Config::default(), crate::app::tests::DESKTOP);
+        h.frames(5);
+        let (id, rect) = *h.app.frame.term_rects.first().expect("no terminal shown");
+        let m = h.app.pane_metrics(id);
+        let t = h.app.panes.terminal(id).unwrap();
+        assert!(t.drawn_display_offset().is_some(), "no frame drawn");
+        let term = t.term.clone();
+        // `Terminal` isn't `Sync`, so the lock is held on another thread (for a while, then it
+        // lets go by itself) and `point_at` runs here; a hit-test that waited would take as
+        // long as the hold.
+        let hold = Duration::from_millis(1500);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = term.lock();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(hold);
+        });
+        held_rx.recv().unwrap();
+        let start = Instant::now();
+        let _ = render::point_at(rect.center(), rect, m, t);
+        let took = start.elapsed();
+        holder.join().unwrap();
+        assert!(took < Duration::from_secs(1), "point_at waited {took:?} for the terminal lock");
     }
 }

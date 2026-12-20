@@ -4,6 +4,8 @@
 //!
 //! One inotify instance and one thread serve every watch. inotify hands out one watch per
 //! folder, shared by everything watching it, so watches are counted and removed with the last.
+//! Each read's events are parsed for their watch descriptors, which map back to the folders
+//! as they were passed to [`DirWatch::new`], so a listener learns which folders changed.
 
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -26,8 +28,9 @@ const MASK: u32 = libc::IN_CREATE
 
 struct Watcher {
     fd: i32,
-    /// Watch descriptor → how many `DirWatch`es use it.
-    counts: Mutex<HashMap<i32, usize>>,
+    /// Watch descriptor → how many `DirWatch`es use it, and the folder as first passed to
+    /// `DirWatch::new`.
+    dirs: Mutex<HashMap<i32, (usize, PathBuf)>>,
 }
 
 static WATCHER: OnceLock<Option<Watcher>> = OnceLock::new();
@@ -50,12 +53,38 @@ fn watcher() -> Option<&'static Watcher> {
                 return None;
             }
             std::thread::Builder::new().name("nex-inotify".into()).spawn(move || read_events(fd)).ok()?;
-            Some(Watcher { fd, counts: Mutex::new(HashMap::new()) })
+            Some(Watcher { fd, dirs: Mutex::new(HashMap::new()) })
         })
         .as_ref()
 }
 
-/// Wait for events; each read (however many events it holds) is one change.
+/// The watch descriptors of the events in `buf` (what one `read` returned), in order and
+/// without repeats, leaving out the ones for watches that were removed (`IN_IGNORED`); and
+/// whether the kernel's queue overflowed (events were lost, so any folder may have changed).
+fn parse_events(buf: &[u8]) -> (Vec<i32>, bool) {
+    const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
+    let mut wds = Vec::new();
+    let mut overflow = false;
+    let mut at = 0;
+    while at + HEADER <= buf.len() {
+        // SAFETY: the header lies within `buf` (checked above); it may be unaligned.
+        let ev: libc::inotify_event = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(at).cast()) };
+        let end = at + HEADER + ev.len as usize;
+        if end > buf.len() {
+            break;
+        }
+        at = end;
+        if ev.mask & libc::IN_Q_OVERFLOW != 0 || ev.wd == -1 {
+            overflow = true;
+        } else if ev.mask & libc::IN_IGNORED == 0 && !wds.contains(&ev.wd) {
+            wds.push(ev.wd);
+        }
+    }
+    (wds, overflow)
+}
+
+/// Wait for events; each read (however many events it holds) is one change, reported with the
+/// folders it touched.
 fn read_events(fd: i32) {
     let mut buf = [0u8; 4096];
     loop {
@@ -67,9 +96,24 @@ fn read_events(fd: i32) {
         if n <= 0 {
             return;
         }
-        // Stub until the events are read: which folder changed isn't known yet.
-        for f in ON_CHANGE.locked().iter() {
-            f(None);
+        let (wds, overflow) = parse_events(&buf[..n as usize]);
+        if overflow {
+            for f in ON_CHANGE.locked().iter() {
+                f(None);
+            }
+        } else {
+            let folders: Vec<PathBuf> = match watcher() {
+                Some(w) => {
+                    let dirs = w.dirs.locked();
+                    wds.iter().filter_map(|wd| dirs.get(wd).map(|(_, dir)| dir.clone())).collect()
+                }
+                None => Vec::new(),
+            };
+            if !folders.is_empty() {
+                for f in ON_CHANGE.locked().iter() {
+                    f(Some(&folders));
+                }
+            }
         }
         // Let a burst of changes (a build, an archive unpacking) pile up into the next read.
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -87,13 +131,13 @@ impl DirWatch {
         let w = watcher()?;
         let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
         // Holding the lock keeps a concurrent drop from removing the shared watch in between.
-        let mut counts = w.counts.locked();
+        let mut dirs = w.dirs.locked();
         // SAFETY: a valid fd and C string.
         let wd = unsafe { libc::inotify_add_watch(w.fd, path.as_ptr(), MASK) };
         if wd < 0 {
             return None;
         }
-        *counts.entry(wd).or_default() += 1;
+        dirs.entry(wd).or_insert_with(|| (0, dir.to_path_buf())).0 += 1;
         Some(Self { wd })
     }
 }
@@ -101,11 +145,11 @@ impl DirWatch {
 impl Drop for DirWatch {
     fn drop(&mut self) {
         let Some(w) = watcher() else { return };
-        let mut counts = w.counts.locked();
-        let Some(n) = counts.get_mut(&self.wd) else { return };
+        let mut dirs = w.dirs.locked();
+        let Some((n, _)) = dirs.get_mut(&self.wd) else { return };
         *n -= 1;
         if *n == 0 {
-            counts.remove(&self.wd);
+            dirs.remove(&self.wd);
             // SAFETY: plain syscall on our own fd and watch.
             unsafe { libc::inotify_rm_watch(w.fd, self.wd) };
         }
@@ -119,6 +163,49 @@ mod tests {
     use std::time::{Duration, Instant};
 
     static CHANGES: AtomicUsize = AtomicUsize::new(0);
+    static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// One `inotify_event` record as the kernel lays it out: the header, then `name_len` bytes of name.
+    fn record(wd: i32, mask: u32, name_len: u32) -> Vec<u8> {
+        let ev = libc::inotify_event { wd, mask, cookie: 0, len: name_len };
+        // SAFETY: a plain struct of integers, viewed as bytes.
+        let head =
+            unsafe { std::slice::from_raw_parts((&ev as *const libc::inotify_event).cast::<u8>(), std::mem::size_of::<libc::inotify_event>()) };
+        let mut v = head.to_vec();
+        v.extend(std::iter::repeat_n(b'x', name_len as usize));
+        v
+    }
+
+    #[test]
+    fn parse_events_lists_each_watch_once_in_order() {
+        let buf = [record(3, libc::IN_CREATE, 0), record(5, libc::IN_DELETE, 0), record(3, libc::IN_ATTRIB, 0)].concat();
+        assert_eq!(parse_events(&buf), (vec![3, 5], false));
+    }
+
+    #[test]
+    fn parse_events_leaves_out_removed_watches() {
+        let buf = [record(3, libc::IN_IGNORED, 0), record(4, libc::IN_CREATE, 0)].concat();
+        assert_eq!(parse_events(&buf), (vec![4], false));
+    }
+
+    #[test]
+    fn parse_events_flags_an_overflow() {
+        let buf = [record(2, libc::IN_CREATE, 0), record(-1, libc::IN_Q_OVERFLOW, 0)].concat();
+        assert_eq!(parse_events(&buf), (vec![2], true));
+    }
+
+    #[test]
+    fn parse_events_skips_names_and_ignores_a_truncated_tail() {
+        let mut buf = [record(7, libc::IN_CREATE, 16), record(8, libc::IN_CREATE, 0)].concat();
+        assert_eq!(parse_events(&buf).0, vec![7, 8]);
+        // A record cut short in its name, and one cut short in its header.
+        let whole = buf.len();
+        buf.extend(record(9, libc::IN_CREATE, 16));
+        buf.truncate(whole + std::mem::size_of::<libc::inotify_event>() + 4);
+        assert_eq!(parse_events(&buf).0, vec![7, 8]);
+        buf.truncate(whole + 3);
+        assert_eq!(parse_events(&buf).0, vec![7, 8]);
+    }
 
     fn wait_for_change(since: usize) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -133,20 +220,28 @@ mod tests {
 
     #[test]
     fn notices_files_moving_out_and_shares_watches() {
-        on_dir_change(|_| {
+        on_dir_change(|dirs| {
+            if let Some(dirs) = dirs {
+                DIRS.locked().extend_from_slice(dirs);
+            }
             CHANGES.fetch_add(1, Ordering::SeqCst);
         });
         let dir = std::env::temp_dir().join(format!("nex-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), "a").unwrap();
-        let first = DirWatch::new(&dir).unwrap();
+        let Some(first) = DirWatch::new(&dir) else {
+            eprintln!("skipped: no inotify instance or watch could be made on this machine");
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        };
         let second = DirWatch::new(&dir).unwrap();
         assert_eq!(first.wd, second.wd);
 
         let before = CHANGES.load(Ordering::SeqCst);
         std::fs::rename(dir.join("a.txt"), dir.join("sub/a.txt")).unwrap();
         assert!(wait_for_change(before), "no event for a file moved out");
+        assert!(DIRS.locked().contains(&dir), "the change wasn't reported for the watched folder: {:?}", DIRS.locked());
 
         // Dropping one watcher keeps the folder watched for the other.
         drop(first);

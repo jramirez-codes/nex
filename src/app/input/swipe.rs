@@ -44,7 +44,7 @@ impl App {
     /// frame, alongside whatever the pane under the finger does with it.
     pub(in crate::app) fn handle_tab_swipe(&mut self, ctx: &egui::Context) {
         let (events, touching, pinching, now, velocity) =
-            ctx.input(|i| (i.events.clone(), i.any_touches(), i.multi_touch().is_some(), i.time, i.pointer.velocity()));
+            ctx.input(|i| (super::pointer_events(i), i.any_touches(), i.multi_touch().is_some(), i.time, i.pointer.velocity()));
         let busy =
             pinching || self.input.pane_drag.is_some() || egui::DragAndDrop::has_any_payload(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
         if let Some(s) = self.input.tab_swipe.as_mut() {

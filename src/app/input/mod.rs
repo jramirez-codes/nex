@@ -10,7 +10,7 @@ pub(crate) mod press;
 pub(super) mod swipe;
 pub(super) mod zoom;
 
-use egui::Pos2;
+use egui::{Event, Pos2};
 
 use crate::app::input::edit_menu::EditMenu;
 use crate::app::input::mouse::MouseState;
@@ -60,5 +60,50 @@ impl Default for InputState {
             search: None,
             edit_menu: None,
         }
+    }
+}
+
+/// The frame's pointer events (presses, moves, the pointer leaving, wheel, touches), copied
+/// out of egui's input for a handler that needs `&mut App` while it goes through them. Key,
+/// text and paste events (which hold strings) aren't copied, and a frame with no pointer
+/// event allocates nothing.
+pub(in crate::app) fn pointer_events(i: &egui::InputState) -> Vec<Event> {
+    i.events
+        .iter()
+        .filter(|e| {
+            matches!(e, Event::PointerButton { .. } | Event::PointerMoved(_) | Event::PointerGone | Event::MouseWheel { .. } | Event::Touch { .. })
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Key, Modifiers, PointerButton, Pos2, RawInput};
+
+    fn pointer_events_of(events: Vec<Event>) -> Vec<Event> {
+        let input = egui::InputState::default().begin_pass(RawInput { events, ..Default::default() }, false, 1.0, Default::default());
+        pointer_events(&input)
+    }
+
+    #[test]
+    fn pointer_events_copies_no_text_key_or_paste() {
+        let events = vec![
+            Event::Text("x".repeat(100_000)),
+            Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Paste("y".repeat(100_000)),
+        ];
+        let got = pointer_events_of(events);
+        assert!(got.is_empty());
+        assert_eq!(got.capacity(), 0, "a frame without pointer events allocates nothing");
+    }
+
+    #[test]
+    fn pointer_events_keeps_the_pointer_ones_in_order() {
+        let press = Event::PointerButton { pos: Pos2::new(1.0, 2.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        let moved = Event::PointerMoved(Pos2::new(3.0, 4.0));
+        let events = vec![Event::Text("a".into()), press.clone(), Event::Paste("p".into()), moved.clone(), Event::PointerGone];
+        assert_eq!(pointer_events_of(events), vec![press, moved, Event::PointerGone]);
     }
 }

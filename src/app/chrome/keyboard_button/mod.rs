@@ -231,7 +231,7 @@ impl App {
         claim_presses(ctx, rect);
         let now = ctx.input(|i| i.time);
 
-        let events = ctx.input(|i| i.events.clone());
+        let events = ctx.input(crate::app::input::pointer_events);
         for event in events {
             match event {
                 egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
