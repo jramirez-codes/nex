@@ -24,6 +24,8 @@
 {"op":"recv"}
 # request recv full
 {"op":"recv","me":"a1b2c3d4","from":"reviewer","reply_to":"m9","kind":"reply","timeout_ms":5000}
+# request recv batch
+{"op":"recv","me":"a1b2c3d4","timeout_ms":30000,"max":64}
 # request read minimal
 {"op":"read","id":"a1b2c3d4"}
 # request read full
@@ -40,6 +42,8 @@
 {"ok":true,"id":"m1,m2","text":"note"}
 # response received
 {"ok":true,"messages":[{"id":"m12","from":"b7c1d2e3","from_name":"reviewer","to":"a1b2c3d4","to_name":"lead","kind":"done","body":"Two issues.\nSee below.","reply_to":"m9","verdict":"changes","files":["src/cli.rs"],"pr":"42","re":"Review the diff","more":"~/.nex/run/mail/m12.md","more_lines":340,"sent":3000}]}
+# response received a batch
+{"ok":true,"messages":[{"id":"m12","from":"b7c1d2e3","from_name":"reviewer","to":"a1b2c3d4","to_name":"lead","kind":"done","body":"Two issues.\nSee below.","reply_to":"m9","verdict":"changes","files":["src/cli.rs"],"pr":"42","re":"Review the diff","more":"~/.nex/run/mail/m12.md","more_lines":340,"sent":3000},{"id":"m13","from":"b7c1d2e3","from_name":"reviewer","to":"a1b2c3d4","to_name":"lead","kind":"note","body":"one more","sent":3100}]}
 # response screen
 {"ok":true,"id":"a1b2c3d4","text":"$ cargo test\nok"}
 # response version

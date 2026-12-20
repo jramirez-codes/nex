@@ -41,6 +41,8 @@ fn message_requests_are_tagged_json() {
     assert!(matches!(r, Request::Send { kind: MessageKind::Done, payload: Payload { verdict: Some(Verdict::Approved), .. }, force: false, .. }));
     let r: Request = serde_json::from_str(r#"{"op":"recv","from":"build","timeout_ms":5}"#).unwrap();
     assert!(matches!(r, Request::Recv { me: None, timeout_ms: Some(5), .. }));
+    let r: Request = serde_json::from_str(r#"{"op":"recv","max":64}"#).unwrap();
+    assert!(matches!(r, Request::Recv { max: Some(64), .. }));
     assert_eq!(MessageKind::parse("ask"), Some(MessageKind::Ask));
     assert_eq!(Verdict::parse("changes"), Some(Verdict::Changes));
 }
@@ -275,6 +277,8 @@ fn requests() -> Vec<(&'static str, Request)> {
         timeout_ms: Some(5_000),
         max: None,
     };
+    let recv_batch =
+        Request::Recv { me: Some("a1b2c3d4".into()), from: None, reply_to: None, kind: None, timeout_ms: Some(30_000), max: Some(RECV_BATCH_MAX) };
     let id = || "a1b2c3d4".to_string();
     vec![
         ("request launch minimal", launch),
@@ -290,6 +294,7 @@ fn requests() -> Vec<(&'static str, Request)> {
         ("request send full", send_full),
         ("request recv minimal", recv),
         ("request recv full", recv_full),
+        ("request recv batch", recv_batch),
         ("request read minimal", Request::Read { id: id(), lines: None }),
         ("request read full", Request::Read { id: id(), lines: Some(100) }),
         ("request version", Request::Version),
@@ -347,6 +352,19 @@ fn responses() -> Vec<(&'static str, Response)> {
         more_lines: Some(340),
         sent: 3_000,
     };
+    let second = Message {
+        id: "m13".into(),
+        from: "b7c1d2e3".into(),
+        from_name: "reviewer".into(),
+        to: "a1b2c3d4".into(),
+        to_name: "lead".into(),
+        kind: MessageKind::Note,
+        payload: Payload::text("one more"),
+        re: None,
+        more: None,
+        more_lines: None,
+        sent: 3_100,
+    };
     // Not `Response::sessions`, which reads `$HOME`.
     let listed = |s: Session| Response { ok: true, sessions: Some(vec![s]), home: Some("/home/u".into()), ..Response::default() };
     vec![
@@ -354,7 +372,8 @@ fn responses() -> Vec<(&'static str, Response)> {
         ("response error", Response::error("no session x")),
         ("response started", Response::ok().with_id("a1b2c3d4")),
         ("response sent with a note", Response::ok().with_id("m1,m2").with_text("note")),
-        ("response received", Response::ok().with_messages(vec![msg])),
+        ("response received", Response::ok().with_messages(vec![msg.clone()])),
+        ("response received a batch", Response::ok().with_messages(vec![msg, second])),
         ("response screen", Response::ok().with_id("a1b2c3d4").with_text("$ cargo test\nok")),
         ("response version", Response::ok().with_text("nex-host 0.19.0 (protocol 4)")),
         ("response sessions full", listed(full_session())),
@@ -394,11 +413,12 @@ fn protocol_4_lines_are_pinned() {
 
 #[test]
 fn protocol_3_lines_still_parse() {
-    let requests = requests();
     // What protocol 3 said: today's values, but for its own version line, and without
-    // sleeping sessions, which it didn't have.
+    // sleeping sessions or batches, which it didn't have.
+    let mut requests = requests();
+    requests.retain(|(n, _)| *n != "request recv batch");
     let mut responses = responses();
-    responses.retain(|(n, _)| *n != "response sessions sleeping");
+    responses.retain(|(n, _)| !["response sessions sleeping", "response received a batch"].contains(n));
     for (name, response) in &mut responses {
         if *name == "response version" {
             *response = Response::ok().with_text("nex-host 0.16.0 (protocol 3)");
@@ -469,4 +489,15 @@ fn builders_match_hand_built_responses() {
     assert_eq!(Response::ok().with_id("a"), Response { ok: true, id: Some("a".into()), ..Response::default() });
     assert_eq!(Response::ok().with_text("t"), Response { ok: true, text: Some("t".into()), ..Response::default() });
     assert_eq!(Response::ok().with_messages(vec![]), Response { ok: true, messages: Some(vec![]), ..Response::default() });
+}
+
+#[test]
+fn recv_without_max_still_parses_and_unknown_fields_are_ignored() {
+    // Protocol 3's full line has no `max`.
+    let old = fixtures(include_str!("fixtures/protocol-3.jsonl"));
+    let line = &old.iter().find(|(n, _)| n == "request recv full").unwrap().1;
+    assert!(matches!(serde_json::from_str::<Request>(line).unwrap(), Request::Recv { max: None, .. }));
+    // An old daemon ignores `max` the same way: serde skips fields it doesn't know.
+    let r: Request = serde_json::from_str(r#"{"op":"recv","max":64,"future":1}"#).unwrap();
+    assert!(matches!(r, Request::Recv { max: Some(64), .. }));
 }

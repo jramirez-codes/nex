@@ -6,7 +6,8 @@
 //! [`MessageKind`]. Each one goes in its recipient's mailbox (kept in memory, and appended to
 //! `~/.nex/run/mail/<id>.jsonl` as a record) and is typed into the recipient's terminal
 //! (`daemon/` does that, `proto::render` writes it out), unless a `recv` is waiting for it: then
-//! the `recv` gets it instead, so an agent never sees one message twice.
+//! the `recv` gets it instead, so an agent never sees one message twice. A `recv` may take a
+//! batch: every waiting message that matches, up to a limit, in one go.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -197,27 +198,43 @@ impl Broker {
 
     /// The first message for `me` matching `filter` that no `recv` has had, waiting up to
     /// `timeout` for one.
+    #[cfg(test)]
     pub fn take(&self, me: &str, filter: &Filter, timeout: Duration) -> Option<Message> {
+        self.take_all(me, filter, timeout, 1).pop()
+    }
+
+    /// Every message for `me` matching `filter` that no `recv` has had, oldest first, at most
+    /// `max` (at least one is asked for): waiting up to `timeout` for the first, not for the rest.
+    pub fn take_all(&self, me: &str, filter: &Filter, timeout: Duration, max: usize) -> Vec<Message> {
         let deadline = Instant::now() + timeout;
         let mut mail = self.mail.locked();
         mail.next_wait += 1;
         let ticket = mail.next_wait;
         mail.waiting.push((ticket, me.to_string(), filter.clone()));
         let found = loop {
-            if let Some(m) = mail.boxes.get_mut(me).and_then(|b| b.iter().position(|m| filter.matches(m)).map(|i| b.remove(i))) {
-                let kept = mail.taken.entry(me.to_string()).or_default();
-                kept.push_back(m.clone());
-                if kept.len() > TAKEN_KEEP
-                    && let Some(old) = kept.pop_front()
-                    && old.more.is_some()
-                {
-                    mail.trimmed.entry(me.to_string()).or_default().push(old.id);
+            let mut batch = Vec::new();
+            if let Some(b) = mail.boxes.get_mut(me)
+                && b.iter().any(|m| filter.matches(m))
+            {
+                let mut room = max.max(1);
+                for m in std::mem::take(b) {
+                    if room > 0 && filter.matches(&m) {
+                        room -= 1;
+                        batch.push(m);
+                    } else {
+                        b.push(m);
+                    }
                 }
-                break Some(m);
+            }
+            if !batch.is_empty() {
+                for m in &batch {
+                    keep_taken(&mut mail, me, m);
+                }
+                break batch;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break None;
+                break batch;
             }
             mail = self.arrived.wait_timeout(mail, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
         };
@@ -249,6 +266,19 @@ impl Broker {
                 remove_more(&id);
             }
         }
+    }
+}
+
+/// Remember `m`, just taken by `me`'s `recv`, so a reply to it can still quote it; the oldest
+/// beyond [`TAKEN_KEEP`] is dropped (and noted, if its whole text was saved).
+fn keep_taken(mail: &mut Mail, me: &str, m: &Message) {
+    let kept = mail.taken.entry(me.to_string()).or_default();
+    kept.push_back(m.clone());
+    if kept.len() > TAKEN_KEEP
+        && let Some(old) = kept.pop_front()
+        && old.more.is_some()
+    {
+        mail.trimmed.entry(me.to_string()).or_default().push(old.id);
     }
 }
 
@@ -405,6 +435,64 @@ mod tests {
         assert_eq!(b.post(msg("m1", "x", "me", MessageKind::Note)), Posted::Type, "not what it waits for");
         assert_eq!(b.post(msg("m2", "x", "me", MessageKind::Done)), Posted::Taken);
         assert_eq!(t.join().unwrap().map(|m| m.id), Some("m2".into()));
+        assert!(b.mail.locked().waiting.is_empty());
+    }
+
+    fn notes(b: &Broker, n: usize) {
+        for i in 1..=n {
+            b.post(msg(&format!("m{i}"), "x", "me", MessageKind::Note));
+        }
+    }
+
+    fn ids(v: Vec<Message>) -> Vec<String> {
+        v.into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn take_all_returns_every_match_oldest_first_and_leaves_the_rest() {
+        let b = broker();
+        b.post(msg("m1", "a", "me", MessageKind::Note));
+        b.post(msg("m2", "b", "me", MessageKind::Done));
+        b.post(msg("m3", "a", "me", MessageKind::Note));
+        let from_a = Filter { from: Some("a".into()), ..Filter::default() };
+        assert_eq!(ids(b.take_all("me", &from_a, Duration::ZERO, 64)), ["m1", "m3"]);
+        assert!(b.take_all("me", &from_a, Duration::ZERO, 64).is_empty());
+        assert_eq!(ids(b.take_all("me", &Filter::default(), Duration::ZERO, 64)), ["m2"]);
+    }
+
+    #[test]
+    fn take_all_respects_max_and_asks_for_at_least_one() {
+        let b = broker();
+        notes(&b, 3);
+        assert_eq!(ids(b.take_all("me", &Filter::default(), Duration::ZERO, 2)), ["m1", "m2"]);
+        assert_eq!(ids(b.take_all("me", &Filter::default(), Duration::ZERO, 2)), ["m3"]);
+        notes(&b, 2);
+        assert_eq!(ids(b.take_all("me", &Filter::default(), Duration::ZERO, 0)), ["m1"]);
+    }
+
+    #[test]
+    fn batches_are_trimmed_like_single_takes() {
+        let b = broker();
+        notes(&b, 40);
+        let mut got = 0;
+        while got < 40 {
+            got += b.take_all("me", &Filter::default(), Duration::ZERO, 7).len();
+        }
+        assert_eq!(b.mail.locked().taken["me"].len(), TAKEN_KEEP);
+        assert!(b.find("m40").is_some());
+        assert_eq!(b.find("m1"), None);
+    }
+
+    #[test]
+    fn a_waiting_take_all_gets_a_message_posted_later() {
+        let b = Arc::new(broker());
+        let waiter = b.clone();
+        let t = std::thread::spawn(move || waiter.take_all("me", &Filter::default(), Duration::from_secs(5), 64));
+        while b.mail.locked().waiting.is_empty() {
+            std::thread::yield_now();
+        }
+        b.post(msg("m1", "x", "me", MessageKind::Note));
+        assert_eq!(ids(t.join().unwrap()), ["m1"]);
         assert!(b.mail.locked().waiting.is_empty());
     }
 }
