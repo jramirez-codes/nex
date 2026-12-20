@@ -548,7 +548,7 @@ fn a_tap_that_stops_a_fling_opens_nothing() {
     let from = Pos2::new(200.0, 400.0);
     swipe(&mut h, from, from - Vec2::new(0.0, 200.0), 4);
     h.frame(vec![]);
-    assert!(h.b.scroll.pan.flinging(), "no fling to stop");
+    assert!(h.b.scroll.pan.flinging(&h.ctx), "no fling to stop");
     let at = Pos2::new(200.0, 300.0);
     touch(&mut h, TouchPhase::Start, at);
     touch(&mut h, TouchPhase::End, at);
@@ -558,6 +558,30 @@ fn a_tap_that_stops_a_fling_opens_nothing() {
     touch(&mut h, TouchPhase::End, at);
     settle(&mut h);
     assert_ne!(h.b.dir, dir, "a tap on a still listing didn't open the folder");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A press on the very pass a hidden explorer is drawn again isn't taken as stopping its old,
+/// stale fling: the tap opens the item.
+#[test]
+fn a_tap_on_the_pass_a_hidden_explorer_returns_opens_the_item() {
+    let dir = fixture("ui-stale-fling-tap");
+    for i in 0..40 {
+        std::fs::create_dir_all(dir.join(format!("d{i:02}"))).unwrap();
+    }
+    let mut h = Harness::new(dir.clone());
+    let from = Pos2::new(200.0, 400.0);
+    swipe(&mut h, from, from - Vec2::new(0.0, 200.0), 4);
+    h.frame(vec![]);
+    assert!(h.b.scroll.pan.flinging(&h.ctx), "no fling to go stale");
+    for _ in 0..3 {
+        let _ = h.ctx.run(RawInput::default(), |_| {});
+    }
+    let at = Pos2::new(200.0, 300.0);
+    touch(&mut h, TouchPhase::Start, at);
+    touch(&mut h, TouchPhase::End, at);
+    settle(&mut h);
+    assert_ne!(h.b.dir, dir, "the tap on the returning pass was swallowed as stopping the stale fling");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -596,7 +620,7 @@ fn fling(h: &mut Harness) {
     let from = Pos2::new(200.0, 400.0);
     swipe(h, from, from - Vec2::new(0.0, 200.0), 4);
     h.frame(vec![]);
-    assert!(h.b.scroll.pan.flinging(), "no fling");
+    assert!(h.b.scroll.pan.flinging(&h.ctx), "no fling");
 }
 
 /// Going to another folder during a fling shows the new folder from the top: the fling stops.

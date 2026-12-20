@@ -134,9 +134,9 @@ impl TouchPan {
         }
     }
 
-    /// Whether it's visibly scrolling on after a finger lifted: a fling at a visible speed. A press now stops it, and is no tap. A fling slowed below [`FLING_VISIBLE`] doesn't count: a press on it is a tap. A fling whose pane wasn't drawn for a pass is dropped by [`TouchPan::delta`] the first pass the pane is drawn again; the one edge is a press landing on that very pass (a pane calls this before `delta`), which still counts as stopping the old fling. From the next pass on it's gone.
-    pub fn flinging(&self) -> bool {
-        matches!(self.phase, Phase::Flinging(f) if f.speed() >= FLING_VISIBLE) && self.stepped_pass.is_some()
+    /// Whether it's visibly scrolling on after a finger lifted: a fling at a visible speed. A press now stops it, and is no tap. A fling slowed below [`FLING_VISIBLE`] doesn't count: a press on it is a tap. Nor does a fling whose pane wasn't drawn for a pass (see [`TouchPan::delta`], which drops it): that counts as gone even before `delta` runs, so a press on the very pass the pane comes back is a tap.
+    pub fn flinging(&self, ctx: &egui::Context) -> bool {
+        matches!(self.phase, Phase::Flinging(f) if f.speed() >= FLING_VISIBLE) && self.stepped_pass.is_some_and(|p| ctx.cumulative_pass_nr() <= p + 1)
     }
 
     /// Stop a fling (the content reached its end).
@@ -245,7 +245,7 @@ mod tests {
         let mut s = Sim::new();
         let p = Pos2::new(200.0, 400.0);
         s.swipe(p, p - Vec2::new(0.0, 200.0), 4);
-        assert!(s.pan.flinging());
+        assert!(s.pan.flinging(&s.ctx));
         loop {
             s.frame(vec![]);
             match s.pan.phase {
@@ -257,7 +257,7 @@ mod tests {
                 other => panic!("the fling ended ({other:?}) before it slowed to a crawl"),
             }
         }
-        assert!(!s.pan.flinging(), "a crawling fling still counts");
+        assert!(!s.pan.flinging(&s.ctx), "a crawling fling still counts");
     }
 
     #[test]
@@ -265,13 +265,32 @@ mod tests {
         let mut s = Sim::new();
         let p = Pos2::new(200.0, 400.0);
         s.swipe(p, p - Vec2::new(0.0, 200.0), 4);
-        assert!(s.pan.flinging());
+        assert!(s.pan.flinging(&s.ctx));
         s.skip_frame();
         let before = s.scrolled;
         s.frame(vec![]);
         assert_eq!(s.pan.phase, Phase::Idle);
         assert_eq!(s.scrolled, before, "the stale fling was resumed");
-        assert!(!s.pan.flinging());
+        assert!(!s.pan.flinging(&s.ctx));
+    }
+
+    #[test]
+    fn a_stale_fling_isnt_flinging_on_the_pass_it_comes_back() {
+        let mut s = Sim::new();
+        let p = Pos2::new(200.0, 400.0);
+        s.swipe(p, p - Vec2::new(0.0, 200.0), 4);
+        assert!(s.pan.flinging(&s.ctx), "stepped on the previous pass");
+        s.skip_frame();
+        s.skip_frame();
+        // The pane is drawn again: ask before `delta` runs, as a pane taking a press does.
+        let mut asked = None;
+        let input = RawInput { time: Some(s.t + 0.016), ..Default::default() };
+        let pan = &mut s.pan;
+        let _ = s.ctx.run(input, |ctx| {
+            asked = Some(pan.flinging(ctx));
+            egui::CentralPanel::default().show(ctx, |ui| pan.delta(ui, AREA));
+        });
+        assert_eq!(asked, Some(false), "a fling that missed passes still counts");
     }
 
     #[test]
@@ -279,11 +298,11 @@ mod tests {
         let mut s = Sim::new();
         let p = Pos2::new(200.0, 400.0);
         s.swipe(p, p - Vec2::new(0.0, 200.0), 4);
-        assert!(s.pan.flinging());
+        assert!(s.pan.flinging(&s.ctx));
         let before = s.scrolled;
         s.frame_after(0.5, vec![]);
         assert!(s.scrolled > before, "the hitch frame didn't scroll on");
-        assert!(s.pan.flinging(), "a hitch stopped the fling");
+        assert!(s.pan.flinging(&s.ctx), "a hitch stopped the fling");
     }
 
     #[test]

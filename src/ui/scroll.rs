@@ -298,7 +298,7 @@ mod tests {
         let p = Pos2::new(200.0, 500.0);
         s.swipe(p, p - Vec2::new(0.0, 300.0), 4);
         s.frame(vec![]);
-        assert!(s.view.pan.flinging(), "no fling");
+        assert!(s.view.pan.flinging(&s.ctx), "no fling");
     }
 
     #[test]
@@ -333,7 +333,7 @@ mod tests {
         let mut s = Sim::new();
         fling(&mut s);
         s.view.by(1.0);
-        assert!(s.view.pan.flinging());
+        assert!(s.view.pan.flinging(&s.ctx));
     }
 
     #[test]

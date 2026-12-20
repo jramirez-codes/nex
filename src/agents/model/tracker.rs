@@ -213,7 +213,14 @@ impl Tracker {
     /// Whether an agent shown in `pane` became done or started needing you since the pane
     /// was last looked at: its tab gets the attention dot.
     pub fn wants_you(&self, pane: PaneId) -> bool {
-        !self.unseen.is_empty() && self.agents.iter().any(|a| self.unseen.contains(&a.pane) && a.shown_pane() == Some(pane))
+        self.unseen_in(pane).next().is_some()
+    }
+
+    /// The agents shown in `pane` that became done or started needing you since the pane was
+    /// last looked at: what lights its tab (see [`wants_you`](Self::wants_you)).
+    pub fn unseen_in(&self, pane: PaneId) -> impl Iterator<Item = &Arc<Agent>> + '_ {
+        let any = !self.unseen.is_empty();
+        self.agents.iter().filter(move |a| any && self.unseen.contains(&a.pane) && a.shown_pane() == Some(pane))
     }
 
     /// Whether an agent started wanting you since the last call (to flag the window).
@@ -369,6 +376,31 @@ mod tests {
         let pipeline = Probe { kind: AgentKind::Pipeline, ..probe(1, Status::Idle, at) };
         t.update(vec![pipeline, probe(2, Status::Idle, at)], at);
         assert_eq!(t.pipeline_status(key(1)), Some(Status::Idle), "as it stands now");
+    }
+
+    /// Two agents shown in one pane both finish, one of them looked at: only the other is
+    /// listed as unseen there; another pane's unseen agent isn't, and looking at the pane
+    /// empties it.
+    #[test]
+    fn unseen_in_lists_only_the_unseen_agents_of_a_pane() {
+        use crate::agents::model::sub_key;
+        let at = Instant::now();
+        let mut t = Tracker::default();
+        let sub_id = sub_key(key(1), "a");
+        let sub = |reported| Probe { pane: sub_id, source: Source::Sub { lead: key(1), id: "a".into(), pane: Some(1) }, ..probe(1, reported, at) };
+        let listed = |t: &Tracker, pane| t.unseen_in(pane).map(|a| a.pane).collect::<Vec<_>>();
+        t.update(vec![probe(1, Status::Working, at), probe(2, Status::Working, at)], at);
+        t.update(vec![probe(1, Status::Done, at), probe(2, Status::Done, at)], at);
+        t.mark_seen(Some(1), at);
+        assert!(listed(&t, 1).is_empty(), "pane 1's agent was looked at");
+        t.mark_seen(None, at);
+        t.update(vec![probe(1, Status::Idle, at), probe(2, Status::Done, at), sub(Status::Working)], at);
+        t.update(vec![probe(1, Status::Idle, at), probe(2, Status::Done, at), sub(Status::Done)], at);
+        assert_eq!(listed(&t, 1), vec![sub_id], "only the agent not yet looked at");
+        assert_eq!(listed(&t, 2), vec![key(2)], "another pane's agent isn't listed");
+        t.mark_seen(Some(1), at);
+        assert!(listed(&t, 1).is_empty());
+        assert_eq!(listed(&t, 2), vec![key(2)]);
     }
 
     /// An agent that starts needing you in a pane nobody is looking at lights that pane's
