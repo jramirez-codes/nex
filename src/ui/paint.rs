@@ -10,6 +10,7 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Pos2, Rec
 use egui_glass::Material;
 
 use crate::ui::backdrop::Backdrop;
+use crate::ui::glass;
 
 pub const UI_BOLD: &str = "ui-bold";
 
@@ -38,41 +39,19 @@ pub fn tab_track(p: &Painter, r: Rect, bg: Color32, opacity: f32) {
 /// (a translucent pill with a soft shadow, a hairline border and a highlight along the top
 /// edge). The fallback gets clear glass: a tint would become its fill.
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
-    let mat = if egui_glass::is_active(p.ctx()) { pill_material(Backdrop::get(p.ctx())) } else { Material::REGULAR };
+    let mat = if egui_glass::is_active(p.ctx()) { glass::pill(Backdrop::get(p.ctx())) } else { glass::pill_fallback() };
     egui_glass::paint(p, r, radius as f32, &mat);
 }
 
-/// The glass of [`glass_pill`]. Over a sharp wallpaper (no OS blur) the glass can't blur what
-/// shows through it from behind the window, so it is darker, to keep the tab's or toast's
-/// text readable over a busy wallpaper.
-pub fn pill_material(backdrop: Backdrop) -> Material {
-    if backdrop.wallpaper && !backdrop.blurred { Material::CONTROL.tinted(SHARP_PILL_TINT) } else { Material::CONTROL }
-}
-
-/// [`pill_material`]'s tint over a sharp wallpaper.
-const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
+// `pill_material` is kept as the public name though nothing in the crate calls it any more.
+#[allow(unused_imports)]
+pub use crate::ui::glass::{pane as pane_material, pill as pill_material};
 
 /// [`tab_track`]'s fill. Over the wallpaper, the tint a focused pane gets (see
 /// [`pane_material`]), so the track reads as the panes' color, sharp wallpaper or blurred; on
 /// a solid background a dark recess, as before.
 pub fn track_fill(backdrop: Backdrop, bg: Color32, opacity: f32) -> Color32 {
     if backdrop.wallpaper { pane_material(bg, opacity, backdrop.blurred, 1.0).tint } else { Color32::from_black_alpha(70) }
-}
-
-/// The glass of a pane over the wallpaper. `bg` is the config's `background` color,
-/// `opacity` its `background-opacity` (0..1), `blurred` whether the OS blurs the wallpaper,
-/// `focus` 0 (unfocused) to 1 (focused; single panes count as focused).
-pub fn pane_material(bg: Color32, opacity: f32, blurred: bool, focus: f32) -> Material {
-    let focus = focus.clamp(0.0, 1.0);
-    // Sharp wallpaper behind (no OS blur) needs a stronger tint to keep text readable.
-    let base = if blurred { 0.35 + 0.40 * opacity } else { 0.60 + 0.38 * opacity };
-    // Unfocused panes get a little more tint (what unfocused-split-opacity did).
-    let a = (base + 0.10 * (1.0 - focus)).clamp(0.0, 0.98);
-    Material {
-        tint: Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), (a * 255.0).round() as u8),
-        rim: Material::PANEL.rim * (0.7 + 0.5 * focus),
-        ..Material::PANEL
-    }
 }
 
 /// A pane over the wallpaper: a sheet of `mat` glass, outlined in `accent` if given (the
@@ -213,7 +192,6 @@ fn fade_galley(galley: &Galley, max_width: f32, fade: f32) -> Galley {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use egui::text::{LayoutJob, TextFormat};
     use egui::{Context, LayerId, Shape};
 
     use super::*;
@@ -268,29 +246,6 @@ mod tests {
             assert_eq!(track_fill(backdrop, bg, 0.9), pane_material(bg, 0.9, blurred, 1.0).tint);
         }
         assert_eq!(track_fill(Backdrop::default(), bg, 0.9), Color32::from_black_alpha(70));
-    }
-
-    #[test]
-    fn pills_darken_over_a_sharp_wallpaper() {
-        let sharp = Backdrop { wallpaper: true, blurred: false, translucent: true };
-        let blurred = Backdrop { blurred: true, ..sharp };
-        assert!(pill_material(sharp).tint.a() > pill_material(blurred).tint.a());
-        assert_eq!(pill_material(blurred), Material::CONTROL);
-        assert_eq!(pill_material(Backdrop::default()), Material::CONTROL);
-    }
-
-    #[test]
-    fn pane_glass_is_tinted_for_readability_and_focus() {
-        let bg = Color32::from_rgb(30, 20, 40);
-        let mat = |opacity, blurred, focus| pane_material(bg, opacity, blurred, focus);
-        let alpha = |m: Material| m.tint.a();
-        assert!(alpha(mat(0.8, false, 1.0)) > alpha(mat(0.8, true, 1.0)));
-        assert!(alpha(mat(0.8, true, 0.0)) > alpha(mat(0.8, true, 1.0)));
-        assert!(alpha(mat(0.9, true, 1.0)) > alpha(mat(0.5, true, 1.0)));
-        let tint = mat(1.0, true, 1.0).tint;
-        let want = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), tint.a());
-        assert_eq!(tint, want);
-        assert!(mat(0.8, true, 1.0).rim > mat(0.8, true, 0.0).rim);
     }
 
     #[test]
@@ -360,35 +315,7 @@ mod tests {
         assert!(cache.entries.values().all(|(_, faded, _)| Arc::ptr_eq(faded, &b)));
     }
 
-    /// `faded_text` as it was: a second layout job with one section per glyph.
-    fn faded_text_old(p: &Painter, left_center: Pos2, text: &str, font: FontId, color: Color32, max_width: f32, fade: f32) {
-        let galley = p.layout_no_wrap(text.to_owned(), font.clone(), color);
-        let h = galley.size().y;
-        let pos = left_center - Vec2::new(0.0, h / 2.0);
-        if galley.size().x <= max_width {
-            p.galley(pos, galley, color);
-            return;
-        }
-        let mut job = LayoutJob::default();
-        if let Some(row) = galley.rows.first() {
-            for g in &row.row.glyphs {
-                let center = g.pos.x + g.advance_width / 2.0;
-                if center > max_width {
-                    break;
-                }
-                let alpha = ((max_width - center) / fade).clamp(0.0, 1.0);
-                job.append(
-                    &g.chr.to_string(),
-                    0.0,
-                    TextFormat { font_id: font.clone(), color: color.gamma_multiply(alpha * alpha), ..Default::default() },
-                );
-            }
-        }
-        let faded = p.layout_job(job);
-        p.galley(pos, faded, color);
-    }
-
-    /// Times a faded label, old against new: the same width every call, and a width that
+    /// Times a faded label: the same width every call, and a width that
     /// changes every call.
     /// Run with `cargo test --release -p nex faded_text_measure -- --ignored --nocapture`.
     #[test]
@@ -401,7 +328,7 @@ mod tests {
         let same: fn(u32) -> f32 = |_| 120.0;
         let changing: fn(u32) -> f32 = |i| 120.0 + (i % 64) as f32 * 0.5;
         for (case, width) in [("same width", same), ("changing width", changing)] {
-            for (name, paint) in [("old", faded_text_old as fn(&_, _, &_, _, _, _, _)), ("new", faded_text)] {
+            {
                 let ctx = Context::default();
                 let mut spent = Duration::ZERO;
                 // The first pass warms up the fonts and is not timed.
@@ -410,14 +337,14 @@ mod tests {
                         let p = ctx.layer_painter(LayerId::background());
                         let start = Instant::now();
                         for i in 0..CALLS {
-                            paint(&p, Pos2::ZERO, &title, FontId::proportional(13.0), Color32::WHITE, width(pass * CALLS + i), 20.0);
+                            faded_text(&p, Pos2::ZERO, &title, FontId::proportional(13.0), Color32::WHITE, width(pass * CALLS + i), 20.0);
                         }
                         if pass > 0 {
                             spent += start.elapsed();
                         }
                     });
                 }
-                println!("{case}, {name}: {:.2} µs per call", spent.as_secs_f64() * 1e6 / f64::from(PASSES * CALLS));
+                println!("{case}: {:.2} µs per call", spent.as_secs_f64() * 1e6 / f64::from(PASSES * CALLS));
             }
         }
     }

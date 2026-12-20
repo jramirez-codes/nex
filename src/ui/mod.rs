@@ -3,7 +3,7 @@
 //! the window chrome, the panes and the file explorer.
 //!
 //! For panes that draw their own content: `scroll` (a scrolled view: wheel, finger and fling,
-//! scrollbar), `nav` (the keys that move around a list), `sheet` (dialogs on glass) and, in
+//! scrollbar), `nav` (the keys that move around a list), `sheet` (dialogs on glass), `glass` (the materials they and the pills draw with) and, in
 //! `widgets`, `PaneFrame` and the `Segmented` control. `Fling` is the momentum after a swipe.
 
 pub mod alert;
@@ -13,6 +13,7 @@ pub mod dog;
 pub mod edit_menu;
 pub mod file_icons;
 pub mod fling;
+pub mod glass;
 pub mod glide;
 pub mod hold;
 pub mod icons;
