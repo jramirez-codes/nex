@@ -120,12 +120,28 @@ impl Search {
             self.index = self.matches.len().checked_sub(1);
             self.current().map(|m| *m.start())
         } else {
-            // Content changed under us: keep the same position, clamped.
-            self.index = self.index.map(|i| i.min(self.matches.len().saturating_sub(1)));
-            if self.matches.is_empty() {
-                self.index = None;
-            }
+            self.clamp_index();
             None
+        }
+    }
+
+    /// Search again now if output changed since the last scan (results held back while it
+    /// streams), so stepping moves through what's on screen rather than matches up to
+    /// [`RESCAN_INTERVAL`] old. Does nothing while the query has changed: the next frame's
+    /// [`Search::refresh`] searches that and jumps to its newest match.
+    pub fn catch_up<T>(&mut self, term: &Term<T>, generation: u64) {
+        let query_same = self.searched_query.as_deref() == Some(self.query.as_str());
+        if query_same && (self.held || generation != self.searched_generation) {
+            self.scan(term, generation, Instant::now());
+            self.clamp_index();
+        }
+    }
+
+    /// Content changed under us: keep the same position, clamped.
+    fn clamp_index(&mut self) {
+        self.index = self.index.map(|i| i.min(self.matches.len().saturating_sub(1)));
+        if self.matches.is_empty() {
+            self.index = None;
         }
     }
 
@@ -208,7 +224,8 @@ pub struct Link {
 }
 
 /// What a link lookup under the pointer depends on: the pane, the cell on screen, the
-/// scrollback offset it was drawn at, and the terminal's contents (its output generation).
+/// scrollback offset it was drawn at, the grid's size (a resize reflows the text without new
+/// output) and the terminal's contents (its output generation).
 /// While these stay the same, so does the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HoverKey {
@@ -216,6 +233,8 @@ pub struct HoverKey {
     /// Column and line of the cell on screen (0 is the top line shown).
     pub cell: (usize, usize),
     pub display_offset: usize,
+    /// Columns and lines of the grid.
+    pub grid: (usize, usize),
     pub generation: u64,
 }
 
@@ -470,19 +489,53 @@ mod tests {
         assert!(finder.link_at(&term, Point::new(Line(0), Column(1))).is_none());
     }
 
+    /// Enter/F3 while output streams steps through what's on screen, not through matches held
+    /// back for up to [`RESCAN_INTERVAL`].
+    #[test]
+    fn stepping_catches_up_with_held_back_output() {
+        let mut term = term_with("foo\n");
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+        let mut search = Search::new(1);
+        search.query = "foo".into();
+        let t0 = Instant::now();
+        search.refresh_at(&term, 1, t0);
+        assert_eq!(search.matches.len(), 1);
+
+        append(&mut term, &mut parser, "foo\nfoo\n");
+        search.refresh_at(&term, 2, t0 + Duration::from_millis(10));
+        assert_eq!(search.matches.len(), 1, "held back while output streams");
+        search.catch_up(&term, 2);
+        assert_eq!(search.matches.len(), 3, "searched again before stepping");
+        assert_eq!(search.rescan_due(), None, "nothing held back any more");
+        assert_eq!(search.index, Some(0), "the position is kept");
+
+        // Up to date already: no scan.
+        let scans = search.scans;
+        search.catch_up(&term, 2);
+        assert_eq!(search.scans, scans);
+        // A new query is left to the next frame's refresh, which jumps to its newest match.
+        search.query = "bar".into();
+        search.catch_up(&term, 3);
+        assert_eq!(search.scans, scans);
+    }
+
     #[test]
     fn a_remembered_lookup_is_returned_only_for_the_same_key() {
         let mut finder = LinkFinder::new();
-        let key = HoverKey { pane: 1, cell: (4, 2), display_offset: 0, generation: 7 };
+        let key = HoverKey { pane: 1, cell: (4, 2), display_offset: 0, grid: (80, 24), generation: 7 };
         assert_eq!(finder.cached(&key), None, "nothing looked up yet");
         finder.remember(key, None);
         assert_eq!(finder.cached(&key), Some(None), "no link there, remembered");
         let link = Link { range: Point::new(Line(2), Column(0))..=Point::new(Line(2), Column(9)), uri: "https://example.com".into() };
         finder.remember(key, Some(link.clone()));
         assert_eq!(finder.cached(&key), Some(Some(link)));
-        for other in
-            [HoverKey { pane: 2, ..key }, HoverKey { cell: (5, 2), ..key }, HoverKey { display_offset: 1, ..key }, HoverKey { generation: 8, ..key }]
-        {
+        for other in [
+            HoverKey { pane: 2, ..key },
+            HoverKey { cell: (5, 2), ..key },
+            HoverKey { display_offset: 1, ..key },
+            HoverKey { grid: (100, 24), ..key },
+            HoverKey { generation: 8, ..key },
+        ] {
             assert_eq!(finder.cached(&other), None, "{other:?} must be looked up again");
         }
     }

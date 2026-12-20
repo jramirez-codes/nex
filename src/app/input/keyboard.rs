@@ -17,10 +17,6 @@ use crate::app::workspace::panes::Pane;
 impl App {
     pub(in crate::app) fn handle_keyboard(&mut self, ctx: &egui::Context) {
         let paste_key = platform::take_paste_key();
-        // Search results held back while output streams: draw a frame when they're due.
-        if let Some(due) = self.input.search.as_ref().and_then(|s| s.rescan_due()) {
-            ctx.request_repaint_after(due);
-        }
         // Explorer dialogs (delete confirmation, Properties) read the keyboard themselves; no
         // key may reach a shell or run a shortcut behind them.
         if self.panes.explorers().any(|b| b.modal_open()) || self.ssh_modal_open() {
@@ -313,10 +309,14 @@ impl App {
     /// Move to the next search match (older if `up`) and scroll it into view.
     fn search_step(&mut self, up: bool) {
         let Some(s) = self.input.search.as_mut() else { return };
-        if let Some(p) = s.step(up)
-            && let Some(t) = self.panes.terminal(s.pane)
-        {
-            t.term.lock().scroll_to_point(p);
+        let Some(t) = self.panes.terminal(s.pane) else {
+            s.step(up);
+            return;
+        };
+        let mut term = t.term.lock();
+        s.catch_up(&term, t.generation);
+        if let Some(p) = s.step(up) {
+            term.scroll_to_point(p);
         }
     }
 

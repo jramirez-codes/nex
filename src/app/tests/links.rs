@@ -570,6 +570,14 @@ fn hovering_the_same_cell_looks_the_link_up_once() {
     hover(&mut h, at(12.0), 10);
     assert_eq!(lookups() - before, 3, "new output is looked up");
 
+    // A narrower window reflows the grid without any output: looked up again.
+    let cols = h.app.panes.terminal(id).unwrap().size().cols;
+    h.screen.x -= 200.0;
+    hover(&mut h, at(12.0), 10);
+    assert!(h.app.panes.terminal(id).unwrap().size().cols < cols, "the grid didn't shrink");
+    assert_eq!(lookups() - before, 4, "a resized grid is looked up");
+    assert_eq!(uri(&h).as_deref(), Some("https://example.com/x"));
+
     hover(&mut h, at(1.0), 2);
     assert_eq!(uri(&h), None, "no link over plain text");
 }

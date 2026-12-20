@@ -95,6 +95,7 @@ impl MouseState {
 
 impl App {
     pub(in crate::app) fn handle_mouse(&mut self, ctx: &egui::Context) {
+        self.schedule_search_rescan(ctx);
         let (events, hover) = ctx.input(|i| (i.events.clone(), i.pointer.hover_pos()));
         if self.track_pinch(ctx) {
             return;
@@ -536,6 +537,7 @@ impl App {
             pane: id,
             cell: screen_cell(pos, rect, m, t.size()),
             display_offset,
+            grid: (t.size().cols, t.size().lines),
             generation: t.generation,
         });
         if let Some(key) = &key
@@ -551,6 +553,19 @@ impl App {
             self.input.links.remember(key, link.clone());
         }
         link
+    }
+
+    /// Search results held back while output streams: draw a frame when they're due. Read
+    /// after drawing, whose search refresh is what holds them back, and only while the
+    /// searched pane is drawn: that drawing is what searches again (a hidden or closed pane's
+    /// results would otherwise ask for frames forever).
+    fn schedule_search_rescan(&self, ctx: &egui::Context) {
+        if let Some(s) = &self.input.search
+            && self.frame.term_rects.iter().any(|(id, _)| *id == s.pane)
+            && let Some(due) = s.rescan_due()
+        {
+            ctx.request_repaint_after(due);
+        }
     }
 
     /// A text cursor over terminals, unless the program handles the mouse itself.
@@ -584,6 +599,37 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Held-back search results ask for a frame only while the searched pane is drawn: a
+    /// hidden or closed pane would never rescan, so it would ask forever.
+    #[test]
+    fn held_back_search_results_repaint_only_while_their_pane_is_drawn() {
+        // A program that stays quiet, so its output asks for no frames of its own.
+        let cfg = crate::config::Config { command: Some("sleep 1000".into()), ..Default::default() };
+        let mut h = crate::app::tests::TestApp::new(cfg, crate::app::tests::DESKTOP);
+        h.frames(5);
+        let (id, _) = *h.app.frame.term_rects.first().expect("no terminal shown");
+        let mut search = crate::terminal::search::Search::new(id);
+        search.query = "x".into();
+        {
+            let t = h.app.panes.terminal(id).unwrap();
+            let term = t.term.lock();
+            search.refresh(&term, 1);
+            search.refresh(&term, 2);
+        }
+        assert!(search.rescan_due().is_some(), "output right after a scan is held back");
+        h.app.input.search = Some(search);
+
+        // The delay of the next frame asked for by a pass that only schedules the rescan.
+        let rescan_asked = |h: &mut crate::app::tests::TestApp| {
+            let app = &mut h.app;
+            let out = h.ctx.run(Default::default(), |ctx| app.schedule_search_rescan(ctx));
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay <= std::time::Duration::from_millis(150)
+        };
+        assert!(rescan_asked(&mut h), "drawn: a frame when the rescan is due");
+        h.app.frame.term_rects.clear();
+        assert!(!rescan_asked(&mut h), "not drawn: no frames asked for");
+    }
 
     /// `screen_cell` finds the cell `render::point_at` does, also outside the rect (clamped).
     #[test]
