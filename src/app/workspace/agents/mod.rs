@@ -31,7 +31,7 @@ impl App {
     /// are gone: it has a terminal or a file explorer (an Agents pane alone has nothing
     /// left to watch).
     pub(in crate::app) fn home_keeps_window(&self) -> bool {
-        self.tabs.home().is_some_and(|t| t.root.iter().any(|id| matches!(self.pane_kind(id), Some(PaneKind::Terminal | PaneKind::Explorer))))
+        self.tabs.home().is_some_and(|t| t.root.iter().any(|id| self.pane_kind(id).is_some_and(PaneKind::keeps_window)))
     }
 
     /// What the Agents pane `id` marks "Viewing": the terminals of the tab on screen (only

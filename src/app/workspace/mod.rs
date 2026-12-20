@@ -167,12 +167,7 @@ impl App {
     /// Working directory of a pane on this machine: the shell's cwd, or the folder a explorer
     /// is showing (`None` for one showing a folder on an ssh host).
     pub(in crate::app) fn pane_cwd(&self, id: PaneId) -> Option<PathBuf> {
-        match self.panes.get(id)? {
-            Pane::Terminal(t) => t.cwd.clone(),
-            Pane::Explorer(b) => Some(b).filter(|b| b.transport().is_none()).map(|b| b.dir.clone()),
-            Pane::Diff(d) => Some(d).filter(|d| d.transport().is_none()).map(|d| d.dir.clone()),
-            Pane::Agents(_) => None,
-        }
+        self.panes.get(id)?.cwd()
     }
 
     /// Where a pane works, ssh hosts included: a terminal in an `ssh` session (or on the
@@ -192,12 +187,7 @@ impl App {
             let dir = self.pane_remote_cwd(id).unwrap_or_else(|| "~".into());
             return Some(Location { machine: Machine::Remote(Arc::new(transport)), dir: PathBuf::from(dir) });
         }
-        match self.panes.get(id)? {
-            Pane::Terminal(t) => t.cwd.clone().map(Location::local),
-            Pane::Explorer(b) => Some(b.location()),
-            Pane::Diff(d) => Some(d.location()),
-            Pane::Agents(_) => None,
-        }
+        self.panes.get(id)?.location()
     }
 
     /// The directory terminal `id` is in on the host it's on (its `ssh` session's, or the
@@ -218,16 +208,10 @@ impl App {
         self.pane_location(id, true).unwrap_or_else(|| Location::local(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))))
     }
 
-    /// `(title, process)` for a pane's tab and header, read every frame: a terminal's are
-    /// borrowed from it (see [`Terminal::title`]).
+    /// `(title, process)` for a pane's tab and header, read every frame (see
+    /// [`Pane::label`]); empty for a pane that's gone.
     pub(in crate::app) fn pane_label(&self, id: PaneId) -> (Cow<'_, str>, &str) {
-        match self.panes.get(id) {
-            Some(Pane::Terminal(t)) => (Cow::Borrowed(t.title()), &t.process),
-            Some(Pane::Explorer(b)) => (Cow::Owned(b.title()), icons::EXPLORER_PROCESS),
-            Some(Pane::Diff(d)) => (Cow::Owned(d.title()), icons::DIFF_PROCESS),
-            Some(Pane::Agents(a)) => (Cow::Owned(a.title()), icons::AGENTS_PROCESS),
-            None => Default::default(),
-        }
+        self.panes.get(id).map(Pane::label).unwrap_or_default()
     }
 
     /// [`pane_label`](Self::pane_label) to keep: for the ghost of a pane or tab that is closing.
