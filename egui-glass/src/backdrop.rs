@@ -14,6 +14,10 @@
 //! snapshot carries: texture updates in the output, a new pixels-per-point or tessellation
 //! options, and [`crate::invalidate`] for what only the host knows (its clear color).
 //!
+//! Only painted frames count ([`Tracker::frame`]): a pass egui discards and repeats paints no
+//! glass. Turning glass back on after outputs went unread invalidates, since their texture
+//! updates were never seen.
+//!
 //! Glass painted earlier in the area counts by the version of the capture it drew from
 //! ([`Tracker::painted`]), so a change behind it reaches the glass in front too.
 //!
@@ -121,6 +125,8 @@ impl PartialEq for Snapshot {
 pub(crate) struct Tracker {
     epoch: u64,
     frame: u64,
+    /// Whether glass painted since the last output.
+    drawn: bool,
     last_pass: Option<(f32, TessellationOptions)>,
     /// The latest output's shapes in paint order, up to its last glass.
     items: Vec<Item>,
@@ -150,11 +156,31 @@ fn flatten(shape: &Shape, clip: Rect, items: &mut Vec<Item>, glass: &mut HashMap
             }
         }
         _ => {
-            let area = shape.visual_bounding_rect().expand(1.0).intersect(clip);
+            let area = reach(shape).intersect(clip);
             let kind = if matches!(shape.texture_id(), TextureId::User(_)) { Kind::Opaque } else { Kind::Shape { clip, shape: shape.clone() } };
             items.push(Item { area, kind });
         }
     }
+}
+
+/// What `shape` can touch: its bounds grown by 1 point for antialiasing, and for text the
+/// underline epaint draws along the bottom of each row.
+fn reach(shape: &Shape) -> Rect {
+    let Shape::Text(t) = shape else {
+        return shape.visual_bounding_rect().expand(1.0);
+    };
+    let mut rect = shape.visual_bounding_rect();
+    for row in &t.galley.rows {
+        if !row.visuals.mesh.is_empty() {
+            rect = rect.union(row.visuals.mesh_bounds.translate(row.pos.to_vec2() + t.pos.to_vec2()));
+        }
+    }
+    if t.angle != 0.0 {
+        let reach =
+            [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].iter().map(|c| (*c - t.pos).length()).fold(0.0, f32::max);
+        rect = Rect::from_center_size(t.pos, egui::Vec2::splat(2.0 * reach));
+    }
+    rect.expand(t.underline.width + 1.0)
 }
 
 /// Whether `shape` holds a callback that is glass.
@@ -178,10 +204,14 @@ impl Tracker {
         self.last_pass = Some((ppp, *tess));
     }
 
-    /// Replaces the frame with the output's `shapes` (paint order) and counts a new frame.
+    /// Replaces the frame with the output's `shapes` (paint order). The frame count advances
+    /// only if glass painted ([`Tracker::painted`]) since the previous output: a pass egui
+    /// discards and repeats paints nothing and isn't a frame.
     /// `textures_changed` (the output updates or frees a texture) bumps the epoch.
     pub(crate) fn set_output(&mut self, shapes: &[ClippedShape], textures_changed: bool) {
-        self.frame += 1;
+        if std::mem::take(&mut self.drawn) {
+            self.frame += 1;
+        }
         self.painted.clear();
         if textures_changed {
             self.epoch += 1;
@@ -205,7 +235,7 @@ impl Tracker {
         self.epoch += 1;
     }
 
-    /// How many outputs [`Tracker::set_output`] has seen.
+    /// How many painted frames: an output advances it only if glass painted since the one before.
     pub(crate) fn frame(&self) -> u64 {
         self.frame
     }
@@ -235,6 +265,7 @@ impl Tracker {
     /// Notes that glass `serial` drew, this frame, from the capture of version `version`
     /// (unique per capture; a glass that captured for itself alone gets a fresh one).
     pub(crate) fn painted(&mut self, serial: u64, version: u64) {
+        self.drawn = true;
         self.painted.insert(serial, version);
     }
 }
@@ -244,11 +275,13 @@ pub(crate) struct Plugin {
     pub(crate) tracker: Arc<Mutex<Tracker>>,
     /// Whether glass was on as the pass ended: off, the output isn't looked at.
     enabled: bool,
+    /// Whether an output went unread while glass was off.
+    skipped: bool,
 }
 
 impl Plugin {
     pub(crate) fn new(tracker: Arc<Mutex<Tracker>>) -> Self {
-        Self { tracker, enabled: false }
+        Self { tracker, enabled: false, skipped: false }
     }
 
     /// The tracker of the plugin `ctx` has, adding one if it has none.
@@ -278,10 +311,16 @@ impl egui::Plugin for Plugin {
 
     fn output_hook(&mut self, output: &mut FullOutput) {
         if !self.enabled {
+            // Texture updates in this output go unseen: pixels may change behind the shapes.
+            self.skipped = true;
             return;
         }
         let textures_changed = !output.textures_delta.is_empty();
+        let skipped = std::mem::take(&mut self.skipped);
         if let Ok(mut t) = self.tracker.lock() {
+            if skipped {
+                t.invalidate();
+            }
             t.set_output(&output.shapes, textures_changed);
         }
     }
@@ -503,7 +542,9 @@ mod tests {
         );
         assert!(t.items.is_empty());
         assert!(t.glass.is_empty());
-        assert_eq!(t.frame(), 1);
+        t.painted(0, 1);
+        t.set_output(&[], false);
+        assert_eq!(t.frame(), 1, "a painted frame still counts");
     }
 
     #[test]
@@ -518,7 +559,6 @@ mod tests {
             })
         };
         let out = pass();
-        assert_eq!(t.lock().unwrap().frame(), 1);
         let serial = out
             .shapes
             .iter()
@@ -528,8 +568,76 @@ mod tests {
             })
             .expect("a glass in the output");
         assert!(t.lock().unwrap().snapshot(serial, area()).is_some());
+        t.lock().unwrap().painted(serial, 1);
+        pass();
+        assert_eq!(t.lock().unwrap().frame(), 1, "the first output is read");
+        t.lock().unwrap().painted(serial, 1);
         crate::set_enabled(&ctx, false);
         pass();
         assert_eq!(t.lock().unwrap().frame(), 1, "glass off: output not read");
+    }
+
+    #[test]
+    fn a_discarded_pass_does_not_count_a_frame() {
+        let mut t = Tracker::default();
+        let g = glass(rect_at(200.0, 200.0));
+        t.set_output(&[cs(g.clone())], false);
+        t.painted(serial_of(&g), 1);
+        t.set_output(&[cs(g)], false);
+        assert_eq!(t.frame(), 1, "one painted frame");
+        t.set_output(&[], false);
+        assert_eq!(t.frame(), 1, "nothing painted since: not a frame");
+    }
+
+    fn scene_snapshot(ctx: &Context, t: &Mutex<Tracker>) -> Snapshot {
+        let out = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            p.add(fill(rect_at(210.0, 210.0), Color32::RED));
+            restyle::testing::paint(&p, rect_at(200.0, 200.0), 8.0, &Material::REGULAR);
+        });
+        let serial = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Callback(cb) => restyle::find(cb).map(|(c, _)| c.serial),
+                _ => None,
+            })
+            .expect("a glass in the output");
+        t.lock().unwrap().snapshot(serial, area()).expect("snapshot")
+    }
+
+    #[test]
+    fn turning_glass_back_on_invalidates() {
+        let ctx = Context::default();
+        let t = Plugin::tracker(&ctx);
+        let first = scene_snapshot(&ctx, &t);
+        assert_eq!(first, scene_snapshot(&ctx, &t), "no off pass: equal");
+        crate::set_enabled(&ctx, false);
+        let _ = ctx.run(Default::default(), |_| {});
+        crate::set_enabled(&ctx, true);
+        assert_ne!(first, scene_snapshot(&ctx, &t), "an output went unread in between");
+    }
+
+    #[test]
+    fn underlined_text_area_covers_its_underline() {
+        let ctx = Context::default();
+        let mut galley = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| galley = Some(f.layout_no_wrap("hello".into(), egui::FontId::proportional(14.0), Color32::WHITE)));
+        });
+        let galley = galley.unwrap();
+        let pos = Pos2::new(210.0, 210.0);
+        let text_bottom = Shape::galley(pos, galley.clone(), Color32::WHITE).visual_bounding_rect().max.y;
+        // Only the underline (4 wide, along the row's bottom) reaches this far down.
+        let area = Rect::from_min_size(Pos2::new(215.0, text_bottom + 0.5), vec2(5.0, 0.5));
+        let frame = |color| {
+            let mut text = egui::epaint::TextShape::new(pos, galley.clone(), Color32::WHITE);
+            text.underline = Stroke::new(4.0, color);
+            let mut t = Tracker::default();
+            let g = glass(rect_at(200.0, 300.0));
+            t.set_output(&[cs(Shape::Text(text)), cs(g.clone())], false);
+            t.snapshot(serial_of(&g), area).expect("snapshot")
+        };
+        assert_ne!(frame(Color32::RED), frame(Color32::GREEN), "the underline is under the glass's area");
     }
 }
