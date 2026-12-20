@@ -36,7 +36,7 @@ export default function Hero() {
         <div className="media">
           <DemoVideo
             name="hero"
-            label="nex over ssh: a pipeline of agents starts and the Agents pane is pinned beside it; a new tab opens on the same server with the git Changes pane, another with a file explorer, and from the pinned Agents pane the run's team opens and one of its agents is jumped into, its row marked as the one on screen"
+            label="nex over ssh, see-through over a wallpaper: a pipeline of agents starts and the Agents pane is narrowed and pinned beside it; new tabs on the same server show a git diff and a file explorer, then the run's team opens, a piece of glass glides down its cards and one agent is jumped into in its own tab"
             width={1200}
             height={750}
             eager

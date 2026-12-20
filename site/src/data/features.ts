@@ -50,9 +50,9 @@ export const DETAILS: { title: string; body: string }[] = [
   { title: 'Diffs in your colors', body: 'The Changes pane highlights each diff for its language, in your terminal palette, with changed words tinted.' },
   { title: 'Tabs that tap your shoulder', body: 'A bell or a desktop notification in a tab you aren’t looking at lights a dot on it.' },
   { title: 'Drag panes around', body: 'Drag a pane by its header onto another to swap them, onto an edge to move it, or onto the title bar for a tab of its own.' },
-  { title: 'Glass over your wallpaper', body: 'On desktops and Android the window is see-through, with frosted panes and Liquid Glass tabs. Or set it solid or flat.' },
-  { title: 'Nerd Font included', body: 'JetBrains Mono Nerd Font is embedded, and box-drawing glyphs are drawn as geometry, so TUIs line up.' },
-  { title: 'Config that just applies', body: 'A Ghostty-style key = value file. Save it and the running window updates, no restart.' },
+  { title: 'Glass over your wallpaper', body: 'On desktops and Android the window is see-through, with frosted panes, Liquid Glass tabs and a glass edit menu over a selection. Or set it solid or flat.' },
+  { title: 'Drawn on the GPU', body: 'JetBrains Mono Nerd Font is embedded and box-drawing glyphs are geometry, so TUIs line up. A key’s echo lands in the same frame, and an idle window draws nothing.' },
+  { title: 'Config that just applies', body: 'A Ghostty-style key = value file. Save it and the running window updates, no restart. Even the accent color.' },
   { title: 'Mac keys, done right', body: 'Cmd shortcuts follow Ghostty’s macOS defaults. Ctrl+C always reaches the shell, and Option types accents.' },
-  { title: 'Phones that keep up', body: 'On Android every pane is a session on your server: switch apps or lose signal, and it comes back as it was.' },
+  { title: 'Phones that keep up', body: 'Every pane is a session on your server: switch apps or lose signal, and it comes back as it was. A glass menu copies and pastes a selection, and nex:// links open an agent.' },
 ]

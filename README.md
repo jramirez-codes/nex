@@ -42,7 +42,7 @@
 </p>
 
 <p align="center">
-  <img src="site/public/demo/promo.gif" alt="nex, see-through over a wallpaper, on an ssh host: a pipeline of agents starts and the Agents pane is narrowed and pinned beside it; new tabs on the same server show a git diff and a file explorer, then the pipeline's team opens, with Claude Code, Codex and Pi stages, and one agent is jumped into in its own tab" width="900">
+  <img src="site/public/demo/promo.gif" alt="nex, see-through over a dusk-landscape wallpaper, on an ssh host called devbox: a pipeline of agents starts and the Agents pane is narrowed and pinned beside it; new tabs on the same server show a git diff and a file explorer, then the pipeline's team opens, with Claude Code, Codex and Pi stages, a piece of glass glides down its cards, and one agent is jumped into in its own tab" width="900">
 </p>
 
 ## About
@@ -102,7 +102,8 @@ tar xzf nex-v*-x86_64-linux.tar.gz && ./nex-v*-x86_64-linux/install.sh   # any L
 - **Your terminal on your phone.** The [Android app](#phone-apps) puts nex's window on your
   phone with every pane on your server, and panes survive network drops.
 - **Fast.** In [our benchmark](bench/README.md), nex printed 50 MB of output 1.8× faster than
-  kitty and launched 25× faster than GNOME Terminal.
+  kitty and launched 25× faster than GNOME Terminal. A typed key's echo is drawn in the same
+  frame, and an idle window asks for no frames at all. See [Performance](#performance).
 - **Works out of the box.** A Nerd Font is embedded, config applies on save, and the defaults
   are sensible.
 - **Native-feeling.** Liquid Glass over your wallpaper, per-pane headers with app icons, smooth animations, and
@@ -141,6 +142,23 @@ settings for each terminal. Lower is better. See [`bench/`](bench/README.md) to 
 
 ² nex starts its first shell while the window is still opening, so the shell is ready before
 the window is; the first frame appears about 120 ms after launch.
+
+Since that benchmark, nex has had a speed pass. These numbers were measured on one machine by the
+tests of the changes that made them, so read them as what each one measures, not as a
+benchmark:
+
+- **Typing.** A key typed into `/bin/cat` reaches its echo in the grid in a median 0.26 ms
+  (200 keys). Before, the echo waited for the next 60 Hz frame, up to about 16 ms.
+- **Startup.** Restoring a 5-tab session, the time from the app's start to the first frame laid
+  out went from 210–372 ms to 42–102 ms (a dev build, three runs each). Fonts are looked up before
+  the window opens, and only the shown tab's panes open before the first frame; the rest follow.
+- **Big folders.** Opening a folder of 20 000 files holds the window 30 ms instead of 86 ms. The
+  Files pane lists folders on a background thread and shows "Loading…" after 150 ms; the Changes
+  pane does no work when the repo hasn't changed.
+- **Idle.** With nothing happening the window asks for no frames. Title changes in hidden panes
+  don't repaint it at once, autosave runs off the UI thread and only when something changed,
+  scrollback search on streaming output rescans at most every 150 ms, and glass reuses its
+  blurred backdrop while nothing behind it changes.
 
 ## SSH, built in
 
@@ -273,9 +291,12 @@ ssh-mic = off        # no mic button in ssh panes
   and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
   opaque window, and `glass = false` draws everything flat.
 - **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
-  Agents pane: one card per agent with its task, folder and tab, and whether it needs you, is
-  working, done or idle (and for how long). The label in the title bar opens it as a tab of
-  its own and tells you at a glance when an agent is waiting. Click a card to jump to its pane.
+  Agents pane: pipelines first, then the agents that need you, are working, are done or idle, each
+  section with its own glyph. A card has the agent's icon with a small status badge, its title,
+  age, task, and its folder and tab, and a pipeline's card shows the run as one segmented
+  progress bar. A piece of Liquid Glass marks the selected card and glides from card to card. The
+  label in the title bar opens the pane as a tab of its own and tells you at a glance when an
+  agent is waiting. Click a card to jump to its pane.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
   pane, such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many
   panes as you like; each keeps its own place and size in every tab.
@@ -616,6 +637,7 @@ window-controls = false                      # hide the close / minimize / maxim
 copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
 selection-menu = false                       # no edit menu over a terminal selection
+accent = #6ca8ff                             # the highlight: Agents pane glass, explorer selection, buttons
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell
 animations = false                           # turn off pane and tab animations
@@ -736,33 +758,55 @@ In a narrow pane the list and the diff take turns: `Enter` opens the diff, `Esc`
 
 `Ctrl+Shift+A` (`Cmd+Shift+A` on macOS) opens or closes the Agents pane; the title bar's label
 opens it as a tab of its own. It lists every Claude Code, Codex and Pi agent running in a nex pane,
-in any tab, most urgent first:
+in any tab, under small section headers, each with its glyph in its color (an empty section is
+left out):
 
-- **Needs you**: it rang the bell or sent a notification you haven't looked at, or Claude
+- **Pipelines**: each run started from a shell, and each agent that started runs, with its runs
+  nested under it. A run stays here as it goes; it never moves between sections.
+- **Needs you**: the agent rang the bell or sent a notification you haven't looked at, or Claude
   Code says it is waiting on you (a permission prompt).
 - **Working**: Claude Code says it's busy (or its title spinner is turning); Codex or Pi is
   printing.
 - **Done**: it finished while you weren't looking at its pane. It becomes Idle once you look.
 - **Idle**: waiting at its prompt.
 
+The header counts what needs you, what's working and what's in review.
+
+Each agent is a card, like a message in Mail: the agent's tile with its status as a small badge on
+the corner (working, needs you, in review, done, failed, idle), its whole title with its role (as
+`nex-host ls` gives it) and its age, its task (orange when it needs you), and its kind, folder or
+worktree, and tab. A pipeline's card shows the run as one segmented progress bar, a segment per
+stage grouped under its steps, such as `Plan ✓  Build 1 of 3 in  Merge`; a finished run says how it
+ended in words, with a check or a red cross.
+
+One piece of accent-tinted Liquid Glass is the highlight: it sits under the selected card, or else
+the one whose agent is in the focused pane, and glides from card to card as the selection moves.
+An agent on screen in another pane has fainter glass of its own and a **Viewing** pill (**Pinned**
+in a pinned pane). Where glass can't draw, the highlight is a translucent accent fill. The
+`accent` setting sets its color.
+
+Notices at the top ("Not connected", "Update waiting") are Liquid Glass floating over the list, so
+cards scroll underneath and show through. Close one with ×, or on a phone swipe it sideways; it
+stays hidden until what it says changes.
+
 Claude Code's status and session name come from its own session file
 (`~/.claude/sessions/<pid>.json`); a card is titled with the task Claude Code puts in the
-terminal title when there is one. Press and hold a card (right-click on a desktop) to scroll
-a task or folder that's cut off.
+terminal title when there is one. However narrow the pane, every line shows, cut short with an
+ellipsis; press and hold a card (right-click or hold the mouse button on a desktop) to scroll the
+cut-off lines into view.
 
-An agent running sub-agents (Claude Code's Task tool, or threads Codex spawns) gets a team
-card: each sub-agent is a capsule saying what it was asked to do, open the card to list them.
-Sub-agents look and work like a pipeline's stages: tagged by their type, each hanging off
-its agent in the open card. Clicking a sub-agent's capsule or its row (or `Enter` / `Space` on
-its row) opens it in a terminal tab of its own, and clicking it again focuses that tab. A
-sub-agent runs inside its agent's process and has no terminal, so its tab shows its
-transcript, live and read-only: the task it was given, what it says, each tool call on one
-line and the start of each result, then "Finished" once it's done. While its tab is on
-screen, its row gets the Viewing ring. Closing the tab closes only the view. A finished
-sub-agent shows a tick for two minutes, then drops off the pane; a tab already showing it
-keeps its transcript. In a pipeline, a stage's sub-agents sit under that stage (its capsule says how
-many) rather than among the steps. Claude Code's come from the files it keeps beside each
-conversation (`~/.claude/projects/<folder>/<session>/subagents/`); Codex's from its rollouts
+An agent running sub-agents (Claude Code's Task tool, or threads Codex spawns) or helpers started
+with `nex-host spawn` gets a team card: its helpers hang off its tile on connectors, each with what
+it was asked to do. Open the card with `Space` or its chevron to list them. Sub-agents look and
+work like a pipeline's stages. Clicking a sub-agent's row (or `Enter` / `Space` on it) opens it in a
+terminal tab of its own, and clicking it again focuses that tab. A sub-agent runs inside its
+agent's process and has no terminal, so its tab shows its transcript, live and read-only: the task
+it was given, what it says, each tool call on one line and the start of each result, then
+"Finished" once it's done. Closing the tab closes only the view. A finished sub-agent shows a tick
+for two minutes, then drops off the pane; a tab already showing it keeps its transcript. In a
+pipeline, a stage's sub-agents sit under that stage rather than among the steps. Claude Code's come
+from the files it keeps beside each conversation
+(`~/.claude/projects/<folder>/<session>/subagents/`); Codex's from its rollouts
 (`~/.codex/sessions/`).
 
 | Action                       | Keys / mouse                                          |
@@ -958,6 +1002,10 @@ How the code is laid out, the rules it follows, and where to start for common ch
 - [x] Pi in the Agents pane and `nex-host`
 - [x] See-through window over your wallpaper, with Liquid Glass
 - [x] Idle agents on servers sleep to save memory
+- [x] Agents pane redesign: sections, cards, pipeline progress bars and a glass highlight
+- [x] A Liquid Glass edit menu over terminal selections
+- [x] `nex://` links to an agent on Android, iPhone and macOS
+- [x] Speed pass: same-frame key echo, faster startup, no frames when idle, background folder listings
 
 ### Next
 
