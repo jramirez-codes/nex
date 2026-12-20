@@ -47,7 +47,20 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
     match request {
         Request::Watch => watch(state, &mut stream),
         Request::Attach { id, cols, rows } => attach(state, &mut stream, &mut reader, id, cols, rows),
-        other => send(&mut stream, &answer(state, other)),
+        other => {
+            let recv = matches!(other, Request::Recv { .. });
+            let r = answer(state, other);
+            let sent = send(&mut stream, &r);
+            // A client gone while its `recv` waited (a pipeline ended) never got what it took:
+            // the batch goes back to the front of its mailbox for the next `recv`.
+            if sent.is_err()
+                && recv
+                && let Some(batch) = r.messages
+            {
+                state.broker().put_back(batch);
+            }
+            sent
+        }
     }
 }
 
@@ -97,17 +110,17 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
             }
             Err(e) => Response::error(e),
         },
-        Request::Recv { me, from, reply_to, kind, timeout_ms } => {
+        Request::Recv { me, from, reply_to, kind, timeout_ms, max } => {
             let me = me.filter(|m| state.get(m).is_some()).unwrap_or_else(|| USER.into());
             // Exited agents count: one that ended without reporting still sends its `done`.
             // One forgotten since is matched on the id given.
             let from = from.map(|f| broker::lookup(&state.peers(), Some(&me), &f).unwrap_or(f));
             let filter = Filter { from, reply_to, kind };
             let timeout = Duration::from_millis(timeout_ms.unwrap_or(proto::RECV_DEFAULT_MS).min(RECV_MAX_MS));
-            match state.broker().take(&me, &filter, timeout) {
-                Some(m) => Response::ok().with_messages(vec![m]),
-                None => Response::error(proto::TIMED_OUT),
-            }
+            // No `max`: one message, since an old client keeps only the first of an answer.
+            let max = max.map_or(1, |n| n.clamp(1, proto::RECV_BATCH_MAX)) as usize;
+            let batch = state.broker().take_all(&me, &filter, timeout, max);
+            if batch.is_empty() { Response::error(proto::TIMED_OUT) } else { Response::ok().with_messages(batch) }
         }
         Request::Read { id, lines } => match broker::lookup(&state.peers(), None, &id).and_then(|i| state.get(&i)) {
             Some(a) => Response::ok().with_id(a.id.clone()).with_text(a.text(lines.unwrap_or(60))),
@@ -236,7 +249,7 @@ mod tests {
     use nex_host::proto::Failure;
 
     fn recv(me: &str) -> Request {
-        Request::Recv { me: Some(me.into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10) }
+        Request::Recv { me: Some(me.into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10), max: None }
     }
 
     #[test]
@@ -320,6 +333,89 @@ mod tests {
         assert_eq!(got.messages.and_then(|m| m.into_iter().next()).map(|m| m.id), sent.id);
     }
 
+    fn recv_max(max: Option<u32>) -> Request {
+        Request::Recv { me: Some("p1".into()), from: None, reply_to: None, kind: None, timeout_ms: Some(10), max }
+    }
+
+    /// A pipeline agent `p1` with `n` notes (m ids from the broker) waiting, their ids in send order.
+    fn with_notes(state: &Arc<State>, n: usize) -> Vec<String> {
+        start_kind(state, "p1", "pipeline", &["sleep", "30"], None, proto::PIPELINE_KIND);
+        (0..n)
+            .map(|i| {
+                let note = Request::Send {
+                    from: None,
+                    to: "p1".into(),
+                    kind: MessageKind::Note,
+                    payload: Payload { body: format!("n{i}"), ..Payload::default() },
+                    force: false,
+                };
+                answer(state, note).id.unwrap()
+            })
+            .collect()
+    }
+
+    fn ids(r: Response) -> Vec<String> {
+        r.messages.unwrap_or_default().into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn recv_with_max_answers_everything_waiting_in_send_order() {
+        let state = state();
+        let sent = with_notes(&state, 3);
+        let got = ids(answer(&state, recv_max(Some(proto::RECV_BATCH_MAX))));
+        let more = answer(&state, recv_max(Some(proto::RECV_BATCH_MAX)));
+        kill_all(&state);
+        assert_eq!(got, sent);
+        assert_eq!(more.error, Some(proto::TIMED_OUT.into()));
+    }
+
+    #[test]
+    fn recv_without_max_answers_exactly_one() {
+        let state = state();
+        let sent = with_notes(&state, 2);
+        let first = ids(answer(&state, recv_max(None)));
+        let second = ids(answer(&state, recv_max(None)));
+        kill_all(&state);
+        assert_eq!(first, sent[..1]);
+        assert_eq!(second, sent[1..]);
+    }
+
+    #[test]
+    fn recv_with_max_zero_answers_one() {
+        let state = state();
+        let sent = with_notes(&state, 2);
+        let got = ids(answer(&state, recv_max(Some(0))));
+        kill_all(&state);
+        assert_eq!(got, sent[..1]);
+    }
+
+    #[test]
+    #[ignore = "measures; run with --ignored --nocapture"]
+    fn measure_recv_batch_vs_one_by_one() {
+        let one_by_one = |state: &Arc<State>| {
+            let t = Instant::now();
+            let mut answers = 0;
+            while !ids(answer(state, recv_max(None))).is_empty() {
+                answers += 1;
+            }
+            (t.elapsed(), answers)
+        };
+        let state = state();
+        with_notes(&state, 200);
+        let (single, singles) = one_by_one(&state);
+        kill_all(&state);
+        let state = crate::daemon::testing::state();
+        with_notes(&state, 200);
+        let t = Instant::now();
+        let mut batches = 0;
+        while !ids(answer(&state, recv_max(Some(proto::RECV_BATCH_MAX)))).is_empty() {
+            batches += 1;
+        }
+        let batched = t.elapsed();
+        kill_all(&state);
+        println!("200 notes: one by one {single:?} in {singles} answers; batched {batched:?} in {batches} answers");
+    }
+
     #[test]
     fn a_kind_or_verdict_this_daemon_doesnt_know_is_a_bad_request() {
         let state = state();
@@ -335,6 +431,24 @@ mod tests {
         assert_eq!(taken.error.as_deref(), Some("bad request: unknown message kind"));
         assert_eq!(kind.failure(), Some(Failure::BadRequest));
         assert_eq!(nothing.error.as_deref(), Some(proto::TIMED_OUT), "nothing was delivered");
+    }
+
+    #[test]
+    fn a_batch_the_client_never_got_goes_back_to_the_front_of_the_mailbox() {
+        let state = state();
+        let sent = with_notes(&state, 3);
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut line = serde_json::to_vec(&recv_max(Some(proto::RECV_BATCH_MAX))).unwrap();
+        line.push(b'\n');
+        // The client asks, then is gone before the answer: the write fails.
+        (&client).write_all(&line).unwrap();
+        client.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(client);
+        let served = serve(&state, server);
+        let again = ids(answer(&state, recv_max(Some(proto::RECV_BATCH_MAX))));
+        kill_all(&state);
+        assert!(served.is_err(), "the answer couldn't be written");
+        assert_eq!(again, sent, "every message back, in order");
     }
 
     #[test]

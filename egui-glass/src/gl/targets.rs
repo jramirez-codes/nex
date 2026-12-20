@@ -39,6 +39,16 @@ impl Target {
         }
     }
 
+    /// Deletes its texture and framebuffer from `gl`, which must be the context they belong to.
+    pub(super) fn delete(self, gl: &glow::Context) {
+        // SAFETY: the texture and framebuffer belong to `gl`, and `self` is consumed so
+        // neither is used again.
+        unsafe {
+            gl.delete_framebuffer(self.fbo);
+            gl.delete_texture(self.texture);
+        }
+    }
+
     /// Makes the texture at least `size`. When it reallocates, it leaves the target's
     /// framebuffer and texture bound and returns `Ok(true)`.
     pub(super) fn ensure(&mut self, gl: &glow::Context, size: [i32; 2]) -> Result<bool, String> {

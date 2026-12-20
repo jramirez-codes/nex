@@ -7,6 +7,8 @@
 //! its agents is running; while some are, it's kept, and it hands over by itself once they
 //! finish (see `daemon/retire.rs`).
 //!
+//! `recv` takes one message; `recv_all` takes everything waiting in one round trip.
+//!
 //! It also holds `watch`, `connect` (`connect_stdio`) and `subagent`, the subcommands that
 //! are a connection to the daemon.
 
@@ -20,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nex_host::clis::{self, Running};
-use nex_host::proto::{self, Failure, Message, MessageKind, Payload, Request, Response, Session};
+use nex_host::proto::{self, Failure, Message, MessageKind, Payload, RECV_BATCH_MAX, Request, Response, Session};
 use nex_host::{paths, sys, transcript};
 
 /// How long to wait between tries at connecting to a daemon that's starting.
@@ -222,10 +224,35 @@ pub fn recv(
     kind: Option<MessageKind>,
     timeout: Duration,
 ) -> io::Result<Option<Message>> {
+    Ok(recv_up_to(me, from, reply_to, kind, timeout, None)?.into_iter().next())
+}
+
+/// Like [`recv`], but takes every matching message that's waiting (up to
+/// [`RECV_BATCH_MAX`]), oldest first, in one round trip. An older daemon answers with one,
+/// which is a batch of one. Empty when none came in time.
+pub fn recv_all(
+    me: Option<String>,
+    from: Option<String>,
+    reply_to: Option<String>,
+    kind: Option<MessageKind>,
+    timeout: Duration,
+) -> io::Result<Vec<Message>> {
+    recv_up_to(me, from, reply_to, kind, timeout, Some(RECV_BATCH_MAX))
+}
+
+/// The one `recv` request behind [`recv`] and [`recv_all`].
+fn recv_up_to(
+    me: Option<String>,
+    from: Option<String>,
+    reply_to: Option<String>,
+    kind: Option<MessageKind>,
+    timeout: Duration,
+    max: Option<u32>,
+) -> io::Result<Vec<Message>> {
     let timeout_ms = Some(timeout.as_millis() as u64);
-    match request(&Request::Recv { me, from, reply_to, kind, timeout_ms }, true) {
-        Ok(r) => Ok(r.messages.and_then(|m| m.into_iter().next())),
-        Err(e) if e.kind() == ErrorKind::TimedOut => Ok(None),
+    match request(&Request::Recv { me, from, reply_to, kind, timeout_ms, max }, true) {
+        Ok(r) => Ok(r.messages.unwrap_or_default()),
+        Err(e) if e.kind() == ErrorKind::TimedOut => Ok(vec![]),
         Err(e) => Err(e),
     }
 }

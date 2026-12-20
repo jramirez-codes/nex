@@ -179,11 +179,22 @@ impl Hosts {
         self.direct.as_ref().filter(|(t, _)| t == target).map(|(_, h)| h.clone())
     }
 
-    /// Every watched host and what's known about it.
+    /// Every watched host and a copy of what's known about it, sessions included. Kept for
+    /// callers that need owned copies; to only look, use [`Self::for_each_snapshot`].
     pub(in crate::app) fn snapshots(&self) -> Vec<(SshTarget, Snapshot)> {
         let mut v: Vec<_> = self.watches.iter().map(|(t, w)| (t.clone(), w.snapshot())).collect();
         v.sort_by(|a, b| a.0.destination.cmp(&b.0.destination));
         v
+    }
+
+    /// Every watched host and what's known about it, looked at in place (nothing is copied), in
+    /// the order of their destinations. `visit` runs with that host's snapshot locked: only look.
+    pub(in crate::app) fn for_each_snapshot(&self, mut visit: impl FnMut(&SshTarget, &Snapshot)) {
+        let mut targets: Vec<&SshTarget> = self.watches.keys().collect();
+        targets.sort_by(|a, b| a.destination.cmp(&b.destination));
+        for t in targets {
+            self.watches[t].with_snapshot(|s| visit(t, s));
+        }
     }
 
     /// A remote pane's directory: the one its shell `reported`, else that of the agent it's
@@ -347,42 +358,41 @@ impl App {
 
     /// A notice per watched host that isn't working, for the top of the Agents pane.
     pub(in crate::app) fn host_notes(&self) -> Vec<Notice> {
-        let snapshots = self.ssh.remote_hosts.snapshots();
+        let hosts = &self.ssh.remote_hosts;
+        let mut needs_login = false;
+        hosts.for_each_snapshot(|_, s| needs_login |= s.state == State::Failed(HostError::Remote(RemoteError::NeedsLogin)));
         // Read only when it matters: a host wants a password.
-        let sharing =
-            snapshots.iter().any(|(_, s)| s.state == State::Failed(HostError::Remote(RemoteError::NeedsLogin))) && remote::sharing_enabled();
-        snapshots
-            .into_iter()
-            .filter_map(|(t, s)| {
-                let host = t.host();
-                let (title, detail, tone) = match s.state {
-                    // Sharing is on, but the pane's login started before it was.
-                    State::Failed(HostError::Remote(RemoteError::NeedsLogin)) if sharing => {
-                        ("Password needed", format!("{host} \u{00b7} exit and ssh back in to share the login"), Tone::Warning)
-                    }
-                    State::Failed(HostError::Remote(RemoteError::NeedsLogin)) => {
-                        ("Password needed", format!("{host} \u{00b7} its agents can't be shown"), Tone::Warning)
-                    }
-                    State::Failed(HostError::Unsupported(system)) => {
-                        ("Not supported", format!("{host} \u{00b7} no helper for {system}"), Tone::Warning)
-                    }
-                    State::Failed(HostError::Remote(RemoteError::Other(e))) => {
-                        let detail = match reason(&e, host) {
-                            "" => format!("{host} \u{00b7} trying again"),
-                            why => format!("{host} \u{00b7} trying again \u{00b7} {why}"),
-                        };
-                        ("Not connected", detail, Tone::Warning)
-                    }
-                    // An older nex-host still holds agents there; it hands over once they finish.
-                    State::Live if s.daemon_version.is_some() => {
-                        ("Update waiting", format!("{host} \u{00b7} switches over when its agents finish"), Tone::Info)
-                    }
-                    State::Connecting | State::Live => return None,
-                };
-                Some(Notice { key: host.to_string(), title: title.into(), detail, tone })
-            })
-            .collect()
+        let sharing = needs_login && remote::sharing_enabled();
+        let mut notes = Vec::new();
+        hosts.for_each_snapshot(|t, s| notes.extend(host_note(t, s, sharing)));
+        notes
     }
+}
+
+/// The notice for one host, if it isn't working. `sharing`: connection sharing is on.
+fn host_note(t: &SshTarget, s: &Snapshot, sharing: bool) -> Option<Notice> {
+    let host = t.host();
+    let (title, detail, tone) = match &s.state {
+        // Sharing is on, but the pane's login started before it was.
+        State::Failed(HostError::Remote(RemoteError::NeedsLogin)) if sharing => {
+            ("Password needed", format!("{host} \u{00b7} exit and ssh back in to share the login"), Tone::Warning)
+        }
+        State::Failed(HostError::Remote(RemoteError::NeedsLogin)) => {
+            ("Password needed", format!("{host} \u{00b7} its agents can't be shown"), Tone::Warning)
+        }
+        State::Failed(HostError::Unsupported(system)) => ("Not supported", format!("{host} \u{00b7} no helper for {system}"), Tone::Warning),
+        State::Failed(HostError::Remote(RemoteError::Other(e))) => {
+            let detail = match reason(e, host) {
+                "" => format!("{host} \u{00b7} trying again"),
+                why => format!("{host} \u{00b7} trying again \u{00b7} {why}"),
+            };
+            ("Not connected", detail, Tone::Warning)
+        }
+        // An older nex-host still holds agents there; it hands over once they finish.
+        State::Live if s.daemon_version.is_some() => ("Update waiting", format!("{host} \u{00b7} switches over when its agents finish"), Tone::Info),
+        State::Connecting | State::Live => return None,
+    };
+    Some(Notice { key: host.to_string(), title: title.into(), detail, tone })
 }
 
 /// Why a host can't be reached, without repeating what the notice says already ("Not
@@ -530,5 +540,97 @@ mod tests {
         assert_eq!(from_json(r#"{"hosts":[{"destination":"devbox","opts":[]}]}"#), (hosts[..1].to_vec(), vec![]), "older files");
         assert_eq!(from_json("not json"), (vec![], vec![]));
         assert_eq!(from_json(r#"{"hosts":[{"destination":"-oProxyCommand=x","opts":[]}]}"#).0, vec![]);
+    }
+
+    fn target(name: &str) -> SshTarget {
+        SshTarget { opts: vec![], destination: name.into() }
+    }
+
+    fn session(id: &str) -> nex_host::proto::Session {
+        serde_json::from_value(json!({
+            "id": id, "kind": "claude", "name": "fix", "cwd": "/home/me/src/app", "argv": ["claude"], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": "idle"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn visits_hosts_in_destination_order_as_snapshots_does() {
+        let mut hosts = Hosts::default();
+        for (name, state) in
+            [("prod.example", State::Live), ("devbox", State::Connecting), ("mid", State::Failed(HostError::Remote(RemoteError::NeedsLogin)))]
+        {
+            hosts.watches.insert(target(name), Watch::fake(Snapshot { state, ..Default::default() }));
+        }
+        let mut seen = Vec::new();
+        hosts.for_each_snapshot(|t, s| seen.push((t.clone(), s.state.clone())));
+        let copied: Vec<_> = hosts.snapshots().into_iter().map(|(t, s)| (t, s.state)).collect();
+        assert_eq!(seen, copied);
+        let names: Vec<_> = seen.iter().map(|(t, _)| t.destination.as_str()).collect();
+        assert_eq!(names, ["devbox", "mid", "prod.example"]);
+    }
+
+    #[test]
+    fn visiting_copies_no_sessions() {
+        let mut hosts = Hosts::default();
+        let devbox = target("devbox");
+        hosts
+            .watches
+            .insert(devbox.clone(), Watch::fake(Snapshot { state: State::Live, sessions: vec![session("a1"), session("a2")], ..Default::default() }));
+        let direct = hosts.watches[&devbox].with_snapshot(|s| s.sessions.as_ptr());
+        let mut visited = None;
+        hosts.for_each_snapshot(|_, s| visited = Some(s.sessions.as_ptr()));
+        assert_eq!(visited, Some(direct));
+    }
+
+    fn note(state: State, daemon_version: Option<&str>, sharing: bool) -> Option<(String, String, Tone)> {
+        let s = Snapshot { state, daemon_version: daemon_version.map(Into::into), ..Default::default() };
+        host_note(&target("devbox"), &s, sharing).map(|n| (n.title.to_string(), n.detail, n.tone))
+    }
+
+    #[test]
+    fn a_note_per_state() {
+        let login = || State::Failed(HostError::Remote(RemoteError::NeedsLogin));
+        let other = |e: &str| State::Failed(HostError::Remote(RemoteError::Other(e.into())));
+        let expect = |title: &str, detail: &str, tone| Some((title.to_string(), detail.to_string(), tone));
+        assert_eq!(note(login(), None, true), expect("Password needed", "devbox \u{00b7} exit and ssh back in to share the login", Tone::Warning));
+        assert_eq!(note(login(), None, false), expect("Password needed", "devbox \u{00b7} its agents can't be shown", Tone::Warning));
+        assert_eq!(
+            note(State::Failed(HostError::Unsupported("plan9".into())), None, false),
+            expect("Not supported", "devbox \u{00b7} no helper for plan9", Tone::Warning)
+        );
+        assert_eq!(
+            note(other("Not connected to devbox: connection refused"), None, false),
+            expect("Not connected", "devbox \u{00b7} trying again \u{00b7} connection refused", Tone::Warning)
+        );
+        assert_eq!(note(other("Not connected to devbox:"), None, false), expect("Not connected", "devbox \u{00b7} trying again", Tone::Warning));
+        assert_eq!(
+            note(State::Live, Some("nex-host 0.1.0 (protocol 1)"), false),
+            expect("Update waiting", "devbox \u{00b7} switches over when its agents finish", Tone::Info)
+        );
+        assert_eq!(note(State::Live, None, false), None);
+        assert_eq!(note(State::Connecting, None, false), None);
+    }
+
+    /// Run with `--ignored --nocapture`: what copying every snapshot costs against looking.
+    #[test]
+    #[ignore]
+    fn measure_snapshots_vs_visitor() {
+        let mut hosts = Hosts::default();
+        for name in ["devbox", "prod.example", "gpu.example", "build.example"] {
+            let sessions = (0..500).map(|i| session(&format!("s{i}"))).collect();
+            hosts.watches.insert(target(name), Watch::fake(Snapshot { state: State::Live, sessions, ..Default::default() }));
+        }
+        let mut live = 0;
+        let start = std::time::Instant::now();
+        for _ in 0..1_000 {
+            live += hosts.snapshots().iter().filter(|(_, s)| s.state == State::Live).count();
+        }
+        let copied = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..1_000 {
+            hosts.for_each_snapshot(|_, s| live += usize::from(s.state == State::Live));
+        }
+        println!("snapshots(): {copied:?}; for_each_snapshot: {:?} (live {live})", start.elapsed());
     }
 }
