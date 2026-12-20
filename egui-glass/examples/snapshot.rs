@@ -9,7 +9,8 @@
 //!
 //! Every scene is written twice, `<scene>-desktop.png` (OpenGL 3.3, `Quality::Desktop`) and
 //! `<scene>-phone.png` (OpenGL ES 3.0, `Quality::Mobile`): `scene1` (panes over a blurred
-//! wallpaper), `scene2` (over a busy, sharp one), `scene3` (the keyboard lens) and
+//! wallpaper), `scene2` (over a busy, sharp one), `scene3` (the keyboard lens),
+//! `glide` (a tab switch frozen mid-glide: two sheets with glass notices, moved and faded) and
 //! `before-scene1` (the look before panes were glass).
 //!
 //! The file, top to bottom: EGL setup, drawing one frame, the wallpapers and compositing, the
@@ -562,6 +563,55 @@ fn lens_scene(painter: &Painter, screen: Rect) {
     }
 }
 
+/// One sheet of the glide scene: a glass notice card with text, and three opaque agent cards.
+fn sheet(painter: &Painter, area: Rect, title: &str, accent: Color32, notice_drop: f32) {
+    let inner = area.shrink(24.0);
+    let card = Rect::from_min_size(inner.min + vec2(0.0, notice_drop), vec2(inner.width(), 72.0));
+    egui_glass::paint(painter, card, 14.0, &Material::REGULAR);
+    painter.text(card.min + vec2(16.0, 22.0), Align2::LEFT_CENTER, title, FontId::proportional(16.0), TEXT);
+    painter.text(card.min + vec2(16.0, 48.0), Align2::LEFT_CENTER, "A notice on glass, mid-glide", FontId::proportional(13.0), DIM);
+    for i in 0..3 {
+        let top = card.bottom() + 16.0 + i as f32 * 64.0;
+        let rect = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), 52.0));
+        painter.rect_filled(rect, 10.0, BG);
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(5.0, rect.height())).shrink2(vec2(0.0, 6.0)), 2.0, accent);
+        painter.text(rect.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, format!("{title} agent {}", i + 1), FontId::proportional(14.0), TEXT);
+    }
+}
+
+/// A tab switch frozen mid-glide: the old sheet and the new one, each moved and faded as the
+/// app's glide transition does.
+fn glide_scene(painter: &Painter, screen: Rect) {
+    use egui::emath::TSTransform;
+    use egui::epaint::shape_transform::adjust_colors;
+
+    let area = screen.shrink(10.0);
+    pane(painter, area, Look::Glass { blurred: true }, true, "zsh");
+    let ctx = painter.ctx();
+    let layer = painter.layer_id();
+    let sheets = [("Old tab", BLUE, 0.0, vec2(-48.0, 0.0), 0.45), ("New tab", GREEN, 140.0, vec2(56.0, 0.0), 0.6)];
+    for (title, accent, drop, offset, alpha) in sheets {
+        let start = painter.add(egui::Shape::Noop);
+        sheet(painter, area, title, accent, drop);
+        let end = painter.add(egui::Shape::Noop);
+        ctx.graphics_mut(move |g| {
+            let list = g.entry(layer);
+            list.transform_range(start, end, TSTransform::from_translation(offset));
+            for i in start.0..end.0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), move |cs| {
+                    adjust_colors(&mut cs.shape, move |c| {
+                        if *c != Color32::PLACEHOLDER {
+                            *c = c.gamma_multiply(alpha);
+                        }
+                    });
+                    egui_glass::restyle(&mut cs.shape, alpha);
+                    cs.clip_rect = cs.clip_rect.intersect(area);
+                });
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Scene {
     name: &'static str,
@@ -570,10 +620,11 @@ struct Scene {
     draw: fn(&Painter, Rect),
 }
 
-const SCENES: [Scene; 4] = [
+const SCENES: [Scene; 5] = [
     Scene { name: "scene1", wallpaper: colorful, blurred: true, draw: |p, r| window_scene(p, r, Look::Glass { blurred: true }) },
     Scene { name: "scene2", wallpaper: dark_busy, blurred: false, draw: |p, r| window_scene(p, r, Look::Glass { blurred: false }) },
     Scene { name: "scene3", wallpaper: colorful, blurred: true, draw: lens_scene },
+    Scene { name: "glide", wallpaper: colorful, blurred: true, draw: glide_scene },
     Scene { name: "before-scene1", wallpaper: colorful, blurred: false, draw: |p, r| window_scene(p, r, Look::Before) },
 ];
 
