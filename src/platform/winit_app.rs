@@ -11,7 +11,8 @@
 //!   characters, Return included (`"\n"`), and egui drops control characters from typed text.
 //!   This turns them back into the Enter (and Tab) keys they are; see [`typed_control_as_key`].
 //! - **Frame pacing:** on Wayland vsync is off (see `vsync`), so this keeps frames to the
-//!   display's refresh rate instead.
+//!   display's refresh rate instead. A frame that carries a key press, click or tap isn't held
+//!   back, so what the user did shows as soon as it can.
 
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,10 @@ pub struct WinitApp<'a> {
     mods: ModifiersState,
     /// Frames are paced here (vsync is off).
     pacer: Option<Pacer>,
+    /// A key press, click, tap or IME commit arrived since the last frame: that frame isn't
+    /// paced. Pointer motion and wheel events aren't input in this sense; they come at the
+    /// pointer's rate and stay paced.
+    input: bool,
 }
 
 /// Whether to let the driver wait for vsync when presenting a frame.
@@ -57,9 +62,10 @@ struct Pacer {
 }
 
 impl Pacer {
-    /// Sleep out what's left of the refresh interval since the last frame.
-    fn wait(&mut self) {
-        if let Some(left) = self.last.and_then(|t| self.interval.checked_sub(t.elapsed())) {
+    /// Sleep out what's left of the refresh interval since the last frame, unless this
+    /// frame carries user `input`: that goes at once, and the next frame is spaced from it.
+    fn wait(&mut self, input: bool) {
+        if !input && let Some(left) = self.last.and_then(|t| self.interval.checked_sub(t.elapsed())) {
             std::thread::sleep(left);
         }
         self.last = Some(Instant::now());
@@ -76,7 +82,7 @@ impl<'a> WinitApp<'a> {
     /// `pace`: vsync is off, so keep frames to the display's refresh rate here.
     pub fn new(eframe: EframeWinitApplication<'a>, pace: bool) -> Self {
         let pacer = pace.then(|| Pacer { interval: Duration::from_secs_f64(1.0 / 60.0), last: None });
-        Self { eframe, mods: ModifiersState::empty(), pacer }
+        Self { eframe, mods: ModifiersState::empty(), pacer, input: false }
     }
 
     /// Run until the window closes, as `eframe::run_native` does.
@@ -143,6 +149,19 @@ fn typed_control_as_key(event: WindowEvent) -> WindowEvent {
     }
 }
 
+/// Whether `event` is the user pressing a key, clicking or tapping (or an IME committing
+/// text), as opposed to pointer motion and scrolling, which arrive at the pointer's rate.
+fn is_input(event: &WindowEvent) -> bool {
+    use winit::event::{Ime, TouchPhase};
+    match event {
+        WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Pressed,
+        WindowEvent::Ime(Ime::Commit(_)) => true,
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::Touch(t) => matches!(t.phase, TouchPhase::Started | TouchPhase::Ended),
+        _ => false,
+    }
+}
+
 impl ApplicationHandler<UserEvent> for WinitApp<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         crate::remote::ssh::woke();
@@ -165,12 +184,14 @@ impl ApplicationHandler<UserEvent> for WinitApp<'_> {
                 super::paste_key_pressed(self.mods.shift_key());
             }
             WindowEvent::RedrawRequested => {
+                let input = std::mem::take(&mut self.input);
                 if let Some(p) = &mut self.pacer {
-                    p.wait();
+                    p.wait(input);
                 }
             }
             _ => {}
         }
+        self.input |= is_input(&event);
         self.eframe.window_event(event_loop, window_id, event);
     }
 
@@ -211,16 +232,29 @@ mod tests {
     fn pacer_spaces_frames_by_the_interval() {
         let mut p = Pacer { interval: Duration::from_millis(20), last: None };
         let start = Instant::now();
-        p.wait();
+        p.wait(false);
         assert!(start.elapsed() < Duration::from_millis(10), "the first frame waits for nothing");
-        p.wait();
-        p.wait();
+        p.wait(false);
+        p.wait(false);
         assert!(start.elapsed() >= Duration::from_millis(40));
         // A frame long after the last one goes at once.
         std::thread::sleep(Duration::from_millis(25));
         let t = Instant::now();
-        p.wait();
+        p.wait(false);
         assert!(t.elapsed() < Duration::from_millis(10));
+    }
+
+    #[test]
+    fn input_frames_are_not_paced() {
+        let mut p = Pacer { interval: Duration::from_millis(50), last: None };
+        p.wait(false);
+        let t = Instant::now();
+        p.wait(true);
+        assert!(t.elapsed() < Duration::from_millis(10), "a frame with input doesn't wait");
+        // The next frame is spaced from the input frame, not from the one before it.
+        let t = Instant::now();
+        p.wait(false);
+        assert!(t.elapsed() >= Duration::from_millis(40), "the interval runs from the input frame");
     }
 
     #[test]
