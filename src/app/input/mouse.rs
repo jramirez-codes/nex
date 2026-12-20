@@ -14,9 +14,10 @@ use alacritty_terminal::term::TermMode;
 use egui::{CursorIcon, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
 
 use crate::pane::PaneId;
-use crate::render;
+use crate::render::{self, CellMetrics};
+use crate::terminal::GridSize;
 use crate::terminal::input::{self, MouseAction, MouseButton};
-use crate::terminal::search::Link;
+use crate::terminal::search::{HoverKey, Link};
 use crate::ui::edit_menu::MenuStyle;
 
 use crate::app::App;
@@ -94,6 +95,7 @@ impl MouseState {
 
 impl App {
     pub(in crate::app) fn handle_mouse(&mut self, ctx: &egui::Context) {
+        self.schedule_search_rescan(ctx);
         let (events, hover) = ctx.input(|i| (i.events.clone(), i.pointer.hover_pos()));
         if self.track_pinch(ctx) {
             return;
@@ -525,13 +527,45 @@ impl App {
         }
     }
 
-    /// The link (OSC 8 or a plain-text URL) at `pos` in terminal `id`, shown in `rect`.
+    /// The link (OSC 8 or a plain-text URL) at `pos` in terminal `id`, shown in `rect`. While
+    /// the hovered cell, the scroll offset and the terminal's contents stay the same, the
+    /// answer of the last lookup is reused: no lock, no regex.
     fn link_at(&mut self, id: PaneId, rect: Rect, pos: Pos2) -> Option<Link> {
         let m = self.pane_metrics(id);
         let t = self.panes.terminal(id)?;
+        let key = t.drawn_display_offset().map(|display_offset| HoverKey {
+            pane: id,
+            cell: screen_cell(pos, rect, m, t.size()),
+            display_offset,
+            grid: (t.size().cols, t.size().lines),
+            generation: t.generation,
+        });
+        if let Some(key) = &key
+            && let Some(answer) = self.input.links.cached(key)
+        {
+            return answer;
+        }
+        #[cfg(test)]
+        LINK_LOOKUPS.with(|n| n.set(n.get() + 1));
         let (point, ..) = render::point_at(pos, rect, m, t);
-        let term = t.term.lock();
-        self.input.links.link_at(&term, point)
+        let link = self.input.links.link_at(&t.term.lock(), point);
+        if let Some(key) = key {
+            self.input.links.remember(key, link.clone());
+        }
+        link
+    }
+
+    /// Search results held back while output streams: draw a frame when they're due. Read
+    /// after drawing, whose search refresh is what holds them back, and only while the
+    /// searched pane is drawn: that drawing is what searches again (a hidden or closed pane's
+    /// results would otherwise ask for frames forever).
+    fn schedule_search_rescan(&self, ctx: &egui::Context) {
+        if let Some(s) = &self.input.search
+            && self.frame.term_rects.iter().any(|(id, _)| *id == s.pane)
+            && let Some(due) = s.rescan_due()
+        {
+            ctx.request_repaint_after(due);
+        }
     }
 
     /// A text cursor over terminals, unless the program handles the mouse itself.
@@ -543,6 +577,80 @@ impl App {
         let mouse_mode = self.panes.terminal(id).is_some_and(|t| t.term.lock().mode().intersects(TermMode::MOUSE_MODE));
         if !mouse_mode {
             ctx.set_cursor_icon(CursorIcon::Text);
+        }
+    }
+}
+
+/// The column and line on screen of the cell under `pos` in a terminal shown in `rect`: the
+/// same as `render::point_at`, without the lock.
+fn screen_cell(pos: Pos2, rect: Rect, m: CellMetrics, size: GridSize) -> (usize, usize) {
+    let rel = pos - rect.min;
+    let col = ((rel.x / m.width).max(0.0) as usize).min(size.cols.saturating_sub(1));
+    let line = ((rel.y / m.height).max(0.0) as usize).min(size.lines.saturating_sub(1));
+    (col, line)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`App::link_at`] went past its cache (to the lock and the regex).
+    pub(in crate::app) static LINK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Held-back search results ask for a frame only while the searched pane is drawn: a
+    /// hidden or closed pane would never rescan, so it would ask forever.
+    #[test]
+    fn held_back_search_results_repaint_only_while_their_pane_is_drawn() {
+        // A program that stays quiet, so its output asks for no frames of its own.
+        let cfg = crate::config::Config { command: Some("sleep 1000".into()), ..Default::default() };
+        let mut h = crate::app::tests::TestApp::new(cfg, crate::app::tests::DESKTOP);
+        h.frames(5);
+        let (id, _) = *h.app.frame.term_rects.first().expect("no terminal shown");
+        let mut search = crate::terminal::search::Search::new(id);
+        search.query = "x".into();
+        {
+            let t = h.app.panes.terminal(id).unwrap();
+            let term = t.term.lock();
+            search.refresh(&term, 1);
+            search.refresh(&term, 2);
+        }
+        assert!(search.rescan_due().is_some(), "output right after a scan is held back");
+        h.app.input.search = Some(search);
+
+        // The delay of the next frame asked for by a pass that only schedules the rescan.
+        let rescan_asked = |h: &mut crate::app::tests::TestApp| {
+            let app = &mut h.app;
+            let out = h.ctx.run(Default::default(), |ctx| app.schedule_search_rescan(ctx));
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay <= std::time::Duration::from_millis(150)
+        };
+        assert!(rescan_asked(&mut h), "drawn: a frame when the rescan is due");
+        h.app.frame.term_rects.clear();
+        assert!(!rescan_asked(&mut h), "not drawn: no frames asked for");
+    }
+
+    /// `screen_cell` finds the cell `render::point_at` does, also outside the rect (clamped).
+    #[test]
+    fn screen_cell_matches_point_at() {
+        let mut h = crate::app::tests::TestApp::new(crate::config::Config::default(), crate::app::tests::DESKTOP);
+        h.frames(5);
+        let (id, rect) = *h.app.frame.term_rects.first().expect("no terminal shown");
+        let m = h.app.pane_metrics(id);
+        let t = h.app.panes.terminal(id).unwrap();
+        let positions = [
+            rect.min,
+            rect.min + Vec2::new(m.width * 3.4, m.height * 2.6),
+            rect.center(),
+            rect.max - Vec2::splat(0.5),
+            rect.min - Vec2::new(50.0, 40.0),
+            rect.max + Vec2::new(300.0, 300.0),
+            Pos2::new(rect.left() - 10.0, rect.center().y),
+        ];
+        for pos in positions {
+            let (_, _, col, line) = render::point_at(pos, rect, m, t);
+            assert_eq!(screen_cell(pos, rect, m, t.size()), (col, line), "at {pos:?}");
         }
     }
 }
