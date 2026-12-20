@@ -175,6 +175,8 @@ fn a_nested_runs_tile_moves_in_the_pane_while_its_stage_works() {
             match s {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, inside, out)),
                 egui::Shape::Circle(c) if inside.contains(c.center) => out.push(format!("{c:?}")),
+                // The pipeline glyph's blocks (the tile's own rects reach past `inside`).
+                egui::Shape::Rect(r) if inside.contains_rect(r.rect) => out.push(format!("{r:?}")),
                 _ => {}
             }
         }

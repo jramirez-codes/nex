@@ -360,6 +360,8 @@ fn tile_shapes(r: &Row, at: &Placed, m: &Metrics, time: f64) -> Vec<String> {
             Shape::Vec(v) => v.iter().for_each(|s| walk(s, inside, out)),
             Shape::Circle(c) if inside.contains(c.center) => out.push(format!("{c:?}")),
             Shape::LineSegment { points, stroke } if inside.contains(points[0]) => out.push(format!("{points:?} {stroke:?}")),
+            // The pipeline glyph's blocks (the tile's own rects reach past `inside`).
+            Shape::Rect(r) if inside.contains_rect(r.rect) => out.push(format!("{r:?}")),
             _ => {}
         }
     }
