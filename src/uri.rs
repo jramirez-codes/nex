@@ -1,5 +1,6 @@
 //! Paths as text: `file://` URIs (decoding percent escapes, reading one or a uri-list of them,
-//! writing a path as one) and a path shown with `~` for the home folder.
+//! writing a path as one), a path shown with `~` for the home folder, what a selected text
+//! could open (a web address or a path) and whether a link is a web address.
 
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,49 @@ pub fn file_uri(path: &Path) -> String {
     out
 }
 
+/// What a selection could open: a web address, or a path (relative to the folder it was
+/// selected in).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenTarget {
+    Url(String),
+    Path(String),
+}
+
+/// What a selection could open, by its text alone: an `http`/`https` URL, or something that
+/// reads as a path. `None` for anything else (several lines, spaces, a plain word, and any
+/// other `scheme://`, such as `ftp://`).
+pub fn open_target(text: &str) -> Option<OpenTarget> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 1024 || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    for scheme in ["http://", "https://"] {
+        if text.get(..scheme.len()).is_some_and(|p| p.eq_ignore_ascii_case(scheme)) {
+            let url = text.trim_end_matches(['.', ',', ';', ':', ')', ']', '\'', '"']);
+            return (url.len() > scheme.len()).then(|| OpenTarget::Url(url.to_string()));
+        }
+    }
+    if text.contains("://") {
+        return None;
+    }
+    // A `:line` or `:line:column` suffix (compiler output) isn't part of the path.
+    let mut path = text.trim_end_matches(':');
+    while let Some((head, tail)) = path.rsplit_once(':')
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        path = head.trim_end_matches(':');
+    }
+    let rooted = path.starts_with('/') || path.starts_with("~/") || path.starts_with("./") || path.starts_with("../");
+    let named = path.contains('/') || path.trim_matches('.').contains('.');
+    ((rooted || named) && !path.trim_matches(['/', '.', '~']).is_empty()).then(|| OpenTarget::Path(path.to_string()))
+}
+
+/// Whether `uri` is an `http://` or `https://` address, in any case.
+pub fn is_web_url(uri: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| uri.get(..scheme.len()).is_some_and(|p| p.eq_ignore_ascii_case(scheme)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +188,50 @@ mod tests {
         assert!(!uri.contains(' '));
         assert_eq!(parse_paths(&format!("{uri}\r\n")), vec![file]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn path(s: &str) -> Option<OpenTarget> {
+        Some(OpenTarget::Path(s.to_string()))
+    }
+
+    fn url(s: &str) -> Option<OpenTarget> {
+        Some(OpenTarget::Url(s.to_string()))
+    }
+
+    #[test]
+    fn urls() {
+        assert_eq!(open_target("https://example.com/a?b=1"), url("https://example.com/a?b=1"));
+        assert_eq!(open_target("http://example.com)."), url("http://example.com"));
+        assert_eq!(open_target("HTTPS://EXAMPLE.COM"), url("HTTPS://EXAMPLE.COM"));
+        assert_eq!(open_target("https://"), None);
+        assert_eq!(open_target("ftp://example.com"), None);
+    }
+
+    #[test]
+    fn paths() {
+        assert_eq!(open_target("src/main.rs:42:"), path("src/main.rs"));
+        assert_eq!(open_target("src/main.rs:42:7"), path("src/main.rs"));
+        assert_eq!(open_target("/etc/hosts"), path("/etc/hosts"));
+        assert_eq!(open_target("~/notes.txt"), path("~/notes.txt"));
+        assert_eq!(open_target("./run.sh"), path("./run.sh"));
+        assert_eq!(open_target("Cargo.toml"), path("Cargo.toml"));
+    }
+
+    #[test]
+    fn not_openable() {
+        for text in ["hello", "two words", "a\nb", "", "   "] {
+            assert_eq!(open_target(text), None, "{text:?}");
+        }
+        assert_eq!(open_target(&"a/".repeat(600)), None);
+    }
+
+    #[test]
+    fn web_urls() {
+        for yes in ["http://example.com", "HTTPS://EXAMPLE.COM/x"] {
+            assert!(is_web_url(yes), "{yes:?}");
+        }
+        for no in ["ftp://example.com", "https:/example.com", "http", "", "nex://agent/devbox/1"] {
+            assert!(!is_web_url(no), "{no:?}");
+        }
     }
 }
