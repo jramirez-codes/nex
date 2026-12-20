@@ -11,7 +11,7 @@ use crate::ui::{dog, glide, paint};
 
 use crate::app::App;
 use crate::app::actions::Action;
-use crate::app::chrome::tabs::ATTENTION_PULSE;
+use crate::app::chrome::tabs::attention_phase;
 
 pub(super) const LABEL_WIDTH: f32 = 96.0;
 
@@ -105,10 +105,8 @@ impl App {
             let galley = painter.layout_no_wrap(notify::badge_count(n), font, theme.window.gamma_multiply(t));
             let height = 14.0 * scale;
             let r = Rect::from_center_size(center, Vec2::new((galley.size().x + 7.0 * scale).max(height), height));
-            if self.cfg.animations && t >= 1.0 {
-                let phase = glide::cycle_phase(ctx.input(|i| i.time), ATTENTION_PULSE);
+            if let Some(phase) = attention_phase(ctx, id.with("pulse"), self.cfg.animations && t >= 1.0) {
                 painter.rect_filled(r.expand(5.0 * phase), 12, color.gamma_multiply(0.4 * (1.0 - phase)));
-                ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
             painter.rect(r, 7.0 * scale, color, ring, StrokeKind::Outside);
             painter.galley(r.center() - galley.size() / 2.0, galley, theme.window.gamma_multiply(t));

@@ -14,6 +14,7 @@ use crate::pane::PaneId;
 use crate::session::Session;
 
 mod agents;
+mod attention;
 mod back;
 mod backdrop;
 mod drop;
