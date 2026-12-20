@@ -2,6 +2,10 @@
 //! the backdrop snapshot it was captured for stays equal, so an unchanged backdrop isn't
 //! blitted and blurred again.
 //!
+//! A region gets an entry only once it is stable: seen in two painted frames in a row. A glass
+//! that moves has a new key every frame, so it keeps using the renderer's scratch chain instead
+//! of allocating a chain of GL textures per frame.
+//!
 //! It is generic over the chain `C` and the snapshot `S` so the bookkeeping (what is a hit,
 //! what is stale, what is evicted) is unit-tested without GL.
 
@@ -36,20 +40,24 @@ pub(super) enum Lookup {
     Hit(usize),
     /// Entry `i` is this region's, but its backdrop changed: capture into it.
     Stale(usize),
-    /// No entry for this region: make one (there is room).
+    /// No entry for this region, which was also seen the frame before (or earlier this frame),
+    /// and there is room: make one.
     Miss,
-    /// No entry may be used (full, or the region's entry was already used this frame): use the scratch chain.
+    /// No entry may be used: the cache is full, the region's entry was already used this frame,
+    /// or the region is new (seen now for the first time: it may be moving). Use the scratch chain.
     Scratch,
 }
 
 pub(super) struct Cache<C, S> {
     pub(super) entries: Vec<Entry<C, S>>,
     next_version: u64,
+    /// Region keys that had no entry, and the frame they were last seen in.
+    seen: Vec<(Key, u64)>,
 }
 
 impl<C, S: PartialEq> Cache<C, S> {
     pub(super) fn new() -> Self {
-        Self { entries: Vec::new(), next_version: 1 }
+        Self { entries: Vec::new(), next_version: 1, seen: Vec::new() }
     }
 
     /// A capture version no other has had: 1, 2, 3, ...
@@ -59,13 +67,32 @@ impl<C, S: PartialEq> Cache<C, S> {
         version
     }
 
-    pub(super) fn lookup(&self, key: &Key, snapshot: &S, frame: u64) -> Lookup {
+    pub(super) fn lookup(&mut self, key: &Key, snapshot: &S, frame: u64) -> Lookup {
         match self.entries.iter().position(|e| e.key == *key) {
             Some(i) if self.entries[i].used == frame => Lookup::Scratch,
             Some(i) if self.entries[i].snapshot == *snapshot => Lookup::Hit(i),
             Some(i) => Lookup::Stale(i),
-            None if self.entries.len() < MAX_ENTRIES => Lookup::Miss,
-            None => Lookup::Scratch,
+            None if self.entries.len() >= MAX_ENTRIES => Lookup::Scratch,
+            None => {
+                let at = self.seen.iter().position(|(k, _)| k == key);
+                if let Some(at) = at
+                    && self.seen[at].1.saturating_add(1) >= frame
+                {
+                    self.seen.remove(at);
+                    return Lookup::Miss;
+                }
+                match at {
+                    Some(at) => self.seen[at].1 = frame,
+                    None => {
+                        if self.seen.len() >= 4 * MAX_ENTRIES {
+                            let oldest = (0..self.seen.len()).min_by_key(|&i| self.seen[i].1).unwrap_or(0);
+                            self.seen.remove(oldest);
+                        }
+                        self.seen.push((*key, frame));
+                    }
+                }
+                Lookup::Scratch
+            }
         }
     }
 
@@ -76,6 +103,7 @@ impl<C, S: PartialEq> Cache<C, S> {
 
     /// Removes and returns the chains of entries not used in `frame` or the frame before.
     pub(super) fn evict(&mut self, frame: u64) -> Vec<C> {
+        self.seen.retain(|&(_, at)| at.saturating_add(1) >= frame);
         let mut gone = Vec::new();
         let mut i = 0;
         while i < self.entries.len() {
@@ -117,20 +145,43 @@ mod tests {
 
     #[test]
     fn equal_snapshot_is_a_hit() {
-        let cache = cache_with(&[(0, 7, 3)]);
+        let mut cache = cache_with(&[(0, 7, 3)]);
         assert!(matches!(cache.lookup(&key(0), &7, 4), Lookup::Hit(0)));
     }
 
     #[test]
     fn changed_snapshot_is_stale() {
-        let cache = cache_with(&[(0, 7, 3)]);
+        let mut cache = cache_with(&[(0, 7, 3)]);
         assert!(matches!(cache.lookup(&key(0), &8, 4), Lookup::Stale(0)));
     }
 
     #[test]
     fn other_region_is_a_miss() {
-        let cache = cache_with(&[(0, 7, 3)]);
-        assert!(matches!(cache.lookup(&key(10), &7, 4), Lookup::Miss));
+        let mut cache = cache_with(&[(0, 7, 3)]);
+        assert!(matches!(cache.lookup(&key(10), &7, 4), Lookup::Scratch));
+        assert!(matches!(cache.lookup(&key(10), &7, 5), Lookup::Miss));
+    }
+
+    #[test]
+    fn a_new_region_waits_a_frame() {
+        let mut cache = cache_with(&[]);
+        assert!(matches!(cache.lookup(&key(0), &1, 5), Lookup::Scratch));
+        assert!(matches!(cache.lookup(&key(0), &1, 6), Lookup::Miss));
+        // Seen again two frames later, not in a row: waits again.
+        let mut cache = cache_with(&[]);
+        assert!(matches!(cache.lookup(&key(0), &1, 5), Lookup::Scratch));
+        assert!(matches!(cache.lookup(&key(0), &1, 8), Lookup::Scratch));
+    }
+
+    #[test]
+    fn a_moving_region_never_allocates() {
+        let mut cache = cache_with(&[]);
+        for frame in 1..200 {
+            assert!(matches!(cache.lookup(&key(frame as i32), &1, frame), Lookup::Scratch));
+            cache.evict(frame);
+        }
+        assert!(cache.entries.is_empty());
+        assert!(cache.seen.len() <= 4 * MAX_ENTRIES);
     }
 
     #[test]
@@ -145,7 +196,7 @@ mod tests {
     #[test]
     fn full_cache_falls_back_to_scratch() {
         let all: Vec<_> = (0..MAX_ENTRIES as i32).map(|x| (x, 1, 3)).collect();
-        let cache = cache_with(&all);
+        let mut cache = cache_with(&all);
         assert!(matches!(cache.lookup(&key(1000), &1, 4), Lookup::Scratch));
         assert!(matches!(cache.lookup(&key(0), &1, 4), Lookup::Hit(0)));
     }

@@ -12,7 +12,10 @@
 //! recaptures into the same chain. Where the tracker can't vouch for the backdrop (`None`), the
 //! glass captures into the renderer's scratch chain as it always did, and a capture of the same
 //! region in the same pass is reused there. Entries not drawn from for a frame are freed. The GL
-//! programs are compiled on the first glass paint, not when the renderer is made.
+//! programs are compiled on the first glass paint, not when the renderer is made. A region is
+//! admitted to the cache only when seen in two frames in a row; glass that moves (a region not
+//! seen the frame before) captures into the scratch chain as before, without allocating. The
+//! scratch chain's textures only grow, as on main.
 //!
 //! [`Quality`] sets the chain's length and the capture's resolution. On `Mobile` (OpenGL ES)
 //! the capture is half size, and glass close together that is painted one right after another
