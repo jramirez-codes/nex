@@ -345,10 +345,17 @@ impl App {
     }
 
     /// Changes panes follow their tab's focus: focusing a terminal (or a Files pane) shows
-    /// its directory's repository. Run every frame; it only reloads when the folder changes.
-    pub(in crate::app) fn follow_focus(&mut self) {
+    /// its directory's repository. Run every frame; it only does the work when the focus, a
+    /// pane's folder or a Changes pane moved (see `follow_key`), and only reloads when the
+    /// folder changes.
+    pub(in crate::app) fn follow_focus(&mut self) -> bool {
         if !self.panes.has(PaneKind::Diff) {
-            return;
+            self.panes.followed = None;
+            return false;
+        }
+        let key = self.follow_key();
+        if self.panes.followed == Some(key) {
+            return false;
         }
         let mut tabs: Vec<(Vec<PaneId>, PaneId)> =
             self.tabs.home().into_iter().chain(self.tabs.iter()).map(|t| (t.root.panes(), t.focused)).collect();
@@ -372,6 +379,55 @@ impl App {
                 }
             }
         }
+        // Recomputed: following can move a Changes pane's folder, which is in the key.
+        self.panes.followed = Some(self.follow_key());
+        true
+    }
+
+    /// A hash of everything [`follow_focus`](Self::follow_focus) reads: which tab is shown,
+    /// each tab's panes and focus, where each Changes pane is, and the inputs to the focused
+    /// panes' locations (a terminal's cwd, foreground job and, in an ssh session or on a
+    /// connected host, its remote folder). Cheap: no allocation for local panes, no parsing.
+    fn follow_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let ptr = |t: Option<&Arc<Transport>>| t.map(|t| Arc::as_ptr(t) as usize);
+        let host = |t: &Terminal| t.remote.as_ref().map(|r| Arc::as_ptr(&r.host) as usize);
+        let mut h = DefaultHasher::new();
+        self.cur_tab().map(|t| t.uid).hash(&mut h);
+        let tabs = || self.tabs.home().into_iter().chain(self.tabs.iter());
+        for t in tabs() {
+            t.uid.hash(&mut h);
+            t.focused.hash(&mut h);
+            for id in t.root.iter() {
+                id.hash(&mut h);
+                if let Some(d) = self.panes.diff(id) {
+                    d.dir.hash(&mut h);
+                    ptr(d.transport()).hash(&mut h);
+                }
+            }
+            u64::MAX.hash(&mut h);
+        }
+        for t in tabs() {
+            let focused = t.focused;
+            match self.panes.get(focused) {
+                Some(Pane::Diff(_)) | Some(Pane::Agents(_)) => {}
+                Some(Pane::Terminal(term)) => {
+                    term.cwd.hash(&mut h);
+                    term.process.hash(&mut h);
+                    term.foreground_job().hash(&mut h);
+                    host(term).hash(&mut h);
+                    if term.remote.is_some() || term.process == "ssh" {
+                        self.pane_remote_cwd(focused).hash(&mut h);
+                    }
+                }
+                Some(Pane::Explorer(b)) => {
+                    b.dir.hash(&mut h);
+                    ptr(b.transport()).hash(&mut h);
+                }
+                None => 0u8.hash(&mut h),
+            }
+        }
+        h.finish()
     }
 
     /// Show `path` (picked in Changes pane `pane`) in a Files pane split off it.

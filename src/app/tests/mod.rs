@@ -20,6 +20,7 @@ mod drop;
 mod edit_menu;
 mod explorer_refresh;
 mod explorer_view;
+mod follow_focus;
 mod git_diff;
 mod gone_agent;
 mod idle;
