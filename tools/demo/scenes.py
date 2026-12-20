@@ -158,13 +158,17 @@ def agents(d) -> None:
     d.mark("agents", "start")
     d.wait(0.3)
     d.type("nex-host pipe demo 'add stats, search and export'", after=1.2)
-    d.key("A", CTRL_SHIFT, after=2.0)            # the Agents pane splits off, focused
-    d.key("Down", after=0.4)
-    d.key("space", after=2.4)                    # open the team: plan, builders, merge
-    d.wait(6.5)                                  # until the merger joins them
-    d.key("Down", after=0.8)                     # its first helper...
-    d.key("Return", after=3.4)                   # ...and into that agent, in a new tab
+    d.key("A", CTRL_SHIFT, after=1.5)            # the Agents pane splits off, focused
+    d.wait(1.5)                                  # the pipeline card: its segmented progress bar
+    d.key("Down", after=0.4)                     # onto the run
+    d.key("space", after=1.0)                    # open its team
+    d.wait(5.0)                                  # the builders at work, then export asks: orange
+    for k in ("Down", "Down", "Down", "Down", "Up", "Up"):
+        d.key(k, after=0.7)                      # the glass glides from card to card
+    d.key("Return", after=2.0)                   # ...and into that agent, in a new tab
+    d.key("1", "ALT", after=2.0)                 # back: the tab switch glides the glass too
     d.mark("agents", "end")
+    d.key("2", "ALT", after=0.6)
     d.key("W", CTRL_SHIFT, after=0.8)            # close the helper's tab (the agent runs on)
     leave_ssh(d, panes=1)                        # Ctrl+C stops `nex-host pipe`, then exit
     d.server.reset()
@@ -233,7 +237,8 @@ def promo(d) -> None:
     d.key("Right", CTRL_ALT, after=0.3)          # into the pinned Agents pane
     d.key("Down", after=0.3)
     d.key("space", after=1.4)                    # open the team: plan, builders, merge
-    d.key("Down", after=0.7)                     # its first helper...
+    d.key("Down", after=0.5)                     # its first helper...
+    d.key("Down", after=0.5)                     # ...the next (the glass glides)...
     d.key("Return", after=3.0)                   # ...and into that agent
     d.mark("hero", "end")
     d.mark("promo", "end")
