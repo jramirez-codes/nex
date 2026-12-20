@@ -176,6 +176,8 @@ fn a_read_for_a_replaced_pane_is_dropped() {
     t.process = "mine".into();
     let (pid, polls, stamp) = (t.pid().expect("a local shell"), t.proc_polls, t.process_stamp());
     let stale = crate::platform::ProcInfo { name: Some("stale".into()), ..Default::default() };
+    // No real poll comes due while the test's read is out (it would read the shell for real).
+    win.app.timers.last_proc_poll = Instant::now();
     let wake = win.ctx.clone();
     win.app.timers.proc_reads.start("test-proc-read", wake, move || vec![(id, pid + 1, stamp, stale)]);
     win.finish_proc_poll();
@@ -197,15 +199,73 @@ fn a_read_older_than_a_ui_refresh_is_dropped() {
         let info = ProcInfo { name: Some(name.into()), ..Default::default() };
         vec![(id, pid, stamp, info)]
     };
+    // No real poll comes due while the test's reads are out: its read of the shell would
+    // (rightly) overwrite what these say.
+    win.app.timers.last_proc_poll = Instant::now();
     let (wake, stale) = (win.ctx.clone(), read("zsh", old));
     win.app.timers.proc_reads.start("test-proc-read", wake, move || stale);
     win.finish_proc_poll();
     assert_eq!(win.app.panes.terminal(id).unwrap().process, "claude", "a read from before the refresh won");
     let current = win.app.panes.terminal(id).unwrap().process_stamp();
+    win.app.timers.last_proc_poll = Instant::now();
     let (wake, fresh) = (win.ctx.clone(), read("zsh", current));
     win.app.timers.proc_reads.start("test-proc-read", wake, move || fresh);
     win.finish_proc_poll();
     assert_eq!(win.app.panes.terminal(id).unwrap().process, "zsh", "a current read was dropped");
+}
+
+/// A poll that comes due while the last read is still out starts none: the poll stays armed,
+/// and hidden tabs stay due, so the next poll reads them.
+#[test]
+fn a_poll_while_a_read_is_out_stays_armed_and_keeps_hidden_tabs_due() {
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    settle_shells(&mut win);
+    poll_until_quiet(&mut win);
+    // A read that doesn't come in until the test lets it.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    win.app.timers.proc_reads.start("test-proc-read", win.ctx.clone(), move || {
+        let _ = held.recv();
+        Vec::new()
+    });
+    let hidden_since = Instant::now() - HIDDEN_POLL_INTERVAL * 2;
+    win.app.timers.hidden_polled = hidden_since;
+    win.app.timers.last_proc_poll = Instant::now() - PROCESS_POLL_INTERVAL * 2;
+    win.frame(Vec::new());
+    assert!(win.app.timers.proc_reads.running(), "the read still out was replaced");
+    assert!(win.app.timers.poll_armed, "the poll disarmed with nothing read");
+    assert_eq!(win.app.timers.hidden_polled, hidden_since, "hidden tabs counted as read");
+    release.send(()).unwrap();
+    win.finish_proc_poll();
+    // The next due poll reads them, hidden ones included.
+    let hidden = win.terminals().into_iter().find(|id| !win.app.cur_tab().unwrap().root.panes().contains(id)).expect("a hidden terminal");
+    let before = win.app.panes.terminal(hidden).unwrap().proc_polls;
+    poll(&mut win);
+    assert_eq!(win.app.panes.terminal(hidden).unwrap().proc_polls, before + 1, "the hidden tab missed its read");
+    assert!(win.app.timers.hidden_polled > hidden_since);
+}
+
+/// A read that changed something, taken in the frame a poll comes due, keeps the poll armed
+/// (the due poll doesn't disarm it for finding nothing else).
+#[test]
+fn a_change_read_in_the_frame_a_poll_is_due_keeps_it_armed() {
+    use crate::platform::ProcInfo;
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    settle_shells(&mut win);
+    poll_until_quiet(&mut win);
+    assert!(!win.app.timers.poll_armed);
+    let id = win.app.cur_tab().unwrap().root.panes()[0];
+    let t = win.app.panes.terminal(id).unwrap();
+    let (pid, stamp) = (t.pid().expect("a local shell"), t.process_stamp());
+    let read = vec![(id, pid, stamp, ProcInfo { name: Some("something-else".into()), ..t.process_info() })];
+    win.app.timers.proc_reads.start("test-proc-read", win.ctx.clone(), move || read);
+    while !win.app.timers.proc_reads.thread_ended() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    win.app.timers.last_proc_poll = Instant::now() - PROCESS_POLL_INTERVAL * 2;
+    win.app.timers.hidden_polled = Instant::now();
+    win.frame(Vec::new());
+    assert_eq!(win.app.panes.terminal(id).unwrap().process, "something-else", "the read wasn't applied");
+    assert!(win.app.timers.poll_armed, "the due poll disarmed after a change");
 }
 
 #[test]

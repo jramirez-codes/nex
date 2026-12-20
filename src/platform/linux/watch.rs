@@ -171,9 +171,34 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    static CHANGES: AtomicUsize = AtomicUsize::new(0);
     static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static UNKNOWN: AtomicUsize = AtomicUsize::new(0);
+    /// The live tests share the one watcher, its callbacks and the counters above: they run one
+    /// at a time, and each waits for its own condition rather than for any change.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits until every one of `paths` was reported as changed since `DIRS` was last cleared,
+    /// or until a `None` (every folder) came in after `unknown` were counted. Other tests in
+    /// the same process (explorers in the app tests) share the watcher, and a read holding one
+    /// of their folder moves reports everything, ours included, as it should.
+    fn wait_reported(paths: &[&Path], unknown: usize) -> bool {
+        wait_until(|| UNKNOWN.load(Ordering::SeqCst) > unknown || paths.iter().all(|p| DIRS.locked().iter().any(|d| d == p)))
+    }
+
+    fn wait_until(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
 
     /// One `inotify_event` record as the kernel lays it out: the header, then `name_len` bytes of name.
     fn record(wd: i32, mask: u32, name_len: u32) -> Vec<u8> {
@@ -227,27 +252,14 @@ mod tests {
         assert_eq!(parse_events(&buf).0, vec![7, 8]);
     }
 
-    fn wait_for_change(since: usize) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            if CHANGES.load(Ordering::SeqCst) > since {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        false
-    }
-
     #[test]
     fn notices_files_moving_out_and_shares_watches() {
-        on_dir_change(|dirs| {
-            match dirs {
-                Some(dirs) => DIRS.locked().extend_from_slice(dirs),
-                None => {
-                    UNKNOWN.fetch_add(1, Ordering::SeqCst);
-                }
+        let _serial = serial();
+        on_dir_change(|dirs| match dirs {
+            Some(dirs) => DIRS.locked().extend_from_slice(dirs),
+            None => {
+                UNKNOWN.fetch_add(1, Ordering::SeqCst);
             }
-            CHANGES.fetch_add(1, Ordering::SeqCst);
         });
         let dir = std::env::temp_dir().join(format!("nex-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -261,17 +273,18 @@ mod tests {
         let second = DirWatch::new(&dir).unwrap();
         assert_eq!(first.wd, second.wd);
 
-        let before = CHANGES.load(Ordering::SeqCst);
+        DIRS.locked().clear();
+        let unknown = UNKNOWN.load(Ordering::SeqCst);
         std::fs::rename(dir.join("a.txt"), dir.join("sub/a.txt")).unwrap();
-        assert!(wait_for_change(before), "no event for a file moved out");
-        assert!(DIRS.locked().contains(&dir), "the change wasn't reported for the watched folder: {:?}", DIRS.locked());
+        assert!(wait_reported(&[&dir], unknown), "the change wasn't reported for the watched folder: {:?}", DIRS.locked());
 
         // Dropping one watcher keeps the folder watched for the other.
         drop(first);
         std::thread::sleep(Duration::from_millis(50));
-        let before = CHANGES.load(Ordering::SeqCst);
+        DIRS.locked().clear();
+        let unknown = UNKNOWN.load(Ordering::SeqCst);
         std::fs::write(dir.join("b.txt"), "b").unwrap();
-        assert!(wait_for_change(before), "watch removed while still in use");
+        assert!(wait_reported(&[&dir], unknown), "watch removed while still in use");
 
         // The same folder through a link is the same watch, and a change is reported under
         // both paths, so the explorer showing either re-reads.
@@ -281,11 +294,9 @@ mod tests {
         let linked = DirWatch::new(&link).unwrap();
         assert_eq!(linked.wd, second.wd);
         DIRS.locked().clear();
-        let before = CHANGES.load(Ordering::SeqCst);
+        let unknown = UNKNOWN.load(Ordering::SeqCst);
         std::fs::write(dir.join("c.txt"), "c").unwrap();
-        assert!(wait_for_change(before), "no event for a file written");
-        let seen = DIRS.locked().clone();
-        assert!(seen.contains(&dir) && seen.contains(&link), "not reported under both paths: {seen:?}");
+        assert!(wait_reported(&[&dir, &link], unknown), "not reported under both paths: {:?}", DIRS.locked());
         drop(linked);
         drop(second);
         std::fs::remove_file(&link).unwrap();
@@ -295,11 +306,11 @@ mod tests {
     /// A folder renamed inside a watched one can't be told by folder: the callback gets `None`.
     #[test]
     fn a_folder_moved_inside_a_watched_one_reports_everything() {
+        let _serial = serial();
         on_dir_change(|dirs| {
             if dirs.is_none() {
                 UNKNOWN.fetch_add(1, Ordering::SeqCst);
             }
-            CHANGES.fetch_add(1, Ordering::SeqCst);
         });
         let dir = std::env::temp_dir().join(format!("nex-watch-dirs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -310,10 +321,8 @@ mod tests {
             return;
         };
         let unknown = UNKNOWN.load(Ordering::SeqCst);
-        let before = CHANGES.load(Ordering::SeqCst);
         std::fs::rename(dir.join("sub"), dir.join("sub2")).unwrap();
-        assert!(wait_for_change(before), "no event for a folder renamed");
-        assert!(UNKNOWN.load(Ordering::SeqCst) > unknown, "a renamed folder wasn't reported as `None`");
+        assert!(wait_until(|| UNKNOWN.load(Ordering::SeqCst) > unknown), "a renamed folder wasn't reported as `None`");
         drop(watch);
         std::fs::remove_dir_all(&dir).unwrap();
     }

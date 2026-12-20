@@ -222,13 +222,13 @@ fn clear_color_changed(old: Backdrop, new: Backdrop) -> bool {
     old.translucent != new.translucent
 }
 
-/// Whether the window keeps polling after a poll: it found a change (a config reload; a
-/// process change arms the poll itself when its read is applied), a Files or Changes pane
+/// Whether the window keeps polling after a poll: it found a change (a config reload, or a
+/// process read applied in the same frame that changed something), a Files or Changes pane
 /// is on screen (they refresh on their own intervals), a terminal runs an agent (agents change
-/// state without nex's input) or hidden terminals were skipped (they are polled within
-/// [`HIDDEN_POLL_INTERVAL`]).
-fn stays_armed(changed: bool, listing_shown: bool, agent_pane: bool, hidden_skipped: bool) -> bool {
-    changed || listing_shown || agent_pane || hidden_skipped
+/// state without nex's input) or terminals were skipped: hidden ones (they are polled within
+/// [`HIDDEN_POLL_INTERVAL`]), or all of them while the last read was still out.
+fn stays_armed(changed: bool, listing_shown: bool, agent_pane: bool, skipped: bool) -> bool {
+    changed || listing_shown || agent_pane || skipped
 }
 
 /// For a frame between polls: whether the poll is armed after it (`active` frames, ones that
@@ -746,6 +746,9 @@ impl App {
     /// Returns when the window should repaint for the next poll, `None` to sleep until
     /// something happens.
     fn poll_background(&mut self, ctx: &egui::Context) -> Option<Duration> {
+        // A process read that came in and changed something: it keeps the poll armed, also
+        // through a poll that comes due in this same frame.
+        let mut read_changed = false;
         if let Some(read) = self.timers.proc_reads.poll() {
             let mut any = false;
             for (id, pid, stamp, info) in read {
@@ -763,6 +766,7 @@ impl App {
                 self.timers.poll_armed = true;
                 ctx.request_repaint();
             }
+            read_changed = any;
         }
         let active = std::mem::take(&mut self.timers.frame_active);
         if let Some(left) = poll_wait(self.timers.last_proc_poll.elapsed()) {
@@ -778,7 +782,7 @@ impl App {
         }
         self.ssh.remote_hosts.take_heard();
         self.timers.last_proc_poll = Instant::now();
-        let mut changed = false;
+        let mut changed = read_changed;
         let mtime = config::modified();
         if mtime != self.timers.config_mtime {
             self.pending.push(Action::ReloadConfig);
@@ -797,13 +801,15 @@ impl App {
                 shells.push((id, pid, t.process_stamp(), t.process_info()));
             }
         }
-        // A read still running is not started again: the next poll will.
-        if !shells.is_empty() && !self.timers.proc_reads.running() {
+        // A read still running is not started again: the next poll will, so the poll stays
+        // armed, and hidden tabs still count as due until a read of theirs starts.
+        let read_waits = !shells.is_empty() && self.timers.proc_reads.running();
+        if !shells.is_empty() && !read_waits {
             let changed = Arc::new(AtomicBool::new(false));
             let wake = WakeIfChanged { ctx: ctx.clone(), changed: changed.clone() };
             self.timers.proc_reads.start("nex-proc-poll", wake, move || read_processes(shells, &changed));
         }
-        if hidden_due {
+        if hidden_due && !read_waits {
             self.timers.hidden_polled = Instant::now();
         }
         // Only Files and Changes panes on screen keep asking.
@@ -823,7 +829,7 @@ impl App {
         // A change the autosave couldn't take yet (one was still being written) waits for the
         // next poll.
         let unsaved = self.session.dirty && self.keeps_session();
-        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, hidden_skipped);
+        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, hidden_skipped || read_waits);
         self.timers.poll_armed.then_some(PROCESS_POLL_INTERVAL)
     }
 
