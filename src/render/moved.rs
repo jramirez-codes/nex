@@ -13,13 +13,11 @@ use egui::epaint::Vertex;
 use egui::{Mesh, Shape};
 
 /// The buffers one moving pane's meshes are copied into, kept between frames.
-#[allow(dead_code)] // Used by draw.rs (part 2), which removes this line.
 #[derive(Default)]
 pub struct Moved {
     meshes: Vec<Arc<Mesh>>,
 }
 
-#[allow(dead_code)] // Used by draw.rs (part 2), which removes this line.
 impl Moved {
     /// `shapes` moved by `t`, appended to `out` in order. Meshes are written into the kept
     /// buffers (a new one only where egui still holds last frame's, or there are more meshes
