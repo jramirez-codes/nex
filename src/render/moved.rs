@@ -61,10 +61,11 @@ impl Moved {
         meshes.truncate(next);
     }
 
-    /// The allocated vertex buffers of both sets, for tests that check they are reused.
+    /// Every buffer of both sets, slot by slot: where its vertices are, how many it holds and
+    /// how many it has room for. For tests that check the buffers are reused.
     #[cfg(test)]
-    pub(crate) fn buffers(&self) -> Vec<*const Vertex> {
-        self.sets.iter().flatten().filter(|m| m.vertices.capacity() > 0).map(|m| m.vertices.as_ptr()).collect()
+    pub(crate) fn buffers(&self) -> Vec<Vec<(*const Vertex, usize, usize)>> {
+        self.sets.iter().map(|set| set.iter().map(|m| (m.vertices.as_ptr(), m.vertices.len(), m.vertices.capacity())).collect()).collect()
     }
 }
 

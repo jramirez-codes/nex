@@ -830,33 +830,42 @@ mod tests {
     /// frame's shapes until the next one, so last frame's buffers are still held.
     #[test]
     fn moving_panes_draw_from_kept_buffers() {
-        let (mut s, _) = settled();
+        // A command that prints nothing, so only the text written below changes the panes.
+        let cfg = Config { command: Some("sleep 1000".into()), ..Config::default() };
+        let mut s = TestApp::new(cfg, Vec2::new(1000.0, 800.0));
+        for i in 0..40 {
+            frame(&mut s, f64::from(i) * 0.05, true);
+        }
         assert_ne!(s.app.cfg.tab_animation, crate::config::TabAnimation::None, "the default lets a tab switch start");
         assert!(s.app.frame.moved.is_empty(), "nothing moves in a settled window");
         s.app.pending.push(Action::Split(Axis::Horizontal));
+        type Buffers = Vec<Vec<(*const egui::epaint::Vertex, usize, usize)>>;
         // Each moving pane's buffers, frame by frame.
-        let mut seen: Vec<HashMap<PaneId, Vec<*const egui::epaint::Vertex>>> = Vec::new();
+        let mut seen: Vec<HashMap<PaneId, Buffers>> = Vec::new();
         for i in 1..=12 {
-            // Text in every pane, so their meshes have vertices to move.
+            // The same text in every pane every frame, so their meshes have vertices to move.
             for id in s.terminals() {
                 let t = s.app.panes.terminal_mut(id).unwrap();
                 let mut parser: Processor<StdSyncHandler> = Processor::new();
-                parser.advance(&mut *t.term.lock(), b"\x1b[Hsome text\r\nmore text");
+                parser.advance(&mut *t.term.lock(), b"\x1b[2J\x1b[Hsome text\r\nmore text");
                 t.generation += 1;
             }
             frame(&mut s, 2.0 + f64::from(i) * 0.016, true);
             seen.push(s.app.frame.moved.iter().map(|(id, m)| (*id, m.buffers())).collect());
         }
-        // Once both sets exist, a pane's buffers stay the same allocations frame after frame.
+        // A buffer written again keeps its allocation, unless it had to grow (then its
+        // vertices move, which isn't a new buffer). A new buffer each frame would fail this.
         let mut compared = 0;
         for w in seen.windows(2) {
             for (id, before) in &w[0] {
-                if let Some(after) = w[1].get(id)
-                    && before.len() == after.len()
-                    && !before.is_empty()
-                {
-                    assert_eq!(before, after, "pane {id:?} allocated new buffers");
-                    compared += 1;
+                let Some(after) = w[1].get(id) else { continue };
+                for (set_before, set_after) in before.iter().zip(after) {
+                    for (&(ptr, _, cap), &(ptr_after, len_after, _)) in set_before.iter().zip(set_after) {
+                        if cap > 0 && len_after <= cap {
+                            assert_eq!(ptr, ptr_after, "pane {id:?} allocated a new buffer: {seen:?}");
+                            compared += 1;
+                        }
+                    }
                 }
             }
         }
