@@ -252,7 +252,7 @@ impl App {
         if !backdrop.wallpaper {
             paint::card_edge(&over, card, PANE_RADIUS, morph_focus(f.ring, ph.morph), None);
         }
-        paint_handoff_dog(&f, &painter, cover, (self.chrome.strip.dog_rect, h.drawn.dog), !self.tabs.home_shown());
+        paint_handoff_dog(&f, &painter, cover, (self.chrome.strip.dog_rect, h.drawn.dog), self.handoff_dog_dim());
     }
 
     /// Counts the overlay's frames and reads its clock. `None` when it is over (the overlay
@@ -344,7 +344,8 @@ fn paint_handoff_header(f: &HandoffFrame<'_>, inside: &Painter, old_title: &str,
 
 /// The dog stays opaque on the tile once it's there; without a tile it fades with the cover.
 /// `dog` is the tile's rect, if shown, and the rect the dog started at.
-fn paint_handoff_dog(f: &HandoffFrame<'_>, painter: &Painter, cover: Painter, dog: (Option<Rect>, Rect), home_shown: bool) {
+/// `dim` is how dimmed it lands (see [`App::handoff_dog_dim`]).
+fn paint_handoff_dog(f: &HandoffFrame<'_>, painter: &Painter, cover: Painter, dog: (Option<Rect>, Rect), dim: f32) {
     let (dog_rect, started) = dog;
     let (to, dog_painter) = match dog_rect {
         Some(r) => (r, painter.clone()),
@@ -352,12 +353,20 @@ fn paint_handoff_dog(f: &HandoffFrame<'_>, painter: &Painter, cover: Painter, do
     };
     let glide = ease_in_out(f.ph.morph);
     let at = Rect::lerp(started, to, glide);
-    let dim = (if home_shown { 0.0 } else { 0.3 }) * glide;
+    let dim = dim * glide;
     // Dimmed toward what's behind it: the card it starts on, the window it lands on.
     // Over the wallpaper the cover is clear, but the dog still dims as the chrome's does.
     let window_dim = if f.backdrop.wallpaper { f.theme.window } else { f.window_fill };
     let bg = f.card_fill.lerp_to_gamma(window_dim, glide);
     dog::paint(&dog_painter, at, dog::BLEP_START + f.elapsed, (bg, dim));
+}
+
+impl App {
+    /// How dimmed the handoff's dog lands on the Files tab: not at all while that tab shows,
+    /// else as dimmed as the dog of a hidden Files tab rests. It dims along with its glide.
+    pub(in crate::app) fn handoff_dog_dim(&self) -> f32 {
+        if self.tabs.home_shown() { 0.0 } else { 0.3 }
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +375,19 @@ mod tests {
 
     const ZERO: Phases = Phases { body: 0.0, morph: 0.0, title: 0.0, chrome: 0.0, content: 0.0 };
     const DONE: Phases = Phases { body: 1.0, morph: 1.0, title: 1.0, chrome: 1.0, content: 1.0 };
+
+    #[test]
+    fn the_dog_dims_only_onto_a_hidden_files_tab() {
+        use crate::app::actions::Action;
+        use crate::app::tests::{SETTLE, TestApp};
+        let mut win = TestApp::with_tabs(crate::config::Config::default(), egui::Vec2::new(1200.0, 800.0), 1);
+        assert!(!win.app.tabs.home_shown(), "a terminal tab shows");
+        assert_eq!(win.app.handoff_dog_dim(), 0.3, "Files hidden: it lands dimmed, as the tab's dog rests");
+        win.act(Action::ToggleAgentsTab);
+        win.frames(SETTLE);
+        assert!(win.app.tabs.home_shown(), "the Files (Agents) tab shows");
+        assert_eq!(win.app.handoff_dog_dim(), 0.0, "Files showing: the dog lands bright");
+    }
 
     #[test]
     fn phases_clamp_to_0_1() {

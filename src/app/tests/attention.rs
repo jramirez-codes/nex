@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::agents::model::{AgentKey, AgentKind, Probe, Source};
 use crate::app::actions::Action;
 use crate::app::chrome::tabs::{ATTENTION_CYCLES, ATTENTION_PULSE};
 use crate::app::tests::{DESKTOP, STEP, TestApp};
@@ -232,4 +233,58 @@ fn one_attention_taking_anothers_place_pulses_again() {
     let out = frame(&mut win, true);
     assert!(repaint_delay(&out) <= Duration::from_millis(33), "pulses again; asked to wait {:?}", repaint_delay(&out));
     settle_the_pulse(&mut win);
+}
+
+/// Claude Code in pane `pane` (tab `tab`), reporting `status` (its own word for it).
+fn agent(pane: u64, tab: usize, status: &str) -> Probe {
+    let now = Instant::now();
+    Probe {
+        pane: AgentKey::Pane(pane),
+        tab: Some(tab),
+        kind: AgentKind::CLAUDE,
+        title: "Refactor the session reader".into(),
+        mark: Some("✳".into()),
+        cwd: None,
+        session_name: None,
+        session_status: Some(status.into()),
+        attention: false,
+        last_output: now - Duration::from_secs(30),
+        last_input: now - Duration::from_secs(30),
+        source: Source::Local,
+        reported: None,
+        team: Default::default(),
+    }
+}
+
+/// Tab `uid`'s attention generation (see `tabs::AttentionSources`): a new one pulses its dot.
+fn generation(win: &TestApp, uid: u64) -> u64 {
+    win.app.chrome.strip.tab_attention.get(&uid).map_or(0, |a| a.generation())
+}
+
+#[test]
+fn the_same_agent_needing_you_again_pulses_the_dot_again() {
+    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    settle_shells(&mut win);
+    poll_until_quiet(&mut win, true);
+    // Hold off the process poll, which would find no agents in these shells.
+    win.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+    let (uid, pane) = (win.app.tabs[0].uid, win.app.tabs[0].root.panes()[0]);
+    // An agent at work in the hidden tab's pane, then needing you: something new asks.
+    win.app.agents.tracker.update(vec![agent(pane, 0, "busy")], Instant::now());
+    frame(&mut win, true);
+    assert!(!win.app.agents.tracker.wants_you(pane));
+    let before = generation(&win, uid);
+    win.app.agents.tracker.update(vec![agent(pane, 0, "waiting")], Instant::now());
+    frame(&mut win, true);
+    let asked = generation(&win, uid);
+    assert!(asked > before, "the dot comes, pulsing");
+    // Back to work, not looked at: the dot stays, and nothing new asks.
+    win.app.agents.tracker.update(vec![agent(pane, 0, "busy")], Instant::now());
+    frame(&mut win, true);
+    assert!(win.app.agents.tracker.wants_you(pane), "the dot stays until the tab is looked at");
+    assert_eq!(generation(&win, uid), asked, "working again doesn't pulse it");
+    // Needing you again, in the same pane (still one pane asking): it pulses again.
+    win.app.agents.tracker.update(vec![agent(pane, 0, "waiting")], Instant::now());
+    frame(&mut win, true);
+    assert!(generation(&win, uid) > asked, "needing you again pulses the dot");
 }

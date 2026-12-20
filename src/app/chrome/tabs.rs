@@ -121,9 +121,19 @@ pub(in crate::app) struct TabStrip {
     pub(in crate::app) badge: Option<notify::Badge>,
     /// What asks for the user in each tab (its panes that rang or have an agent wanting
     /// them), by tab uid: its attention dot pulses again when something new asks.
-    pub(in crate::app) tab_attention: HashMap<u64, AttentionSources<(PaneId, bool)>>,
+    pub(in crate::app) tab_attention: HashMap<u64, AttentionSources<Asking>>,
     /// The agents that need the user, for the Agents tab's badge in the same way.
     pub(in crate::app) badge_attention: AttentionSources<AgentKey>,
+}
+
+/// One thing asking for the user in a tab: a pane that rang (or sent a notification), or an
+/// agent in one of its panes, in the state it asks in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) enum Asking {
+    Bell(PaneId),
+    /// A pane with an agent wanting the user (one of them may be working again, unlooked at).
+    AgentPane(PaneId),
+    Agent(AgentKey, Status),
 }
 
 /// What asks for the user's attention, and a generation that moves on each time something
@@ -607,18 +617,22 @@ impl App {
     }
 
     /// What asks for the user in tab `i`: each pane that rang the bell or sent a notification
-    /// the user hasn't seen (`false`), and each that shows an agent that finished or started
-    /// needing you since it was last looked at (`true`; agents over ssh rarely ring the local
-    /// bell).
-    fn tab_attention_sources(&self, i: usize) -> Vec<(PaneId, bool)> {
+    /// the user hasn't seen, and each pane showing an agent that finished or started needing
+    /// you since it was last looked at (agents over ssh rarely ring the local bell), with each
+    /// of its agents that is done or needs you, in that state: a new agent, or one needing you
+    /// again, is something new asking.
+    fn tab_attention_sources(&self, i: usize) -> Vec<Asking> {
         let mut out = Vec::new();
         // Not the sticky pane, which every tab has.
         for id in self.tabs[i].root.iter().filter(|&id| !self.is_sticky(id)) {
             if self.panes.terminal(id).is_some_and(|t| t.attention) {
-                out.push((id, false));
+                out.push(Asking::Bell(id));
             }
             if self.agents.tracker.wants_you(id) {
-                out.push((id, true));
+                out.push(Asking::AgentPane(id));
+                let agents = self.agents.tracker.agents();
+                let wanting = agents.iter().filter(|a| a.shown_pane() == Some(id) && matches!(a.status, Status::NeedsYou | Status::Done));
+                out.extend(wanting.map(|a| Asking::Agent(a.pane, a.status)));
             }
         }
         out
