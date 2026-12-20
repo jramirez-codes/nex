@@ -1,6 +1,12 @@
 //! Font setup for egui: the terminal grid's font (a system family or the embedded Nerd Font),
 //! fallbacks for symbols and CJK, and the UI's sans-serif. Finding fonts on the system is the
 //! platform's job (`platform::find_font`).
+//!
+//! The work is split in two. [`lookup`] asks the system for the font files (fontconfig
+//! processes on Linux, around 100 ms) and needs only the configured family; [`prefetch`]
+//! runs it on a thread before the window is built. [`apply`] builds egui's definitions from
+//! a lookup, on the UI thread. [`install`] takes the prefetched lookup when it is for the
+//! same family, and otherwise looks up itself.
 
 use std::fs::File;
 use std::sync::{Arc, Mutex};
@@ -61,8 +67,8 @@ fn family(name: &str) -> Family<'_> {
 }
 
 /// Which system family to use for the terminal grid; `None` means the embedded font.
-fn resolve_family(cfg: &Config) -> Option<String> {
-    let requested = cfg.font_family.trim();
+fn resolve_family(font_family: &str) -> Option<String> {
+    let requested = font_family.trim();
     if requested.is_empty() {
         return installed_nerd_mono();
     }
@@ -75,8 +81,8 @@ fn resolve_family(cfg: &Config) -> Option<String> {
 
 /// The grid font's four styles (regular, bold, italic, bold italic), each `None` when the
 /// family has no such face. `None` overall means the embedded font.
-fn grid_faces(cfg: &Config) -> Option<[Option<FontData>; 4]> {
-    let name = resolve_family(cfg)?;
+fn grid_faces(font_family: &str) -> Option<[Option<FontData>; 4]> {
+    let name = resolve_family(font_family)?;
     let family = family(&name);
     Some(std::thread::scope(|s| {
         GRID_STYLES.map(|(_, weight, italic)| s.spawn(move || load(family, weight, italic))).map(|h| h.join().ok().flatten())
@@ -90,20 +96,90 @@ const GRID_STYLES: [(&str, Weight, bool); 4] = [
     (FONT_BOLD_ITALIC, Weight::Bold, true),
 ];
 
-pub fn install(ctx: &egui::Context, cfg: &Config) {
-    // Every lookup runs at once. On Linux each one is an `fc-match` process that loads the
-    // fontconfig cache (around 10 ms apiece), and run one after another they held the window
-    // back by over 100 ms.
-    let (grid, symbol_data, sans, sans_bold) = std::thread::scope(|s| {
-        let grid = s.spawn(|| grid_faces(cfg));
+/// What the system has for the fonts: the grid's faces, the symbol fallbacks and the UI sans.
+struct Lookup {
+    grid: Option<[Option<FontData>; 4]>,
+    symbols: Vec<(&'static str, Option<FontData>)>,
+    sans: Option<FontData>,
+    sans_bold: Option<FontData>,
+}
+
+/// Where a lookup started by [`prefetch`] waits for [`install`], with the family it is for.
+/// The app has one ([`PREFETCHED`]); a test makes its own, so tests that install fonts in
+/// parallel don't take each other's lookups.
+#[derive(Default)]
+struct Prefetch {
+    slot: Mutex<Option<(String, std::thread::JoinHandle<Lookup>)>>,
+    /// How many lookups went through this slot (started by a prefetch or done by an install).
+    #[cfg(test)]
+    lookups: std::sync::atomic::AtomicUsize,
+}
+
+static PREFETCHED: Prefetch = Prefetch {
+    slot: Mutex::new(None),
+    #[cfg(test)]
+    lookups: std::sync::atomic::AtomicUsize::new(0),
+};
+
+impl Prefetch {
+    fn counted(&self) {
+        #[cfg(test)]
+        self.lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn start(&self, font_family: &str) {
+        let name = font_family.to_string();
+        let Ok(handle) = std::thread::Builder::new().name("nex-fonts".into()).spawn(move || lookup(&name)) else { return };
+        self.counted();
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((font_family.to_string(), handle));
+    }
+
+    /// The prefetched lookup when it is for `font_family`, else a lookup now.
+    fn take(&self, font_family: &str) -> Lookup {
+        let prefetched = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let found = match prefetched {
+            Some((family, handle)) if family == font_family => handle.join().ok(),
+            _ => None,
+        };
+        found.unwrap_or_else(|| {
+            self.counted();
+            lookup(font_family)
+        })
+    }
+}
+
+/// Every lookup runs at once. On Linux each one is an `fc-match` process that loads the
+/// fontconfig cache (around 10 ms apiece), and run one after another they held the window
+/// back by over 100 ms.
+fn lookup(font_family: &str) -> Lookup {
+    std::thread::scope(|s| {
+        let grid = s.spawn(|| grid_faces(font_family));
         let symbols: Vec<_> =
             platform::FALLBACK_FAMILIES.iter().map(|&extra| s.spawn(move || (extra, load(Family::Named(extra), Weight::Regular, false)))).collect();
         let sans = s.spawn(|| load(Family::SansSerif, Weight::Regular, false));
         let sans_bold = s.spawn(|| load(Family::SansSerif, Weight::Semibold, false));
         let join = |h: std::thread::ScopedJoinHandle<'_, Option<FontData>>| h.join().ok().flatten();
-        (grid.join().ok().flatten(), symbols.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<_>>(), join(sans), join(sans_bold))
-    });
+        Lookup {
+            grid: grid.join().ok().flatten(),
+            symbols: symbols.into_iter().filter_map(|h| h.join().ok()).collect(),
+            sans: join(sans),
+            sans_bold: join(sans_bold),
+        }
+    })
+}
 
+/// Start looking up the fonts `cfg` asks for on a thread (`nex-fonts`), so that the
+/// [`install`] that follows (in `App::new`) finds them ready instead of waiting on fontconfig.
+pub fn prefetch(cfg: &Config) {
+    PREFETCHED.start(&cfg.font_family);
+}
+
+pub fn install(ctx: &egui::Context, cfg: &Config) {
+    apply(ctx, PREFETCHED.take(&cfg.font_family));
+}
+
+fn apply(ctx: &egui::Context, found: Lookup) {
+    let Lookup { grid, symbols: symbol_data, sans, sans_bold } = found;
     let mut defs = FontDefinitions::default();
     defs.font_data.insert(EMBEDDED_KEY.into(), Arc::new(FontData::from_static(EMBEDDED[0])));
 
@@ -191,5 +267,36 @@ mod tests {
                 assert!(ctx.fonts_mut(|f| f.has_glyph(id, ch)), "{ch} (U+{:04X}) missing from {:?}", ch as u32, id.family);
             }
         }
+    }
+
+    #[test]
+    fn install_uses_the_prefetched_lookup() {
+        use std::sync::atomic::Ordering::SeqCst;
+        // A slot of its own: other tests install fonts through the app's at the same time.
+        let fonts = super::Prefetch::default();
+        fonts.start("");
+        let _ = fonts.take("");
+        assert_eq!(fonts.lookups.load(SeqCst), 1, "prefetch + install look up once");
+        fonts.start("monospace");
+        let _ = fonts.take("");
+        assert_eq!(fonts.lookups.load(SeqCst), 3, "a prefetch for another family is dropped");
+    }
+
+    /// `cargo test --release -p nex --lib fonts_measure -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn fonts_measure() {
+        use std::time::{Duration, Instant};
+        let ctx = egui::Context::default();
+        let fonts = super::Prefetch::default();
+        let t = Instant::now();
+        super::apply(&ctx, fonts.take(""));
+        let cold = t.elapsed();
+        fonts.start("");
+        std::thread::sleep(Duration::from_millis(150));
+        let t = Instant::now();
+        super::apply(&ctx, fonts.take(""));
+        let warm = t.elapsed();
+        println!("install without prefetch: {cold:?}; with a prefetch started 150 ms earlier: {warm:?}");
     }
 }

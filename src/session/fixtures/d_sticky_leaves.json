@@ -1,0 +1,52 @@
+{
+  "active": 0,
+  "explorer": null,
+  "explorer_active": false,
+  "tabs": [
+    {
+      "focused": 0,
+      "root": {
+        "a": {
+          "cwd": "/one",
+          "kind": "terminal"
+        },
+        "axis": "horizontal",
+        "b": {
+          "cwd": "/pinned",
+          "kind": "terminal",
+          "sticky": true
+        },
+        "ratio": 0.6
+      },
+      "zoomed": false
+    },
+    {
+      "focused": 1,
+      "root": {
+        "a": {
+          "cwd": "/pinned",
+          "kind": "terminal",
+          "pin": 2,
+          "sticky": true
+        },
+        "axis": "vertical",
+        "b": {
+          "a": {
+            "cwd": "/two",
+            "kind": "terminal"
+          },
+          "axis": "horizontal",
+          "b": {
+            "cwd": "/pinned",
+            "kind": "terminal",
+            "sticky": true
+          },
+          "ratio": 0.5
+        },
+        "ratio": 0.4
+      },
+      "zoomed": false
+    }
+  ],
+  "version": 1
+}

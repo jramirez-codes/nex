@@ -22,6 +22,7 @@ mod explorer_refresh;
 mod explorer_view;
 mod git_diff;
 mod gone_agent;
+mod idle;
 mod keyboard_button;
 mod links;
 mod session;
