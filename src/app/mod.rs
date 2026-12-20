@@ -403,6 +403,8 @@ impl eframe::App for App {
             self.mark_session_dirty();
         }
 
+        // Whatever this frame showed is complete before it is drawn.
+        self.open_shown_pending_panes(ctx);
         self.clear_seen_attention(ctx);
         self.frame.glyphs.begin_frame(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.draw_window(ui));
@@ -599,6 +601,10 @@ impl App {
     /// with a terminal or explorer split into it), show it. Returns `true` if the window is
     /// closing.
     fn close_if_empty(&mut self, ctx: &egui::Context) -> bool {
+        if self.tabs.is_empty() {
+            // A home tab still being restored keeps the window if its panes would.
+            self.open_home_pending_panes(ctx);
+        }
         if self.tabs.is_empty() && !self.home_keeps_window() {
             if self.replace_ended_tab(ctx) {
                 return false;
@@ -726,17 +732,29 @@ impl App {
         self.track_agents();
         let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
         let agent_pane = ids.into_iter().any(|id| self.is_agent_pane(id));
-        if changed {
+        // An agent's resume id can change (a new conversation) with nothing else changing:
+        // while one runs, every poll's autosave looks (the reads happen on its thread).
+        if changed || agent_pane {
             self.mark_session_dirty();
         }
         self.autosave_session();
-        self.timers.poll_armed = stays_armed(changed, listing_shown, agent_pane, hidden_skipped);
+        // A change the autosave couldn't take yet (one was still being written) waits for the
+        // next poll.
+        let unsaved = self.session.dirty && self.keeps_session();
+        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, hidden_skipped);
         self.timers.poll_armed.then_some(PROCESS_POLL_INTERVAL)
     }
 
     fn drain_pending(&mut self, ctx: &egui::Context) {
+        if !self.pending.is_empty() || !self.pane_requests.is_empty() {
+            // Including ones pushed since the frame began (a config reload from the poll).
+            self.mark_session_dirty();
+        }
         for action in std::mem::take(&mut self.pending) {
             self.apply(ctx, action);
+            // A tab of a restore still under way, just shown: open it before anything else
+            // goes to it or it is drawn.
+            self.open_shown_pending_panes(ctx);
         }
         for (pane, request) in std::mem::take(&mut self.pane_requests) {
             match request {

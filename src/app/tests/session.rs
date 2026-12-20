@@ -407,3 +407,59 @@ fn a_pane_that_fails_to_open_leaves_the_tab_as_it_is_now() {
     let saved = win.app.snapshot_session().unwrap();
     assert!(saved.tabs.iter().flat_map(|t| t.root.leaves()).all(|p| p.kind == PaneKind::Explorer), "no bare terminal saved for it");
 }
+
+#[test]
+fn a_tab_shown_by_an_action_is_built_before_it_is_drawn() {
+    let (_guard, dir) = dir_of("session-action");
+    let mut win = TestApp::restoring(crate::config::Config::default(), Some(terminal_tabs(&dir, 3, 1)), DESKTOP);
+    win.frames(1);
+    assert_eq!(tab_built(&win.app, 2), (false, true));
+    // Applied after the frame's restore step: the tab still opens in this same frame.
+    win.app.pending.push(crate::app::actions::Action::NextTab);
+    win.frame(Vec::new());
+    assert_eq!(win.app.tabs.shown_tab(), Some(2));
+    assert_eq!(tab_built(&win.app, 2), (true, false), "built before it was drawn");
+}
+
+#[test]
+fn a_home_tab_still_restoring_keeps_the_window() {
+    let (_guard, dir) = dir_of("session-home");
+    let s = Session {
+        tabs: vec![TabState { root: leaf(PaneKind::Terminal, &dir, None), focused: 0, zoomed: false }],
+        active: 0,
+        explorer: Some(TabState { root: leaf(PaneKind::Explorer, &dir, None), focused: 0, zoomed: false }),
+        explorer_active: false,
+    };
+    let mut win = TestApp::restoring(crate::config::Config::default(), Some(s), DESKTOP);
+    win.frames(1);
+    let home = win.app.tabs.home().unwrap().root.panes();
+    assert!(home.iter().all(|&id| win.app.panes.get(id).is_none()), "the Files tab waits");
+    // The last terminal tab goes before the Files tab has opened: its pane keeps the window.
+    win.pass(|app, ctx| {
+        app.tabs.remove(0);
+        assert!(!app.close_if_empty(ctx), "the window stays");
+    });
+    assert!(win.app.tabs.home_shown());
+    assert!(home.iter().all(|&id| win.app.panes.get(id).is_some()), "with the Files tab opened");
+}
+
+#[test]
+fn one_autosave_at_a_time() {
+    let mut win = restored(one_shell(&std::env::temp_dir()));
+    win.app.session.save_session = true;
+    // A write that waits until it is let go, so the first autosave is still running.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    win.app.session.dirty = true;
+    win.app.autosave_with(move |_, _| {
+        let _ = wait.recv();
+        Ok(true)
+    });
+    assert!(win.app.session.autosave.running());
+    win.app.mark_session_dirty();
+    let before = win.app.session.snapshots.get();
+    win.app.autosave_with(|_, _| panic!("a second autosave started while one runs"));
+    assert_eq!(win.app.session.snapshots.get(), before, "no snapshot while one is written");
+    assert!(win.app.session.dirty, "the change waits for the next poll");
+    win.app.session.save_session = false;
+    drop(go);
+}

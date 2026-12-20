@@ -332,6 +332,12 @@ impl App {
         self.session.pending = pending;
 
         self.open_shown_pending(ctx);
+        // The shell started before the window is for the first terminal (`first_shell_dir`):
+        // when the shown tab has none, open that one now, so nothing else (a tab the user
+        // opens meanwhile) takes it.
+        if self.launch.early_terminal.is_some() {
+            self.open_pending_panes(ctx, 1, |p| p.state.kind == PaneKind::Terminal);
+        }
         // Only an Agents tab came back: there's nothing to watch without a terminal, so start
         // a fresh one beside it.
         if self.tabs.is_empty() && !self.home_keeps_window() {
@@ -361,6 +367,27 @@ impl App {
             }
         } else {
             ctx.request_repaint();
+        }
+    }
+
+    /// [`open_shown_pending`](Self::open_shown_pending) for the frame loop: after anything that
+    /// may have shown another tab (an action), and once more before drawing, so a restored tab
+    /// is never drawn, nor sent anything, half built.
+    pub(in crate::app) fn open_shown_pending_panes(&mut self, ctx: &egui::Context) {
+        if !self.session.pending.panes.is_empty() && self.open_shown_pending(ctx) > 0 {
+            self.mark_session_dirty();
+        }
+    }
+
+    /// Open the home tab's pending panes now: with no terminal tab left, whether the window
+    /// stays open depends on them (`home_keeps_window`).
+    pub(in crate::app) fn open_home_pending_panes(&mut self, ctx: &egui::Context) {
+        if self.session.pending.panes.is_empty() {
+            return;
+        }
+        let home: Vec<PaneId> = self.tabs.home().map(|t| t.root.iter().collect()).unwrap_or_default();
+        if self.open_pending_panes(ctx, usize::MAX, |p| home.contains(&p.id)) > 0 {
+            self.mark_session_dirty();
         }
     }
 
@@ -542,6 +569,13 @@ impl App {
     /// taken for this snapshot).
     pub(in crate::app) fn autosave_with(&mut self, write: impl FnOnce(u64, &str) -> std::io::Result<bool> + Send + 'static) {
         if !self.keeps_session() || !std::mem::take(&mut self.session.dirty) {
+            return;
+        }
+        if self.session.autosave.running() {
+            // One at a time: the one being written was compared with the last write, and a
+            // second, started now, would compare with that same stale write. This change waits
+            // for the next poll.
+            self.session.dirty = true;
             return;
         }
         let mut reads = Vec::new();
