@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use nex_host::util::Locked;
@@ -31,11 +31,13 @@ struct Watcher {
 }
 
 static WATCHER: OnceLock<Option<Watcher>> = OnceLock::new();
-type Callback = Box<dyn Fn() + Send + Sync>;
+type Callback = Box<dyn Fn(Option<&[PathBuf]>) + Send + Sync>;
 static ON_CHANGE: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
 
-/// Call `f` (on a background thread) whenever a watched folder changes, from now on.
-pub fn on_dir_change(f: impl Fn() + Send + Sync + 'static) {
+/// Call `f` (on a background thread) whenever a watched folder changes, from now on, with the
+/// folders that changed as they were passed to [`DirWatch::new`]; `None` when it can't tell
+/// which (every folder may have).
+pub fn on_dir_change(f: impl Fn(Option<&[PathBuf]>) + Send + Sync + 'static) {
     ON_CHANGE.locked().push(Box::new(f));
 }
 
@@ -65,8 +67,9 @@ fn read_events(fd: i32) {
         if n <= 0 {
             return;
         }
+        // Stub until the events are read: which folder changed isn't known yet.
         for f in ON_CHANGE.locked().iter() {
-            f();
+            f(None);
         }
         // Let a burst of changes (a build, an archive unpacking) pile up into the next read.
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -130,7 +133,7 @@ mod tests {
 
     #[test]
     fn notices_files_moving_out_and_shares_watches() {
-        on_dir_change(|| {
+        on_dir_change(|_| {
             CHANGES.fetch_add(1, Ordering::SeqCst);
         });
         let dir = std::env::temp_dir().join(format!("nex-watch-{}", std::process::id()));

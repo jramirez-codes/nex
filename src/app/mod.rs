@@ -201,10 +201,14 @@ impl App {
         reload::apply_to_ctx(ctx, &cfg, None);
         crate::startup_trace::mark("fonts installed");
         // A watched folder changed (a file moved away by another window, `mv` in a terminal):
-        // every explorer re-reads its listing on the next frame.
+        // the explorers showing it re-read their listing on the next frame (every explorer,
+        // when the watcher can't tell which folder it was).
         let repaint = ctx.clone();
-        crate::platform::on_dir_change(move || {
-            file_explorer::files_changed();
+        crate::platform::on_dir_change(move |dirs| {
+            match dirs {
+                Some(dirs) => file_explorer::files_changed_in(dirs),
+                None => file_explorer::files_changed(),
+            }
             repaint.request_repaint();
         });
 

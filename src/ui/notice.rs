@@ -10,6 +10,7 @@
 //! The card is Liquid Glass ([`material`], `glass::notice`, the toasts' glass) where [`egui_glass`] draws,
 //! with a small close (×) at its right; elsewhere the flat translucent card.
 
+use std::borrow::Borrow;
 use std::sync::Arc;
 
 use egui::epaint::Shadow;
@@ -85,10 +86,39 @@ pub enum Tone {
     Info,
 }
 
+/// A notice's key (its host's), typed so it isn't mixed up with other strings. Borrows as a
+/// `str`, so maps keyed by it are looked up by a plain string too.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NoticeKey(String);
+
+impl From<String> for NoticeKey {
+    fn from(s: String) -> NoticeKey {
+        NoticeKey(s)
+    }
+}
+
+impl From<&str> for NoticeKey {
+    fn from(s: &str) -> NoticeKey {
+        NoticeKey(s.to_owned())
+    }
+}
+
+impl Borrow<str> for NoticeKey {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for NoticeKey {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Notice {
     /// What the notice is about (a host), so a notice whose wording changes stays one card.
-    pub key: String,
+    pub key: NoticeKey,
     pub title: String,
     pub detail: String,
     pub tone: Tone,
@@ -185,7 +215,7 @@ struct Shown {
 pub struct Notices {
     shown: Vec<Shown>,
     /// Dismissed notices (key, title, detail), hidden until what they say changes.
-    dismissed: Vec<(String, String, String)>,
+    dismissed: Vec<(NoticeKey, String, String)>,
 }
 
 impl Notices {
@@ -314,7 +344,7 @@ mod tests {
         let both = [note("b", "B"), note("a", "A")];
         n.update(0.0, &both[..1], false);
         let order: Vec<_> = n.update(0.0, &both, false).into_iter().map(|(n, p)| (n.key.clone(), p)).collect();
-        assert_eq!(order, [("b".to_string(), 1.0), ("a".to_string(), 1.0)]);
+        assert_eq!(order, [("b".into(), 1.0), ("a".into(), 1.0)]);
         assert_eq!(n.update(0.0, &both[1..], false).len(), 1);
     }
 
@@ -374,7 +404,7 @@ mod tests {
         at(&mut n, 5.0, &both);
         n.dismiss(&both[0], 5.0);
         let now: Vec<_> = n.update(6.0, &both, true).into_iter().map(|(n, p)| (n.key.clone(), p)).collect();
-        assert_eq!(now, [("b".to_string(), 1.0)]);
+        assert_eq!(now, [("b".into(), 1.0)]);
     }
 
     #[test]
@@ -384,7 +414,7 @@ mod tests {
         n.update(0.0, &both, false);
         n.dismiss(&both[0], 0.0);
         let keys: Vec<_> = n.update(0.0, &both, false).into_iter().map(|(n, _)| n.key.clone()).collect();
-        assert_eq!(keys, ["b"]);
+        assert_eq!(keys, [super::NoticeKey::from("b")]);
     }
 
     /// The Agents pane's sizes on a desktop.

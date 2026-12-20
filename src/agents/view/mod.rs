@@ -65,7 +65,7 @@ use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
 use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
 use crate::agents::view::layout::Layout;
 use crate::agents::view::motion_state::{Connectors, Glass, Motion};
-use crate::agents::view::notes::{NoticeKey, Swipe};
+use crate::agents::view::notes::Swipe;
 use crate::agents::view::paint::{empty_state, notes_layout};
 use crate::agents::view::pulse::Pulse;
 use crate::agents::view::reveal::{Held, Reveal};
@@ -73,7 +73,7 @@ use crate::agents::view::rows::Rows;
 use crate::agents::view::titles::Titles;
 use crate::agents::{AgentsPane, Target};
 use crate::ui::glide::{Lerp, animations};
-use crate::ui::notice::{Notice, Notices};
+use crate::ui::notice::{Notice, NoticeKey, Notices};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
 

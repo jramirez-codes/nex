@@ -2,37 +2,13 @@
 //! ([`Swipe`]), one swiped far enough is flung away, and [`AgentsPane::float_notes`] takes their
 //! clicks, swipes and closes and draws them over the rows.
 
-use std::borrow::Borrow;
-
 use egui::{Painter, Sense, Vec2};
 
 use crate::agents::AgentsPane;
 use crate::agents::view::Frame;
 use crate::agents::view::paint::{NotesLaid, paint_notes};
 use crate::ui::notice;
-
-/// A notice's key (its host's), typed so it isn't mixed up with other strings. Borrows as
-/// a `str`, so maps keyed by it are looked up by the notice's own `key`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(in crate::agents) struct NoticeKey(String);
-
-impl NoticeKey {
-    pub(super) fn of(n: &notice::Notice) -> NoticeKey {
-        NoticeKey(n.key.clone())
-    }
-}
-
-impl Borrow<str> for NoticeKey {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl PartialEq<str> for NoticeKey {
-    fn eq(&self, other: &str) -> bool {
-        self.0 == other
-    }
-}
+use crate::ui::notice::NoticeKey;
 
 /// How far a drag on a notice goes before its direction decides whether it's a swipe
 /// (sideways) or the list's scroll (up or down), as [`crate::ui::touch_pan::TouchPan`] does.
@@ -64,7 +40,7 @@ impl AgentsPane {
         let time = |t: f32| if f.animate { t } else { 0.0 };
         let mut looks = Vec::with_capacity(notes.items.len());
         for (n, _, r, presence) in &notes.items {
-            let key = &NoticeKey::of(n);
+            let key = &n.key.clone();
             // Swiped away, then back saying something else: it's at rest again.
             if self.view.flung.get(key).is_some_and(|(_, was)| was != n) {
                 self.view.flung.remove(key);
@@ -117,16 +93,16 @@ impl AgentsPane {
             looks.push(notice::Look { presence: *presence, swipe, close_hover });
         }
         // A swiped-away notice is kept only while it's still shown.
-        self.view.flung.retain(|k, _| notes.items.iter().any(|(n, ..)| *k == *n.key));
+        self.view.flung.retain(|k, _| notes.items.iter().any(|(n, ..)| *k == n.key));
         // A drag is over once nothing is down, or once its notice is gone, wherever it let go
         // (a notice fading takes no input, so its own release may never come).
         let down = ui.input(|i| i.pointer.any_down());
-        if self.view.swipe.as_ref().is_some_and(|s| !down || !notes.items.iter().any(|(n, ..)| s.key == *n.key)) {
+        if self.view.swipe.as_ref().is_some_and(|s| !down || !notes.items.iter().any(|(n, ..)| s.key == n.key)) {
             self.view.swipe = None;
         }
         let closes = paint_notes(f, painter, notes, &looks);
         for (((n, _, r, _), look), close) in notes.items.iter().zip(&looks).zip(closes) {
-            self.view.drawn_notes.push((NoticeKey::of(n), r.translate(Vec2::new(look.swipe, 0.0)), close));
+            self.view.drawn_notes.push((n.key.clone(), r.translate(Vec2::new(look.swipe, 0.0)), close));
         }
     }
 }

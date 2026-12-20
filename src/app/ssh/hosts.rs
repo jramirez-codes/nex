@@ -392,7 +392,7 @@ fn host_note(t: &SshTarget, s: &Snapshot, sharing: bool) -> Option<Notice> {
         State::Live if s.daemon_version.is_some() => ("Update waiting", format!("{host} \u{00b7} switches over when its agents finish"), Tone::Info),
         State::Connecting | State::Live => return None,
     };
-    Some(Notice { key: host.to_string(), title: title.into(), detail, tone })
+    Some(Notice { key: host.to_string().into(), title: title.into(), detail, tone })
 }
 
 /// Why a host can't be reached, without repeating what the notice says already ("Not
