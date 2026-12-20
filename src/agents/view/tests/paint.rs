@@ -308,14 +308,15 @@ fn a_top_row_on_screen_says_viewing_or_pinned() {
 /// fallback a translucent accent fill as strong.
 #[test]
 fn a_cards_border_is_never_the_accent_and_the_glass_is_tinted_by_strength() {
-    use crate::agents::view::paint::{GLASS_FAINT, GLASS_FULL, GLASS_PRESSED, glass_fill, glass_material};
+    use crate::agents::view::paint::{GLASS_FAINT, GLASS_FULL, GLASS_PRESSED, glass_fill};
+    use crate::ui::glass::agents_highlight;
     let plain = card_border(&CardLook::default());
     let hovered = card_border(&CardLook { hover: 1.0 });
     assert!(hovered.0.a() > plain.0.a());
     for (c, _) in [plain, hovered] {
         assert!(c.r() == c.g() && c.g() == c.b(), "white, not the accent: {c:?}");
     }
-    let tint = |s: f32| glass_material(ACCENT, s).tint;
+    let tint = |s: f32| agents_highlight(ACCENT, s).tint;
     assert!(tint(GLASS_FULL).a() > 0 && tint(GLASS_FULL).b() > tint(GLASS_FULL).r());
     assert!(tint(GLASS_FAINT).a() < tint(GLASS_FULL).a() && tint(GLASS_FULL).a() < tint(GLASS_PRESSED).a());
     let fill = glass_fill(ACCENT, GLASS_FULL);

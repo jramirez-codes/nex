@@ -12,7 +12,6 @@ use std::time::Instant;
 
 use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use egui_glass::Material;
 
 use crate::agents::model::Viewing;
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
@@ -111,24 +110,6 @@ pub(super) const GLASS_FULL: f32 = 1.0;
 pub(super) const GLASS_PRESSED: f32 = 1.15;
 pub(super) const GLASS_FAINT: f32 = 0.4;
 
-/// The glass that marks a card or row, `strength` strong ([`GLASS_FULL`] and the like):
-/// light glass tinted `accent` ([`Theme::accent`]), a bright rim and what's behind it bent
-/// at its edge.
-pub(super) fn glass_material(accent: Color32, strength: f32) -> Material {
-    let s = strength.clamp(0.0, 1.5);
-    Material {
-        tint: accent.gamma_multiply(0.30 * s),
-        body: 0.05,
-        glow: 0.12 * s.min(1.0),
-        highlight: 0.22 * s.min(1.0),
-        highlight_height: 0.45,
-        rim_far: 0.5,
-        shadow: 0.10 * s.min(1.0),
-        opacity: s.min(1.0),
-        ..Material::CLEAR
-    }
-}
-
 /// The glass at `r` (`radius` round), `strength` strong: a piece of accent-tinted Liquid
 /// Glass over its card or row, its content painted on it after; where glass can't draw, a
 /// translucent accent fill as strong, with no border.
@@ -137,7 +118,7 @@ pub(super) fn glass(p: &Painter, r: Rect, radius: f32, strength: f32, accent: Co
         return;
     }
     if egui_glass::is_active(p.ctx()) {
-        egui_glass::paint(p, r, radius, &glass_material(accent, strength));
+        egui_glass::paint(p, r, radius, &crate::ui::glass::agents_highlight(accent, strength));
     } else {
         p.rect_filled(r, radius, glass_fill(accent, strength));
     }

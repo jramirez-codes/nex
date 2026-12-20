@@ -202,7 +202,7 @@ impl FileExplorer {
             self.press_refused = false;
             self.touch = input.touches;
             let item = layout.item_at(p, self.scroll.pos, self.entries.len());
-            let stopped_fling = self.scroll.pan.flinging();
+            let stopped_fling = self.scroll.pan.flinging(ctx);
             self.press = Some(Press { item, origin: p, at: input.now, touch: input.touches, gesture: Gesture::Pending, stopped_fling });
         }
         if input.pinching {

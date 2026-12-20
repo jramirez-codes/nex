@@ -1,8 +1,8 @@
 //! The glass materials the UI kit draws with, by role, so every surface of one kind is the
 //! same glass: [`pill`] (tabs, toasts, menus, notices), [`pill_fallback`] (the flat pill where
 //! Liquid Glass can't draw), [`pane`] (a pane over the wallpaper), [`notice`] and [`sheet`]
-//! (dialogs). Painting stays in `paint`, `notice` and `sheet`.
-//! (The Agents pane's own glass, in agents/view/paint.rs, isn't here yet.)
+//! (dialogs), and [`agents_highlight`] (what marks a card or row in the Agents pane). Painting
+//! stays in `paint`, `notice` and `sheet`, and the Agents pane's own `paint`.
 
 use egui::Color32;
 use egui_glass::Material;
@@ -50,6 +50,24 @@ pub fn sheet(fill: Color32) -> Material {
     Material::SHEET.tinted(fill.gamma_multiply(0.6))
 }
 
+/// The glass that marks an Agents pane card or row, `strength` strong (0 to 1.5; 1 is a
+/// highlight at rest): light glass tinted `accent`, a bright rim, what's behind it bent at its
+/// edge. Strength 0 is a transparent tint; the opacity never goes past 1.
+pub fn agents_highlight(accent: Color32, strength: f32) -> Material {
+    let s = strength.clamp(0.0, 1.5);
+    Material {
+        tint: accent.gamma_multiply(0.30 * s),
+        body: 0.05,
+        glow: 0.12 * s.min(1.0),
+        highlight: 0.22 * s.min(1.0),
+        highlight_height: 0.45,
+        rim_far: 0.5,
+        shadow: 0.10 * s.min(1.0),
+        opacity: s.min(1.0),
+        ..Material::CLEAR
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +112,16 @@ mod tests {
             assert_eq!(notice(&ctx), pill(backdrop));
             assert_eq!(crate::ui::notice::material(&ctx), pill(backdrop));
         }
+    }
+
+    #[test]
+    fn the_agents_highlight_grows_with_strength_and_caps_its_opacity() {
+        let accent = Color32::from_rgb(80, 120, 255);
+        assert_eq!(agents_highlight(accent, 0.0).tint.a(), 0);
+        assert!(agents_highlight(accent, 0.4).tint.a() < agents_highlight(accent, 1.0).tint.a());
+        assert!(agents_highlight(accent, 1.0).tint.a() < agents_highlight(accent, 1.15).tint.a());
+        assert_eq!(agents_highlight(accent, 1.15).opacity, 1.0);
+        assert_eq!(agents_highlight(accent, 9.0), agents_highlight(accent, 1.5), "strength is capped");
     }
 
     #[test]
