@@ -47,7 +47,20 @@ pub(super) fn serve(state: &Arc<State>, stream: UnixStream) -> io::Result<()> {
     match request {
         Request::Watch => watch(state, &mut stream),
         Request::Attach { id, cols, rows } => attach(state, &mut stream, &mut reader, id, cols, rows),
-        other => send(&mut stream, &answer(state, other)),
+        other => {
+            let recv = matches!(other, Request::Recv { .. });
+            let r = answer(state, other);
+            let sent = send(&mut stream, &r);
+            // A client gone while its `recv` waited (a pipeline ended) never got what it took:
+            // the batch goes back to the front of its mailbox for the next `recv`.
+            if sent.is_err()
+                && recv
+                && let Some(batch) = r.messages
+            {
+                state.broker().put_back(batch);
+            }
+            sent
+        }
     }
 }
 
@@ -418,6 +431,24 @@ mod tests {
         assert_eq!(taken.error.as_deref(), Some("bad request: unknown message kind"));
         assert_eq!(kind.failure(), Some(Failure::BadRequest));
         assert_eq!(nothing.error.as_deref(), Some(proto::TIMED_OUT), "nothing was delivered");
+    }
+
+    #[test]
+    fn a_batch_the_client_never_got_goes_back_to_the_front_of_the_mailbox() {
+        let state = state();
+        let sent = with_notes(&state, 3);
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut line = serde_json::to_vec(&recv_max(Some(proto::RECV_BATCH_MAX))).unwrap();
+        line.push(b'\n');
+        // The client asks, then is gone before the answer: the write fails.
+        (&client).write_all(&line).unwrap();
+        client.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(client);
+        let served = serve(&state, server);
+        let again = ids(answer(&state, recv_max(Some(proto::RECV_BATCH_MAX))));
+        kill_all(&state);
+        assert!(served.is_err(), "the answer couldn't be written");
+        assert_eq!(again, sent, "every message back, in order");
     }
 
     #[test]

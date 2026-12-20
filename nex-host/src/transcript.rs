@@ -244,7 +244,11 @@ impl Follower {
             return Vec::new();
         }
         let old = self.partial.len();
-        let Ok(n) = (&mut f).take(len - self.offset).read_to_end(&mut self.partial) else { return Vec::new() };
+        let Ok(n) = (&mut f).take(len - self.offset).read_to_end(&mut self.partial) else {
+            // What it read before failing is read again next time, from `offset`.
+            self.partial.truncate(old);
+            return Vec::new();
+        };
         self.offset += n as u64;
         // The old part of `partial` has no newline: only the new bytes need a scan.
         let Some(end) = self.partial[old..].iter().rposition(|&b| b == b'\n').map(|i| i + old) else { return Vec::new() };

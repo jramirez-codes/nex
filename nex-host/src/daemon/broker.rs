@@ -242,6 +242,23 @@ impl Broker {
         found
     }
 
+    /// Put `batch`, taken by a `recv` whose answer never reached its client, back at the
+    /// front of each recipient's mailbox, in order, as if it had never been taken.
+    pub fn put_back(&self, batch: Vec<Message>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut mail = self.mail.locked();
+        for m in batch.into_iter().rev() {
+            if let Some(kept) = mail.taken.get_mut(&m.to) {
+                kept.retain(|t| t.id != m.id);
+            }
+            mail.boxes.entry(m.to.clone()).or_default().insert(0, m);
+        }
+        drop(mail);
+        self.arrived.notify_all();
+    }
+
     /// Whether a `recv` is waiting for a message.
     pub fn waiting(&self) -> bool {
         !self.mail.locked().waiting.is_empty()
@@ -481,6 +498,17 @@ mod tests {
         assert_eq!(b.mail.locked().taken["me"].len(), TAKEN_KEEP);
         assert!(b.find("m40").is_some());
         assert_eq!(b.find("m1"), None);
+    }
+
+    #[test]
+    fn a_batch_put_back_comes_first_and_in_order() {
+        let b = broker();
+        notes(&b, 3);
+        let batch = b.take_all("me", &Filter::default(), Duration::ZERO, 2);
+        b.post(msg("m4", "x", "me", MessageKind::Note));
+        b.put_back(batch);
+        assert!(b.mail.locked().taken["me"].is_empty(), "no longer counted as taken");
+        assert_eq!(ids(b.take_all("me", &Filter::default(), Duration::ZERO, 64)), ["m1", "m2", "m3", "m4"]);
     }
 
     #[test]
