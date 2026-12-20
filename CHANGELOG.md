@@ -6,6 +6,12 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-20
+
+The Agents pane is redesigned (sections, cards with status badges, pipeline progress bars,
+Liquid Glass), terminal selections get a glass edit menu, and nex is faster: a quicker start,
+a key's echo in the same frame, no redraws while idle, and folders listed in the background.
+
 ### Added
 
 - `NEX_TRACE_STARTUP=1` prints how long each step of starting nex took (config, session,
@@ -57,7 +63,7 @@ All notable changes to nex are documented here. The format follows
   does.
 - Files: folders are listed off the UI thread, so a big folder or a slow mount no longer
   freezes the window (a quiet "Loading…" shows after 150 ms). Watched folders aren't
-  re-read every 2 s.
+  re-read every 2 s, and a change re-reads only the panes showing that folder.
 - Changes: an unchanged repository costs one `git status` every 2 s (it ran five git
   commands, re-read every untracked file and reloaded the diff).
 - nex-host hands an agent all its waiting messages in one round trip, and closing an ssh
@@ -1221,7 +1227,8 @@ The first public release of nex, the nex-gen terminal.
 - Ghostty-style config file at `~/.config/nex/config`, with live reload.
 - Release builds for x86_64 and aarch64 Linux, as a tarball and a `.deb`.
 
-[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/jramirez-codes/nex/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/jramirez-codes/nex/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/jramirez-codes/nex/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/jramirez-codes/nex/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/jramirez-codes/nex/compare/v0.17.0...v0.18.0
