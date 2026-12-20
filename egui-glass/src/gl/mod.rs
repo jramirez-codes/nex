@@ -213,14 +213,13 @@ impl Renderer {
     }
 
     /// Draws the glass at `rect` (points) with corners of `radius` points, from inside its
-    /// egui_glow paint callback. `planned` is what [`Renderer::plan`] returned for it.
-    #[allow(clippy::too_many_arguments)]
+    /// egui_glow paint callback. `planned` is the pass it was planned in and what
+    /// [`Renderer::plan`] returned for it; `None` (restyled glass) captures alone.
     pub(crate) fn paint(
         &mut self,
         info: &PaintCallbackInfo,
         painter: &egui_glow::Painter,
-        pass: u64,
-        planned: usize,
+        planned: Option<(u64, usize)>,
         rect: Rect,
         radius: f32,
         mat: &Material,
@@ -235,7 +234,9 @@ impl Renderer {
         let Some(region) = geometry::capture_region(rect, mat, ppp, info.screen_size_px) else { return };
         // The capture this glass reads, and the key under which glass after it may reuse it.
         let (region, key) = match self.quality {
-            Quality::Mobile => self.shared_region(pass, planned, ppp, info.screen_size_px).unwrap_or((region, None)),
+            Quality::Mobile => {
+                planned.and_then(|(pass, planned)| self.shared_region(pass, planned, rect, ppp, info.screen_size_px)).unwrap_or((region, None))
+            }
             Quality::Desktop => (region, None),
         };
         let Some(objects) = self.objects.as_mut() else { return };
@@ -309,9 +310,11 @@ impl Renderer {
     }
 
     /// The region of the run (see [`share_runs`]) that planned glass `planned` of `pass` is
-    /// in, and its key: the pass and the run's first glass. `None` when it wasn't planned.
-    fn shared_region(&mut self, pass: u64, planned: usize, ppp: f32, screen: [u32; 2]) -> Option<(PxRect, Option<(u64, usize)>)> {
-        if self.planned.0 != pass {
+    /// in, and its key: the pass and the run's first glass. `None` when it wasn't planned, or
+    /// draws at `rect` away from where it was planned (moved since): the run's capture
+    /// needn't hold what it reads there.
+    fn shared_region(&mut self, pass: u64, planned: usize, rect: Rect, ppp: f32, screen: [u32; 2]) -> Option<(PxRect, Option<(u64, usize)>)> {
+        if self.planned.0 != pass || self.planned.1.get(planned).is_none_or(|(at, ..)| *at != rect) {
             return None;
         }
         if self.runs.0 != pass || self.runs.1.len() != self.planned.1.len() {

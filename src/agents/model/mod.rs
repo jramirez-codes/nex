@@ -284,3 +284,17 @@ pub fn elapsed(d: Duration) -> String {
         _ => format!("{}d", s / 86400),
     }
 }
+
+/// How long after `d` has passed [`elapsed`] says something else: the next second under a
+/// minute, the next minute under an hour, and so on.
+pub fn elapsed_changes_in(d: Duration) -> Duration {
+    let s = d.as_secs();
+    let next = match s {
+        0..5 => 5,
+        5..60 => s + 1,
+        60..3600 => (s / 60 + 1) * 60,
+        3600..86400 => (s / 3600 + 1) * 3600,
+        _ => (s / 86400 + 1) * 86400,
+    };
+    Duration::from_secs(next).saturating_sub(d)
+}

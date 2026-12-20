@@ -224,14 +224,18 @@ pub(in crate::file_explorer) fn create_new(dest: &Path, folder: bool) -> Result<
     result.map(|_| target).map_err(|e| FsError::from(e).context("Can't create it here"))
 }
 
+/// `~` or `~/…` typed for a location, under `home` (asked only then); `None` for anything
+/// else. What a typed location on this machine and on an ssh host share.
+pub(in crate::file_explorer) fn expand_home(text: &str, home: impl FnOnce() -> PathBuf) -> Option<PathBuf> {
+    if text == "~" { Some(home()) } else { text.strip_prefix("~/").map(|rest| home().join(rest)) }
+}
+
 /// A typed location as a path: `~` is the home folder and relative paths start at `cwd`.
 pub(in crate::file_explorer) fn expand_location(text: &str, cwd: &Path) -> PathBuf {
     let text = text.trim();
     let home = || crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    let path = if text == "~" {
-        home()
-    } else if let Some(rest) = text.strip_prefix("~/") {
-        home().join(rest)
+    let path = if let Some(path) = expand_home(text, home) {
+        path
     } else if let Some(path) = crate::uri::file_path(text) {
         path
     } else {
@@ -284,8 +288,10 @@ pub(in crate::file_explorer) fn read_entries(dir: &Path, show_hidden: bool) -> s
             }
             let path = de.path();
             let is_symlink = de.file_type().is_ok_and(|t| t.is_symlink());
-            // Follow symlinks so a link to a folder behaves like a folder.
-            let meta = std::fs::metadata(&path).or_else(|_| de.metadata()).ok();
+            // `DirEntry::metadata` needs no path lookup (on Linux it's one `statx` relative to the
+            // open folder, and on Windows it's free); only links are followed, so a link to a
+            // folder behaves like a folder.
+            let meta = if is_symlink { std::fs::metadata(&path).or_else(|_| de.metadata()).ok() } else { de.metadata().ok() };
             let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
             let executable = meta.as_ref().is_some_and(crate::platform::is_executable);
             let size = meta.filter(|m| !m.is_dir()).map(|m| m.len());
@@ -339,6 +345,40 @@ mod tests {
 
     fn run(op: Op, sources: &[PathBuf], dest: &Path) -> Result<usize, FsError> {
         run_op(op, sources, dest, &Progress::default())
+    }
+
+    /// What `read_entries` says about a link to a folder, a broken link, a file and an executable.
+    #[cfg(unix)]
+    #[test]
+    fn read_entries_describes_links_files_and_executables() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fixture("read-entries");
+        std::os::unix::fs::symlink(dir.join("beta"), dir.join("to-folder")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("broken")).unwrap();
+        std::fs::write(dir.join("tool.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(dir.join("tool.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let entries = read_entries(&dir, false).unwrap();
+        let get = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+        let link = get("to-folder");
+        assert!(link.is_dir && link.is_symlink && link.size.is_none());
+        let broken = get("broken");
+        assert!(!broken.is_dir && broken.is_symlink);
+        assert_eq!(broken.size, Some("nowhere".len() as u64));
+        assert_eq!(get("Apple.md").size, Some(5));
+        assert!(!get("Apple.md").executable);
+        assert!(get("tool.sh").executable);
+        assert!(get("beta").is_dir && !get("beta").is_symlink);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn expand_home_reads_tilde_only() {
+        let home = || PathBuf::from("/home/me");
+        assert_eq!(expand_home("~", home), Some(PathBuf::from("/home/me")));
+        assert_eq!(expand_home("~/src", home), Some(PathBuf::from("/home/me/src")));
+        assert_eq!(expand_home("~other", home), None);
+        assert_eq!(expand_home("src/~", home), None);
+        assert_eq!(expand_home("/etc", || panic!("home asked for an absolute path")), None);
     }
 
     /// The shared sort gives the order the comparator it replaced gave (folders first, then

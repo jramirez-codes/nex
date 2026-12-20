@@ -94,23 +94,101 @@ impl App {
         })
     }
 
-    /// Recompute metrics for the default size and every per-pane size in use.
+    /// Metrics for the default size and every per-pane size in use. Called every frame, but
+    /// the map is rebuilt only when its `MetricsKey` changes: the scale, a size in use, the
+    /// cell height adjustment, or the base font's measured cell (new fonts).
     pub(in crate::app) fn update_metrics(&mut self, ctx: &egui::Context) {
-        let mut sizes: Vec<f32> = self.pane_fonts.values().copied().collect();
-        sizes.push(self.cfg.font_size);
-        sizes.extend(self.input.zoom_font.map(|(_, s)| s));
-        self.frame.metrics.clear();
-        for s in sizes {
-            if !self.frame.metrics.contains_key(&s.to_bits()) {
-                let m = self.compute_metrics(ctx, s);
-                self.frame.metrics.insert(s.to_bits(), m);
-            }
+        let mut sizes: Vec<u32> = self.pane_fonts.values().map(|s| s.to_bits()).collect();
+        sizes.push(self.cfg.font_size.to_bits());
+        sizes.extend(self.input.zoom_font.map(|(_, s)| s.to_bits()));
+        sizes.sort_unstable();
+        sizes.dedup();
+        let fid = FontId::new(self.cfg.font_size, FontFamily::Name(FONT_REGULAR.into()));
+        let (w, h) = ctx.fonts_mut(|f| (f.glyph_width(&fid, 'M'), f.row_height(&fid)));
+        let key = MetricsKey {
+            ppp: ctx.pixels_per_point().to_bits(),
+            sizes,
+            cell_height_adjust: self.cfg.cell_height_adjust.to_bits(),
+            base_cell: (w.to_bits(), h.to_bits()),
+        };
+        if self.frame.metrics_key.as_ref() == Some(&key) {
+            return;
         }
+        self.frame.metrics.clear();
+        for &bits in &key.sizes {
+            let m = self.compute_metrics(ctx, f32::from_bits(bits));
+            self.frame.metrics.insert(bits, m);
+        }
+        self.frame.metrics_key = Some(key);
     }
+}
+
+/// Everything the metrics of a frame are computed from: the pixels per point, the font
+/// sizes in use (sorted `f32::to_bits`), the cell height adjustment, and the base font's
+/// measured cell (`M`'s width and the row height, as bits), which changes with the fonts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct MetricsKey {
+    pub(in crate::app) ppp: u32,
+    pub(in crate::app) sizes: Vec<u32>,
+    pub(in crate::app) cell_height_adjust: u32,
+    pub(in crate::app) base_cell: (u32, u32),
 }
 
 /// Cell size in physical pixels (reported to the pty for image protocols).
 pub(in crate::app) fn cell_px(ctx: &egui::Context, m: CellMetrics) -> (u16, u16) {
     let ppp = ctx.pixels_per_point();
     ((m.width * ppp) as u16, (m.height * ppp) as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::Vec2;
+
+    use crate::app::tests::TestApp;
+    use crate::config::Config;
+    use crate::render::CellMetrics;
+
+    const SENTINEL: u32 = 12345;
+
+    fn sentinel() -> CellMetrics {
+        CellMetrics { width: 1.0, height: 1.0, baseline_offset: 0.0, font_size: 1.0, ppp: 1.0 }
+    }
+
+    fn settled() -> TestApp {
+        let mut s = TestApp::new(Config::default(), Vec2::new(800.0, 600.0));
+        s.frames(5);
+        s.app.frame.metrics.insert(SENTINEL, sentinel());
+        s
+    }
+
+    #[test]
+    fn metrics_are_kept_while_nothing_changes() {
+        let mut s = settled();
+        s.frames(2);
+        s.pass(|app, ctx| app.update_metrics(ctx));
+        assert!(s.app.frame.metrics.contains_key(&SENTINEL), "nothing was rebuilt");
+    }
+
+    #[test]
+    fn metrics_are_rebuilt_when_a_size_changes() {
+        let mut s = settled();
+        let id = s.app.focused_pane().unwrap();
+        let size = s.app.cfg.font_size + 3.0;
+        s.pass(|app, ctx| app.set_pane_font(ctx, id, Some(size)));
+        assert!(!s.app.frame.metrics.contains_key(&SENTINEL));
+        assert!(s.app.frame.metrics.contains_key(&size.to_bits()));
+    }
+
+    #[test]
+    fn metrics_are_rebuilt_when_the_scale_changes() {
+        let mut s = settled();
+        s.pass(|app, ctx| {
+            ctx.set_pixels_per_point(2.0);
+            app.update_metrics(ctx);
+        });
+        // `set_pixels_per_point` applies on the next pass.
+        s.pass(|app, ctx| app.update_metrics(ctx));
+        assert!(!s.app.frame.metrics.contains_key(&SENTINEL));
+        assert_eq!(s.app.frame.metrics[&s.app.cfg.font_size.to_bits()].ppp, 2.0);
+    }
 }
