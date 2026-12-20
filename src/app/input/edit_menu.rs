@@ -18,7 +18,8 @@ use crate::app::workspace::panes::Pane;
 use crate::pane::{Axis, PaneId};
 use crate::remote::machine::{Location, Machine};
 use crate::terminal::search::Search;
-use crate::ui::edit_menu::{MAX_ITEMS, MenuItem, MenuOutcome, MenuStyle, edit_menu_styled};
+use crate::ui::edit_menu::{MAX_ITEMS, MenuItem, MenuOutcome, MenuSpec, MenuStyle, edit_menu_styled};
+use crate::uri::{OpenTarget, is_web_url, open_target};
 
 /// The edit menu over pane `pane`'s selection.
 pub(in crate::app) struct EditMenu {
@@ -35,43 +36,6 @@ pub(in crate::app) struct EditMenu {
     open: Option<OpenTarget>,
     /// Where the selection was last seen, so a fading menu stays put.
     target: Option<Rect>,
-}
-
-/// What Open opens: a web address, or a path in the pane's folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) enum OpenTarget {
-    Url(String),
-    Path(String),
-}
-
-/// What a selection could open, by its text alone: an `http`/`https` URL, or something that
-/// reads as a path. `None` for anything else (several lines, spaces, a plain word, and any
-/// other `scheme://`, such as `ftp://`).
-pub(in crate::app) fn open_target(text: &str) -> Option<OpenTarget> {
-    let text = text.trim();
-    if text.is_empty() || text.chars().count() > 1024 || text.chars().any(char::is_whitespace) {
-        return None;
-    }
-    for scheme in ["http://", "https://"] {
-        if text.get(..scheme.len()).is_some_and(|p| p.eq_ignore_ascii_case(scheme)) {
-            let url = text.trim_end_matches(['.', ',', ';', ':', ')', ']', '\'', '"']);
-            return (url.len() > scheme.len()).then(|| OpenTarget::Url(url.to_string()));
-        }
-    }
-    if text.contains("://") {
-        return None;
-    }
-    // A `:line` or `:line:column` suffix (compiler output) isn't part of the path.
-    let mut path = text.trim_end_matches(':');
-    while let Some((head, tail)) = path.rsplit_once(':')
-        && !tail.is_empty()
-        && tail.bytes().all(|b| b.is_ascii_digit())
-    {
-        path = head.trim_end_matches(':');
-    }
-    let rooted = path.starts_with('/') || path.starts_with("~/") || path.starts_with("./") || path.starts_with("../");
-    let named = path.contains('/') || path.trim_matches('.').contains('.');
-    ((rooted || named) && !path.trim_matches(['/', '.', '~']).is_empty()).then(|| OpenTarget::Path(path.to_string()))
 }
 
 /// The menu's buttons, in order, at most `MAX_ITEMS`: Copy when something is selected, Paste
@@ -140,8 +104,7 @@ impl App {
             return None;
         }
         let uri = self.input.links.link_at(&term, range.start)?.uri;
-        let lower = uri.to_ascii_lowercase();
-        (lower.starts_with("http://") || lower.starts_with("https://")).then_some(uri)
+        is_web_url(&uri).then_some(uri)
     }
 
     /// The buttons for pane `id`'s selection now, and what Open would open.
@@ -216,7 +179,8 @@ impl App {
         let visible = !menu.closing && !finger;
         let items = menu.items.clone();
         let style = menu.style;
-        let shown = edit_menu_styled(ctx, egui::Id::new(("edit-menu", pane)), target, bounds, avoid, &items, visible, style);
+        let spec = MenuSpec { target, bounds, avoid, items: &items, visible, style };
+        let shown = edit_menu_styled(ctx, egui::Id::new(("edit-menu", pane)), &spec);
         let Some(menu) = self.input.edit_menu.as_mut() else { return };
         menu.rect = shown.rect;
         match shown.outcome {
@@ -330,41 +294,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn path(s: &str) -> Option<OpenTarget> {
-        Some(OpenTarget::Path(s.to_string()))
-    }
-
-    fn url(s: &str) -> Option<OpenTarget> {
-        Some(OpenTarget::Url(s.to_string()))
-    }
-
-    #[test]
-    fn urls() {
-        assert_eq!(open_target("https://example.com/a?b=1"), url("https://example.com/a?b=1"));
-        assert_eq!(open_target("http://example.com)."), url("http://example.com"));
-        assert_eq!(open_target("HTTPS://EXAMPLE.COM"), url("HTTPS://EXAMPLE.COM"));
-        assert_eq!(open_target("https://"), None);
-        assert_eq!(open_target("ftp://example.com"), None);
-    }
-
-    #[test]
-    fn paths() {
-        assert_eq!(open_target("src/main.rs:42:"), path("src/main.rs"));
-        assert_eq!(open_target("src/main.rs:42:7"), path("src/main.rs"));
-        assert_eq!(open_target("/etc/hosts"), path("/etc/hosts"));
-        assert_eq!(open_target("~/notes.txt"), path("~/notes.txt"));
-        assert_eq!(open_target("./run.sh"), path("./run.sh"));
-        assert_eq!(open_target("Cargo.toml"), path("Cargo.toml"));
-    }
-
-    #[test]
-    fn not_openable() {
-        for text in ["hello", "two words", "a\nb", "", "   "] {
-            assert_eq!(open_target(text), None, "{text:?}");
-        }
-        assert_eq!(open_target(&"a/".repeat(600)), None);
-    }
 
     #[test]
     fn items() {

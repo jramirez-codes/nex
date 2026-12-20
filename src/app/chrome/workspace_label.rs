@@ -3,6 +3,7 @@
 
 use egui::{Color32, FontId, Id, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
+use crate::agents::model::{AgentKind, Status};
 use crate::agents::notify;
 use crate::config::AgentsTab;
 use crate::ui::glide::Lerp;
@@ -11,7 +12,7 @@ use crate::ui::{dog, glide, paint};
 
 use crate::app::App;
 use crate::app::actions::Action;
-use crate::app::chrome::tabs::ATTENTION_PULSE;
+use crate::app::chrome::tabs::attention_phase;
 
 pub(super) const LABEL_WIDTH: f32 = 96.0;
 
@@ -83,6 +84,16 @@ impl App {
     /// in and out, and keeps showing what it last showed while it goes.
     pub(in crate::app) fn agents_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter, center: Pos2, count: bool, theme: &Theme) {
         let shown = notify::badge(self.agents.tracker.counts(), self.tabs.home_shown());
+        // The agents that need you, as the badge counts them: one newly asking pulses it again.
+        let asking = self
+            .agents
+            .tracker
+            .agents()
+            .iter()
+            .filter(|a| a.status == Status::NeedsYou && a.kind != AgentKind::Pipeline && !a.team.sub)
+            .map(|a| a.pane)
+            .collect();
+        let generation = self.chrome.strip.badge_attention.update(asking);
         if shown.is_some() {
             self.chrome.strip.badge = shown;
         }
@@ -105,10 +116,8 @@ impl App {
             let galley = painter.layout_no_wrap(notify::badge_count(n), font, theme.window.gamma_multiply(t));
             let height = 14.0 * scale;
             let r = Rect::from_center_size(center, Vec2::new((galley.size().x + 7.0 * scale).max(height), height));
-            if self.cfg.animations && t >= 1.0 {
-                let phase = glide::cycle_phase(ctx.input(|i| i.time), ATTENTION_PULSE);
+            if let Some(phase) = attention_phase(ctx, id.with("pulse"), self.cfg.animations && t >= 1.0, generation) {
                 painter.rect_filled(r.expand(5.0 * phase), 12, color.gamma_multiply(0.4 * (1.0 - phase)));
-                ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
             painter.rect(r, 7.0 * scale, color, ring, StrokeKind::Outside);
             painter.galley(r.center() - galley.size() / 2.0, galley, theme.window.gamma_multiply(t));
