@@ -15,7 +15,9 @@ use egui_glass::Material;
 
 use crate::app::workspace::layout::Divider;
 use crate::pane::{Axis, PaneId, PaneKind};
+use crate::render::cursor::{CursorCell, CursorState};
 use crate::render::glyphs::GlyphCache;
+use crate::render::moved::Moved;
 use crate::render::{self, CellMetrics, FrameKey, PaintOptions};
 use crate::terminal::GridSize;
 use crate::terminal::search::Search;
@@ -28,7 +30,7 @@ use crate::app::actions::Action;
 use crate::app::animation::handoff::FocusedCard;
 use crate::app::animation::pane_motion::Ghost;
 use crate::app::animation::tab_switch::Shown;
-use crate::app::workspace::metrics::cell_px;
+use crate::app::workspace::metrics::{MetricsKey, cell_px};
 use crate::app::workspace::pane_drag::DragFrame;
 use crate::app::workspace::panes::PaneRequest;
 use crate::app::{App, PANE_GAP};
@@ -68,6 +70,8 @@ pub(super) struct PaneView {
 pub(in crate::app) struct FrameLayout {
     /// Cell metrics for every font size in use this frame, keyed by `f32::to_bits`.
     pub(in crate::app) metrics: HashMap<u32, CellMetrics>,
+    /// What `metrics` was last built from: it is rebuilt only when this changes.
+    pub(in crate::app) metrics_key: Option<MetricsKey>,
     /// Terminal (content) rects from the current frame, used for mouse hit-testing.
     pub(in crate::app) term_rects: Vec<(PaneId, Rect)>,
     /// Card rects (including header), used for directional focus.
@@ -81,18 +85,30 @@ pub(in crate::app) struct FrameLayout {
     pub(in crate::app) content_area: Rect,
     /// Where each character's bitmap is in egui's font atlas (shared by all panes).
     pub(in crate::app) glyphs: GlyphCache,
+    /// Each terminal's cursor cell from its last rebuild of shapes: the cursor is drawn from
+    /// it every frame, over the cached shapes (which leave the cell out).
+    pub(in crate::app) cursors: HashMap<PaneId, Option<CursorCell>>,
+    /// The buffers of panes drawn moved last frame (gliding, zooming, dragged), so moving
+    /// them again writes into the same allocations.
+    pub(in crate::app) moved: HashMap<PaneId, Moved>,
+    /// A moved pane's shapes on their way to the painter, kept for its allocation.
+    moved_shapes: Vec<egui::Shape>,
 }
 
 impl Default for FrameLayout {
     fn default() -> Self {
         FrameLayout {
             metrics: HashMap::new(),
+            metrics_key: None,
             term_rects: Vec::new(),
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
             focused_card: None,
             content_area: Rect::NOTHING,
             glyphs: GlyphCache::default(),
+            cursors: HashMap::new(),
+            moved: HashMap::new(),
+            moved_shapes: Vec::new(),
         }
     }
 }
@@ -132,6 +148,8 @@ impl App {
         self.frame.draw_bufs = bufs;
         let panes = &self.panes;
         self.anim.title_rolls.retain(|id| panes.get(id).is_some());
+        self.frame.cursors.retain(|id, _| panes.get(*id).is_some());
+        self.frame.moved.retain(|id, _| panes.get(*id).is_some());
     }
 
     /// [`Self::panes_area`], with the frame's lists in `bufs`.
@@ -419,35 +437,61 @@ impl App {
             selection,
             rect: term_rect,
             metrics: m,
-            focused: opts.focused,
-            cursor_visible: opts.cursor_visible,
             bg_alpha: opts.bg_alpha,
             search: search.map(|s| (s.results_generation(), s.index)),
             link: link.cloned(),
             glyph_epoch: self.frame.glyphs.epoch(),
         };
+        let (focused, visible, bg_alpha) = (opts.focused, opts.cursor_visible, opts.bg_alpha);
+        // Set only when the shapes are rebuilt; otherwise the cell kept from then is still right,
+        // as all it depends on is in the key or the terminal's generation.
+        let mut built = None;
         let (glyphs, cfg) = (&mut self.frame.glyphs, &self.cfg);
-        let shapes = t.frame_shapes(key, |snap| render::terminal_shapes(painter, term_rect, snap, glyphs, cfg, m, opts));
+        let shapes = t.frame_shapes(key, |snap| {
+            let (shapes, cell) = render::terminal_shapes(painter, term_rect, snap, glyphs, cfg, m, opts);
+            built = Some(cell);
+            shapes
+        });
+        if let Some(cell) = built {
+            self.frame.cursors.insert(id, cell);
+        }
+        // The cached shapes leave the cursor's cell out, and hold a copy of it as built (see
+        // `render::cursor`). Each frame draws its own instead: its background under the
+        // pane's shapes, the rest over them.
+        let cell = self.frame.cursors.get(&id).and_then(Option::as_ref);
+        let body = cell.map_or(shapes, |c| c.body(shapes));
+        let mut under = cell
+            .map(|c| render::cursor::cursor_shapes(painter, &mut self.frame.glyphs, term_rect, m, c, CursorState { focused, visible }, bg_alpha))
+            .unwrap_or_default();
+        let mut over = if under.is_empty() { Vec::new() } else { under.split_off(1) };
         // Mid-animation the content rides along with the card's corner, clipped to the card;
         // while zooming it scales with the card too.
         let clip = painter.with_clip_rect(pane.card.shrink(1.0));
         let shift = pane.card.min - pane.target.min;
-        if pane.scale_content && pane.card != pane.target {
+        let transform = if pane.scale_content && pane.card != pane.target {
             let at = card_term;
             let scale = (at.width() / term_rect.width()).min(at.height() / term_rect.height()).max(0.0);
-            let t = TSTransform::new(at.min.to_vec2() - term_rect.min.to_vec2() * scale, scale);
-            clip.extend(shapes.iter().cloned().map(|mut s| {
-                s.transform(t);
-                s
-            }));
-        } else if shift == Vec2::ZERO {
-            clip.extend(shapes.iter().cloned());
+            Some(TSTransform::new(at.min.to_vec2() - term_rect.min.to_vec2() * scale, scale))
+        } else if shift != Vec2::ZERO {
+            Some(TSTransform::from_translation(shift))
         } else {
-            clip.extend(shapes.iter().cloned().map(|mut s| {
-                s.translate(shift);
-                s
-            }));
+            None
+        };
+        if let Some(t) = transform {
+            // New shapes, so nothing shared to copy.
+            for s in under.iter_mut().chain(&mut over) {
+                s.transform(t);
+            }
+            clip.extend(under);
+            let moved = &mut self.frame.moved_shapes;
+            self.frame.moved.entry(id).or_default().transform(body, t, moved);
+            clip.extend(moved.drain(..));
+        } else {
+            self.frame.moved.remove(&id);
+            clip.extend(under);
+            clip.extend(body.iter().cloned());
         }
+        clip.extend(over);
         if let Some(s) = search {
             search_bar(painter, pane.card, content_top, s, theme, !caret_blinks || blink_on);
         }
@@ -621,6 +665,9 @@ fn search_bar(painter: &Painter, card: Rect, top: f32, s: &Search, theme: &Theme
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
     use egui::ViewportId;
 
     use super::*;
@@ -690,5 +737,168 @@ mod tests {
             frame(&mut s, f64::from(i) * 0.05, true);
             assert_eq!(lists(&s.app), first, "frame {i} allocated new lists");
         }
+    }
+
+    /// Whether any mesh of `shapes` has a vertex of `color`.
+    fn paints(shapes: &[egui::epaint::ClippedShape], color: Color32) -> bool {
+        fn has(s: &egui::Shape, color: Color32) -> bool {
+            match s {
+                egui::Shape::Mesh(m) => m.vertices.iter().any(|v| v.color == color),
+                egui::Shape::Vec(v) => v.iter().any(|s| has(s, color)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|c| has(&c.shape, color))
+    }
+
+    /// A frame at `time` as `frame` makes it, with what it drew.
+    fn output(s: &mut TestApp, time: f64, focused: bool) -> Vec<egui::epaint::ClippedShape> {
+        let mut input = s.input(Vec::new());
+        input.time = Some(time);
+        input.focused = focused;
+        s.frame_with(input).shapes
+    }
+
+    /// The window after its first two seconds of animations, with the shell not typing (a
+    /// cursor stops blinking for a moment after input).
+    fn settled() -> (TestApp, PaneId) {
+        let mut s = TestApp::new(Config::default(), Vec2::new(1000.0, 800.0));
+        for i in 0..40 {
+            frame(&mut s, f64::from(i) * 0.05, true);
+        }
+        let id = s.terminals()[0];
+        let t = s.app.panes.terminal_mut(id).unwrap();
+        t.last_input = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        (s, id)
+    }
+
+    /// The first shape of the pane's cached list (its backgrounds mesh) and the terminal's
+    /// generation. The shell may print while a test runs, which rebuilds the list for good
+    /// reason, so a test compares frames only if the generation held still.
+    fn cached(s: &TestApp, id: PaneId) -> (std::sync::Arc<egui::Mesh>, u64) {
+        let t = s.app.panes.terminal(id).unwrap();
+        let egui::Shape::Mesh(m) = t.shapes().swap_remove(0) else { panic!("the first cached shape is not a mesh") };
+        (m, t.generation)
+    }
+
+    #[test]
+    fn a_blink_reuses_the_cached_shapes() {
+        let (mut s, id) = settled();
+        let cfg = Config::default();
+        let cursor = cfg.cursor_color.gamma_multiply(cfg.background_opacity.max(0.85));
+        let step = BLINK_INTERVAL.as_secs_f64();
+        let mut compared = false;
+        for k in 0..20 {
+            // Two blink intervals per round, so `on` stays at a blink-on time.
+            let on = 2.5 + f64::from(k) * 2.0 * step;
+            let shown = output(&mut s, on, true);
+            let (first, gen_on) = cached(&s, id);
+            let hidden = output(&mut s, on + step, true);
+            let (second, gen_off) = cached(&s, id);
+            assert!(paints(&shown, cursor), "no cursor on the blink-on frame");
+            assert!(!paints(&hidden, cursor), "a cursor on the blink-off frame");
+            if gen_on == gen_off {
+                assert!(std::sync::Arc::ptr_eq(&first, &second), "the blink rebuilt the pane's shapes");
+                compared = true;
+                break;
+            }
+        }
+        assert!(compared, "the terminal kept changing");
+    }
+
+    #[test]
+    fn focus_changes_reuse_the_cached_shapes() {
+        let (mut s, id) = settled();
+        let mut compared = false;
+        for k in 0..20 {
+            let at = 2.5 + f64::from(k) * 0.2;
+            output(&mut s, at, true);
+            let (first, gen_a) = cached(&s, id);
+            output(&mut s, at + 0.05, false);
+            let (second, gen_b) = cached(&s, id);
+            if gen_a == gen_b {
+                assert!(std::sync::Arc::ptr_eq(&first, &second), "losing the window's focus rebuilt the pane's shapes");
+                compared = true;
+                break;
+            }
+        }
+        assert!(compared, "the terminal kept changing");
+    }
+
+    /// While cards glide, each pane's moved meshes are written into the buffers of two
+    /// frames before: with the default tab animation the tab switch keeps a copy of every
+    /// frame's shapes until the next one, so last frame's buffers are still held.
+    #[test]
+    fn moving_panes_draw_from_kept_buffers() {
+        // A command that prints nothing, so only the text written below changes the panes.
+        let cfg = Config { command: Some("sleep 1000".into()), ..Config::default() };
+        let mut s = TestApp::new(cfg, Vec2::new(1000.0, 800.0));
+        for i in 0..40 {
+            frame(&mut s, f64::from(i) * 0.05, true);
+        }
+        assert_ne!(s.app.cfg.tab_animation, crate::config::TabAnimation::None, "the default lets a tab switch start");
+        assert!(s.app.frame.moved.is_empty(), "nothing moves in a settled window");
+        s.app.pending.push(Action::Split(Axis::Horizontal));
+        type Buffers = Vec<Vec<(*const egui::epaint::Vertex, usize, usize)>>;
+        // Each moving pane's buffers, frame by frame.
+        let mut seen: Vec<HashMap<PaneId, Buffers>> = Vec::new();
+        for i in 1..=12 {
+            // The same text in every pane every frame, so their meshes have vertices to move.
+            for id in s.terminals() {
+                let t = s.app.panes.terminal_mut(id).unwrap();
+                let mut parser: Processor<StdSyncHandler> = Processor::new();
+                parser.advance(&mut *t.term.lock(), b"\x1b[2J\x1b[Hsome text\r\nmore text");
+                t.generation += 1;
+            }
+            frame(&mut s, 2.0 + f64::from(i) * 0.016, true);
+            seen.push(s.app.frame.moved.iter().map(|(id, m)| (*id, m.buffers())).collect());
+        }
+        // A buffer written again keeps its allocation, unless it had to grow (then its
+        // vertices move, which isn't a new buffer). A new buffer each frame would fail this.
+        let mut compared = 0;
+        for w in seen.windows(2) {
+            for (id, before) in &w[0] {
+                let Some(after) = w[1].get(id) else { continue };
+                for (set_before, set_after) in before.iter().zip(after) {
+                    for (&(ptr, _, cap), &(ptr_after, len_after, _)) in set_before.iter().zip(set_after) {
+                        if cap > 0 && len_after <= cap {
+                            assert_eq!(ptr, ptr_after, "pane {id:?} allocated a new buffer: {seen:?}");
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 0, "no pane moved for long enough to reuse its buffers: {seen:?}");
+        frame(&mut s, 4.5, true);
+        frame(&mut s, 4.6, true);
+        assert!(s.app.frame.moved.is_empty(), "the animation is over");
+    }
+
+    /// The cursor's background is painted before the pane's glyphs (a neighbour's glyph that
+    /// spills into the cell stays visible over the block), its inverted glyph after them.
+    #[test]
+    fn the_block_cursor_goes_under_the_panes_glyphs() {
+        let (mut s, id) = settled();
+        let cfg = Config::default();
+        let cursor = cfg.cursor_color.gamma_multiply(cfg.background_opacity.max(0.85));
+        let step = BLINK_INTERVAL.as_secs_f64();
+        for k in 0..20 {
+            let on = 2.5 + f64::from(k) * 2.0 * step;
+            let shown = output(&mut s, on, true);
+            let t = s.app.panes.terminal(id).unwrap();
+            let cached = t.shapes();
+            let Some(cell) = s.app.frame.cursors.get(&id).cloned().flatten() else { continue };
+            // The body's glyph mesh: the second shape of the body.
+            let egui::Shape::Mesh(glyphs) = &cell.body(&cached)[1] else { panic!("no glyph mesh") };
+            let at = |f: &dyn Fn(&egui::Shape) -> bool| shown.iter().position(|c| f(&c.shape));
+            let glyphs_at = at(&|sh| matches!(sh, egui::Shape::Mesh(m) if std::sync::Arc::ptr_eq(m, glyphs)));
+            let cursor_at = at(&|sh| matches!(sh, egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == cursor)));
+            if let (Some(g), Some(c)) = (glyphs_at, cursor_at) {
+                assert!(c < g, "the cursor's background is painted over the pane's glyphs");
+                return;
+            }
+        }
+        panic!("never saw the block cursor and the pane's glyphs in one frame");
     }
 }

@@ -180,7 +180,8 @@ impl PaneMotion {
             })
             .collect();
 
-        self.last = placed.iter().map(|p| (p.id, (p.card, p.target))).collect();
+        self.last.clear();
+        self.last.extend(placed.iter().map(|p| (p.id, (p.card, p.target))));
         self.focus.retain(|id, _| self.last.contains_key(id));
         self.ghosts.retain(|g| now - g.start < PANE_ANIM);
         for g in self.ghosts.iter_mut().filter(|g| g.to.is_none()) {
@@ -328,5 +329,20 @@ mod tests {
         let goal = rect(60.0, 0.0, 110.0, 50.0);
         let p = &m.frame(&ctx, &[(1, target)], &HashMap::from([(1, goal)]), None)[0];
         assert_eq!((p.card, p.target), (goal, target));
+    }
+
+    #[test]
+    fn the_last_positions_keep_their_allocation() {
+        let ctx = egui::Context::default();
+        let mut m = PaneMotion::default();
+        let targets = [(1, rect(0.0, 0.0, 50.0, 50.0)), (2, rect(50.0, 0.0, 100.0, 50.0))];
+        m.frame(&ctx, &targets, &HashMap::new(), None);
+        let cap = m.last.capacity();
+        for _ in 0..4 {
+            m.frame(&ctx, &targets, &HashMap::new(), None);
+            assert_eq!(m.last.capacity(), cap);
+        }
+        assert_eq!(m.last.len(), 2);
+        assert_eq!(m.last[&2], (targets[1].1, targets[1].1));
     }
 }
