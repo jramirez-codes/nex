@@ -204,7 +204,9 @@ impl Broker {
     }
 
     /// Every message for `me` matching `filter` that no `recv` has had, oldest first, at most
-    /// `max` (at least one is asked for): waiting up to `timeout` for the first, not for the rest.
+    /// `max` (at least one is asked for) and at most [`TAKEN_KEEP`], so a batch never trims
+    /// its own messages from those kept for replies: waiting up to `timeout` for the first,
+    /// not for the rest.
     pub fn take_all(&self, me: &str, filter: &Filter, timeout: Duration, max: usize) -> Vec<Message> {
         let deadline = Instant::now() + timeout;
         let mut mail = self.mail.locked();
@@ -216,7 +218,7 @@ impl Broker {
             if let Some(b) = mail.boxes.get_mut(me)
                 && b.iter().any(|m| filter.matches(m))
             {
-                let mut room = max.max(1);
+                let mut room = max.clamp(1, TAKEN_KEEP);
                 for m in std::mem::take(b) {
                     if room > 0 && filter.matches(&m) {
                         room -= 1;
@@ -498,6 +500,16 @@ mod tests {
         assert_eq!(b.mail.locked().taken["me"].len(), TAKEN_KEEP);
         assert!(b.find("m40").is_some());
         assert_eq!(b.find("m1"), None);
+    }
+
+    #[test]
+    fn a_full_batch_keeps_its_oldest_message_for_a_reply() {
+        let b = broker();
+        notes(&b, 100);
+        let batch = b.take_all("me", &Filter::default(), Duration::ZERO, nex_host::proto::RECV_BATCH_MAX as usize);
+        assert_eq!(batch.len(), TAKEN_KEEP, "capped at what's kept for replies");
+        assert!(b.find(&batch[0].id).is_some(), "a reply to the oldest of the batch still quotes it");
+        assert_eq!(ids(b.take_all("me", &Filter::default(), Duration::ZERO, 64)).first().map(String::as_str), Some("m33"), "the rest wait");
     }
 
     #[test]
