@@ -173,11 +173,6 @@ fn poll_wait(since: Duration) -> Option<Duration> {
     (since <= PROCESS_POLL_INTERVAL).then(|| PROCESS_POLL_INTERVAL.saturating_sub(since))
 }
 
-/// Whether the window keeps polling after a poll: it found a change (a config reload; a
-/// process change arms the poll itself when its read is applied), a Files or Changes pane
-/// is on screen (they refresh on their own intervals), a terminal runs an agent (agents change
-/// state without nex's input) or hidden terminals were skipped (they are polled within
-/// [`HIDDEN_POLL_INTERVAL`]).
 /// Read what each shell runs (`platform::proc_info`), on the thread of the process poll.
 fn read_processes(shells: Vec<(PaneId, u32)>) -> Vec<(PaneId, u32, ProcInfo)> {
     #[cfg(test)]
@@ -196,6 +191,11 @@ fn clear_color_changed(old: Backdrop, new: Backdrop) -> bool {
     old.translucent != new.translucent
 }
 
+/// Whether the window keeps polling after a poll: it found a change (a config reload; a
+/// process change arms the poll itself when its read is applied), a Files or Changes pane
+/// is on screen (they refresh on their own intervals), a terminal runs an agent (agents change
+/// state without nex's input) or hidden terminals were skipped (they are polled within
+/// [`HIDDEN_POLL_INTERVAL`]).
 fn stays_armed(changed: bool, listing_shown: bool, agent_pane: bool, hidden_skipped: bool) -> bool {
     changed || listing_shown || agent_pane || hidden_skipped
 }
