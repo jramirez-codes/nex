@@ -5,7 +5,16 @@
 //!
 //! ```sh
 //! cargo run -p egui-glass --example snapshot -- <out-dir> [scene]
+//! cargo run --release -p egui-glass --example snapshot -- --check
+//! cargo run --release -p egui-glass --example snapshot -- --bench [frames]
 //! ```
+//!
+//! `--check` renders several frames on one context, on real GL, and checks the cross-frame reuse
+//! of glass: repainting unchanged glass captures nothing and draws the same pixels, a change under
+//! glass or a glide step captures again and draws exactly what a fresh render draws, and glass
+//! turned off never builds the GL programs. It prints `ok` or `FAIL` per check and fails if any did.
+//! `--bench` times a repaint of each scene with unchanged glass (default 120 frames; median and
+//! 90th percentile in ms, and backdrop captures and reuses per frame).
 //!
 //! Every scene is written twice, `<scene>-desktop.png` (OpenGL 3.3, `Quality::Desktop`) and
 //! `<scene>-phone.png` (OpenGL ES 3.0, `Quality::Mobile`): `scene1` (panes over a blurred
@@ -14,7 +23,7 @@
 //! `before-scene1` (the look before panes were glass).
 //!
 //! The file, top to bottom: EGL setup, drawing one frame, the wallpapers and compositing, the
-//! scenes, PNG writing and the command line.
+//! scenes, the checks and benchmark, PNG writing and the command line.
 
 use std::error::Error;
 use std::ffi::c_void;
@@ -23,6 +32,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use egui::{Align2, Color32, Context, FontId, Painter, Pos2, Rect, Shadow, Stroke, StrokeKind, Vec2, pos2, vec2};
 use egui_glass::Material;
@@ -129,6 +139,12 @@ impl Offscreen {
         let gl = unsafe { glow::Context::from_loader_function(|name| egl.get_proc_address(name).map_or(std::ptr::null(), |f| f as *const c_void)) };
         Ok(Self { egl, display, surface, context, gl: Arc::new(gl) })
     }
+
+    /// Makes this context current again, after another `Offscreen` came and went.
+    fn make_current(&self) -> Result<()> {
+        self.egl.make_current(self.display, Some(self.surface), Some(self.surface), Some(self.context))?;
+        Ok(())
+    }
 }
 
 impl Drop for Offscreen {
@@ -165,48 +181,102 @@ impl Device {
     }
 }
 
-/// Draws `scene` with egui and returns the window's pixels, top row first, premultiplied.
-fn render(device: &Device, scene: fn(&Painter, Rect)) -> Result<Image> {
-    let [width, height] = device.pixels();
-    let target = Offscreen::new(device.api, [width, height])?;
-    let gl = &target.gl;
-    let ctx = Context::default();
-    egui_glass::install(&ctx, Some(gl.clone()));
-    let mut painter = egui_glow::Painter::new(gl.clone(), "", None, true)?;
+/// One GL context and egui context that draw frames one after another, as the app does.
+struct Session {
+    target: Offscreen,
+    ctx: Context,
+    painter: egui_glow::Painter,
+    input: egui::RawInput,
+    /// Textures egui asked for in frames that were not painted yet.
+    textures: egui::TexturesDelta,
+    size: [u32; 2],
+    screen: Rect,
+}
 
-    let screen = Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32) / device.ppp);
-    let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(device.ppp);
-    let run = |ctx: &Context| scene(&ctx.layer_painter(egui::LayerId::background()), screen);
-    // egui lays text out on the first pass; its font textures are still needed.
-    let first = ctx.run(input.clone(), run);
-    let mut textures = first.textures_delta;
-    let second = ctx.run(input, run);
-    textures.append(second.textures_delta);
-    let primitives = ctx.tessellate(second.shapes, second.pixels_per_point);
+impl Session {
+    fn new(device: &Device) -> Result<Self> {
+        let size = device.pixels();
+        let [width, height] = size;
+        let target = Offscreen::new(device.api, size)?;
+        let gl = &target.gl;
+        let ctx = Context::default();
+        egui_glass::install(&ctx, Some(gl.clone()));
+        let painter = egui_glow::Painter::new(gl.clone(), "", None, true)?;
 
-    painter.clear([width, height], [0.0; 4]);
-    painter.paint_and_update_textures([width, height], second.pixels_per_point, &primitives, &textures);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32) / device.ppp);
+        let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(device.ppp);
+        Ok(Self { target, ctx, painter, input, textures: egui::TexturesDelta::default(), size, screen })
+    }
+
+    /// Runs a frame without painting it (egui lays text out on the first pass; its font textures
+    /// are still needed, so they are kept for the next paint).
+    fn pass(&mut self, draw: impl Fn(&Painter, Rect)) {
+        // egui-glass may touch GL while laying out; a failure shows up when painting.
+        let _ = self.target.make_current();
+        let screen = self.screen;
+        let output = self.ctx.run(self.input.clone(), |ctx| draw(&ctx.layer_painter(egui::LayerId::background()), screen));
+        self.textures.append(output.textures_delta);
+    }
+
+    /// Runs a frame and paints it.
+    fn paint(&mut self, draw: impl Fn(&Painter, Rect)) -> Result<()> {
+        self.target.make_current()?;
+        let screen = self.screen;
+        let output = self.ctx.run(self.input.clone(), |ctx| draw(&ctx.layer_painter(egui::LayerId::background()), screen));
+        self.textures.append(output.textures_delta);
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.painter.clear(self.size, [0.0; 4]);
+        self.painter.paint_and_update_textures(self.size, output.pixels_per_point, &primitives, &self.textures);
+        self.textures = egui::TexturesDelta::default();
+        // SAFETY: the context is current.
+        unsafe { self.target.gl.finish() };
+        Ok(())
+    }
+
+    /// The window's pixels, top row first, premultiplied.
+    fn read(&self) -> Result<Image> {
+        self.target.make_current()?;
+        let [width, height] = self.size;
+        let gl = &self.target.gl;
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        // SAFETY: the context is current and `pixels` holds the whole RGBA image.
+        let error = unsafe {
+            gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+            gl.get_error()
+        };
+        if error != glow::NO_ERROR {
+            return Err(format!("GL error {error:#x}").into());
+        }
+        let mut image = Image { width: width as usize, height: height as usize, rgba: pixels };
+        image.flip_rows();
+        Ok(image)
+    }
+
+    fn stats(&self) -> egui_glass::Stats {
+        egui_glass::stats(&self.ctx).unwrap_or_default()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Nothing to do about a failure while tearing down.
+        let _ = self.target.make_current();
+        self.painter.destroy();
+    }
+}
+
+/// Draws `scene` at time `t` with egui and returns the window's pixels, top row first, premultiplied.
+fn render(device: &Device, scene: fn(&Painter, Rect, f32), t: f32) -> Result<Image> {
+    let mut session = Session::new(device)?;
+    let draw = |p: &Painter, r: Rect| scene(p, r, t);
+    session.pass(draw);
+    session.paint(draw)?;
     // Glass that failed would have drawn the flat fallback without a word.
-    let glass = egui_glass::is_active(&ctx);
-
-    let mut pixels = vec![0; width as usize * height as usize * 4];
-    // SAFETY: the context is current and `pixels` holds the whole RGBA image.
-    let error = unsafe {
-        gl.finish();
-        gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
-        gl.get_error()
-    };
-    painter.destroy();
-    if !glass {
+    if !egui_glass::is_active(&session.ctx) {
         return Err("egui-glass could not draw glass here (it fell back to the flat look)".into());
     }
-    if error != glow::NO_ERROR {
-        return Err(format!("GL error {error:#x}").into());
-    }
-    let mut image = Image { width: width as usize, height: height as usize, rgba: pixels };
-    image.flip_rows();
-    Ok(image)
+    session.read()
 }
 
 // ---- Wallpapers and compositing -------------------------------------------------------------
@@ -488,8 +558,9 @@ fn control(painter: &Painter, rect: Rect, radius: f32, look: Look) {
     egui_glass::paint(painter, rect, radius, &mat);
 }
 
-/// Title bar tabs, a sidebar, two panes and a toast.
-fn window_scene(painter: &Painter, screen: Rect, look: Look) {
+/// Title bar tabs, a sidebar, two panes and a toast; with `cursor`, a terminal cursor under the
+/// toast's glass.
+fn window_scene(painter: &Painter, screen: Rect, look: Look, cursor: bool) {
     const GAP: f32 = 10.0;
     const TITLE: f32 = 44.0;
     const SIDEBAR: f32 = 64.0;
@@ -533,16 +604,18 @@ fn window_scene(painter: &Painter, screen: Rect, look: Look) {
         let h = (area.height() - GAP) / 2.0;
         (Rect::from_min_size(area.min, vec2(area.width(), h)), Rect::from_min_max(pos2(area.left(), area.bottom() - h), area.max))
     };
+    let toast = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 52.0), vec2(170.0, 38.0));
     pane(painter, first, look, true, "zsh");
     pane(painter, second, look, false, "cargo");
-
-    let toast = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 52.0), vec2(170.0, 38.0));
+    if cursor {
+        painter.rect_filled(Rect::from_center_size(toast.center() - vec2(30.0, 0.0), vec2(9.0, 18.0)), 0.0, GREEN);
+    }
     control(painter, toast, toast.height() / 2.0, look);
     painter.text(toast.center(), Align2::CENTER_CENTER, "Copied 3 lines", FontId::proportional(14.0), Color32::WHITE);
 }
 
 /// The keyboard button plain, armed and talking, over a pane of text.
-fn lens_scene(painter: &Painter, screen: Rect) {
+fn lens_scene(painter: &Painter, screen: Rect, _t: f32) {
     let area = screen.shrink(10.0);
     pane(painter, area, Look::Glass { blurred: true }, true, "zsh");
     let states = [
@@ -579,9 +652,14 @@ fn sheet(painter: &Painter, area: Rect, title: &str, accent: Color32, notice_dro
     }
 }
 
-/// A tab switch frozen mid-glide: the old sheet and the new one, each moved and faded as the
+/// The offset and alpha of the old and the new sheet at `t` (0..1) of the glide.
+fn glide_params(t: f32) -> [(Vec2, f32); 2] {
+    [(vec2(-96.0 * t, 0.0), 0.9 * (1.0 - t)), (vec2(112.0 * (1.0 - t), 0.0), (1.2 * t).min(1.0))]
+}
+
+/// A tab switch at `t` (0..1) of its glide: the old sheet and the new one, each moved and faded as the
 /// app's glide transition does.
-fn glide_scene(painter: &Painter, screen: Rect) {
+fn glide_scene(painter: &Painter, screen: Rect, t: f32) {
     use egui::emath::TSTransform;
     use egui::epaint::shape_transform::adjust_colors;
 
@@ -589,8 +667,9 @@ fn glide_scene(painter: &Painter, screen: Rect) {
     pane(painter, area, Look::Glass { blurred: true }, true, "zsh");
     let ctx = painter.ctx();
     let layer = painter.layer_id();
-    let sheets = [("Old tab", BLUE, 0.0, vec2(-48.0, 0.0), 0.45), ("New tab", GREEN, 140.0, vec2(56.0, 0.0), 0.6)];
-    for (title, accent, drop, offset, alpha) in sheets {
+    let [old, new] = glide_params(t);
+    let sheets = [("Old tab", BLUE, 0.0, old), ("New tab", GREEN, 140.0, new)];
+    for (title, accent, drop, (offset, alpha)) in sheets {
         let start = painter.add(egui::Shape::Noop);
         sheet(painter, area, title, accent, drop);
         let end = painter.add(egui::Shape::Noop);
@@ -617,16 +696,185 @@ struct Scene {
     name: &'static str,
     wallpaper: fn(usize, usize) -> Image,
     blurred: bool,
-    draw: fn(&Painter, Rect),
+    /// Draws the scene at time `t`; the still scenes ignore it.
+    draw: fn(&Painter, Rect, f32),
 }
 
 const SCENES: [Scene; 5] = [
-    Scene { name: "scene1", wallpaper: colorful, blurred: true, draw: |p, r| window_scene(p, r, Look::Glass { blurred: true }) },
-    Scene { name: "scene2", wallpaper: dark_busy, blurred: false, draw: |p, r| window_scene(p, r, Look::Glass { blurred: false }) },
+    Scene { name: "scene1", wallpaper: colorful, blurred: true, draw: |p, r, _| window_scene(p, r, Look::Glass { blurred: true }, false) },
+    Scene { name: "scene2", wallpaper: dark_busy, blurred: false, draw: |p, r, _| window_scene(p, r, Look::Glass { blurred: false }, false) },
     Scene { name: "scene3", wallpaper: colorful, blurred: true, draw: lens_scene },
     Scene { name: "glide", wallpaper: colorful, blurred: true, draw: glide_scene },
-    Scene { name: "before-scene1", wallpaper: colorful, blurred: false, draw: |p, r| window_scene(p, r, Look::Before) },
+    Scene { name: "before-scene1", wallpaper: colorful, blurred: false, draw: |p, r, _| window_scene(p, r, Look::Before, false) },
 ];
+
+/// The window scene whose terminal cursor, under the toast's glass, shows from `t = 0.5` on.
+fn blink_scene(painter: &Painter, screen: Rect, t: f32) {
+    window_scene(painter, screen, Look::Glass { blurred: true }, t >= 0.5);
+}
+
+/// The time every PNG is drawn at.
+const FROZEN: f32 = 0.5;
+
+// ---- Checks and benchmark -------------------------------------------------------------------
+
+/// Collects the lines of `--check`.
+#[derive(Default)]
+struct Report {
+    failed: usize,
+}
+
+impl Report {
+    fn check(&mut self, device: &Device, name: &str, result: Result<()>) {
+        match result {
+            Ok(()) => println!("ok {} {name}", device.name),
+            Err(why) => {
+                self.failed += 1;
+                println!("FAIL {} {name}: {why}", device.name);
+            }
+        }
+    }
+}
+
+fn ensure(ok: bool, why: impl FnOnce() -> String) -> Result<()> {
+    if ok { Ok(()) } else { Err(why().into()) }
+}
+
+fn same_pixels(what: &str, a: &Image, b: &Image) -> Result<()> {
+    ensure(a.rgba == b.rgba, || {
+        let differing = a.rgba.iter().zip(&b.rgba).filter(|(x, y)| x != y).count();
+        format!("{what}: {differing} bytes differ")
+    })
+}
+
+/// Glass turned off builds no GL programs; turned on again, it does.
+fn check_lazy(device: &Device) -> Result<()> {
+    let draw = SCENES[0].draw;
+    let mut session = Session::new(device)?;
+    egui_glass::set_enabled(&session.ctx, false);
+    session.pass(|p, r| draw(p, r, FROZEN));
+    for _ in 0..3 {
+        session.paint(|p, r| draw(p, r, FROZEN))?;
+    }
+    let built_while_off = session.stats().built;
+    egui_glass::set_enabled(&session.ctx, true);
+    session.paint(|p, r| draw(p, r, FROZEN))?;
+    let built_when_on = session.stats().built;
+    ensure(!built_while_off, || "built == true after painting with glass off".into())?;
+    ensure(built_when_on, || "built == false after painting with glass on".into())
+}
+
+/// Repainting unchanged glass captures nothing and draws the same pixels.
+fn check_still(device: &Device) -> Result<()> {
+    let draw = SCENES[0].draw;
+    let mut session = Session::new(device)?;
+    session.pass(|p, r| draw(p, r, FROZEN));
+    let mut third = None;
+    let mut problems = Vec::new();
+    for i in 1..=6 {
+        let before = session.stats();
+        session.paint(|p, r| draw(p, r, FROZEN))?;
+        let after = session.stats();
+        if i == 3 {
+            third = Some(session.read()?);
+        }
+        if i >= 4 {
+            if after.captures != before.captures {
+                problems.push(format!("paint {i} captured {} times", after.captures - before.captures));
+            }
+            if after.reuses == before.reuses {
+                problems.push(format!("paint {i} reused nothing"));
+            }
+        }
+    }
+    let sixth = session.read()?;
+    let third = third.expect("paint 3 ran");
+    same_pixels("image 6 vs image 3", &sixth, &third)?;
+    same_pixels("image 3 vs a fresh render", &third, &render(device, draw, FROZEN)?)?;
+    ensure(problems.is_empty(), || problems.join("; "))
+}
+
+/// Paints `times` on one session, comparing each with a fresh render and counting captures.
+fn check_sequence(device: &Device, scene: fn(&Painter, Rect, f32), start: f32, times: &[f32]) -> Result<()> {
+    let mut session = Session::new(device)?;
+    session.pass(|p, r| scene(p, r, start));
+    session.paint(|p, r| scene(p, r, start))?;
+    let mut previous = start;
+    let mut problems = Vec::new();
+    for (i, &t) in times.iter().enumerate() {
+        let before = session.stats();
+        session.paint(|p, r| scene(p, r, t))?;
+        let captured = session.stats().captures - before.captures;
+        let image = session.read()?;
+        let fresh = render(device, scene, t)?;
+        same_pixels(&format!("paint {} (t = {t}) vs a fresh render", i + 1), &image, &fresh)?;
+        if t != previous && captured == 0 {
+            problems.push(format!("paint {} (t {previous} -> {t}) did not capture", i + 1));
+        }
+        if t == previous && captured != 0 {
+            problems.push(format!("paint {} (t = {t} again) captured {captured} times", i + 1));
+        }
+        previous = t;
+    }
+    ensure(problems.is_empty(), || problems.join("; "))
+}
+
+fn check_blink(device: &Device) -> Result<()> {
+    check_sequence(device, blink_scene, 0.0, &[0.0, 1.0, 1.0, 0.0, 0.0, 1.0])
+}
+
+fn check_glide(device: &Device) -> Result<()> {
+    let mut times: Vec<f32> = (1..=8).map(|i| 0.30 + 0.05 * i as f32).collect();
+    times.extend([0.70, 0.70]);
+    check_sequence(device, glide_scene, 0.30, &times)
+}
+
+fn check() -> Result<bool> {
+    let mut report = Report::default();
+    for device in &DEVICES {
+        report.check(device, "lazy", check_lazy(device));
+        report.check(device, "still", check_still(device));
+        report.check(device, "blink", check_blink(device));
+        report.check(device, "glide", check_glide(device));
+    }
+    Ok(report.failed == 0)
+}
+
+/// Times a repaint of each scene with unchanged glass.
+fn bench(frames: usize) -> Result<()> {
+    println!("{:<14} {:<8} {:>10} {:>8} {:>15} {:>13}", "scene", "device", "median_ms", "p90_ms", "captures/frame", "reuses/frame");
+    for scene in SCENES {
+        for device in &DEVICES {
+            let mut session = Session::new(device)?;
+            let draw = |p: &Painter, r: Rect| (scene.draw)(p, r, FROZEN);
+            session.pass(draw);
+            for _ in 0..3 {
+                session.paint(draw)?;
+            }
+            let before = session.stats();
+            let mut millis = Vec::with_capacity(frames);
+            for _ in 0..frames {
+                let start = Instant::now();
+                session.paint(draw)?;
+                millis.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            let after = session.stats();
+            millis.sort_by(f64::total_cmp);
+            let at = |q: f64| millis.get(((millis.len() as f64 * q) as usize).min(millis.len().saturating_sub(1))).copied().unwrap_or(0.0);
+            let per_frame = |a: u64, b: u64| (a - b) as f64 / frames.max(1) as f64;
+            println!(
+                "{:<14} {:<8} {:>10.3} {:>8.3} {:>15.2} {:>13.2}",
+                scene.name,
+                device.name,
+                at(0.5),
+                at(0.9),
+                per_frame(after.captures, before.captures),
+                per_frame(after.reuses, before.reuses)
+            );
+        }
+    }
+    Ok(())
+}
 
 // ---- Writing and the command line -----------------------------------------------------------
 
@@ -649,7 +897,7 @@ fn run(out: &Path, only: Option<&str>) -> Result<()> {
     fs::create_dir_all(out)?;
     for scene in scenes {
         for device in &DEVICES {
-            let window = render(device, scene.draw)?;
+            let window = render(device, scene.draw, FROZEN)?;
             let mut image = (scene.wallpaper)(window.width, window.height);
             if scene.blurred {
                 box_blur(&mut image, device.blur);
@@ -663,19 +911,35 @@ fn run(out: &Path, only: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+const USAGE: &str = "usage: snapshot <out-dir> [scene]\n       snapshot --check\n       snapshot --bench [frames]";
+
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let Some(out) = args.next().map(PathBuf::from) else {
-        eprintln!("usage: snapshot <out-dir> [scene]");
-        return ExitCode::FAILURE;
-    };
-    match run(&out, args.next().as_deref()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("snapshot: {err}");
-            ExitCode::FAILURE
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        None => {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
         }
-    }
+        Some("--check") if args.len() == 1 => check().map(|passed| if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }),
+        Some("--bench") if args.len() <= 2 => match args.get(1).map(|n| n.parse::<usize>()) {
+            Some(Err(_)) | Some(Ok(0)) => {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+            frames => bench(frames.and_then(|n| n.ok()).unwrap_or(120)).map(|()| ExitCode::SUCCESS),
+        },
+        Some(out) if !out.starts_with("--") && args.len() <= 2 => {
+            run(&PathBuf::from(out), args.get(1).map(String::as_str)).map(|()| ExitCode::SUCCESS)
+        }
+        Some(_) => {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    result.unwrap_or_else(|err| {
+        eprintln!("snapshot: {err}");
+        ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]
@@ -706,6 +970,13 @@ mod tests {
         let mut wallpaper = Image::filled(2, 1, [100, 150, 200]);
         over(&window, &mut wallpaper);
         assert_eq!(wallpaper.rgba, [10, 20, 30, 255, 100, 150, 200, 255]);
+    }
+
+    #[test]
+    fn glide_at_half_is_the_frozen_glide() {
+        let [(old, old_alpha), (new, new_alpha)] = glide_params(0.5);
+        assert_eq!((old.x, old.y, old_alpha), (-48.0, 0.0, 0.45));
+        assert_eq!((new.x, new.y, new_alpha), (56.0, 0.0, 0.6));
     }
 
     #[test]
