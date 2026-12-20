@@ -639,6 +639,7 @@ mod tests {
     /// The longest the app would sleep over two seconds of frames, once the animations of
     /// its first seconds are over.
     fn longest_sleep(s: &mut TestApp, focused: bool) -> Duration {
+        s.app.timers.last_proc_poll = std::time::Instant::now() + Duration::from_secs(3600);
         let frames = |from: f64| (0..40).map(move |i| from + f64::from(i) * 0.05);
         for time in frames(0.0) {
             frame(s, time, focused);

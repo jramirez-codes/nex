@@ -368,7 +368,7 @@ impl eframe::App for App {
         if let Some(after) = self.poll_background() {
             ctx.request_repaint_after(after);
         }
-        self.trim_heap_when_due(ctx);
+        self.trim_heap_when_due();
 
         // We draw everything ourselves; never let egui give keyboard focus to a widget
         // (otherwise Tab/Space could "click" pane buttons).
@@ -619,15 +619,17 @@ impl App {
         true
     }
 
-    /// Once startup (or a font change) is over, give the memory it freed back to the OS.
-    fn trim_heap_when_due(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.timers.trim_heap_at else { return };
-        let now = Instant::now();
-        if now >= at {
-            self.timers.trim_heap_at = None;
+    /// Once startup (or a font change) is over, give the memory it freed back to the OS: on a
+    /// thread that waits until `trim_heap_at` (the trim is safe from any thread), so an idle
+    /// window isn't woken for it.
+    fn trim_heap_when_due(&mut self) {
+        let Some(at) = self.timers.trim_heap_at.take() else { return };
+        let trim = move || {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
             crate::platform::trim_heap();
-        } else {
-            ctx.request_repaint_after(at - now);
+        };
+        if std::thread::Builder::new().name("nex-trim-heap".into()).spawn(trim).is_err() {
+            crate::platform::trim_heap();
         }
     }
 
