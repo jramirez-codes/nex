@@ -68,6 +68,7 @@ fn paint_row_at(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: 
                     viewing,
                     now: Instant::now(),
                     time,
+                    pulse: time,
                     animate: true,
                 };
                 result = Some(row(&f, ui.painter(), placed, r, m, look));

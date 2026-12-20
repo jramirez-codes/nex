@@ -102,14 +102,25 @@ impl Bleed {
         }
     }
 
+    /// `(alpha, dark)` of the sheet being covered (`new == false`) or the one soaking through,
+    /// at depth `x` into the front.
+    fn look(x: f32, new: bool) -> (f32, f32) {
+        if new { (smoothstep(x), RIM * 4.0 * x * (1.0 - x)) } else { (1.0 - smoothstep((2.0 * x - 1.0).max(0.0)), 0.0) }
+    }
+
+    /// How much of the sheet being covered (`new == false`) or the one soaking through shows
+    /// at `p`: the opacity `shade` gives a vertex there.
+    pub fn alpha(&self, p: Pos2, now: f64, new: bool) -> f32 {
+        Self::look(self.depth(p, self.eased(now)), new).0
+    }
+
     /// Fade the sheet being covered (`new == false`) or the one soaking through. The new
     /// sheet comes in across the front, a little darker where it is wet; the old one stays
     /// until the new one is half in, then goes, so the two never thin out together.
     pub fn shade(&self, mesh: &mut Mesh, now: f64, new: bool) {
         let e = self.eased(now);
         for v in &mut mesh.vertices {
-            let x = self.depth(v.pos, e);
-            let (alpha, dark) = if new { (smoothstep(x), RIM * 4.0 * x * (1.0 - x)) } else { (1.0 - smoothstep((2.0 * x - 1.0).max(0.0)), 0.0) };
+            let (alpha, dark) = Self::look(self.depth(v.pos, e), new);
             v.color = fade(v.color, alpha, dark);
         }
     }
@@ -289,5 +300,21 @@ mod tests {
             area += ((b.pos - a.pos).x * (c.pos - a.pos).y - (b.pos - a.pos).y * (c.pos - a.pos).x).abs() / 2.0;
         }
         assert!((area - 200.0 * 90.0).abs() < 0.5, "{area}");
+    }
+
+    #[test]
+    fn alpha_agrees_with_shade() {
+        let bleed = Bleed::new(Pos2::new(100.0, 100.0), area(), 0.0);
+        for new in [false, true] {
+            for now in [0.1, 0.2, 0.3, 0.4] {
+                for p in [Pos2::new(10.0, 10.0), Pos2::new(220.0, 130.0), Pos2::new(400.0, 300.0), Pos2::new(700.0, 450.0)] {
+                    let mut mesh = Mesh::default();
+                    mesh.vertices.push(Vertex { pos: p, uv: Pos2::ZERO, color: Color32::WHITE });
+                    bleed.shade(&mut mesh, now, new);
+                    let shaded = mesh.vertices[0].color.a() as f32 / 255.0;
+                    assert!((shaded - bleed.alpha(p, now, new)).abs() <= 1.0 / 255.0, "{p:?} at {now} (new: {new})");
+                }
+            }
+        }
     }
 }

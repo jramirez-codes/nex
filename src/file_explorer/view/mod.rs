@@ -80,10 +80,10 @@ impl FileExplorer {
 
         let (bar, bar_drop) = self.path_bar(&mut f, rect);
         let clip = clipboard();
-        let list_bottom = self.action_bar_area(&mut f, rect, clip.as_ref());
+        let list_bottom = self.action_bar_area(&mut f, rect, clip.as_deref());
         let list = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), Pos2::new(rect.right(), list_bottom));
         if list.is_positive() {
-            self.listing(&mut f, list, bar_drop, clip.as_ref());
+            self.listing(&mut f, list, bar_drop, clip.as_deref());
         }
         let commands = std::mem::take(&mut f.commands);
         self.apply(&ctx, commands);
@@ -210,8 +210,13 @@ impl FileExplorer {
         if let Some(err) = &self.error {
             painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, err, message, ERROR);
         } else if len == 0 {
-            let text = if self.loading() { "Loading…" } else { "Empty folder" };
-            painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, text, message, c.text_dim);
+            if let Some(wait) = self.loading_text_in() {
+                // A quick read shouldn't flash "Loading…": say nothing until it is due.
+                f.ui.ctx().request_repaint_after(wait);
+            } else {
+                let text = if self.loading() { "Loading…" } else { "Empty folder" };
+                painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, text, message, c.text_dim);
+            }
         }
 
         let clip_p = painter.with_clip_rect(list);

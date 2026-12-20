@@ -1,5 +1,5 @@
 //! Running `git` and reading what it prints: the working tree's status (with per-file line
-//! counts) and one file's unified diff, parsed into hunks with word-level highlights.
+//! counts; an unchanged repository costs one `git status`) and one file's unified diff, parsed into hunks with word-level highlights.
 //! Everything here is blocking; `GitDiff` runs it on a background thread.
 //!
 //! For a folder on an ssh host the same `git` commands run there (`*_remote`, see

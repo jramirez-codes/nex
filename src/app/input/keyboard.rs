@@ -22,7 +22,21 @@ impl App {
         if self.panes.explorers().any(|b| b.modal_open()) || self.ssh_modal_open() {
             return;
         }
-        let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        // Taken out of egui's input for the loop and put back after it (nothing it calls reads
+        // them), instead of cloning the list every frame.
+        let (events, mods) = ctx.input_mut(|i| (std::mem::take(&mut i.events), i.modifiers));
+        self.key_events(ctx, &events, mods, paste_key);
+        ctx.input_mut(|i| i.events = events);
+        // The frame that typed a key also draws its echo.
+        if let Some(id) = self.focused_pane()
+            && let Some(t) = self.panes.terminal_mut(id)
+        {
+            t.await_echo(ctx, &self.cfg, crate::terminal::ECHO_WAIT);
+        }
+    }
+
+    /// The frame's key, text and clipboard events, then the on-screen keyboard's text.
+    fn key_events(&mut self, ctx: &egui::Context, events: &[Event], mods: Modifiers, paste_key: Option<bool>) {
         let pasted = events.iter().any(|e| matches!(e, Event::Paste(_)));
         // A key press that ran a shortcut also arrives as text (Alt+1 → "1"); drop that text so
         // it doesn't reach the shell too.
@@ -33,23 +47,23 @@ impl App {
                 // if Ctrl were held (a nex shortcut such as Ctrl+E, else the program gets
                 // it), and its text is dropped.
                 Event::Key { key, pressed: true, modifiers, .. } if self.take_armed_ctrl() => {
-                    self.on_key(key, modifiers | Modifiers::CTRL);
+                    self.on_key(*key, *modifiers | Modifiers::CTRL);
                     shortcut_ran = true;
                 }
-                Event::Key { key, pressed: true, modifiers, .. } => shortcut_ran = self.on_key(key, modifiers),
+                Event::Key { key, pressed: true, modifiers, .. } => shortcut_ran = self.on_key(*key, *modifiers),
                 Event::Text(_) if shortcut_ran => shortcut_ran = false,
                 Event::Text(text) => {
-                    if let Some(rest) = self.armed_ctrl_text(&text) {
+                    if let Some(rest) = self.armed_ctrl_text(text) {
                         self.on_text(&rest, mods);
                     }
                 }
                 Event::Ime(egui::ImeEvent::Commit(text)) => {
-                    let Some(text) = self.armed_ctrl_text(&text) else { continue };
+                    let Some(text) = self.armed_ctrl_text(text) else { continue };
                     if let Some(t) = self.focused_terminal() {
                         t.input(text.into_bytes());
                     }
                 }
-                Event::Copy | Event::Cut | Event::Paste(_) => self.on_clipboard(ctx, event, mods),
+                Event::Copy | Event::Cut | Event::Paste(_) => self.on_clipboard(ctx, event.clone(), mods),
                 _ => {}
             }
         }
@@ -295,10 +309,14 @@ impl App {
     /// Move to the next search match (older if `up`) and scroll it into view.
     fn search_step(&mut self, up: bool) {
         let Some(s) = self.input.search.as_mut() else { return };
-        if let Some(p) = s.step(up)
-            && let Some(t) = self.panes.terminal(s.pane)
-        {
-            t.term.lock().scroll_to_point(p);
+        let Some(t) = self.panes.terminal(s.pane) else {
+            s.step(up);
+            return;
+        };
+        let mut term = t.term.lock();
+        s.catch_up(&term, t.generation);
+        if let Some(p) = s.step(up) {
+            term.scroll_to_point(p);
         }
     }
 

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use crate::file_explorer::FileExplorer;
-use crate::file_explorer::fs::transfer::Progress;
+use crate::file_explorer::fs::transfer::{Progress, Touched};
 use crate::remote::exec::{ExecError, Transport, quote};
 
 /// How many numbered names (`a (2).txt` … ) are tried before giving up.
@@ -160,7 +160,7 @@ impl FileExplorer {
             return;
         };
         let label = format!("Downloading “{}”", entry.name);
-        self.spawn_job(ctx, label, true, move |progress| {
+        self.spawn_job(ctx, label, true, Touched::folder(dir.clone()), move |progress| {
             let saved = download(&t, &entry.path, entry.size.unwrap_or(0), &dir, progress)?;
             Ok(format!("Saved “{}” to {}", saved.file_name().unwrap_or_default().to_string_lossy(), crate::platform::DOWNLOADS_NAME))
         });

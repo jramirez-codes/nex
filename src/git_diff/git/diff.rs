@@ -1,5 +1,6 @@
 //! One file's unified diff: asking git for it and parsing it into hunks and lines.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::Path;
 
@@ -58,6 +59,29 @@ impl FileDiff {
     pub fn line_count(&self) -> usize {
         self.hunks.iter().map(|h| h.lines.len()).sum()
     }
+}
+
+/// A hash of everything git said in `diff`, not of its syntax colors (they're filled in later): two
+/// loads of an unchanged file hash alike.
+pub fn content_hash(diff: &Result<FileDiff, String>) -> u64 {
+    let mut h = DefaultHasher::new();
+    match diff {
+        Err(e) => (0u8, e).hash(&mut h),
+        Ok(d) => {
+            (1u8, d.binary, d.truncated, d.hunks.len()).hash(&mut h);
+            for hunk in &d.hunks {
+                (hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len, &hunk.context, hunk.lines.len()).hash(&mut h);
+                for l in &hunk.lines {
+                    (l.kind as u8, l.old_no, l.new_no, &l.text, l.no_newline).hash(&mut h);
+                    l.emphasis.len().hash(&mut h);
+                    for r in &l.emphasis {
+                        (r.start, r.end).hash(&mut h);
+                    }
+                }
+            }
+        }
+    }
+    h.finish()
 }
 
 /// The diff of `file`: the index against `HEAD` when staged, else the work tree against the
