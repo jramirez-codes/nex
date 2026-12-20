@@ -28,15 +28,16 @@
 mod program;
 mod targets;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use egui::{PaintCallbackInfo, Rect};
 use egui_glow::ShaderVersion;
 use glow::HasContext as _;
 
+use crate::backdrop::Tracker;
 use crate::geometry::{self, PxRect};
 use crate::material::Material;
-use crate::{Quality, Slot};
+use crate::{Quality, Slot, Stats};
 use targets::Target;
 
 /// The shaders, without their `#version` line (see [`version_line`]).
@@ -166,12 +167,15 @@ pub(crate) struct Renderer {
     last_capture: Option<(u64, usize)>,
     /// Whether the first capture on this context was checked for GL errors.
     checked: bool,
+    /// The frame's shapes, to tell whether a glass's backdrop changed (see `crate::backdrop`).
+    tracker: Arc<Mutex<Tracker>>,
+    stats: Stats,
 }
 
 impl Renderer {
     /// A renderer for `gl`, its programs compiled; `None` where glass can't draw (see
     /// [`version_line`]) or a shader fails to compile (logged once).
-    pub(crate) fn new(gl: &Arc<glow::Context>, ctx: egui::Context) -> Option<Self> {
+    pub(crate) fn new(gl: &Arc<glow::Context>, ctx: egui::Context, tracker: Arc<Mutex<Tracker>>) -> Option<Self> {
         match build(gl)? {
             (quality, Ok(objects)) => Some(Self {
                 gl: gl.clone(),
@@ -184,12 +188,19 @@ impl Renderer {
                 runs: (0, Vec::new()),
                 last_capture: None,
                 checked: false,
+                tracker,
+                stats: Stats { built: true, ..Stats::default() },
             }),
             (_, Err(err)) => {
                 log::error!("egui-glass: {err}");
                 None
             }
         }
+    }
+
+    /// Its counters (see [`Stats`]).
+    pub(crate) fn stats(&self) -> Stats {
+        self.stats
     }
 
     pub(crate) fn quality(&self) -> Quality {
@@ -213,17 +224,21 @@ impl Renderer {
     }
 
     /// Draws the glass at `rect` (points) with corners of `radius` points, from inside its
-    /// egui_glow paint callback. `planned` is the pass it was planned in and what
-    /// [`Renderer::plan`] returned for it; `None` (restyled glass) captures alone.
+    /// egui_glow paint callback. `serial` is its call's (see `restyle::Call::serial`).
+    /// `planned` is the pass it was planned in and what [`Renderer::plan`] returned for it;
+    /// `None` (restyled glass) captures alone.
+    #[allow(clippy::too_many_arguments)] // Until GlassDraw (run G) lands.
     pub(crate) fn paint(
         &mut self,
         info: &PaintCallbackInfo,
         painter: &egui_glow::Painter,
+        serial: u64,
         planned: Option<(u64, usize)>,
         rect: Rect,
         radius: f32,
         mat: &Material,
     ) {
+        let _ = (serial, &self.tracker);
         if self.broken {
             return;
         }
@@ -250,7 +265,10 @@ impl Renderer {
         let sizes: Vec<[i32; 2]> =
             (0..objects.chain.len()).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect();
 
-        if key.is_none() || self.last_capture != key {
+        if key.is_some() && self.last_capture == key {
+            self.stats.reuses += 1;
+        } else {
+            self.stats.captures += 1;
             let first = !self.checked;
             if first {
                 // Errors left by earlier drawing would be taken for the capture's.

@@ -12,6 +12,8 @@
 //! - `panel.rs`: the capture-free pane glass mesh.
 //! - `restyle.rs`: glass callbacks kept reachable, so moving, fading or replaying a shape
 //!   takes its glass along ([`restyle`], [`glass_in`]).
+//! - `backdrop.rs`: what was painted behind each glass, frame to frame, so an unchanged
+//!   backdrop's blurred capture is kept (feature `glow`).
 //! - `gl/`: the egui_glow renderer and its GLSL shaders (feature `glow`).
 
 pub mod fallback;
@@ -20,6 +22,8 @@ mod material;
 mod panel;
 mod restyle;
 
+#[cfg(feature = "glow")]
+mod backdrop;
 #[cfg(feature = "glow")]
 mod gl;
 
@@ -84,14 +88,59 @@ pub type Gl = Arc<glow::Context>;
 #[cfg(not(feature = "glow"))]
 pub type Gl = std::convert::Infallible;
 
-/// Builds the glass renderer for `gl` and keeps it in `ctx`'s data. With no GL context, or
-/// one too old for it (GLES 2), or shaders that fail to compile, it keeps nothing and glass
-/// draws the [`fallback`].
+/// Sets up the glass renderer for `gl` and keeps it in `ctx`'s data. This is cheap: it only
+/// asks the driver for its versions, and the shaders compile when glass first paints, so a
+/// window with glass turned off never builds them. With no GL context, or one too old for it
+/// (GLES 2), it keeps nothing and glass draws the [`fallback`]; so does glass whose shaders
+/// then fail to compile.
 #[cfg(feature = "glow")]
 pub fn install(ctx: &Context, gl: Option<Gl>) {
     let Some(gl) = gl else { return };
-    if let Some(renderer) = gl::Renderer::new(&gl, ctx.clone()) {
+    let tracker = backdrop::Plugin::tracker(ctx);
+    if let Some(renderer) = gl::Renderer::new(&gl, ctx.clone(), tracker) {
         ctx.data_mut(|d| d.insert_temp(renderer_id(), Installed(Arc::new(Mutex::new(renderer)))));
+    }
+}
+
+/// Tells glass that what is behind it changed in a way egui's shapes don't show, such as the
+/// window's clear color or a native texture's pixels: every glass captures its backdrop
+/// afresh on its next paint. Glass keeps a blurred backdrop between frames only while the
+/// shapes painted behind it stay the same.
+pub fn invalidate(ctx: &Context) {
+    #[cfg(feature = "glow")]
+    if let Some(tracker) = ctx.with_plugin(|p: &mut backdrop::Plugin| p.tracker.clone()) {
+        if let Ok(mut t) = tracker.lock() {
+            t.invalidate();
+        }
+    }
+    #[cfg(not(feature = "glow"))]
+    let _ = ctx;
+}
+
+/// Counters of the installed renderer, for tests and measurements.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Whether the GL programs are built (they build on the first glass paint).
+    pub built: bool,
+    /// Backdrop captures: each copies the framebuffer and runs the blur chain.
+    pub captures: u64,
+    /// Glass drawn from a capture taken earlier, this frame or before, without capturing.
+    pub reuses: u64,
+}
+
+/// The installed renderer's [`Stats`]; `None` without one.
+#[doc(hidden)]
+pub fn stats(ctx: &Context) -> Option<Stats> {
+    #[cfg(feature = "glow")]
+    {
+        let installed: Installed = ctx.data(|d| d.get_temp(renderer_id()))?;
+        installed.0.lock().ok().map(|r| r.stats())
+    }
+    #[cfg(not(feature = "glow"))]
+    {
+        let _ = ctx;
+        None
     }
 }
 
@@ -202,7 +251,7 @@ fn glass_shape(painter: &Painter, rect: Rect, radius: f32, mat: &Material, slot:
         let Ok(planned) = installed.0.lock().map(|mut r| r.plan(pass, rect, &mat, slot)) else {
             return fallback::shapes(rect, radius, &mat);
         };
-        let call = restyle::Call { rect, draw: geometry::draw_rect(rect, &mat), radius, mat, planned: Some((pass, planned)) };
+        let call = restyle::Call { rect, draw: geometry::draw_rect(rect, &mat), radius, mat, planned: Some((pass, planned)), serial: 0 };
         return restyle::callback(call, Some(installed.0));
     }
     #[cfg(not(feature = "glow"))]
