@@ -157,6 +157,7 @@ fn cases() -> Vec<Case> {
             target: 1,
             member: false,
         },
+        Case { name: "an open team's top row", list: vec![agent(1, None), helper(2, "h", None, 5)], open: vec![1], target: 1, member: false },
         Case { name: "a pipeline's stage", list: vec![pipeline(1, Status::Working), stage(Status::Working)], open: vec![1], target: 2, member: true },
         under("a helper", agent(1, None), helper(2, "h", None, 5)),
         Case { name: "a nested helper", list: vec![agent(1, None), nested, deep], open: vec![1], target: 3, member: true },
