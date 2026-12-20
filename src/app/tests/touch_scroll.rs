@@ -342,16 +342,19 @@ impl TestApp {
     }
 }
 
+/// Seconds of app time after the swipe lifts at which its fling is crawling: still going, but
+/// below `FLING_VISIBLE`. Measured: it crawls from about 1.2 s to 1.6 s (before that a tap
+/// rightly stops it; after, it's over), so this is the middle. The explorer's scroll isn't
+/// reachable from here to read the speed.
+const CRAWL_AFTER: f64 = 1.4;
+
 #[test]
 fn a_tap_on_a_fling_that_has_slowed_opens_the_folder() {
     let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
     let dir = s.open_long_files();
     let shown = s.files_dir();
     s.fling_files();
-    // The explorer's scroll isn't reachable from here: step ~3 s of app time, enough for a quick
-    // swipe's fling to slow below FLING_VISIBLE (it may have stopped by then; either way no tap
-    // may be dropped).
-    s.frames((3.0 / super::STEP) as usize);
+    s.frames((CRAWL_AFTER / super::STEP) as usize);
     assert_eq!(s.files_dir(), shown);
     s.tap(s.other_pane_body().center());
     s.frames(SETTLE);
