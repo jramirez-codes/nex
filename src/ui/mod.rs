@@ -3,8 +3,10 @@
 //! the window chrome, the panes and the file explorer.
 //!
 //! For panes that draw their own content: `scroll` (a scrolled view: wheel, finger and fling,
-//! scrollbar), `nav` (the keys that move around a list), `sheet` (dialogs on glass), `glass` (the materials they and the pills draw with) and, in
+//! scrollbar), `nav` (the keys that move around a list), `sheet` (dialogs on glass) and, in
 //! `widgets`, `PaneFrame` and the `Segmented` control. `Fling` is the momentum after a swipe.
+//! `glass` names the glass materials (pills, panes, notices, sheets), so every surface of one
+//! kind is the same glass.
 
 pub mod alert;
 pub mod backdrop;

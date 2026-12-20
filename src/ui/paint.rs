@@ -43,9 +43,8 @@ pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
     egui_glass::paint(p, r, radius as f32, &mat);
 }
 
-// `pill_material` is kept as the public name though nothing in the crate calls it any more.
-#[allow(unused_imports)]
-pub use crate::ui::glass::{pane as pane_material, pill as pill_material};
+/// The glass of a pane over the wallpaper: [`glass::pane`], under the name its callers use.
+pub use crate::ui::glass::pane as pane_material;
 
 /// [`tab_track`]'s fill. Over the wallpaper, the tint a focused pane gets (see
 /// [`pane_material`]), so the track reads as the panes' color, sharp wallpaper or blurred; on
