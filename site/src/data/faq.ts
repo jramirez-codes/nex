@@ -10,11 +10,11 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Which coding agents does nex work with?',
-    a: 'Claude Code, Codex and Pi. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab, sorted as needs you, done, working or idle. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output.',
+    a: 'Claude Code, Codex and Pi. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab and its status as a badge. Pipelines come first, then sections for needs you, working, done and idle, and a piece of Liquid Glass marks the selected card. An agent on screen elsewhere is marked Viewing. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output.',
   },
   {
     q: 'What is an agent pipeline?',
-    a: 'A list of stages in .nex/pipelines/NAME.toml, each an agent given a task, whose report feeds the stages after it. Stages can run side by side in git worktrees of their own, send the run back until a reviewer approves, or line up behind one merger that takes their pull requests first come, first served. nex-host pipe NAME "task" runs it, and the Agents pane shows the run as one team card with its stages.',
+    a: 'A list of stages in .nex/pipelines/NAME.toml, each an agent given a task, whose report feeds the stages after it. Stages can run side by side in git worktrees of their own, send the run back until a reviewer approves, or line up behind one merger that takes their pull requests first come, first served. nex-host pipe NAME "task" runs it, and the Agents pane shows the run as one card with a segmented progress bar, a segment per stage.',
   },
   {
     q: 'Do agents keep running if I close the pane or lose ssh?',
@@ -54,7 +54,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'How do I configure nex?',
-    a: 'Edit ~/.config/nex/config, a Ghostty-style key = value file. Fonts, colors, the wallpaper look and glass, opacity, cursor style, the shell command and more apply as soon as you save, with no restart.',
+    a: 'Edit ~/.config/nex/config, a Ghostty-style key = value file. Fonts, colors, the accent color, the wallpaper look and glass, opacity, cursor style, the shell command and more apply as soon as you save, with no restart.',
   },
   {
     q: 'Is nex available on Windows?',
@@ -62,7 +62,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Is there a phone app?',
-    a: 'Yes. Every release includes nex-v<version>-android-arm64.apk: install it on the phone, or with adb install -r. The phone runs only nex\'s window and every pane works on your ssh host. You type your password once; the app then adds a key for the phone that expires after 30 days. Panes survive network drops, the keyboard button doubles as an arrow-key joystick, a Ctrl key (double-tap) and Esc (spin it in a circle), swipe typing works, Files can download to the phone, holding the button talks to Claude Code\'s voice mode, and the Agents pane lists the agents on the server. An iPhone app is in beta with no download yet: build it with nex-ios/build-ipa.sh on a Mac with Xcode 15 or newer and an Apple Developer account.',
+    a: 'Yes. Every release includes nex-v<version>-android-arm64.apk: install it on the phone, or with adb install -r. The phone runs only nex\'s window and every pane works on your ssh host. You type your password once; the app then adds a key for the phone that expires after 30 days. Panes survive network drops, the keyboard button doubles as an arrow-key joystick, a Ctrl key (double-tap) and Esc (spin it in a circle), swipe typing works, Files can download to the phone, holding the button talks to Claude Code\'s voice mode, and the Agents pane lists the agents on the server. Long-pressing a selection shows a glass edit menu with Copy, Paste, Select All, Open and Search, and a nex://agent/<host>/<agent-id> link opens nex on that agent. An iPhone app is in beta with no download yet: build it with nex-ios/build-ipa.sh on a Mac with Xcode 15 or newer and an Apple Developer account.',
   },
   {
     q: 'Does nex install anything on my servers?',
@@ -71,6 +71,10 @@ export const FAQ: { q: string; a: string }[] = [
   {
     q: 'What are nex-host pipelines?',
     a: 'nex-host is the helper that runs agents on a host. A pipeline is a TOML file in .nex/pipelines/ listing stages, each an agent with a task whose done report feeds the stages after it. nex-host pipe NAME "task" runs it. Stages can run in parallel in their own git worktrees, retry until a reviewer approves, or queue behind one merger that takes pull requests first come, first served. Agents can also message each other directly with nex-host spawn, send, read, done and ls. Three examples ship with it: feature (a lead plans, builders work in parallel, one PR that a reviewer audits and merges), mockups (three designers and a critic) and pr-team (three builders, one merger).',
+  },
+  {
+    q: 'Is nex fast?',
+    a: 'Yes. The benchmark above measures throughput, startup and memory against other terminals. Since then nex draws a typed key\'s echo in the same frame: a key typed into /bin/cat reached its echo in a median 0.26 ms, where it used to wait for the next 60 Hz frame (up to about 16 ms). Restoring a 5-tab session, the time to the first frame went from 210–372 ms to 42–102 ms in a dev build. Opening a folder of 20,000 files holds the window 30 ms instead of 86 ms, and an idle window asks for no frames. These were measured on one machine by the tests of those changes.',
   },
   {
     q: 'Is nex free?',

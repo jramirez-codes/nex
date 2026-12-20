@@ -154,15 +154,27 @@ def files(p: Phone) -> Image.Image:
     return p.shot()
 
 
-def working(grab: Image.Image) -> int:
-    """How many rows of an Agents pane grab say "Working": runs of pixel rows with the state's
-    green in the column the states are in."""
-    w, h = grab.size
-    band = grab.crop((round(w * 0.78), 0, round(w * 0.93), h))
-    px, bw = band.load(), band.width
-    rows = [sum(1 for x in range(bw) if px[x, y][1] > 170 and px[x, y][0] < 130 and px[x, y][2] < 150) >= 3
-            for y in range(h)]
-    return sum(1 for y in range(1, h) if rows[y] and not rows[y - 1])
+def agent_states(p: Phone) -> dict[str, str]:
+    """The team's agents by name and their state, from `nex-host ls` on the server: lines
+    like `82deb9ab  working    claude    └ stats  ~/path` (the state may be two words)."""
+    out = p.host(str(p.server.home / ".nex/bin/nex-host"), "ls")
+    states = {}
+    for line in out.splitlines():
+        head, sep, tail = line.partition("└ ")
+        if sep and tail.split():
+            cols = head.split(None, 1)
+            states[tail.split()[0]] = " ".join(cols[1].split()[:-1]) if len(cols) > 1 else ""
+    return states
+
+
+def wait_for(p: Phone, want: dict[str, str], tries: int = 150) -> None:
+    """Poll the server's agents until each named one is in its wanted state."""
+    for _ in range(tries):
+        states = agent_states(p)
+        if all(states.get(n) == s for n, s in want.items()):
+            return
+        p.wait(0.1)
+    raise SystemExit(f"the demo pipeline's agents never got to {want}")
 
 
 def agents_pipeline(p: Phone) -> Image.Image:
@@ -173,18 +185,15 @@ def agents_pipeline(p: Phone) -> Image.Image:
     p.key(*ZOOM, after=0.8)
     p.key("Down", after=0.4)
     p.key("space", after=0.6)                    # open the team: plan, builders, merge
-    for _ in range(100):                         # the plan is done, all three builders at work
-        grab = p.shot()
-        if working(grab) >= 3:
-            p.wait(0.4)                          # let the rows settle
-            return p.shot()
-        p.wait(0.1)
-    raise SystemExit("the demo pipeline's three builders never showed as Working")
+    wait_for(p, {"stats": "working", "search": "working", "export": "working"})
+    p.wait(0.6)                                  # let the rows settle
+    return p.shot()
 
 
 def agents_review(p: Phone) -> Image.Image:
     """The same run later: review and merge, one agent waiting on you."""
-    p.wait(4.0)                                  # two PRs in, the merger on the first
+    wait_for(p, {"export": "needs you"})         # the export agent has a question for you
+    p.wait(0.8)
     return p.shot()
 
 

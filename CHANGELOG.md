@@ -64,6 +64,14 @@ All notable changes to nex are documented here. The format follows
   glides from card to card as main's highlight moved, and fades in and out; a card's fainter
   glass fades too, handing over to the gliding glass without a pop.
 
+- The demos, promo, site preview image and App Store screenshots are re-recorded on the
+  redesigned Agents pane: the pipeline's card with its segmented progress bar, the team's
+  cards with the export agent waiting on you, and the selection glass gliding from card to
+  card. The demo pipeline's export stage waits 5 s on its question so that shows, and
+  `tools/demo/appstore.py` waits on `nex-host ls` instead of reading the old status pills.
+  The website and README describe the new Agents pane, the glass edit menu, `nex://` links,
+  the `accent` setting and the speed work of Refactor wave 4.
+
 ### Fixed
 
 - Agents pane: the selection glass glides to an asleep agent's card when you click it (or
