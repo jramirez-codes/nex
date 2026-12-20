@@ -65,6 +65,30 @@ impl HeaderMetrics {
     }
 }
 
+/// What every part of one pane header is drawn with: built once by [`App::pane_header`].
+struct HeaderCtx<'a> {
+    ui: &'a Ui,
+    /// Clipped to the card.
+    painter: &'a Painter,
+    header: Rect,
+    pane: &'a PaneView,
+    theme: &'a Theme,
+    m: HeaderMetrics,
+    /// The buttons' and counts' center line.
+    cy: f32,
+    title_color: Color32,
+    /// Whether the buttons show (focused or hovered card, not lifted).
+    show_buttons: bool,
+}
+
+/// How a header's title is drawn: its color, where it has faded out by, and its size.
+#[derive(Clone, Copy)]
+struct TitleStyle {
+    color: Color32,
+    right: f32,
+    font: f32,
+}
+
 impl App {
     /// Process glyph, title, and (on the focused or hovered card only, keeping the other
     /// headers clean) close / zoom / split buttons. Clicking the header focuses the pane.
@@ -76,15 +100,16 @@ impl App {
         let handle = self.header_drag_handle(ui, header, pane);
         let cy = header.center().y + 1.0;
         let title_color = theme.text.gamma_multiply(0.85).lerp_to_gamma(theme.text_bright, pane.focus);
+        let h = HeaderCtx { ui, painter, header, pane, theme, m, cy, title_color, show_buttons };
 
         // Buttons, laid out right to left: 28px buttons like the tab bar's +, with smaller (~12px)
         // glyphs so the header stays quiet. Mobile mode makes them finger-sized.
-        let bx = header.right() - m.first_button;
-        let bx = self.header_buttons(ui, painter, pane, theme, &m, cy, bx, show_buttons);
-        let bx = self.header_mic_button(ui, painter, pane, theme, &m, cy, bx, show_buttons);
+        let bx = header.right() - h.m.first_button;
+        let bx = self.header_buttons(&h, bx);
+        let bx = self.header_mic_button(&h, bx);
 
-        self.header_title_text(ui, painter, header, pane, &handle, title_color, bx - 4.0, m.font);
-        self.header_counts(painter, header, pane, theme, title_color, bx - 4.0, m.font, cy);
+        self.header_title_text(&h, &handle, bx - 4.0);
+        self.header_counts(&h, bx - 4.0);
         if pressed_in(ui, header) {
             self.pending.push(Action::FocusPane(pane.id));
         }
@@ -114,18 +139,8 @@ impl App {
 
     /// The close (or pin) / zoom / split buttons, right to left from `bx`. Returns where the
     /// next button would go.
-    #[allow(clippy::too_many_arguments)]
-    fn header_buttons(
-        &mut self,
-        ui: &Ui,
-        painter: &Painter,
-        pane: &PaneView,
-        theme: &Theme,
-        m: &HeaderMetrics,
-        cy: f32,
-        mut bx: f32,
-        show_buttons: bool,
-    ) -> f32 {
+    fn header_buttons(&mut self, h: &HeaderCtx<'_>, mut bx: f32) -> f32 {
+        let HeaderCtx { ui, painter, pane, theme, m, cy, show_buttons, .. } = *h;
         let id = pane.id;
         let zoomed = self.cur_tab().is_some_and(|t| t.zoomed);
         let pinned = self.is_sticky(id);
@@ -189,18 +204,8 @@ impl App {
 
     /// The mic button at `bx`, when there is one to show. Returns where the next button
     /// would go.
-    #[allow(clippy::too_many_arguments)]
-    fn header_mic_button(
-        &mut self,
-        ui: &Ui,
-        painter: &Painter,
-        pane: &PaneView,
-        theme: &Theme,
-        m: &HeaderMetrics,
-        cy: f32,
-        mut bx: f32,
-        show_buttons: bool,
-    ) -> f32 {
+    fn header_mic_button(&mut self, h: &HeaderCtx<'_>, mut bx: f32) -> f32 {
+        let HeaderCtx { ui, painter, pane, theme, m, cy, show_buttons, .. } = *h;
         let id = pane.id;
         // The mic button, for a pane running ssh: on hover like the others, but always while
         // the mic is shared, so it's never on without showing it.
@@ -236,18 +241,10 @@ impl App {
 
     /// The process glyph and the title, faded out before `right`: rolling over when an
     /// agent's title changes, or scrolled while `handle` is held.
-    #[allow(clippy::too_many_arguments)]
-    fn header_title_text(
-        &mut self,
-        ui: &Ui,
-        painter: &Painter,
-        header: Rect,
-        pane: &PaneView,
-        handle: &Response,
-        title_color: Color32,
-        right: f32,
-        font: f32,
-    ) {
+    fn header_title_text(&mut self, h: &HeaderCtx<'_>, handle: &Response, right: f32) {
+        let HeaderCtx { ui, painter, header, pane, m, title_color, .. } = *h;
+        let font = m.font;
+        let style = TitleStyle { color: title_color, right, font };
         let id = pane.id;
         // Borrowed from the pane, so read here, once the buttons are done changing things.
         let mut rolls = std::mem::take(&mut self.anim.title_rolls);
@@ -285,16 +282,16 @@ impl App {
         match (offset, roll) {
             (Some(offset), _) => {
                 ui.ctx().request_repaint();
-                header_title_scrolled(painter, header, text, title_color, right, font, offset);
+                header_title_scrolled(painter, header, text, style, offset);
             }
-            (None, Some(frame)) => header_title_rolling(painter, header, frame, title_color, right, font),
+            (None, Some(frame)) => header_title_rolling(painter, header, frame, style),
             (None, None) => header_title(painter, header, text, title_color, right, font),
         }
         // The connect handoff draws the same label on its card as it lands here: a copy it
         // keeps, made only while it plays.
         if self.anim.handoff.is_some() && self.frame.focused_card.as_ref().is_some_and(|f| pane.focused && f.rect == pane.target) {
             let (process, title) = (process.to_string(), title.into_owned());
-            self.capture_handoff_label(header, process, title, title_color, right, font);
+            self.capture_handoff_label(header, process, title, style);
         }
         self.anim.title_rolls = rolls;
         self.anim.title_scroll = scroll;
@@ -302,8 +299,9 @@ impl App {
 
     /// An Agents pane's counts after its title: a dot in each one's color, then its words in
     /// small grey text. Nothing when the card is narrow, there are none, or they don't all fit.
-    #[allow(clippy::too_many_arguments)]
-    fn header_counts(&self, painter: &Painter, header: Rect, pane: &PaneView, theme: &Theme, title_color: Color32, right: f32, font: f32, cy: f32) {
+    fn header_counts(&self, h: &HeaderCtx<'_>, right: f32) {
+        let HeaderCtx { painter, header, pane, theme, m, cy, title_color, .. } = *h;
+        let font = m.font;
         if pane.card.width() < COUNTS_MIN_W {
             return;
         }
@@ -326,7 +324,8 @@ impl App {
     }
 
     /// Keeps a copy of the header's label on the focused card, for the connect handoff.
-    fn capture_handoff_label(&mut self, header: Rect, process: String, title: String, color: Color32, right: f32, font: f32) {
+    fn capture_handoff_label(&mut self, header: Rect, process: String, title: String, style: TitleStyle) {
+        let TitleStyle { color, right, font } = style;
         let label = HeaderLabel { process, title, color, right_inset: header.right() - right, font };
         if let Some(f) = self.frame.focused_card.as_mut() {
             f.label = Some(label);
@@ -385,7 +384,8 @@ pub(in crate::app) fn header_title(painter: &Painter, header: Rect, title: &str,
 /// A pane header's title scrolled `offset` points to the left while the header is held (see
 /// `animation/title_scroll.rs`): cut off at the glyph, and still faded out before `right`
 /// until its end comes into view.
-fn header_title_scrolled(painter: &Painter, header: Rect, title: &str, color: Color32, right: f32, font: f32, offset: f32) {
+fn header_title_scrolled(painter: &Painter, header: Rect, title: &str, style: TitleStyle, offset: f32) {
+    let TitleStyle { color, right, font } = style;
     let left = title_left(header);
     if right <= left {
         return;
@@ -397,7 +397,8 @@ fn header_title_scrolled(painter: &Painter, header: Rect, title: &str, color: Co
 
 /// A pane header's title mid-roll (see [`RollFrame`]): the words that stay, then the new
 /// ones rising in and the old ones rising out after them, all faded out before `right`.
-fn header_title_rolling(painter: &Painter, header: Rect, frame: RollFrame<'_>, color: Color32, right: f32, font: f32) {
+fn header_title_rolling(painter: &Painter, header: Rect, frame: RollFrame<'_>, style: TitleStyle) {
+    let TitleStyle { color, right, font } = style;
     let glyph = header_glyph_rect(header);
     let left = glyph.right() + 8.0;
     let (font, y) = (paint::bold(font), glyph.center().y);
