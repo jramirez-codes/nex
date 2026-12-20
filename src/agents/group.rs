@@ -739,4 +739,80 @@ mod tests {
         assert!(!g[0].is_team());
         assert_eq!(g[1].members.len(), 1, "the loop is broken once, not dropped");
     }
+
+    /// A lone agent with two helpers: both a level in, on connectors off the card's lead (no
+    /// parent member), the first with more to come after it, the second ending the line.
+    #[test]
+    fn two_helpers_of_a_lone_agent_are_linked_and_only_the_second_is_last() {
+        let g = groups(&[agent(1, Status::Idle, None, 0), agent(2, Status::Idle, Some(1), 10), agent(3, Status::Idle, Some(1), 20)]);
+        assert_eq!(g.len(), 1);
+        let b = g[0].branches();
+        assert_eq!(b.len(), 2);
+        assert_eq!((b[0].level, b[0].linked, b[0].last, b[0].parent), (1, true, false, None));
+        assert_eq!((b[1].level, b[1].linked, b[1].last, b[1].parent), (1, true, true, None));
+    }
+
+    /// A pipeline an agent ran, with none above it, sits at the agent's level on no connector;
+    /// its stages hang off it a level deeper.
+    #[test]
+    fn a_pipeline_an_agent_ran_is_not_linked_and_its_stages_are_one_level_deeper() {
+        let g = groups(&[agent(1, Status::Idle, None, 0), pipe(2, Some(1), 10), stage(3, 2, 20), stage(4, 2, 30)]);
+        assert_eq!(g.len(), 1);
+        assert_eq!(panes_of_members(&g[0]), [2, 3, 4]);
+        let b = g[0].branches();
+        assert_eq!((b[0].level, b[0].linked, b[0].parent), (0, false, None), "the pipeline: at its agent's level, no connector");
+        assert_eq!((b[1].level, b[1].linked, b[1].last, b[1].parent), (1, true, false, Some(0)));
+        assert_eq!((b[2].level, b[2].linked, b[2].last, b[2].parent), (1, true, true, Some(0)));
+    }
+
+    /// A helper of a helper is a level further in and ends its own line; what hangs off it
+    /// doesn't change whether the outer helper is the last one: only a later sibling does.
+    #[test]
+    fn a_helpers_helper_is_a_level_deeper_and_leaves_the_outer_last_alone() {
+        // Helper 2 has a helper (3) of its own and a later sibling (4).
+        let g = groups(&[
+            agent(1, Status::Idle, None, 0),
+            agent(2, Status::Idle, Some(1), 10),
+            agent(3, Status::Idle, Some(2), 20),
+            agent(4, Status::Idle, Some(1), 30),
+        ]);
+        assert_eq!(panes_of_members(&g[0]), [2, 3, 4]);
+        let b = g[0].branches();
+        assert_eq!((b[1].level, b[1].linked, b[1].last, b[1].parent), (2, true, true, Some(0)));
+        assert!(!b[0].last, "helper 4 comes after helper 2");
+        assert!(b[2].last);
+        // Without the later sibling, helper 2 is last, however deep its own helper goes.
+        let g = groups(&[agent(1, Status::Idle, None, 0), agent(2, Status::Idle, Some(1), 10), agent(3, Status::Idle, Some(2), 20)]);
+        let b = g[0].branches();
+        assert_eq!((b[0].level, b[0].last), (1, true));
+        assert_eq!((b[1].level, b[1].last), (2, true));
+    }
+
+    fn panes_of_members(g: &Group) -> Vec<u64> {
+        g.members.iter().map(|m| num(m.agent.pane)).collect()
+    }
+
+    /// Sub-agents aren't stages, even ones started right under the pipeline; the numbered
+    /// agents of a step (`build`, `build-2`, `build-3`) are one step, even when one started
+    /// after the next step's stage; a group that isn't a pipeline has no steps.
+    #[test]
+    fn steps_leave_out_sub_agents_and_gather_numbered_stages() {
+        let agents = vec![
+            pipe(1, None, 0),
+            named(2, 1, "plan", None, 10),
+            named(3, 1, "build", None, 20),
+            named(4, 1, "merge", None, 30),
+            named(5, 1, "build-2", None, 40),
+            named(6, 1, "build-3", None, 50),
+            sub(7, Status::Working, 3, 25),
+            sub(8, Status::Working, 1, 35),
+        ];
+        let g = groups(&agents);
+        assert_eq!(g.len(), 1);
+        let steps: Vec<Vec<u64>> = g[0].steps().iter().map(|step| step.iter().map(|a| num(a.pane)).collect()).collect();
+        assert_eq!(steps, [vec![2], vec![3, 5, 6], vec![4]]);
+
+        let team = groups(&[agent(1, Status::Idle, None, 0), agent(2, Status::Idle, Some(1), 10)]);
+        assert!(team[0].is_team() && team[0].steps().is_empty());
+    }
 }

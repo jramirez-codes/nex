@@ -1,7 +1,7 @@
 //! Sections, rows, cards and connectors.
 
 use super::*;
-use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, branch_slots, layout, row_height};
+use crate::agents::view::layout::{CARD_GAP, Layout, Metrics, NARROW_W, branch_slots, layout, line_ys, row_height};
 use crate::agents::view::rows::{Badge, Row, RowKind, Rows, Section, TeamSpan};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -392,5 +392,99 @@ fn a_top_row_with_nothing_for_line_2_is_shorter() {
         assert!(m.agent_short_h < m.agent_h);
         assert_eq!(l.rows[0].avatar.center().y, l.rows[0].rect.center().y);
         assert_eq!(l.rows[1].rect.height(), m.agent_h, "its title runs on into line 2");
+    }
+}
+
+/// A body narrower than `NARROW_W` gets the phone's metrics (three levels, tighter), one as
+/// wide or wider the desktop's (five levels), however wide.
+#[test]
+fn the_metrics_are_narrow_below_the_threshold_and_wide_from_it() {
+    let below = Metrics::for_width(NARROW_W - 1.0);
+    assert!(below.narrow);
+    assert_eq!((below.cap, below.side), (Metrics::NARROW.cap, Metrics::NARROW.side));
+    for width in [NARROW_W, NARROW_W + 1.0, 2000.0] {
+        let m = Metrics::for_width(width);
+        assert!(!m.narrow, "{width}");
+        assert_eq!((m.cap, m.side), (Metrics::WIDE.cap, Metrics::WIDE.side));
+    }
+    assert_ne!(Metrics::NARROW.cap, Metrics::WIDE.cap);
+}
+
+/// A top agent row with no task is shorter than one with a task; `long` (a title running on
+/// into line 2) makes it as tall as one with a task, which `long` doesn't change; a pipeline
+/// is the same either way.
+#[test]
+fn a_top_agent_row_is_short_without_a_task_unless_its_title_is_long() {
+    let mut rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE], vec![TOP]])]);
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        let with = row_height(&rows.rows[1], &m, false);
+        assert_eq!(row_height(&rows.rows[1], &m, true), with, "a task already fills line 2");
+        assert_eq!(with, m.agent_h);
+        assert_eq!(row_height(&rows.rows[0], &m, true), row_height(&rows.rows[0], &m, false));
+    }
+    rows.rows[1].task = None;
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        let short = row_height(&rows.rows[1], &m, false);
+        assert!(short < m.agent_h);
+        assert_eq!(short, m.agent_short_h);
+        assert_eq!(row_height(&rows.rows[1], &m, true), m.agent_h, "long: as tall as with a task");
+    }
+}
+
+/// The lines of every kind of row, with and without a task, wide and narrow, go top to
+/// bottom inside the row, a pitch apart and centred on it.
+#[test]
+fn a_rows_lines_are_in_order_inside_the_row_and_centred() {
+    let mut rows = rows_of(vec![(Section::Pipelines, vec![vec![PIPE, member(1, 0, true), TOP]])]);
+    for tasked in [true, false] {
+        for r in &mut rows.rows {
+            r.task = tasked.then(|| "task".to_string());
+        }
+        for m in [Metrics::WIDE, Metrics::NARROW] {
+            for row in &rows.rows {
+                let h = row_height(row, &m, false);
+                let ys = line_ys(row.kind, &m, h);
+                assert!(!ys.is_empty());
+                assert!(ys.windows(2).all(|w| w[1] > w[0]), "{:?} {ys:?}", row.kind);
+                assert!(ys.iter().all(|&y| y > 0.0 && y < h), "{:?} {ys:?} in {h}", row.kind);
+                for w in ys.windows(2) {
+                    assert_eq!(w[1] - w[0], m.pitch);
+                }
+                assert_eq!(ys[0] + ys[ys.len() - 1], h, "centred on the row");
+            }
+        }
+    }
+    // A taller row has more lines than a short one.
+    let m = Metrics::WIDE;
+    assert!(line_ys(RowKind::Agent, &m, m.agent_h).len() > line_ys(RowKind::Agent, &m, m.agent_short_h).len());
+}
+
+/// Rows go top to bottom without overlapping, each section's header right above its first
+/// row and below the section before, and the content reaches below the last row.
+#[test]
+fn rows_stack_top_to_bottom_under_their_headers_and_the_content_clears_the_last() {
+    let rows = rows_of(vec![
+        (Section::Pipelines, vec![pipeline_specs()]),
+        (Section::Status(Status::Working), vec![vec![TOP, member(1, 0, true)], vec![TOP]]),
+        (Section::Status(Status::Idle), vec![vec![TOP]]),
+    ]);
+    for width in [WIDE_W, NARROW_PX] {
+        let l = layout(&rows, width, &open_all(&rows));
+        assert_eq!(l.rows.len(), rows.rows.len());
+        for pair in l.rows.windows(2) {
+            assert!(pair[1].rect.top() >= pair[0].rect.bottom(), "{pair:?}");
+        }
+        assert_eq!(l.headers.len(), 3);
+        let mut above = 0.0;
+        for (i, (section, header)) in l.headers.iter().enumerate() {
+            assert_eq!(*section, rows.sections[i].0);
+            let first_team = &rows.teams[rows.sections[i].1.start];
+            let first = l.rows.iter().find(|p| p.row == first_team.rows.start).unwrap();
+            assert_eq!(header.bottom(), first.rect.top(), "the header sits right above its first row");
+            assert!(header.top() >= above, "below the section before");
+            above = l.rows.iter().filter(|p| p.rect.top() < header.bottom()).map(|p| p.rect.bottom()).fold(0.0, f32::max);
+        }
+        let last = l.rows.last().unwrap().rect.bottom();
+        assert!(l.content_h >= last, "{} < {last}", l.content_h);
     }
 }
