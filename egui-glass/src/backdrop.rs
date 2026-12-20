@@ -103,7 +103,6 @@ fn same_shape(a: &Shape, b: &Shape) -> bool {
 }
 
 /// What was painted before one glass where it reads, as of one frame. Compare two with `==`.
-#[allow(dead_code)] // TEMP: until the renderer reads it (part B removes this).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Snapshot {
     epoch: u64,
@@ -167,7 +166,6 @@ fn has_glass(shape: &Shape) -> bool {
     }
 }
 
-#[allow(dead_code)] // TEMP: until the renderer reads it (part B removes this).
 impl Tracker {
     /// Called as each pass ends: a change of `ppp` or `tess` since the last call bumps the
     /// epoch (the same shapes then draw other pixels).

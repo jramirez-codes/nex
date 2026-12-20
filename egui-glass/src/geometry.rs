@@ -2,7 +2,7 @@
 //! framebuffer it reads, its squircle, merging nearby regions, and blur chain level sizes.
 //! No GL here, so all of it is unit-tested.
 
-use egui::Rect;
+use egui::{Rect, pos2, vec2};
 
 use crate::material::Material;
 
@@ -58,6 +58,12 @@ pub fn capture_region(rect: Rect, mat: &Material, ppp: f32, screen_size_px: [u32
     let (x0, x1) = (clip(x0, screen_w), clip(x1, screen_w));
     let (y0, y1) = (clip(y0, screen_h), clip(y1, screen_h));
     (x1 > x0 && y1 > y0).then(|| PxRect { x: x0, y: screen_h - y1, w: x1 - x0, h: y1 - y0 })
+}
+
+/// The points rect a framebuffer region covers (`ppp` pixels per point, `screen_h` pixels high):
+/// the inverse of [`capture_region`]'s scaling and y flip, before its rounding.
+pub fn region_points(region: PxRect, ppp: f32, screen_h: i32) -> Rect {
+    Rect::from_min_size(pos2(region.x as f32 / ppp, region.top(screen_h) as f32 / ppp), vec2(region.w as f32 / ppp, region.h as f32 / ppp))
 }
 
 /// The squircle of a glass `size_px` large with corners of `radius_px`, `smoothing` from 0
@@ -171,6 +177,31 @@ mod tests {
             assert_eq!(capture_region(Rect::from_min_size(pos2(bad, 0.0), Vec2::splat(10.0)), &mat, 2.0, SCREEN), None);
             assert_eq!(capture_region(r, &mat, bad, SCREEN), None);
         }
+    }
+
+    #[test]
+    fn region_points_inverts_capture_region() {
+        let mat = Material::REGULAR;
+        for (r, ppp) in [(rect(100.0, 100.0, 100.0, 50.0), 2.0), (rect(33.3, 7.7, 41.1, 20.9), 2.0), (rect(10.0, 0.5, 80.0, 30.0), 2.0)] {
+            let region = capture_region(r, &mat, ppp, SCREEN).unwrap();
+            let back = region_points(region, ppp, SCREEN[1] as i32);
+            let want = r.expand(mat.margin());
+            // Not clipped here, so the region covers the grown rect and at most a pixel more.
+            if region.x > 0 && region.y > 0 {
+                assert!(back.contains_rect(want), "{back:?} should contain {want:?}");
+                assert!(r.expand(mat.margin() + 1.0 + 1.0 / ppp).contains_rect(back), "{back:?} too large for {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn region_points_flips_y_near_the_top() {
+        // A rect at the top of the screen clips to row 0 from the top.
+        let region = capture_region(rect(100.0, 5.0, 100.0, 50.0), &Material::REGULAR, 2.0, SCREEN).unwrap();
+        assert_eq!(region.top(600), 0);
+        let back = region_points(region, 2.0, 600);
+        assert_eq!(back.min.y, 0.0);
+        assert_eq!(back.max.y, (5.0 + 50.0 + 40.0) as f32);
     }
 
     #[test]
