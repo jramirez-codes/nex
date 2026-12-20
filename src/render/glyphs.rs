@@ -134,7 +134,6 @@ impl<'a> GridMesh<'a> {
 
     /// A small mesh drawn for one frame only (the cursor's cell): it never takes or gives
     /// buffers to the cache's spares.
-    #[allow(dead_code)] // Used by the cursor overlay (part 2), which removes this line.
     pub fn scratch(cache: &'a mut GlyphCache, painter: &'a Painter, font_size: f32) -> Self {
         Self::build(cache, painter, font_size, 2)
     }
