@@ -219,6 +219,9 @@ pub struct FileExplorer {
     awaiting: Option<Instant>,
     /// What to select once the listing on its way arrives.
     after: Option<After>,
+    /// `after` was set while the read on its way was already running, so that read may not
+    /// show what it names: a re-read starts a new one. Cleared by every read started.
+    after_outdates_read: bool,
     /// The context to repaint when a background listing is in: the one this was last
     /// painted in (an explorer on an ssh host has it from the start).
     repaint: Arc<OnceLock<egui::Context>>,
@@ -314,6 +317,7 @@ impl FileExplorer {
             sync_budget: if cfg!(test) { Duration::from_secs(5) } else { SYNC_LISTING },
             awaiting: Some(Instant::now()),
             after: None,
+            after_outdates_read: false,
             repaint,
             watch: None,
             press: None,
@@ -442,11 +446,12 @@ impl FileExplorer {
     /// listing shown, its selection and scroll position stay until the new one is in. A read
     /// already on its way is let finish rather than started over: files changing all the time
     /// elsewhere would otherwise keep a big folder from ever being listed. What changed while
-    /// it ran is read once it lands (its generation was taken when it started). Unless
-    /// something waits to be selected (`after`): the read on its way may predate what is to be
-    /// selected, so it is started over and the `after` goes with the new one.
+    /// it ran is read once it lands (its generation was taken when it started). Unless what
+    /// waits to be selected (`after`) was set after that read began (an item made or renamed on
+    /// an ssh host): the read may not show it, so it is started over once. An `after` set before
+    /// the read (Up, Back, opening a folder) waits for it like everything else.
     pub(in crate::file_explorer) fn refresh_in_background(&mut self) {
-        if self.listing.running() && self.after.is_none() {
+        if self.listing.running() && !(self.after.is_some() && self.after_outdates_read) {
             return;
         }
         self.last_refresh = Instant::now();
@@ -466,6 +471,7 @@ impl FileExplorer {
     /// Read the folder on another thread; [`poll_listing`](Self::poll_listing) takes the
     /// answer. A listing already on its way is forgotten.
     fn start_listing(&mut self) {
+        self.after_outdates_read = false;
         #[cfg(test)]
         {
             self.reads_started += 1;
@@ -517,6 +523,7 @@ impl FileExplorer {
     /// What to do once the listing on its way (or the next one) arrives.
     pub(in crate::file_explorer) fn after_listing(&mut self, after: After) {
         self.after = Some(after);
+        self.after_outdates_read = self.listing.running();
     }
 
     /// Show `entries` (or why the folder couldn't be read), keeping the same entry selected

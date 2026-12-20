@@ -457,6 +457,33 @@ fn a_pending_selection_waits_for_a_fresh_read() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Up into a folder read slowly, with files changing elsewhere all the while: the read isn't
+/// started over by every change (the folder we came from waits for it), so it lands and the
+/// folder we came from is selected.
+#[test]
+fn navigating_under_a_stream_of_changes_still_lands() {
+    let dir = fixture("busy-up");
+    let mut b = FileExplorer::new(dir.join("beta"));
+    b.sync_budget = Duration::ZERO;
+    b.up();
+    assert!(b.listing.running());
+    let started = b.reads_started;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while b.entries.is_empty() {
+        assert!(Instant::now() < deadline, "the folder was never listed");
+        files_changed();
+        b.refresh_if_stale();
+        // Once it has landed, one more read of what changed meanwhile is right.
+        if b.entries.is_empty() {
+            assert_eq!(b.reads_started, started, "a change started the read over");
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(b.entries[b.selected].name, "beta");
+    assert!(b.reveal);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Opening a folder forgets the error of the one left: it doesn't show while a big folder is read.
 #[test]
 fn opening_a_folder_forgets_the_last_error() {
