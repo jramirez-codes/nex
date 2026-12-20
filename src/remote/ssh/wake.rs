@@ -1,5 +1,5 @@
 //! The runtime russh runs on, the connections that are up, and the check of each of them
-//! after the device wakes ([`woke`]).
+//! after the device wakes ([`woke`]). Dropping a connection queues its goodbye without waiting.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -155,16 +155,25 @@ impl Live {
     }
 }
 
+/// Poll `f` once, without waiting and without a runtime: whether it finished. Queuing the
+/// goodbye on a connection whose queue has room finishes at once.
+fn finished_now<F: std::future::Future>(f: F) -> bool {
+    let mut f = std::pin::pin!(f);
+    f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready()
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         // Nobody is listening at the other end of a dead one: saying goodbye would only wait.
-        // And blocking on the runtime from one of its own tasks (a wake check that held the
-        // last reference) would panic: the connection just closes without a goodbye then.
-        if self.dead.load(Ordering::Relaxed) || tokio::runtime::Handle::try_current().is_ok() {
+        if self.dead.load(Ordering::Relaxed) {
             return;
         }
-        let handle = &self.handle;
-        let _ = runtime().block_on(async { tokio::time::timeout(WAKE_PING, handle.disconnect(russh::Disconnect::ByApplication, "", "en")).await });
+        // The goodbye is queued for the session task on the ssh runtime, which sends it after
+        // this returns: nothing here waits, so the caller (often the UI thread) never blocks,
+        // and it is safe inside the runtime too.
+        if !finished_now(self.handle.disconnect(russh::Disconnect::ByApplication, "", "en")) {
+            eprintln!("nex: a connection too busy to take its goodbye; closing it without one");
+        }
     }
 }
 
@@ -191,5 +200,35 @@ mod tests {
         b.waiting();
         b.start_check();
         assert!(b.busy(), "still behind when the check began");
+    }
+
+    #[test]
+    fn a_goodbye_with_room_is_queued_and_still_delivered() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        assert!(finished_now(tx.send(7)));
+        drop(tx);
+        assert_eq!(rx.blocking_recv(), Some(7), "delivered though the sender is gone");
+    }
+
+    #[test]
+    fn a_goodbye_to_a_full_queue_does_not_wait() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(1).unwrap();
+        let start = Instant::now();
+        assert!(!finished_now(tx.send(2)));
+        assert!(start.elapsed() < Duration::from_millis(50), "polled once, no waiting");
+    }
+
+    #[test]
+    fn a_goodbye_to_a_closed_connection_has_nothing_to_wait_for() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<u8>(1);
+        drop(rx);
+        assert!(finished_now(tx.send(1)));
+    }
+
+    #[test]
+    fn a_goodbye_inside_the_runtime_is_fine() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        assert!(runtime().block_on(async { finished_now(tx.send(1)) }));
     }
 }

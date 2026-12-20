@@ -1,22 +1,37 @@
 //! The pane store: every pane's state in one map ([`Panes`], `App::panes`), as the kind it
 //! is ([`Pane`]), with what panes asked for while painting ([`PaneRequest`]), the one way a
 //! pane comes in ([`App::insert_pane`]) and goes ([`App::forget_pane`]), and typed lookups
-//! for code that wants one kind. Code that treats kinds differently matches on [`Pane`] (or
-//! [`App::pane_kind`]), so a new kind is a compile error everywhere it needs handling.
+//! for code that wants one kind. What differs by kind is a method on [`Pane`] here (its
+//! label, folder, location, zoom, Escape, refresh) or on [`PaneKind`] (`crate::pane`), each
+//! an exhaustive match, so a new kind is a compile error in these two files rather than
+//! across the app. Painting (`draw.rs`) and restoring a session still match on kinds
+//! themselves; key handling (`input/keyboard.rs`), the poll's refresh (`app/mod.rs`) and the
+//! session file's kind names (`session/`) have methods here waiting for them.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::PathBuf;
+
+use egui::{Key, Modifiers, Pos2};
 
 use crate::agents::{self, AgentsPane};
 use crate::file_explorer::{self, FileExplorer};
 use crate::git_diff::{self, GitDiff};
 use crate::pane::{PaneId, PaneKind};
 use crate::terminal::Terminal;
+use crate::ui::icons;
 
 use crate::app::App;
+use crate::app::workspace::Location;
 
 /// Every pane, by id. The lookups borrow only the store, not all of `App`.
 #[derive(Default)]
-pub(in crate::app) struct Panes(HashMap<PaneId, Pane>);
+pub(in crate::app) struct Panes {
+    by_id: HashMap<PaneId, Pane>,
+    /// What Changes panes last followed (`App::follow_focus`): a hash of the tabs' focus and
+    /// the focused panes' places, so a frame where none of it moved skips the work.
+    pub(in crate::app) followed: Option<u64>,
+}
 
 /// A pane, as the kind it is. Terminals, file explorers, Changes and Agents panes share the
 /// pane id space and the split tree.
@@ -38,7 +53,120 @@ pub(in crate::app) enum PaneRequest {
     Agents(agents::Request),
 }
 
+/// How a pane zooms (pinch, Ctrl+wheel, Ctrl+= and Ctrl+-).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Zoom {
+    /// It scales its own view ([`Pane::zoom_by`], [`Pane::reset_zoom`]): the file explorer.
+    Own,
+    /// Its font size (`App::pane_font`). A pinch sets any size when `smooth` (Changes: it is
+    /// laid out every frame anyway), else whole points (terminals: each size re-lays the grid).
+    Font { smooth: bool },
+    /// Not at all (Agents).
+    Fixed,
+}
+
 impl Pane {
+    /// `(title, process)` for the pane's tab and header, read every frame: a terminal's are
+    /// borrowed from it (see [`Terminal::title`]).
+    pub(in crate::app) fn label(&self) -> (Cow<'_, str>, &str) {
+        match self {
+            Pane::Terminal(t) => (Cow::Borrowed(t.title()), &t.process),
+            Pane::Explorer(b) => (Cow::Owned(b.title()), icons::EXPLORER_PROCESS),
+            Pane::Diff(d) => (Cow::Owned(d.title()), icons::DIFF_PROCESS),
+            Pane::Agents(a) => (Cow::Owned(a.title()), icons::AGENTS_PROCESS),
+        }
+    }
+
+    /// The folder the pane works in on this machine: the shell's cwd, or the folder a Files
+    /// or Changes pane shows (`None` for one on an ssh host, and for Agents).
+    pub(in crate::app) fn cwd(&self) -> Option<PathBuf> {
+        match self {
+            Pane::Terminal(t) => t.cwd.clone(),
+            Pane::Explorer(b) => Some(b).filter(|b| b.transport().is_none()).map(|b| b.dir.clone()),
+            Pane::Diff(d) => Some(d).filter(|d| d.transport().is_none()).map(|d| d.dir.clone()),
+            Pane::Agents(_) => None,
+        }
+    }
+
+    /// Where the pane works as it says itself: a Files or Changes pane's folder on its
+    /// machine, a terminal's local cwd. A terminal in an `ssh` session is somewhere else,
+    /// which only the app can tell (`App::pane_location`).
+    pub(in crate::app) fn location(&self) -> Option<Location> {
+        match self {
+            Pane::Terminal(t) => t.cwd.clone().map(Location::local),
+            Pane::Explorer(b) => Some(b.location()),
+            Pane::Diff(d) => Some(d.location()),
+            Pane::Agents(_) => None,
+        }
+    }
+
+    /// Whether Escape (or the system Back key) closes something open in the pane (a menu,
+    /// a filter, a rename) rather than going back a tab.
+    pub(in crate::app) fn escape_closes(&self) -> bool {
+        match self {
+            Pane::Explorer(b) => b.escape_closes(),
+            Pane::Diff(d) => d.escape_closes(),
+            Pane::Terminal(_) | Pane::Agents(_) => false,
+        }
+    }
+
+    /// How the pane zooms.
+    pub(in crate::app) fn zoom(&self) -> Zoom {
+        match self {
+            Pane::Explorer(_) => Zoom::Own,
+            Pane::Diff(_) => Zoom::Font { smooth: true },
+            Pane::Terminal(_) => Zoom::Font { smooth: false },
+            Pane::Agents(_) => Zoom::Fixed,
+        }
+    }
+
+    /// Scale a pane that zooms itself ([`Zoom::Own`]) by `factor`, about `at`; others ignore it.
+    pub(in crate::app) fn zoom_by(&mut self, factor: f32, at: Option<Pos2>) {
+        match self {
+            Pane::Explorer(b) => b.zoom_by(factor, at),
+            Pane::Terminal(_) | Pane::Diff(_) | Pane::Agents(_) => {}
+        }
+    }
+
+    /// Back to the default scale, for a pane that zooms itself ([`Zoom::Own`]).
+    pub(in crate::app) fn reset_zoom(&mut self) {
+        match self {
+            Pane::Explorer(b) => b.reset_zoom(),
+            Pane::Terminal(_) | Pane::Diff(_) | Pane::Agents(_) => {}
+        }
+    }
+
+    /// Re-read a listing pane (Files, Changes) if it's due; `false` for a pane that lists
+    /// nothing. Called every poll while the pane is on screen.
+    #[cfg_attr(not(test), allow(dead_code, reason = "for app/mod.rs, see Follow-ups in wave 4 run D"))]
+    pub(in crate::app) fn refresh_if_stale(&mut self) -> bool {
+        match self {
+            Pane::Explorer(b) => b.refresh_if_stale(),
+            Pane::Diff(d) => d.refresh_if_stale(),
+            Pane::Terminal(_) | Pane::Agents(_) => return false,
+        }
+        true
+    }
+
+    /// A key for a pane that handles keys itself (Files, Changes, Agents); `false` for a
+    /// terminal, whose keys the app encodes for the shell (or the search field).
+    #[cfg_attr(not(test), allow(dead_code, reason = "for input/keyboard.rs, see Follow-ups in wave 4 run D"))]
+    pub(in crate::app) fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        match self {
+            Pane::Explorer(b) => {
+                b.key(key, modifiers);
+            }
+            Pane::Diff(d) => {
+                d.key(key, modifiers);
+            }
+            Pane::Agents(a) => {
+                a.key(key, modifiers);
+            }
+            Pane::Terminal(_) => return false,
+        }
+        true
+    }
+
     pub(in crate::app) fn kind(&self) -> PaneKind {
         match self {
             Pane::Terminal(_) => PaneKind::Terminal,
@@ -84,12 +212,12 @@ impl Pane {
 impl Panes {
     /// Pane `id`, or `None` if it's gone.
     pub(in crate::app) fn get(&self, id: PaneId) -> Option<&Pane> {
-        self.0.get(&id)
+        self.by_id.get(&id)
     }
 
     /// [`get`](Self::get), to change it.
     pub(in crate::app) fn get_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        self.0.get_mut(&id)
+        self.by_id.get_mut(&id)
     }
 
     /// What pane `id` shows, or `None` if it's gone.
@@ -99,7 +227,7 @@ impl Panes {
 
     /// The ids of every pane of `kind`.
     pub(in crate::app) fn ids(&self, kind: PaneKind) -> impl Iterator<Item = PaneId> + '_ {
-        self.0.iter().filter(move |(_, p)| p.kind() == kind).map(|(&id, _)| id)
+        self.by_id.iter().filter(move |(_, p)| p.kind() == kind).map(|(&id, _)| id)
     }
 
     /// Whether any pane is of `kind`.
@@ -123,11 +251,11 @@ impl Panes {
 
     /// Every terminal pane, with its id.
     pub(in crate::app) fn terminals(&self) -> impl Iterator<Item = (PaneId, &Terminal)> {
-        self.0.iter().filter_map(|(&id, p)| Some((id, p.terminal()?)))
+        self.by_id.iter().filter_map(|(&id, p)| Some((id, p.terminal()?)))
     }
 
     pub(in crate::app) fn terminals_mut(&mut self) -> impl Iterator<Item = (PaneId, &mut Terminal)> {
-        self.0.iter_mut().filter_map(|(&id, p)| Some((id, p.terminal_mut()?)))
+        self.by_id.iter_mut().filter_map(|(&id, p)| Some((id, p.terminal_mut()?)))
     }
 
     /// File-explorer pane `id`, if it is one.
@@ -141,7 +269,12 @@ impl Panes {
 
     /// Every file-explorer pane.
     pub(in crate::app) fn explorers(&self) -> impl Iterator<Item = &FileExplorer> {
-        self.0.values().filter_map(Pane::explorer)
+        self.by_id.values().filter_map(Pane::explorer)
+    }
+
+    /// Every Changes pane, with its id.
+    pub(in crate::app) fn diffs(&self) -> impl Iterator<Item = (PaneId, &GitDiff)> {
+        self.by_id.iter().filter_map(|(&id, p)| Some((id, p.diff()?)))
     }
 
     /// Changes pane `id`, if it is one.
@@ -174,7 +307,7 @@ impl App {
     /// Keep `pane` as pane `id` (from [`alloc_pane_id`](Self::alloc_pane_id)), at its own
     /// zoom level `font_size` (`None`: the config's). Every pane comes in here.
     pub(in crate::app) fn insert_pane(&mut self, id: PaneId, pane: Pane, font_size: Option<f32>) {
-        self.panes.0.insert(id, pane);
+        self.panes.by_id.insert(id, pane);
         if let Some(fs) = font_size {
             self.pane_fonts.insert(id, fs);
         }
@@ -189,7 +322,7 @@ impl App {
 
     /// Drop everything kept for pane `id` (its state and its zoom level).
     pub(in crate::app) fn forget_pane(&mut self, id: PaneId) {
-        self.panes.0.remove(&id);
+        self.panes.by_id.remove(&id);
         self.pane_fonts.remove(&id);
     }
 
@@ -206,8 +339,8 @@ mod tests {
     #[test]
     fn typed_lookups_find_only_their_kind() {
         let mut panes = Panes::default();
-        panes.0.insert(1, Pane::Agents(AgentsPane::new()));
-        panes.0.insert(2, Pane::Explorer(FileExplorer::new(std::env::temp_dir())));
+        panes.by_id.insert(1, Pane::Agents(AgentsPane::new()));
+        panes.by_id.insert(2, Pane::Explorer(FileExplorer::new(std::env::temp_dir())));
         assert_eq!(panes.kind(1), Some(PaneKind::Agents));
         assert!(panes.agents(1).is_some() && panes.explorer(1).is_none() && !panes.is_terminal(1));
         assert!(panes.explorer_mut(2).is_some() && panes.diff(2).is_none() && panes.agents_mut(2).is_none());
@@ -216,5 +349,24 @@ mod tests {
         assert_eq!(panes.explorers().count(), 1);
         assert_eq!(panes.terminals().count(), 0);
         assert_eq!(panes.kind(3), None);
+    }
+
+    #[test]
+    fn methods_answer_per_kind() {
+        let dir = std::env::temp_dir();
+        let mut files = Pane::Explorer(FileExplorer::new(dir.clone()));
+        let mut agents = Pane::Agents(AgentsPane::new());
+        assert_eq!(files.cwd(), Some(dir.clone()));
+        assert_eq!(files.location().map(|l| l.dir), Some(dir));
+        assert_eq!(files.label().1, icons::EXPLORER_PROCESS);
+        assert_eq!(agents.label().1, icons::AGENTS_PROCESS);
+        assert_eq!((agents.cwd(), agents.location().is_none()), (None, true));
+        assert_eq!((files.zoom(), agents.zoom()), (Zoom::Own, Zoom::Fixed));
+        assert!(!files.escape_closes() && !agents.escape_closes());
+        assert!(files.refresh_if_stale() && !agents.refresh_if_stale());
+        assert!(agents.key(Key::J, Modifiers::NONE) && files.key(Key::Escape, Modifiers::NONE));
+        // Zooming a pane that doesn't zoom itself is a no-op, not a panic.
+        agents.zoom_by(2.0, None);
+        agents.reset_zoom();
     }
 }

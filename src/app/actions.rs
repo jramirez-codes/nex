@@ -11,7 +11,7 @@ use crate::terminal::search::Search;
 use crate::app::App;
 use crate::app::input::zoom::EXPLORER_ZOOM_STEP;
 use crate::app::ssh::follow::Place;
-use crate::app::workspace::panes::Pane;
+use crate::app::workspace::panes::{Pane, Zoom};
 use crate::app::workspace::tab_set::Shown;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,14 +275,18 @@ impl App {
     /// zooms its whole listing instead.
     fn change_font(&mut self, ctx: &egui::Context, action: Action) {
         let Some(id) = self.focused_pane() else { return };
-        match self.panes.get_mut(id) {
-            Some(Pane::Explorer(explorer)) => match action {
-                Action::FontBigger => explorer.zoom_by(EXPLORER_ZOOM_STEP, None),
-                Action::FontSmaller => explorer.zoom_by(1.0 / EXPLORER_ZOOM_STEP, None),
-                _ => explorer.reset_zoom(),
-            },
-            Some(Pane::Agents(_)) => {}
-            Some(Pane::Terminal(_) | Pane::Diff(_)) | None => {
+        let pane = self.panes.get_mut(id);
+        match pane.as_deref().map_or(Zoom::Font { smooth: false }, Pane::zoom) {
+            Zoom::Own => {
+                let Some(pane) = pane else { return };
+                match action {
+                    Action::FontBigger => pane.zoom_by(EXPLORER_ZOOM_STEP, None),
+                    Action::FontSmaller => pane.zoom_by(1.0 / EXPLORER_ZOOM_STEP, None),
+                    _ => pane.reset_zoom(),
+                }
+            }
+            Zoom::Fixed => {}
+            Zoom::Font { .. } => {
                 let size = self.pane_font(id);
                 let size = match action {
                     Action::FontBigger => Some(size + 1.0),

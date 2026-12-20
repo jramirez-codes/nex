@@ -1,6 +1,6 @@
 //! Running a pipeline: starting each group of stages, taking their reports, and for an
 //! `each` stage, feeding its queue (`each.rs`) until Enter ends the run; its messages
-//! arrive through one waiting `recv`.
+//! arrive through one waiting `recv`, in batches.
 //!
 //! The run keeps its terminal's title saying how it stands and what happened last
 //! ([`Title`]): the daemon reports a session's title, and nex's Agents pane shows it on the
@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -353,7 +353,8 @@ fn message_body(more: &Option<String>, body: String) -> String {
 const INBOX_WAIT: Duration = Duration::from_secs(30);
 
 /// The run's messages as they come, taken by a thread that waits in the daemon (`recv`), so
-/// the loop doesn't ask every second. When the run stops listening (the inbox is dropped,
+/// the loop doesn't ask every second. Each `recv` takes everything waiting, so a burst of
+/// reports is one round trip. When the run stops listening (the inbox is dropped,
 /// on Enter or an error) nothing it took is lost: what's still queued, and whatever the
 /// thread's last `recv` takes after that, goes back to the run's mailbox (see [`repost`]).
 struct Inbox {
@@ -371,17 +372,10 @@ impl Inbox {
         let (who, stop) = (me.clone(), stopped.clone());
         std::thread::spawn(move || {
             loop {
-                let r = client::recv(who.clone(), None, None, None, INBOX_WAIT);
+                let r = client::recv_all(who.clone(), None, None, None, INBOX_WAIT);
                 let stopped = stop.locked();
                 match r {
-                    Ok(Some(m)) => {
-                        if *stopped {
-                            repost(who.as_deref(), m);
-                        } else {
-                            let _ = tx.send(Ok(m));
-                        }
-                    }
-                    Ok(None) => {}
+                    Ok(batch) => hand_over(batch, *stopped, &tx, |m| repost(who.as_deref(), m)),
                     Err(e) => {
                         if !*stopped {
                             let _ = tx.send(Err(e));
@@ -404,6 +398,22 @@ impl Inbox {
             Ok(Err(e)) => Err(e),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("lost the daemon")),
+        }
+    }
+}
+
+/// Give a batch the inbox took to the run, in order: when the run `stopped` listening, or
+/// once its receiver is gone, each message that's left goes to `repost` instead.
+fn hand_over(batch: Vec<Message>, stopped: bool, tx: &Sender<io::Result<Message>>, mut repost: impl FnMut(Message)) {
+    let mut gone = stopped;
+    for m in batch {
+        if gone {
+            repost(m);
+        } else if let Err(e) = tx.send(Ok(m)) {
+            gone = true;
+            if let Ok(m) = e.0 {
+                repost(m);
+            }
         }
     }
 }
@@ -492,6 +502,37 @@ mod tests {
     fn message(kind: &str, verdict: &str) -> Message {
         let line = format!(r#"{{"id":"m1","from":"a","from_name":"a","to":"b","to_name":"b","kind":"{kind}","body":"x"{verdict},"sent":0}}"#);
         serde_json::from_str::<Message>(&line).unwrap()
+    }
+
+    #[test]
+    fn a_batch_is_handed_over_in_order() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let batch = vec![message("note", ""), message("done", r#","verdict":"approved""#)];
+        let mut reposted = vec![];
+        hand_over(batch, false, &tx, |m| reposted.push(m));
+        assert!(reposted.is_empty());
+        let kinds: Vec<_> = rx.try_iter().map(|m| m.unwrap().kind).collect();
+        assert_eq!(kinds, [MessageKind::Note, MessageKind::Done]);
+    }
+
+    #[test]
+    fn a_batch_taken_after_the_run_stopped_is_all_reposted() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let batch = vec![message("note", ""), message("done", r#","verdict":"approved""#)];
+        let mut reposted = vec![];
+        hand_over(batch, true, &tx, |m| reposted.push(m.kind));
+        assert_eq!(reposted, [MessageKind::Note, MessageKind::Done]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_batch_for_a_dropped_receiver_is_reposted() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let batch = vec![message("note", ""), message("done", r#","verdict":"approved""#)];
+        let mut reposted = vec![];
+        hand_over(batch, false, &tx, |m| reposted.push(m.kind));
+        assert_eq!(reposted, [MessageKind::Note, MessageKind::Done]);
     }
 
     #[test]
