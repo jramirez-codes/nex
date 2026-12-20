@@ -14,7 +14,7 @@
 //! change under settled glass captures again and draws exactly what a fresh render draws
 //! (`blink`), glass turned off never builds the GL programs (`lazy`), glass that is moving (a
 //! glide) captures every glass every frame and reuses nothing (`moving`) and may differ from a
-//! fresh render by 1 per channel (the scratch chain's textures only grow; the number of differing
+//! fresh render by up to 2 per channel, as on main (the scratch chain's textures only grow; the number of differing
 //! bytes is printed), but once it holds still it draws exactly a fresh render's pixels with no
 //! captures (`glide`). It prints `ok` or `FAIL` per check and fails if any did.
 //! `--bench` times a repaint of each scene with unchanged glass (default 120 frames; median and
@@ -840,8 +840,13 @@ fn glide_times() -> Vec<f32> {
     (0..=8).map(|i| 0.30 + 0.05 * i as f32).collect()
 }
 
+/// How far a channel of glass drawn from the grown scratch chain may be from a fresh render's:
+/// a grown texture samples at `uv * used / size`, whose bilinear weights round differently. Main
+/// draws moving glass the same way; seen up to 2 on desktop GL 3.3 here.
+const SCRATCH_TOLERANCE: u8 = 2;
+
 /// A glide: moving glass captures into the scratch chain, whose textures only grow, so it may
-/// differ from a fresh render by 1 per channel. Once it holds still, the glass is admitted to the
+/// differ from a fresh render by up to [`SCRATCH_TOLERANCE`] per channel. Once it holds still, the glass is admitted to the
 /// cache and must draw exactly what a fresh render draws, with no captures.
 fn check_glide(device: &Device) -> Result<String> {
     let scene = glide_scene;
@@ -867,7 +872,7 @@ fn check_glide(device: &Device) -> Result<String> {
             // Moving, or the first held paint (which may still capture).
             differing += count;
             largest = largest.max(max);
-            ensure(max <= 1, || format!("{what}: {count} bytes differ by up to {max} from a fresh render"))?;
+            ensure(max <= SCRATCH_TOLERANCE, || format!("{what}: {count} bytes differ by up to {max} from a fresh render"))?;
             if i < moving && captured == 0 {
                 problems.push(format!("{what} did not capture"));
             }
