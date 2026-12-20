@@ -455,13 +455,15 @@ impl App {
         if let Some(cell) = built {
             self.frame.cursors.insert(id, cell);
         }
-        // The cached shapes leave the cursor's cell out, and end with a copy of it as built.
-        // Each frame draws its own instead.
+        // The cached shapes leave the cursor's cell out, and hold a copy of it as built (see
+        // `render::cursor`). Each frame draws its own instead: its background under the
+        // pane's shapes, the rest over them.
         let cell = self.frame.cursors.get(&id).and_then(Option::as_ref);
-        let body = &shapes[..shapes.len() - cell.map_or(0, |c| c.tail).min(shapes.len())];
-        let mut cursor = cell
+        let body = cell.map_or(shapes, |c| c.body(shapes));
+        let mut under = cell
             .map(|c| render::cursor::cursor_shapes(painter, &mut self.frame.glyphs, term_rect, m, c, CursorState { focused, visible }, bg_alpha))
             .unwrap_or_default();
+        let mut over = if under.is_empty() { Vec::new() } else { under.split_off(1) };
         // Mid-animation the content rides along with the card's corner, clipped to the card;
         // while zooming it scales with the card too.
         let clip = painter.with_clip_rect(pane.card.shrink(1.0));
@@ -476,18 +478,20 @@ impl App {
             None
         };
         if let Some(t) = transform {
+            // New shapes, so nothing shared to copy.
+            for s in under.iter_mut().chain(&mut over) {
+                s.transform(t);
+            }
+            clip.extend(under);
             let moved = &mut self.frame.moved_shapes;
             self.frame.moved.entry(id).or_default().transform(body, t, moved);
             clip.extend(moved.drain(..));
-            // New shapes, so nothing shared to copy.
-            for s in &mut cursor {
-                s.transform(t);
-            }
         } else {
             self.frame.moved.remove(&id);
+            clip.extend(under);
             clip.extend(body.iter().cloned());
         }
-        clip.extend(cursor);
+        clip.extend(over);
         if let Some(s) = search {
             search_bar(painter, pane.card, content_top, s, theme, !caret_blinks || blink_on);
         }
@@ -663,6 +667,7 @@ fn search_bar(painter: &Painter, card: Rect, top: f32, s: &Search, theme: &Theme
 mod tests {
     use std::time::Instant;
 
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
     use egui::ViewportId;
 
     use super::*;
@@ -820,19 +825,71 @@ mod tests {
         assert!(compared, "the terminal kept changing");
     }
 
+    /// While cards glide, each pane's moved meshes are written into the buffers of two
+    /// frames before: with the default tab animation the tab switch keeps a copy of every
+    /// frame's shapes until the next one, so last frame's buffers are still held.
     #[test]
     fn moving_panes_draw_from_kept_buffers() {
         let (mut s, _) = settled();
+        assert_ne!(s.app.cfg.tab_animation, crate::config::TabAnimation::None, "the default lets a tab switch start");
         assert!(s.app.frame.moved.is_empty(), "nothing moves in a settled window");
         s.app.pending.push(Action::Split(Axis::Horizontal));
-        let mut moving = false;
-        for i in 1..=10 {
+        // Each moving pane's buffers, frame by frame.
+        let mut seen: Vec<HashMap<PaneId, Vec<*const egui::epaint::Vertex>>> = Vec::new();
+        for i in 1..=12 {
+            // Text in every pane, so their meshes have vertices to move.
+            for id in s.terminals() {
+                let t = s.app.panes.terminal_mut(id).unwrap();
+                let mut parser: Processor<StdSyncHandler> = Processor::new();
+                parser.advance(&mut *t.term.lock(), b"\x1b[Hsome text\r\nmore text");
+                t.generation += 1;
+            }
             frame(&mut s, 2.0 + f64::from(i) * 0.016, true);
-            moving |= !s.app.frame.moved.is_empty();
+            seen.push(s.app.frame.moved.iter().map(|(id, m)| (*id, m.buffers())).collect());
         }
-        assert!(moving, "the cards glide, so their shapes are drawn moved");
+        // Once both sets exist, a pane's buffers stay the same allocations frame after frame.
+        let mut compared = 0;
+        for w in seen.windows(2) {
+            for (id, before) in &w[0] {
+                if let Some(after) = w[1].get(id)
+                    && before.len() == after.len()
+                    && !before.is_empty()
+                {
+                    assert_eq!(before, after, "pane {id:?} allocated new buffers");
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 0, "no pane moved for long enough to reuse its buffers: {seen:?}");
         frame(&mut s, 4.5, true);
         frame(&mut s, 4.6, true);
         assert!(s.app.frame.moved.is_empty(), "the animation is over");
+    }
+
+    /// The cursor's background is painted before the pane's glyphs (a neighbour's glyph that
+    /// spills into the cell stays visible over the block), its inverted glyph after them.
+    #[test]
+    fn the_block_cursor_goes_under_the_panes_glyphs() {
+        let (mut s, id) = settled();
+        let cfg = Config::default();
+        let cursor = cfg.cursor_color.gamma_multiply(cfg.background_opacity.max(0.85));
+        let step = BLINK_INTERVAL.as_secs_f64();
+        for k in 0..20 {
+            let on = 2.5 + f64::from(k) * 2.0 * step;
+            let shown = output(&mut s, on, true);
+            let t = s.app.panes.terminal(id).unwrap();
+            let cached = t.shapes();
+            let Some(cell) = s.app.frame.cursors.get(&id).cloned().flatten() else { continue };
+            // The body's glyph mesh: the second shape of the body.
+            let egui::Shape::Mesh(glyphs) = &cell.body(&cached)[1] else { panic!("no glyph mesh") };
+            let at = |f: &dyn Fn(&egui::Shape) -> bool| shown.iter().position(|c| f(&c.shape));
+            let glyphs_at = at(&|sh| matches!(sh, egui::Shape::Mesh(m) if std::sync::Arc::ptr_eq(m, glyphs)));
+            let cursor_at = at(&|sh| matches!(sh, egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == cursor)));
+            if let (Some(g), Some(c)) = (glyphs_at, cursor_at) {
+                assert!(c < g, "the cursor's background is painted over the pane's glyphs");
+                return;
+            }
+        }
+        panic!("never saw the block cursor and the pane's glyphs in one frame");
     }
 }

@@ -3,8 +3,13 @@
 //! The cached meshes are shared (`Arc<Mesh>`), so moving them in place with
 //! [`Shape::transform`] makes egui deep-copy each one into a new allocation every frame.
 //! A layer transform (`Context::set_transform_layer`) does the same when the frame ends.
-//! [`Moved`] instead writes the moved vertices into buffers it keeps from the frame before,
-//! once egui has let go of them: one pass over the vertices, and no allocation.
+//! [`Moved`] instead writes the moved vertices into buffers it keeps between frames: one
+//! pass over the vertices, and no allocation.
+//!
+//! It keeps two sets and alternates between them. Last frame's set is still held for a
+//! frame after egui draws it: `TabSwitch` keeps a copy of what the panes painted as the old
+//! sheet of a possible tab switch, until it takes the next frame's. The set from two frames
+//! ago has been let go of by everyone, so that is the one written into.
 
 use std::sync::Arc;
 
@@ -12,17 +17,23 @@ use egui::emath::TSTransform;
 use egui::epaint::Vertex;
 use egui::{Mesh, Shape};
 
-/// The buffers one moving pane's meshes are copied into, kept between frames.
+/// The buffers one moving pane's meshes are copied into, kept between frames: two sets,
+/// used on alternate frames.
 #[derive(Default)]
 pub struct Moved {
-    meshes: Vec<Arc<Mesh>>,
+    sets: [Vec<Arc<Mesh>>; 2],
+    /// The set the next call writes into.
+    next_set: usize,
 }
 
 impl Moved {
-    /// `shapes` moved by `t`, appended to `out` in order. Meshes are written into the kept
-    /// buffers (a new one only where egui still holds last frame's, or there are more meshes
-    /// than before); other shapes are cloned and transformed.
+    /// `shapes` moved by `t`, appended to `out` in order. Call once per frame. Meshes are
+    /// written into the set of buffers used two calls ago (a new buffer only where someone
+    /// still holds that one, or there are more meshes than then); other shapes are cloned
+    /// and transformed.
     pub fn transform(&mut self, shapes: &[Shape], t: TSTransform, out: &mut Vec<Shape>) {
+        let meshes = &mut self.sets[self.next_set];
+        self.next_set ^= 1;
         let mut next = 0;
         for shape in shapes {
             let Shape::Mesh(src) = shape else {
@@ -31,10 +42,10 @@ impl Moved {
                 out.push(s);
                 continue;
             };
-            if next == self.meshes.len() {
-                self.meshes.push(Arc::new(Mesh::default()));
+            if next == meshes.len() {
+                meshes.push(Arc::new(Mesh::default()));
             }
-            let slot = &mut self.meshes[next];
+            let slot = &mut meshes[next];
             next += 1;
             if Arc::get_mut(slot).is_none() {
                 *slot = Arc::new(Mesh::default());
@@ -47,7 +58,13 @@ impl Moved {
             dst.vertices.extend(src.vertices.iter().map(|v| Vertex { pos: t * v.pos, ..*v }));
             out.push(Shape::Mesh(slot.clone()));
         }
-        self.meshes.truncate(next);
+        meshes.truncate(next);
+    }
+
+    /// The allocated vertex buffers of both sets, for tests that check they are reused.
+    #[cfg(test)]
+    pub(crate) fn buffers(&self) -> Vec<*const Vertex> {
+        self.sets.iter().flatten().filter(|m| m.vertices.capacity() > 0).map(|m| m.vertices.as_ptr()).collect()
     }
 }
 
@@ -81,30 +98,53 @@ mod tests {
         assert_eq!(out, expected);
     }
 
-    /// Once egui has dropped last frame's shapes, the next frame writes into the same
-    /// buffers; while it still holds them, a new buffer is made and the shared one is untouched.
+    /// Each call writes into the buffers of the call before last. Last call's are still
+    /// held (by egui, then by the tab switch's copy of the frame), and stay untouched.
     #[test]
-    fn reuses_the_buffers_egui_let_go_of() {
+    fn reuses_the_buffers_of_two_frames_ago() {
         let shapes = vec![mesh(), mesh()];
         let mut moved = Moved::default();
         let ptrs =
             |out: &[Shape]| out.iter().map(|s| if let Shape::Mesh(m) = s { m.vertices.as_ptr() } else { std::ptr::null() }).collect::<Vec<_>>();
+        let moved_by = |v: Vec2| {
+            let mut out = Vec::new();
+            Moved::default().transform(&shapes, TSTransform::from_translation(v), &mut out);
+            out
+        };
 
-        let mut out = Vec::new();
-        moved.transform(&shapes, TSTransform::from_translation(Vec2::X), &mut out);
-        let first = ptrs(&out);
-        out.clear(); // egui is done with the frame
-        moved.transform(&shapes, TSTransform::from_translation(Vec2::Y), &mut out);
-        assert_eq!(ptrs(&out), first, "a buffer was allocated again");
+        // Frame by frame, each frame's shapes held until the end of the next one.
+        let mut held: Option<Vec<Shape>> = None;
+        let mut seen = Vec::new();
+        for i in 0..6 {
+            let v = Vec2::new(i as f32, 0.0);
+            let mut out = Vec::new();
+            moved.transform(&shapes, TSTransform::from_translation(v), &mut out);
+            assert_eq!(out, moved_by(v));
+            if let Some(last) = &held {
+                assert_eq!(*last, moved_by(Vec2::new(i as f32 - 1.0, 0.0)), "last frame's shapes were overwritten");
+            }
+            seen.push(ptrs(&out));
+            held = Some(out);
+        }
+        for i in 2..6 {
+            assert_eq!(seen[i], seen[i - 2], "frame {i} allocated new buffers");
+            assert_ne!(seen[i], seen[i - 1]);
+        }
+    }
 
-        let held = out.clone(); // egui still holds these
-        out.clear();
-        moved.transform(&shapes, TSTransform::from_translation(Vec2::X), &mut out);
-        assert_ne!(ptrs(&out), first);
-        assert_eq!(held, {
-            let mut again = Vec::new();
-            Moved::default().transform(&shapes, TSTransform::from_translation(Vec2::Y), &mut again);
-            again
-        });
+    /// While someone still holds the set due to be written, a new buffer is made instead.
+    #[test]
+    fn buffers_still_held_are_not_written() {
+        let shapes = vec![mesh()];
+        let mut moved = Moved::default();
+        let mut first = Vec::new();
+        moved.transform(&shapes, TSTransform::from_translation(Vec2::X), &mut first);
+        let mut second = Vec::new();
+        moved.transform(&shapes, TSTransform::from_translation(Vec2::Y), &mut second);
+        let mut third = Vec::new();
+        moved.transform(&shapes, TSTransform::from_translation(Vec2::splat(5.0)), &mut third);
+        let mut expected = Vec::new();
+        Moved::default().transform(&shapes, TSTransform::from_translation(Vec2::X), &mut expected);
+        assert_eq!(first, expected, "a held buffer was overwritten");
     }
 }

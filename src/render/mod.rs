@@ -219,12 +219,15 @@ pub fn terminal_shapes(
     }
     let mut shapes = layers.finish(opts.bg_alpha);
     if let Some(cell) = &mut cursor_cell {
-        // Kept at the end of the list as drawn now, so copies of the list (a closing pane's
-        // ghost) still show the cursor; a live pane draws the list without it.
+        // Kept in the list as drawn now, so copies of the list (a closing pane's ghost) still
+        // show the cursor: its background first, under every glyph as the other cells'
+        // backgrounds are, the rest at the end. A live pane draws the list without them.
         let state = CursorState { focused: opts.focused, visible: opts.cursor_visible };
-        let tail = cursor::cursor_shapes(painter, glyphs, rect, m, cell, state, opts.bg_alpha);
-        cell.tail = tail.len();
-        shapes.extend(tail);
+        let mut own = cursor::cursor_shapes(painter, glyphs, rect, m, cell, state, opts.bg_alpha);
+        let over = own.split_off(1);
+        cell.tail = over.len();
+        shapes.splice(0..0, own);
+        shapes.extend(over);
     }
     (shapes, cursor_cell)
 }

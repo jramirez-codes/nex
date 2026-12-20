@@ -7,9 +7,17 @@
 //! Leaving the cell out, rather than painting the cursor over it, keeps translucent
 //! backgrounds exact: a quad over the cell would let the cell's own background show through.
 //!
-//! The cached list ends with a tail: the cell as drawn when the list was built
-//! ([`CursorCell::tail`] shapes). A live pane draws the list without its tail; copies of the
-//! list (a closing pane's ghost, a pane hidden by zoom) keep it, so they still show the cursor.
+//! The cell is painted in two parts, as a cell of the cached shapes would be: its background
+//! under every other shape of the pane (a neighbour's glyph that spills into the cell, such
+//! as a wide prompt icon, stays on top of the cursor), and its glyph, decorations and cursor
+//! outline over them. [`cursor_shapes`] returns the background first, and the pane paints it
+//! before the cached shapes and the rest after.
+//!
+//! The cached list holds the cell as drawn when it was built, the same way round: its
+//! background as the list's first shape and the rest as its last [`CursorCell::tail`] shapes
+//! ([`CursorCell::body`] is what is left). A live pane draws only the body; copies of the
+//! list (a closing pane's ghost, a pane hidden by zoom) keep it all, so they still show the
+//! cursor.
 
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
@@ -41,8 +49,17 @@ pub struct CursorCell {
     pub default_bg: Color32,
     pub cursor_color: Color32,
     pub shape: CursorShape,
-    /// How many shapes at the end of the cached list are this cell as drawn at build time.
+    /// How many shapes at the end of the cached list are this cell (over the rest) as drawn
+    /// at build time. Its background is the list's first shape.
     pub tail: usize,
+}
+
+impl CursorCell {
+    /// The cached list `shapes` without this cell's own shapes: what a live pane draws, with
+    /// [`cursor_shapes`] around it.
+    pub fn body<'s>(&self, shapes: &'s [Shape]) -> &'s [Shape] {
+        shapes.get(1..shapes.len().saturating_sub(self.tail)).unwrap_or_default()
+    }
 }
 
 /// How the cursor looks this frame.
@@ -54,8 +71,9 @@ pub struct CursorState {
     pub visible: bool,
 }
 
-/// The cursor's cell, with the cursor drawn as `state` says, in paint order. `rect` is the
-/// pane's terminal rect, as `terminal_shapes` gets it.
+/// The cursor's cell, with the cursor drawn as `state` says, in paint order. The first shape
+/// is the cell's background (a mesh, maybe empty): paint it before the pane's cached shapes,
+/// and the rest after them. `rect` is the pane's terminal rect, as `terminal_shapes` gets it.
 pub fn cursor_shapes(
     painter: &Painter,
     glyphs: &mut GlyphCache,
@@ -206,17 +224,43 @@ mod tests {
         assert_eq!((cell.line, cell.col, cell.width, cell.c), (0, 3, 1, 'c'));
         assert_eq!(cell.bg, Some(RED));
         assert_eq!(cell.shape, CursorShape::Block);
-        assert!(cell.tail > 0 && cell.tail < shapes.len());
+        assert!(cell.tail > 0 && cell.tail + 1 < shapes.len());
 
-        let body = &shapes[..shapes.len() - cell.tail];
+        let body = cell.body(&shapes);
+        assert_eq!(body.len(), shapes.len() - cell.tail - 1);
         let center = cell_rect(0, 3).center();
         assert!(!covers(body, center), "something of the cursor's cell is still in the cached shapes");
         // Its neighbours are.
         assert!(covers(body, cell_rect(0, 0).center()));
 
+        // Its background is first, under everything; the rest is last.
+        assert_eq!(shapes[0], again[0]);
+        assert!(covers(&shapes[..1], center));
         let tail = &shapes[shapes.len() - cell.tail..];
-        assert_eq!(tail, again.as_slice());
-        assert!(covers(tail, center));
+        assert_eq!(tail, &again[1..]);
+        assert!(covers(tail, center), "its glyph");
+    }
+
+    /// A neighbour's glyph that spills into the cursor's cell (a wide prompt icon) is painted
+    /// over the cursor's background, as it is over any cell's background.
+    #[test]
+    fn the_cursor_background_goes_under_the_neighbours_glyphs() {
+        let snap = snapshot(CursorShape::Block, 1, 2);
+        let (shapes, cell, own) = in_frame(|painter, glyphs| {
+            let (shapes, cell) = terminal_shapes(painter, rect(), &snap, glyphs, &Config::default(), M, opts(true, true));
+            let own = cursor_shapes(painter, glyphs, rect(), M, cell.as_ref().unwrap(), CursorState { focused: true, visible: true }, 0.9);
+            (shapes, cell.unwrap(), own)
+        });
+        let r = cell_rect(1, 2);
+        // The block's background is the first shape: the cell's own background quad.
+        let bg = mesh(&own, 0);
+        assert!(!bg.is_empty() && bg.vertices.iter().all(|v| v.color == cell.cursor_color.gamma_multiply(0.9)));
+        assert!(covers(&own[..1], r.center()));
+        assert!(!covers(&own[1..], r.center()) || mesh(&own, 1).vertices.iter().all(|v| v.color == cell.default_bg));
+        // And the body starts with the pane's backgrounds, then its glyphs: all after it.
+        let body = cell.body(&shapes);
+        assert!(matches!(&body[0], Shape::Mesh(_)) && matches!(&body[1], Shape::Mesh(_)));
+        assert_eq!(&shapes[1..1 + body.len()], body);
     }
 
     #[test]
@@ -324,7 +368,9 @@ mod tests {
         let cell = cell.unwrap();
         assert_eq!((cell.c, cell.width, cell.bg, cell.zerowidth.clone()), (' ', 1, None, None));
         let state = CursorState { focused: true, visible: true };
-        assert_eq!(shapes[shapes.len() - cell.tail..], overlay(&cell, state)[..]);
+        let own = overlay(&cell, state);
+        assert_eq!(shapes[0], own[0]);
+        assert_eq!(shapes[shapes.len() - cell.tail..], own[1..]);
     }
 
     /// What a blink used to cost (a full build) against what it costs now (the overlay).
