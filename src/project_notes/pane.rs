@@ -372,6 +372,29 @@ impl NotePane {
         self.loaded = false;
     }
 
+    /// The note is about to be deleted: keep what isn't in its file yet in a copy on this
+    /// machine, in case the delete fails. `None` when there is nothing to keep.
+    pub fn keep_unsaved(&self) -> io::Result<Option<PathBuf>> {
+        let text = if !self.loaded {
+            self.early_text()
+        } else {
+            let text = self.editor.text();
+            (self.conflict.is_some() || text != as_edited(&self.saved_text)).then_some(text)
+        };
+        let Some(text) = text else { return Ok(None) };
+        let dir = copies_dir().ok_or_else(|| io::Error::other("no folder for copies"))?;
+        write_copy(&dir, &text).map(Some)
+    }
+
+    /// The note is being deleted: [`discard`](Self::discard) the pane and hand over its
+    /// running save, which the delete has to wait for. The save's result never reaches the
+    /// pane, and no other save starts.
+    pub fn doom(&mut self) -> Doomed {
+        let save = std::mem::take(&mut self.save);
+        self.discard();
+        Doomed { save }
+    }
+
     /// Take the jobs that finished and start the save once the last change is 600 ms old. A
     /// finished save (or a new note's file, once made) returns `(old file, note)` for the
     /// library, the file's name now being the note's.
@@ -474,25 +497,31 @@ impl NotePane {
         }
     }
 
-    /// What a pane that never loaded still has to write: the text typed into it (or pasted),
-    /// as a note of its own. `None` when nothing was typed (keys alone don't count).
-    fn early_close(&mut self) -> Option<Close> {
-        let early = std::mem::take(&mut self.early);
-        if !early.iter().any(|e| matches!(e, Early::Text(_) | Early::Paste(_))) {
+    /// The text typed (or pasted) before the note's own was in. `None` when nothing was
+    /// (keys alone don't count).
+    fn early_text(&self) -> Option<String> {
+        if !self.early.iter().any(|e| matches!(e, Early::Text(_) | Early::Paste(_))) {
             return None;
         }
         let mut editor = Editor::new("");
-        for e in early {
+        for e in &self.early {
             match e {
                 Early::Key(key, modifiers) => {
-                    editor.key(key, modifiers);
+                    editor.key(*key, *modifiers);
                 }
-                Early::Text(text) => editor.insert_text(&text),
-                Early::Paste(text) => editor.paste(&text),
+                Early::Text(text) => editor.insert_text(text),
+                Early::Paste(text) => editor.paste(text),
             }
         }
-        let text = editor.text();
-        (!text.is_empty()).then(|| Close {
+        Some(editor.text()).filter(|t| !t.is_empty())
+    }
+
+    /// What a pane that never loaded still has to write: [`early_text`](Self::early_text),
+    /// as a note of its own.
+    fn early_close(&mut self) -> Option<Close> {
+        let text = self.early_text();
+        self.early.clear();
+        text.map(|text| Close {
             dir: self.folder.clone(),
             file: String::new(),
             saved_text: String::new(),
@@ -935,6 +964,28 @@ impl Drop for NotePane {
             let done = save.wait(CLOSE_WAIT_MORE);
             close.write(done);
         });
+    }
+}
+
+/// The save a pane of a note being deleted had running (see [`NotePane::doom`]).
+pub struct Doomed {
+    save: Job<io::Result<Done>>,
+}
+
+impl Doomed {
+    /// Wait for that save, off the UI thread, as long as a closed pane's last write does:
+    /// the name it left the note under (`None`: no save ran, or it wrote nothing).
+    /// The outer error: it is still running, so nothing may be deleted yet (it could make
+    /// the note again). The inner one: it failed.
+    pub fn settle(&mut self) -> io::Result<io::Result<Option<String>>> {
+        if !self.save.running() {
+            return Ok(Ok(None));
+        }
+        let done = self.save.wait(CLOSE_WAIT_MORE).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the note is still being saved"))?;
+        Ok(done.map(|done| match done {
+            Done::Written(note, _) | Done::Recreated(note, _) | Done::Moved { note, .. } => Some(note.file),
+            Done::Changed { .. } => None,
+        }))
     }
 }
 
@@ -1743,6 +1794,35 @@ mod tests {
             panic!("not made")
         };
         assert_eq!(notes::read(&dir, &note.file).expect("the file"), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The save is running and hasn't written when the delete comes: the delete waits for
+    /// it. Done first, the save would find the file gone and make the note again.
+    #[test]
+    fn a_delete_waits_for_the_running_save() {
+        let (ctx, dir, mut pane) = open_plan("delete-slow-save");
+        let folder = Folder::local(dir.clone());
+        let (file, base, at) = (pane.file.clone(), pane.saved_text.clone(), folder.clone());
+        pane.save.start("nex-test-save", ctx.clone(), move || {
+            std::thread::sleep(Duration::from_millis(300));
+            save_job(&at, &file, None, &base, "# Plan\nmore\n", &store::make_key())
+        });
+        let file = pane.file.clone();
+        let mut library = crate::project_notes::library::Library::new();
+        library.delete(&ctx, folder, file, vec![pane.doom()], Vec::new());
+        drop(pane);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(done) = library.poll_deleted().pop() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "never deleted");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(md_files(&dir), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

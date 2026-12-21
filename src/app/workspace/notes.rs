@@ -38,19 +38,37 @@ impl App {
     }
 
     /// Delete note `file` of folder `folder` (asked for already): every pane showing it closes
-    /// without writing its text back, the note leaves the list at once, and its file and index
-    /// entry go in the background ([`poll_project_notes`](Self::poll_project_notes) says how it
-    /// went).
+    /// without writing its text back (unsaved text is kept in a copy until the delete
+    /// worked), the note leaves the list at once, and its file and index entry go in the
+    /// background, after any save running ([`poll_project_notes`](Self::poll_project_notes)
+    /// says how it went). `file` is the name it was asked for by: a save may have renamed
+    /// it since.
     pub(in crate::app) fn delete_note(&mut self, ctx: &egui::Context, folder: Folder, file: String) {
+        let pane = self.note_pane_for(&folder, &file).and_then(|id| self.panes.note(id));
+        let file = pane.map(|p| p.file().to_string()).filter(|f| !f.is_empty()).unwrap_or(file);
         let ids: Vec<PaneId> = self.panes.notes().filter(|(_, n)| n.shows(&folder, &file)).map(|(id, _)| id).collect();
+        let mut copies = Vec::new();
+        let mut failed = None;
+        for (_, pane) in self.panes.notes().filter(|(id, _)| ids.contains(id)) {
+            match pane.keep_unsaved() {
+                Ok(copy) => copies.extend(copy),
+                Err(e) => failed = Some(e),
+            }
+        }
+        if let Some(e) = failed {
+            copies.iter().for_each(|path| _ = std::fs::remove_file(path));
+            self.toast_long(ctx, format!("Didn't delete the note: its unsaved text couldn't be kept: {e}"));
+            return;
+        }
+        let mut saves = Vec::new();
         for id in ids {
             if let Some((_, pane)) = self.panes.notes_mut().find(|(i, _)| *i == id) {
-                pane.discard();
+                saves.push(pane.doom());
             }
             self.close_pane(ctx, id);
         }
         let folder = self.linked(folder);
-        self.project_notes.delete(ctx, folder, file);
+        self.project_notes.delete(ctx, folder, file, saves, copies);
         ctx.request_repaint();
     }
 
@@ -126,18 +144,26 @@ impl App {
         if listed {
             ctx.request_repaint();
         }
-        for (folder, _, result) in self.project_notes.poll_deleted() {
-            let Err(e) = result else { continue };
+        for deleted in self.project_notes.poll_deleted() {
+            let (folder, file, result, copies) = (deleted.folder, deleted.file, deleted.result, deleted.copies);
             // Gone already is as good as deleted; any other failure leaves the note, which the
             // next listing shows again.
+            let Some(e) = result.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound) else {
+                // Under the name a save gave it, a listing may have put it back meanwhile.
+                self.project_notes.remove(&folder, &file);
+                continue;
+            };
             let host = folder.host().map(|h| h.target.host().to_string());
-            match (e.kind(), host) {
-                (std::io::ErrorKind::NotFound, _) => {}
+            let mut said = match (e.kind(), host) {
                 (std::io::ErrorKind::InvalidInput, Some(host)) => {
-                    self.toast_long(ctx, format!("Couldn't delete the note: the nex-host on {host} is too old for that. Update it."))
+                    format!("Couldn't delete the note: the nex-host on {host} is too old for that. Update it.")
                 }
-                _ => self.toast_long(ctx, format!("Couldn't delete the note: {e}")),
+                _ => format!("Couldn't delete the note: {e}"),
+            };
+            for copy in copies {
+                said.push_str(&format!(" Its unsaved text is in {}", copy.display()));
             }
+            self.toast_long(ctx, said);
         }
         let mut renamed = false;
         let mut puts = Vec::new();
