@@ -444,3 +444,15 @@ fn rows_are_made_again_when_the_notes_change_and_not_otherwise() {
     let (_, remade) = state.rows(&agents, &lib);
     assert!(!remade);
 }
+
+#[test]
+fn a_hosts_folder_is_shown_from_its_own_home() {
+    use crate::agents::view::rows::host_tilde;
+    use std::path::Path;
+    assert_eq!(host_tilde(Path::new("/home/user/project")), "~/project");
+    assert_eq!(host_tilde(Path::new("/home/user")), "~");
+    assert_eq!(host_tilde(Path::new("/Users/user/work/demo")), "~/work/demo");
+    assert_eq!(host_tilde(Path::new("/root/demo")), "~/demo");
+    assert_eq!(host_tilde(Path::new("/rootless/demo")), "/rootless/demo");
+    assert_eq!(host_tilde(Path::new("/srv/project")), "/srv/project");
+}

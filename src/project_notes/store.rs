@@ -9,9 +9,6 @@
 //! host whose nex-host is too old for notes `InvalidInput` (its `bad request`), a lost
 //! connection `NotConnected`, saying so.
 
-// TEMPORARY for the build's parts; the lead removes it when the parts are in.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;

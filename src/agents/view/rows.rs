@@ -376,7 +376,7 @@ impl Rows {
         };
         let shown = match folder.host() {
             None => crate::uri::tilde(dir),
-            Some(_) => text::folder(&lead).unwrap_or_else(|| dir.display().to_string()),
+            Some(_) => host_tilde(dir),
         };
         let group = self.rows.len();
         let meta = vec![Meta::Text(words), Meta::Text(shown)];
@@ -403,6 +403,21 @@ impl Rows {
     #[cfg(test)]
     pub(super) fn team_of(&self, row: usize) -> &TeamSpan {
         &self.teams[self.rows[row].team]
+    }
+}
+
+/// A folder on an ssh host as `~/…` when it is under a home folder there (`/home/<user>/`,
+/// `/Users/<user>/`, `/root/`): this machine's home says nothing about the host's. Else the
+/// path as it is.
+pub(super) fn host_tilde(dir: &std::path::Path) -> String {
+    let path = dir.to_string_lossy();
+    let rest = path
+        .strip_prefix("/root")
+        .or_else(|| ["/home/", "/Users/"].iter().find_map(|h| path.strip_prefix(h)).and_then(|p| p.find('/').map(|i| &p[i..]).or(Some(""))));
+    match rest {
+        Some("") => "~".to_string(),
+        Some(r) if r.starts_with('/') => format!("~{r}"),
+        _ => path.into_owned(),
     }
 }
 

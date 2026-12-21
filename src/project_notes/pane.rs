@@ -223,7 +223,6 @@ impl NotePane {
     /// How its host is reached now: the window's own connection to it (`Some`), or `ssh`
     /// (`None`). The app passes it in every poll, since that connection can come and go
     /// (`App::poll_project_notes`). Nothing for a local note.
-    #[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
     pub fn relink(&mut self, direct: Option<std::sync::Arc<crate::remote::ssh::host::RemoteHost>>) {
         if let store::Place::Host(host) = &mut self.folder.place {
             host.direct = direct;
