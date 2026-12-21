@@ -971,7 +971,9 @@ mod tests {
         wait(&ctx, &mut pane, |p| p.conflict.is_some());
         pane.keep_mine(&ctx);
         wait(&ctx, &mut pane, |p| !p.unsaved());
-        assert!(notes::read(&dir, &file).expect("the file").contains("mine "));
+        // Mine may have changed the title (the caret can be on its line), renaming the file:
+        // read whatever the pane's file is now.
+        assert!(notes::read(&dir, pane.file()).expect("the file").contains("mine "));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
