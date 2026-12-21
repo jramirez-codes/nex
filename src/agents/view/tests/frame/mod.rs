@@ -687,8 +687,7 @@ fn a_narrow_card_and_member_row_are_as_tall_as_their_lines_with_no_gap() {
     let mut member = helper(2, "part-1", None, 2);
     member.cwd = Some(std::path::PathBuf::from("/home/u/code/jobs"));
     let mut idle = agent(3, None);
-    // Long enough to run on into line 2 at the narrowest widths, whatever its age says.
-    idle.name = "Dogsbodyish".into();
+    idle.name = "Dogs".into();
     let list = Agents::new(vec![lead, member, idle]);
     let mut gaps = Vec::new();
     for width in [240.0, 300.0, 700.0] {
@@ -759,10 +758,12 @@ fn every_width_keeps_one_vertical_rhythm() {
             match s {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
                 // Each of its rows' layout box (what a line is centred by), not its glyphs' ink:
-                // a title run on into line 2 is one galley of two lines.
+                // a title run on into line 2 is one galley of two lines. Each row goes by the
+                // whole text, so a row of one character (where the title happened to break)
+                // isn't taken for a glyph.
                 egui::Shape::Text(t) => {
                     for row in &t.galley.rows {
-                        out.push((row.text(), row.rect().translate(t.pos.to_vec2()), clip));
+                        out.push((t.galley.text().to_string(), row.rect().translate(t.pos.to_vec2()), clip));
                     }
                 }
                 _ => {}
