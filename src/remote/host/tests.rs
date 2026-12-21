@@ -382,3 +382,12 @@ fn output_that_is_no_answer_reads_as_an_old_daemons_bad_request() {
     let r = answer_of(b"usage: nex-host <command>\n");
     assert!(r.error.is_some_and(|e| e.contains("usage: nex-host")));
 }
+
+#[test]
+fn a_banner_before_the_answer_is_skipped() {
+    let r = answer_of(b"Welcome to example-host\n\n{\"ok\":true,\"text\":\"hi\"}\n");
+    assert_eq!((r.ok, r.text.as_deref()), (true, Some("hi")));
+    let r = answer_of(b"Welcome to example-host\nlast login: today\n");
+    assert_eq!(r.failure(), Some(proto::Failure::BadRequest));
+    assert!(r.error.is_some_and(|e| e.contains("Welcome to example-host")));
+}

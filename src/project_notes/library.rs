@@ -3,10 +3,10 @@
 //! are [`Folder`]s: on this machine, or on an ssh host (listed through its nex-host). The app
 //! watches the folders its agents work in; a note pane puts its own saves in at once.
 //!
-//! Two listing jobs run at once: one lists the local folders one by one, the other each host's
-//! folders in one request, every host on its own thread, so a slow host holds up no local
-//! folder and no other host. A host's folders are listed
-//! less often than local ones (each listing is a round trip). A host whose nex-host is too old
+//! Listing jobs run at once: one lists the local folders one by one, and each host has one of
+//! its own that lists its folders in one request, so a slow host holds up no local folder and
+//! no other host. A host's folders are listed less often than local ones (each listing is a
+//! round trip). A host whose nex-host is too old
 //! for notes has no notes to show, and isn't asked again for a while (the user may update it
 //! by hand meanwhile); one that can't be reached keeps the notes shown last.
 
@@ -45,10 +45,9 @@ pub struct Library {
     /// and when it started.
     listing: Job<Listing>,
     listing_since: Option<Instant>,
-    /// The same for the folders on ssh hosts, a job of their own: a host that is slow to
-    /// answer holds up no local folder.
-    remote_listing: Job<Listing>,
-    remote_listing_since: Option<Instant>,
+    /// The same for each host's folders, a job of their own per host and when it started: a
+    /// host that is slow to answer holds up no local folder and no other host.
+    host_listings: HashMap<Host, (Job<Listing>, Instant)>,
     /// When a note pane last [`put`](Library::put) a save into each folder: a listing that
     /// started before it may not have seen that save, and is dropped for that folder.
     put_at: HashMap<Folder, Instant>,
@@ -120,23 +119,36 @@ impl Library {
         self.old_hosts.retain(|h, _| dirs.iter().any(|d| d.host() == Some(h)));
         self.requested.clone_from(&dirs);
         let now = Instant::now();
+        // A host no folder is on any more: its job (if running) is dropped, which doesn't wait.
+        self.host_listings.retain(|h, _| dirs.iter().any(|d| d.host() == Some(h)));
         let (remote, local): (Vec<Folder>, Vec<Folder>) = self.due(&dirs, now).into_iter().partition(|d| !d.is_local());
-        // Two jobs, so a host that is slow to answer never holds up the local folders.
         if !local.is_empty() && !self.listing.running() {
             let listed = local.clone();
-            if self.listing.start("nex-notes-list", ctx.clone(), move || list_all(listed)) {
+            if self.listing.start("nex-notes-list", ctx.clone(), move || list_local(listed)) {
                 self.listing_since = Some(now);
             } else {
                 // Try again in a few seconds rather than every poll.
                 local.into_iter().for_each(|d| _ = self.watched.insert(d, now));
             }
         }
-        if !remote.is_empty() && !self.remote_listing.running() {
-            let listed = remote.clone();
-            if self.remote_listing.start("nex-notes-list-hosts", ctx.clone(), move || list_all(listed)) {
-                self.remote_listing_since = Some(now);
+        let mut hosts: Vec<(Host, Vec<Folder>)> = Vec::new();
+        for folder in remote {
+            let Some(host) = folder.host().cloned() else { continue };
+            match hosts.iter_mut().find(|(h, _)| *h == host) {
+                Some((_, folders)) => folders.push(folder),
+                None => hosts.push((host, vec![folder])),
+            }
+        }
+        for (host, folders) in hosts {
+            let (job, since) = self.host_listings.entry(host.clone()).or_insert_with(|| (Job::new(), now));
+            if job.running() {
+                continue;
+            }
+            let listed = folders.clone();
+            if job.start("nex-notes-list-host", ctx.clone(), move || list_host(&host, listed)) {
+                *since = now;
             } else {
-                remote.into_iter().for_each(|d| _ = self.watched.insert(d, now));
+                folders.into_iter().for_each(|d| _ = self.watched.insert(d, now));
             }
         }
     }
@@ -169,8 +181,14 @@ impl Library {
         if let Some(listed) = self.listing.poll() {
             self.take(listed, self.listing_since, now);
         }
-        if let Some(listed) = self.remote_listing.poll() {
-            self.take(listed, self.remote_listing_since, now);
+        let mut hosts_listed = Vec::new();
+        for (job, since) in self.host_listings.values_mut() {
+            if let Some(listed) = job.poll() {
+                hosts_listed.push((listed, *since));
+            }
+        }
+        for (listed, since) in hosts_listed {
+            self.take(listed, Some(since), now);
         }
         self.generation != before
     }
@@ -199,8 +217,13 @@ impl Library {
                 }
                 // Too old for notes: its folders show none, until it is asked again.
                 Err(e) if e.kind() == io::ErrorKind::InvalidInput && !dir.is_local() => self.mark_old(&dir, now),
-                // Anything else (a lost connection): what was shown stays.
-                Err(_) => {}
+                // Anything else (a lost connection): what was shown stays. A host known to be
+                // too old stays so, and is asked again only after another wait.
+                Err(_) => {
+                    if let Some(found) = dir.host().and_then(|h| self.old_hosts.get_mut(h)) {
+                        *found = now;
+                    }
+                }
             }
         }
         self.generation != before
@@ -223,54 +246,34 @@ impl Library {
     }
 }
 
-/// List `due`: the local folders one by one, and each host's folders in one request, every
-/// host on its own thread. A host that can't list as a whole gives each of its folders that
-/// error.
-fn list_all(due: Vec<Folder>) -> Listing {
-    let mut local = Vec::new();
-    let mut hosts: Vec<(Host, Vec<Folder>)> = Vec::new();
-    for folder in due {
-        match folder.host().cloned() {
-            None => local.push(folder),
-            Some(host) => match hosts.iter_mut().find(|(h, _)| *h == host) {
-                Some((_, folders)) => folders.push(folder),
-                None => hosts.push((host, vec![folder])),
-            },
-        }
-    }
-    std::thread::scope(|scope| {
-        let threads: Vec<_> = hosts
-            .iter()
-            .map(|(host, folders)| {
-                scope.spawn(move || {
-                    let dirs: Vec<_> = folders.iter().map(|f| f.dir.clone()).collect();
-                    store::list_on(host, &dirs)
+/// List the local folders `due`, one by one.
+fn list_local(due: Vec<Folder>) -> Listing {
+    due.into_iter()
+        .map(|folder| {
+            let notes = store::list(&folder);
+            (folder, notes)
+        })
+        .collect()
+}
+
+/// List `folders`, all on `host`, in one request. A host that can't list as a whole gives each
+/// of its folders that error.
+fn list_host(host: &Host, folders: Vec<Folder>) -> Listing {
+    let dirs: Vec<_> = folders.iter().map(|f| f.dir.clone()).collect();
+    match store::list_on(host, &dirs) {
+        Ok(per_dir) => {
+            let mut per_dir = per_dir.into_iter();
+            folders
+                .into_iter()
+                .map(|folder| {
+                    // Each folder's answer is by position; one missing is an error.
+                    let notes = per_dir.next().map_or_else(|| Err(io::Error::other("nex-host didn't list this folder")), |(_, notes)| notes);
+                    (folder, notes)
                 })
-            })
-            .collect();
-        let mut listed: Listing = local
-            .into_iter()
-            .map(|folder| {
-                let notes = store::list(&folder);
-                (folder, notes)
-            })
-            .collect();
-        for ((_, folders), thread) in hosts.iter().zip(threads) {
-            let answer = thread.join().unwrap_or_else(|_| Err(io::Error::other("listing a host's notes failed")));
-            match answer {
-                Ok(per_dir) => {
-                    let mut per_dir = per_dir.into_iter();
-                    for folder in folders {
-                        // Each folder's answer is by position; one missing is an error.
-                        let notes = per_dir.next().map_or_else(|| Err(io::Error::other("nex-host didn't list this folder")), |(_, notes)| notes);
-                        listed.push((folder.clone(), notes));
-                    }
-                }
-                Err(e) => listed.extend(folders.iter().map(|f| (f.clone(), Err(io::Error::new(e.kind(), e.to_string()))))),
-            }
+                .collect()
         }
-        listed
-    })
+        Err(e) => folders.into_iter().map(|f| (f, Err(io::Error::new(e.kind(), e.to_string())))).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -499,6 +502,16 @@ mod tests {
         assert!(library.old_hosts.is_empty());
     }
 
+    /// A job that ends after `ms` with nothing listed, standing for a host whose ssh hangs.
+    fn slow_job(ctx: &egui::Context, ms: u64) -> Job<Listing> {
+        let mut job = Job::new();
+        assert!(job.start("slow-host", ctx.clone(), move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            Listing::new()
+        }));
+        job
+    }
+
     #[test]
     fn local_folders_are_listed_while_a_host_is_still_answering() {
         let ctx = egui::Context::default();
@@ -506,11 +519,7 @@ mod tests {
         std::fs::create_dir_all(&path).expect("a temp folder");
         let (here, far) = (Folder::local(path.clone()), remote("example-host", "/home/user/p"));
         let mut library = Library::new();
-        // A host whose ssh hangs: its job ends only after 300 ms.
-        assert!(library.remote_listing.start("slow-host", ctx.clone(), || {
-            std::thread::sleep(Duration::from_millis(300));
-            Listing::new()
-        }));
+        library.host_listings.insert(host("example-host"), (slow_job(&ctx, 300), Instant::now()));
         library.watch(&ctx, vec![here.clone(), far]);
         assert!(library.listing.running());
         for _ in 0..200 {
@@ -521,7 +530,45 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(library.watched.contains_key(&here));
-        assert!(library.remote_listing.running(), "the host job is still going");
+        assert!(library.host_listings[&host("example-host")].0.running(), "the host job is still going");
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn one_slow_host_doesnt_stop_another_from_being_listed() {
+        let ctx = egui::Context::default();
+        let (slow, other) = (remote("example-host", "/home/user/p"), remote("devbox", "/home/user/p"));
+        let mut library = Library::new();
+        library.host_listings.insert(host("example-host"), (slow_job(&ctx, 300), Instant::now()));
+        library.watch(&ctx, vec![slow.clone(), other.clone()]);
+        assert!(library.host_listings[&host("devbox")].0.running());
+        // The other host's job is taken (its ssh isn't there: a failed listing counts) while the
+        // slow host's is still going.
+        for _ in 0..400 {
+            library.poll();
+            if library.watched.contains_key(&other) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(library.watched.contains_key(&other));
+        assert!(library.host_listings[&host("example-host")].0.running(), "the slow host's job is still going");
+        assert!(!library.watched.contains_key(&slow));
+    }
+
+    #[test]
+    fn an_old_host_that_fails_its_recheck_waits_another_minute() {
+        let mut library = Library::new();
+        let folder = remote("example-host", "/home/user/p");
+        library.requested = vec![folder.clone()];
+        let dirs = [folder.clone()];
+        let t0 = Instant::now();
+        library.take(vec![(folder.clone(), failed(io::ErrorKind::InvalidInput))], None, t0);
+        assert!(library.due(&dirs, t0 + Duration::from_secs(59)).is_empty());
+        // The recheck can't connect: it stays old, and isn't asked again at once.
+        library.take(vec![(folder.clone(), failed(io::ErrorKind::NotConnected))], None, t0 + Duration::from_secs(61));
+        assert!(library.notes(&folder).is_none());
+        assert!(library.due(&dirs, t0 + Duration::from_secs(62)).is_empty());
+        assert_eq!(library.due(&dirs, t0 + Duration::from_secs(122)), vec![folder]);
     }
 }

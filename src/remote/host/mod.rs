@@ -110,15 +110,16 @@ pub fn ask(reach: Reach<'_>, request: &proto::Request) -> Result<proto::Response
     }
 }
 
-/// The daemon's answer in what `nex-host connect` printed: its first non-empty line, as JSON.
-/// Output that is empty or isn't a response is an old nex-host with no `connect` (it prints
-/// its usage): read as the `bad request` an old daemon answers a request it doesn't know, so
-/// callers treat the host as too old, not as unreachable.
+/// The daemon's answer in what `nex-host connect` printed: the first line that is a response
+/// (a login banner or a shell's echo may come before it). When none is, it's an old
+/// nex-host with no `connect` (it prints its usage): read as the `bad request` an old daemon
+/// answers a request it doesn't know, quoting the first line, so callers treat the host as too
+/// old, not as unreachable.
 fn answer_of(output: &[u8]) -> proto::Response {
     let text = String::from_utf8_lossy(output);
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty());
-    first.and_then(|l| serde_json::from_str(l).ok()).unwrap_or_else(|| {
-        let said = first.unwrap_or("it printed nothing");
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines().find_map(|l| serde_json::from_str(l).ok()).unwrap_or_else(|| {
+        let said = lines().next().unwrap_or("it printed nothing");
         proto::Response::error(format!("{}: nex-host connect: {said}", proto::BAD_REQUEST))
     })
 }
