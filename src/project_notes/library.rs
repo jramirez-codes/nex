@@ -12,10 +12,12 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::jobs::{Job, Jobs};
 use crate::project_notes::Note;
+use crate::project_notes::pane::Doomed;
 use crate::project_notes::store::{self, Folder, Host};
 
 /// How long after a folder's listing finished it is listed again.
@@ -30,6 +32,21 @@ const OLD_HOST_RECHECK: Duration = Duration::from_secs(60);
 
 /// What one listing job brings back: each folder it listed and what it found.
 type Listing = Vec<(Folder, io::Result<Vec<Note>>)>;
+
+/// What is kept about a delete under way: the folder, the file asked for, and the copies of
+/// unsaved text to remove once it worked.
+type Deleting = (Folder, String, Vec<PathBuf>);
+
+/// How one delete went.
+pub struct Deleted {
+    pub folder: Folder,
+    /// The name the note had when it was deleted (a save it waited for may have renamed it).
+    pub file: String,
+    /// `NotFound` when it was gone already.
+    pub result: io::Result<()>,
+    /// The copies of its panes' unsaved text still on disk: none when it was deleted.
+    pub copies: Vec<PathBuf>,
+}
 
 /// Each watched folder's notes (see the module docs).
 #[derive(Default)]
@@ -55,7 +72,7 @@ pub struct Library {
     /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`] has passed.
     old_hosts: HashMap<Host, Instant>,
     /// The deletes under way, each with the folder and file it deletes.
-    deleting: Jobs<io::Result<()>, (Folder, String)>,
+    deleting: Jobs<(String, io::Result<()>), Deleting>,
 }
 
 impl Library {
@@ -113,20 +130,31 @@ impl Library {
     }
 
     /// Delete note `file` of `dir` (its file and index entry, [`store::delete`]) in the
-    /// background, and take it out of the list now. What happens to it is told by
-    /// [`poll_deleted`](Self::poll_deleted).
-    pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String) {
+    /// background, and take it out of the list now. `saves`, the saves its panes had
+    /// running, are waited for first, and the name they left the note under is what is
+    /// deleted. `copies` of unsaved text are removed once it's gone. What happens to it is
+    /// told by [`poll_deleted`](Self::poll_deleted).
+    pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String, mut saves: Vec<Doomed>, copies: Vec<PathBuf>) {
         self.remove(&dir, &file);
-        let work = (dir.clone(), file.clone());
-        self.deleting.push("nex-note-delete", ctx.clone(), (dir, file), move || store::delete(&work.0, &work.1));
+        let (folder, mut name, made) = (dir.clone(), file.clone(), copies.clone());
+        self.deleting.push("nex-note-delete", ctx.clone(), (dir, file, copies), move || {
+            let result = delete_after(&folder, &mut name, &mut saves);
+            if result.as_ref().map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true) {
+                made.iter().for_each(|path| _ = std::fs::remove_file(path));
+            }
+            (name, result)
+        });
     }
 
-    /// The deletes that finished: each note's folder and file, and how it went (`NotFound`
-    /// when it was gone already; a thread that died is `Other`).
-    pub fn poll_deleted(&mut self) -> Vec<(Folder, String, io::Result<()>)> {
+    /// The deletes that finished (a thread that died is `Other`).
+    pub fn poll_deleted(&mut self) -> Vec<Deleted> {
         let done = self.deleting.poll();
         done.into_iter()
-            .map(|((dir, file), result)| (dir, file, result.unwrap_or_else(|| Err(io::Error::other("the delete didn't finish")))))
+            .map(|((folder, asked, mut copies), done)| {
+                let (file, result) = done.unwrap_or_else(|| (asked, Err(io::Error::other("the delete didn't finish"))));
+                copies.retain(|path| path.exists());
+                Deleted { folder, file, result, copies }
+            })
             .collect()
     }
 
@@ -272,6 +300,24 @@ impl Library {
     /// Whether `dir` is among the folders kept listed: it was asked for and not dropped since.
     fn watching(&self, dir: &Folder) -> bool {
         self.requested.iter().any(|d| d == dir)
+    }
+}
+
+/// Wait for `saves`, then delete note `file` of `dir`, `file` becoming the name a save left
+/// it under. A save still running stops the delete; after a failed one, a file that isn't
+/// there is that save's error, as it may have renamed the note.
+fn delete_after(dir: &Folder, file: &mut String, saves: &mut [Doomed]) -> io::Result<()> {
+    let mut failed = None;
+    for save in saves {
+        match save.settle()? {
+            Ok(Some(name)) => *file = name,
+            Ok(None) => {}
+            Err(e) => failed = Some(e),
+        }
+    }
+    match (store::delete(dir, file), failed) {
+        (Err(e), Some(save)) if e.kind() == io::ErrorKind::NotFound => Err(save),
+        (result, _) => result,
     }
 }
 

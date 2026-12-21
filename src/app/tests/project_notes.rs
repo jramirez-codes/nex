@@ -455,6 +455,88 @@ fn a_deleted_notes_pane_leaves_no_copy_of_its_unsaved_text() {
     assert!(h.app.chrome.toast.is_none(), "a note that was gone already is no failure");
 }
 
+/// Where closing and doomed panes keep copies under test.
+fn copies() -> Vec<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("nex-note-pane-state-{}", std::process::id())).join("unsaved-notes");
+    std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+}
+
+/// Frames for a moment: what a job still running would do has happened.
+fn settle_jobs(h: &mut TestApp) {
+    for _ in 0..30 {
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Replaces the focused note's text with one under another title, which a save renames the
+/// file for.
+fn retitle(h: &mut TestApp, id: u64) {
+    let pane = h.app.panes.note_mut(id).unwrap();
+    pane.select_all();
+    pane.insert_text("# Renamed\ntyped just before the delete\n");
+}
+
+#[test]
+fn a_save_that_renamed_the_note_before_the_delete_doesnt_keep_it_alive() {
+    let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
+    retitle(&mut h, id);
+    // The save of the retitling text starts and writes, its result not yet taken.
+    h.frames(1);
+    std::thread::sleep(Duration::from_millis(700));
+    h.frames(1);
+    until_saved_elsewhere(&dir, &file);
+    assert_eq!(h.app.panes.note(id).unwrap().file(), file, "the pane hasn't heard of the new name");
+    let ctx = h.ctx.clone();
+    h.app.delete_note(&ctx, Folder::local(dir.path().to_path_buf()), file);
+    until(&mut h, "the renamed note is deleted", |_| note_files(&dir).is_empty());
+    settle_jobs(&mut h);
+    assert!(note_files(&dir).is_empty(), "{:?}", note_files(&dir));
+    assert!(copies().is_empty(), "the copy goes once it's deleted: {:?}", copies());
+}
+
+/// Waits, without a frame, until `file` has been renamed.
+fn until_saved_elsewhere(dir: &TempDir, file: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while notes::notes_dir(dir.path()).join(file).exists() {
+        assert!(Instant::now() < deadline, "the save never renamed {file}: {:?}", note_files(dir));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_note_renamed_while_the_alert_is_up_is_still_deleted() {
+    let (mut h, dir, file, agents, id) = open_with_unsaved_typing();
+    retitle(&mut h, id);
+    ask_delete(&mut h, agents, Folder::local(dir.path().to_path_buf()), &file);
+    until(&mut h, "the save renames the note", |h| h.app.panes.note(id).is_some_and(|p| p.file() != file && !p.unsaved()));
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(h.app.panes.note(id).is_none(), "its pane is closed");
+    until(&mut h, "the renamed note is deleted", |_| note_files(&dir).is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_failed_delete_keeps_the_unsaved_text_and_says_where() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
+    let notes_dir = notes::notes_dir(dir.path());
+    let mode = |m| std::fs::set_permissions(&notes_dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let ctx = h.ctx.clone();
+    h.app.delete_note(&ctx, Folder::local(dir.path().to_path_buf()), file.clone());
+    assert!(h.app.panes.note(id).is_none());
+    until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().starts_with("Couldn't delete the note")));
+    mode(0o755);
+    let kept = copies();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(std::fs::read_to_string(&kept[0]).unwrap().contains("typed just before the delete"));
+    let said = h.app.chrome.toast.as_ref().unwrap().text().to_string();
+    assert!(said.contains(&kept[0].display().to_string()), "{said}");
+    assert!(notes_dir.join(&file).exists(), "the note is still there");
+    let _ = std::fs::remove_file(&kept[0]);
+}
+
 #[test]
 fn a_delete_takes_the_note_out_of_the_list_in_the_same_frame() {
     let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
