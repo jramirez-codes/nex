@@ -191,6 +191,11 @@ pub struct NotePane {
     load_retry_at: Option<Instant>,
     /// When a save made a new note because its file was gone.
     recreated_at: Option<Instant>,
+    /// The key of the make of this pane's note, the same on every retry of it.
+    make_key: String,
+    /// The key of the make a save does when its note is gone: kept while that save fails (its
+    /// retry reuses it), renewed once a save worked.
+    remake_key: String,
     /// The pane this one was opened from.
     pub origin: Option<PaneId>,
     load: Job<io::Result<(String, Option<Note>)>>,
@@ -219,6 +224,8 @@ impl NotePane {
             error: None,
             load_retry_at: None,
             recreated_at: None,
+            make_key: store::make_key(),
+            remake_key: store::make_key(),
             origin: None,
             load: Job::new(),
             save: Job::new(),
@@ -237,10 +244,10 @@ impl NotePane {
     /// Start the first read, or the making of the new note: also how a failed one is tried again.
     fn start_load(&mut self) {
         self.load_retry_at = None;
-        let (folder, file) = (self.folder.clone(), self.file.clone());
+        let (folder, file, key) = (self.folder.clone(), self.file.clone(), self.make_key.clone());
         if self.creating {
             self.load.start("nex-note-new", self.ctx.clone(), move || {
-                let (note, text) = store::create(&folder, UNTITLED, "")?;
+                let (note, text) = store::create(&folder, UNTITLED, "", &key)?;
                 Ok((text, Some(note)))
             });
         } else {
@@ -443,6 +450,7 @@ impl NotePane {
             text,
             conflict: true,
             copy: None,
+            make_key: store::make_key(),
         })
     }
 
@@ -524,6 +532,7 @@ impl NotePane {
             }
         };
         self.error = None;
+        self.remake_key = store::make_key();
         let saving = std::mem::take(&mut self.saving_text);
         match done {
             Done::Written(note, disk) => {
@@ -599,8 +608,9 @@ impl NotePane {
         }
         self.writes += 1;
         self.saving_text = text.clone();
-        let (dir, file, note, base) = (self.folder.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone());
-        let started = self.save.start("nex-note-save", ctx.clone(), move || save_job(&dir, &file, note.as_ref(), &base, &text));
+        let (dir, file, note, base, key) =
+            (self.folder.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone(), self.remake_key.clone());
+        let started = self.save.start("nex-note-save", ctx.clone(), move || save_job(&dir, &file, note.as_ref(), &base, &text, &key));
         if !started {
             self.due_at = Some(Instant::now() + SAVE_AFTER);
         }
@@ -816,6 +826,7 @@ impl Drop for NotePane {
             text: self.editor.text(),
             conflict: self.conflict.take().is_some(),
             copy: None,
+            make_key: store::make_key(),
         };
         let remote = !self.folder.is_local();
         let mut close = close;
@@ -851,6 +862,8 @@ struct Close {
     /// A copy of `text` already kept on this machine (see [`Close::copy_first`]): removed once
     /// the text is written where it belongs, else the copy the report names.
     copy: Option<PathBuf>,
+    /// The key of the make that writes `text` as a note of its own, the same on every try.
+    make_key: String,
 }
 
 impl Close {
@@ -938,7 +951,7 @@ impl Close {
                 Err(_) => {}
             }
         }
-        match store::remake(&self.dir, &copy_body(&self.text, self.conflict)) {
+        match store::remake(&self.dir, &copy_body(&self.text, self.conflict), &self.make_key) {
             Ok(_) => self.drop_copy(),
             Err(_) => self.keep_copy(copies),
         }
@@ -1031,7 +1044,7 @@ fn moved(dir: &Folder, old: Option<&Note>) -> Option<(String, Note)> {
 
 /// The save, off the frame: write `text` over `base` in `file`; when the file is gone, look
 /// for where it went, else make `text` a note again.
-fn save_job(dir: &Folder, file: &str, note: Option<&Note>, base: &str, text: &str) -> io::Result<Done> {
+fn save_job(dir: &Folder, file: &str, note: Option<&Note>, base: &str, text: &str, key: &str) -> io::Result<Done> {
     if !file.is_empty() {
         match store::save_over(dir, file, base, text) {
             // What it wrote, as written: a read now, outside the folder's lock, could take in
@@ -1045,7 +1058,7 @@ fn save_job(dir: &Folder, file: &str, note: Option<&Note>, base: &str, text: &st
     if let Some((text, note)) = moved(dir, note) {
         return Ok(Done::Moved { text, note });
     }
-    let (note, disk) = store::remake(dir, text)?;
+    let (note, disk) = store::remake(dir, text, key)?;
     Ok(Done::Recreated(note, disk))
 }
 
@@ -1539,6 +1552,7 @@ mod tests {
             text: format!("{base}more\n"),
             conflict: false,
             copy: None,
+            make_key: store::make_key(),
         };
         // A local note keeps no copy first: its write is quick and on the frame.
         close.copy_first(Some(&copies));
@@ -1565,6 +1579,7 @@ mod tests {
             text: "# Plan\nwords\n".into(),
             conflict: true,
             copy: None,
+            make_key: store::make_key(),
         };
         // The copy is kept before the host is tried (quitting may not wait for it)...
         close.copy_first(Some(&dir));
@@ -1696,6 +1711,7 @@ mod tests {
             text: "# Better plan\nmore\n".into(),
             conflict: false,
             copy: None,
+            make_key: store::make_key(),
         };
         close.write(Some(Ok(Done::Written(renamed.clone(), saving))));
         assert_eq!(md_files(&dir), [renamed.file.clone()], "no copy, no second note");
@@ -1707,7 +1723,9 @@ mod tests {
     fn a_note_made_again_has_its_heading_once() {
         let dir = temp_dir("remade");
         let text = "intro\n\n# Plan\nbody\n";
-        let Done::Recreated(note, _) = save_job(&Folder::local(dir.clone()), "", None, "", text).expect("made") else { panic!("not made") };
+        let Done::Recreated(note, _) = save_job(&Folder::local(dir.clone()), "", None, "", text, &store::make_key()).expect("made") else {
+            panic!("not made")
+        };
         assert_eq!(notes::read(&dir, &note.file).expect("the file"), text);
         let _ = std::fs::remove_dir_all(&dir);
     }
