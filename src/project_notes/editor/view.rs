@@ -349,12 +349,17 @@ fn row_of(rows: &[(usize, usize, f32)], idx: usize) -> usize {
 }
 
 impl LineView {
+    /// Shown chars are source chars: a raw line, or code (never parsed, nothing hidden).
+    fn one_to_one(&self) -> bool {
+        self.raw || self.kind.is_code_block()
+    }
+
     fn idx_to_col(&self, idx: usize) -> usize {
-        if self.raw { idx.min(self.len) } else { (self.marker + inline::source_col(&self.spans, idx)).min(self.len) }
+        if self.one_to_one() { idx.min(self.len) } else { (self.marker + inline::source_col(&self.spans, idx)).min(self.len) }
     }
 
     fn col_to_idx(&self, col: usize) -> usize {
-        if self.raw { col } else { inline::shown_col(&self.spans, col.saturating_sub(self.marker)) }
+        if self.one_to_one() { col } else { inline::shown_col(&self.spans, col.saturating_sub(self.marker)) }
     }
 
     /// The checkbox of a rendered task line.
