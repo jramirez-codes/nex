@@ -34,9 +34,9 @@ pub fn note(args: &[String]) -> io::Result<i32> {
         }
         "edit" if !words.is_empty() => edit(&dir, words, &a),
         "rm" | "delete" if words.len() == 1 => {
-            let found = named(&dir, &words[0])?;
-            notes::delete(&dir, &found.file)?;
-            println!("Deleted {}", found.file);
+            let file = named_once(&dir, &words[0])?;
+            notes::delete(&dir, &file)?;
+            println!("Deleted {file}");
             Ok(0)
         }
         _ => Err(bad(USAGE)),
@@ -54,6 +54,21 @@ fn author() -> Author {
 
 fn named(dir: &Path, name: &str) -> io::Result<Note> {
     notes::find(dir, name)?.ok_or_else(|| bad(format!("no note \"{name}\" in {} (nex-host note ls lists them)", nex_host::paths::tilde(dir))))
+}
+
+/// The file of the one note `name` names, for a command that can't be undone: a file name or
+/// stem picks exactly one, a title that more than one note has is refused, naming their files.
+fn named_once(dir: &Path, name: &str) -> io::Result<String> {
+    let found = named(dir, name)?;
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    if found.file == name || found.file.strip_suffix(".md") == Some(stem) {
+        return Ok(found.file);
+    }
+    let same: Vec<String> = notes::list(dir)?.into_iter().filter(|n| n.title.eq_ignore_ascii_case(name)).map(|n| n.file).collect();
+    if same.len() > 1 {
+        return Err(bad(format!("{} notes are titled \"{name}\" ({}); name one by its file", same.len(), same.join(", "))));
+    }
+    Ok(found.file)
 }
 
 /// The text to write: `--file F`, or stdin when the last word is `-`. The words before the
@@ -184,6 +199,23 @@ mod tests {
         assert_eq!(notes::list(&dir).unwrap().len(), 1);
         assert_eq!(run(&dir, &["delete", "other.md"]).unwrap(), 0);
         assert!(notes::list(&dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_of_a_title_two_notes_share_fails_and_a_file_name_picks_one() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let by = notes::Author::You;
+        notes::create(&dir, "", "", &by, 1).unwrap();
+        notes::create(&dir, "", "", &by, 2).unwrap();
+        let err = run(&dir, &["rm", "Untitled"]).unwrap_err().to_string();
+        assert!(err.contains("untitled.md") && err.contains("untitled-2.md"), "{err}");
+        assert_eq!(notes::list(&dir).unwrap().len(), 2, "nothing deleted");
+        assert_eq!(run(&dir, &["rm", "untitled-2"]).unwrap(), 0);
+        let left: Vec<String> = notes::list(&dir).unwrap().into_iter().map(|n| n.file).collect();
+        assert_eq!(left, ["untitled.md"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

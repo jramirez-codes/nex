@@ -501,15 +501,19 @@ pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
         return Err(missing());
     }
     let _lock = lock(dir)?;
-    let removed = std::fs::remove_file(folder.join(file));
+    let gone = match std::fs::remove_file(folder.join(file)) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        // Still there: its entry (author, dates) stays too.
+        Err(e) => return Err(e),
+    };
     let mut index = load_index(dir);
+    // The file is gone either way; an index that can't be written only keeps a stale entry,
+    // which `list` ignores, so it never fails a delete that happened.
     if index.notes.remove(file).is_some() {
-        store_index(dir, &mut index)?;
+        let _ = store_index(dir, &mut index);
     }
-    match removed {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(missing()),
-        other => other,
-    }
+    if gone { Ok(()) } else { Err(missing()) }
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
@@ -760,6 +764,20 @@ mod tests {
         assert!(load_index(&dir).notes.contains_key(&note.file));
         assert_eq!(delete(&dir, &note.file).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert!(!load_index(&dir).notes.contains_key(&note.file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_removal_keeps_the_index_entry() {
+        let dir = tmp("notes-delete-fails");
+        let note = create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        // Something `remove_file` can't remove, and isn't `NotFound`: a folder of that name.
+        let path = notes_dir(&dir).join(&note.file);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let err = delete(&dir, &note.file).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::NotFound);
+        assert!(load_index(&dir).notes.contains_key(&note.file), "the entry stays while the note might");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
