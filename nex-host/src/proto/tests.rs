@@ -316,7 +316,15 @@ fn requests() -> Vec<(&'static str, Request)> {
                 text: "# Plan\n\n- [x] one\n".into(),
             },
         ),
-        ("request note delete", Request::NoteDelete { dir: "/home/user/project".into(), file: "plan.md".into() }),
+        ("request note delete", Request::NoteDelete { dir: "/home/user/project".into(), file: "plan.md".into(), identity: None }),
+        (
+            "request note delete identity",
+            Request::NoteDelete {
+                dir: "/home/user/project".into(),
+                file: "plan.md".into(),
+                identity: Some(crate::notes::Identity { started_at: 1700000000000, started_by: Some(crate::notes::Author::You) }),
+            },
+        ),
     ]
 }
 
@@ -445,7 +453,7 @@ fn value<'a, T>(table: &'a [(&str, T)], name: &str) -> &'a T {
 fn protocol_5_lines_are_pinned() {
     // Protocol 5 as it was: today's values but for its version line, without the delete.
     let mut requests = requests();
-    requests.retain(|(n, _)| *n != "request note delete");
+    requests.retain(|(n, _)| !n.starts_with("request note delete"));
     let mut responses = responses();
     for (name, response) in &mut responses {
         if *name == "response version" {

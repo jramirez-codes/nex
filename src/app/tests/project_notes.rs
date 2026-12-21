@@ -646,23 +646,47 @@ fn a_new_note_that_took_the_old_name_is_not_deleted() {
     assert!(notes::read(dir.path(), &file).unwrap().contains("another"));
 }
 
-/// On a host: two notes nothing recorded, with equal file times. Deleting the one that is
-/// gone deletes nothing.
+/// A hand-written note (nothing records it) that changes while the alert is up: it isn't
+/// deleted, the toast says why, and its tab closes so that nothing writes the old text back.
+#[test]
+fn an_unrecorded_note_that_changed_closes_its_tab_and_says_why_it_stays() {
+    let (mut h, dir, _file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let path = notes::notes_dir(dir.path()).join("hand.md");
+    std::fs::write(&path, "# Hand\nby hand\n").unwrap();
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(an_hour_ago).unwrap();
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: folder.clone(), file: "hand.md".into() });
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    until(&mut h, "the note's text", |h| h.app.panes.note(id).unwrap().text().contains("by hand"));
+    ask_delete(&mut h, agents, folder, "hand.md");
+    std::fs::write(&path, "# Hand\nchanged outside\n").unwrap();
+    until(&mut h, "the pane reads the change", |h| h.app.panes.note(id).unwrap().text().contains("changed outside"));
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(h.app.panes.note(id).is_none(), "its tab is closed");
+    until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("changed since you asked")));
+    settle_jobs(&mut h);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Hand\nchanged outside\n");
+}
+
+/// On a host, the daemon is told which note: one nothing recorded that is gone is refused
+/// there, and said so here.
 #[test]
 #[cfg(target_os = "linux")]
-fn deleting_a_gone_unrecorded_note_on_a_host_deletes_no_other() {
+fn a_hosts_note_is_deleted_by_identity_and_a_gone_one_is_said_so() {
     use crate::project_notes::store::Host;
     use crate::remote::SshTarget;
-    let (log, _answer) = fake_ssh("gone");
-    let other = notes::Note { file: "b.md".into(), started_by: None, ..remote_note("b.md") };
-    std::fs::write(log.parent().unwrap().join("list"), listing("/home/user/project", vec![other])).unwrap();
+    let (log, answer) = fake_ssh("gone");
+    let gone = nex_host::proto::Response::error("no such note: a.md");
+    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&gone).unwrap())).unwrap();
     let (mut h, _dir, _file, _agents) = window();
     let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
     let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
     let ctx = h.ctx.clone();
     h.app.delete_note(&ctx, folder, "a.md".into(), Identity { started_at: 5, started_by: None });
     until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("renamed or is already gone")));
-    assert!(!std::fs::read_to_string(&log).unwrap().contains("note_delete"));
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(sent.contains(r#""identity":{"started_at":5}"#), "{sent}");
 }
 
 /// Records the request; a listing is answered with the line in `list` when there is one,

@@ -387,12 +387,14 @@ impl NotePane {
     }
 
     /// Whether this pane's note is note `identity`, asked for as `file`: by its metadata,
-    /// under any name; by the name too when nothing recorded it (then two notes can look
-    /// alike) or no metadata is in yet.
+    /// under any name, or by the name while no metadata is in. A note nothing recorded has
+    /// only its file time, which a write changes: any pane on that file with such a note is
+    /// taken for it, so none is left to write a deleted note back.
     pub fn is_note(&self, identity: &Identity, file: &str) -> bool {
         let named = self.file == file || self.former.iter().any(|f| f == file);
         match &self.note {
-            Some(note) => identity.is(note) && (named || identity.started_by.is_some()),
+            Some(note) if identity.started_by.is_none() => note.started_by.is_none() && named,
+            Some(note) => identity.is(note),
             None => self.file == file,
         }
     }

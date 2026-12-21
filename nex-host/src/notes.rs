@@ -509,7 +509,12 @@ pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
         return Err(missing());
     }
     let _lock = lock(dir)?;
-    let gone = match std::fs::remove_file(folder.join(file)) {
+    remove_locked(dir, file)
+}
+
+/// [`delete`], with the folder's lock held.
+fn remove_locked(dir: &Path, file: &str) -> io::Result<()> {
+    let gone = match std::fs::remove_file(notes_dir(dir).join(file)) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         // Still there: its entry (author, dates) stays too.
@@ -521,7 +526,68 @@ pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
     if index.notes.remove(file).is_some() {
         let _ = store_index(dir, &mut index);
     }
-    if gone { Ok(()) } else { Err(missing()) }
+    if gone { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))) }
+}
+
+/// Which note a note is, whatever its file is called now: when it was started, and by whom.
+/// A file name alone doesn't say: a retitle renames a note, and the next one made or
+/// retitled can take the old name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub started_at: u64,
+    /// `None` for a note nothing had recorded: then `started_at` is its file's time, which
+    /// another such note can share, and which changes when the file is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<Author>,
+}
+
+impl Identity {
+    pub fn of(note: &Note) -> Identity {
+        Identity { started_at: note.started_at, started_by: note.started_by.clone() }
+    }
+
+    pub fn is(&self, note: &Note) -> bool {
+        note.started_at == self.started_at && note.started_by == self.started_by
+    }
+}
+
+/// Delete the note `identity` of `dir`, last seen as `file`, and say what its file was
+/// called: the check and the delete happen under the folder's lock, so a note that takes
+/// the name meanwhile is never the one deleted. When `file` is another note by now, the one
+/// asked for is deleted where it is (never one nothing recorded, see [`moved_from`]).
+/// `NotFound` when it isn't there; `Other`, saying so, when `file` is there and nothing
+/// recorded can tell whether it is the same note.
+pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<String> {
+    check_name(file)?;
+    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
+    if !notes_dir(dir).is_dir() {
+        return Err(missing());
+    }
+    let _lock = lock(dir)?;
+    let listed = list(dir)?;
+    let named = listed.iter().find(|n| n.file == file);
+    let name = if named.is_some_and(|n| identity.is(n)) {
+        file.to_string()
+    } else {
+        let unrecorded = named.is_some() && identity.started_by.is_none();
+        let old = Note {
+            file: file.to_string(),
+            title: String::new(),
+            started_by: identity.started_by.clone(),
+            started_at: identity.started_at,
+            edited_by: None,
+            edited_at: 0,
+            checked: 0,
+            boxes: 0,
+        };
+        match moved_from(&old, listed) {
+            Some(note) => note.file,
+            None if unrecorded => return Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
+            None => return Err(missing()),
+        }
+    };
+    remove_locked(dir, &name)?;
+    Ok(name)
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
@@ -965,6 +1031,48 @@ mod tests {
         assert_eq!(old.started_by, None);
         std::fs::remove_file(folder.join("a.md")).unwrap();
         assert!(find_moved(&dir, &old).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The delete waits for the folder's lock before it looks: a writer holding it renames
+    /// the note and gives its name to another, and the one asked for is deleted, not that.
+    #[test]
+    fn a_delete_checks_the_note_under_the_lock() {
+        let dir = tmp("notes-delete-if-locked");
+        let made = create(&dir, "Plan", "old\n", &Author::You, 1_000).unwrap();
+        let which = Identity::of(&made);
+        let held = lock(&dir).unwrap();
+        let at = (dir.clone(), made.file.clone());
+        let delete = std::thread::spawn(move || delete_if(&at.0, &at.1, &which));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let folder = notes_dir(&dir);
+        std::fs::rename(folder.join(&made.file), folder.join("better.md")).unwrap();
+        std::fs::write(folder.join(&made.file), "# Plan\nnew\n").unwrap();
+        let mut index = load_index(&dir);
+        let entry = index.notes.remove(&made.file).unwrap();
+        index.notes.insert("better.md".into(), entry);
+        store_index(&dir, &mut index).unwrap();
+        drop(held);
+        assert_eq!(delete.join().unwrap().unwrap(), "better.md");
+        assert!(std::fs::read_to_string(folder.join(&made.file)).unwrap().contains("new"));
+        assert!(!folder.join("better.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_delete_of_an_unrecorded_note_that_changed_says_so_and_keeps_it() {
+        let dir = tmp("notes-delete-if-changed");
+        let folder = notes_dir(&dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("hand.md"), "# Hand\n").unwrap();
+        let listed = list(&dir).unwrap();
+        let which = Identity { started_at: listed[0].started_at - 5_000, started_by: None };
+        let e = delete_if(&dir, "hand.md", &which).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+        assert!(e.to_string().contains("changed since you asked"), "{e}");
+        assert!(folder.join("hand.md").exists());
+        assert_eq!(delete_if(&dir, "hand.md", &Identity::of(&listed[0])).unwrap(), "hand.md");
+        assert_eq!(delete_if(&dir, "hand.md", &which).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
