@@ -92,7 +92,21 @@ pub(super) fn frame_wide_with(
     ctx.run(input, |ctx| {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
-            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, viewing: &viewing });
+            pane.paint(
+                ui,
+                ui.painter(),
+                rect,
+                PaintArgs {
+                    pane: 1,
+                    focused: true,
+                    c: &theme,
+                    agents,
+                    notes,
+                    viewing: &viewing,
+                    project_notes: &crate::project_notes::Library::new(),
+                    open_note: None,
+                },
+            );
         });
     })
     .shapes

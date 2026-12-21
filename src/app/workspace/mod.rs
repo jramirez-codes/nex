@@ -11,6 +11,7 @@ pub(super) mod header;
 pub(super) mod history;
 pub(crate) mod layout;
 pub(super) mod metrics;
+pub(super) mod notes;
 pub(super) mod pane_drag;
 pub(super) mod panes;
 pub(super) mod sticky;

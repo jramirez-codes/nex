@@ -109,6 +109,9 @@ pub struct App {
     dnd: Option<crate::platform::Dnd>,
     /// Uploads, the shared mic, watched agents and their dialogs (see `ssh/`).
     ssh: ssh::SshState,
+    /// The local agents' folders' project notes, for the Agents pane (see
+    /// `workspace/notes.rs`).
+    project_notes: crate::project_notes::Library,
     /// Restoring the last session and keeping the session file (see `restore.rs`).
     session: restore::SessionState,
     /// The host every pane works on, where this window is a thin client (Android,
@@ -311,6 +314,7 @@ impl App {
             sticky: Vec::new(),
             dnd: crate::platform::Dnd::new(cc),
             ssh: ssh::SshState::default(),
+            project_notes: crate::project_notes::Library::new(),
             session: restore::SessionState::new(session, save_session, session_lock),
             connect: connect::Connect::new(remote_window, remote_arg.as_deref()),
             next_remote_cwd: None,
@@ -862,6 +866,8 @@ impl App {
                     }
                 }
                 PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
+                PaneRequest::Agents(agents::Request::OpenNote { dir, file }) => self.open_note(ctx, pane, dir, file),
+                PaneRequest::Agents(agents::Request::NewNote { dir }) => self.new_note(ctx, pane, dir),
             }
         }
     }

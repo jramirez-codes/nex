@@ -259,6 +259,14 @@ pub struct PaintArgs<'a> {
     pub notes: &'a [Notice],
     /// Which agents are on screen: their `Tab N` is in the accent color.
     pub viewing: &'a Viewing,
+    /// Each local agent's folder's project notes: its card's Notes group.
+    // TEMP(notes build): until every part is merged; the lead removes these.
+    #[allow(dead_code)]
+    pub project_notes: &'a crate::project_notes::Library,
+    /// The note (folder, file) shown in a note pane of the tab on screen (the focused one
+    /// first): its row is highlighted.
+    #[allow(dead_code)]
+    pub open_note: Option<(&'a std::path::Path, &'a str)>,
 }
 
 /// Everything a frame's drawing shares.
@@ -293,7 +301,7 @@ impl AgentsPane {
     /// Draw the pane into `rect` (below the pane header, edge to edge of the card), showing
     /// what `args` says (see [`PaintArgs`]).
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: PaintArgs) {
-        let PaintArgs { pane, focused, c, agents, notes, viewing } = args;
+        let PaintArgs { pane, focused, c, agents, notes, viewing, project_notes: _, open_note: _ } = args;
         let ctx = ui.ctx().clone();
         let (time, window_focused) = ctx.input(|i| (i.time, i.focused));
         let f = Frame {

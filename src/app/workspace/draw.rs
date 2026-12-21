@@ -568,6 +568,7 @@ impl App {
         let (id, focused) = (pane.id, pane.focused);
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let viewing = app.viewing(id);
+            let shown_note = app.shown_note();
             if let Some(a) = app.panes.agents_mut(id) {
                 let args = crate::agents::PaintArgs {
                     pane: id,
@@ -576,6 +577,8 @@ impl App {
                     agents: app.agents.tracker.agents(),
                     notes: &app.ssh.agent_notes,
                     viewing: &viewing,
+                    project_notes: &app.project_notes,
+                    open_note: shown_note.as_ref().map(|(d, f)| (d.as_path(), f.as_str())),
                 };
                 a.paint(ui, painter, content, args);
                 app.pane_requests.extend(a.requests.drain(..).map(|r| (id, PaneRequest::Agents(r))));

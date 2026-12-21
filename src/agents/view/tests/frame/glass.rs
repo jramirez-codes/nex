@@ -14,7 +14,21 @@ fn viewing_shapes(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, t
             .run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused, c: &theme, agents, notes: &[], viewing });
+                    pane.paint(
+                        ui,
+                        ui.painter(),
+                        rect,
+                        PaintArgs {
+                            pane: 1,
+                            focused,
+                            c: &theme,
+                            agents,
+                            notes: &[],
+                            viewing,
+                            project_notes: &crate::project_notes::Library::new(),
+                            open_note: None,
+                        },
+                    );
                 });
             })
             .shapes;
@@ -209,7 +223,21 @@ fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents: &list, notes: &[], viewing: &on_1 });
+                    pane.paint(
+                        ui,
+                        ui.painter(),
+                        rect,
+                        PaintArgs {
+                            pane: 1,
+                            focused: true,
+                            c: &theme,
+                            agents: &list,
+                            notes: &[],
+                            viewing: &on_1,
+                            project_notes: &crate::project_notes::Library::new(),
+                            open_note: None,
+                        },
+                    );
                 });
             });
         }
