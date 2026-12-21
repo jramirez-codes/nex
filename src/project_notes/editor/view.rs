@@ -70,6 +70,8 @@ const INLINE_CODE_RADIUS: f32 = 4.0;
 const INLINE_CODE_PAD: f32 = 2.0;
 /// Inline code's background, as a white alpha.
 const INLINE_CODE_ALPHA: u8 = 14;
+/// Inline code's padding above and below its glyphs' box.
+const INLINE_CODE_PAD_Y: f32 = 1.0;
 /// A code block's side padding.
 const CODE_PAD: f32 = 12.0;
 /// A code block's top and bottom padding.
@@ -322,6 +324,37 @@ fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32, 
     out
 }
 
+/// How far below a row's top `font` puts its baseline.
+fn ascent(p: &Painter, font: FontId) -> f32 {
+    p.layout_no_wrap("x".to_owned(), font, Color32::WHITE).rows[0].glyphs[0].font_impl_ascent
+}
+
+/// Move the glyphs of the char ranges `codes` (inline code) down by `drop`, onto the baseline
+/// of the text around them. egui puts each font's baseline its own ascent below the row's top,
+/// whatever `valign` says when the line heights are equal, so a smaller font sits high. The
+/// rows themselves keep their heights.
+fn lower(galley: &mut Arc<Galley>, codes: &[Range<usize>], drop: f32) {
+    let galley = Arc::make_mut(galley);
+    let mut start = 0;
+    for placed in &mut galley.rows {
+        let row = Arc::make_mut(&mut placed.row);
+        let chars = row.glyphs.len();
+        for (i, glyph) in row.glyphs.iter_mut().enumerate() {
+            if !codes.iter().any(|r| r.contains(&(start + i))) {
+                continue;
+            }
+            glyph.pos.y += drop;
+            if !glyph.uv_rect.is_nothing() {
+                let first = glyph.first_vertex as usize;
+                for vertex in &mut row.visuals.mesh.vertices[first..first + 4] {
+                    vertex.pos.y += drop;
+                }
+            }
+        }
+        start += chars;
+    }
+}
+
 /// Lay out `lines` for a pane `pane_w` wide.
 #[allow(clippy::too_many_arguments)]
 pub fn layout(
@@ -422,7 +455,11 @@ pub fn layout(
             zoom,
         };
         if !b.job.is_empty() {
-            let g = p.layout_job(b.job);
+            let mut g = p.layout_job(b.job);
+            if !v.codes.is_empty() {
+                let drop = ascent(p, font(&l, false, false)) - ascent(p, font(&l, false, true));
+                lower(&mut g, &v.codes, drop);
+            }
             v.height = g.size().y.max(l.lh);
             v.galley = Some(g);
         }
@@ -475,6 +512,26 @@ impl LineView {
                 Vec2::splat(BOX * self.zoom),
             )
         })
+    }
+
+    /// Rects (relative to the galley) around the glyphs of chars `a..b`, row by row: their
+    /// font's box, from its ascent to its descent.
+    fn glyph_rects(&self, a: usize, b: usize) -> Vec<Rect> {
+        let Some(g) = &self.galley else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut start = 0;
+        for r in &g.rows {
+            let n = r.glyphs.len();
+            let (s, e) = (a.max(start), b.min(start + n));
+            if s < e {
+                let first = &r.glyphs[s - start];
+                let top = r.min_y() + first.pos.y - first.font_impl_ascent;
+                let (x0, x1) = (r.x_offset(s - start), r.x_offset(e - start));
+                out.push(Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x1, top + first.font_impl_height)));
+            }
+            start += r.char_count_including_newline();
+        }
+        out
     }
 
     /// Rects (relative to the galley) over chars `a..b` of the galley's text.
@@ -661,8 +718,8 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
         let text_at = origin + Vec2::new(v.x, v.top);
         paint_guides(p, v, origin, t);
         for r in &v.codes {
-            for rect in v.idx_rects(r.start, r.end) {
-                let rect = rect.translate(text_at.to_vec2()).expand2(Vec2::new(INLINE_CODE_PAD * v.zoom, -v.zoom));
+            for rect in v.glyph_rects(r.start, r.end) {
+                let rect = rect.translate(text_at.to_vec2()).expand2(Vec2::new(INLINE_CODE_PAD, INLINE_CODE_PAD_Y) * v.zoom);
                 p.rect_filled(rect, INLINE_CODE_RADIUS * v.zoom, Color32::from_white_alpha(INLINE_CODE_ALPHA));
             }
         }
