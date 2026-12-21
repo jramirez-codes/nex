@@ -164,6 +164,9 @@ pub struct NotePane {
     folder: Folder,
     /// The note's file in its folder; empty while a new note is being made.
     file: String,
+    /// The names its file had before (a save that retitled it, a rename outside nex), so a
+    /// row listed under an older name still finds this pane ([`is_note`](Self::is_note)).
+    former: Vec<String>,
     /// Its metadata as last listed or saved.
     note: Option<Note>,
     editor: Editor,
@@ -211,6 +214,7 @@ impl NotePane {
             ctx: ctx.clone(),
             folder,
             file,
+            former: Vec::new(),
             note: None,
             editor: Editor::new(""),
             loaded: false,
@@ -307,6 +311,13 @@ impl NotePane {
         &self.file
     }
 
+    /// Whether this pane shows note `file` of folder `folder`: the same folder on the same
+    /// machine (a host is the same by its name, however it is reached), and `file` its file
+    /// now or a name its file had before. A note still being made is no file yet.
+    pub fn is_note(&self, folder: &Folder, file: &str) -> bool {
+        !file.is_empty() && self.folder == *folder && (self.file == file || self.former.iter().any(|f| f == file))
+    }
+
     /// The note's title; `Untitled` while it loads.
     pub fn title(&self) -> String {
         match &self.note {
@@ -336,6 +347,16 @@ impl NotePane {
     /// finished save (or a new note's file, once made) returns `(old file, note)` for the
     /// library, the file's name now being the note's.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<(String, Note)> {
+        let before = self.file.clone();
+        let put = self.poll_jobs(ctx);
+        if self.file != before && !before.is_empty() && !self.former.contains(&before) {
+            self.former.push(before);
+        }
+        put
+    }
+
+    /// [`poll`](Self::poll), before a new file name is remembered.
+    fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<(String, Note)> {
         let mut put = None;
         if let Some(result) = self.load.poll() {
             put = self.loaded_from(result);
@@ -1717,6 +1738,41 @@ mod tests {
         assert_eq!(md_files(&dir), [renamed.file.clone()], "no copy, no second note");
         assert_eq!(notes::read(&dir, &renamed.file).expect("the file"), "# Better plan\nmore\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pane_is_its_note_under_every_name_its_file_had() {
+        let (ctx, dir, mut pane) = open_plan("is-note");
+        let folder = Folder::local(dir.clone());
+        let first = pane.file().to_string();
+        assert!(pane.is_note(&folder, &first));
+        assert!(!pane.is_note(&folder, "other.md"));
+        assert!(!pane.is_note(&folder, ""), "a note being made is no file");
+        assert!(!pane.is_note(&Folder::local(dir.join("elsewhere")), &first), "another folder");
+        assert!(!pane.is_note(&remote_folder(), &first), "another machine");
+
+        // A save under a new title renames the file: both names find the pane.
+        pane.editor.set_text("# Better plan\nfirst words\n");
+        pane.note_changes();
+        pane.due_at = Some(Instant::now());
+        wait(&ctx, &mut pane, |p| p.file() != first && !p.save.running());
+        let renamed = pane.file().to_string();
+        assert!(pane.is_note(&folder, &renamed));
+        assert!(pane.is_note(&folder, &first), "the old name still finds it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remote_pane_is_its_note_however_its_host_is_reached() {
+        let ctx = egui::Context::default();
+        let pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+        let mut other = remote_folder();
+        if let crate::project_notes::store::Place::Host(h) = &mut other.place {
+            h.direct = None;
+        }
+        assert!(pane.is_note(&other, "plan.md"));
+        let elsewhere = crate::remote::SshTarget { opts: vec![], destination: "other-host.invalid".into() };
+        assert!(!pane.is_note(&Folder::remote(store::Host::ssh(elsewhere), PathBuf::from("/home/user/project")), "plan.md"));
     }
 
     #[test]
