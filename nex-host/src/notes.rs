@@ -24,6 +24,9 @@ use serde::{Deserialize, Serialize};
 pub const DIR: &str = ".nex/notes";
 /// The sidecar with the notes' metadata, in [`DIR`].
 pub const INDEX: &str = "index.json";
+
+/// The notes folder's own ignore file, so nex's bookkeeping stays out of the notes' repo.
+pub const GITIGNORE: &str = ".gitignore";
 /// The title of a note made with none.
 pub const UNTITLED: &str = "Untitled";
 
@@ -94,6 +97,9 @@ struct Entry {
     started_at: u64,
     edited_by: Option<Author>,
     edited_at: u64,
+    /// The key the note was made with, see `create_keyed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 /// The sidecar's contents.
@@ -103,6 +109,21 @@ struct Index {
     version: u32,
     #[serde(default)]
     notes: BTreeMap<String, Entry>,
+}
+
+/// What [`ensure_dir`] writes to [`GITIGNORE`]: nex's files, never the notes.
+const GITIGNORE_TEXT: &str = "# nex's bookkeeping; the notes (*.md) are yours to commit.\n.lock\nindex.json\n.*.tmp\n";
+
+/// Make `dir`'s notes folder, with a [`GITIGNORE`] for nex's bookkeeping files unless it has
+/// one (whatever it holds).
+fn ensure_dir(dir: &Path) -> io::Result<()> {
+    let folder = notes_dir(dir);
+    std::fs::create_dir_all(&folder)?;
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(GITIGNORE)) {
+        Ok(mut f) => f.write_all(GITIGNORE_TEXT.as_bytes()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// A temporary name for writing `target` in the notes folder: dot-first so `list` skips it,
@@ -313,14 +334,13 @@ pub fn create(dir: &Path, title: &str, body: &str, by: &Author, now: u64) -> io:
 /// with `key` whose file is still there, that note, unchanged; else a new one, recorded with
 /// `key`. A client retrying a make whose answer it lost sends the same key.
 pub fn create_keyed(dir: &Path, title: &str, body: &str, by: &Author, now: u64, key: Option<&str>) -> io::Result<Note> {
-    let _ = key; // TODO(part-a): dedupe on `key`.
     let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(UNTITLED);
     let (title, text) = match title_of_leading(body) {
         Some(own) => (own, body.to_string()),
         None if body.is_empty() => (title.to_string(), format!("# {title}\n")),
         None => (title.to_string(), format!("# {title}\n\n{body}")),
     };
-    make(dir, title, &text, by, now)
+    make(dir, title, &text, by, now, key)
 }
 
 /// Make a note in `dir` holding exactly `text` (a note's whole text, as a pane had it), by
@@ -332,18 +352,29 @@ pub fn remake(dir: &Path, text: &str, by: &Author, now: u64) -> io::Result<Note>
 
 /// [`remake`], made at most once for `key`, as [`create_keyed`].
 pub fn remake_keyed(dir: &Path, text: &str, by: &Author, now: u64, key: Option<&str>) -> io::Result<Note> {
-    let _ = key; // TODO(part-a): dedupe on `key`.
-    make(dir, title_of(text).unwrap_or_else(|| UNTITLED.to_string()), text, by, now)
+    make(dir, title_of(text).unwrap_or_else(|| UNTITLED.to_string()), text, by, now, key)
 }
 
-/// Write a new note titled `title` holding `text`, under the folder's lock.
-fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64) -> io::Result<Note> {
-    std::fs::create_dir_all(notes_dir(dir))?;
+/// Write a new note titled `title` holding `text`, under the folder's lock. With a `key`
+/// whose note (recorded in the index) still has its file, that note, and nothing written.
+fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64, key: Option<&str>) -> io::Result<Note> {
+    ensure_dir(dir)?;
     let lock = lock(dir)?;
     let now = now.saturating_add(lock.waited);
     let mut index = load_index(dir);
+    if let Some(k) = key {
+        for (file, entry) in &index.notes {
+            if entry.key.as_deref() != Some(k) {
+                continue;
+            }
+            if let Ok(had) = std::fs::read_to_string(notes_dir(dir).join(file)) {
+                return Ok(note_of(file, &had, Some(entry), None));
+            }
+        }
+    }
     let file = write_new(dir, &index, &slug(&title), text)?;
-    let entry = Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now };
+    let entry =
+        Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now, key: key.map(String::from) };
     let note = note_of(&file, text, Some(&entry), None);
     index.notes.insert(file, entry);
     store_index(dir, &mut index)?;
@@ -388,6 +419,7 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
     if !folder.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
     }
+    ensure_dir(dir)?;
     let lock = lock(dir)?;
     let now = now.saturating_add(lock.waited);
     let current = std::fs::read_to_string(&path)
@@ -422,6 +454,7 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         started_at: old.as_ref().map_or(first_seen, |e| e.started_at),
         edited_by: Some(by.clone()),
         edited_at: now,
+        key: old.as_ref().and_then(|e| e.key.clone()),
     };
     index.notes.remove(file);
     let note = note_of(&new_file, text, Some(&entry), None);
@@ -448,9 +481,13 @@ pub fn save_over(dir: &Path, file: &str, base: &str, text: &str, by: &Author, no
 }
 
 /// Where note `old` is now that its file is gone (renamed by a new title, outside this
-/// writer): the listed note started at the same time by the same author (or by nobody known,
-/// for a note nothing had recorded: its `started_at` is its file's time then), if one is.
+/// writer): the listed note started at the same time by the same author, if one is. A note
+/// nothing had recorded (no `started_by`; its `started_at` is its file's time, which another
+/// such note can share) is never followed: `None`.
 pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
+    if old.started_by.is_none() {
+        return Ok(None);
+    }
     Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by))
 }
 
@@ -628,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_nothing_recorded_is_found_after_a_rename() {
+    fn a_note_nothing_recorded_is_not_followed_after_a_rename() {
         let dir = tmp("notes-moved-unrecorded");
         std::fs::create_dir_all(notes_dir(&dir)).unwrap();
         std::fs::write(notes_dir(&dir).join("ideas.md"), "# Ideas\n").unwrap();
@@ -636,8 +673,9 @@ mod tests {
         assert_eq!(seen.started_by, None);
         // An agent retitles it: the file is renamed, and the index records it for the first time.
         save(&dir, "ideas.md", "# Better ideas\n", &agent(), now_ms()).unwrap();
-        let moved = find_moved(&dir, &seen).unwrap().expect("followed");
-        assert_eq!(moved.file, "better-ideas.md");
+        // Its `started_at` is only its file's time, which another unindexed note can share:
+        // never followed.
+        assert!(find_moved(&dir, &seen).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -771,6 +809,107 @@ mod tests {
         assert_eq!(find_moved(&dir, &old).unwrap().unwrap().file, "better-plan.md");
         std::fs::remove_file(notes_dir(&dir).join("better-plan.md")).unwrap();
         assert!(find_moved(&dir, &old).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn md_count(dir: &Path) -> usize {
+        std::fs::read_dir(notes_dir(dir)).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".md")).count()
+    }
+
+    #[test]
+    fn a_keyed_make_is_made_once() {
+        let dir = tmp("notes-keyed");
+        let a = create_keyed(&dir, "Plan", "x\n", &agent(), now_ms(), Some("k1")).unwrap();
+        let b = create_keyed(&dir, "Plan", "x\n", &agent(), now_ms(), Some("k1")).unwrap();
+        assert_eq!(a.file, b.file);
+        assert_eq!(md_count(&dir), 1);
+        let c = create_keyed(&dir, "Plan", "x\n", &agent(), now_ms(), Some("k2")).unwrap();
+        assert_ne!(c.file, a.file);
+        create_keyed(&dir, "Plan", "x\n", &agent(), now_ms(), None).unwrap();
+        create_keyed(&dir, "Plan", "x\n", &agent(), now_ms(), None).unwrap();
+        assert_eq!(md_count(&dir), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = tmp("notes-keyed-remake");
+        let a = remake_keyed(&dir, "# Plan\n", &agent(), now_ms(), Some("k1")).unwrap();
+        let b = remake_keyed(&dir, "# Plan\n", &agent(), now_ms(), Some("k1")).unwrap();
+        assert_eq!(a.file, b.file);
+        assert_eq!(md_count(&dir), 1);
+        let c = remake_keyed(&dir, "# Plan\n", &agent(), now_ms(), Some("k2")).unwrap();
+        assert_ne!(c.file, a.file);
+        remake_keyed(&dir, "# Plan\n", &agent(), now_ms(), None).unwrap();
+        remake_keyed(&dir, "# Plan\n", &agent(), now_ms(), None).unwrap();
+        assert_eq!(md_count(&dir), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_make_whose_note_was_saved_or_renamed_finds_it() {
+        let dir = tmp("notes-keyed-saved");
+        let t = now_ms();
+        let first = create_keyed(&dir, "Plan", "", &agent(), t, Some("k1")).unwrap();
+        let moved = save(&dir, &first.file, "# Better plan\n", &agent(), t + 1).unwrap();
+        assert_eq!(moved.file, "better-plan.md");
+        let again = create_keyed(&dir, "Plan", "", &agent(), t + 2, Some("k1")).unwrap();
+        assert_eq!(again.file, "better-plan.md");
+        assert_eq!(md_count(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_make_whose_file_is_gone_makes_it_anew() {
+        let dir = tmp("notes-keyed-gone");
+        let first = create_keyed(&dir, "Plan", "", &agent(), now_ms(), Some("k1")).unwrap();
+        std::fs::remove_file(notes_dir(&dir).join(&first.file)).unwrap();
+        let again = create_keyed(&dir, "Plan", "", &agent(), now_ms(), Some("k1")).unwrap();
+        assert!(notes_dir(&dir).join(&again.file).exists());
+        assert_eq!(md_count(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_moved_never_follows_an_unindexed_note() {
+        let dir = tmp("notes-moved-unindexed");
+        let folder = notes_dir(&dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        for name in ["a.md", "b.md"] {
+            let mut f = std::fs::File::create(folder.join(name)).unwrap();
+            f.write_all(format!("# {name}\n").as_bytes()).unwrap();
+            f.set_modified(when).unwrap();
+        }
+        let listed = list(&dir).unwrap();
+        let old = listed.iter().find(|n| n.file == "a.md").unwrap().clone();
+        assert_eq!(old.started_by, None);
+        std::fs::remove_file(folder.join("a.md")).unwrap();
+        assert!(find_moved(&dir, &old).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_notes_folder_ignores_nexs_files() {
+        let dir = tmp("notes-gitignore");
+        create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        let ignore = notes_dir(&dir).join(GITIGNORE);
+        let text = std::fs::read_to_string(&ignore).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.contains(&".lock") && lines.contains(&"index.json") && lines.contains(&".*.tmp"));
+        assert!(!lines.iter().any(|l| l.contains("*.md") && !l.starts_with('#')));
+        assert_eq!(list(&dir).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = tmp("notes-gitignore-own");
+        std::fs::create_dir_all(notes_dir(&dir)).unwrap();
+        std::fs::write(notes_dir(&dir).join(GITIGNORE), "mine\n").unwrap();
+        create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        assert_eq!(std::fs::read_to_string(notes_dir(&dir).join(GITIGNORE)).unwrap(), "mine\n");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = tmp("notes-gitignore-late");
+        create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        std::fs::remove_file(notes_dir(&dir).join(GITIGNORE)).unwrap();
+        save(&dir, "plan.md", "# Plan\n\nx\n", &agent(), now_ms()).unwrap();
+        assert!(notes_dir(&dir).join(GITIGNORE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
