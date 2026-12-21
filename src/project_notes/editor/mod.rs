@@ -8,9 +8,11 @@
 //! task, the text edits: nothing here draws), `inline` (`code`, bold, italic and links as
 //! styled spans, and the map from shown chars back to source columns), `view` (laying each
 //! line out as a galley, painting them, and answering where a char is and what a click
-//! hit), and this file (the [`Editor`]: caret, selection, keys, undo, scrolling, the mouse).
-//! The pane around it (byline, saving, which keys reach it) is `project_notes::pane`.
+//! hit), `highlight` (a code block's syntax colours, kept per block), and this file (the
+//! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
+//! (saving, which keys reach it) is `project_notes::pane`.
 
+mod highlight;
 mod inline;
 mod model;
 mod view;
@@ -20,6 +22,7 @@ mod tests;
 
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
+use crate::project_notes::editor::highlight::Highlights;
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
 use crate::ui::scroll::ScrollView;
@@ -34,6 +37,8 @@ pub struct EditorArgs<'a> {
     pub focused: bool,
     /// Animations are on.
     pub animate: bool,
+    /// How big the text is drawn: 1.0 is the normal size (its pane's zoom).
+    pub zoom: f32,
 }
 
 /// What a frame of the editor did.
@@ -93,6 +98,8 @@ pub struct Editor {
     view: Option<(LayoutKey, Layout)>,
     view_h: f32,
     drag: Drag,
+    /// The code blocks' syntax colours, kept per block.
+    highlights: Highlights,
 }
 
 impl Editor {
@@ -112,6 +119,7 @@ impl Editor {
             view: None,
             view_h: 600.0,
             drag: Drag::None,
+            highlights: Highlights::default(),
         }
     }
 
@@ -517,7 +525,7 @@ impl Editor {
     // ---- drawing and the mouse
 
     /// Lay out for this frame, unless last frame's layout still fits.
-    fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool) {
+    fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
         let raw = model::raw_lines(&kinds, self.caret.line, focused);
         let key = LayoutKey {
@@ -526,11 +534,12 @@ impl Editor {
             width: width.to_bits(),
             ppp: p.ctx().pixels_per_point().to_bits(),
             colors: [t.text, t.text_bright, t.text_dim, t.accent],
+            zoom: zoom.to_bits(),
         };
         if self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let layout = view::layout(p, &self.lines, &kinds, raw, t, width);
+        let layout = view::layout(p, &self.lines, &kinds, raw, t, width, zoom, &mut self.highlights);
         self.view = Some((key, layout));
     }
 
@@ -622,12 +631,13 @@ impl Editor {
     pub fn show(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: EditorArgs) -> EditorOutput {
         let _ = args.animate; // the scroll's easing follows the app's setting itself
         let t = args.theme;
+        let zoom = args.zoom;
         let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         self.view_h = rect.height();
         let resp = ui.interact(rect, args.id, Sense::click_and_drag());
-        self.lay_out(&p, rect.width(), t, args.focused);
+        self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let changed = self.mouse(ui, rect, &resp);
-        self.lay_out(&p, rect.width(), t, args.focused);
+        self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
         let reveal = std::mem::take(&mut self.reveal_caret).then(|| {
             let r = lay.caret_rect(self.caret.line, self.caret.col);

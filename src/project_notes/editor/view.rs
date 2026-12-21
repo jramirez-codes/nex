@@ -10,6 +10,7 @@ use egui::epaint::StrokeKind;
 use egui::text::{CCursor, LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2};
 
+use crate::project_notes::editor::highlight::{Highlights, LineColors};
 use crate::project_notes::editor::inline::{self, Span};
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 use crate::ui::paint::bold;
@@ -41,6 +42,8 @@ pub struct LayoutKey {
     pub width: u32,
     pub ppp: u32,
     pub colors: [Color32; 4],
+    /// The zoom's bits (`f32::to_bits`).
+    pub zoom: u32,
 }
 
 /// One line, laid out. Positions are in the column's own coordinates: x from its left edge,
@@ -78,6 +81,8 @@ pub struct Layout {
     pub height: f32,
     /// The backgrounds of the code blocks.
     pub blocks: Vec<Rect>,
+    /// The zoom it was laid out at (1.0: the normal size); every size in it is scaled by it.
+    pub zoom: f32,
 }
 
 /// What a point is on.
@@ -171,15 +176,32 @@ struct Built {
 }
 
 /// The job for one line: rendered, or raw with its syntax in the dim colour.
-fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32) -> Built {
+fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32, colors: Option<&LineColors>) -> Built {
     let mut job = LayoutJob { wrap: TextWrapping::wrap_at_width(wrap), ..LayoutJob::default() };
     job.break_on_newline = false;
     let chars: Vec<char> = text.chars().collect();
     let mut out = Built { job, spans: Vec::new(), codes: Vec::new(), marker: 0 };
     let slice = |a: usize, b: usize| -> String { chars[a..b].iter().collect() };
     if matches!(kind, LineKind::Code | LineKind::Fence) {
-        if !chars.is_empty() {
-            out.job.append(text, 0.0, format(l, font(l, false, false), l.color, false));
+        if chars.is_empty() {
+            return out;
+        }
+        // A code line in its syntax colours (char ranges), the rest in the code's colour.
+        let plain = format(l, font(l, false, false), l.color, false);
+        let mut at = 0;
+        for (r, color) in colors.map(|c| c.as_slice()).unwrap_or_default() {
+            let (start, end) = (r.start.min(chars.len()).max(at), r.end.min(chars.len()));
+            if start >= end {
+                continue;
+            }
+            if start > at {
+                out.job.append(&slice(at, start), 0.0, plain.clone());
+            }
+            out.job.append(&slice(start, end), 0.0, TextFormat { color: *color, ..plain.clone() });
+            at = end;
+        }
+        if at < chars.len() {
+            out.job.append(&slice(at, chars.len()), 0.0, plain);
         }
         return out;
     }
@@ -243,9 +265,19 @@ fn single_upper(c: char) -> char {
 }
 
 /// Lay out `lines` for a pane `pane_w` wide.
-pub fn layout(p: &Painter, lines: &[String], kinds: &[LineKind], raw: Range<usize>, t: &Theme, pane_w: f32) -> Layout {
+#[allow(clippy::too_many_arguments)]
+pub fn layout(
+    p: &Painter,
+    lines: &[String],
+    kinds: &[LineKind],
+    raw: Range<usize>,
+    t: &Theme,
+    pane_w: f32,
+    zoom: f32,
+    hl: &mut Highlights,
+) -> Layout {
     let side = if pane_w < NARROW { SIDE_NARROW } else { SIDE };
-    let width = (pane_w - 2.0 * side).clamp(40.0, MAX_COL);
+    let width = (pane_w - 2.0 * side).clamp(40.0, MAX_COL * zoom);
     let left = ((pane_w - width) / 2.0).max(0.0);
     let mut views: Vec<LineView> = Vec::with_capacity(lines.len());
     let mut blocks = Vec::new();
@@ -257,12 +289,17 @@ pub fn layout(p: &Painter, lines: &[String], kinds: &[LineKind], raw: Range<usiz
             let span = model::block(kinds, i);
             let open = raw.contains(&i);
             let has_code = kinds[span.clone()].contains(&LineKind::Code);
+            // The block's syntax colours, by the language after its opening fence.
+            let code: Vec<usize> = span.clone().filter(|&n| kinds[n] == LineKind::Code).collect();
+            let lang = lines[span.start].trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
+            let code_text: Vec<String> = code.iter().map(|&n| lines[n].clone()).collect();
+            let colors = hl.colors(lang, &code_text, t);
             y += below + 8.0;
             let block_top = y;
             y += CODE_PAD;
             for n in span.clone() {
                 let hidden = kinds[n] == LineKind::Fence && !open;
-                let l = look(kinds[n], open, false, t);
+                let l = zoomed(look(kinds[n], open, false, t), zoom);
                 let mut v = LineView {
                     kind: kinds[n],
                     raw: open,
@@ -278,7 +315,8 @@ pub fn layout(p: &Painter, lines: &[String], kinds: &[LineKind], raw: Range<usiz
                     pitch: l.lh,
                 };
                 if !hidden {
-                    let b = build(kinds[n], &lines[n], open, &l, t, width - 2.0 * CODE_PAD);
+                    let line_colors = colors.as_ref().and_then(|c| code.iter().position(|&m| m == n).and_then(|k| c.get(k)));
+                    let b = build(kinds[n], &lines[n], open, &l, t, width - 2.0 * CODE_PAD, line_colors);
                     v.height = l.lh;
                     if !b.job.is_empty() {
                         let g = p.layout_job(b.job);
@@ -300,8 +338,8 @@ pub fn layout(p: &Painter, lines: &[String], kinds: &[LineKind], raw: Range<usiz
             continue;
         }
         let is_raw = raw.contains(&i);
-        let l = look(kinds[i], is_raw, i == 0, t);
-        let b = build(kinds[i], &lines[i], is_raw, &l, t, (width - l.x).max(20.0));
+        let l = zoomed(look(kinds[i], is_raw, i == 0, t), zoom);
+        let b = build(kinds[i], &lines[i], is_raw, &l, t, (width - l.x).max(20.0), None);
         y += below + l.above;
         let mut v = LineView {
             kind: kinds[i],
@@ -327,7 +365,13 @@ pub fn layout(p: &Painter, lines: &[String], kinds: &[LineKind], raw: Range<usiz
         views.push(v);
         i += 1;
     }
-    Layout { lines: views, left, height: y + below + BOTTOM_PAD, blocks }
+    hl.end_layout();
+    Layout { lines: views, left, height: y + below + BOTTOM_PAD, blocks, zoom }
+}
+
+/// `l` at zoom `zoom`: its sizes, spacing and indent scaled.
+fn zoomed(l: Look, zoom: f32) -> Look {
+    Look { size: l.size * zoom, spacing: l.spacing * zoom, lh: l.lh * zoom, above: l.above * zoom, below: l.below * zoom, x: l.x * zoom, ..l }
 }
 
 /// The rows of a galley: each one's first char, its char count and its centre y.
@@ -538,7 +582,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             p.galley(text_at, g.clone(), t.text);
         }
         if !v.raw {
-            paint_marker(p, v, origin, t);
+            paint_marker(p, v, origin, t, lay.zoom);
         }
     }
     if let Some(c) = caret {
@@ -548,14 +592,14 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
 }
 
 /// What stands where a rendered line's marker was: a dot, a number, a box, a bar.
-fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
+fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, zoom: f32) {
     let cy = origin.y + v.top + v.pitch / 2.0;
     match v.kind {
         LineKind::Bullet { .. } => {
             p.circle_filled(Pos2::new(origin.x + v.x - LEVEL + 8.0, cy), 2.25, t.text_dim);
         }
         LineKind::Ordered { n, .. } => {
-            let g = p.layout_no_wrap(format!("{n}."), FontId::proportional(TEXT), t.text_dim);
+            let g = p.layout_no_wrap(format!("{n}."), FontId::proportional(TEXT * zoom), t.text_dim);
             p.galley(Pos2::new(origin.x + v.x - 6.0 - g.size().x, cy - g.size().y / 2.0), g, t.text_dim);
         }
         LineKind::Task { checked, .. } => {

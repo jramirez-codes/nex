@@ -1,6 +1,7 @@
-//! The note pane: one note of one folder, a byline at the top of the page (who last edited
-//! it and when, who started it), and the live-preview editor below it, saving to the file as
-//! you type.
+//! The note pane: one note of one folder in the live-preview editor, from the top of the page
+//! (no header: the note's own first heading is its title), saving to the file as you type.
+//! A notice row takes the top of the page only while there is something to say (a conflict, a
+//! failed save) and, on a phone, for the back chevron.
 //!
 //! The file work all runs in background jobs: reading the note when the pane opens, making
 //! a new one, saving 600 ms after the last change, and looking again every 2 s for a change
@@ -12,11 +13,11 @@
 //! The note's folder is a [`Folder`]: on this machine, or on an ssh host, where every read and
 //! write goes through that host's nex-host (`store`). Nothing for a remote note runs on the
 //! frame, not even its last write when the pane is closed (that goes to a thread of its own). A
-//! lost connection keeps the text and the byline says so; saves are tried again every few
+//! lost connection keeps the text and the notice row says so; saves are tried again every few
 //! seconds. A first read that fails for any reason but the file being gone (the host can't be
 //! reached) leaves the pane waiting, showing why, and is tried again; what is typed meanwhile is
 //! played in once the text is (a note on this machine that can't be read opens empty, with the
-//! reason in the byline, and is not retried). A new link to the host tries what waits again at
+//! reason in the notice row, and is not retried). A new link to the host tries what waits again at
 //! once.
 //!
 //! A close that can't be written anywhere (the host is offline, the disk is full) keeps the text
@@ -34,24 +35,23 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Ui, Vec2};
 use nex_host::notes::{self, Saved, UNTITLED};
 use nex_host::util::now_ms;
 
 use crate::jobs::Job;
 use crate::pane::PaneId;
+use crate::project_notes::Note;
 use crate::project_notes::editor::{Editor, EditorArgs};
 use crate::project_notes::store::{self, Folder};
-use crate::project_notes::{Author, Note};
 use crate::ui::icons;
-use crate::ui::paint::bold;
 use crate::ui::theme::Theme;
 
 /// How long after the last change the note is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// The wait before a failed save is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
-/// How long the byline says a note's file was gone.
+/// How long the notice row says a note's file was gone.
 const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// The longest a closing pane waits for a save that's running.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -65,14 +65,11 @@ const COLUMN_MAX: f32 = 680.0;
 const COLUMN_MARGIN: f32 = 56.0;
 /// The least free space at a side of the page.
 const COLUMN_MIN_SIDE: f32 = 18.0;
-/// The byline's distance from the top of the page, and its height.
-const BYLINE_TOP: f32 = 18.0;
-const BYLINE_HEIGHT: f32 = 22.0;
-/// The space between the byline and the editor.
-const BYLINE_GAP: f32 = 12.0;
-/// The editor's icon (its tile) and the space after it and between the byline's words.
-const ICON: f32 = 18.0;
-const WORD_GAP: f32 = 8.0;
+/// The notice row's distance from the top of the page, and its height (when it shows).
+const NOTICE_TOP: f32 = 10.0;
+const NOTICE_HEIGHT: f32 = 22.0;
+/// The space between the notice row and the editor.
+const NOTICE_GAP: f32 = 6.0;
 /// The back button's width on a phone.
 const BACK_WIDTH: f32 = 44.0;
 
@@ -120,8 +117,10 @@ pub struct NotePaint<'a> {
     pub pane: PaneId,
     pub focused: bool,
     pub theme: &'a Theme,
-    /// A back chevron leads the byline (the phone layout, where the note has a tab of its own).
+    /// A back chevron at the top left (the phone layout, where the note has a tab of its own).
     pub back: bool,
+    /// How big the text is drawn: 1.0 is the normal size (the pane's own zoom).
+    pub zoom: f32,
 }
 
 /// What painting a note pane asked for.
@@ -714,17 +713,19 @@ impl NotePane {
         if !self.loaded && self.error.is_none() {
             return None;
         }
-        let NotePaint { pane, focused, theme, back } = args;
+        let NotePaint { pane, focused, theme, back, zoom } = args;
         let (left, right) = column(rect);
-        let row = Rect::from_min_max(Pos2::new(left, rect.top() + BYLINE_TOP), Pos2::new(right, rect.top() + BYLINE_TOP + BYLINE_HEIGHT));
+        let row = Rect::from_min_max(Pos2::new(left, rect.top() + NOTICE_TOP), Pos2::new(right, rect.top() + NOTICE_TOP + NOTICE_HEIGHT));
         if !self.loaded {
-            // The first read failed: only the byline row, saying why.
-            return self.paint_byline(ui, painter, row, theme, back, pane).0;
+            // The first read failed: only the notice row, saying why.
+            return self.paint_notice(ui, painter, row, theme, back, pane).0;
         }
-        let (action, choice) = self.paint_byline(ui, painter, row, theme, back, pane);
-        let body = Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + BYLINE_GAP), rect.max);
+        // No header: the editor starts at the top, unless there's a notice or a back chevron.
+        let body =
+            if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
+        let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::glide::animations(ui.ctx());
-        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate });
+        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom });
         self.note_changes();
         if out.blinks {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -750,9 +751,23 @@ impl NotePane {
         action
     }
 
+    /// What the notice row has to say now, if anything: a conflict (with its two choices), a
+    /// failed save or first read, or that the note's file was gone and was made again.
+    fn notice(&self) -> Option<Notice> {
+        if self.conflict.is_some() {
+            Some(Notice::Conflict)
+        } else if let Some(error) = &self.error {
+            Some(Notice::Error(if self.loaded { format!("Couldn't save: {error}") } else { error.clone() }))
+        } else if self.recreated_at.is_some_and(|at| at.elapsed() < NOTICE_FOR) {
+            Some(Notice::Recreated)
+        } else {
+            None
+        }
+    }
+
     /// The byline row: who edited last and when, and on the right who started the note (or
     /// what needs saying instead). Returns a tapped back chevron and a tapped conflict choice.
-    fn paint_byline(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> (Option<NoteAction>, Option<Choice>) {
+    fn paint_notice(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> (Option<NoteAction>, Option<Choice>) {
         let mut action = None;
         let mut choice = None;
         let mut x = row.left();
@@ -766,59 +781,30 @@ impl NotePane {
             }
             x += BACK_WIDTH;
         }
-        let Some(note) = &self.note else {
-            if !self.loaded
-                && let Some(error) = &self.error
-            {
-                painter.text(Pos2::new(x, row.center().y), Align2::LEFT_CENTER, error, FontId::proportional(12.5), theme.red);
-            }
-            return (action, choice);
-        };
-        let words = byline_words(note, now_ms());
-        let icon = Rect::from_min_size(Pos2::new(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
-        match note.edited_by.as_ref().and_then(agent_process) {
-            Some(process) => icons::app_tile(painter, icon, &process, None, None),
-            None => person_tile(painter, icon, theme.text_dim),
-        }
-        x += ICON + WORD_GAP;
-        let at = |x: f32| Pos2::new(x, row.center().y);
-        let name = painter.text(at(x), Align2::LEFT_CENTER, &words.name, bold(13.0), theme.text_bright);
-        x = name.right() + WORD_GAP;
-        let edited = painter.text(at(x), Align2::LEFT_CENTER, &words.edited, FontId::proportional(12.5), theme.text_dim);
         let font = FontId::proportional(12.5);
-        let right = Pos2::new(row.right(), row.center().y);
-        let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.text_dim).size().x;
-        let room = |w: f32| edited.right() + 16.0 + w <= row.right();
-        if self.conflict.is_some() {
-            // `Changed outside nex ·  Use theirs  Keep mine`, the two choices to tap.
-            let (label, theirs, mine) = ("Changed outside nex \u{b7}", "Use theirs", "Keep mine");
-            let gap = 10.0;
-            let mut end = row.right();
-            for (word, pick) in [(mine, Choice::Mine), (theirs, Choice::Theirs)] {
-                let w = width(word);
-                let r = Rect::from_min_max(Pos2::new(end - w, row.top()), Pos2::new(end, row.bottom()));
-                let resp = ui.interact(r, Id::new(("note-conflict", pane, word)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                painter.text(Pos2::new(end, row.center().y), Align2::RIGHT_CENTER, word, font.clone(), theme.accent);
-                if resp.clicked() {
-                    choice = Some(pick);
+        let at = Pos2::new(x, row.center().y);
+        match self.notice() {
+            None => {}
+            Some(Notice::Conflict) => {
+                // `Changed outside nex ·  Use theirs  Keep mine`, the two choices to tap.
+                let label = painter.text(at, Align2::LEFT_CENTER, "Changed outside nex \u{b7}", font.clone(), theme.yellow);
+                let gap = 10.0;
+                let mut start = label.right() + gap;
+                for (word, pick) in [("Use theirs", Choice::Theirs), ("Keep mine", Choice::Mine)] {
+                    let drawn = painter.text(Pos2::new(start, row.center().y), Align2::LEFT_CENTER, word, font.clone(), theme.accent);
+                    let r = Rect::from_min_max(Pos2::new(drawn.left(), row.top()), Pos2::new(drawn.right(), row.bottom()));
+                    let resp = ui.interact(r, Id::new(("note-conflict", pane, word)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        choice = Some(pick);
+                    }
+                    start = drawn.right() + gap;
                 }
-                end -= w + gap;
             }
-            painter.text(Pos2::new(end + gap / 2.0, row.center().y), Align2::RIGHT_CENTER, label, font.clone(), theme.yellow);
-        } else if let Some(error) = &self.error {
-            let text = format!("Couldn't save: {error}");
-            if room(width(&text)) {
-                painter.text(right, Align2::RIGHT_CENTER, text, font, theme.red);
+            Some(Notice::Error(text)) => {
+                painter.text(at, Align2::LEFT_CENTER, text, font, theme.red);
             }
-        } else if self.recreated_at.is_some_and(|at| at.elapsed() < NOTICE_FOR) {
-            let text = "The note's file was gone: saved as a new note";
-            if room(width(text)) {
-                painter.text(right, Align2::RIGHT_CENTER, text, font, theme.text_dim);
-            }
-        } else if let Some(started) = &words.started {
-            let color = theme.text_dim.gamma_multiply(0.75);
-            if room(width(started)) {
-                painter.text(right, Align2::RIGHT_CENTER, started, font, color);
+            Some(Notice::Recreated) => {
+                painter.text(at, Align2::LEFT_CENTER, "The note's file was gone: saved as a new note", font, theme.text_dim);
             }
         }
         (action, choice)
@@ -830,6 +816,16 @@ impl NotePane {
 enum Choice {
     Theirs,
     Mine,
+}
+
+/// What the notice row says (see [`NotePane::notice`]).
+enum Notice {
+    /// Changed outside nex while ours is unsaved: `Use theirs` / `Keep mine`.
+    Conflict,
+    /// A failed save (`Couldn't save: …`), or why the first read failed.
+    Error(String),
+    /// The note's file was gone, so the save made it again.
+    Recreated,
 }
 
 impl Drop for NotePane {
@@ -1104,159 +1100,12 @@ fn column(rect: Rect) -> (f32, f32) {
     (left, (left + width).min(rect.right() - COLUMN_MIN_SIDE.min(rect.width() / 2.0)))
 }
 
-/// The process name whose tile stands for an agent: its CLI, else its name.
-fn agent_process(author: &Author) -> Option<String> {
-    match author {
-        Author::You => None,
-        Author::Agent { name, cli } => Some(cli.clone().unwrap_or_else(|| name.clone())),
-    }
-}
-
-/// A person: a head and shoulders on a grey tile, for you or nobody.
-fn person_tile(painter: &Painter, r: Rect, color: Color32) {
-    painter.rect_filled(r, 5, Color32::from_rgb(0x3a, 0x3a, 0x40));
-    painter.circle_filled(r.center() + Vec2::new(0.0, -r.height() * 0.14), r.width() * 0.17, color);
-    let shoulders = Rect::from_center_size(r.center() + Vec2::new(0.0, r.height() * 0.27), Vec2::new(r.width() * 0.56, r.height() * 0.3));
-    painter.rect_filled(shoulders, egui::CornerRadius { nw: 5, ne: 5, sw: 1, se: 1 }, color);
-    painter.rect_stroke(r, 5, Stroke::new(1.0_f32, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
-}
-
-/// The words of a note's byline.
-#[derive(Debug, PartialEq, Eq)]
-struct Byline {
-    /// Who edited last: `You`, an agent's name, `Someone` when nothing recorded it.
-    name: String,
-    /// `edited 4 min ago`.
-    edited: String,
-    /// `Started by you · Dec 18`; `None` when nothing says when or by whom.
-    started: Option<String>,
-}
-
-fn byline_words(note: &Note, now: u64) -> Byline {
-    let name = note.edited_by.as_ref().map_or("Someone", Author::label).to_string();
-    let edited = format!("edited {}", long_age(note.edited_at, now));
-    let by = note.started_by.as_ref().map(|a| match a {
-        Author::You => "you".to_string(),
-        Author::Agent { name, .. } => name.clone(),
-    });
-    let started = match (by, note.started_at) {
-        (Some(by), 0) => Some(format!("Started by {by}")),
-        (Some(by), at) => Some(format!("Started by {by} \u{b7} {}", date_label(at, now))),
-        (None, 0) => None,
-        (None, at) => Some(format!("Started {}", date_label(at, now))),
-    };
-    Byline { name, edited, started }
-}
-
-/// How long ago `at` (unix ms) was, in words: `just now`, `3 min ago`, `2 h ago`,
-/// `yesterday`, then the date.
-fn long_age(at: u64, now: u64) -> String {
-    const MIN: u64 = 60_000;
-    const HOUR: u64 = 60 * MIN;
-    const DAY: u64 = 24 * HOUR;
-    let ago = now.saturating_sub(at);
-    match ago {
-        a if a < MIN => "just now".to_string(),
-        a if a < HOUR => format!("{} min ago", a / MIN),
-        a if a < DAY => format!("{} h ago", a / HOUR),
-        a if a < 2 * DAY => "yesterday".to_string(),
-        _ => date_label(at, now),
-    }
-}
-
-/// `at` (unix ms) as a UTC date: `Dec 18`, with the year when it isn't `now`'s.
-fn date_label(at: u64, now: u64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let (year, month, day) = civil_date(at);
-    let month = MONTHS[(month as usize).saturating_sub(1).min(11)];
-    if year == civil_date(now).0 { format!("{month} {day}") } else { format!("{month} {day}, {year}") }
-}
-
-/// The UTC `(year, month, day)` of `ms` since the epoch (Howard Hinnant's days-to-civil).
-fn civil_date(ms: u64) -> (i64, u32, u32) {
-    let z = (ms / 86_400_000) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
-
-    /// 2026-12-18T10:00:00Z in unix ms.
-    const DEC_18: u64 = 1_797_588_000_000;
-    const MIN: u64 = 60_000;
-    const HOUR: u64 = 60 * MIN;
-    const DAY: u64 = 24 * HOUR;
-
-    fn note(started_by: Option<Author>, edited_by: Option<Author>, started_at: u64, edited_at: u64) -> Note {
-        Note { file: "plan.md".into(), title: "Plan".into(), started_by, started_at, edited_by, edited_at, checked: 0, boxes: 0 }
-    }
-
-    fn builder() -> Author {
-        Author::Agent { name: "builder".into(), cli: Some("claude".into()) }
-    }
-
-    #[test]
-    fn dates_are_utc_from_unix_ms() {
-        assert_eq!(civil_date(0), (1970, 1, 1));
-        assert_eq!(civil_date(DEC_18), (2026, 12, 18));
-        // A leap day, and the day after.
-        assert_eq!(civil_date(1_709_164_800_000), (2024, 2, 29));
-        assert_eq!(civil_date(1_709_164_800_000 + DAY), (2024, 3, 1));
-        assert_eq!(date_label(DEC_18, DEC_18), "Dec 18");
-        assert_eq!(date_label(DEC_18 - 365 * DAY, DEC_18), "Dec 18, 2025");
-    }
-
-    #[test]
-    fn ages_are_in_words() {
-        let now = DEC_18;
-        assert_eq!(long_age(now, now), "just now");
-        assert_eq!(long_age(now - 59_000, now), "just now");
-        assert_eq!(long_age(now - 3 * MIN, now), "3 min ago");
-        assert_eq!(long_age(now - 2 * HOUR - 5 * MIN, now), "2 h ago");
-        assert_eq!(long_age(now - 30 * HOUR, now), "yesterday");
-        assert_eq!(long_age(now - 5 * DAY, now), "Dec 13");
-        assert_eq!(long_age(now - 400 * DAY, now), "Nov 13, 2025");
-        // A clock a little ahead of ours.
-        assert_eq!(long_age(now + MIN, now), "just now");
-    }
-
-    #[test]
-    fn the_byline_says_who_and_when() {
-        let now = DEC_18 + 4 * MIN;
-        let by_agent = byline_words(&note(Some(Author::You), Some(builder()), DEC_18 - 3 * DAY, DEC_18), now);
-        assert_eq!(by_agent.name, "builder");
-        assert_eq!(by_agent.edited, "edited 4 min ago");
-        assert_eq!(by_agent.started.as_deref(), Some("Started by you \u{b7} Dec 15"));
-
-        let by_you = byline_words(&note(Some(builder()), Some(Author::You), DEC_18 - 2 * DAY, DEC_18), now);
-        assert_eq!(by_you.name, "You");
-        assert_eq!(by_you.started.as_deref(), Some("Started by builder \u{b7} Dec 16"));
-
-        let nobody = byline_words(&note(None, None, DEC_18 - 3 * DAY, DEC_18), now);
-        assert_eq!(nobody.name, "Someone");
-        assert_eq!(nobody.started.as_deref(), Some("Started Dec 15"));
-
-        let unrecorded = byline_words(&note(None, None, 0, DEC_18), now);
-        assert_eq!(unrecorded.started, None);
-    }
-
-    #[test]
-    fn an_agent_is_shown_by_its_cli() {
-        assert_eq!(agent_process(&builder()).as_deref(), Some("claude"));
-        assert_eq!(agent_process(&Author::Agent { name: "builder".into(), cli: None }).as_deref(), Some("builder"));
-        assert_eq!(agent_process(&Author::You), None);
-    }
+    use crate::project_notes::Author;
 
     #[test]
     fn the_column_is_centred_and_never_wider_than_the_page() {

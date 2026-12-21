@@ -491,6 +491,13 @@ pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
     Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by))
 }
 
+/// Delete note `file` of `dir`: its file and its index entry, under the folder's lock. A
+/// missing file is `NotFound` (its index entry, if any, is dropped all the same).
+pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
+    let _ = (dir, file);
+    Err(io::Error::new(io::ErrorKind::Unsupported, "not built yet"))
+}
+
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
 /// that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {

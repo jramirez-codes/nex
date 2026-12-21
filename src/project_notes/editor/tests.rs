@@ -183,13 +183,15 @@ struct Rig {
     width: f32,
     focused: bool,
     edited: bool,
+    /// The zoom the editor is shown at.
+    zoom: f32,
 }
 
 impl Rig {
     fn new() -> Rig {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
-        Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false }
+        Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false, zoom: 1.0 }
     }
 
     /// One frame of `e`; the text it painted.
@@ -202,12 +204,12 @@ impl Rig {
             events,
             ..Default::default()
         };
-        let focused = self.focused;
+        let (focused, zoom) = (self.focused, self.zoom);
         let mut changed = false;
         let out = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let args = EditorArgs { id: Id::new("editor"), theme: &theme, focused, animate: false };
+                let args = EditorArgs { id: Id::new("editor"), theme: &theme, focused, animate: false, zoom };
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;

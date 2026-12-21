@@ -592,10 +592,11 @@ impl App {
         let (id, focused) = (pane.id, pane.focused);
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let back = app.cfg.sidebar();
+            let zoom = 1.0;
             let action = app
                 .panes
                 .note_mut(id)
-                .and_then(|n| n.paint(ui, painter, content, crate::project_notes::pane::NotePaint { pane: id, focused, theme, back }));
+                .and_then(|n| n.paint(ui, painter, content, crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom }));
             if let Some(crate::project_notes::pane::NoteAction::Back) = action {
                 app.pending.push(Action::GoBack);
             }

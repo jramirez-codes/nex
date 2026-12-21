@@ -152,6 +152,7 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         Request::NoteRead { dir, file } => note_read(&dir, &file),
         Request::NoteMake { dir, title, text, key } => note_make(&dir, title.as_deref(), &text, key.as_deref()),
         Request::NoteSave { dir, file, base, text } => note_save(&dir, &file, &base, &text),
+        Request::NoteDelete { dir, file } => note_delete(&dir, &file),
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
         Request::Attach { .. } => Response::error(format!("{}: attach is a stream", proto::BAD_REQUEST)),
@@ -193,6 +194,14 @@ fn note_make(dir: &str, title: Option<&str>, text: &str, key: Option<&str>) -> R
             let disk = notes::read(&dir, &note.file).unwrap_or_else(|_| text.to_string());
             Response { ok: true, text: Some(disk), note: Some(note), ..Response::default() }
         }
+        Err(e) => note_failure(&e),
+    }
+}
+
+/// Remove note `file` of folder `dir`.
+fn note_delete(dir: &str, file: &str) -> Response {
+    match notes::delete(&expand_home(dir), file) {
+        Ok(()) => Response::ok(),
         Err(e) => note_failure(&e),
     }
 }

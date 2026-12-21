@@ -214,6 +214,13 @@ pub enum Request {
         base: String,
         text: String,
     },
+    /// `notes::delete(dir, file)`: remove note `file`'s file and its index entry. Answered
+    /// `ok`; a missing file is an error starting [`NO_SUCH_NOTE`]. A daemon from before
+    /// protocol 6 answers `bad request`.
+    NoteDelete {
+        dir: String,
+        file: String,
+    },
 }
 
 /// How the daemon's answer to a note request about a file that isn't there starts: the
