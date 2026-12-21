@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,39 @@ struct Index {
     notes: BTreeMap<String, Entry>,
 }
 
+/// A temporary name for writing `target` in the notes folder: dot-first so `list` skips it,
+/// and its own for every write, so concurrent writers never share one.
+fn tmp_name(target: &str) -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(".{target}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The folder's lock, held until it's dropped: one writer at a time changes the index.
+struct Lock {
+    #[cfg(unix)]
+    _file: std::fs::File,
+}
+
+/// Take the lock of `dir`'s notes folder (which must exist), waiting for whoever holds it.
+#[cfg(unix)]
+fn lock(dir: &Path) -> io::Result<Lock> {
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(notes_dir(dir).join(".lock"))?;
+    let start = std::time::Instant::now();
+    while !crate::sys::try_lock(&file) {
+        if start.elapsed() > std::time::Duration::from_secs(10) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the notes folder is locked by another writer"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(Lock { _file: file })
+}
+
+/// Without file locks (not unix), writers just go one after another as they happen to.
+#[cfg(not(unix))]
+fn lock(_dir: &Path) -> io::Result<Lock> {
+    Ok(Lock {})
+}
+
 /// The index of `dir`'s notes; empty when it's missing or doesn't parse.
 fn load_index(dir: &Path) -> Index {
     std::fs::read_to_string(notes_dir(dir).join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -109,7 +143,7 @@ fn load_index(dir: &Path) -> Index {
 fn store_index(dir: &Path, index: &mut Index) -> io::Result<()> {
     index.version = 1;
     let folder = notes_dir(dir);
-    let tmp = folder.join(format!("{INDEX}.tmp"));
+    let tmp = folder.join(tmp_name(INDEX));
     let json = serde_json::to_string_pretty(index).map_err(io::Error::other)?;
     std::fs::write(&tmp, json)?;
     std::fs::rename(&tmp, folder.join(INDEX))
@@ -271,6 +305,7 @@ pub fn create(dir: &Path, title: &str, body: &str, by: &Author, now: u64) -> io:
         None => (title.to_string(), format!("# {title}\n\n{body}")),
     };
     std::fs::create_dir_all(notes_dir(dir))?;
+    let _lock = lock(dir)?;
     let mut index = load_index(dir);
     let file = write_new(dir, &index, &slug(&title), &text)?;
     let entry = Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now };
@@ -295,20 +330,47 @@ fn is_stem_of(stem: &str, slug: &str) -> bool {
 /// longer the file's, the file is renamed to the new slug (made unique as in [`create`];
 /// never over another note). Returns the note, under its file name now.
 pub fn save(dir: &Path, file: &str, text: &str, by: &Author, now: u64) -> io::Result<Note> {
+    match save_checked(dir, file, None, text, by, now)? {
+        Saved::Written(note) | Saved::Changed { note, .. } => Ok(note),
+    }
+}
+
+/// `file` with its `-N` suffix removed: the stem a heading-less note's title falls back to.
+fn base_stem(file: &str) -> String {
+    let stem = file.strip_suffix(".md").unwrap_or(file);
+    match stem.rsplit_once('-') {
+        Some((left, n)) if !left.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => left.to_string(),
+        _ => stem.to_string(),
+    }
+}
+
+/// What `save` and `save_over` share: under the folder's lock, write `text` as `file`'s text
+/// (when `base` is given, only while the file still holds it).
+fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Author, now: u64) -> io::Result<Saved> {
     check_name(file)?;
     let folder = notes_dir(dir);
     let path = folder.join(file);
-    if !path.is_file() {
+    if !folder.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
     }
+    let _lock = lock(dir)?;
+    let current = std::fs::read_to_string(&path)
+        .map_err(|e| if e.kind() == io::ErrorKind::NotFound { io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")) } else { e })?;
     let mut index = load_index(dir);
     let old = index.notes.get(file).cloned();
-    let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| UNTITLED.to_string());
+    if base.is_some_and(|b| b != current) {
+        let mtime = std::fs::metadata(&path).ok().map(|m| mtime_ms(&m));
+        let note = note_of(file, &current, old.as_ref(), mtime);
+        return Ok(Saved::Changed { text: current, note });
+    }
+    let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| base_stem(file));
     let stem = file.strip_suffix(".md").unwrap_or(file);
     let new_file = if is_stem_of(stem, &slug(&title)) {
-        let tmp = folder.join(format!("{file}.tmp"));
+        let tmp = folder.join(tmp_name(file));
         std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
+        std::fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
         file.to_string()
     } else {
         let name = write_new(dir, &index, &slug(&title), text)?;
@@ -326,7 +388,7 @@ pub fn save(dir: &Path, file: &str, text: &str, by: &Author, now: u64) -> io::Re
     let note = note_of(&new_file, text, Some(&entry), None);
     index.notes.insert(new_file, entry);
     store_index(dir, &mut index)?;
-    Ok(note)
+    Ok(Saved::Written(note))
 }
 
 /// What [`save_over`] did.
@@ -343,15 +405,14 @@ pub enum Saved {
 /// wrote), checked and written under the folder's lock, so an edit made meanwhile (an
 /// agent's `nex-host note edit`) is never overwritten. A missing file is `NotFound`.
 pub fn save_over(dir: &Path, file: &str, base: &str, text: &str, by: &Author, now: u64) -> io::Result<Saved> {
-    let _ = (base, text, by, now);
-    Err(io::Error::new(io::ErrorKind::NotFound, format!("not built yet: {}", notes_dir(dir).join(file).display())))
+    save_checked(dir, file, Some(base), text, by, now)
 }
 
 /// Where note `old` is now that its file is gone (renamed by a new title, outside this
 /// writer): the listed note started at the same time by the same author, if one is.
 pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
-    let _ = (dir, old);
-    Ok(None)
+    let Some(by) = &old.started_by else { return Ok(None) };
+    Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by.as_ref() == Some(by)))
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
@@ -528,6 +589,102 @@ mod tests {
             assert_eq!(find(&dir, name).unwrap().unwrap().file, "release-checklist.md", "{name}");
         }
         assert!(find(&dir, "nope").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(notes_dir(dir)).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect()
+    }
+
+    #[test]
+    fn concurrent_creates_all_land() {
+        let dir = tmp("notes-race-create");
+        let threads: Vec<_> = (0..2)
+            .map(|t| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        create(&dir, &format!("Note {t} {i}"), "", &agent(), now_ms()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let notes = list(&dir).unwrap();
+        assert_eq!(notes.len(), 100);
+        assert!(notes.iter().all(|n| n.started_by.is_some()));
+        assert!(leftovers(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_and_creates_together_keep_the_index() {
+        let dir = tmp("notes-race-save");
+        create(&dir, "Plan", "", &Author::You, now_ms()).unwrap();
+        let saver = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                for i in 0..50 {
+                    save(&dir, "plan.md", &format!("# Plan\n\n{i}\n"), &agent(), now_ms()).unwrap();
+                }
+            })
+        };
+        for i in 0..50 {
+            create(&dir, &format!("Other {i}"), "", &Author::You, now_ms()).unwrap();
+        }
+        saver.join().unwrap();
+        let index: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(notes_dir(&dir).join(INDEX)).unwrap()).unwrap();
+        assert_eq!(index["notes"].as_object().unwrap().len(), 51);
+        assert!(leftovers(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_without_a_heading_keeps_its_name() {
+        let dir = tmp("notes-no-heading");
+        let folder = notes_dir(&dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.md"), "old\n").unwrap();
+        std::fs::write(folder.join("my-plan-2.md"), "old\n").unwrap();
+        assert_eq!(save(&dir, "notes.md", "just text\n", &agent(), now_ms()).unwrap().file, "notes.md");
+        assert_eq!(save(&dir, "my-plan-2.md", "just text\n", &agent(), now_ms()).unwrap().file, "my-plan-2.md");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_over_a_base() {
+        let dir = tmp("notes-save-over");
+        let t = now_ms();
+        create(&dir, "Plan", "", &Author::You, t).unwrap();
+        let base = read(&dir, "plan.md").unwrap();
+        let Saved::Written(note) = save_over(&dir, "plan.md", &base, "# Plan\n\nmine\n", &agent(), t + 1).unwrap() else { panic!("written") };
+        assert_eq!(note.edited_by, Some(agent()));
+        assert_eq!(read(&dir, "plan.md").unwrap(), "# Plan\n\nmine\n");
+
+        save(&dir, "plan.md", "# Plan\n\ntheirs\n", &Author::You, t + 2).unwrap();
+        match save_over(&dir, "plan.md", "# Plan\n\nmine\n", "# Plan\n\nlost\n", &agent(), t + 3).unwrap() {
+            Saved::Changed { text, note } => {
+                assert_eq!(text, "# Plan\n\ntheirs\n");
+                assert_eq!(note.file, "plan.md");
+            }
+            Saved::Written(_) => panic!("must not overwrite"),
+        }
+        assert_eq!(read(&dir, "plan.md").unwrap(), "# Plan\n\ntheirs\n");
+        assert_eq!(save_over(&dir, "gone.md", "", "# x", &agent(), t).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finding_a_renamed_note() {
+        let dir = tmp("notes-moved");
+        let t = now_ms();
+        let old = create(&dir, "Plan", "", &Author::You, t).unwrap();
+        save(&dir, "plan.md", "# Better plan\n", &agent(), t + 1).unwrap();
+        assert_eq!(find_moved(&dir, &old).unwrap().unwrap().file, "better-plan.md");
+        std::fs::remove_file(notes_dir(&dir).join("better-plan.md")).unwrap();
+        assert!(find_moved(&dir, &old).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
