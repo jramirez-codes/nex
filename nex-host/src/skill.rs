@@ -48,7 +48,7 @@ TO and WHO can be an id, a name, @parent, @children, @task (whoever gave you you
 For long or quoted text, pass `-` and pipe it in: `git diff | nex-host send reviewer -`.
 
 Project notes: `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
-`note edit NAME [--file F | -] [--append]` keep markdown notes for the folder you work in
+`note edit NAME [--file F | -] [--append]`, `note rm NAME` keep markdown notes for the folder you work in
 (`.nex/notes/`), which nex shows under your card in its Agents pane. Use them for plans,
 checklists (`- [ ] item`) and findings worth keeping; they record you as the author.
 
