@@ -20,7 +20,7 @@
 //! agents are shared (`Arc`) down to the rows, which are made again only when the list
 //! changes: a frame copies none of them.
 //!
-//! A local agent's card whose folder has project notes ends with a foldable Notes group (the
+//! A standalone agent's card (local, or on an ssh host whose notes are listed; never a pipeline's) ends with a foldable Notes group, even when its folder has no notes yet (the
 //! Notes row, a row per note, `+ New note`): open by default on the card whose agent is on
 //! screen, and folded on the others; folding one folds the folder's group on every card (kept
 //! here for the session, [`AgentsPane`]'s `notes_open`). A click, or Enter or Space, on a note
