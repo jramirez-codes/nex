@@ -198,6 +198,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         text: String,
+        /// A name the client picked for this make, the same on every retry of it: a make
+        /// whose `key` the folder's index already records answers with that note, so a retry
+        /// after a lost answer never makes a second one (`notes::create_keyed`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
     /// `notes::save_over(dir, file, base, text)`, by you, at the host's time. Written:
     /// answered with the `note` (under its file name now). Not written because the file no

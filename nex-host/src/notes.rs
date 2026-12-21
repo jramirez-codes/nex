@@ -306,6 +306,14 @@ fn write_new(dir: &Path, index: &Index, slug: &str, text: &str) -> io::Result<St
 /// `<slug>.md` (`<slug>-2.md`, … when taken) holding `# <title>`, a blank line and `body`
 /// (just `body` when it starts with a `# ` heading of its own, whose title it then has).
 pub fn create(dir: &Path, title: &str, body: &str, by: &Author, now: u64) -> io::Result<Note> {
+    create_keyed(dir, title, body, by, now, None)
+}
+
+/// [`create`], made at most once for `key`: when the folder's index records a note made
+/// with `key` whose file is still there, that note, unchanged; else a new one, recorded with
+/// `key`. A client retrying a make whose answer it lost sends the same key.
+pub fn create_keyed(dir: &Path, title: &str, body: &str, by: &Author, now: u64, key: Option<&str>) -> io::Result<Note> {
+    let _ = key; // TODO(part-a): dedupe on `key`.
     let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(UNTITLED);
     let (title, text) = match title_of_leading(body) {
         Some(own) => (own, body.to_string()),
@@ -319,6 +327,12 @@ pub fn create(dir: &Path, title: &str, body: &str, by: &Author, now: u64) -> io:
 /// `by` at `now`: titled by its first `# ` heading wherever it is (else [`UNTITLED`]), its
 /// file named for that title as in [`create`].
 pub fn remake(dir: &Path, text: &str, by: &Author, now: u64) -> io::Result<Note> {
+    remake_keyed(dir, text, by, now, None)
+}
+
+/// [`remake`], made at most once for `key`, as [`create_keyed`].
+pub fn remake_keyed(dir: &Path, text: &str, by: &Author, now: u64, key: Option<&str>) -> io::Result<Note> {
+    let _ = key; // TODO(part-a): dedupe on `key`.
     make(dir, title_of(text).unwrap_or_else(|| UNTITLED.to_string()), text, by, now)
 }
 

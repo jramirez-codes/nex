@@ -150,7 +150,7 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         },
         Request::NoteList { dirs } => note_list(dirs),
         Request::NoteRead { dir, file } => note_read(&dir, &file),
-        Request::NoteMake { dir, title, text } => note_make(&dir, title.as_deref(), &text),
+        Request::NoteMake { dir, title, text, key: _ } => note_make(&dir, title.as_deref(), &text),
         Request::NoteSave { dir, file, base, text } => note_save(&dir, &file, &base, &text),
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
@@ -541,7 +541,7 @@ mod tests {
     }
 
     fn make(dir: &str, title: Option<&str>, text: &str) -> Request {
-        Request::NoteMake { dir: dir.into(), title: title.map(String::from), text: text.into() }
+        Request::NoteMake { dir: dir.into(), title: title.map(String::from), text: text.into(), key: None }
     }
 
     fn read(dir: &str, file: &str) -> Request {

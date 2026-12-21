@@ -687,7 +687,8 @@ fn a_narrow_card_and_member_row_are_as_tall_as_their_lines_with_no_gap() {
     let mut member = helper(2, "part-1", None, 2);
     member.cwd = Some(std::path::PathBuf::from("/home/u/code/jobs"));
     let mut idle = agent(3, None);
-    idle.name = "Dogs".into();
+    // Long enough to run on into line 2 at the narrowest widths, whatever its age says.
+    idle.name = "Dogsbodyish".into();
     let list = Agents::new(vec![lead, member, idle]);
     let mut gaps = Vec::new();
     for width in [240.0, 300.0, 700.0] {
@@ -735,7 +736,8 @@ fn every_width_keeps_one_vertical_rhythm() {
     member.task = Some("Reviewing the login fix against the plan".into());
     member.cwd = Some(folder.clone());
     let mut idle = agent(3, None);
-    idle.name = "Dogs".into();
+    // Long enough to run on into line 2 at the narrowest widths, whatever its age says.
+    idle.name = "Dogsbodyish".into();
     idle.cwd = Some(folder.clone());
     let mut run = pipeline(4, Status::Working);
     run.name = "feature".into();
@@ -756,8 +758,13 @@ fn every_width_keeps_one_vertical_rhythm() {
         fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
             match s {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
-                // Its layout box (what a line is centred by), not its glyphs' ink.
-                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), Rect::from_min_size(t.pos, t.galley.size()), clip)),
+                // Each of its rows' layout box (what a line is centred by), not its glyphs' ink:
+                // a title run on into line 2 is one galley of two lines.
+                egui::Shape::Text(t) => {
+                    for row in &t.galley.rows {
+                        out.push((row.text(), row.rect().translate(t.pos.to_vec2()), clip));
+                    }
+                }
                 _ => {}
             }
         }

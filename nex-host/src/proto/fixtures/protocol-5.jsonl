@@ -39,7 +39,7 @@
 # request note make minimal
 {"op":"note_make","dir":"/home/user/project","text":"# Plan\n"}
 # request note make full
-{"op":"note_make","dir":"~/work/demo","title":"Plan","text":"- [ ] one\n"}
+{"op":"note_make","dir":"~/work/demo","title":"Plan","text":"- [ ] one\n","key":"k-1"}
 # request note save
 {"op":"note_save","dir":"/home/user/project","file":"plan.md","base":"# Plan\n","text":"# Plan\n\n- [x] one\n"}
 # response ok

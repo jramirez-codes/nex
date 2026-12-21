@@ -168,7 +168,7 @@ pub fn create(folder: &Folder, title: &str, body: &str) -> io::Result<(Note, Str
             Ok((note, text))
         }
         Place::Host(host) => {
-            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: Some(title.to_string()), text: body.to_string() })?;
+            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: Some(title.to_string()), text: body.to_string(), key: None })?;
             made_of(response, None)
         }
     }
@@ -184,7 +184,7 @@ pub fn remake(folder: &Folder, text: &str) -> io::Result<(Note, String)> {
             Ok((note, disk))
         }
         Place::Host(host) => {
-            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: None, text: text.to_string() })?;
+            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: None, text: text.to_string(), key: None })?;
             made_of(response, Some(text))
         }
     }
