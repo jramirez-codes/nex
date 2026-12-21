@@ -385,7 +385,7 @@ pub fn layout(
             let code: Vec<usize> = span.clone().filter(|&n| kinds[n] == LineKind::Code).collect();
             let lang = lines[span.start].trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
             let code_text: Vec<String> = code.iter().map(|&n| lines[n].clone()).collect();
-            let colors = hl.colors(lang, &code_text, t);
+            let colors = hl.colors(p.ctx(), lang, &code_text, t);
             y += below + CODE_GAP * zoom;
             let block_top = y;
             y += CODE_PAD_Y * zoom;
