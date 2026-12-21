@@ -192,6 +192,8 @@ pub(super) struct Rig {
     pub(super) cover: Option<Rect>,
     /// The rects the last frame painted.
     pub(super) rects: Vec<egui::Rect>,
+    /// The last frame's recoloured text: the colour, and what it is clipped to.
+    tinted: Vec<(egui::Color32, Rect)>,
     /// Everything put on the clipboard so far.
     pub(super) copied: Vec<String>,
 }
@@ -211,6 +213,7 @@ impl Rig {
             theme: Theme::from_config(&crate::config::Config::default()),
             cover: None,
             rects: Vec::new(),
+            tinted: Vec::new(),
             copied: Vec::new(),
         }
     }
@@ -244,6 +247,14 @@ impl Rig {
         self.edited |= changed;
         let mut texts = Vec::new();
         self.rects.clear();
+        self.tinted = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => t.override_text_color.map(|c| (c, s.clip_rect)),
+                _ => None,
+            })
+            .collect();
         for s in &out.shapes {
             collect(&s.shape, &mut texts);
             collect_rects(&s.shape, &mut self.rects);
@@ -679,4 +690,38 @@ fn a_new_palette_recolours_the_code() {
     rig.theme.magenta = new;
     rig.frame(&mut e, vec![]);
     assert!(colors(&e).contains(&new), "the keyword takes the new colour: {:?}", colors(&e));
+}
+
+#[test]
+fn a_raw_list_line_has_no_indent_guides() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "- a\n  - nested\nend", 2);
+    let guide = |rig: &Rig, e: &Editor| {
+        let lay = layout_of(e);
+        let (x, y) = (lay.left + 12.0, lay.lines[1].top + lay.lines[1].height / 2.0);
+        rig.rects.iter().any(|r| r.width() < 1.2 && (r.center().x - x).abs() < 0.5 && (r.center().y - y).abs() < 0.5)
+    };
+    assert!(guide(&rig, &e), "a rendered nested line has its guide");
+    e.set_caret(1, 4);
+    rig.frame(&mut e, vec![]);
+    assert!(!guide(&rig, &e), "a raw one has none");
+}
+
+#[test]
+fn selected_text_takes_the_selection_foreground() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "hello world", 0);
+    for _ in 0..5 {
+        e.key(Key::ArrowRight, SHIFT);
+    }
+    rig.frame(&mut e, vec![]);
+    assert!(rig.tinted.is_empty(), "unset: the text keeps its colour");
+    let color = egui::Color32::from_rgb(1, 2, 3);
+    rig.theme.selection_text = Some(color);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    let [(c, clip)] = rig.tinted[..] else { panic!("one recoloured run: {:?}", rig.tinted) };
+    assert_eq!(c, color);
+    let selected = lay.selection_rects(super::model::Pos::new(0, 0), super::model::Pos::new(0, 5))[0];
+    assert!((clip.width() - selected.width()).abs() < 1.0, "only the selected chars: {clip:?} {selected:?}");
 }

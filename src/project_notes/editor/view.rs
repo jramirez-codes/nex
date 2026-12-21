@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use egui::epaint::StrokeKind;
+use egui::epaint::{StrokeKind, TextShape};
 use egui::text::{CCursor, LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2};
 
@@ -648,8 +648,9 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             p.rect_filled(at(*b), CODE_RADIUS * lay.zoom, Color32::from_black_alpha(CODE_ALPHA));
         }
     }
-    if let Some((a, b)) = selection {
-        for r in lay.selection_rects(a, b) {
+    let selected = selection.map_or_else(Vec::new, |(a, b)| lay.selection_rects(a, b));
+    if !selected.is_empty() {
+        for &r in &selected {
             if shown(r.top(), r.height()) {
                 // The terminal's selection colour, so a selection looks the same in every pane.
                 p.rect_filled(at(r), 0.0, t.selection);
@@ -667,6 +668,14 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
         }
         if let Some(g) = &v.galley {
             p.galley(text_at, g.clone(), t.text);
+            // The selected chars again, in the config's `selection-foreground`.
+            if let Some(color) = t.selection_text {
+                let line = Rect::from_min_size(text_at, g.size());
+                for r in selected.iter().map(|&r| at(r)).filter(|r| r.intersects(line)) {
+                    let text = TextShape::new(text_at, g.clone(), color).with_override_text_color(color);
+                    p.with_clip_rect(r.intersect(clip)).add(text);
+                }
+            }
         }
         if !v.raw {
             paint_marker(p, v, origin, t, lay.width);
@@ -715,9 +724,13 @@ pub fn paint_copy_button(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, blo
 }
 
 /// A nested list line's indent guides: for each ancestor level, a thin line at that level's
-/// marker centre down the line's full height (consecutive lines join into one guide).
+/// marker centre down the line's full height (consecutive lines join into one guide). None on
+/// a raw line: its source starts at the column's edge, where the guides would cross it.
 fn paint_guides(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
     let (LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } | LineKind::Task { indent, .. }) = v.kind else { return };
+    if v.raw {
+        return;
+    }
     let color = t.text_dim.gamma_multiply(GUIDE_ALPHA);
     for level in 1..=indent / 2 {
         let cx = origin.x + LEVEL * v.zoom * (level as f32 - 0.5);
