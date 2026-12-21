@@ -78,6 +78,8 @@ pub(in crate::app) struct MouseState {
     touch: Option<TouchPress>,
     /// Scrolling on after a swipe.
     fling: Option<TouchFling>,
+    /// The note pane a finger went down on: its edit menu hides while it is down.
+    pub(in crate::app) note_finger: Option<PaneId>,
 }
 
 impl MouseState {
@@ -167,6 +169,7 @@ impl App {
 
     /// A button press: open a Ctrl+clicked (Cmd+clicked on macOS) link, report it to the program, or start a selection.
     fn on_press(&mut self, ctx: &egui::Context, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
+        self.input.mouse.note_finger = None;
         // Any press stops a fling, as a finger on a scrolling list does.
         self.input.mouse.fling = None;
         // The keyboard button floats over the terminal, and so does the edit menu: their
@@ -178,6 +181,10 @@ impl App {
         // right, triple or Shift click there gets its own menu (a finger's tap is the menu's).
         if !ctx.input(|i| i.any_touches()) && self.input.edit_menu.as_ref().is_some_and(|m| self.panes.note(m.pane).is_some()) {
             self.close_edit_menu(false);
+        }
+        if ctx.input(|i| i.any_touches()) {
+            let mut cards = self.frame.card_rects.iter();
+            self.input.mouse.note_finger = cards.find(|(id, r)| r.contains(pos) && self.panes.note(*id).is_some()).map(|(id, _)| *id);
         }
         let Some((id, rect)) = self.terminal_at(pos) else { return };
         // A finger decides what it is doing once it moves, is held, or lifts.
@@ -314,6 +321,14 @@ impl App {
 
     /// A button release: finish reporting, or finish (and maybe copy) the selection.
     fn on_release(&mut self, ctx: &egui::Context, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
+        // A finger tapping a note closes its menu (hidden while the finger was down, it can't
+        // see the tap itself once faded); a menu this release opened stays.
+        if let Some(pane) = self.input.mouse.note_finger.take()
+            && ctx.input(|i| i.pointer.any_click())
+            && self.input.edit_menu.as_ref().is_some_and(|m| m.pane == pane && !m.fresh)
+        {
+            self.close_edit_menu(false);
+        }
         let touch = self.input.mouse.touch.take();
         if let Some(press) = touch.as_ref()
             && press.gesture != TouchGesture::Selecting

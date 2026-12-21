@@ -606,6 +606,7 @@ impl Editor {
         let mut changed = false;
         if pressed && resp.hovered() {
             self.pressed_at(pointer);
+            self.click_from(ui.input(|i| i.time), pointer, hit);
             match hit {
                 _ if touching => self.drag = Drag::Finger,
                 Some(Hit::Box(_)) => self.drag = Drag::Box,
@@ -635,7 +636,7 @@ impl Editor {
             self.drag = Drag::Held;
         }
         if resp.double_clicked()
-            && let Some(Hit::Text(pos)) = hit
+            && let Some(pos) = self.click_pos(hit)
         {
             self.select_word(pos);
         } else if resp.clicked()
