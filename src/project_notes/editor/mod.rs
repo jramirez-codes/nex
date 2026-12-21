@@ -11,6 +11,11 @@
 //! hit), `highlight` (a code block's syntax colours, kept per block), and this file (the
 //! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
 //! (saving, which keys reach it) is `project_notes::pane`.
+//!
+//! The zoom comes in with each frame ([`EditorArgs::zoom`]); when it changes, the editor
+//! keeps one char where it was on screen (under a pinch, else the caret, else the top of the
+//! view) by scrolling after the new layout, and while two fingers are down the mouse and
+//! the finger scroll do nothing.
 
 mod highlight;
 mod inline;
@@ -19,6 +24,8 @@ mod view;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod zoom_tests;
 
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
@@ -561,6 +568,11 @@ impl Editor {
     /// Returns whether the text changed.
     fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
         let Some(left) = self.layout().map(|l| l.left) else { return false };
+        if ui.input(|i| i.multi_touch().is_some()) {
+            // A pinch selects nothing and moves no caret; a drag that was going ends.
+            self.drag = Drag::None;
+            return false;
+        }
         let to_col = |pos: egui::Pos2, scroll: f32| Vec2::new(pos.x - rect.left() - left, pos.y - rect.top() + scroll);
         let (pointer, pressed, down, shift, touching) = ui.input(|i| {
             (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, i.any_touches())
@@ -636,7 +648,11 @@ impl Editor {
         let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         self.view_h = rect.height();
         let resp = ui.interact(rect, args.id, Sense::click_and_drag());
+        let anchor = self.zoom_anchor(ui, rect, zoom);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
+        if let Some((pos, dy)) = anchor {
+            self.keep_anchored(rect, pos, dy);
+        }
         let changed = self.mouse(ui, rect, &resp);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
@@ -644,6 +660,11 @@ impl Editor {
             let r = lay.caret_rect(self.caret.line, self.caret.col);
             r.min.y - 12.0..r.max.y + 12.0
         });
+        // A zoom keeps its anchor in place, and a pinch's fingers scroll nothing.
+        let reveal = reveal.filter(|_| anchor.is_none());
+        if ui.input(|i| i.multi_touch().is_some()) {
+            self.scroll.pan.ignore();
+        }
         self.scroll.update(ui, rect, lay.height, reveal);
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let selection = if args.focused { self.selection() } else { None };
@@ -651,6 +672,35 @@ impl Editor {
         view::paint(&p, lay, origin, t, selection, caret);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
         EditorOutput { changed, blinks: false }
+    }
+
+    /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top
+    /// is below the top of `rect`. It is under the pinch's centre when two fingers are down inside
+    /// `rect`, else the caret when that is on screen, else the char at the top of the view.
+    fn zoom_anchor(&self, ui: &Ui, rect: Rect, zoom: f32) -> Option<(Pos, f32)> {
+        let (key, lay) = self.view.as_ref()?;
+        if key.zoom == zoom.to_bits() {
+            return None;
+        }
+        let pinch = ui.input(|i| i.multi_touch()).map(|m| m.center_pos).filter(|c| rect.contains(*c));
+        if let Some(c) = pinch {
+            let pos = lay.at(0.0, self.scroll.pos + c.y - rect.top())?;
+            return Some((pos, lay.caret_rect(pos.line, pos.col).min.y - self.scroll.pos));
+        }
+        let caret_dy = lay.caret_rect(self.caret.line, self.caret.col).min.y - self.scroll.pos;
+        if (0.0..rect.height()).contains(&caret_dy) {
+            return Some((self.caret, caret_dy));
+        }
+        let pos = lay.at(0.0, self.scroll.pos)?;
+        Some((pos, lay.caret_rect(pos.line, pos.col).min.y - self.scroll.pos))
+    }
+
+    /// Scroll so that `pos` sits `dy` below the top of `rect` again, in the new layout.
+    fn keep_anchored(&mut self, rect: Rect, pos: Pos, dy: f32) {
+        let Some((_, lay)) = &self.view else { return };
+        let top = lay.caret_rect(pos.line, pos.col).min.y;
+        let max = ScrollView::max_offset(lay.height, rect.height());
+        self.scroll.set((top - dy).clamp(0.0, max));
     }
 }
 

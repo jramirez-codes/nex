@@ -60,8 +60,9 @@ pub(in crate::app) enum PaneRequest {
 pub(in crate::app) enum Zoom {
     /// It scales its own view ([`Pane::zoom_by`], [`Pane::reset_zoom`]): the file explorer.
     Own,
-    /// Its font size (`App::pane_font`). A pinch sets any size when `smooth` (Changes: it is
-    /// laid out every frame anyway), else whole points (terminals: each size re-lays the grid).
+    /// Its font size (`App::pane_font`). A pinch sets any size when `smooth` (Changes and
+    /// notes: they are laid out every frame anyway), else whole points (terminals: each size
+    /// re-lays the grid).
     Font { smooth: bool },
     /// Not at all (Agents).
     Fixed,
@@ -120,9 +121,9 @@ impl Pane {
     pub(in crate::app) fn zoom(&self) -> Zoom {
         match self {
             Pane::Explorer(_) => Zoom::Own,
-            Pane::Diff(_) => Zoom::Font { smooth: true },
+            Pane::Diff(_) | Pane::Note(_) => Zoom::Font { smooth: true },
             Pane::Terminal(_) => Zoom::Font { smooth: false },
-            Pane::Agents(_) | Pane::Note(_) => Zoom::Fixed,
+            Pane::Agents(_) => Zoom::Fixed,
         }
     }
 
