@@ -1,6 +1,7 @@
 //! Project notes in the window: opening a note pane from the Agents pane (focusing the one
-//! already showing that note), making a new note, which note the tab on screen shows, and
-//! keeping the agents' folders' notes listed (`App::project_notes`).
+//! already showing that note), making a new note, deleting one (its panes close unwritten),
+//! which note the tab on screen shows, and keeping the agents' folders' notes listed
+//! (`App::project_notes`).
 
 use crate::agents::model::{AgentKind, Source};
 use crate::app::App;
@@ -34,6 +35,23 @@ impl App {
             let listed = self.project_notes.notes(folder).is_some_and(|notes| notes.iter().any(|n| n.file == file));
             if listed { None } else { first(&|n| n.showed(folder, file)) }
         })
+    }
+
+    /// Delete note `file` of folder `folder` (asked for already): every pane showing it closes
+    /// without writing its text back, the note leaves the list at once, and its file and index
+    /// entry go in the background ([`poll_project_notes`](Self::poll_project_notes) says how it
+    /// went).
+    pub(in crate::app) fn delete_note(&mut self, ctx: &egui::Context, folder: Folder, file: String) {
+        let ids: Vec<PaneId> = self.panes.notes().filter(|(_, n)| n.shows(&folder, &file)).map(|(id, _)| id).collect();
+        for id in ids {
+            if let Some((_, pane)) = self.panes.notes_mut().find(|(i, _)| *i == id) {
+                pane.discard();
+            }
+            self.close_pane(ctx, id);
+        }
+        let folder = self.linked(folder);
+        self.project_notes.delete(ctx, folder, file);
+        ctx.request_repaint();
     }
 
     /// Make a note `Untitled` in folder `folder`, then open it in a tab
@@ -107,6 +125,19 @@ impl App {
         let mut listed = self.project_notes.poll();
         if listed {
             ctx.request_repaint();
+        }
+        for (folder, _, result) in self.project_notes.poll_deleted() {
+            let Err(e) = result else { continue };
+            // Gone already is as good as deleted; any other failure leaves the note, which the
+            // next listing shows again.
+            let host = folder.host().map(|h| h.target.host().to_string());
+            match (e.kind(), host) {
+                (std::io::ErrorKind::NotFound, _) => {}
+                (std::io::ErrorKind::InvalidInput, Some(host)) => {
+                    self.toast_long(ctx, format!("Couldn't delete the note: the nex-host on {host} is too old for that. Update it."))
+                }
+                _ => self.toast_long(ctx, format!("Couldn't delete the note: {e}")),
+            }
         }
         let mut renamed = false;
         let mut puts = Vec::new();

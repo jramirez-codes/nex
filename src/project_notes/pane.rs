@@ -356,6 +356,20 @@ impl NotePane {
         self.due_at.is_some() || self.save.running() || self.conflict.is_some()
     }
 
+    /// The note was deleted: forget everything unsaved and anything still to write, so
+    /// dropping the pane (which writes what's unsaved) writes nothing, not even a copy.
+    pub fn discard(&mut self) {
+        self.early.clear();
+        self.due_at = None;
+        self.conflict = None;
+        self.saving_text.clear();
+        self.saved_text.clear();
+        self.file.clear();
+        self.creating = false;
+        // An unloaded pane's close writes only what was typed early, which is cleared.
+        self.loaded = false;
+    }
+
     /// Take the jobs that finished and start the save once the last change is 600 ms old. A
     /// finished save (or a new note's file, once made) returns `(old file, note)` for the
     /// library, the file's name now being the note's.
