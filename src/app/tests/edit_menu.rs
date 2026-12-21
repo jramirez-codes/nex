@@ -26,6 +26,14 @@ const HOLD: usize = 35;
 /// Frames for the menu to fade in (its fade is 0.2s; a frame is 16ms).
 const FADE_IN: usize = 20;
 
+/// A config whose terminals run a program that prints nothing, in place of the shell. A
+/// real shell's prompt comes whenever the shell is ready: on a slow machine (macOS CI) it
+/// lands after a test has filled the screen and selected, and the output that scrolls or
+/// overwrites the selected rows clears the selection under the test.
+fn quiet() -> Config {
+    Config { command: Some("sleep 3600".into()), ..Config::default() }
+}
+
 impl TestApp {
     /// Clear terminal `id` and fill every row with `line`.
     fn fill_with(&mut self, id: PaneId, line: &str) {
@@ -59,7 +67,7 @@ impl TestApp {
 
 #[test]
 fn a_touch_selection_shows_the_menu() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world from a terminal");
     s.long_press(Pos2::new(r.left() + 20.0, r.center().y));
@@ -71,7 +79,7 @@ fn a_touch_selection_shows_the_menu() {
 
 #[test]
 fn a_mouse_selection_shows_the_menu_too_and_a_plain_click_doesnt() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world from a terminal");
     let p = Pos2::new(r.left() + 20.0, r.center().y);
@@ -95,7 +103,7 @@ fn a_mouse_selection_shows_the_menu_too_and_a_plain_click_doesnt() {
 
 #[test]
 fn a_double_click_word_shows_the_menu() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world from a terminal");
     let p = Pos2::new(r.left() + 20.0, r.center().y);
@@ -108,7 +116,7 @@ fn a_double_click_word_shows_the_menu() {
 
 #[test]
 fn a_right_click_on_a_selection_opens_the_menu() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world from a terminal");
     let p = Pos2::new(r.left() + 20.0, r.center().y);
@@ -138,7 +146,7 @@ fn right(pos: Pos2, pressed: bool) -> Event {
 
 #[test]
 fn selection_menu_off_shows_nothing_for_mouse_or_finger() {
-    let cfg = Config { selection_menu: false, ..Config::default() };
+    let cfg = Config { selection_menu: false, ..quiet() };
     let mut s = TestApp::with_tabs(cfg, DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world from a terminal");
@@ -153,7 +161,7 @@ fn selection_menu_off_shows_nothing_for_mouse_or_finger() {
 
 #[test]
 fn copy_puts_the_selection_on_the_clipboard_and_closes_the_menu() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world");
     s.long_press(Pos2::new(r.left() + 10.0, r.center().y));
@@ -182,7 +190,7 @@ fn copies(out: &egui::FullOutput) -> Vec<String> {
 
 #[test]
 fn open_is_offered_for_a_url_only() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     let p = Pos2::new(r.left() + 60.0, r.center().y);
 
@@ -201,7 +209,7 @@ fn open_is_offered_for_a_url_only() {
 
 #[test]
 fn the_menu_sits_inside_the_pane_above_the_selection_or_below_it_at_the_top() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world");
     let row = s.app.pane_metrics(id).height;
@@ -225,7 +233,7 @@ fn the_menu_sits_inside_the_pane_above_the_selection_or_below_it_at_the_top() {
 
 #[test]
 fn a_tap_elsewhere_closes_the_menu() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world");
     s.long_press(Pos2::new(r.left() + 10.0, r.center().y));
@@ -240,7 +248,7 @@ fn a_tap_elsewhere_closes_the_menu() {
 
 #[test]
 fn typing_or_escape_closes_the_menu() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world");
     let p = Pos2::new(r.left() + 10.0, r.center().y);
@@ -261,7 +269,7 @@ fn typing_or_escape_closes_the_menu() {
 
 #[test]
 fn select_all_keeps_the_menu_up_for_copy() {
-    let mut s = TestApp::with_tabs(Config::default(), DESKTOP, 1);
+    let mut s = TestApp::with_tabs(quiet(), DESKTOP, 1);
     let (id, r) = s.terminal();
     s.fill_with(id, "hello world");
     s.long_press(Pos2::new(r.left() + 10.0, r.center().y));
@@ -287,7 +295,7 @@ const NOTE: &str = "alpha beta gamma\nsecond line\n";
 
 /// A window with a note pane (focused, loaded) holding [`NOTE`], and its folder.
 fn note_window() -> (TestApp, TempDir, PaneId) {
-    let mut s = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    let mut s = TestApp::new(quiet(), Vec2::new(1400.0, 800.0));
     s.frames(1);
     let shell = s.app.focused_pane().unwrap();
     s.app.split_agents(&s.ctx, shell, Axis::Horizontal);
