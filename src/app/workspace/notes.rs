@@ -21,6 +21,11 @@ impl App {
             return;
         }
         let folder = self.linked(folder);
+        // A pane on it would write it back once it's gone.
+        if self.project_notes.is_deleting(&folder, &file) {
+            self.toast_long(ctx, "That note is being deleted.");
+            return;
+        }
         self.show_note_pane(from, NotePane::open(ctx, folder, file));
     }
 
