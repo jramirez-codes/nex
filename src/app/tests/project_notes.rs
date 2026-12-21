@@ -126,3 +126,71 @@ fn an_ime_commit_types_into_the_note() {
     h.frame(vec![egui::Event::Ime(egui::ImeEvent::Commit("hi".into()))]);
     assert!(h.app.panes.note(id).unwrap().text().contains("hi"));
 }
+
+#[test]
+fn a_remote_note_pane_is_saved_with_its_host() {
+    use crate::project_notes::store::Host;
+    use crate::remote::SshTarget;
+    let (mut h, _dir, _file, agents) = window();
+    let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
+    let folder = || Folder::remote(Host { target: target.clone(), direct: None }, std::path::PathBuf::from("/home/user/project"));
+    let open = || crate::agents::Request::OpenNote { folder: folder(), file: "plan.md".into() };
+    ask(&mut h, agents, open());
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    assert!(h.app.pane_cwd(id).is_none(), "no folder on this machine");
+
+    let s = h.app.snapshot_session().unwrap();
+    let leaves: Vec<_> = s.tabs.iter().flat_map(|t| t.root.leaves()).filter(|p| p.kind == PaneKind::Note).collect();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0].cwd.as_deref(), Some(std::path::Path::new("/home/user/project")));
+    assert_eq!(leaves[0].note.as_deref(), Some("plan.md"));
+    assert_eq!(leaves[0].note_host.as_ref(), Some(&target));
+
+    // The same folder on the same host is the same pane.
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, open());
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 1);
+    assert_eq!(h.app.focused_pane(), Some(id));
+}
+
+#[test]
+fn remote_agents_folders_are_watched() {
+    use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, remote_key};
+    use crate::project_notes::store::Host;
+    use crate::remote::SshTarget;
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+    let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
+    let host = || Host { target: target.clone(), direct: None };
+    let now = Instant::now();
+    let probe = |pane: AgentKey, source: Source, cwd: &str| Probe {
+        pane,
+        tab: None,
+        kind: AgentKind::CLAUDE,
+        title: "Fix the tests".into(),
+        mark: None,
+        cwd: Some(cwd.into()),
+        session_name: None,
+        session_status: Some("idle".into()),
+        attention: false,
+        last_output: now,
+        last_input: now,
+        source,
+        reported: Some(Status::Working),
+        team: Default::default(),
+    };
+    let remote =
+        Source::Remote { host: "example-host.invalid".into(), target: target.clone(), session: "3fa91c0e".into(), pane: None, asleep: false };
+    h.app.agents.tracker.update(vec![probe(remote_key("example-host.invalid", "3fa91c0e"), remote, "/home/user/project")], Instant::now());
+
+    // A folder with a listing: kept while an agent works there, dropped when none does.
+    let watched = Folder::remote(host(), std::path::PathBuf::from("/home/user/project"));
+    let other = Folder::remote(host(), std::path::PathBuf::from("/home/user/other"));
+    h.app.project_notes.set(watched.clone(), Vec::new());
+    h.app.project_notes.set(other.clone(), Vec::new());
+    // The watch runs on a process poll, which this test holds off: run it by hand.
+    h.app.watch_project_notes(&h.ctx);
+    assert!(h.app.project_notes.notes(&watched).is_some(), "the remote agent's folder is watched");
+    assert!(h.app.project_notes.notes(&other).is_none(), "another folder on the host isn't");
+}

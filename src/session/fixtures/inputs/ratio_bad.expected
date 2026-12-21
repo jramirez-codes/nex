@@ -1,1 +1,1 @@
-Ok(Session { tabs: [TabState { root: Leaf(PaneState { kind: Terminal, cwd: Some("/ok"), font_size: None, command: None, sticky: None, note: None }), focused: 0, zoomed: false }], active: 0, explorer: None, explorer_active: false })
+Ok(Session { tabs: [TabState { root: Leaf(PaneState { kind: Terminal, cwd: Some("/ok"), font_size: None, command: None, sticky: None, note: None, note_host: None }), focused: 0, zoomed: false }], active: 0, explorer: None, explorer_active: false })
