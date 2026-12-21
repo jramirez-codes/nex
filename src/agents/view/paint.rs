@@ -17,7 +17,7 @@ use crate::agents::model::Viewing;
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{self, Metrics, Placed};
 use crate::agents::view::reveal;
-use crate::agents::view::rows::{Badge, Meta, NoteItem, NoteRow, Row, RowKind, Rows, Section, StepGroup};
+use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::render::FONT_REGULAR;
 use crate::ui::glide::Lerp;
@@ -291,15 +291,8 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
         hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
         right -= 22.0;
     }
-    let mut name_end = right;
-    if let Some(NoteRow { item: NoteItem::Note { edited_at, .. }, .. }) = &row.note {
-        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let age = elapsed(std::time::Duration::from_millis(now_ms.saturating_sub(*edited_at)));
-        let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
-        let age_x = right - age.size().x;
-        p.galley(Pos2::new(age_x, y1 - age.size().y / 2.0), age, c.text_dim);
-        name_end = age_x - 8.0;
-    }
+    // No age: the name runs to the chevron's room, or the row's right edge.
+    let name_end = right;
     let name = Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
     let (off, _) = line(f, p, Pos2::new(placed.text_x, y1), &[name], (name_end - placed.text_x).max(0.0), look.held);
     let mut meta = Vec::new();

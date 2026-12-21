@@ -143,6 +143,25 @@ fn a_teams_top_row_has_a_chevron_only_when_it_opens() {
 }
 
 #[test]
+fn a_note_row_shows_no_age() {
+    use crate::agents::view::rows::{NoteItem, NoteRow};
+    let m = Metrics::WIDE;
+    let two_days = std::time::Duration::from_secs(2 * 24 * 3600);
+    let edited_at = (std::time::SystemTime::now() - two_days).duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let mut r = bare(agent(1, None), RowKind::Note, Badge::Idle);
+    r.name = "Release checklist".into();
+    r.note = Some(NoteRow {
+        key: AgentKey::Note(7),
+        folder: crate::project_notes::Folder::local("/home/user/project".into()),
+        item: NoteItem::Note { file: "checklist.md".into(), edited_at },
+    });
+    let (_, texts) = paint_row(&r, &placed(&m, 400.0, m.sub_h), &m, &RowLook::default(), &Viewing::default());
+    let texts: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+    assert!(texts.contains(&"Release checklist"), "{texts:?}");
+    assert!(!texts.contains(&"2d"), "no age: {texts:?}");
+}
+
+#[test]
 fn a_worktree_has_a_box_with_its_full_path() {
     let m = Metrics::WIDE;
     let mut r = bare(agent(1, None), RowKind::Agent, Badge::Idle);
