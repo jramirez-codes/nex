@@ -20,13 +20,26 @@ impl App {
             self.focus_pane(id);
             return;
         }
+        let folder = self.linked(folder);
         self.show_note_pane(ctx, from, NotePane::open(ctx, folder, file));
     }
 
     /// Make a note `Untitled` in folder `folder`, then open it as
     /// [`open_note`](Self::open_note) does, with the caret in its title.
     pub(in crate::app) fn new_note(&mut self, ctx: &egui::Context, from: PaneId, folder: Folder) {
+        let folder = self.linked(folder);
         self.show_note_pane(ctx, from, NotePane::create(ctx, folder));
+    }
+
+    /// `folder` with its host reached the way it is now: over the window's own connection
+    /// when the host is the one the window is connected to (Android, `--remote`), else `ssh`.
+    /// The Agents pane names folders by host only, so a pane's first read would otherwise try
+    /// `ssh` where there is none.
+    pub(in crate::app) fn linked(&self, mut folder: Folder) -> Folder {
+        if let crate::project_notes::store::Place::Host(host) = &mut folder.place {
+            host.direct = self.ssh.remote_hosts.direct_host(&host.target);
+        }
+        folder
     }
 
     /// Put note pane `note` on screen: split off `from` on a desktop, a tab of its own in the

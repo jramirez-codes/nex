@@ -393,6 +393,18 @@ impl Rows {
         self.rows.push(row(group, 2, true, "New note".into(), Vec::new(), NoteItem::New, key("+new")));
     }
 
+    /// The folder a right-click on row `i` offers to make a note in: an agent card's top row
+    /// whose card has its Notes group. Not for a card on a host that can't keep notes (an
+    /// older nex-host) or hasn't been listed yet: the library gave it no group.
+    pub(super) fn new_note_folder(&self, i: usize) -> Option<Folder> {
+        let row = self.rows.get(i)?;
+        let group = self.rows.get(self.teams.get(row.team)?.notes)?;
+        if group.kind != RowKind::NotesGroup {
+            return None;
+        }
+        row.notes_folder()
+    }
+
     /// The row of the agent with key `key`.
     #[cfg(test)]
     pub(super) fn find(&self, key: AgentKey) -> Option<usize> {

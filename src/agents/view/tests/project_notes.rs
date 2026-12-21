@@ -456,3 +456,23 @@ fn a_hosts_folder_is_shown_from_its_own_home() {
     assert_eq!(host_tilde(Path::new("/rootless/demo")), "/rootless/demo");
     assert_eq!(host_tilde(Path::new("/srv/project")), "/srv/project");
 }
+
+#[test]
+fn new_note_is_offered_only_where_the_card_has_its_notes_group() {
+    // A remote card on a host not listed yet (or too old for notes): nothing to offer.
+    let rows = rows_with(vec![remote_at(1, DIR)], &Library::new());
+    assert_eq!(rows.new_note_folder(0), None);
+    // Listed (even with no notes): offered, in the host's folder.
+    let mut lib = Library::new();
+    lib.set(remote_folder(DIR), vec![]);
+    let rows = rows_with(vec![remote_at(1, DIR)], &lib);
+    assert_eq!(rows.new_note_folder(0), Some(remote_folder(DIR)));
+    // Only on the card's own top row, not on its notes rows.
+    assert_eq!(rows.new_note_folder(1), None);
+    // A local card always has its group.
+    let rows = rows_with(vec![at(1, DIR)], &Library::new());
+    assert_eq!(rows.new_note_folder(0), Some(Folder::local(PathBuf::from(DIR))));
+    // A pipeline never.
+    let rows = rows_with(vec![Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Idle) }], &Library::new());
+    assert_eq!(rows.new_note_folder(0), None);
+}

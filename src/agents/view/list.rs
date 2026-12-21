@@ -313,11 +313,12 @@ impl AgentsPane {
                 }
             }
             if let Some(resp) = hit {
-                // Right-click on a local agent's card: make a note in its folder. Not a finger's
-                // long press, which is the hold that scrolls cut-off lines (and egui would take
-                // it for a right click too).
+                // Right-click on an agent's card: make a note in its folder. Only where the card
+                // has its Notes group, so never for a host that can't keep notes (an older
+                // nex-host) or hasn't been listed yet. Not a finger's long press, which is the
+                // hold that scrolls cut-off lines (and egui would take it for a right click too).
                 let finger = self.view.reveal.is_some_and(|r| r.touch);
-                if let Some(folder) = row.notes_folder().filter(|_| !finger) {
+                if let Some(folder) = item.data.rows.new_note_folder(placed.row).filter(|_| !finger) {
                     resp.context_menu(|ui| {
                         if ui.button("New note").clicked() {
                             self.requests.push(Request::NewNote { folder: folder.clone() });
