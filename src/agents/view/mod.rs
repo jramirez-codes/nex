@@ -480,7 +480,7 @@ impl AgentsPane {
         let placed = item.data.placed();
         let r = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
         let top = item.data.rows.teams[item.data.row().team].key == key;
-        let (r, radius) = paint::row_glass(r, top);
+        let (r, radius) = paint::row_glass(r, top, placed.last);
         Some((key, r, radius))
     }
 

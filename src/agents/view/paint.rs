@@ -217,7 +217,7 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     let r = placed.rect;
     let member = row.parent.is_some();
     if member {
-        highlight(p, member_rect(r), look);
+        highlight(p, member_rect(r, placed.last), look);
     }
     if row.kind.is_note() {
         return note_row(f, p, placed, row, m, look);
@@ -506,15 +506,23 @@ fn pipeline_ys(m: &Metrics) -> [f32; 2] {
 pub(super) const MEMBER_RADIUS: u8 = 10;
 
 /// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
-pub(super) fn member_rect(r: Rect) -> Rect {
-    r.shrink2(Vec2::new(4.0, 1.5))
+pub(super) fn member_rect(r: Rect, last: bool) -> Rect {
+    let mut m = r.shrink2(Vec2::new(MEMBER_INSET.x, MEMBER_INSET.y));
+    // A card's last row ends at the card's edge: kept off it as off the sides.
+    if last {
+        m.max.y = r.max.y - MEMBER_INSET.x;
+    }
+    m
 }
+
+/// A member's highlight in from its row's rect: across, and down (from the row next to it).
+const MEMBER_INSET: Vec2 = Vec2::new(4.0, 1.5);
 
 /// The glass on a row whose rect (on screen) is `r`, and how round: a team's top row's
 /// is its own row, as round as its card's corners (a lone agent's card is its one row, so
 /// its glass is its card's); a member's is inset in its card ([`member_rect`]).
-pub(super) fn row_glass(r: Rect, top: bool) -> (Rect, f32) {
-    if top { (r, CARD_RADIUS as f32) } else { (member_rect(r), MEMBER_RADIUS as f32) }
+pub(super) fn row_glass(r: Rect, top: bool, last: bool) -> (Rect, f32) {
+    if top { (r, CARD_RADIUS as f32) } else { (member_rect(r, last), MEMBER_RADIUS as f32) }
 }
 
 /// A member's hover highlight (selected or on screen, its glass is drawn under it apart).

@@ -5,7 +5,7 @@ use super::*;
 
 use super::frame::{close, context, glasses_on, row_rect, selection_fills, with_status};
 use crate::agents::motion::GLASS_GLIDE;
-use crate::agents::view::paint::{GLASS_FULL, member_rect};
+use crate::agents::view::paint::GLASS_FULL;
 
 /// [`frame_with`]'s one frame with no events and no notes, returning the shapes drawn.
 fn frame_shapes(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, viewing: &Viewing) -> Vec<egui::epaint::ClippedShape> {
@@ -202,7 +202,7 @@ fn the_glass_glides_to_every_kind_of_row() {
             }
             let from = row_rect(&pane, 100);
             let (target, viewing) = (case.target, if by_jump { Viewing { panes: vec![100, 99], primary: Some(99), pinned: vec![] } } else { start });
-            let to = if case.member { member_rect(row_rect(&pane, target)) } else { row_rect(&pane, target) };
+            let to = if case.member { super::frame::member_glass(&pane, target) } else { row_rect(&pane, target) };
             if by_jump {
                 pane.jump(key(target));
             } else {

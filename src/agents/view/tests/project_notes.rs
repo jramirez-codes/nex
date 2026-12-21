@@ -640,3 +640,29 @@ fn opening_a_lone_agents_card_slides_its_notes_out_and_closing_slides_them_back(
     settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
     assert!(pane.view.motion.rows.get(&group).is_none());
 }
+
+#[test]
+fn a_cards_last_rows_highlight_keeps_off_its_bottom_edge_as_off_its_sides() {
+    use crate::agents::view::paint::member_rect;
+    let lone = rows_with(vec![at(1, DIR)], &library());
+    let team = rows_with(vec![agent(1, None), helper(2, "build", None, 2)], &library());
+    // The folded Notes row, `+ New note` under an open group, and a member: each its card's last.
+    let cases = [
+        (&lone, HashSet::from([key(1)]), RowKind::NotesGroup),
+        (&lone, open_all(&lone), RowKind::NewNote),
+        (&team, HashSet::from([key(1)]), RowKind::Sub),
+    ];
+    for (rows, open, kind) in cases {
+        for width in [800.0, 400.0] {
+            let l = layout(rows, width, &open);
+            let card = l.cards[0].1;
+            let last = l.rows.last().expect("rows");
+            assert_eq!(rows.rows[last.row].kind, kind, "{width}");
+            assert!(last.last && l.rows[..l.rows.len() - 1].iter().all(|p| !p.last), "{kind:?} {width}");
+            let h = member_rect(last.rect, last.last);
+            let side = h.left() - card.left();
+            assert!(side > 0.0 && (card.right() - h.right() - side).abs() < 0.01, "{kind:?} {width}");
+            assert!((card.bottom() - h.bottom() - side).abs() < 0.01, "{kind:?} {width}: {} under it, {side} beside it", card.bottom() - h.bottom());
+        }
+    }
+}

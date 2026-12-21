@@ -176,7 +176,7 @@ impl AgentsPane {
             let (seen, primary, _) = marks.get(&key).copied().unwrap_or_default();
             let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
             if strength > 0.01 {
-                let (at, radius) = paint::row_glass(t, true);
+                let (at, radius) = paint::row_glass(t, true, false);
                 paint::glass(&p, at, radius, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * opacity));
             }
@@ -239,8 +239,14 @@ impl AgentsPane {
             if !rect.intersects(body) {
                 continue;
             }
-            let placed =
-                Placed { row: placed.row, rect, level: placed.level, avatar: placed.avatar.translate(shift), text_x: placed.text_x + shift.x };
+            let placed = Placed {
+                row: placed.row,
+                rect,
+                level: placed.level,
+                avatar: placed.avatar.translate(shift),
+                text_x: placed.text_x + shift.x,
+                last: placed.last,
+            };
             let leaving = item.leaving;
             let mut hovered = false;
             let mut held = None;
@@ -263,7 +269,7 @@ impl AgentsPane {
             // A member on screen: its own glass under it, as a card's.
             let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
             if row.parent.is_some() && strength > 0.01 {
-                let (at, radius) = paint::row_glass(rect, false);
+                let (at, radius) = paint::row_glass(rect, false, placed.last);
                 paint::glass(&rp, at, radius, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
             }
@@ -271,7 +277,7 @@ impl AgentsPane {
             let is_open = matches!(&row.note, Some(NoteRow { folder, item: NoteItem::Note { file, .. }, .. })
                 if open_note.is_some_and(|(d, n)| d == folder && n == file));
             if is_open {
-                let (at, radius) = paint::row_glass(rect, false);
+                let (at, radius) = paint::row_glass(rect, false, placed.last);
                 paint::glass(&rp, at, radius, paint::GLASS_FULL * 0.7, f.theme.accent);
                 self.view.drawn_glass.push((key, at, paint::GLASS_FULL * 0.7 * item.opacity(now)));
             }

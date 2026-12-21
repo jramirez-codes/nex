@@ -31,6 +31,13 @@ pub(super) fn settle(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents
 }
 
 /// The layout the pane last drew.
+/// Where a member row `k`'s highlight and glass go (see `paint::member_rect`).
+pub(super) fn member_glass(pane: &AgentsPane, k: u64) -> Rect {
+    let l = laid(pane);
+    let last = l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key(k)).is_some_and(|p| p.last);
+    crate::agents::view::paint::member_rect(row_rect(pane, k), last)
+}
+
 pub(super) fn laid(pane: &AgentsPane) -> Arc<LaidOut> {
     Arc::clone(pane.view.laid.as_ref().expect("painted"))
 }

@@ -166,6 +166,9 @@ pub(super) struct Placed {
     pub(super) avatar: Rect,
     /// Where its text starts: the avatar's right edge plus [`Metrics::gap`].
     pub(super) text_x: f32,
+    /// It's its card's last row: its highlight keeps off the card's bottom edge as off its
+    /// sides (see `paint::member_rect`).
+    pub(super) last: bool,
 }
 
 /// Where everything goes (see the module docs).
@@ -242,12 +245,17 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 let centre_y = if row.kind == RowKind::Pipeline { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
-                placed.push(Placed { row: i, rect, level, avatar, text_x });
+                placed.push(Placed { row: i, rect, level, avatar, text_x, last: false });
                 y += h;
             }
             // A card ending in a notes row has exactly as much room under that row's tile as
             // over its top row's: the last row ends there (its tile stays where it is, so the
             // notes' tiles keep their spacing), and so does the card.
+            if placed.len() > before
+                && let Some(last) = placed.last_mut()
+            {
+                last.last = true;
+            }
             let top_gap = placed.get(before).filter(|_| placed.len() > before + 1).map(|first| first.avatar.top() - top);
             if let (Some(top_gap), Some(last)) = (top_gap, placed.last_mut())
                 && rows.rows[last.row].kind.is_note()

@@ -31,7 +31,7 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
 fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(width, h));
     let avatar = Rect::from_min_size(rect.min + Vec2::new(m.pad, 10.0), Vec2::splat(m.avatar));
-    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap }
+    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, last: false }
 }
 
 fn texts(s: &Shape, out: &mut Vec<(String, Color32)>) {
