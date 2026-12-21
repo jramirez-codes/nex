@@ -12,8 +12,9 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nex_host::notes::{self, Saved};
 use nex_host::proto::{self, Request, Response};
@@ -239,13 +240,25 @@ fn ask(host: &Host, request: Request) -> io::Result<Response> {
 /// otherwise hold its listing job (and a note pane's save) until ssh gave up, if ever.
 const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The hosts with a request that outlived [`ASK_TIMEOUT`] and is still running: they're asked
-/// nothing more until it ends.
-static STUCK: Mutex<Vec<SshTarget>> = Mutex::new(Vec::new());
+/// The requests that outlived [`ASK_TIMEOUT`] and still run, each as (its call's number, its
+/// host, when it was given up on). A host with one is asked nothing more until it ends, or
+/// for [`STUCK_FOR`] at most: a call that never returns (an ssh with no timeout of its own)
+/// then leaves at most one more thread behind per host every [`STUCK_FOR`], rather than
+/// shutting the host's notes out for the rest of the session.
+static STUCK: Mutex<Vec<(u64, SshTarget, Instant)>> = Mutex::new(Vec::new());
 
-/// Whether `target` has a request still running past its time (see [`STUCK`]).
+/// How long a host with a call given up on is left alone (see [`STUCK`]).
+const STUCK_FOR: Duration = Duration::from_secs(120);
+
+/// The number of the next call [`with_timeout`] makes (to tell its entry in [`STUCK`] apart).
+static CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether `target` has a request still running past its time (see [`STUCK`]). Entries past
+/// [`STUCK_FOR`] are dropped.
 fn is_stuck(target: &SshTarget) -> bool {
-    STUCK.lock().unwrap_or_else(PoisonError::into_inner).contains(target)
+    let mut stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
+    stuck.retain(|(_, _, since)| since.elapsed() < STUCK_FOR);
+    stuck.iter().any(|(_, t, _)| t == target)
 }
 
 /// How a call [`with_timeout`] runs stands.
@@ -264,14 +277,14 @@ fn with_timeout<T: Send + 'static>(target: SshTarget, f: impl FnOnce() -> T + Se
     let (tx, rx) = mpsc::channel();
     let call = Arc::new(Mutex::new(Call::Running));
     let theirs = Arc::clone(&call);
-    let late = target.clone();
+    let number = CALLS.fetch_add(1, Ordering::Relaxed);
     std::thread::Builder::new()
         .name("nex-notes-ask".into())
         .spawn(move || {
             let answer = f();
             let mut call = theirs.lock().unwrap_or_else(PoisonError::into_inner);
             if *call == Call::Abandoned {
-                STUCK.lock().unwrap_or_else(PoisonError::into_inner).retain(|t| *t != late);
+                STUCK.lock().unwrap_or_else(PoisonError::into_inner).retain(|(n, _, _)| *n != number);
             }
             *call = Call::Done;
             let _ = tx.send(answer);
@@ -287,7 +300,7 @@ fn with_timeout<T: Send + 'static>(target: SshTarget, f: impl FnOnce() -> T + Se
         return rx.recv().ok();
     }
     *state = Call::Abandoned;
-    STUCK.lock().unwrap_or_else(PoisonError::into_inner).push(target);
+    STUCK.lock().unwrap_or_else(PoisonError::into_inner).push((number, target, Instant::now()));
     None
 }
 
@@ -383,6 +396,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!is_stuck(&target));
+        // Two calls given up on for one host: the first to end takes out only its own entry.
+        let twice = SshTarget { opts: vec![], destination: "twice-host.invalid".into() };
+        let short = || {
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let long = || {
+            std::thread::sleep(Duration::from_millis(1500));
+        };
+        assert_eq!(with_timeout(twice.clone(), short, Duration::from_millis(20)), None);
+        assert_eq!(with_timeout(twice.clone(), long, Duration::from_millis(20)), None);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(is_stuck(&twice), "the longer call still runs");
+        // An entry past its time is dropped even if its call never ends.
+        let never = SshTarget { opts: vec![], destination: "never-host.invalid".into() };
+        STUCK.lock().unwrap().push((u64::MAX, never.clone(), Instant::now() - STUCK_FOR));
+        assert!(!is_stuck(&never));
         let fast = SshTarget { opts: vec![], destination: "fast-host.invalid".into() };
         assert_eq!(with_timeout(fast.clone(), || 2, Duration::from_secs(5)), Some(2));
         assert!(!is_stuck(&fast));

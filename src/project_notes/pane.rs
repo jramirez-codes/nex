@@ -472,10 +472,17 @@ impl NotePane {
         match &result {
             // A note whose file is gone shows empty; typing in it makes the note (see `save_job`).
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            // A file on this machine that will stay unreadable (not UTF-8, or not ours to read)
+            // A file on this machine that will stay unreadable (not UTF-8, a bad name, a folder,
+            // or not ours to read)
             // opens empty as for a missing file, the byline saying why: waiting would hold the
             // keys forever.
-            Err(e) if self.folder.is_local() && matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied) => {
+            Err(e)
+                if self.folder.is_local()
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
+                    ) =>
+            {
                 self.error = Some(e.to_string());
             }
             // Any other failure (a host that can't be reached, a passing local error): not
@@ -902,20 +909,33 @@ impl Close {
                     return;
                 }
                 Ok(Saved::Changed { .. }) => self.conflict = true,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 // The write may have happened all the same (a host whose answer was lost or
                 // late): look before making a second note of the same text.
-                Err(_) => match store::read(&self.dir, &self.file) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotConnected | io::ErrorKind::TimedOut) => match store::read(&self.dir, &self.file) {
                     Ok((text, _)) if as_edited(&text) == self.text => {
                         self.drop_copy();
                         return;
                     }
+                    // Untouched: the write never landed. Once more over it, not a copy beside it.
+                    Ok((text, _)) if text == self.saved_text => match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
+                        Ok(Saved::Written(_)) => {
+                            self.drop_copy();
+                            return;
+                        }
+                        Ok(Saved::Changed { .. }) => self.conflict = true,
+                        Err(_) => {
+                            self.keep_copy(copies);
+                            return;
+                        }
+                    },
                     Ok(_) => self.conflict = true,
                     Err(_) => {
                         self.keep_copy(copies);
                         return;
                     }
                 },
+                // Gone, or refused as it is: the text becomes a note of its own.
+                Err(_) => {}
             }
         }
         match store::remake(&self.dir, &copy_body(&self.text, self.conflict)) {
@@ -954,10 +974,36 @@ fn copies_dir() -> Option<PathBuf> {
 
 /// Keep `text` in folder `dir` as `<slug of its title>-<unix ms>.md`; the file's path.
 fn write_copy(dir: &Path, text: &str) -> io::Result<PathBuf> {
+    use std::io::Write as _;
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}-{}.md", notes::slug(&new_title(text)), now_ms()));
-    std::fs::write(&path, text)?;
-    Ok(path)
+    let stem = format!("{}-{}-{}", notes::slug(&new_title(text)), now_ms(), std::process::id());
+    // Never over another copy (two panes of one title closing in the same ms): each its own file.
+    for n in 0..1000 {
+        let name = if n == 0 { format!("{stem}.md") } else { format!("{stem}-{n}.md") };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many copies of one name"))
+}
+
+/// The copies left in nex's `unsaved-notes` folder (by an earlier run, or one this run
+/// couldn't write where they belonged), as a line to show once at start: `None` when there
+/// are none.
+pub fn leftover_copies() -> Option<String> {
+    let dir = copies_dir()?;
+    let count = std::fs::read_dir(&dir).ok()?.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "md")).count();
+    match count {
+        0 => None,
+        1 => Some(format!("A note's text couldn't be saved where it belonged: the copy is in {}", dir.display())),
+        n => Some(format!("{n} notes' text couldn't be saved where it belonged: the copies are in {}", dir.display())),
+    }
 }
 
 /// `text` as the editor holds it once loaded, `\r\n` made `\n` (`Editor::as_loaded`):
@@ -1464,6 +1510,20 @@ mod tests {
         pane.due_at = Some(Instant::now() + RETRY_AFTER);
         pane.retry_now();
         assert!(pane.due_at.expect("due") <= Instant::now());
+    }
+
+    #[test]
+    fn copies_of_one_title_never_share_a_file() {
+        let dir = temp_dir("same-title");
+        let paths: Vec<_> = (0..5).map(|_| write_copy(&dir, "# Plan\nwords\n").expect("a copy")).collect();
+        let mut unique = paths.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 5, "{paths:?}");
+        // Taking one away leaves the others.
+        std::fs::remove_file(&paths[0]).expect("removed");
+        assert!(paths[1..].iter().all(|p| p.exists()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -122,6 +122,13 @@ impl App {
         for report in crate::project_notes::pane::take_close_reports() {
             self.toast_long(ctx, report);
         }
+        // Copies an earlier run kept (it quit before a host took the text): said once a start.
+        static LEFTOVERS: std::sync::Once = std::sync::Once::new();
+        LEFTOVERS.call_once(|| {
+            if let Some(line) = crate::project_notes::pane::leftover_copies() {
+                self.toast_long(ctx, line);
+            }
+        });
     }
 
     /// On quit: close every note pane (each writes what's unsaved, on a thread of its own),
