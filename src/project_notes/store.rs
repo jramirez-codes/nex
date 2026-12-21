@@ -7,11 +7,13 @@
 //! Every function blocks (a remote one for a round trip): call them from a job, never on the
 //! UI thread. Remote errors are `io::Error`s: a missing note is `NotFound` (as on disk), a
 //! host whose nex-host is too old for notes `InvalidInput` (its `bad request`), a lost
-//! connection `NotConnected`, saying so.
+//! connection `NotConnected`, saying so, and one that doesn't answer in 20 s `TimedOut` (to be
+//! treated like a lost connection).
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use nex_host::notes::{self, Saved};
 use nex_host::proto::{self, Request, Response};
@@ -219,9 +221,29 @@ fn dir_text(folder: &Folder) -> String {
 /// Send `request` to `host`'s nex-host. A host that can't be reached is `NotConnected`; a
 /// failed answer is its error (see `note_error`).
 fn ask(host: &Host, request: Request) -> io::Result<Response> {
-    let response = remote::host::ask(host.reach(), &request)
-        .map_err(|e| io::Error::new(io::ErrorKind::NotConnected, format!("Not connected to {}: {e}", host.target.host())))?;
+    let name = host.target.host();
+    let reach = host.clone();
+    let answer = with_timeout(move || remote::host::ask(reach.reach(), &request), ASK_TIMEOUT)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, format!("Not connected to {name}: no answer in {} s", ASK_TIMEOUT.as_secs())))?;
+    let response = answer.map_err(|e| io::Error::new(io::ErrorKind::NotConnected, format!("Not connected to {name}: {e}")))?;
     checked(response)
+}
+
+/// The longest nex waits for a host's answer to one request. A host whose ssh hangs would
+/// otherwise hold its listing job (and a note pane's save) until ssh gave up, if ever.
+const ASK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What `f` returns, run on a thread of its own, or `None` when it hasn't returned within
+/// `limit` (the thread is left to end on its own).
+fn with_timeout<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, limit: Duration) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("nex-notes-ask".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .ok()?;
+    rx.recv_timeout(limit).ok()
 }
 
 /// `response` when it's ok, else its error as an `io::Error` (`failed` when it gave no text).
@@ -292,6 +314,19 @@ mod tests {
         let mut h = DefaultHasher::new();
         f.hash(&mut h);
         h.finish()
+    }
+
+    #[test]
+    fn a_request_that_gets_no_answer_in_time_gives_up() {
+        let slow = with_timeout(
+            || {
+                std::thread::sleep(Duration::from_millis(500));
+                1
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(slow, None);
+        assert_eq!(with_timeout(|| 2, Duration::from_secs(5)), Some(2));
     }
 
     #[test]
