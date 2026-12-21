@@ -27,6 +27,7 @@ mod gone_agent;
 mod idle;
 mod keyboard_button;
 mod links;
+mod project_notes;
 mod session;
 mod sticky;
 mod tab_scroll;

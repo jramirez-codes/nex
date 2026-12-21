@@ -434,7 +434,7 @@ impl App {
         for t in tabs() {
             let focused = t.focused;
             match self.panes.get(focused) {
-                Some(Pane::Diff(_)) | Some(Pane::Agents(_)) => {}
+                Some(Pane::Diff(_)) | Some(Pane::Agents(_)) | Some(Pane::Note(_)) => {}
                 Some(Pane::Terminal(term)) => {
                     term.cwd.as_deref().map(Path::as_os_str).hash(&mut h);
                     term.process.hash(&mut h);
