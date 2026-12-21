@@ -19,10 +19,18 @@ const EDGE: f32 = 36.0;
 const SCROLL_SPEED: f32 = 600.0;
 /// The most one frame's time counts for the scroll (seconds).
 const MAX_DT: f32 = 0.1;
+/// How far a held finger moves before it extends the selection or scrolls, and a pressed
+/// mouse before it selects (points). Taking a word, or placing the caret, shows the line's
+/// syntax and shifts its text under a pointer that hasn't moved.
+const HOLD_SLOP: f32 = 8.0;
+pub(super) const DRAG_SLOP: f32 = 3.0;
 
 /// What selecting by touch or mouse keeps between frames.
 #[derive(Default)]
 pub struct Touch {
+    /// Where the pointer was pressed (or held), and whether it has since moved past the slop.
+    origin: Option<Pos2>,
+    moved: bool,
     /// The word a long press took (its ends): moving on extends from it.
     word: Option<(Pos, Pos)>,
     /// A mouse drag moved while its button was down.
@@ -95,24 +103,49 @@ impl Editor {
         lay.lines.iter().rev().find(|v| !v.hidden).is_none_or(|v| at.y > v.top + v.height)
     }
 
-    /// A finger held on `hit` (at `at`, in column coordinates): take the word under it, or on
-    /// empty space past the last line select nothing (the menu still opens on lift).
-    pub(super) fn hold_start(&mut self, hit: Option<Hit>, at: Option<Vec2>) {
-        self.touch.word = None;
-        self.touch.point = None;
-        let empty = at.is_some_and(|a| self.layout().is_some_and(|l| Self::below_text(l, a)));
-        if let Some(Hit::Text(pos)) = hit.filter(|_| !empty) {
-            self.select_word(pos);
-            self.touch.word = self.selection();
-        } else if empty {
-            self.anchor = None;
-            self.touch.point = at;
-        }
+    /// The pointer went down (or a finger was held) at `pointer`: what moves are measured from.
+    pub(super) fn pressed_at(&mut self, pointer: Option<Pos2>) {
+        self.touch.origin = pointer;
+        self.touch.moved = false;
     }
 
-    /// The held finger moved to `at` (column coordinates; `y` is its screen height): extend
-    /// the selection by words from the one it took, and scroll when it is near an edge.
-    pub(super) fn hold_drag(&mut self, ui: &Ui, rect: Rect, at: Option<Vec2>, y: Option<f32>) {
+    /// Whether the pointer, now at `pointer`, has been more than `slop` from where it was
+    /// pressed, at any time since.
+    pub(super) fn moved_past(&mut self, pointer: Option<Pos2>, slop: f32) -> bool {
+        if let (Some(from), Some(to)) = (self.touch.origin, pointer) {
+            self.touch.moved |= from.distance(to) > slop;
+        }
+        self.touch.moved
+    }
+
+    /// A finger held on `hit` (at `at`, in column coordinates; `pointer` on screen): take the
+    /// word under it. On a blank line, or past the last line, select nothing and put the caret
+    /// there (the end of that line, or of the note), so that a Paste goes in where pressed;
+    /// the menu still opens on lift.
+    pub(super) fn hold_start(&mut self, hit: Option<Hit>, at: Option<Vec2>, pointer: Option<Pos2>) {
+        self.pressed_at(pointer);
+        self.touch.word = None;
+        self.touch.point = None;
+        let Some(Hit::Text(pos)) = hit else { return };
+        let below = at.is_some_and(|a| self.layout().is_some_and(|l| Self::below_text(l, a)));
+        if !below && !self.lines[pos.line].trim().is_empty() {
+            self.select_word(pos);
+            self.touch.word = self.selection();
+            return;
+        }
+        self.caret = if below { self.end() } else { Pos::new(pos.line, model::line_len(&self.lines, pos.line)) };
+        self.anchor = None;
+        self.typing = false;
+        self.pref_x = None;
+        self.touch.point = at;
+    }
+
+    /// The held finger is at `at` (column coordinates; `pointer` on screen): once it has moved,
+    /// extend the selection by words from the one it took, and scroll when it is near an edge.
+    pub(super) fn hold_drag(&mut self, ui: &Ui, rect: Rect, at: Option<Vec2>, pointer: Option<Pos2>) {
+        if !self.moved_past(pointer, HOLD_SLOP) {
+            return;
+        }
         if let (Some((first, last)), Some(at)) = (self.touch.word, at)
             && let Some(to) = self.layout().and_then(|l| l.at(at.x, at.y))
         {
@@ -121,7 +154,7 @@ impl Editor {
             self.anchor = Some(anchor).filter(|a| *a != caret);
             self.caret = caret;
         }
-        let Some(y) = y else { return };
+        let Some(y) = pointer.map(|p| p.y) else { return };
         let depth = if y < rect.top() + EDGE {
             -(rect.top() + EDGE - y) / EDGE
         } else if y > rect.bottom() - EDGE {
@@ -158,7 +191,9 @@ impl Editor {
         if !resp.hovered() {
             return;
         }
-        let style = if touching { MenuStyle::Touch } else { MenuStyle::Mouse };
+        // A finger's release has no touch left in the input: what its press was says so.
+        let finger = touching || matches!(self.drag, Drag::Finger | Drag::Held);
+        let style = if finger { MenuStyle::Touch } else { MenuStyle::Mouse };
         if resp.triple_clicked()
             && let Some(Hit::Text(pos)) = hit
         {
@@ -168,6 +203,8 @@ impl Editor {
         } else if resp.double_clicked() && self.has_selection() {
             self.ask_menu(style);
         } else if resp.secondary_clicked()
+            // egui also reports a long touch as one: the lift asks for that menu.
+            && !finger
             && let (Some((a, b)), Some(Hit::Text(pos))) = (self.selection(), hit)
             && a <= pos
             && pos <= b
@@ -179,7 +216,89 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    use egui::{Event, PointerButton, TouchDeviceId, TouchId, TouchPhase};
+
     use super::*;
+    use crate::project_notes::editor::tests::Rig;
+
+    fn laid_out(text: &str) -> (Rig, Editor) {
+        let (mut rig, mut e) = (Rig::new(), Editor::new(text));
+        rig.frame(&mut e, vec![]);
+        rig.frame(&mut e, vec![]);
+        (rig, e)
+    }
+
+    /// Where col `col` of line `line` is on screen.
+    fn spot(e: &Editor, line: usize, col: usize) -> Pos2 {
+        let lay = e.layout().expect("a layout");
+        let r = lay.caret_rect(line, col);
+        Pos2::new(lay.left + r.min.x + 1.0, r.center().y - e.scroll.pos)
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    /// Put a finger down at `p` and hold it for `frames` frames of 0.05 s.
+    fn hold(rig: &mut Rig, e: &mut Editor, p: Pos2, frames: usize) {
+        let touch = Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase: TouchPhase::Start, pos: p, force: None };
+        rig.frame(e, vec![touch, Event::PointerMoved(p), button(p, true)]);
+        for _ in 0..frames {
+            rig.frame(e, vec![]);
+        }
+    }
+
+    fn lift(rig: &mut Rig, e: &mut Editor, p: Pos2) {
+        let touch = Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase: TouchPhase::End, pos: p, force: None };
+        rig.frame(e, vec![touch, button(p, false), Event::PointerGone]);
+        rig.frame(e, vec![]);
+    }
+
+    /// Lines whose syntax shows, and shifts the text, once the caret is on them; the line, the
+    /// column pressed and the word there.
+    const SHIFTING: [(&str, usize, usize, &str); 2] = [("top\none **bold** word", 1, 14, "word"), ("top\n# Plan", 1, 4, "Plan")];
+
+    #[test]
+    fn a_still_finger_takes_the_word_it_pressed_though_the_line_shifts() {
+        for (text, line, col, word) in SHIFTING {
+            let (mut rig, mut e) = laid_out(text);
+            let p = spot(&e, line, col);
+            hold(&mut rig, &mut e, p, 40);
+            assert_eq!(e.copy().as_deref(), Some(word), "{text:?} while held");
+            lift(&mut rig, &mut e, p);
+            assert_eq!(e.copy().as_deref(), Some(word), "{text:?} lifted");
+        }
+    }
+
+    #[test]
+    fn a_still_mouse_button_selects_nothing_though_the_line_shifts() {
+        for (text, line, col, _) in SHIFTING {
+            let (mut rig, mut e) = laid_out(text);
+            let p = spot(&e, line, col);
+            rig.frame(&mut e, vec![Event::PointerMoved(p)]);
+            rig.frame(&mut e, vec![button(p, true)]);
+            for _ in 0..5 {
+                rig.frame(&mut e, vec![]);
+            }
+            rig.frame(&mut e, vec![button(p, false)]);
+            assert_eq!(e.copy(), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_still_hold_near_the_edge_scrolls_nothing_until_the_finger_moves() {
+        let (mut rig, mut e) = laid_out(&"alpha beta\n".repeat(100));
+        let lay = e.layout().expect("a layout");
+        let p = Pos2::new(lay.left + 5.0, 585.0);
+        hold(&mut rig, &mut e, p, 90);
+        assert_eq!(e.scroll.pos, 0.0);
+        assert_eq!(e.copy().as_deref(), Some("alpha"));
+        let q = p + Vec2::new(20.0, 0.0);
+        for _ in 0..10 {
+            rig.frame(&mut e, vec![Event::PointerMoved(q)]);
+        }
+        assert!(e.scroll.pos > 0.0, "a moved finger at the edge scrolls");
+    }
 
     #[test]
     fn select_line_and_all_cover_the_text_without_the_newline() {

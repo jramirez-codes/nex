@@ -37,6 +37,8 @@ pub(in crate::app) struct EditMenu {
     open: Option<OpenTarget>,
     /// Where the selection was last seen, so a fading menu stays put.
     target: Option<Rect>,
+    /// Not drawn yet: the click that opened it is no tap elsewhere.
+    fresh: bool,
 }
 
 /// What kind of pane a menu is over: what its selection and its buttons act on.
@@ -133,7 +135,7 @@ impl App {
         is_web_url(&uri).then_some(uri)
     }
 
-    /// The buttons for pane `id`'s selection now, and what Open would open.
+    /// What kind of pane `id` a menu would be over, if it can have one.
     fn target_of(&self, id: PaneId) -> Option<Target> {
         if self.panes.is_terminal(id) { Some(Target::Terminal) } else { self.panes.note(id).map(|_| Target::Note) }
     }
@@ -153,6 +155,7 @@ impl App {
         }
     }
 
+    /// The buttons for pane `id`'s selection now, and what Open would open.
     fn menu_for(&mut self, id: PaneId, style: MenuStyle) -> (Vec<MenuItem>, Option<OpenTarget>) {
         if self.target_of(id) == Some(Target::Note) {
             let selected = self.panes.note(id).is_some_and(|n| n.has_selection());
@@ -200,7 +203,8 @@ impl App {
             return;
         }
         let (items, open) = self.menu_for(id, style);
-        self.input.edit_menu = (!items.is_empty()).then_some(EditMenu { pane: id, items, rect: None, closing: false, style, open, target: None });
+        self.input.edit_menu =
+            (!items.is_empty()).then_some(EditMenu { pane: id, items, rect: None, closing: false, style, open, target: None, fresh: true });
     }
 
     /// Each frame: draw the menu (hidden while a finger is down), follow the selection, run
@@ -225,6 +229,8 @@ impl App {
             menu.closing = true;
         }
         menu.target = now.or(menu.target);
+        // A note's click that opened this menu can reach it, faded in from the one before.
+        let opened_now = std::mem::take(&mut menu.fresh) && target == Target::Note;
         let Some(target) = menu.target else {
             self.input.edit_menu = None;
             return;
@@ -240,6 +246,7 @@ impl App {
         match shown.outcome {
             MenuOutcome::Open => {}
             MenuOutcome::Tapped(item) => self.run_edit_item(ctx, pane, item),
+            MenuOutcome::Dismissed if opened_now => {}
             MenuOutcome::Dismissed => self.close_edit_menu(true),
         }
         if let Some(menu) = self.input.edit_menu.as_ref()

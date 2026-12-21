@@ -174,6 +174,11 @@ impl App {
         if self.chrome.keyboard_button.rect.is_some_and(|r| r.contains(pos)) || self.edit_menu_rect().is_some_and(|r| r.contains(pos)) {
             return;
         }
+        // A mouse press elsewhere closes a note's menu and leaves its selection, so that a
+        // right, triple or Shift click there gets its own menu (a finger's tap is the menu's).
+        if !ctx.input(|i| i.any_touches()) && self.input.edit_menu.as_ref().is_some_and(|m| self.panes.note(m.pane).is_some()) {
+            self.close_edit_menu(false);
+        }
         let Some((id, rect)) = self.terminal_at(pos) else { return };
         // A finger decides what it is doing once it moves, is held, or lifts.
         if button == PointerButton::Primary && ctx.input(|i| i.any_touches()) {
