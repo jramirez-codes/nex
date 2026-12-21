@@ -3,7 +3,8 @@
 //! connectors (`branch_slots`). Pure geometry, so the tests check it directly.
 //!
 //! A section is a header, then its teams' cards, [`CARD_GAP`] apart: each team's top row,
-//! and its members after it, inside the card, while the team is open. Cards sit `side` in
+//! and its members after it, inside the card, while the team is open, then a local agent's
+//! Notes row (always) and, while that is open, its notes and `+ New note`. Cards sit `side` in
 //! from the body's edges and the list starts at the body's top: the first header's room above
 //! its title is the same gap as above any other section's, and its height keeps the first
 //! card's border (stroked inside it, and the glow round one on screen) clear of the pane's
@@ -22,6 +23,9 @@ use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 
 /// Narrower than this, the list is the phone's: bigger type, tighter levels.
 pub(super) const NARROW_W: f32 = 520.0;
+
+/// The least a notes row is tall on the phone, for a finger.
+pub(super) const NOTE_MIN_H: f32 = 44.0;
 
 /// Between two cards.
 pub(super) const CARD_GAP: f32 = 10.0;
@@ -43,6 +47,8 @@ pub(super) fn text_lines(row: &Row, m: &Metrics, long: bool) -> usize {
         RowKind::Sub if m.narrow => 1 + task + 1,
         RowKind::Sub => 2,
         RowKind::Pipeline => 2,
+        RowKind::NotesGroup | RowKind::Note => 2,
+        RowKind::NewNote => 1,
     }
 }
 
@@ -191,6 +197,10 @@ pub(super) fn row_height(row: &Row, m: &Metrics, long: bool) -> f32 {
         RowKind::Pipeline => m.pipeline_h,
         RowKind::Agent => 2.0 * m.agent_pad + text_lines(row, m, long) as f32 * m.pitch,
         RowKind::Sub => 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch,
+        RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => {
+            let h = 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch;
+            if m.narrow { h.max(NOTE_MIN_H) } else { h }
+        }
     }
 }
 
@@ -218,8 +228,13 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 y += CARD_GAP;
             }
             let top = y;
-            let shown = if team.is_team() && open.contains(&team.key) { team.rows.clone() } else { team.rows.start..team.rows.start + 1 };
-            for i in shown {
+            // The top row, its members while the team is open, its Notes row, and its notes
+            // while that is open.
+            let members = if team.is_team() && open.contains(&team.key) { team.members() } else { 0..0 };
+            let notes = team.notes..team.rows.end;
+            let notes_open = rows.rows.get(team.notes).filter(|r| r.kind == RowKind::NotesGroup).is_some_and(|r| open.contains(&r.key()));
+            let notes = if notes_open { notes } else { team.notes..(team.notes + 1).min(team.rows.end) };
+            for i in std::iter::once(team.rows.start).chain(members).chain(notes) {
                 let row = &rows.rows[i];
                 let h = row_height(row, &m, long.contains(&row.key()));
                 let rect = Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, h));
@@ -270,9 +285,10 @@ type Run = (f32, f32, f32);
 /// [`branch_slots`] for one open team's rows `group`, which are consecutive in `rows`.
 fn team_slots(group: &[Placed], rows: &Rows, m: &Metrics, out: &mut Vec<(Rect, bool)>) {
     let n = group.len();
-    let first = group[0].row;
     let row = |i: usize| &rows.rows[group[i].row];
-    let parent = |i: usize| row(i).parent.and_then(|p| p.checked_sub(first)).filter(|&p| p < n);
+    // A row's parent's place in `group`: its rows aren't consecutive when the members are
+    // hidden and the notes show.
+    let parent = |i: usize| row(i).parent.and_then(|p| group.iter().position(|g| g.row == p));
     // The column each connected row's connector hangs off.
     let mut column: Vec<Option<f32>> = vec![None; n];
     for i in 0..n {

@@ -156,7 +156,7 @@ fn the_long_titles_are_worked_out_once_while_nothing_they_depend_on_changes() {
 #[test]
 fn the_long_titles_are_worked_out_again_when_the_width_viewing_or_rows_change() {
     let agents = with_a_long_name();
-    let rows = Arc::new(Rows::new(&agents));
+    let rows = Arc::new(Rows::new(&agents, &Library::new()));
     let now = Instant::now();
     let mut titles = Titles::default();
     let viewing = Viewing::default();
@@ -174,7 +174,7 @@ fn the_long_titles_are_worked_out_again_when_the_width_viewing_or_rows_change() 
         let viewing = Viewing { primary: Some(2), panes: vec![2], ..Default::default() };
         check(&mut titles, &rows, 300.0, &viewing, 3);
         check(&mut titles, &rows, 300.0, &viewing, 3);
-        let again = Arc::new(Rows::new(&Agents::new((1..=5).map(|n| agent(n, None)).collect())));
+        let again = Arc::new(Rows::new(&Agents::new((1..=5).map(|n| agent(n, None)).collect()), &Library::new()));
         assert_ne!(again.generation, rows.generation);
         check(&mut titles, &again, 300.0, &viewing, 4);
     });
@@ -188,7 +188,7 @@ fn the_long_titles_are_worked_out_again_when_an_age_label_changes() {
     for a in &mut list {
         a.since = now - Duration::from_secs(2);
     }
-    let rows = Arc::new(Rows::new(&Agents::new(list)));
+    let rows = Arc::new(Rows::new(&Agents::new(list), &Library::new()));
     let viewing = Viewing::default();
     let mut titles = Titles::default();
     with_painter(|p| {
@@ -215,7 +215,7 @@ fn time_long_titles_cached_vs_not() {
             a
         })
         .collect();
-    let rows = Arc::new(Rows::new(&Agents::new(list)));
+    let rows = Arc::new(Rows::new(&Agents::new(list), &Library::new()));
     let viewing = Viewing::default();
     let now = Instant::now();
     with_painter(|p| {

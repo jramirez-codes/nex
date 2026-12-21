@@ -17,7 +17,7 @@ use crate::agents::model::Viewing;
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
 use crate::agents::view::layout::{self, Metrics, Placed};
 use crate::agents::view::reveal;
-use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section, StepGroup};
+use crate::agents::view::rows::{Badge, Meta, NoteItem, NoteRow, Row, RowKind, Rows, Section, StepGroup};
 use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::render::FONT_REGULAR;
 use crate::ui::glide::Lerp;
@@ -219,6 +219,9 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     if member {
         highlight(p, member_rect(r), look);
     }
+    if row.kind.is_note() {
+        return note_row(f, p, placed, row, m, look);
+    }
     // A sleeping agent's row is half as bright.
     let mut quiet = p.clone();
     if row.agent.asleep() {
@@ -248,6 +251,60 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     let (shifted, worktree) = text_lines(f, p, placed, row, look, m, &ys, right, name_end);
     hits.worktree = worktree;
     hits.shifted = shifted;
+    hits
+}
+
+/// A Notes group's row (Notes, a note, `+ New note`): its tile, its name and meta line, a
+/// note's age (the Notes row's chevron) on the right. Highlighted as a member is; no badge.
+fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
+    let c = f.theme;
+    let r = placed.rect;
+    let a = placed.avatar;
+    let mut hits = RowHits::default();
+    let mut right = r.right() - m.pad;
+    match row.kind {
+        RowKind::NewNote => {
+            icons::icon_note_new(p, a, c.text_dim);
+            let galley = p.layout_no_wrap(row.name.clone(), ui_font(m.font2), c.text_dim);
+            let at = Pos2::new(placed.text_x, r.center().y - galley.size().y / 2.0);
+            p.galley(at, galley, c.text_dim);
+            return hits;
+        }
+        kind => {
+            p.rect_filled(a, 6.0, Color32::from_gray(58));
+            let ink = c.text.gamma_multiply(0.85);
+            let glyph = a.shrink(6.0);
+            if kind == RowKind::NotesGroup {
+                icons::icon_note_stack(p, glyph, ink);
+            } else {
+                icons::icon_note_page(p, glyph, ink);
+            }
+        }
+    }
+    let ys = layout::line_ys(row.kind, m, r.height());
+    let y1 = r.top() + ys[0];
+    let y2 = r.top() + ys.get(1).copied().unwrap_or(ys[0]);
+    if let Some(open) = look.open {
+        let at = Pos2::new(right - 6.0, a.center().y);
+        chevron(p, at, open, c.text_dim);
+        hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
+        right -= 22.0;
+    }
+    let mut name_end = right;
+    if let Some(NoteRow { item: NoteItem::Note { edited_at, .. }, .. }) = &row.note {
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let age = elapsed(std::time::Duration::from_millis(now_ms.saturating_sub(*edited_at)));
+        let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
+        let age_x = right - age.size().x;
+        p.galley(Pos2::new(age_x, y1 - age.size().y / 2.0), age, c.text_dim);
+        name_end = age_x - 8.0;
+    }
+    let name = Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
+    let (off, _) = line(f, p, Pos2::new(placed.text_x, y1), &[name], (name_end - placed.text_x).max(0.0), look.held);
+    let mut meta = Vec::new();
+    push_meta(f, row, &mut meta, m.font3, 0.0);
+    let (off2, _) = line(f, p, Pos2::new(placed.text_x, y2), &meta, (right - placed.text_x).max(0.0), look.held);
+    hits.shifted = off.max(off2);
     hits
 }
 
@@ -379,6 +436,8 @@ fn text_lines(
             draw(&l1, 0, room1);
             meta(1)
         }
+        // Drawn by `note_row`.
+        RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => None,
         RowKind::Sub => {
             // Narrow: its name, its task, its meta line, each cut short, none left out.
             draw(&[name()], 0, room1);

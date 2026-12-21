@@ -181,6 +181,85 @@ pub fn icon_file(p: &Painter, r: Rect, c: Color32) {
     ));
 }
 
+/// A note's page: an outline with a folded corner and two short lines of text.
+pub fn icon_note_page(p: &Painter, r: Rect, c: Color32) {
+    let h = r.height().min(r.width() * 1.25);
+    let w = h * 0.8;
+    let r = Rect::from_center_size(r.center(), Vec2::new(w, h));
+    let fold = w * 0.38;
+    let s = Stroke::new(1.2_f32, c);
+    let pts = vec![r.left_top(), Pos2::new(r.right() - fold, r.top()), Pos2::new(r.right(), r.top() + fold), r.right_bottom(), r.left_bottom()];
+    p.add(Shape::closed_line(pts, s));
+    p.add(Shape::line(
+        vec![Pos2::new(r.right() - fold, r.top()), Pos2::new(r.right() - fold, r.top() + fold), Pos2::new(r.right(), r.top() + fold)],
+        s,
+    ));
+    for k in 0..2 {
+        let y = r.top() + h * (0.58 + 0.2 * k as f32);
+        let end = if k == 0 { r.right() - w * 0.22 } else { r.right() - w * 0.4 };
+        p.add(Shape::line_segment([Pos2::new(r.left() + w * 0.22, y), Pos2::new(end, y)], s));
+    }
+}
+
+/// The Notes group's glyph: two offset pages, the back one's edge showing up and to the
+/// right of the front one.
+pub fn icon_note_stack(p: &Painter, r: Rect, c: Color32) {
+    let h = r.height().min(r.width() * 1.25) * 0.86;
+    let w = h * 0.8;
+    let off = h * 0.14;
+    let total = Vec2::new(w + off, h + off);
+    let origin = r.center() - total / 2.0;
+    let s = Stroke::new(1.2_f32, c);
+    let front = Rect::from_min_size(Pos2::new(origin.x, origin.y + off), Vec2::new(w, h));
+    // The back page's top and right edges, from the front page's top-left corner's row.
+    let back_left = origin.x + off;
+    let back_top = origin.y;
+    p.add(Shape::line(
+        vec![
+            Pos2::new(back_left, front.top()),
+            Pos2::new(back_left, back_top),
+            Pos2::new(back_left + w, back_top),
+            Pos2::new(back_left + w, back_top + h),
+        ],
+        s,
+    ));
+    p.add(Shape::line_segment([Pos2::new(front.right(), back_top + h), Pos2::new(back_left + w, back_top + h)], s));
+    p.add(Shape::rect_stroke(front, 1.5, s, StrokeKind::Inside));
+    for k in 0..2 {
+        let y = front.top() + h * (0.4 + 0.22 * k as f32);
+        p.add(Shape::line_segment([Pos2::new(front.left() + w * 0.22, y), Pos2::new(front.right() - w * (0.22 + 0.18 * k as f32), y)], s));
+    }
+}
+
+/// "New note": a dashed rounded square with a small `+` in it.
+pub fn icon_note_new(p: &Painter, r: Rect, c: Color32) {
+    let side = r.width().min(r.height());
+    let sq = Rect::from_center_size(r.center(), Vec2::splat(side)).shrink(0.6);
+    let s = Stroke::new(1.2_f32, c);
+    let radius = 6.0_f32.min(side / 3.0);
+    let k = radius * 0.5;
+    // The outline as a path: four sides and four quarter arcs, dashed.
+    let mut path: Vec<Pos2> = Vec::new();
+    let corners = [
+        (Pos2::new(sq.right() - radius, sq.top() + radius), -std::f32::consts::FRAC_PI_2),
+        (Pos2::new(sq.right() - radius, sq.bottom() - radius), 0.0),
+        (Pos2::new(sq.left() + radius, sq.bottom() - radius), std::f32::consts::FRAC_PI_2),
+        (Pos2::new(sq.left() + radius, sq.top() + radius), std::f32::consts::PI),
+    ];
+    for (centre, start) in corners {
+        for i in 0..=6 {
+            let a = start + std::f32::consts::FRAC_PI_2 * i as f32 / 6.0;
+            path.push(centre + radius * Vec2::new(a.cos(), a.sin()));
+        }
+    }
+    path.push(path[0]);
+    p.extend(Shape::dashed_line(&path, s, 3.0, 2.5));
+    let m = r.center();
+    let arm = (side * 0.2).max(k);
+    p.add(Shape::line_segment([m - Vec2::new(arm, 0.0), m + Vec2::new(arm, 0.0)], s));
+    p.add(Shape::line_segment([m - Vec2::new(0.0, arm), m + Vec2::new(0.0, arm)], s));
+}
+
 /// An upward chevron (parent folder).
 pub fn icon_chevron_up(p: &Painter, r: Rect, c: Color32) {
     let s = Stroke::new(1.5_f32, c);
