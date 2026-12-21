@@ -193,15 +193,10 @@ impl AgentsPane {
     }
 
     /// Each team's connectors, each piece moving and fading with the row it is in. A team's
-    /// that are going are drawn only while some of their rows go too (a closing team's
-    /// members): rows that stay (moved under another team, or a team left with no
-    /// connectors) have their own, or none.
+    /// that are going draw only the lines whose rows go too (see `connectors::place`).
     fn paint_connectors(&self, l: &List, motion: &Motion) {
         for (_, item) in motion.connectors.iter() {
-            if item.leaving && !item.data.chains.iter().flatten().any(|p| motion.rows.get(&p.owner).is_some_and(|r| r.leaving)) {
-                continue;
-            }
-            let marks = connectors::place(&item.data, |key| motion.rows.get(&key).map(|r| (r.y(l.now), r.opacity(l.now))));
+            let marks = connectors::place(&item.data, item.leaving, |key| motion.rows.get(&key).map(|r| (r.y(l.now), r.opacity(l.now), r.leaving)));
             connector_marks(&l.bp, &marks, l.origin);
         }
     }

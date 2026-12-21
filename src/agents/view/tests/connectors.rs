@@ -24,7 +24,7 @@ fn tops(rows: &Rows, l: &Layout) -> Vec<(AgentKey, f32)> {
 
 /// `place` with each row drawn at `y(i, laid_top)` and `opacity`.
 fn placed(c: &Connectors, tops: &[(AgentKey, f32)], opacity: f32, y: impl Fn(usize, f32) -> f32) -> Vec<Mark> {
-    place(c, |key| tops.iter().position(|t| t.0 == key).map(|i| (y(i, tops[i].1), opacity)))
+    place(c, false, |key| tops.iter().position(|t| t.0 == key).map(|i| (y(i, tops[i].1), opacity, false)))
 }
 
 fn span(m: &Mark) -> (f32, f32, f32) {
@@ -196,8 +196,8 @@ fn a_chain_whose_last_row_is_not_drawn_is_skipped() {
     let (rows, l, c) = laid(pipeline_specs());
     let t = tops(&rows, &l);
     let gone = c.chains.iter().find(|ch| ch.last().unwrap().last).unwrap().last().unwrap().owner;
-    let marks = place(&c, |k| if k == gone { None } else { t.iter().find(|x| x.0 == k).map(|x| (x.1, 1.0)) });
-    let all = place(&c, |k| t.iter().find(|x| x.0 == k).map(|x| (x.1, 1.0)));
+    let marks = place(&c, false, |k| if k == gone { None } else { t.iter().find(|x| x.0 == k).map(|x| (x.1, 1.0, false)) });
+    let all = place(&c, false, |k| t.iter().find(|x| x.0 == k).map(|x| (x.1, 1.0, false)));
     let skipped: usize = c.chains.iter().filter(|ch| ch.last().unwrap().owner == gone).count();
     assert!(skipped >= 1 && marks.len() < all.len());
     let x = c.chains.iter().find(|ch| ch.last().unwrap().owner == gone).unwrap()[0].slot.left();
@@ -244,9 +244,9 @@ fn a_member_joining_an_open_team_leaves_the_tree_in_place() {
     let (rows, l, c) = laid(members_team());
     let t = tops(&rows, &l);
     let joining = t[3].0;
-    let marks = place(&c, |k| {
+    let marks = place(&c, false, |k| {
         let i = t.iter().position(|x| x.0 == k)?;
-        Some(if k == joining { (t[0].1, 0.0) } else { (t[i].1, 1.0) })
+        Some(if k == joining { (t[0].1, 0.0, false) } else { (t[i].1, 1.0, false) })
     });
     let drawn = elbows(&marks);
     assert_eq!(drawn.len(), 2, "the two members already there keep their elbows: {marks:?}");
@@ -294,4 +294,129 @@ fn a_line_split_round_an_avatar_never_starts_above_its_parent() {
         let start = l.rows[0].avatar.bottom() + 3.0;
         assert!(marks.iter().all(|m| span(m).1 >= start - EPS), "{f}: above the line's start {start}: {marks:?}");
     }
+}
+
+/// The lines `marks` paint at one pixel per point, top to bottom, at column `x`: each
+/// run's, and each elbow's own (an L's down to where its curve starts), as
+/// `paint::connector_marks` draws them; only those with height.
+fn painted_stems(marks: &[Mark], x: f32) -> Vec<Rect> {
+    use crate::ui::icons::{branch_geometry, branch_part_stem, branch_stem};
+    let mut out: Vec<Rect> = marks
+        .iter()
+        .map(|m| match *m {
+            Mark::Run { x, top, bottom, .. } => branch_stem(x, top, bottom, 1.0),
+            Mark::Elbow { slot, last, top, bottom, .. } => branch_part_stem(&branch_geometry(slot, last, 1.0), slot, last, top, bottom, 1.0),
+        })
+        .filter(|r| r.height() > 0.0 && (r.center().x - x).abs() < 1.5)
+        .collect();
+    out.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    out
+}
+
+/// The line painted down `x` is one: each line starts where the one above it ends; the
+/// only L is the lowest arm; every other arm at `x` is on the line.
+fn assert_painted_line(marks: &[Mark], x: f32) {
+    let stems = painted_stems(marks, x);
+    for w in stems.windows(2) {
+        assert!((w[1].top() - w[0].bottom()).abs() < 0.01, "the line breaks between {:?} and {:?}: {marks:?}", w[0], w[1]);
+    }
+    let arms: Vec<(f32, bool)> = marks
+        .iter()
+        .filter_map(|m| match *m {
+            Mark::Elbow { slot, last, .. } if (slot.left() - x).abs() < 0.01 => Some((slot.center().y, last)),
+            _ => None,
+        })
+        .collect();
+    let lowest = arms.iter().map(|a| a.0).fold(f32::MIN, f32::max);
+    for &(y, last) in &arms {
+        assert_eq!(last, y >= lowest - 0.01, "only the lowest arm ({lowest}) is an L: {arms:?}");
+        if !last {
+            assert!(stems.first().is_some_and(|s| s.top() <= y) && stems.last().is_some_and(|s| s.bottom() >= y), "the arm at {y} is on the line");
+        }
+    }
+}
+
+/// Members trading places: the one laid out last, drawn above another, is a ├ on a line
+/// that runs on unbroken to the lowest arm, which is the L.
+#[test]
+fn the_laid_out_l_above_the_lowest_arm_is_a_tee_on_an_unbroken_line() {
+    let (rows, l, c) = laid(members_team());
+    let t = tops(&rows, &l);
+    let (a, b) = (t[1].1, t[3].1);
+    let y = move |i: usize, top: f32| match i {
+        1 => a + 0.75 * (b - a),
+        3 => b + 0.75 * (a - b),
+        _ => top,
+    };
+    let marks = placed(&c, &t, 1.0, y);
+    assert_painted_line(&marks, c.chains[0][0].slot.left());
+    // And a member joining: the line through the newcomer's place unbroken, at full ink.
+    let joining = t[2].0;
+    let marks = place(&c, false, |k| {
+        let i = t.iter().position(|x| x.0 == k)?;
+        Some(if k == joining { (t[0].1 + 0.3 * (t[2].1 - t[0].1), 0.2, false) } else { (t[i].1, 1.0, false) })
+    });
+    assert_painted_line(&marks, c.chains[0][0].slot.left());
+    for m in &marks {
+        if let Mark::Run { opacity, .. } = m {
+            assert_eq!(*opacity, 1.0, "the line through stays at full ink: {marks:?}");
+        }
+    }
+}
+
+/// Closing, the top row stays opaque but its line under its avatar goes with its
+/// members: no full-ink stub to pop.
+#[test]
+fn the_line_under_the_top_row_fades_with_its_members() {
+    let (rows, l, c) = laid(members_team());
+    let t = tops(&rows, &l);
+    // Just closing, and half way.
+    for f in [0.9, 0.5] {
+        let marks = place(&c, false, |k| {
+            let i = t.iter().position(|x| x.0 == k)?;
+            Some(if i == 0 { (t[0].1, 1.0, false) } else { (t[0].1 + f * (t[i].1 - t[0].1), 0.4, true) })
+        });
+        assert!(!marks.is_empty());
+        for m in marks.iter().filter(|m| span(m).2 - span(m).1 > 0.01 || matches!(m, Mark::Elbow { .. })) {
+            let o = match *m {
+                Mark::Run { opacity, .. } | Mark::Elbow { opacity, .. } => opacity,
+            };
+            assert!((o - 0.4).abs() < EPS, "{f}: as its members: {m:?}");
+        }
+    }
+}
+
+/// Connectors that are going draw a line only while the row it ends at goes too: a
+/// closing team's, not one whose top row went while its members stay.
+#[test]
+fn going_connectors_draw_only_lines_whose_rows_go() {
+    let (rows, l, c) = laid(pipeline_specs());
+    let t = tops(&rows, &l);
+    let top = t[0].0;
+    let t = &t;
+    let at = |members_go: bool| move |k: AgentKey| t.iter().find(|x| x.0 == k).map(|x| (x.1, 0.5, if x.0 == top { !members_go } else { members_go }));
+    assert!(place(&c, true, at(false)).is_empty(), "the top row went, the members stay");
+    assert!(!place(&c, true, at(true)).is_empty(), "the team closed");
+    assert!(!place(&c, false, at(false)).is_empty(), "connectors that stay draw");
+}
+
+/// Two parents' lines in one column (each member's own children) are separate lines:
+/// trading places, neither is cut by the other.
+#[test]
+fn sibling_lines_in_one_column_trade_places_whole() {
+    let specs = vec![TOP, member(1, 0, false), member(2, 1, true), member(1, 0, true), member(2, 3, true)];
+    let (rows, l, c) = laid(specs);
+    let x = l.rows[1].avatar.center().x;
+    assert_eq!(c.chains.iter().filter(|ch| (ch[0].slot.left() - x).abs() < 0.01).count(), 2, "two lines down {x}");
+    let t = tops(&rows, &l);
+    // The second parent and its child drawn where the first two are laid out, and back.
+    let y = |i: usize, top: f32| match i {
+        1 | 2 => top + (t[3].1 - t[1].1),
+        3 | 4 => top - (t[3].1 - t[1].1),
+        _ => top,
+    };
+    let marks = placed(&c, &t, 1.0, y);
+    let arms = marks.iter().filter(|m| matches!(m, Mark::Elbow { slot, .. } if (slot.left() - x).abs() < 0.01)).count();
+    assert_eq!(arms, 2, "both children's elbows: {marks:?}");
+    check_elbows_follow(&c, &t, &marks, y);
 }

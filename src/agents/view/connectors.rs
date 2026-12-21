@@ -99,22 +99,26 @@ fn chains_of(pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
 }
 
 /// `c`'s marks this frame: `at(owner)` is where that row's top is drawn now (content
-/// coordinates) and how opaque it is, `None` when it isn't drawn.
-pub(super) fn place(c: &Connectors, at: impl Fn(AgentKey) -> Option<(f32, f32)>) -> Vec<Mark> {
+/// coordinates), how opaque it is, and whether it is going away; `None` when it isn't drawn.
+/// `going`: the connectors themselves are going (their team closed, or has none now): then
+/// only the lines whose last row goes too are drawn, a closing team's, and not lines whose
+/// rows stay (moved under another team, or left by a top row that went) and have their own.
+pub(super) fn place(c: &Connectors, going: bool, at: impl Fn(AgentKey) -> Option<(f32, f32, bool)>) -> Vec<Mark> {
     let mut marks = Vec::new();
     let mut kept: Vec<Kept> = Vec::new();
-    // Where the last line down a column started: a line split round an avatar sitting on it
-    // goes on as the next chain down that column, and never starts above it.
-    let mut above: Option<(f32, f32)> = None;
+    // The line a chain goes on from, down its column: a line split round an avatar sitting
+    // on it goes on as the next chain, from the same row, and never starts above the first.
+    let mut above: Option<(f32, AgentKey, f32)> = None;
     for chain in &c.chains {
         let (Some(first), Some(end)) = (chain.first(), chain.last()) else { continue };
         kept.clear();
         for piece in chain {
-            if let Some((y, opacity)) = at(piece.owner) {
+            if let Some((y, opacity, _)) = at(piece.owner) {
                 kept.push(Kept { piece: *piece, dy: y - piece.owner_top, opacity, line: opacity });
             }
         }
         if kept.is_empty() {
+            above = None;
             continue;
         }
         // The line starts where its first piece (its parent's, as laid out) is drawn.
@@ -123,24 +127,27 @@ pub(super) fn place(c: &Connectors, at: impl Fn(AgentKey) -> Option<(f32, f32)>)
             _ => kept.iter().map(Kept::top).fold(f32::INFINITY, f32::min),
         };
         let x = first.slot.left();
-        if let Some((ax, alo)) = above
+        if let Some((ax, owner, alo)) = above
             && (ax - x).abs() < 0.01
+            && owner == first.owner
         {
             lo = lo.max(alo);
         }
-        above = Some((x, lo));
+        above = Some((x, end.owner, lo));
         // Without its last piece's row the line has no end to reach.
-        if at(end.owner).is_none() {
-            continue;
+        match at(end.owner) {
+            Some((_, _, ends_going)) if ends_going || !going => {}
+            _ => continue,
         }
-        place_chain(&mut kept, lo, end.is_elbow() && end.last, &mut marks);
+        place_chain(&mut kept, first.owner, lo, end.is_elbow() && end.last, &mut marks);
     }
     marks
 }
 
 /// A piece of a chain this frame: how far its row has moved from where it was laid out, how
-/// opaque that row is, and how opaque the line is through it (as its most opaque row
-/// further down: the line is there as long as a child below it shows).
+/// opaque that row is, and how opaque the line is through it: as the most opaque piece
+/// drawn below it (the line is there as long as a child below it shows), or its own for the
+/// lowest.
 struct Kept {
     piece: Piece,
     dy: f32,
@@ -159,11 +166,12 @@ impl Kept {
     }
 }
 
-/// One chain's marks from `kept`, its pieces drawn now, the line starting at `lo`. A line that
+/// One chain's marks from `kept`, its pieces drawn now, the line starting at `lo` under
+/// `parent` (the row its first piece is in). A line that
 /// ends in an L (`to_arm`) ends at the lowest arm drawn, whichever row that is (a member
 /// joining slides out from its top row, members trade places as they re-sort); another
 /// ends at its lowest piece.
-fn place_chain(kept: &mut [Kept], lo: f32, to_arm: bool, marks: &mut Vec<Mark>) {
+fn place_chain(kept: &mut [Kept], parent: AgentKey, lo: f32, to_arm: bool, marks: &mut Vec<Mark>) {
     let hi = if to_arm {
         kept.iter().filter(|k| k.piece.is_elbow()).map(Kept::centre).fold(f32::NEG_INFINITY, f32::max)
     } else {
@@ -174,10 +182,14 @@ fn place_chain(kept: &mut [Kept], lo: f32, to_arm: bool, marks: &mut Vec<Mark>) 
     }
     // Down the line in the order the rows are drawn, not as laid out.
     kept.sort_by(|a, b| a.top().total_cmp(&b.top()));
-    let mut below = 0.0_f32;
+    // The line through a piece is as opaque as the most opaque member drawn below it (not
+    // the parent's own pieces: its line goes with its members).
+    let mut below: Option<f32> = None;
     for k in kept.iter_mut().rev() {
-        below = below.max(k.opacity);
-        k.line = below;
+        k.line = below.unwrap_or(k.opacity);
+        if k.piece.owner != parent {
+            below = Some(below.map_or(k.opacity, |b| b.max(k.opacity)));
+        }
     }
     // Each piece's stretch is [j, next j]: it starts at its own top, but not before the
     // one above has reached its own arm, and never above the one before it.
@@ -192,8 +204,9 @@ fn place_chain(kept: &mut [Kept], lo: f32, to_arm: bool, marks: &mut Vec<Mark>) 
         };
         let centre = k.centre();
         if k.piece.is_elbow() && centre >= lo - 0.01 && centre <= hi + 0.01 {
-            // The lowest arm drawn ends the line: an L.
-            let last = k.piece.last || centre >= hi - 0.01;
+            // The lowest arm drawn ends the line: an L. Any other is a ├ while it is above
+            // it, even the one laid out as the L.
+            let last = centre >= hi - 0.01;
             let slot = k.piece.slot.translate(egui::vec2(0.0, k.dy));
             if last || (k.line - k.opacity).abs() < 1e-3 {
                 marks.push(Mark::Elbow { slot, last, top: j, bottom: next, opacity: k.opacity });

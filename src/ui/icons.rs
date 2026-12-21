@@ -238,12 +238,22 @@ pub fn icon_grid(p: &Painter, r: Rect, c: Color32) {
 pub fn icon_branch_part(p: &Painter, r: Rect, c: Color32, last: bool, top: f32, bottom: f32) {
     let ppp = p.pixels_per_point();
     let b = branch_geometry(r, last, ppp);
-    let stem = if last { Rect::from_min_max(Pos2::new(b.stem.left(), snap(top, ppp)), b.stem.max) } else { branch_stem(r.left(), top, bottom, ppp) };
+    let stem = branch_part_stem(&b, r, last, top, bottom, ppp);
     if stem.height() > 0.0 {
         p.rect_filled(stem, 0, c);
     }
     let clip = p.clip_rect().intersect(b.elbow_clip);
     p.with_clip_rect(clip).add(Shape::line(b.elbow, Stroke::new(b.width, c)));
+}
+
+/// [`icon_branch_part`]'s line, for `b` (`r`'s geometry): from `top` to `bottom`, or for an
+/// L from `top` to where its curve starts. Empty (no height) when there's none to draw.
+pub fn branch_part_stem(b: &BranchGeometry, r: Rect, last: bool, top: f32, bottom: f32, ppp: f32) -> Rect {
+    if last {
+        Rect::from_min_max(Pos2::new(b.stem.left(), snap(top, ppp).min(b.stem.bottom())), b.stem.max)
+    } else {
+        branch_stem(r.left(), top, bottom, ppp)
+    }
 }
 
 /// A connector's line running on down `x` from `top` to `bottom`, past rows it doesn't
