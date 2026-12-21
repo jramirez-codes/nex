@@ -150,7 +150,7 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         },
         Request::NoteList { dirs } => note_list(dirs),
         Request::NoteRead { dir, file } => note_read(&dir, &file),
-        Request::NoteMake { dir, title, text, key: _ } => note_make(&dir, title.as_deref(), &text),
+        Request::NoteMake { dir, title, text, key } => note_make(&dir, title.as_deref(), &text, key.as_deref()),
         Request::NoteSave { dir, file, base, text } => note_save(&dir, &file, &base, &text),
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
@@ -182,11 +182,11 @@ fn note_read(dir: &str, file: &str) -> Response {
 
 /// A new note by you: titled (`text` is the body), or `text` as the whole note. Answered
 /// with the note and the text its file holds (`text` itself when that can't be read back).
-fn note_make(dir: &str, title: Option<&str>, text: &str) -> Response {
+fn note_make(dir: &str, title: Option<&str>, text: &str, key: Option<&str>) -> Response {
     let dir = expand_home(dir);
     let made = match title {
-        Some(title) => notes::create(&dir, title, text, &Author::You, now_ms()),
-        None => notes::remake(&dir, text, &Author::You, now_ms()),
+        Some(title) => notes::create_keyed(&dir, title, text, &Author::You, now_ms(), key),
+        None => notes::remake_keyed(&dir, text, &Author::You, now_ms(), key),
     };
     match made {
         Ok(note) => {
@@ -615,6 +615,27 @@ mod tests {
         let listed = answer(&state, Request::NoteList { dirs: vec![folder.dir(), ok.dir()] }).folders.unwrap();
         assert!(listed[0].notes.is_empty() && listed[0].error.is_some(), "{listed:?}");
         assert_eq!((listed[1].notes.len(), listed[1].error.clone()), (0, None), "the others are still answered");
+    }
+
+    #[test]
+    #[ignore = "needs notes::create_keyed dedupe (part A)"]
+    fn a_make_with_the_same_key_twice_answers_the_same_file() {
+        let state = state();
+        let folder = Scratch::new("keyed");
+        let dir = folder.dir();
+        let keyed = |title: Option<&str>, text: &str, key: &str| Request::NoteMake {
+            dir: dir.clone(),
+            title: title.map(String::from),
+            text: text.into(),
+            key: Some(key.into()),
+        };
+        let one = answer(&state, keyed(Some("Untitled"), "", "k1")).note.unwrap();
+        let again = answer(&state, keyed(Some("Untitled"), "", "k1")).note.unwrap();
+        assert_eq!(one.file, again.file);
+        let other = answer(&state, keyed(Some("Untitled"), "", "k2")).note.unwrap();
+        assert_ne!(one.file, other.file);
+        let whole = answer(&state, keyed(None, "# Kept\n", "k3")).note.unwrap();
+        assert_eq!(whole.file, answer(&state, keyed(None, "# Kept\n", "k3")).note.unwrap().file);
     }
 
     #[test]

@@ -2,7 +2,9 @@
 //! (`nex_host::notes` itself), or on an ssh host, through that host's `nex-host` daemon
 //! (`proto::Request::NoteList`, `NoteRead`, `NoteMake`, `NoteSave`, over
 //! `remote::host::ask`). The library and the note pane go through here, never through
-//! `nex_host::notes` directly, so a remote agent's notes behave as a local one's.
+//! `nex_host::notes` directly, so a remote agent's notes behave as a local one's. A
+//! `NoteMake` carries a client-chosen key ([`make_key`]), the same on every retry of one
+//! make, so a retry after a lost answer doesn't make another note.
 //!
 //! Every function blocks (a remote one for a round trip): call them from a job, never on the
 //! UI thread. Remote errors are `io::Error`s: a missing note is `NotFound` (as on disk), a
@@ -158,33 +160,45 @@ pub fn read(folder: &Folder, file: &str) -> io::Result<(String, Option<Note>)> {
     }
 }
 
-/// Make a note titled `title` with `body` in `folder` by you (`notes::create`): the note, and
-/// the text its file holds.
-pub fn create(folder: &Folder, title: &str, body: &str) -> io::Result<(Note, String)> {
+/// A new key for one logical make of a note, unique across processes and calls. Choose one
+/// per make and pass the same on every retry of it: the make with a key happens at most once
+/// (`notes::create_keyed`), so a retry after a lost answer answers with the note it made.
+pub fn make_key() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("{:x}-{:x}-{:x}", now_ms(), std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Make a note titled `title` with `body` in `folder` by you (`notes::create_keyed`): the
+/// note, and the text its file holds. `key` (see [`make_key`]) makes a retry of the same make
+/// answer the note already made.
+pub fn create(folder: &Folder, title: &str, body: &str, key: &str) -> io::Result<(Note, String)> {
     match &folder.place {
         Place::Local => {
-            let note = notes::create(&folder.dir, title, body, &Author::You, now_ms())?;
+            let note = notes::create_keyed(&folder.dir, title, body, &Author::You, now_ms(), Some(key))?;
             let text = notes::read(&folder.dir, &note.file)?;
             Ok((note, text))
         }
         Place::Host(host) => {
-            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: Some(title.to_string()), text: body.to_string(), key: None })?;
+            let response = ask(
+                host,
+                Request::NoteMake { dir: dir_text(folder), title: Some(title.to_string()), text: body.to_string(), key: Some(key.to_string()) },
+            )?;
             made_of(response, None)
         }
     }
 }
 
-/// Make a note holding exactly `text` in `folder` by you (`notes::remake`): the note, and the
-/// text its file holds.
-pub fn remake(folder: &Folder, text: &str) -> io::Result<(Note, String)> {
+/// Make a note holding exactly `text` in `folder` by you (`notes::remake_keyed`): the note,
+/// and the text its file holds. `key` as for [`create`].
+pub fn remake(folder: &Folder, text: &str, key: &str) -> io::Result<(Note, String)> {
     match &folder.place {
         Place::Local => {
-            let note = notes::remake(&folder.dir, text, &Author::You, now_ms())?;
+            let note = notes::remake_keyed(&folder.dir, text, &Author::You, now_ms(), Some(key))?;
             let disk = notes::read(&folder.dir, &note.file).unwrap_or_else(|_| text.to_string());
             Ok((note, disk))
         }
         Place::Host(host) => {
-            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: None, text: text.to_string(), key: None })?;
+            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: None, text: text.to_string(), key: Some(key.to_string()) })?;
             made_of(response, Some(text))
         }
     }
@@ -453,6 +467,28 @@ mod tests {
     fn an_answer_without_folders_is_not_a_notes_answer() {
         let e = folders_of(&[PathBuf::from("/home/user/a")], Response::ok()).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn make_keys_differ() {
+        let keys: std::collections::HashSet<String> = (0..1000).map(|_| make_key()).collect();
+        assert_eq!(keys.len(), 1000);
+    }
+
+    #[test]
+    #[ignore = "needs notes::create_keyed dedupe (part A)"]
+    fn a_local_make_with_one_key_is_made_once() {
+        let dir = std::env::temp_dir().join(format!("nex-store-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let folder = Folder::local(dir.clone());
+        let key = make_key();
+        let (one, _) = create(&folder, "Untitled", "", &key).expect("made");
+        let (again, _) = create(&folder, "Untitled", "", &key).expect("made again");
+        assert_eq!(one.file, again.file);
+        let (other, _) = create(&folder, "Untitled", "", &make_key()).expect("made another");
+        assert_ne!(one.file, other.file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
