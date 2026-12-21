@@ -128,6 +128,8 @@ pub struct NotePaint<'a> {
 pub enum NoteAction {
     /// The back chevron was tapped.
     Back,
+    /// Selecting ended: show the edit menu over the selection, in this style.
+    Menu(crate::ui::edit_menu::MenuStyle),
 }
 
 /// What a save job did.
@@ -707,6 +709,41 @@ impl NotePane {
         text
     }
 
+    /// The selected text, if any (for the edit menu's Copy).
+    pub fn selection_text(&self) -> Option<String> {
+        self.editor.copy()
+    }
+
+    /// Cut the selection out: the text taken, if anything was selected.
+    pub fn cut_selection(&mut self) -> Option<String> {
+        self.cut()
+    }
+
+    /// Whether something is selected.
+    pub fn has_selection(&self) -> bool {
+        self.editor.has_selection()
+    }
+
+    /// Select the caret's line.
+    pub fn select_line(&mut self) {
+        self.editor.select_line();
+    }
+
+    /// Select the whole note.
+    pub fn select_all(&mut self) {
+        self.editor.select_all();
+    }
+
+    /// Select nothing.
+    pub fn clear_selection(&mut self) {
+        self.editor.clear_selection();
+    }
+
+    /// Where the selection is on screen, as last painted.
+    pub fn selection_rect(&self) -> Option<Rect> {
+        self.editor.selection_rect()
+    }
+
     /// Draw the byline and the editor in `rect`; `Some` when the back chevron was tapped. The
     /// pane's card is already drawn, and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
@@ -748,7 +785,7 @@ impl NotePane {
                 Choice::Mine => self.keep_mine(ui.ctx()),
             }
         }
-        action
+        action.or(out.menu.map(NoteAction::Menu))
     }
 
     /// What the notice row has to say now, if anything: a conflict (with its two choices), a

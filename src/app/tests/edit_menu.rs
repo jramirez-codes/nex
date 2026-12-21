@@ -1,14 +1,24 @@
 //! The floating edit menu over a terminal selection: a finger's or a mouse's selection gets
 //! it (a right click on one too), unless `selection-menu = false`; Copy puts the selection on the clipboard and closes it; Open is offered for a
 //! URL only; it sits inside the pane, above the selection or below it at the top; and a tap
-//! elsewhere, typing or Escape closes it.
+//! elsewhere, typing or Escape closes it. A note pane has the same menu with the editor's
+//! items (Cut, Copy, Paste, Select Line, Select All).
 
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use egui::{Event, Key, Modifiers, OutputCommand, Pos2, Rect, TouchPhase, Vec2};
 
-use crate::app::tests::{DESKTOP, TestApp};
+use std::time::{Duration, Instant};
+
+use nex_host::notes::{self, Author};
+use nex_host::util::now_ms;
+
+use crate::app::input::edit_menu::note_menu_items;
+use crate::app::tests::{DESKTOP, TempDir, TestApp};
+use crate::app::workspace::panes::PaneRequest;
 use crate::config::Config;
-use crate::pane::PaneId;
+use crate::pane::{Axis, PaneId};
+use crate::project_notes::Folder;
+use crate::session::PaneKind;
 use crate::ui::edit_menu::{GAP, MenuItem};
 
 /// Frames for a held finger to become a long press.
@@ -268,4 +278,238 @@ fn select_all_keeps_the_menu_up_for_copy() {
     assert!(text.lines().count() > 10, "Select All selected {} lines", text.lines().count());
     let items = s.menu().expect("the menu went away after Select All");
     assert_eq!(items[0], MenuItem::Copy);
+}
+
+// ---- note panes
+
+/// The note's words: the first line is "alpha beta gamma".
+const NOTE: &str = "alpha beta gamma\nsecond line\n";
+
+/// A window with a note pane (focused, loaded) holding [`NOTE`], and its folder.
+fn note_window() -> (TestApp, TempDir, PaneId) {
+    let mut s = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    s.frames(1);
+    let shell = s.app.focused_pane().unwrap();
+    s.app.split_agents(&s.ctx, shell, Axis::Horizontal);
+    let agents = s.app.panes.ids(PaneKind::Agents).next().unwrap();
+    let dir = TempDir::new("edit-menu-notes");
+    let file = notes::create(dir.path(), "Plan", NOTE, &Author::You, now_ms()).map(|n| n.file).expect("a note");
+    let request = crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file };
+    s.app.pane_requests.push((agents, PaneRequest::Agents(request)));
+    s.frames(2);
+    let id = s.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.app.panes.note(id).unwrap().text().is_empty() && Instant::now() < deadline {
+        s.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.frames(5);
+    (s, dir, id)
+}
+
+impl TestApp {
+    fn note_card(&self, id: PaneId) -> Rect {
+        self.app.frame.card_rects.iter().find(|(p, _)| *p == id).expect("the note is shown").1
+    }
+
+    fn note_selection(&self, id: PaneId) -> Option<String> {
+        self.app.panes.note(id).unwrap().selection_text()
+    }
+
+    /// A point on the word "alpha" of the note's first line (found by holding a finger at
+    /// places until it takes that word), with the menu closed again.
+    fn on_alpha(&mut self, id: PaneId) -> Pos2 {
+        let card = self.note_card(id);
+        let column = card.center().x - 340.0;
+        for x in [column + 8.0, card.left() + 36.0] {
+            let mut y = card.top() + 14.0;
+            while y < card.top() + 140.0 {
+                let p = Pos2::new(x, y);
+                self.long_press(p);
+                let found = self.note_selection(id).as_deref() == Some("alpha");
+                self.close_note_menu(id);
+                if found {
+                    return p;
+                }
+                y += 10.0;
+            }
+        }
+        panic!("no place in the note holds its first word");
+    }
+
+    /// Escape: closes the menu and clears what it was over.
+    fn close_note_menu(&mut self, id: PaneId) {
+        let key = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        self.frame(vec![key(true), key(false)]);
+        self.frames(FADE_IN);
+        assert_eq!(self.menu(), None);
+        assert_eq!(self.note_selection(id), None);
+    }
+
+    /// Tap `item` in the open menu (the buttons' widths follow their labels), with a finger or
+    /// the mouse; the text each frame put on the clipboard, and whether one asked to paste.
+    fn tap_item(&mut self, item: MenuItem, finger: bool) -> (Vec<String>, bool) {
+        let items = self.menu().expect("a menu");
+        let rect = self.menu_rect();
+        // A finger's buttons are wider than a mouse's.
+        let (room, per_char) = if finger { (54.0, 7.0) } else { (41.0, 6.5) };
+        let weights: Vec<f32> = items.iter().map(|i| room + per_char * i.label().len() as f32).collect();
+        // Too narrow for the labels: the buttons drop them and share the width.
+        let weights: Vec<f32> = if weights.iter().sum::<f32>() * 0.9 > rect.width() { vec![1.0; items.len()] } else { weights };
+        let at = items.iter().position(|i| *i == item).unwrap_or_else(|| panic!("no {item:?} in {items:?}"));
+        let before: f32 = weights[..at].iter().sum();
+        let x = rect.left() + rect.width() * (before + weights[at] / 2.0) / weights.iter().sum::<f32>();
+        let p = Pos2::new(x, rect.center().y);
+        let (mut copied, mut pasted) = (Vec::new(), false);
+        // The pointer is over the button a frame before it presses.
+        self.frame(vec![Event::PointerMoved(p)]);
+        for pressed in [true, false] {
+            let mut events = vec![Event::PointerMoved(p), crate::app::tests::btn(p, pressed)];
+            if finger {
+                let phase = if pressed { TouchPhase::Start } else { TouchPhase::End };
+                events.insert(0, Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos: p, force: None });
+            }
+            let out = self.frame(events);
+            copied.extend(copies(&out));
+            pasted |= asks_to_paste(&out);
+        }
+        for _ in 0..FADE_IN {
+            let out = self.frame(Vec::new());
+            copied.extend(copies(&out));
+            pasted |= asks_to_paste(&out);
+        }
+        (copied, pasted)
+    }
+}
+
+/// Whether a frame asked the window for the clipboard's text.
+fn asks_to_paste(out: &egui::FullOutput) -> bool {
+    out.viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::RequestPaste)))
+}
+
+#[test]
+fn the_note_menu_offers_what_applies() {
+    use MenuItem::*;
+    assert_eq!(note_menu_items(true, true), [Cut, Copy, Paste, SelectLine, SelectAll]);
+    assert_eq!(note_menu_items(true, false), [Cut, Copy, SelectLine, SelectAll]);
+    assert_eq!(note_menu_items(false, true), [Paste, SelectAll]);
+    assert_eq!(note_menu_items(false, false), [SelectAll]);
+}
+
+#[test]
+fn a_long_press_in_a_note_selects_a_word_and_lifting_shows_the_menu() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    s.touch(0, TouchPhase::Start, p);
+    s.frames(HOLD);
+    assert_eq!(s.menu(), None, "the menu came before the finger lifted");
+    s.touch(0, TouchPhase::End, p);
+    s.frames(FADE_IN);
+    assert_eq!(s.note_selection(id).as_deref(), Some("alpha"));
+    let items = s.menu().expect("no menu after the long press");
+    for item in [MenuItem::Cut, MenuItem::Copy, MenuItem::SelectLine, MenuItem::SelectAll] {
+        assert!(items.contains(&item), "no {item:?} in {items:?}");
+    }
+}
+
+#[test]
+fn dragging_on_after_a_long_press_extends_the_selection_by_words() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    s.touch(0, TouchPhase::Start, p);
+    s.frames(HOLD);
+    // "beta" is a word and a space further on.
+    for k in 1..=10 {
+        s.touch(0, TouchPhase::Move, p + Vec2::new(8.0 * k as f32, 0.0));
+    }
+    let end = p + Vec2::new(80.0, 0.0);
+    s.touch(0, TouchPhase::End, end);
+    s.frames(FADE_IN);
+    let text = s.note_selection(id).expect("a selection");
+    assert!(text.starts_with("alpha b"), "{text:?}");
+    assert!(s.menu().is_some());
+}
+
+#[test]
+fn cut_removes_the_word_and_puts_it_on_the_clipboard() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    s.long_press(p);
+    let (copied, _) = s.tap_item(MenuItem::Cut, true);
+    assert_eq!(copied, ["alpha"]);
+    let text = s.app.panes.note(id).unwrap().text();
+    assert!(text.contains("\n beta gamma\nsecond line"), "{text:?}");
+    assert_eq!(s.menu(), None);
+}
+
+#[test]
+fn a_mouse_menu_pastes_what_egui_reads_into_the_note() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    s.click(p);
+    s.click(p);
+    s.frames(FADE_IN);
+    assert_eq!(s.note_selection(id).as_deref(), Some("alpha"), "a double click takes the word");
+    assert!(s.menu().is_some_and(|m| m.contains(&MenuItem::Paste)), "{:?}", s.menu());
+    let (_, asked) = s.tap_item(MenuItem::Paste, false);
+    assert!(asked, "Paste didn't ask for the clipboard");
+    s.frame(vec![Event::Paste("one".into())]);
+    let text = s.app.panes.note(id).unwrap().text();
+    assert!(text.contains("\none beta gamma\nsecond line"), "{text:?}");
+}
+
+#[test]
+fn select_line_takes_the_caret_line_and_the_menu_stays() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    s.long_press(p);
+    s.tap_item(MenuItem::SelectLine, true);
+    assert_eq!(s.note_selection(id).as_deref(), Some("alpha beta gamma"));
+    assert!(s.menu().is_some_and(|m| m.contains(&MenuItem::Copy)), "the menu went away");
+}
+
+#[test]
+fn select_all_then_copy_copies_the_whole_note() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    s.long_press(p);
+    s.tap_item(MenuItem::SelectAll, true);
+    let all = s.app.panes.note(id).unwrap().text();
+    assert_eq!(s.note_selection(id), Some(all.clone()));
+    let (copied, _) = s.tap_item(MenuItem::Copy, true);
+    assert_eq!(copied, [all]);
+    assert_eq!(s.menu(), None);
+}
+
+#[test]
+fn a_tap_elsewhere_or_escape_closes_a_notes_menu() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    let card = s.note_card(id);
+    s.long_press(p);
+    assert!(s.menu().is_some());
+    s.tap(Pos2::new(card.center().x, card.bottom() - 40.0));
+    s.frames(FADE_IN);
+    assert_eq!(s.menu(), None, "a tap elsewhere left the menu up");
+    assert_eq!(s.note_selection(id), None);
+
+    s.long_press(p);
+    assert!(s.menu().is_some());
+    s.close_note_menu(id);
+
+    s.long_press(p);
+    assert!(s.menu().is_some());
+    s.frame(vec![Event::Text("x".into())]);
+    assert_eq!(s.menu(), None, "typing left the menu up");
+}
+
+#[test]
+fn a_long_press_on_empty_space_selects_nothing_and_offers_select_all() {
+    let (mut s, _dir, id) = note_window();
+    let card = s.note_card(id);
+    s.long_press(Pos2::new(card.center().x - 100.0, card.bottom() - 120.0));
+    assert_eq!(s.note_selection(id), None);
+    let items = s.menu().expect("no menu on empty space");
+    assert!(items.contains(&MenuItem::SelectAll), "{items:?}");
+    assert!(!items.contains(&MenuItem::Copy), "{items:?}");
 }

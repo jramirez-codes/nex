@@ -1,9 +1,10 @@
-//! The floating edit menu over a terminal selection (`ui::edit_menu` draws it): it opens when
+//! The floating edit menu over a terminal's or a note's selection (`ui::edit_menu` draws it): it opens when
 //! a finger lifts after selecting, or (smaller) when a mouse drag or double or triple click
 //! ends, or on a right click over the selection; it offers Copy, Paste, Select All, Open and
 //! Search as they apply, follows the selection while it scrolls, hides while a finger is down
 //! and goes away on a tap elsewhere, typing, Back (Escape) or when the selection is cleared.
-//! A key typed while it shows closes it and goes on to the shell.
+//! A key typed while it shows closes it and goes on to the shell. Over a note it offers Cut,
+//! Copy, Paste, Select Line and Select All instead, as they apply (`note_menu_items`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,31 @@ pub(in crate::app) struct EditMenu {
     open: Option<OpenTarget>,
     /// Where the selection was last seen, so a fading menu stays put.
     target: Option<Rect>,
+}
+
+/// What kind of pane a menu is over: what its selection and its buttons act on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Terminal,
+    Note,
+}
+
+/// A note menu's buttons, in order: Cut and Copy when something is selected, Paste when the
+/// clipboard has text, Select Line when something is selected, then Select All. Not capped at `MAX_ITEMS`: the
+/// menu fits them by dropping its labels.
+pub(in crate::app) fn note_menu_items(selected: bool, clipboard_has_text: bool) -> Vec<MenuItem> {
+    let mut items = Vec::with_capacity(5);
+    if selected {
+        items.extend([MenuItem::Cut, MenuItem::Copy]);
+    }
+    if clipboard_has_text {
+        items.push(MenuItem::Paste);
+    }
+    if selected {
+        items.push(MenuItem::SelectLine);
+    }
+    items.push(MenuItem::SelectAll);
+    items
 }
 
 /// The menu's buttons, in order, at most `MAX_ITEMS`: Copy when something is selected, Paste
@@ -108,7 +134,32 @@ impl App {
     }
 
     /// The buttons for pane `id`'s selection now, and what Open would open.
+    fn target_of(&self, id: PaneId) -> Option<Target> {
+        if self.panes.is_terminal(id) { Some(Target::Terminal) } else { self.panes.note(id).map(|_| Target::Note) }
+    }
+
+    /// Where pane `id`'s body is on screen, for keeping its menu inside.
+    fn menu_bounds(&self, id: PaneId, target: Target) -> Option<Rect> {
+        let rects = if target == Target::Note { &self.frame.card_rects } else { &self.frame.term_rects };
+        rects.iter().find(|(p, _)| *p == id).map(|(_, r)| *r)
+    }
+
+    /// Whether pane `id` has a selection.
+    fn has_menu_selection(&self, id: PaneId, target: Target) -> bool {
+        match target {
+            Target::Terminal => self.panes.terminal(id).is_some_and(|t| t.term.lock().selection.is_some()),
+            // A long press on empty space has no selection but still a place to point at.
+            Target::Note => self.panes.note(id).is_some_and(|n| n.selection_rect().is_some()),
+        }
+    }
+
     fn menu_for(&mut self, id: PaneId, style: MenuStyle) -> (Vec<MenuItem>, Option<OpenTarget>) {
+        if self.target_of(id) == Some(Target::Note) {
+            let selected = self.panes.note(id).is_some_and(|n| n.has_selection());
+            // As for a terminal: desktops can't be asked what the clipboard holds.
+            let paste = style == MenuStyle::Mouse || crate::platform::clipboard_text().is_some();
+            return (note_menu_items(selected, paste), None);
+        }
         let selected = self.panes.terminal(id).and_then(|t| t.selection_text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let open = selected.as_deref().and_then(|s| self.openable(id, s));
         // Desktops can't be asked what the clipboard holds (egui owns it): a mouse menu always offers Paste.
@@ -120,6 +171,9 @@ impl App {
     /// Where pane `id`'s selection is on screen: one row, its cells; several, the pane's full
     /// width. `None` when there is none, or it is wholly scrolled out of view.
     fn selection_rect(&self, id: PaneId) -> Option<Rect> {
+        if self.target_of(id) == Some(Target::Note) {
+            return self.panes.note(id)?.selection_rect();
+        }
         let rect = self.frame.term_rects.iter().find(|(p, _)| *p == id)?.1;
         let m = self.pane_metrics(id);
         let t = self.panes.terminal(id)?;
@@ -154,15 +208,15 @@ impl App {
     pub(in crate::app) fn show_edit_menu(&mut self, ctx: &egui::Context) {
         let Some(menu) = self.input.edit_menu.as_ref() else { return };
         let pane = menu.pane;
-        let Some(pane_rect) = self.frame.term_rects.iter().find(|(p, _)| *p == pane).map(|(_, r)| *r) else {
+        let Some(target) = self.target_of(pane) else {
             self.input.edit_menu = None;
             return;
         };
-        let Some(t) = self.panes.terminal(pane) else {
+        let Some(pane_rect) = self.menu_bounds(pane, target) else {
             self.input.edit_menu = None;
             return;
         };
-        let selected = t.term.lock().selection.is_some();
+        let selected = self.has_menu_selection(pane, target);
         let now = self.selection_rect(pane);
         let finger = self.input.mouse.finger_down();
         let avoid = self.chrome.keyboard_button.rect;
@@ -198,6 +252,9 @@ impl App {
 
     /// What tapping `item` does in pane `pane`.
     fn run_edit_item(&mut self, ctx: &egui::Context, pane: PaneId, item: MenuItem) {
+        if self.target_of(pane) == Some(Target::Note) {
+            return self.run_note_item(ctx, pane, item);
+        }
         match item {
             MenuItem::Copy => {
                 if let Some(text) = self.panes.terminal(pane).and_then(|t| t.selection_text()).filter(|s| !s.is_empty()) {
@@ -238,6 +295,8 @@ impl App {
                 }
                 self.close_edit_menu(true);
             }
+            // The editor's items: a terminal's menu never offers them.
+            MenuItem::Cut | MenuItem::SelectLine => self.close_edit_menu(false),
             MenuItem::Search => {
                 if let Some(text) = self.panes.terminal(pane).and_then(|t| t.selection_text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
                 {
@@ -247,6 +306,56 @@ impl App {
                 }
                 self.close_edit_menu(true);
             }
+        }
+    }
+
+    /// What tapping `item` does in note pane `pane`.
+    fn run_note_item(&mut self, ctx: &egui::Context, pane: PaneId, item: MenuItem) {
+        match item {
+            MenuItem::Cut => {
+                if let Some(text) = self.panes.note_mut(pane).and_then(|n| n.cut_selection()).filter(|s| !s.is_empty()) {
+                    self.clipboard_toast(ctx, "Cut", &text);
+                    ctx.copy_text(text);
+                }
+                self.close_edit_menu(false);
+            }
+            MenuItem::Copy => {
+                if let Some(text) = self.panes.note(pane).and_then(|n| n.selection_text()).filter(|s| !s.is_empty()) {
+                    self.clipboard_toast(ctx, "Copied", &text);
+                    ctx.copy_text(text);
+                }
+                self.close_edit_menu(true);
+            }
+            MenuItem::Paste => {
+                let desktop = self.input.edit_menu.as_ref().is_some_and(|m| m.style == MenuStyle::Mouse);
+                self.close_edit_menu(false);
+                if desktop {
+                    // egui owns the clipboard here: the Paste event comes next frame, to the focused pane.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                } else if let Some(text) = crate::platform::clipboard_text() {
+                    if let Some(n) = self.panes.note_mut(pane) {
+                        n.paste(&text);
+                    }
+                    self.clipboard_toast(ctx, "Pasted", &text);
+                } else {
+                    self.toast(ctx, "Nothing to paste");
+                }
+            }
+            MenuItem::SelectLine | MenuItem::SelectAll => {
+                if let Some(n) = self.panes.note_mut(pane) {
+                    if item == MenuItem::SelectLine {
+                        n.select_line();
+                    } else {
+                        n.select_all();
+                    }
+                }
+                let style = self.input.edit_menu.as_ref().map_or(MenuStyle::Touch, |m| m.style);
+                let (items, _) = self.menu_for(pane, style);
+                if let Some(menu) = self.input.edit_menu.as_mut() {
+                    menu.items = items;
+                }
+            }
+            MenuItem::Open | MenuItem::Search => self.close_edit_menu(false),
         }
     }
 
@@ -275,8 +384,13 @@ impl App {
         let Some(menu) = self.input.edit_menu.as_mut() else { return };
         menu.closing = true;
         let pane = menu.pane;
-        if clear_selection && let Some(t) = self.panes.terminal(pane) {
+        if !clear_selection {
+            return;
+        }
+        if let Some(t) = self.panes.terminal(pane) {
             t.term.lock().selection = None;
+        } else if let Some(n) = self.panes.note_mut(pane) {
+            n.clear_selection();
         }
     }
 

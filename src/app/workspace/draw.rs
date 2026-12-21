@@ -597,8 +597,10 @@ impl App {
                 .panes
                 .note_mut(id)
                 .and_then(|n| n.paint(ui, painter, content, crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom }));
-            if let Some(crate::project_notes::pane::NoteAction::Back) = action {
-                app.pending.push(Action::GoBack);
+            match action {
+                Some(crate::project_notes::pane::NoteAction::Back) => app.pending.push(Action::GoBack),
+                Some(crate::project_notes::pane::NoteAction::Menu(style)) => app.open_edit_menu(id, style),
+                None => {}
             }
         });
     }
