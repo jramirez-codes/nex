@@ -13,6 +13,8 @@
 //!
 //! - `install.rs`: installing nex-host: the check/install scripts, the binary to send
 //!   (bundled or local) and gzip.
+//! - `mod.rs` itself: `kill`, and `ask`, which sends one request to the host's daemon (the
+//!   notes use it).
 //! - `watch.rs`: watching its agents: `Snapshot`, `Backoff`, `Watch` and the thread that reads
 //!   `nex-host watch`.
 //! - `tests.rs`: the tests for both.
@@ -96,11 +98,29 @@ pub fn kill(reach: Reach<'_>, id: &str) -> Result<(), HostError> {
 /// Send `request` to the host's daemon, however nex reaches it, and read its one-line answer
 /// (a failed answer comes back `Ok`, as the daemon gave it: see `Response::into_result`).
 /// Over ssh it runs `nex-host connect` with the request as its input. Blocks.
-#[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
 pub fn ask(reach: Reach<'_>, request: &proto::Request) -> Result<proto::Response, HostError> {
-    // Part B (the build) writes this.
-    let _ = (reach, request);
-    Err(HostError::Remote(RemoteError::Other("not written yet".into())))
+    match reach {
+        Reach::Direct(host) => host.ask(request).map(|(response, _)| response).map_err(|e| RemoteError::Other(e.to_string()).into()),
+        Reach::Ssh(target) => {
+            let mut line = Vec::new();
+            proto::write_request(&mut line, request).map_err(|e| RemoteError::Other(e.to_string()))?;
+            let output = Transport::Ssh(target.clone()).output(&format!("{REMOTE_BIN_SH} connect"), Some(&line))?;
+            Ok(answer_of(&output))
+        }
+    }
+}
+
+/// The daemon's answer in what `nex-host connect` printed: its first non-empty line, as JSON.
+/// Output that is empty or isn't a response is an old nex-host with no `connect` (it prints
+/// its usage): read as the `bad request` an old daemon answers a request it doesn't know, so
+/// callers treat the host as too old, not as unreachable.
+fn answer_of(output: &[u8]) -> proto::Response {
+    let text = String::from_utf8_lossy(output);
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty());
+    first.and_then(|l| serde_json::from_str(l).ok()).unwrap_or_else(|| {
+        let said = first.unwrap_or("it printed nothing");
+        proto::Response::error(format!("{}: nex-host connect: {said}", proto::BAD_REQUEST))
+    })
 }
 
 /// Put the shim in the host's shell config (see `nex-host/src/shim.rs`). Blocks.
