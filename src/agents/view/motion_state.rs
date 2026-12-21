@@ -10,6 +10,7 @@ use egui::Rect;
 use crate::agents::model::AgentKey;
 use crate::agents::motion::{self, Glide, Openness, Slot};
 use crate::agents::view::LaidOut;
+use crate::agents::view::connectors::Connectors;
 use crate::agents::view::layout::{Layout, Placed};
 use crate::agents::view::rows::{Row, Rows, Section};
 use crate::ui::glide::ease_in_out;
@@ -56,12 +57,6 @@ impl Drawn {
     }
 }
 
-/// A team's connectors, with the top of the team's top row they were laid out for.
-pub(super) struct Connectors {
-    pub(super) top: f32,
-    pub(super) slots: Vec<(Rect, bool)>,
-}
-
 /// Where everything that moves is.
 #[derive(Default)]
 pub(super) struct Motion {
@@ -69,7 +64,9 @@ pub(super) struct Motion {
     /// Each section's header (its rect as laid out, for its x and size); in the narrow list
     /// the height is the whole section's, for its group.
     pub(super) headers: Glide<Section, Rect>,
-    pub(super) connectors: Glide<AgentKey, Connectors>,
+    /// Each open team's connectors, kept while a closed team's fade out. Where they're drawn
+    /// isn't theirs: each piece goes with its row (see `connectors::place`).
+    pub(super) connectors: Glide<AgentKey, Arc<Connectors>>,
     /// How open each team is, for its chevron.
     pub(super) teams: Openness<AgentKey>,
 }
@@ -101,11 +98,7 @@ impl Motion {
         let headers = layout.headers.iter().map(|(section, r)| Slot { key: *section, y: r.top(), h: r.height(), anchor: None, data: *r }).collect();
         self.headers.update(now, animate, headers, &HashSet::new());
 
-        let connectors = laid
-            .connectors
-            .iter()
-            .map(|(key, c)| Slot { key: *key, y: c.top, h: 0.0, anchor: None, data: Connectors { top: c.top, slots: c.slots.clone() } })
-            .collect();
+        let connectors = laid.connectors.iter().map(|(key, c)| Slot { key: *key, y: 0.0, h: 0.0, anchor: None, data: Arc::clone(c) }).collect();
         self.connectors.update(now, animate, connectors, &HashSet::new());
 
         let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team()).map(|t| t.key).collect();

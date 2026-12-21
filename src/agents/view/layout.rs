@@ -248,7 +248,7 @@ const ARM_GAP: f32 = 3.0;
 /// meeting the avatar's vertical centre. Each parent's line comes down that column from
 /// under its avatar to its last connected child, through the rows between and around an
 /// avatar sitting on it; lines in one column merge. As
-/// [`icons::icon_branch`](crate::ui::icons::icon_branch) slots (`true`: it ends there, an
+/// [`icons::icon_branch_part`](crate::ui::icons::icon_branch_part) slots (`true`: it ends there, an
 /// L) and zero-width runs of plain line, in content coordinates like `placed`.
 pub(super) fn branch_slots(placed: &[Placed], rows: &Rows, m: &Metrics) -> Vec<(Rect, bool)> {
     let mut out = Vec::new();

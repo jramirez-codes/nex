@@ -230,15 +230,24 @@ pub fn icon_grid(p: &Painter, r: Rect, c: Color32) {
 /// elbow into an arm out to `r`'s right edge at its middle; when not `last` the line also
 /// carries on to the bottom, to the next row. `r` spans the row's height, so stacked rows'
 /// connectors join into one line. Drawn on the device's pixel grid ([`branch_geometry`]).
-pub fn icon_branch(p: &Painter, r: Rect, c: Color32, last: bool) {
-    let b = branch_geometry(r, last, p.pixels_per_point());
-    p.rect_filled(b.stem, 0, c);
+///
+/// Its line is drawn only from `top` to `bottom` (a moving connector's piece, fitted to the
+/// pieces above and below it, see `agents::view::connectors`): the elbow and arm stay where
+/// `r` puts them, and an L's line still stops where its curve starts. At rest `top` and
+/// `bottom` are `r`'s.
+pub fn icon_branch_part(p: &Painter, r: Rect, c: Color32, last: bool, top: f32, bottom: f32) {
+    let ppp = p.pixels_per_point();
+    let b = branch_geometry(r, last, ppp);
+    let stem = if last { Rect::from_min_max(Pos2::new(b.stem.left(), snap(top, ppp)), b.stem.max) } else { branch_stem(r.left(), top, bottom, ppp) };
+    if stem.height() > 0.0 {
+        p.rect_filled(stem, 0, c);
+    }
     let clip = p.clip_rect().intersect(b.elbow_clip);
     p.with_clip_rect(clip).add(Shape::line(b.elbow, Stroke::new(b.width, c)));
 }
 
 /// A connector's line running on down `x` from `top` to `bottom`, past rows it doesn't
-/// branch to: the same column, on the same pixels, as [`icon_branch`]'s at that `x`.
+/// branch to: the same column, on the same pixels, as [`icon_branch_part`]'s at that `x`.
 pub fn icon_branch_run(p: &Painter, x: f32, top: f32, bottom: f32, c: Color32) {
     p.rect_filled(branch_stem(x, top, bottom, p.pixels_per_point()), 0, c);
 }
@@ -263,7 +272,7 @@ fn snap(v: f32, ppp: f32) -> f32 {
     (v * ppp).round() / ppp
 }
 
-/// [`icon_branch`]'s shapes, on the pixel grid at `ppp` pixels per point.
+/// [`icon_branch_part`]'s shapes, on the pixel grid at `ppp` pixels per point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BranchGeometry {
     /// The vertical line: down to where the elbow starts, or (a tee) on to the bottom.
@@ -276,7 +285,7 @@ pub struct BranchGeometry {
     pub width: f32,
 }
 
-/// Works out [`icon_branch`] for `r`. The line's edges sit on pixel boundaries (its
+/// Works out [`icon_branch_part`] for `r`. The line's edges sit on pixel boundaries (its
 /// centre snapped by its whole-pixel width, as [`branch_stem`]), the arm's too, and the
 /// elbow's radius is whole pixels, so the curve leaves the line and meets the arm exactly.
 /// (egui rounds a lone axis-aligned segment to pixels, but not a polyline, so the two

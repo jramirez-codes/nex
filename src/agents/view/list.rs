@@ -9,9 +9,10 @@ use egui::{Painter, Pos2, Rect, Sense, Vec2};
 use crate::agents::AgentsPane;
 use crate::agents::model::AgentKey;
 use crate::agents::motion;
+use crate::agents::view::connectors;
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::motion_state::Motion;
-use crate::agents::view::paint::{self, CardLook, RowLook, branch_lines, section_header};
+use crate::agents::view::paint::{self, CardLook, RowLook, connector_marks, section_header};
 use crate::agents::view::reveal::Held;
 use crate::agents::view::{Frame, LaidOut};
 use crate::ui::glide::Lerp;
@@ -191,12 +192,11 @@ impl AgentsPane {
         }
     }
 
-    /// Each team's connectors move with its top row and fade with its members.
+    /// Each team's connectors, each piece moving and fading with the row it is in.
     fn paint_connectors(&self, l: &List, motion: &Motion) {
         for (_, item) in motion.connectors.iter() {
-            let mut p = l.bp.clone();
-            p.multiply_opacity(item.opacity(l.now));
-            branch_lines(&p, &item.data.slots, l.origin + Vec2::new(0.0, item.y(l.now) - item.data.top));
+            let marks = connectors::place(&item.data, |key| motion.rows.get(&key).map(|r| (r.y(l.now), r.opacity(l.now))));
+            connector_marks(&l.bp, &marks, l.origin);
         }
     }
 
