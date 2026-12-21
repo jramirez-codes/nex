@@ -266,7 +266,7 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
         RowKind::NewNote => {
             icons::icon_note_new(p, a, c.text_dim);
             let galley = p.layout_no_wrap(row.name.clone(), ui_font(m.font2), c.text_dim);
-            let at = Pos2::new(placed.text_x, r.center().y - galley.size().y / 2.0);
+            let at = Pos2::new(placed.text_x, a.center().y - galley.size().y / 2.0);
             p.galley(at, galley, c.text_dim);
             return hits;
         }
@@ -281,7 +281,8 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
             }
         }
     }
-    let ys = layout::line_ys(row.kind, m, r.height());
+    // Centred on the tile: a card's last notes row can end short of its rect's middle.
+    let ys = layout::line_ys(row.kind, m, 2.0 * (a.center().y - r.top()));
     let y1 = r.top() + ys[0];
     let y2 = r.top() + ys.get(1).copied().unwrap_or(ys[0]);
     if let Some(open) = look.open {

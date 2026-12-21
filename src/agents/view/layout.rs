@@ -245,14 +245,15 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 placed.push(Placed { row: i, rect, level, avatar, text_x });
                 y += h;
             }
-            // A card ending in a notes row gets as much room under its tile as the top row's
-            // tile has over it.
-            let from = before;
-            if let (Some(first), Some(last)) = (placed.get(from), placed.last())
-                && placed.len() > before + 1
+            // A card ending in a notes row has exactly as much room under that row's tile as
+            // over its top row's: the last row ends there (its tile stays where it is, so the
+            // notes' tiles keep their spacing), and so does the card.
+            let top_gap = placed.get(before).filter(|_| placed.len() > before + 1).map(|first| first.avatar.top() - top);
+            if let (Some(top_gap), Some(last)) = (top_gap, placed.last_mut())
                 && rows.rows[last.row].kind.is_note()
             {
-                y += ((first.avatar.top() - top) - (y - last.avatar.bottom())).max(0.0);
+                y = last.avatar.bottom() + top_gap;
+                last.rect.max.y = y;
             }
             cards.push((team.key, Rect::from_min_max(Pos2::new(m.side, top), Pos2::new(width - m.side, y))));
         }

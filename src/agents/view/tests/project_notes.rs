@@ -226,7 +226,8 @@ fn an_open_card_has_its_notes_row_at_its_level_then_linked_notes_and_a_last_new_
     assert_eq!(placed(1).avatar.size(), Vec2::splat(m.sub_avatar));
     // Heights: every notes row is two lines, as a member's.
     let two = 2.0 * m.sub_pad + 2.0 * m.pitch;
-    for i in 1..6 {
+    // (`+ New note`, the card's last, ends at the card's bottom padding.)
+    for i in 1..5 {
         assert_eq!(placed(i).rect.height(), two);
     }
     // Connectors: as under a nested run, the Notes row has none, and each note and
@@ -255,16 +256,21 @@ fn a_folded_group_places_the_top_row_and_the_notes_row_and_no_connectors() {
 
 #[test]
 fn an_open_card_ending_with_new_note_has_its_top_padding_below_it() {
-    let rows = rows_with(vec![at(1, DIR)], &library());
-    for width in [800.0, 400.0] {
-        for (open, last) in [(open_all(&rows), 5), (HashSet::from([key(1)]), 1)] {
-            let l = layout(&rows, width, &open);
-            let card = l.cards[0].1;
-            assert_eq!(l.rows.len(), last + 1);
-            let below = card.bottom() - l.rows[last].avatar.bottom();
-            let above = l.rows[0].avatar.top() - card.top();
-            // The room under it is the top row's tile's room over it, or its own row's if more.
-            assert!(below >= above - 0.01, "{width}: {below} below, {above} above");
+    // A short top row (no task) and a full one (a task on line 2).
+    let full = Agent { task: Some("Write the parser".into()), ..at(1, DIR) };
+    for agent in [at(1, DIR), full] {
+        let rows = rows_with(vec![agent], &library());
+        for width in [800.0, 400.0] {
+            for (open, last) in [(open_all(&rows), 5), (HashSet::from([key(1)]), 1)] {
+                let l = layout(&rows, width, &open);
+                let card = l.cards[0].1;
+                assert_eq!(l.rows.len(), last + 1);
+                let below = card.bottom() - l.rows[last].avatar.bottom();
+                let above = l.rows[0].avatar.top() - card.top();
+                assert!((below - above).abs() < 0.5, "{width}: {below} below, {above} above");
+                // Nothing past the card's edge: every row ends inside it.
+                assert!(l.rows.iter().all(|p| p.rect.bottom() <= card.bottom() + 0.01), "{width}");
+            }
         }
     }
 }
@@ -281,7 +287,8 @@ fn the_notes_sections_tiles_are_evenly_spaced() {
             assert!((w[1].avatar.center().y - w[0].avatar.center().y - step).abs() < 0.01, "{width}");
         }
         let member = l.rows.iter().find(|p| rows.rows[p.row].kind == RowKind::Sub && rows.rows[p.row].task.is_none()).expect("a member");
-        for p in &notes {
+        // The card's last row ends at the card's bottom padding; the others are a member's height.
+        for p in &notes[..notes.len() - 1] {
             assert_eq!(p.rect.height(), member.rect.height(), "{width}");
         }
     }
@@ -381,7 +388,8 @@ fn notes_rows_sit_as_a_nested_pipeline_does() {
             );
             let e = elbow(p).expect("note elbow");
             assert_eq!((e.left() - group.avatar.left(), e.width()), (e_stage.left() - run.avatar.left(), e_stage.width()), "{width}");
-            if !m.narrow || !task(stage) {
+            // The card's last row ends at its bottom padding, so only the others' heights match.
+            if (!m.narrow || !task(stage)) && rows.rows[p.row].kind != RowKind::NewNote {
                 assert_eq!(p.rect.height(), stage.rect.height(), "{width}");
             }
         }
