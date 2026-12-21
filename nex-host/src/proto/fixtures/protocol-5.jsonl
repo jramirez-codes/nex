@@ -1,0 +1,82 @@
+# request launch minimal
+{"op":"launch","argv":[]}
+# request launch full
+{"op":"launch","argv":["claude","--continue"],"kind":"claude","name":"nex","cwd":"~/code/nex","cols":120,"rows":40,"env":[["PATH","/usr/bin"]],"parent":"a1b2c3d4"}
+# request list
+{"op":"list"}
+# request watch
+{"op":"watch"}
+# request kill
+{"op":"kill","id":"a1b2c3d4"}
+# request forget
+{"op":"forget","id":"a1b2c3d4"}
+# request attach
+{"op":"attach","id":"a1b2c3d4","cols":80,"rows":24}
+# request spawn minimal
+{"op":"spawn","name":"reviewer","task":"Review"}
+# request spawn full
+{"op":"spawn","name":"reviewer","kind":"codex","argv":["codex","--full-auto"],"cwd":"/home/u/code/nex","env":[["PATH","/usr/bin"]],"parent":"a1b2c3d4","role":"review","task":"Review"}
+# request send minimal
+{"op":"send","to":"lead","kind":"note","body":"hi","force":false}
+# request send full
+{"op":"send","from":"a1b2c3d4","to":"@task","kind":"done","body":"Two issues.\nSee below.","reply_to":"m9","verdict":"changes","files":["src/cli.rs"],"pr":"42","force":true}
+# request recv minimal
+{"op":"recv"}
+# request recv full
+{"op":"recv","me":"a1b2c3d4","from":"reviewer","reply_to":"m9","kind":"reply","timeout_ms":5000}
+# request recv batch
+{"op":"recv","me":"a1b2c3d4","timeout_ms":30000,"max":64}
+# request read minimal
+{"op":"read","id":"a1b2c3d4"}
+# request read full
+{"op":"read","id":"a1b2c3d4","lines":100}
+# request version
+{"op":"version"}
+# request note list
+{"op":"note_list","dirs":["/home/user/project","~/work/demo"]}
+# request note read
+{"op":"note_read","dir":"/home/user/project","file":"plan.md"}
+# request note make minimal
+{"op":"note_make","dir":"/home/user/project","text":"# Plan\n"}
+# request note make full
+{"op":"note_make","dir":"~/work/demo","title":"Plan","text":"- [ ] one\n"}
+# request note save
+{"op":"note_save","dir":"/home/user/project","file":"plan.md","base":"# Plan\n","text":"# Plan\n\n- [x] one\n"}
+# response ok
+{"ok":true}
+# response error
+{"ok":false,"error":"no session x"}
+# response started
+{"ok":true,"id":"a1b2c3d4"}
+# response sent with a note
+{"ok":true,"id":"m1,m2","text":"note"}
+# response received
+{"ok":true,"messages":[{"id":"m12","from":"b7c1d2e3","from_name":"reviewer","to":"a1b2c3d4","to_name":"lead","kind":"done","body":"Two issues.\nSee below.","reply_to":"m9","verdict":"changes","files":["src/cli.rs"],"pr":"42","re":"Review the diff","more":"~/.nex/run/mail/m12.md","more_lines":340,"sent":3000}]}
+# response received a batch
+{"ok":true,"messages":[{"id":"m12","from":"b7c1d2e3","from_name":"reviewer","to":"a1b2c3d4","to_name":"lead","kind":"done","body":"Two issues.\nSee below.","reply_to":"m9","verdict":"changes","files":["src/cli.rs"],"pr":"42","re":"Review the diff","more":"~/.nex/run/mail/m12.md","more_lines":340,"sent":3000},{"id":"m13","from":"b7c1d2e3","from_name":"reviewer","to":"a1b2c3d4","to_name":"lead","kind":"note","body":"one more","sent":3100}]}
+# response screen
+{"ok":true,"id":"a1b2c3d4","text":"$ cargo test\nok"}
+# response version
+{"ok":true,"text":"nex-host 0.20.0 (protocol 5)"}
+# response sessions full
+{"ok":true,"sessions":[{"id":"a1b2c3d4","kind":"claude","name":"nex","cwd":"/home/u/code/nex","argv":["claude"],"pid":42,"started":1000,"title":"✳ Fix the tests","bell":true,"attached":true,"last_output":2000,"last_input":1500,"exit":0,"claude":{"session_id":"5f0c","name":"fix-tests","status":"idle","cwd":"/home/u/code/nex"},"running":"claude","status":"exited","parent":"e5f6a7b8","role":"review","last_message":1800,"subagents":[{"id":"t1","name":"Find the bug","role":"Explore","started":1200,"done":true}]}],"home":"/home/u"}
+# response sessions minimal
+{"ok":true,"sessions":[{"id":"a1b2c3d4","kind":"claude","name":"nex","cwd":"/home/u/code/nex","argv":["claude"],"pid":42,"started":1000,"bell":false,"attached":false,"last_output":0,"last_input":0,"status":"idle","last_message":0}],"home":"/home/u"}
+# response sessions sleeping
+{"ok":true,"sessions":[{"argv":["claude"],"attached":false,"bell":false,"cwd":"/home/u/code/nex","id":"a1b2c3d4","kind":"claude","last_input":0,"last_message":0,"last_output":0,"name":"nex","pid":42,"sleeping":true,"started":1000,"status":"idle"}],"home":"/home/u"}
+# response sessions from an older daemon
+{"ok":true,"sessions":[{"id":"a1b2c3d4","kind":"claude","name":"nex","cwd":"/home/u/code/nex","argv":["claude"],"pid":42,"started":1000,"bell":false,"attached":false,"last_output":0,"last_input":0,"status":"idle","last_message":0}],"home":"/home/u","daemon_version":"older"}
+# response bad request
+{"ok":false,"error":"bad request: unknown variant `x`"}
+# response timed out
+{"ok":false,"error":"timed out: no message yet"}
+# response restarting
+{"ok":false,"error":"nex-host is restarting"}
+# response note list
+{"ok":true,"folders":[{"dir":"/home/user/project","notes":[{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3}]},{"dir":"~/work/demo","error":"Permission denied (os error 13)"}]}
+# response note
+{"ok":true,"text":"# Plan\n","note":{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3}}
+# response note changed
+{"ok":true,"text":"# Plan\n\n- [x] one\n","note":{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3},"changed":true}
+# response no such note
+{"ok":false,"error":"no such note: plan.md"}
