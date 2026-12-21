@@ -725,7 +725,7 @@ impl NotePane {
             if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
         let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::glide::animations(ui.ctx());
-        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom });
+        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
         if out.blinks {
             ui.ctx().request_repaint_after(Duration::from_millis(500));

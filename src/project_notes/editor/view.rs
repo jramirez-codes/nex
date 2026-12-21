@@ -13,6 +13,7 @@ use egui::{Align, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, St
 use crate::project_notes::editor::highlight::{Highlights, LineColors};
 use crate::project_notes::editor::inline::{self, Span};
 use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::ui::icons;
 use crate::ui::paint::bold;
 use crate::ui::theme::Theme;
 
@@ -22,17 +23,83 @@ const MAX_COL: f32 = 680.0;
 const SIDE: f32 = 28.0;
 const SIDE_NARROW: f32 = 18.0;
 const NARROW: f32 = 420.0;
-/// Space above the first line.
+/// Space above the first line (at zoom 1).
 pub const TOP_PAD: f32 = 8.0;
-/// Space below the last line, so it can scroll clear of the pane's edge.
+/// Space below the last line, so it can scroll clear of the pane's edge (at zoom 1).
 pub const BOTTOM_PAD: f32 = 48.0;
-const TEXT: f32 = 14.5;
-const CODE: f32 = 13.0;
+
+// Every size below is in points at zoom 1; `layout` multiplies each by the zoom.
+
+/// The body's font size.
+const BODY_FONT: f32 = 16.0;
+/// A body line's height, as a multiple of the font.
+const BODY_LINE: f32 = 1.5;
+/// A heading's font size as a multiple of the body font, H1 to H6.
+const HEADING_SCALE: [f32; 6] = [1.802, 1.602, 1.424, 1.266, 1.125, 1.0];
+/// A heading's weight, H1 to H6 (the bold face is drawn for 600 and up).
+const HEADING_WEIGHT: [u16; 6] = [700, 600, 600, 600, 600, 600];
+/// The lightest weight drawn in the bold face.
+const BOLD_FROM: u16 = 600;
+/// A heading's line height, as a multiple of its own font size.
+const HEADING_LINE: f32 = 1.2;
+/// Space above a heading (but the note's first line), as a multiple of a body line.
+const HEADING_ABOVE: f32 = 0.75;
+/// Space below a heading, as a multiple of a body line.
+const HEADING_BELOW: f32 = 0.25;
 /// A list level's indent, and the room for a marker.
-const LEVEL: f32 = 22.0;
+const LEVEL: f32 = 24.0;
+/// A bullet's diameter, as a multiple of the body font.
+const BULLET: f32 = 0.3;
+/// An indent guide's width.
+const GUIDE_WIDTH: f32 = 1.0;
+/// An indent guide's opacity.
+const GUIDE_ALPHA: f32 = 0.35;
+/// A task's checkbox side.
 const BOX: f32 = 15.0;
+/// A checkbox's corner radius.
+const BOX_RADIUS: f32 = 3.0;
+/// An unchecked box's outline.
+const BOX_STROKE: f32 = 1.3;
+/// A struck-through line's (a checked task, `~~x~~`) stroke.
+const STRIKE: f32 = 1.0;
+/// Inline code and code blocks' font, as a multiple of the surrounding font.
+const CODE_SCALE: f32 = 0.875;
+/// Inline code's corner radius.
+const INLINE_CODE_RADIUS: f32 = 4.0;
+/// Inline code's padding left and right.
+const INLINE_CODE_PAD: f32 = 2.0;
+/// Inline code's background, as a white alpha.
+const INLINE_CODE_ALPHA: u8 = 14;
+/// A code block's side padding.
 const CODE_PAD: f32 = 12.0;
-const QUOTE_INDENT: f32 = 14.0;
+/// A code block's top and bottom padding.
+const CODE_PAD_Y: f32 = 8.0;
+/// Space above and below a code block.
+const CODE_GAP: f32 = 8.0;
+/// A code block's corner radius.
+const CODE_RADIUS: f32 = 4.0;
+/// A code block's background, as a black alpha.
+const CODE_ALPHA: u8 = 60;
+/// The Copy button's side.
+const COPY_SIZE: f32 = 22.0;
+/// The Copy button's distance from the code block's top-right corner.
+const COPY_INSET: f32 = 6.0;
+/// The Copy button's alpha on a touch screen, where it is always shown.
+pub const COPY_TOUCH_ALPHA: f32 = 0.45;
+/// The Copy button's label once it has copied.
+const COPIED_LABEL: &str = "Copied";
+/// A blockquote's bar width.
+const QUOTE_BAR: f32 = 2.0;
+/// A blockquote's text indent, as a multiple of the body font.
+const QUOTE_INDENT: f32 = 1.5;
+/// A rule's thickness.
+const RULE_WIDTH: f32 = 1.0;
+/// A rule's opacity.
+const RULE_ALPHA: f32 = 0.5;
+/// Where an ordered list's number ends, before the text.
+const NUMBER_GAP: f32 = 6.0;
+/// The check mark's stroke.
+const CHECK_STROKE: f32 = 1.6;
 
 /// What [`layout`] depends on besides the text: when it is equal, the last layout stands.
 #[derive(Clone, Copy, PartialEq)]
@@ -70,6 +137,8 @@ pub struct LineView {
     pub codes: Vec<Range<usize>>,
     /// The height of the first row.
     pub pitch: f32,
+    /// The zoom it was laid out at.
+    pub zoom: f32,
 }
 
 /// All the lines, laid out.
@@ -81,8 +150,12 @@ pub struct Layout {
     pub height: f32,
     /// The backgrounds of the code blocks.
     pub blocks: Vec<Rect>,
+    /// The lines of each block's code (not its fences), by block: empty for a block with none.
+    pub block_code: Vec<Range<usize>>,
     /// The zoom it was laid out at (1.0: the normal size); every size in it is scaled by it.
     pub zoom: f32,
+    /// The column's width.
+    pub width: f32,
 }
 
 /// What a point is on.
@@ -93,14 +166,13 @@ pub enum Hit {
     Text(Pos),
 }
 
+/// How a line is drawn: sizes already scaled by the zoom.
 struct Look {
     size: f32,
-    bold: bool,
-    italic: bool,
+    /// 400 for body text; headings carry [`HEADING_WEIGHT`].
+    weight: u16,
     mono: bool,
-    upper: bool,
     strike: bool,
-    spacing: f32,
     color: Color32,
     lh: f32,
     above: f32,
@@ -108,39 +180,39 @@ struct Look {
     x: f32,
 }
 
-fn look(kind: LineKind, raw: bool, first: bool, t: &Theme) -> Look {
-    let para = Look {
-        size: TEXT,
-        bold: false,
-        italic: false,
-        mono: false,
-        upper: false,
-        strike: false,
-        spacing: 0.0,
-        color: t.text,
-        lh: TEXT * 1.55,
-        above: 0.0,
-        below: 0.0,
-        x: 0.0,
-    };
-    let list_x = |indent: usize| if raw { 0.0 } else { LEVEL * (indent / 2 + 1) as f32 };
+/// The weight a heading of level `n` (1 to 6) is drawn in.
+#[cfg(test)]
+pub fn heading_weight(n: usize) -> u16 {
+    HEADING_WEIGHT[n - 1]
+}
+
+/// The look of a `kind` line at `zoom`; `first` is the note's first line, `raw` shows its syntax.
+fn look(kind: LineKind, raw: bool, first: bool, t: &Theme, zoom: f32) -> Look {
+    let body_lh = BODY_FONT * BODY_LINE * zoom;
+    let para = Look { size: BODY_FONT * zoom, weight: 400, mono: false, strike: false, color: t.text, lh: body_lh, above: 0.0, below: 0.0, x: 0.0 };
+    let list_x = |indent: usize| if raw { 0.0 } else { LEVEL * zoom * (indent / 2 + 1) as f32 };
+    let code = BODY_FONT * CODE_SCALE * zoom;
     match kind {
-        LineKind::Heading(1) => {
-            Look { size: 26.0, bold: true, color: t.text_bright, lh: 26.0 * 1.3, above: if first { 0.0 } else { 14.0 }, below: 8.0, ..para }
+        LineKind::Heading(n) => {
+            let k = usize::from(n.clamp(1, 6)) - 1;
+            let size = BODY_FONT * HEADING_SCALE[k] * zoom;
+            Look {
+                size,
+                weight: HEADING_WEIGHT[k],
+                lh: size * HEADING_LINE,
+                above: if first { 0.0 } else { HEADING_ABOVE * body_lh },
+                below: HEADING_BELOW * body_lh,
+                ..para
+            }
         }
-        LineKind::Heading(2) => {
-            Look { size: 12.5, bold: true, upper: !raw, spacing: 1.2, color: t.text_dim, lh: 12.5 * 1.6, above: 18.0, below: 6.0, ..para }
-        }
-        LineKind::Heading(_) => Look { size: 15.5, bold: true, color: t.text_bright, lh: 15.5 * 1.4, above: 12.0, below: 4.0, ..para },
-        LineKind::Blank => Look { lh: para.lh / 2.0, ..para },
         LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } => Look { x: list_x(indent), ..para },
         LineKind::Task { indent, checked } => {
             Look { x: list_x(indent), color: if checked { t.text_dim } else { t.text }, strike: checked && !raw, ..para }
         }
-        LineKind::Quote => Look { italic: true, color: t.text_dim, x: if raw { 0.0 } else { QUOTE_INDENT }, ..para },
-        LineKind::Code => Look { size: CODE, mono: true, lh: CODE * 1.55, x: CODE_PAD, ..para },
-        LineKind::Fence => Look { size: CODE, mono: true, color: t.text_dim, lh: CODE * 1.55, x: CODE_PAD, ..para },
-        LineKind::Paragraph => para,
+        LineKind::Quote => Look { x: if raw { 0.0 } else { QUOTE_INDENT * BODY_FONT * zoom }, ..para },
+        LineKind::Code => Look { size: code, mono: true, lh: code * BODY_LINE, x: CODE_PAD * zoom, ..para },
+        LineKind::Fence => Look { size: code, mono: true, color: t.text_dim, lh: code * BODY_LINE, x: CODE_PAD * zoom, ..para },
+        LineKind::Blank | LineKind::Paragraph | LineKind::Rule => para,
     }
 }
 
@@ -148,8 +220,8 @@ fn font(l: &Look, bold_text: bool, code: bool) -> FontId {
     if l.mono {
         FontId::monospace(l.size)
     } else if code {
-        FontId::monospace(l.size * 0.9)
-    } else if bold_text || l.bold {
+        FontId::monospace(l.size * CODE_SCALE)
+    } else if bold_text || l.weight >= BOLD_FROM {
         bold(l.size)
     } else {
         FontId::proportional(l.size)
@@ -157,15 +229,7 @@ fn font(l: &Look, bold_text: bool, code: bool) -> FontId {
 }
 
 fn format(l: &Look, font: FontId, color: Color32, italics: bool) -> TextFormat {
-    TextFormat {
-        font_id: font,
-        color,
-        italics,
-        extra_letter_spacing: l.spacing,
-        line_height: Some(l.lh),
-        valign: Align::Center,
-        ..TextFormat::default()
-    }
+    TextFormat { font_id: font, color, italics, line_height: Some(l.lh), valign: Align::Center, ..TextFormat::default() }
 }
 
 struct Built {
@@ -212,16 +276,17 @@ fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32, 
     let dim = format(l, font(l, false, false), t.text_dim, false);
     let span_format = |s: &Span| {
         let color = if s.link { t.accent } else { l.color };
-        let mut f = format(l, font(l, s.bold, s.code), color, l.italic || s.italic);
+        let mut f = format(l, font(l, s.bold, s.code), color, s.italic);
         if s.link {
             f.underline = Stroke::new(1.0, t.accent);
         }
         if l.strike {
-            f.strikethrough = Stroke::new(1.0, t.text_dim);
+            f.strikethrough = Stroke::new(STRIKE, t.text_dim);
+        } else if s.strike {
+            f.strikethrough = Stroke::new(STRIKE, l.color);
         }
         f
     };
-    let shown = |s: &Span| -> String { if l.upper { s.text.chars().map(single_upper).collect() } else { s.text.clone() } };
     if raw {
         if marker > 0 {
             out.job.append(&slice(0, marker), 0.0, dim.clone());
@@ -247,21 +312,12 @@ fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32, 
             if s.code {
                 out.codes.push(at..at + s.src.len());
             }
-            out.job.append(&shown(s), 0.0, span_format(s));
+            out.job.append(&s.text, 0.0, span_format(s));
             at += s.src.len();
         }
     }
     out.spans = if raw { Vec::new() } else { spans };
     out
-}
-
-/// `c` in capitals, when that is still one char (so the shown text keeps its length).
-fn single_upper(c: char) -> char {
-    let mut up = c.to_uppercase();
-    match (up.next(), up.next()) {
-        (Some(u), None) => u,
-        _ => c,
-    }
 }
 
 /// Lay out `lines` for a pane `pane_w` wide.
@@ -281,7 +337,8 @@ pub fn layout(
     let left = ((pane_w - width) / 2.0).max(0.0);
     let mut views: Vec<LineView> = Vec::with_capacity(lines.len());
     let mut blocks = Vec::new();
-    let mut y = TOP_PAD;
+    let mut block_code = Vec::new();
+    let mut y = TOP_PAD * zoom;
     let mut below = 0.0;
     let mut i = 0;
     while i < lines.len() {
@@ -294,12 +351,13 @@ pub fn layout(
             let lang = lines[span.start].trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
             let code_text: Vec<String> = code.iter().map(|&n| lines[n].clone()).collect();
             let colors = hl.colors(lang, &code_text, t);
-            y += below + 8.0;
+            y += below + CODE_GAP * zoom;
             let block_top = y;
-            y += CODE_PAD;
+            y += CODE_PAD_Y * zoom;
+            let mut first_shown = true;
             for n in span.clone() {
                 let hidden = kinds[n] == LineKind::Fence && !open;
-                let l = zoomed(look(kinds[n], open, false, t), zoom);
+                let l = look(kinds[n], open, false, t, zoom);
                 let mut v = LineView {
                     kind: kinds[n],
                     raw: open,
@@ -313,10 +371,14 @@ pub fn layout(
                     len: lines[n].chars().count(),
                     codes: Vec::new(),
                     pitch: l.lh,
+                    zoom,
                 };
                 if !hidden {
                     let line_colors = colors.as_ref().and_then(|c| code.iter().position(|&m| m == n).and_then(|k| c.get(k)));
-                    let b = build(kinds[n], &lines[n], open, &l, t, width - 2.0 * CODE_PAD, line_colors);
+                    // The first row clears the Copy button in the block's corner.
+                    let room =
+                        if std::mem::take(&mut first_shown) && has_code { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + 4.0) * zoom } else { 0.0 };
+                    let b = build(kinds[n], &lines[n], open, &l, t, width - 2.0 * CODE_PAD * zoom - room, line_colors);
                     v.height = l.lh;
                     if !b.job.is_empty() {
                         let g = p.layout_job(b.job);
@@ -331,14 +393,15 @@ pub fn layout(
                 y += v.height;
                 views.push(v);
             }
-            y += CODE_PAD;
+            y += CODE_PAD_Y * zoom;
             blocks.push(Rect::from_min_max(Pos2::new(0.0, block_top), Pos2::new(width, y)));
-            below = 8.0;
+            block_code.push(code.first().map_or(span.start..span.start, |&a| a..code[code.len() - 1] + 1));
+            below = CODE_GAP * zoom;
             i = span.end;
             continue;
         }
         let is_raw = raw.contains(&i);
-        let l = zoomed(look(kinds[i], is_raw, i == 0, t), zoom);
+        let l = look(kinds[i], is_raw, i == 0, t, zoom);
         let b = build(kinds[i], &lines[i], is_raw, &l, t, (width - l.x).max(20.0), None);
         y += below + l.above;
         let mut v = LineView {
@@ -354,6 +417,7 @@ pub fn layout(
             len: lines[i].chars().count(),
             codes: b.codes,
             pitch: l.lh,
+            zoom,
         };
         if !b.job.is_empty() {
             let g = p.layout_job(b.job);
@@ -366,12 +430,7 @@ pub fn layout(
         i += 1;
     }
     hl.end_layout();
-    Layout { lines: views, left, height: y + below + BOTTOM_PAD, blocks, zoom }
-}
-
-/// `l` at zoom `zoom`: its sizes, spacing and indent scaled.
-fn zoomed(l: Look, zoom: f32) -> Look {
-    Look { size: l.size * zoom, spacing: l.spacing * zoom, lh: l.lh * zoom, above: l.above * zoom, below: l.below * zoom, x: l.x * zoom, ..l }
+    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, block_code, zoom, width }
 }
 
 /// The rows of a galley: each one's first char, its char count and its centre y.
@@ -408,8 +467,12 @@ impl LineView {
 
     /// The checkbox of a rendered task line.
     pub fn checkbox(&self) -> Option<Rect> {
-        (matches!(self.kind, LineKind::Task { .. }) && !self.raw)
-            .then(|| Rect::from_min_size(Pos2::new(self.x - LEVEL + 2.0, self.top + (self.pitch - BOX) / 2.0), Vec2::splat(BOX)))
+        (matches!(self.kind, LineKind::Task { .. }) && !self.raw).then(|| {
+            Rect::from_min_size(
+                Pos2::new(self.x - (LEVEL + BOX) / 2.0 * self.zoom, self.top + (self.pitch - BOX * self.zoom) / 2.0),
+                Vec2::splat(BOX * self.zoom),
+            )
+        })
     }
 
     /// Rects (relative to the galley) over chars `a..b` of the galley's text.
@@ -465,13 +528,24 @@ impl Layout {
         Some(Hit::Text(Pos::new(line, self.col_at(line, pos))))
     }
 
+    /// Code block `block`'s Copy button, in column coordinates: inset from the block's top-right
+    /// corner, inside its padding.
+    pub fn copy_button(&self, block: usize) -> Rect {
+        let b = self.blocks[block];
+        let (side, inset) = (COPY_SIZE * self.zoom, COPY_INSET * self.zoom);
+        Rect::from_min_size(Pos2::new(b.right() - inset - side, b.top() + inset), Vec2::splat(side))
+    }
+
     /// The caret's bar at `col` of `line`.
     pub fn caret_rect(&self, line: usize, col: usize) -> Rect {
         let v = &self.lines[line.min(self.lines.len() - 1)];
         match &v.galley {
             Some(g) => {
                 let r = g.pos_from_cursor(CCursor { index: v.col_to_idx(col), prefer_next_row: true });
-                Rect::from_min_max(Pos2::new(v.x + r.min.x, v.top + r.min.y), Pos2::new(v.x + r.min.x, v.top + r.max.y))
+                // At least the line's pitch tall, whatever the galley's own metrics say (an empty
+                // row has the font's, not the line's).
+                let (top, h) = (v.top + r.min.y, r.height().max(v.pitch));
+                Rect::from_min_max(Pos2::new(v.x + r.min.x, top), Pos2::new(v.x + r.min.x, top + h))
             }
             None => Rect::from_min_max(Pos2::new(v.x, v.top), Pos2::new(v.x, v.top + v.height)),
         }
@@ -560,7 +634,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
     let at = |r: Rect| r.translate(origin.to_vec2());
     for b in &lay.blocks {
         if shown(b.top(), b.height()) {
-            p.rect_filled(at(*b), 6.0, Color32::from_black_alpha(60));
+            p.rect_filled(at(*b), CODE_RADIUS * lay.zoom, Color32::from_black_alpha(CODE_ALPHA));
         }
     }
     if let Some((a, b)) = selection {
@@ -572,17 +646,18 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
     }
     for v in lay.lines.iter().filter(|v| !v.hidden && shown(v.top, v.height)) {
         let text_at = origin + Vec2::new(v.x, v.top);
+        paint_guides(p, v, origin, t);
         for r in &v.codes {
             for rect in v.idx_rects(r.start, r.end) {
-                let rect = rect.translate(text_at.to_vec2()).expand2(Vec2::new(2.0, -1.0));
-                p.rect_filled(rect, 3.0, Color32::from_white_alpha(14));
+                let rect = rect.translate(text_at.to_vec2()).expand2(Vec2::new(INLINE_CODE_PAD * v.zoom, -v.zoom));
+                p.rect_filled(rect, INLINE_CODE_RADIUS * v.zoom, Color32::from_white_alpha(INLINE_CODE_ALPHA));
             }
         }
         if let Some(g) = &v.galley {
             p.galley(text_at, g.clone(), t.text);
         }
         if !v.raw {
-            paint_marker(p, v, origin, t, lay.zoom);
+            paint_marker(p, v, origin, t, lay.width);
         }
     }
     if let Some(c) = caret {
@@ -591,33 +666,85 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
     }
 }
 
-/// What stands where a rendered line's marker was: a dot, a number, a box, a bar.
-fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, zoom: f32) {
+/// How a code block's Copy button is drawn.
+#[derive(Clone, Copy)]
+pub struct ButtonLook {
+    /// How opaque it is: 1.0, or [`COPY_TOUCH_ALPHA`] on a touch screen.
+    pub alpha: f32,
+    /// The pointer is on it.
+    pub hot: bool,
+    /// It has just copied: a check and "Copied".
+    pub copied: bool,
+}
+
+/// Paint block `block`'s Copy button, `origin` being the column's top-left on screen.
+pub fn paint_copy_button(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, block: usize, look: ButtonLook) {
+    let z = lay.zoom;
+    let mut r = lay.copy_button(block).translate(origin.to_vec2());
+    let tint = |c: Color32| c.gamma_multiply(look.alpha);
+    let label = look.copied.then(|| p.layout_no_wrap(COPIED_LABEL.to_owned(), FontId::proportional(BODY_FONT * 0.75 * z), tint(t.text_dim)));
+    let icon = r;
+    if let Some(g) = &label {
+        r.min.x -= g.size().x + 6.0 * z;
+    }
+    p.rect_filled(r, 4.0 * z, tint(Color32::from_white_alpha(if look.hot { 40 } else { 20 })));
+    if let Some(g) = label {
+        p.galley(Pos2::new(r.left() + 6.0 * z, r.center().y - g.size().y / 2.0), g, t.text_dim);
+    }
+    let glyph = icon.shrink(4.0 * z);
+    let color = tint(if look.hot || look.copied { t.text } else { t.text_dim });
+    if look.copied {
+        icons::icon_tick(p, glyph, color);
+    } else {
+        icons::icon_copy(p, glyph, color);
+    }
+}
+
+/// A nested list line's indent guides: for each ancestor level, a thin line at that level's
+/// marker centre down the line's full height (consecutive lines join into one guide).
+fn paint_guides(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
+    let (LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } | LineKind::Task { indent, .. }) = v.kind else { return };
+    let color = t.text_dim.gamma_multiply(GUIDE_ALPHA);
+    for level in 1..=indent / 2 {
+        let cx = origin.x + LEVEL * v.zoom * (level as f32 - 0.5);
+        let bar = Rect::from_center_size(Pos2::new(cx, origin.y + v.top + v.height / 2.0), Vec2::new(GUIDE_WIDTH * v.zoom, v.height));
+        p.rect_filled(bar, 0.0, color);
+    }
+}
+
+/// What stands where a rendered line's marker was: a dot, a number, a box, a bar, a rule.
+/// `width` is the column's.
+fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) {
+    let z = v.zoom;
     let cy = origin.y + v.top + v.pitch / 2.0;
     match v.kind {
         LineKind::Bullet { .. } => {
-            p.circle_filled(Pos2::new(origin.x + v.x - LEVEL + 8.0, cy), 2.25, t.text_dim);
+            p.circle_filled(Pos2::new(origin.x + v.x - LEVEL * z / 2.0, cy), BULLET * BODY_FONT * z / 2.0, t.text_dim);
         }
         LineKind::Ordered { n, .. } => {
-            let g = p.layout_no_wrap(format!("{n}."), FontId::proportional(TEXT * zoom), t.text_dim);
-            p.galley(Pos2::new(origin.x + v.x - 6.0 - g.size().x, cy - g.size().y / 2.0), g, t.text_dim);
+            let g = p.layout_no_wrap(format!("{n}."), FontId::proportional(BODY_FONT * z), t.text_dim);
+            p.galley(Pos2::new(origin.x + v.x - NUMBER_GAP * z - g.size().x, cy - g.size().y / 2.0), g, t.text_dim);
         }
         LineKind::Task { checked, .. } => {
             let Some(r) = v.checkbox() else { return };
             let r = r.translate(origin.to_vec2());
             if checked {
-                p.rect_filled(r, 3.0, t.text);
+                p.rect_filled(r, BOX_RADIUS * z, t.accent);
                 let c = r.center();
-                let stroke = Stroke::new(1.6, t.window);
-                p.line_segment([c + Vec2::new(-3.5, 0.2), c + Vec2::new(-1.0, 3.0)], stroke);
-                p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.0, -3.0)], stroke);
+                let stroke = Stroke::new(CHECK_STROKE * z, Color32::WHITE);
+                p.line_segment([c + Vec2::new(-3.5, 0.2) * z, c + Vec2::new(-1.0, 3.0) * z], stroke);
+                p.line_segment([c + Vec2::new(-1.0, 3.0) * z, c + Vec2::new(4.0, -3.0) * z], stroke);
             } else {
-                p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.3, t.text_dim), StrokeKind::Inside);
+                p.rect_stroke(r, CornerRadius::same((BOX_RADIUS * z).round() as u8), Stroke::new(BOX_STROKE * z, t.text_dim), StrokeKind::Inside);
             }
         }
         LineKind::Quote => {
-            let bar = Rect::from_min_size(Pos2::new(origin.x, origin.y + v.top), Vec2::new(3.0, v.height));
-            p.rect_filled(bar, 1.5, t.text_dim);
+            let bar = Rect::from_min_size(Pos2::new(origin.x, origin.y + v.top), Vec2::new(QUOTE_BAR * z, v.height));
+            p.rect_filled(bar, 0.0, t.accent);
+        }
+        LineKind::Rule => {
+            let line = Rect::from_center_size(Pos2::new(origin.x + width / 2.0, cy), Vec2::new(width, RULE_WIDTH * z));
+            p.rect_filled(line, 0.0, t.text_dim.gamma_multiply(RULE_ALPHA));
         }
         _ => {}
     }
