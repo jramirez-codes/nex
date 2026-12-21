@@ -11,9 +11,9 @@ use crate::client;
 use crate::commands::args::Args;
 use crate::commands::{bad, me};
 
-const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append]] [--cwd DIR]";
+const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append] | rm NAME] [--cwd DIR]";
 
-/// `note ls | new | show | edit`, in the current folder (or `--cwd`).
+/// `note ls | new | show | edit | rm`, in the current folder (or `--cwd`).
 pub fn note(args: &[String]) -> io::Result<i32> {
     let a = Args::parse(args, &["--file", "--cwd"], &["--json", "--append"])?;
     let dir = match a.value("--cwd") {
@@ -33,6 +33,12 @@ pub fn note(args: &[String]) -> io::Result<i32> {
             Ok(0)
         }
         "edit" if !words.is_empty() => edit(&dir, words, &a),
+        "rm" | "delete" if words.len() == 1 => {
+            let found = named(&dir, &words[0])?;
+            notes::delete(&dir, &found.file)?;
+            println!("Deleted {}", found.file);
+            Ok(0)
+        }
         _ => Err(bad(USAGE)),
     }
 }
@@ -157,7 +163,38 @@ fn age(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::age;
+    use super::{age, note};
+    use nex_host::notes;
+
+    fn run(dir: &std::path::Path, words: &[&str]) -> std::io::Result<i32> {
+        let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        args.extend(["--cwd".to_string(), dir.to_string_lossy().into_owned()]);
+        note(&args)
+    }
+
+    #[test]
+    fn rm_deletes_by_title_and_by_file_name() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let by = notes::Author::You;
+        notes::create(&dir, "Release Plan", "", &by, 1).unwrap();
+        notes::create(&dir, "Other", "", &by, 2).unwrap();
+        assert_eq!(run(&dir, &["rm", "release plan"]).unwrap(), 0);
+        assert_eq!(notes::list(&dir).unwrap().len(), 1);
+        assert_eq!(run(&dir, &["delete", "other.md"]).unwrap(), 0);
+        assert!(notes::list(&dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_of_an_unknown_name_fails() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(run(&dir, &["rm", "nope"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ages() {

@@ -737,6 +737,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn deleting_a_note_removes_its_file_and_entry() {
+        let dir = tmp("notes-delete");
+        let gone = create(&dir, "Gone", "", &agent(), now_ms()).unwrap();
+        let kept = create(&dir, "Kept", "", &agent(), now_ms()).unwrap();
+        delete(&dir, &gone.file).unwrap();
+        assert!(!notes_dir(&dir).join(&gone.file).exists());
+        assert!(!load_index(&dir).notes.contains_key(&gone.file));
+        let listed = list(&dir).unwrap();
+        assert_eq!(listed.iter().map(|n| n.file.as_str()).collect::<Vec<_>>(), [kept.file.as_str()]);
+        assert!(load_index(&dir).notes.contains_key(&kept.file));
+        assert_eq!(delete(&dir, &gone.file).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_missing_file_drops_its_stale_entry() {
+        let dir = tmp("notes-delete-stale");
+        let note = create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        std::fs::remove_file(notes_dir(&dir).join(&note.file)).unwrap();
+        assert!(load_index(&dir).notes.contains_key(&note.file));
+        assert_eq!(delete(&dir, &note.file).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!load_index(&dir).notes.contains_key(&note.file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_name_with_a_folder_is_refused() {
+        let dir = tmp("notes-delete-bad");
+        create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        assert_eq!(delete(&dir, "../x.md").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(md_count(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn leftovers(dir: &Path) -> Vec<String> {
         std::fs::read_dir(notes_dir(dir)).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect()
     }

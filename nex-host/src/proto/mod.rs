@@ -94,8 +94,9 @@ pub use status::{BUSY_WINDOW_MS, status, title_mark};
 /// that goes quiet for longer as disconnected: a host with a protocol-3 nex-host gets this
 /// one, rather than nex taking its quiet for a lost connection. 5: the daemon serves a
 /// folder's project notes, `note_list`, `note_read`, `note_make` and `note_save`; an older
-/// daemon answers them `bad request`, and nex shows no notes for that host.)
-pub const PROTOCOL: u32 = 5;
+/// daemon answers them `bad request`, and nex shows no notes for that host. 6: the daemon
+/// deletes a note, `note_delete`; an older daemon answers it `bad request`.)
+pub const PROTOCOL: u32 = 6;
 /// The `nex-host` version, which nex compares to its own to decide whether to reinstall.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often `watch` resends the session list when nothing has changed.

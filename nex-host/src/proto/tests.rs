@@ -316,6 +316,7 @@ fn requests() -> Vec<(&'static str, Request)> {
                 text: "# Plan\n\n- [x] one\n".into(),
             },
         ),
+        ("request note delete", Request::NoteDelete { dir: "/home/user/project".into(), file: "plan.md".into() }),
     ]
 }
 
@@ -407,7 +408,7 @@ fn responses() -> Vec<(&'static str, Response)> {
         ("response received", Response::ok().with_messages(vec![msg.clone()])),
         ("response received a batch", Response::ok().with_messages(vec![msg, second])),
         ("response screen", Response::ok().with_id("a1b2c3d4").with_text("$ cargo test\nok")),
-        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 5)")),
+        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 6)")),
         ("response sessions full", listed(full_session())),
         ("response sessions minimal", listed(session())),
         ("response sessions sleeping", listed(Session { status: Status::Sleeping, ..session() })),
@@ -442,15 +443,36 @@ fn value<'a, T>(table: &'a [(&str, T)], name: &str) -> &'a T {
 
 #[test]
 fn protocol_5_lines_are_pinned() {
-    let (requests, responses) = (requests(), responses());
+    // Protocol 5 as it was: today's values but for its version line, without the delete.
+    let mut requests = requests();
+    requests.retain(|(n, _)| *n != "request note delete");
+    let mut responses = responses();
+    for (name, response) in &mut responses {
+        if *name == "response version" {
+            *response = Response::ok().with_text("nex-host 0.20.0 (protocol 5)");
+        }
+    }
     let fixtures = fixtures(include_str!("fixtures/protocol-5.jsonl"));
-    for (name, line) in &fixtures {
+    pinned(&fixtures, &requests, &responses);
+}
+
+#[test]
+fn protocol_6_lines_are_pinned() {
+    assert_eq!(PROTOCOL, 6);
+    let fixtures = fixtures(include_str!("fixtures/protocol-6.jsonl"));
+    pinned(&fixtures, &requests(), &responses());
+}
+
+/// Every fixture line is today's value of its name, byte for byte and parsed back, and every
+/// value has a line.
+fn pinned(fixtures: &[(String, String)], requests: &[(&'static str, Request)], responses: &[(&'static str, Response)]) {
+    for (name, line) in fixtures {
         if name.starts_with("request ") {
-            let want = value(&requests, name);
+            let want = value(requests, name);
             assert_eq!(serde_json::to_string(want).unwrap(), *line, "{name}");
             assert_eq!(serde_json::from_str::<Request>(line).unwrap(), *want, "{name}");
         } else {
-            let want = value(&responses, name);
+            let want = value(responses, name);
             assert_eq!(serde_json::to_string(want).unwrap(), *line, "{name}");
             assert_eq!(serde_json::from_str::<Response>(line).unwrap(), *want, "{name}");
         }

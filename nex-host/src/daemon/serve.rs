@@ -600,6 +600,25 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_deleted() {
+        let state = state();
+        let folder = Scratch::new("delete");
+        let dir = folder.dir();
+        let made = answer(&state, make(&dir, Some("Plan"), ""));
+        assert!(made.ok, "{made:?}");
+        let delete = || Request::NoteDelete { dir: dir.clone(), file: "plan.md".into() };
+
+        let deleted = answer(&state, delete());
+        assert!(deleted.ok, "{deleted:?}");
+        let listed = answer(&state, Request::NoteList { dirs: vec![dir.clone()] }).folders.unwrap();
+        assert!(listed[0].notes.is_empty());
+
+        let again = answer(&state, delete());
+        assert!(!again.ok);
+        assert!(again.error.as_deref().is_some_and(|e| e.starts_with(nex_host::proto::NO_SUCH_NOTE)), "{again:?}");
+    }
+
+    #[test]
     fn a_missing_note_is_no_such_note() {
         let state = state();
         let folder = Scratch::new("missing");
