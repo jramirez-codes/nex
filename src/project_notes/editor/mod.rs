@@ -605,27 +605,32 @@ impl Editor {
         }
         let mut changed = false;
         if pressed && resp.hovered() {
+            self.pressed_at(pointer);
             match hit {
                 _ if touching => self.drag = Drag::Finger,
                 Some(Hit::Box(_)) => self.drag = Drag::Box,
                 Some(Hit::Text(pos)) => {
                     self.drag = Drag::Text;
                     self.move_to(pos, shift);
+                    // A Shift+click that selected asks for the menu, as a drag does.
+                    if shift && self.has_selection() {
+                        self.mark_dragged();
+                    }
                 }
                 None => {}
             }
-        } else if self.drag == Drag::Text && down {
+        } else if self.drag == Drag::Text && down && self.moved_past(pointer, touch::DRAG_SLOP) {
             let to = at.and_then(|a| self.layout().and_then(|l| l.at(a.x, a.y)));
             if let Some(to) = to.filter(|to| *to != self.caret) {
                 self.move_to(to, true);
                 self.mark_dragged();
             }
         } else if self.drag == Drag::Held && down {
-            self.hold_drag(ui, rect, at, pointer.map(|p| p.y));
+            self.hold_drag(ui, rect, at, pointer);
         } else if self.drag == Drag::Finger && (crate::ui::hold::pressed_and_held(resp) || resp.long_touched()) {
             // A long press selects the word under the finger, and the rest of the touch is
             // not a scroll.
-            self.hold_start(hit, at);
+            self.hold_start(hit, at, pointer);
             self.scroll.pan.ignore();
             self.drag = Drag::Held;
         }

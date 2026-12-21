@@ -14,7 +14,7 @@ use crate::ui::theme::white_alpha;
 
 /// The buttons' height: a touch target.
 pub const HEIGHT: f32 = 44.0;
-/// The most buttons the menu shows.
+/// The most buttons a terminal's menu offers (a note's menu has five).
 pub const MAX_ITEMS: usize = 4;
 /// How long the menu takes to fade in or out (seconds).
 pub const FADE: f64 = 0.2;
@@ -217,7 +217,7 @@ pub fn edit_menu_styled(ctx: &egui::Context, id: Id, spec: &MenuSpec<'_>) -> Men
 
     let was = st.alpha.value(ctx, st.alpha.to);
     if visible {
-        st.items = items.iter().copied().take(MAX_ITEMS).collect();
+        st.items = items.to_vec();
         let (widths, icons_only) = layout(ctx, &st.items, bounds, &m);
         st.icons_only = icons_only;
         st.widths = widths.clone();
@@ -431,6 +431,17 @@ mod tests {
     }
 
     #[test]
+    fn it_draws_all_five_of_a_notes_buttons() {
+        use MenuItem::*;
+        let items = [Cut, Copy, Paste, SelectLine, SelectAll];
+        let out = render_all(&plain_ctx(), Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 800.0)), &items);
+        let drawn = texts(&out.shapes);
+        for item in items {
+            assert!(drawn.contains(item.label()), "{item:?} isn't drawn: {drawn}");
+        }
+    }
+
+    #[test]
     fn mouse_style_is_smaller() {
         let mut heights = Vec::new();
         for style in [MenuStyle::Touch, MenuStyle::Mouse] {
@@ -523,7 +534,7 @@ mod tests {
         out.expect("ran")
     }
 
-    /// Two menus (it shows at most `MAX_ITEMS`) that between them hold every item.
+    /// Two menus that between them hold every item.
     const SETS: [&[MenuItem]; 2] = [&[MenuItem::Copy, MenuItem::Paste, MenuItem::SelectAll, MenuItem::Open], &[MenuItem::Search, MenuItem::Copy]];
 
     #[test]
