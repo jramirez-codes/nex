@@ -41,6 +41,9 @@ All notable changes to nex are documented here. The format follows
   the middle, along the bottom) with a fading trail, one lap about every 2.7 seconds. At rest
   all nine blocks are evenly dim.
 
+- In the Agents pane, an agent's age (or `Queued`) now sits at the middle of its row, level
+  with a team's expand arrow, instead of on the title line; the line beside it makes room.
+
 ## [0.20.0] - 2026-12-20
 
 The Agents pane is redesigned (sections, cards with status badges, pipeline progress bars,

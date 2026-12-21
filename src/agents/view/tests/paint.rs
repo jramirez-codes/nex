@@ -476,3 +476,83 @@ fn a_finished_runs_badge_is_a_red_cross_when_work_was_not_approved() {
     assert_eq!(marks(Badge::Failed), (1, 2), "a cross on a red disc");
     assert_eq!(marks(Badge::Done).0, 0);
 }
+
+/// A team card's age sits at its avatar's centre, level with its chevron and left of it.
+#[test]
+fn a_team_cards_age_is_level_with_its_chevron() {
+    let m = Metrics::WIDE;
+    let mut r = bare(agent(1, None), RowKind::Agent, Badge::Working);
+    r.task = Some("Fix the build".into());
+    let at = placed(&m, 400.0, m.agent_h);
+    for open in [0.0, 1.0] {
+        let (hits, _) = paint_row(&r, &at, &m, &RowLook { open: Some(open), ..Default::default() }, &Viewing::default());
+        let chevron = hits.chevron.expect("a chevron");
+        assert!(hits.age.width() > 0.0, "an age is drawn");
+        assert!((hits.age.center().y - chevron.center().y).abs() < 0.01);
+        assert!((hits.age.center().y - at.avatar.center().y).abs() < 0.01);
+        assert!(hits.age.right() < chevron.center().x - 6.0, "left of the chevron");
+    }
+}
+
+/// A card with no chevron has its age (or `Queued`) right-aligned at its avatar's centre.
+#[test]
+fn a_lone_cards_age_is_at_its_avatars_centre() {
+    for m in [Metrics::WIDE, Metrics::NARROW] {
+        for badge in [Badge::Working, Badge::Queued] {
+            let mut r = bare(agent(1, None), RowKind::Agent, badge);
+            r.task = Some("Fix the build".into());
+            let at = placed(&m, 400.0, m.agent_h);
+            let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
+            assert!(hits.age.width() > 0.0);
+            assert!((hits.age.center().y - at.avatar.center().y).abs() < 0.01);
+            assert!((hits.age.right() - (at.rect.right() - m.pad)).abs() < 0.01);
+        }
+    }
+}
+
+/// A member's age is at its avatar's centre, with or without its eye beside it.
+#[test]
+fn a_members_age_is_at_its_avatars_centre() {
+    let m = Metrics::WIDE;
+    let mut r = bare(agent(2, None), RowKind::Sub, Badge::Working);
+    r.parent = Some(0);
+    r.level = 1;
+    let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(400.0, m.sub_h));
+    let x = rect.left() + m.pad + m.step;
+    let avatar = Rect::from_center_size(Pos2::new(x + m.sub_avatar / 2.0, rect.center().y), Vec2::splat(m.sub_avatar));
+    let at = Placed { row: 0, rect, level: 1, avatar, text_x: avatar.right() + m.gap, last: false };
+    for look in [RowLook::default(), RowLook { seen: 1.0, primary: 1.0, ..Default::default() }] {
+        let (hits, _) = paint_row(&r, &at, &m, &look, &Viewing::default());
+        assert!(hits.age.width() > 0.0);
+        assert!((hits.age.center().y - at.avatar.center().y).abs() < 0.01);
+    }
+}
+
+/// On a 3-line top row, the line level with the age stops before it; the title line, a pitch
+/// above, does not. Measured on the drawn (elided) galleys: each text shape's right edge.
+#[test]
+fn a_long_task_stops_before_the_age_and_the_title_line_does_not() {
+    fn walk(s: &Shape, out: &mut Vec<(Pos2, Rect)>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            Shape::Text(t) => out.push((t.pos, t.galley.rect)),
+            _ => {}
+        }
+    }
+    let m = Metrics::WIDE;
+    let mut r = bare(agent(1, None), RowKind::Agent, Badge::Working);
+    r.name = "Nova ".repeat(60);
+    r.task = Some("word ".repeat(60));
+    let at = placed(&m, 400.0, m.agent_h);
+    let (hits, _, shapes) = paint_row_shapes(&r, &at, &m, &RowLook::default(), &Viewing::default());
+    let mut found = Vec::new();
+    shapes.iter().for_each(|s| walk(s, &mut found));
+    let level: Vec<_> = found
+        .iter()
+        .filter(|(pos, g)| (pos.y + g.center().y - hits.age.center().y).abs() < m.pitch / 2.0 && (pos.x - hits.age.left()).abs() > 0.01)
+        .collect();
+    assert!(!level.is_empty(), "the task line is level with the age");
+    for (pos, g) in &level {
+        assert!(pos.x + g.right() <= hits.age.left() + 0.01, "ends at {} past the age at {}", pos.x + g.right(), hits.age.left());
+    }
+}

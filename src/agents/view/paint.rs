@@ -200,7 +200,7 @@ pub(super) struct RowLook {
 
 /// Where a drawn row takes clicks and hovers of its own (inside its rect, over its own
 /// click).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct RowHits {
     /// Its chevron's finger-sized box.
     pub(super) chevron: Option<Rect>,
@@ -208,11 +208,20 @@ pub(super) struct RowHits {
     pub(super) worktree: Option<(Rect, String)>,
     /// How far along its lines were drawn while held (0 while they fit; see `reveal`).
     pub(super) shifted: f32,
+    /// Its age label's rect (or `Queued`'s), centred on its avatar's centre like the chevron.
+    pub(super) age: Rect,
+}
+
+impl Default for RowHits {
+    fn default() -> Self {
+        RowHits { chevron: None, worktree: None, shifted: 0.0, age: Rect::NOTHING }
+    }
 }
 
 /// One row at `placed.rect` (already where the motion has it, scrolled), on its team's card:
 /// a member's highlight and Viewing mark, avatar and badge, a top row's Viewing pill, its
-/// lines (by its kind, wide or narrow), a pipeline's step bar, a team's chevron.
+/// lines (by its kind, wide or narrow), a pipeline's step bar, a team's chevron. Its age sits
+/// at its avatar's centre, level with the chevron.
 pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
     let c = f.theme;
     let r = placed.rect;
@@ -248,7 +257,7 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
         ys.resize(3, *ys.last().unwrap_or(&0.0));
         ys
     };
-    let name_end = title_end(f, p, placed, row, look, m, right, r.top() + ys[0]);
+    let name_end = title_end(f, p, placed, row, look, m, right, placed.avatar.center().y, &mut hits);
     let (shifted, worktree) = text_lines(f, p, placed, row, look, m, &ys, right, name_end);
     hits.worktree = worktree;
     hits.shifted = shifted;
@@ -303,17 +312,19 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
     hits
 }
 
-/// The right side of a row's title line: the age (or `Queued`) right-aligned at `right`, then
-/// a member's eye or pin, or a top row's Viewing pill, left of it, all centred on `y`. Returns
-/// where the name must stop.
+/// The right side of a row, at its avatar's centre `y` rather than on its title line: the age
+/// (or `Queued`) right-aligned at `right` (its rect goes to `hits.age`), then a member's eye or
+/// pin, or a top row's Viewing pill, left of it, all centred on `y`. Returns where the lines
+/// beside it must stop.
 #[allow(clippy::too_many_arguments)]
-fn title_end(f: &Frame, p: &Painter, placed: &Placed, row: &Row, look: &RowLook, m: &Metrics, right: f32, y: f32) -> f32 {
+fn title_end(f: &Frame, p: &Painter, placed: &Placed, row: &Row, look: &RowLook, m: &Metrics, right: f32, y: f32, hits: &mut RowHits) -> f32 {
     let c = f.theme;
     let member = row.parent.is_some();
     let age = if row.badge == Badge::Queued { "Queued".to_owned() } else { elapsed(f.now.saturating_duration_since(row.agent.since)) };
     let age = p.layout_no_wrap(age, ui_font(m.font3), c.text_dim);
     let age_x = right - age.size().x;
-    p.galley(Pos2::new(age_x, y - age.size().y / 2.0), age, c.text_dim);
+    hits.age = Rect::from_min_size(Pos2::new(age_x, y - age.size().y / 2.0), age.size());
+    p.galley(hits.age.min, age, c.text_dim);
     let mut name_end = age_x - 8.0;
     if look.seen > 0.01 {
         if member {
@@ -364,6 +375,10 @@ fn text_lines(
     let at = |i: usize| Pos2::new(placed.text_x, r.top() + ys[i]);
     let room1 = (name_end - placed.text_x).max(0.0);
     let room = (right - placed.text_x).max(0.0);
+    let cy = placed.avatar.center().y;
+    // The age (and the Viewing mark beside it) sits at the avatar's centre: a line less than
+    // a pitch from it shares its height, so stops at `name_end`; the others run to `right`.
+    let room_at = |i: usize| if (r.top() + ys[i] - cy).abs() < m.pitch - 0.5 { room1 } else { room };
 
     let task_color = if row.badge == Badge::NeedsYou { ORANGE } else { c.text };
     let name = || Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
@@ -376,7 +391,7 @@ fn text_lines(
     };
     // A meta line on line `i` of its own.
     let meta = |i: usize| {
-        let (off, hit) = meta_line(f, p, row, at(i), room, m, look.held);
+        let (off, hit) = meta_line(f, p, row, at(i), room_at(i), m, look.held);
         shifted.set(shifted.get().max(off));
         hit
     };
@@ -387,28 +402,28 @@ fn text_lines(
             let width = |pieces: &[Piece]| -> f32 {
                 pieces.iter().map(|q| q.lead + p.layout_no_wrap(q.text.clone(), q.font.clone(), q.color).size().x).sum()
             };
-            let rects = if look.held.is_none() && l1.len() > 1 && width(&l1) > room1 {
+            let rects = if look.held.is_none() && l1.len() > 1 && width(&l1) > room_at(0) {
                 // Too narrow for it all: the name gives up room (to half the line) so what
                 // follows it shows too, each cut short.
                 let meta = l1.split_off(1);
-                let name_room = width(&l1).min(room1 * 0.5);
+                let name_room = width(&l1).min(room_at(0) * 0.5);
                 let (_, mut rects) = line(f, p, at(0), &l1, name_room, None);
                 let x = at(0).x + rects.first().map_or(0.0, |r| r.width());
-                let (_, more) = line(f, p, Pos2::new(x, at(0).y), &meta, (room1 - (x - at(0).x)).max(0.0), None);
+                let (_, more) = line(f, p, Pos2::new(x, at(0).y), &meta, (room_at(0) - (x - at(0).x)).max(0.0), None);
                 rects.extend(more);
                 rects
             } else {
-                draw(&l1, 0, room1)
+                draw(&l1, 0, room_at(0))
             };
             if let Some(t) = task(0.0) {
-                draw(&[t], 1, room);
+                draw(&[t], 1, room_at(1));
             }
             bars(f, p, placed, row, m, right);
             worktree_hit(wt, &rects)
         }
         RowKind::Agent if short => {
             // Nothing for line 2: its name, then its meta line.
-            draw(&[name()], 0, room1);
+            draw(&[name()], 0, room_at(0));
             meta(1)
         }
         RowKind::Agent => {
@@ -418,9 +433,9 @@ fn text_lines(
             if wraps && one.size().x > room1 {
                 wrapped_title(p, at(0), &row.name, paint::bold(m.font1), c.text_bright, room1, ys[1] - ys[0]);
             } else {
-                draw(&[name()], 0, room1);
+                draw(&[name()], 0, room_at(0));
                 if let Some(t) = task(0.0) {
-                    draw(&[t], 1, room);
+                    draw(&[t], 1, room_at(1));
                 }
             }
             meta(2)
@@ -428,16 +443,16 @@ fn text_lines(
         RowKind::Sub if !m.narrow => {
             let mut l1 = vec![name()];
             l1.extend(task(6.0));
-            draw(&l1, 0, room1);
+            draw(&l1, 0, room_at(0));
             meta(1)
         }
         // Drawn by `note_row`.
         RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => None,
         RowKind::Sub => {
             // Narrow: its name, its task, its meta line, each cut short, none left out.
-            draw(&[name()], 0, room1);
+            draw(&[name()], 0, room_at(0));
             let at_meta = if let Some(t) = task(0.0) {
-                draw(&[t], 1, room);
+                draw(&[t], 1, room_at(1));
                 2
             } else {
                 1
