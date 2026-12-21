@@ -10,7 +10,7 @@ use crate::app::workspace::tab::Tab;
 use crate::pane::PaneId;
 use crate::project_notes::Folder;
 use crate::project_notes::pane::NotePane;
-use crate::project_notes::store::Host;
+use crate::project_notes::store::{Host, Identity};
 
 impl App {
     /// Open note `file` of folder `folder` in a tab of its own, or, when a pane already shows
@@ -43,10 +43,12 @@ impl App {
     /// background, after any save running ([`poll_project_notes`](Self::poll_project_notes)
     /// says how it went). `file` is the name it was asked for by: a save may have renamed
     /// it since.
-    pub(in crate::app) fn delete_note(&mut self, ctx: &egui::Context, folder: Folder, file: String) {
-        let pane = self.note_pane_for(&folder, &file).and_then(|id| self.panes.note(id));
-        let file = pane.map(|p| p.file().to_string()).filter(|f| !f.is_empty()).unwrap_or(file);
-        let ids: Vec<PaneId> = self.panes.notes().filter(|(_, n)| n.shows(&folder, &file)).map(|(id, _)| id).collect();
+    pub(in crate::app) fn delete_note(&mut self, ctx: &egui::Context, folder: Folder, file: String, identity: Identity) {
+        // The panes showing that note, whatever its file is called by now: not one showing
+        // another note that has taken the name since.
+        let ids: Vec<PaneId> = self.panes.notes().filter(|(_, n)| n.folder() == &folder && n.is_note(&identity, &file)).map(|(id, _)| id).collect();
+        let first = ids.iter().min().and_then(|id| self.panes.note(*id));
+        let file = first.map(|p| p.file().to_string()).filter(|f| !f.is_empty()).unwrap_or(file);
         let mut copies = Vec::new();
         let mut failed = None;
         for (_, pane) in self.panes.notes().filter(|(id, _)| ids.contains(id)) {
@@ -68,7 +70,7 @@ impl App {
             self.close_pane(ctx, id);
         }
         let folder = self.linked(folder);
-        self.project_notes.delete(ctx, folder, file, saves, copies);
+        self.project_notes.delete(ctx, folder, file, identity, saves, copies);
         ctx.request_repaint();
     }
 

@@ -35,7 +35,7 @@ pub(in crate::app) enum AgentPrompt {
     /// Stop this agent? `what` names it ("Claude Code · Fix the tests").
     Stop { target: SshTarget, session: String, what: String },
     /// Delete note `file` of `folder`, which the row calls `title`?
-    DeleteNote { folder: crate::project_notes::Folder, file: String, title: String },
+    DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
     /// Something failed: a title and what went wrong.
     Failed(String, String),
 }
@@ -286,8 +286,14 @@ impl App {
     }
 
     /// Ask before deleting note `file` of `folder`, which the Agents pane's row calls `title`.
-    pub(in crate::app) fn confirm_delete_note(&mut self, folder: crate::project_notes::Folder, file: String, title: String) {
-        self.ssh.agent_prompt = Some(AgentPrompt::DeleteNote { folder, file, title });
+    pub(in crate::app) fn confirm_delete_note(
+        &mut self,
+        folder: crate::project_notes::Folder,
+        file: String,
+        title: String,
+        identity: crate::project_notes::store::Identity,
+    ) {
+        self.ssh.agent_prompt = Some(AgentPrompt::DeleteNote { folder, file, title, identity });
     }
 
     /// Ask before stopping the agent `session` on `target`.
@@ -364,7 +370,7 @@ impl App {
                     Done::Stop(host, result)
                 });
             }
-            (AgentPrompt::DeleteNote { folder, file, .. }, AlertChoice::Primary) => self.delete_note(ctx, folder, file),
+            (AgentPrompt::DeleteNote { folder, file, identity, .. }, AlertChoice::Primary) => self.delete_note(ctx, folder, file, identity),
             _ => {}
         }
     }

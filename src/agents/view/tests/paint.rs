@@ -153,7 +153,11 @@ fn a_note_row_shows_no_age() {
     r.note = Some(NoteRow {
         key: AgentKey::Note(7),
         folder: crate::project_notes::Folder::local("/home/user/project".into()),
-        item: NoteItem::Note { file: "checklist.md".into(), edited_at },
+        item: NoteItem::Note {
+            file: "checklist.md".into(),
+            edited_at,
+            identity: crate::project_notes::store::Identity { started_at: edited_at, started_by: None },
+        },
     });
     let (_, texts) = paint_row(&r, &placed(&m, 400.0, m.sub_h), &m, &RowLook::default(), &Viewing::default());
     let texts: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();

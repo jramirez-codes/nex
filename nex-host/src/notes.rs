@@ -488,7 +488,15 @@ pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
     if old.started_by.is_none() {
         return Ok(None);
     }
-    Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by))
+    Ok(moved_from(old, list(dir)?))
+}
+
+/// The one of `listed` that note `old` became under another name, as [`find_moved`] matches
+/// it: for a listing of a folder on another machine too. `None` for a note nothing had
+/// recorded.
+pub fn moved_from(old: &Note, listed: Vec<Note>) -> Option<Note> {
+    old.started_by.as_ref()?;
+    listed.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by)
 }
 
 /// Delete note `file` of `dir`: its file and its index entry, under the folder's lock. A

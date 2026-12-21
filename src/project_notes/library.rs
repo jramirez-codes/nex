@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use crate::jobs::{Job, Jobs};
 use crate::project_notes::Note;
-use crate::project_notes::pane::Doomed;
-use crate::project_notes::store::{self, Folder, Host};
+use crate::project_notes::pane::{self, Doomed};
+use crate::project_notes::store::{self, Folder, Host, Identity};
 
 /// How long after a folder's listing finished it is listed again.
 const RELIST_AFTER: Duration = Duration::from_secs(3);
@@ -29,6 +29,9 @@ const REMOTE_RELIST_AFTER: Duration = Duration::from_secs(10);
 
 /// How long a host whose nex-host is too old for notes is left alone before it is asked again.
 const OLD_HOST_RECHECK: Duration = Duration::from_secs(60);
+
+/// How long a delete waits for closed panes' last writes into its folder.
+const CLOSES_WAIT: Duration = Duration::from_secs(60);
 
 /// What one listing job brings back: each folder it listed and what it found.
 type Listing = Vec<(Folder, io::Result<Vec<Note>>)>;
@@ -71,9 +74,6 @@ pub struct Library {
     /// The hosts whose nex-host is too old for notes, and when that was found out: their
     /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`] has passed.
     old_hosts: HashMap<Host, Instant>,
-    /// Notes a folder listed once and no longer does, by their old name: a delete asked
-    /// for under that name (a row or an alert from before) finds a renamed one by it.
-    vanished: HashMap<(Folder, String), Note>,
     /// The deletes under way, each with the folder and file it deletes.
     deleting: Jobs<(String, io::Result<()>), Deleting>,
 }
@@ -108,11 +108,6 @@ impl Library {
     pub fn set(&mut self, dir: Folder, mut notes: Vec<Note>) {
         notes.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| a.file.cmp(&b.file)));
         if self.by_dir.get(&dir) != Some(&notes) {
-            for old in self.by_dir.get(&dir).into_iter().flatten() {
-                if !notes.iter().any(|n| n.file == old.file) {
-                    self.vanished.insert((dir.clone(), old.file.clone()), old.clone());
-                }
-            }
             self.by_dir.insert(dir, notes);
             self.generation += 1;
         }
@@ -137,19 +132,23 @@ impl Library {
         self.set(dir.clone(), notes);
     }
 
-    /// Delete note `file` of `dir` (its file and index entry, [`store::delete`]) in the
-    /// background, and take it out of the list now. `saves`, the saves its panes had
-    /// running, are waited for first, and the name they left the note under is what is
+    /// Delete the note `identity` of `dir`, last seen as `file` (its file and index entry,
+    /// [`store::delete`]), in the background, and take it out of the list now. Another note
+    /// that has taken the name is left alone. Closed panes' writes into `dir` and
+    /// `saves`, the saves its panes had running, are waited for first, and the name they left the note under is what is
     /// deleted. `copies` of unsaved text are removed once it's gone. What happens to it is
     /// told by [`poll_deleted`](Self::poll_deleted).
-    pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String, mut saves: Vec<Doomed>, copies: Vec<PathBuf>) {
-        // What the note was, to find it by if it has another name by now.
-        let listed = self.notes(&dir).and_then(|notes| notes.iter().find(|n| n.file == file));
-        let known = listed.or_else(|| self.vanished.get(&(dir.clone(), file.clone()))).cloned();
-        self.remove(&dir, &file);
+    pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String, identity: Identity, mut saves: Vec<Doomed>, copies: Vec<PathBuf>) {
+        // Its row goes now, under whatever name it is listed; another note's stays.
+        let listed = self.notes(&dir).unwrap_or_default();
+        let by_name = listed.iter().find(|n| n.file == file && identity.is(n));
+        let renamed = || listed.iter().find(|n| identity.started_by.is_some() && identity.is(n));
+        if let Some(gone) = by_name.or_else(renamed).map(|n| n.file.clone()) {
+            self.remove(&dir, &gone);
+        }
         let (folder, mut name, made) = (dir.clone(), file.clone(), copies.clone());
         self.deleting.push("nex-note-delete", ctx.clone(), (dir, file, copies), move || {
-            let result = delete_after(&folder, &mut name, &mut saves, known);
+            let result = delete_after(&folder, &mut name, identity, &mut saves);
             if result.is_ok() {
                 made.iter().for_each(|path| _ = std::fs::remove_file(path));
             }
@@ -327,30 +326,47 @@ impl Library {
     }
 }
 
-/// Wait for `saves`, then delete note `file` of `dir`, `file` becoming the name a save left
-/// it under. A save still running stops the delete; after a failed one, a file that isn't
-/// there is that save's error, as it may have renamed the note.
-fn delete_after(dir: &Folder, file: &mut String, saves: &mut [Doomed], known: Option<Note>) -> io::Result<()> {
+/// Wait for closed panes' writes into `dir` and for `saves`, then delete the note
+/// `identity`: at `file` when the note there is that one, else where the listing has it
+/// now (`file` becomes that name). A write still running stops the delete; after a failed
+/// save, a note that isn't found is that save's error, as it may have renamed it.
+fn delete_after(dir: &Folder, file: &mut String, mut identity: Identity, saves: &mut [Doomed]) -> io::Result<()> {
+    // A closed pane's last write still running would make the note again.
+    if !pane::wait_closes(dir, CLOSES_WAIT) {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "the note is still being saved"));
+    }
     let mut failed = None;
     for save in saves {
         match save.settle()? {
-            Ok(Some(name)) => *file = name,
+            // The name it left the note under; and if it had to make the note again, that
+            // one is it now.
+            Ok(Some(note)) => {
+                identity = Identity::of(&note);
+                *file = note.file;
+            }
             Ok(None) => {}
             Err(e) => failed = Some(e),
         }
     }
-    let gone = match store::delete(dir, file) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => e,
-        result => return result,
-    };
-    // Someone else's retitle renamed it: delete it where it is now.
-    if let Some(old) = known
-        && let Some((note, _)) = store::find_moved(dir, &old)?
-    {
-        *file = note.file;
-        return store::delete(dir, file);
+    // Only the note that was asked for: the file may be another's by now.
+    let listed = store::list(dir)?;
+    if !listed.iter().any(|n| n.file == *file && identity.is(n)) {
+        let old = Note {
+            file: file.clone(),
+            title: String::new(),
+            started_at: identity.started_at,
+            started_by: identity.started_by,
+            edited_by: None,
+            edited_at: 0,
+            checked: 0,
+            boxes: 0,
+        };
+        match nex_host::notes::moved_from(&old, listed) {
+            Some(note) => *file = note.file,
+            None => return Err(failed.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such note"))),
+        }
     }
-    Err(failed.unwrap_or(gone))
+    store::delete(dir, file)
 }
 
 /// List the local folders `due`, one by one.

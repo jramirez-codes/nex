@@ -80,6 +80,27 @@ pub enum Place {
     Host(Host),
 }
 
+/// Which note a note is, whatever its file is called now: when it was started, and by whom.
+/// A file name alone doesn't say: a retitle renames a note, and the next one made or
+/// retitled can take the old name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub started_at: u64,
+    /// `None` for a note nothing had recorded: then `started_at` is its file's time, which
+    /// another such note can share.
+    pub started_by: Option<Author>,
+}
+
+impl Identity {
+    pub fn of(note: &Note) -> Identity {
+        Identity { started_at: note.started_at, started_by: note.started_by.clone() }
+    }
+
+    pub fn is(&self, note: &Note) -> bool {
+        note.started_at == self.started_at && note.started_by == self.started_by
+    }
+}
+
 /// A folder whose notes nex shows: where it is, and its path there. What the library keys
 /// folders by, what a note pane edits in, and what the Agents pane's notes rows name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -229,7 +250,7 @@ pub fn delete(folder: &Folder, file: &str) -> io::Result<()> {
 pub fn find_moved(folder: &Folder, old: &Note) -> io::Result<Option<(Note, String)>> {
     let Some(note) = (match &folder.place {
         Place::Local => notes::find_moved(&folder.dir, old)?,
-        Place::Host(_) => list(folder)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by),
+        Place::Host(_) => notes::moved_from(old, list(folder)?),
     }) else {
         return Ok(None);
     };
@@ -468,6 +489,32 @@ mod tests {
         assert!(list(&folder).unwrap().is_empty());
         assert_eq!(delete(&folder, &made.file).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two notes nothing recorded, with equal file times: a host's listing must not take one
+    /// for the other renamed. Changes `PATH` (a process of its own under nextest).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_unrecorded_note_is_never_followed_on_a_host() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("nex-store-moved-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let answer = root.join("answer");
+        std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat > /dev/null\ncat \"$FAKE_ANSWER\"\n").unwrap();
+        std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: the process's own test, before any thread of it reads the environment.
+        unsafe {
+            std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+            std::env::set_var("FAKE_ANSWER", &answer);
+        }
+        let folders = vec![NoteFolder { dir: "/home/user/project".into(), notes: vec![note("b.md")], error: None }];
+        let listing = Response { ok: true, folders: Some(folders), text: Some("# b\n".into()), ..Response::default() };
+        std::fs::write(&answer, format!("{}\n", serde_json::to_string(&listing).unwrap())).unwrap();
+        let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
+        assert!(find_moved(&folder, &note("a.md")).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A delete over a stand-in `ssh` that records the request it is sent and answers with

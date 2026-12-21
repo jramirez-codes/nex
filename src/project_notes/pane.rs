@@ -43,7 +43,7 @@ use crate::jobs::Job;
 use crate::pane::PaneId;
 use crate::project_notes::Note;
 use crate::project_notes::editor::{Editor, EditorArgs};
-use crate::project_notes::store::{self, Folder};
+use crate::project_notes::store::{self, Folder, Identity};
 use crate::ui::icons;
 use crate::ui::theme::Theme;
 
@@ -76,7 +76,7 @@ const BACK_WIDTH: f32 = 44.0;
 /// What closes that couldn't write their text said, for the app to show.
 static CLOSE_REPORTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The threads that finish closing panes (`nex-note-close`), for the app to wait for on quit.
-static CLOSES: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+static CLOSES: Mutex<Vec<(Folder, JoinHandle<()>)>> = Mutex::new(Vec::new());
 
 /// What closing panes said since the last call: each a line for a toast.
 pub fn take_close_reports() -> Vec<String> {
@@ -90,11 +90,11 @@ pub fn finish_closes(limit: Duration) {
     loop {
         let (done, left) = {
             let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
-            let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *closes).into_iter().partition(JoinHandle::is_finished);
+            let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *closes).into_iter().partition(|(_, h)| h.is_finished());
             *closes = rest;
             (done, closes.len())
         };
-        for handle in done {
+        for (_, handle) in done {
             let _ = handle.join();
         }
         if left == 0 || Instant::now() >= end {
@@ -104,12 +104,26 @@ pub fn finish_closes(limit: Duration) {
     }
 }
 
+/// Wait until no closed pane is still writing into `folder`, or `limit` has passed (`false`):
+/// for a delete there, which such a write would undo by making the note again. Off the UI
+/// thread.
+pub fn wait_closes(folder: &Folder, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        let writing = CLOSES.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(f, h)| f == folder && !h.is_finished());
+        if !writing || Instant::now() >= end {
+            return !writing;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Run `work` on a `nex-note-close` thread that [`finish_closes`] waits for.
-fn spawn_close(work: impl FnOnce() + Send + 'static) {
+fn spawn_close(folder: Folder, work: impl FnOnce() + Send + 'static) {
     let Ok(handle) = std::thread::Builder::new().name("nex-note-close".into()).spawn(work) else { return };
     let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
-    closes.retain(|h| !h.is_finished());
-    closes.push(handle);
+    closes.retain(|(_, h)| !h.is_finished());
+    closes.push((folder, handle));
 }
 
 /// What a note pane's paint needs besides where.
@@ -370,6 +384,17 @@ impl NotePane {
         self.creating = false;
         // An unloaded pane's close writes only what was typed early, which is cleared.
         self.loaded = false;
+    }
+
+    /// Whether this pane's note is note `identity`, asked for as `file`: by its metadata,
+    /// under any name; by the name too when nothing recorded it (then two notes can look
+    /// alike) or no metadata is in yet.
+    pub fn is_note(&self, identity: &Identity, file: &str) -> bool {
+        let named = self.file == file || self.former.iter().any(|f| f == file);
+        match &self.note {
+            Some(note) => identity.is(note) && (named || identity.started_by.is_some()),
+            None => self.file == file,
+        }
     }
 
     /// The note is about to be deleted: keep what isn't in its file yet in a copy on this
@@ -930,7 +955,7 @@ impl Drop for NotePane {
         if !self.loaded {
             if let Some(mut close) = self.early_close() {
                 close.copy_first(copies_dir().as_deref());
-                spawn_close(move || close.write(None));
+                spawn_close(self.folder.clone(), move || close.write(None));
             }
             return;
         }
@@ -959,7 +984,7 @@ impl Drop for NotePane {
         // The save is slow (a locked folder, a slow disk): the last write waits for it on a
         // thread of its own rather than racing it with the file and base it began with.
         let mut save = std::mem::take(&mut self.save);
-        spawn_close(move || {
+        spawn_close(self.folder.clone(), move || {
             // (Nothing to wait for when no save runs.)
             let done = save.wait(CLOSE_WAIT_MORE);
             close.write(done);
@@ -974,16 +999,16 @@ pub struct Doomed {
 
 impl Doomed {
     /// Wait for that save, off the UI thread, as long as a closed pane's last write does:
-    /// the name it left the note under (`None`: no save ran, or it wrote nothing).
+    /// the note as it left it, under its name now (`None`: no save ran, or it wrote nothing).
     /// The outer error: it is still running, so nothing may be deleted yet (it could make
     /// the note again). The inner one: it failed.
-    pub fn settle(&mut self) -> io::Result<io::Result<Option<String>>> {
+    pub fn settle(&mut self) -> io::Result<io::Result<Option<Note>>> {
         if !self.save.running() {
             return Ok(Ok(None));
         }
         let done = self.save.wait(CLOSE_WAIT_MORE).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the note is still being saved"))?;
         Ok(done.map(|done| match done {
-            Done::Written(note, _) | Done::Recreated(note, _) | Done::Moved { note, .. } => Some(note.file),
+            Done::Written(note, _) | Done::Recreated(note, _) | Done::Moved { note, .. } => Some(note),
             Done::Changed { .. } => None,
         }))
     }
@@ -1655,12 +1680,12 @@ mod tests {
 
     #[test]
     fn finish_closes_waits_for_the_threads_but_not_forever() {
-        spawn_close(|| std::thread::sleep(Duration::from_millis(100)));
+        spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(100)));
         let start = Instant::now();
         finish_closes(Duration::from_secs(2));
         assert!(start.elapsed() >= Duration::from_millis(90) && start.elapsed() < Duration::from_secs(2));
         assert!(CLOSES.lock().unwrap().is_empty());
-        spawn_close(|| std::thread::sleep(Duration::from_secs(5)));
+        spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_secs(5)));
         let start = Instant::now();
         finish_closes(Duration::from_millis(100));
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -1797,6 +1822,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A pane closed just before the delete is still writing: the delete waits for it. Done
+    /// first, that write would find the file gone and make the note again.
+    #[test]
+    fn a_delete_waits_for_a_closed_panes_last_write() {
+        let (ctx, dir, pane) = open_plan("delete-closing");
+        let folder = Folder::local(dir.clone());
+        let file = pane.file.clone();
+        let close = Close {
+            dir: folder.clone(),
+            file: file.clone(),
+            saved_text: pane.saved_text.clone(),
+            saving_text: String::new(),
+            text: "# Plan\ntyped before closing\n".into(),
+            conflict: false,
+            copy: None,
+            make_key: store::make_key(),
+        };
+        drop(pane);
+        spawn_close(folder.clone(), move || {
+            std::thread::sleep(Duration::from_millis(300));
+            close.write(None);
+        });
+        let which = Identity::of(&notes::list(&dir).expect("listed")[0]);
+        let mut library = crate::project_notes::library::Library::new();
+        library.delete(&ctx, folder, file, which, Vec::new(), Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(done) = library.poll_deleted().pop() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "never deleted");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(md_files(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The save is running and hasn't written when the delete comes: the delete waits for
     /// it. Done first, the save would find the file gone and make the note again.
     #[test]
@@ -1810,7 +1874,8 @@ mod tests {
         });
         let file = pane.file.clone();
         let mut library = crate::project_notes::library::Library::new();
-        library.delete(&ctx, folder, file, vec![pane.doom()], Vec::new());
+        let which = Identity::of(&notes::list(&dir).expect("listed")[0]);
+        library.delete(&ctx, folder, file, which, vec![pane.doom()], Vec::new());
         drop(pane);
         let deadline = Instant::now() + Duration::from_secs(10);
         let done = loop {
