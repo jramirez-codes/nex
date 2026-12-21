@@ -210,49 +210,47 @@ fn a_lone_agent_with_notes_isnt_a_team() {
 }
 
 #[test]
-fn an_open_card_has_a_linked_notes_row_linked_notes_and_a_last_new_note() {
+fn an_open_card_has_its_notes_row_at_its_level_then_linked_notes_and_a_last_new_note() {
     let rows = rows_with(vec![at(1, DIR)], &library());
     let open = open_all(&rows);
     let l = layout(&rows, 800.0, &open);
     assert_eq!(l.rows.len(), 6);
     let placed = |i: usize| &l.rows[i];
     let m = l.metrics;
-    assert_eq!((rows.rows[1].level, rows.rows[1].linked), (1, true));
-    assert!(rows.rows[2..].iter().all(|r| r.level == 2 && r.linked));
+    assert_eq!((rows.rows[1].level, rows.rows[1].linked), (0, false));
+    assert!(rows.rows[2..].iter().all(|r| r.level == 1 && r.linked));
     assert!(rows.rows[5].last && !rows.rows[4].last);
-    // The Notes row's tile sits one step in, a note's two.
-    assert_eq!(placed(1).avatar.left() - placed(0).rect.left(), m.pad + m.step);
-    assert_eq!(placed(2).avatar.left() - placed(0).rect.left(), m.pad + 2.0 * m.step);
+    // The Notes row's tile sits at the card's level, as a nested run's; a note's one step in.
+    assert_eq!(placed(1).avatar.left() - placed(0).rect.left(), m.pad);
+    assert_eq!(placed(2).avatar.left() - placed(0).rect.left(), m.pad + m.step);
     assert_eq!(placed(1).avatar.size(), Vec2::splat(m.sub_avatar));
     // Heights: every notes row is two lines, as a member's.
     let two = 2.0 * m.sub_pad + 2.0 * m.pitch;
     for i in 1..6 {
         assert_eq!(placed(i).rect.height(), two);
     }
-    // Connectors: an elbow for the Notes row off the card's tile, one for each note and
-    // `+ New note` off the Notes row's, the last of each column ending there.
+    // Connectors: as under a nested run, the Notes row has none, and each note and
+    // `+ New note` has an elbow off the Notes row's tile, the last ending there.
     let arms: Vec<(Rect, bool)> = l.slots.iter().copied().filter(|(r, _)| r.width() > 0.0).collect();
-    assert_eq!(arms.len(), 5);
-    assert_eq!(arms.iter().filter(|a| a.1).count(), 1, "└ for + New note, ├ for the Notes row and each note");
+    assert_eq!(arms.len(), 4);
+    assert_eq!(arms.iter().filter(|a| a.1).count(), 1, "└ for + New note, ├ for each note");
     let at_row = |i: usize, r: &Rect| r.center().y >= placed(i).rect.top() && r.center().y < placed(i).rect.bottom();
-    assert!(arms.iter().all(|(r, _)| !at_row(0, r)));
-    assert!(arms.iter().any(|(r, _)| at_row(1, r)), "the Notes row has its elbow");
-    // The notes' line comes down from under the Notes row's icon, the Notes row's from the card's.
+    assert!(arms.iter().all(|(r, _)| !at_row(0, r) && !at_row(1, r)));
+    // The notes' line comes down from under the Notes row's icon.
     let icon_x = placed(1).avatar.center().x;
-    assert!(l.slots.iter().all(|(r, _)| r.left() >= placed(0).avatar.center().x - 0.01));
+    assert!(l.slots.iter().all(|(r, _)| r.left() >= icon_x - 0.01));
     assert!(l.slots.iter().any(|(r, _)| r.width() == 0.0 && (r.left() - icon_x).abs() < 0.01 && r.top() >= placed(1).avatar.bottom()));
 }
 
 #[test]
-fn a_folded_group_places_the_top_row_and_the_notes_row_and_only_the_notes_rows_elbow() {
+fn a_folded_group_places_the_top_row_and_the_notes_row_and_no_connectors() {
     let rows = rows_with(vec![at(1, DIR)], &library());
     let open = HashSet::from([key(1)]);
     let l = layout(&rows, 800.0, &open);
     assert_eq!(l.rows.len(), 2);
     assert_eq!(rows.rows[l.rows[1].row].kind, RowKind::NotesGroup);
-    let elbows: Vec<_> = l.slots.iter().filter(|(r, _)| r.width() > 0.0).collect();
-    assert_eq!(elbows.len(), 1);
-    assert!(elbows[0].0.center().y >= l.rows[1].rect.top() && elbows[0].0.center().y < l.rows[1].rect.bottom());
+    // The Notes row sits at its agent's level with no connector, as a nested run does.
+    assert!(l.slots.is_empty(), "{:?}", l.slots);
 }
 
 #[test]
@@ -354,31 +352,38 @@ fn notes_rows_sit_as_a_nested_pipeline_does() {
         let run = placed(|r| r.key() == key(2))[0];
         let group = placed(|r| r.kind == RowKind::NotesGroup)[0];
         let stage = placed(|r| r.key() == key(5))[0];
-        // The nested run's tile is at the card's own level (0), its stage's one step in: the
-        // Notes row's is at the stage's, so a step in from the run's.
-        assert_eq!(run.level, 0);
-        assert_eq!(group.avatar.left() - run.avatar.left(), m.step, "{width}");
+        // The Notes row sits where the nested run does: its tile and text start at the run's.
         assert_eq!(
             (group.level, group.avatar.left(), group.avatar.size(), group.text_x),
-            (stage.level, stage.avatar.left(), stage.avatar.size(), stage.text_x),
+            (run.level, run.avatar.left(), run.avatar.size(), run.text_x),
             "{width}"
         );
-        assert_eq!((group.rect.height(), stage.rect.height()), (stage.rect.height(), stage.rect.height()), "{width}");
+        let task = |p: &Placed| rows.rows[p.row].task.is_some();
+        if !m.narrow || !task(run) {
+            assert_eq!(group.rect.height(), run.rect.height(), "{width}");
+        }
         let elbow = |p: &Placed| {
             l.slots.iter().filter(|(r, _)| r.width() > 0.0 && r.center().y >= p.rect.top() && r.center().y < p.rect.bottom()).map(|(r, _)| *r).next()
         };
-        let (e_stage, e_group) = (elbow(stage).expect("stage elbow"), elbow(group).expect("notes elbow"));
-        // Both elbows run to their tile; each starts at its parent's tile column: the stage's
-        // at the run's, the Notes row's at the card's.
-        let top = &l.rows[0];
-        assert_eq!(e_group.right(), e_stage.right(), "{width}");
-        assert_eq!((e_group.left(), e_stage.left()), (top.avatar.center().x, run.avatar.center().x), "{width}");
-        assert_eq!(e_group.height(), e_stage.height());
-        assert_eq!(e_group.top() - group.rect.top(), e_stage.top() - stage.rect.top());
-        // A note and `+ New note` sit a step further in, as a stage's own sub-agents would.
+        // Like the run, which sits at its agent's level with no connector, the Notes row has
+        // no elbow: only what's under it hangs off it.
+        assert_eq!((elbow(run), elbow(group)), (None, None), "{width}");
+        // A note and `+ New note` sit a step further in, as the run's stages do under it, with
+        // the stage's tile, text and elbow.
+        assert_eq!(stage.avatar.left() - run.avatar.left(), m.step, "{width}");
+        let e_stage = elbow(stage).expect("stage elbow");
         for p in placed(|r| matches!(r.kind, RowKind::Note | RowKind::NewNote)) {
             assert_eq!(p.avatar.left() - group.avatar.left(), m.step, "{width}");
-            assert_eq!((p.avatar.size(), p.rect.height()), (stage.avatar.size(), stage.rect.height()), "{width}");
+            assert_eq!(
+                (p.level, p.avatar.size(), p.text_x - p.avatar.left()),
+                (stage.level, stage.avatar.size(), stage.text_x - stage.avatar.left()),
+                "{width}"
+            );
+            let e = elbow(p).expect("note elbow");
+            assert_eq!((e.left() - group.avatar.left(), e.width()), (e_stage.left() - run.avatar.left(), e_stage.width()), "{width}");
+            if !m.narrow || !task(stage) {
+                assert_eq!(p.rect.height(), stage.rect.height(), "{width}");
+            }
         }
     }
 }

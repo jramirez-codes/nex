@@ -365,7 +365,7 @@ impl Rows {
             team,
             parent: Some(parent),
             level,
-            linked: true,
+            linked: level > 0,
             last,
             badge: Badge::Idle,
             name,
@@ -386,7 +386,7 @@ impl Rows {
         };
         let group = self.rows.len();
         let meta = vec![Meta::Text(words), Meta::Text(shown)];
-        self.rows.push(row(top, 1, false, "Notes".into(), meta, NoteItem::Group { count }, key("group")));
+        self.rows.push(row(top, 0, false, "Notes".into(), meta, NoteItem::Group { count }, key("group")));
         for n in list {
             let who = n.started_by.as_ref().map_or("Someone", |a| a.label()).to_string();
             let mut meta = vec![Meta::Text(who)];
@@ -394,9 +394,9 @@ impl Rows {
                 meta.push(Meta::Text(format!("{}/{} done", n.checked, n.boxes)));
             }
             let item = NoteItem::Note { file: n.file.clone(), edited_at: n.edited_at };
-            self.rows.push(row(group, 2, false, n.title.clone(), meta, item, key(&n.file)));
+            self.rows.push(row(group, 1, false, n.title.clone(), meta, item, key(&n.file)));
         }
-        self.rows.push(row(group, 2, true, "New note".into(), Vec::new(), NoteItem::New, key("+new")));
+        self.rows.push(row(group, 1, true, "New note".into(), Vec::new(), NoteItem::New, key("+new")));
     }
 
     /// The folder a right-click on row `i` offers to make a note in: an agent card's top row

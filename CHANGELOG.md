@@ -11,11 +11,14 @@ All notable changes to nex are documented here. The format follows
 - Project notes: markdown notes for the folder an agent works in, kept as plain `.md` files
   in `<folder>/.nex/notes/` (who started and last edited each one is kept beside them, in
   `index.json`, so the files stay clean markdown). A local agent's card in the Agents pane
-  shows its folder's notes as a foldable **Notes** group after its other rows, on the same
-  connector lines as a pipeline's stages: each note with who started it, its ticked
-  checkboxes and when it was last edited, and a last **New note** row. Every agent card that
-  works in a folder has the group, so a folder's first note starts there too (its Notes row
-  says "No notes"), and a card's right-click menu has **New note**. Pipelines never get one.
+  shows its folder's notes as a foldable **Notes** group after its other rows, placed as a
+  pipeline the agent ran is (the Notes row where the run's row sits, the notes on connector
+  lines as its stages): each note with who started it, its ticked checkboxes and when it was
+  last edited, and a last **New note** row. The group is part of the card's accordion: it
+  shows only while the card is open, and every agent card that works in a folder has the
+  expand chevron (a card that has it only for its notes starts closed). So a folder's first
+  note starts there too (its Notes row says "No notes"), and a card's right-click menu has
+  **New note**, which opens the card to show it. Pipelines never get one.
 - Notes for agents on other machines: nex-host (protocol 5) serves a folder's notes to nex, so
   the cards of agents on an ssh host, on the desktop and on Android, show and edit that
   folder's notes, read and saved through the host in the background. A note pane that loses
