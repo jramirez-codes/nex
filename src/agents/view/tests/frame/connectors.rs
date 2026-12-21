@@ -66,12 +66,21 @@ fn half_way(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &
     shapes
 }
 
+/// A line to check: its parent and children, each with its place in the open team's
+/// layout, and that layout's connector slots.
+struct Line<'a> {
+    parent: (u64, &'a Placed),
+    children: &'a [(u64, Placed)],
+    slots: &'a [(Rect, bool)],
+}
+
 /// Checks the line from `parent` down to `children` (laid out at `at`, in order) as drawn
 /// at `time`: every elbow at its column sits on the current centre of one of the children;
 /// the line reaches the last child's centre, if that is clear of the parent's avatar, and no
 /// further (else nothing of it is drawn below the avatar); its pieces meet with no gap and
 /// none drawn twice.
-fn check_line(pane: &AgentsPane, time: f64, ink: &Ink, parent: (u64, &Placed), children: &[(u64, Placed)], off: Vec2, what: &str) {
+fn check_line(pane: &AgentsPane, time: f64, ink: &Ink, line: Line, off: Vec2, what: &str) {
+    let Line { parent, children, slots } = line;
     let x = parent.1.avatar.center().x + off.x;
     let stems: Vec<Rect> = {
         let mut s: Vec<Rect> = ink.stems.iter().filter(|r| (r.center().x - x).abs() < 1.5).copied().collect();
@@ -83,7 +92,13 @@ fn check_line(pane: &AgentsPane, time: f64, ink: &Ink, parent: (u64, &Placed), c
     for a in &arms {
         assert!(centres.iter().any(|c| (a.bottom() - c).abs() < 1.0), "{what}: an elbow at {a:?} on no child's centre {centres:?}");
     }
-    let start = parent.1.avatar.bottom() + off.y + (drawn_y(pane, time, parent.0) - parent.1.rect.top());
+    // Where the line leaves the parent as laid out (under its avatar), moved with it.
+    let laid_start = slots
+        .iter()
+        .filter(|(r, _)| (r.left() - parent.1.avatar.center().x).abs() < 0.01 && r.top() >= parent.1.rect.top() && r.top() < parent.1.rect.bottom())
+        .map(|(r, _)| r.top())
+        .fold(parent.1.avatar.bottom(), f32::max);
+    let start = laid_start + off.y + (drawn_y(pane, time, parent.0) - parent.1.rect.top());
     let last = *centres.last().expect("children");
     if last > start + 1.0 {
         assert!(arms.iter().any(|a| (a.bottom() - last).abs() < 1.0), "{what}: the last child's elbow at {last}: {arms:?}");
@@ -125,12 +140,13 @@ fn opening_half_way_each_elbow_is_on_its_row_and_the_line_reaches_the_last_child
     pane.toggle_team(key(1));
     let shapes = half_way(&ctx, &mut pane, &list, &mut time);
     let (top, members) = open_rows(&pane);
+    let slots = laid(&pane).layout.slots.clone();
     let off = offset(&pane, 1);
     let m = drawn_y(&pane, time, 4);
     assert!(m > top.rect.top() && m < members[2].1.rect.top(), "half way out: {m}");
     let ink = ink(&shapes);
     assert!(!ink.arms.is_empty(), "elbows show half way: {ink:?}");
-    check_line(&pane, time, &ink, (1, &top), &members, off, "opening");
+    check_line(&pane, time, &ink, Line { parent: (1, &top), children: &members, slots: &slots }, off, "opening");
     check_under_top(&pane, time, &ink, 1, off, "opening");
 }
 
@@ -142,6 +158,7 @@ fn closing_half_way_the_line_shortens_with_the_rows() {
     pane.toggle_team(key(1));
     settle(&ctx, &mut pane, &list, &mut time);
     let (top, members) = open_rows(&pane);
+    let slots = laid(&pane).layout.slots.clone();
     let off = offset(&pane, 1);
     let at_rest = ink(&frame_wide(&ctx, &mut pane, &list, &mut time, 800.0));
     let rest_bottom = at_rest.stems.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
@@ -149,7 +166,7 @@ fn closing_half_way_the_line_shortens_with_the_rows() {
     let shapes = half_way(&ctx, &mut pane, &list, &mut time);
     let ink = ink(&shapes);
     // The closing rows are drawn from the layout that last had them.
-    check_line(&pane, time, &ink, (1, &top), &members, off, "closing");
+    check_line(&pane, time, &ink, Line { parent: (1, &top), children: &members, slots: &slots }, off, "closing");
     check_under_top(&pane, time, &ink, 1, off, "closing");
     let bottom = ink.stems.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
     assert!(bottom < rest_bottom - 10.0, "the line shortens: {bottom} vs {rest_bottom} at rest");
@@ -163,6 +180,7 @@ fn a_team_opened_again_before_it_has_closed_keeps_its_line_joined() {
     pane.toggle_team(key(1));
     settle(&ctx, &mut pane, &list, &mut time);
     let (top, members) = open_rows(&pane);
+    let slots = laid(&pane).layout.slots.clone();
     let off = offset(&pane, 1);
     pane.toggle_team(key(1));
     for _ in 0..3 {
@@ -172,12 +190,12 @@ fn a_team_opened_again_before_it_has_closed_keeps_its_line_joined() {
     for _ in 0..3 {
         let shapes = frame_wide(&ctx, &mut pane, &list, &mut time, 800.0);
         let ink = ink(&shapes);
-        check_line(&pane, time, &ink, (1, &top), &members, off, "opened again");
+        check_line(&pane, time, &ink, Line { parent: (1, &top), children: &members, slots: &slots }, off, "opened again");
         check_under_top(&pane, time, &ink, 1, off, "opened again");
     }
     settle(&ctx, &mut pane, &list, &mut time);
     let ink = ink(&frame_wide(&ctx, &mut pane, &list, &mut time, 800.0));
-    check_line(&pane, time, &ink, (1, &top), &members, off, "settled");
+    check_line(&pane, time, &ink, Line { parent: (1, &top), children: &members, slots: &slots }, off, "settled");
 }
 
 /// The connectors as shipped, at rest: each slot of the layout drawn by `icons`' own
@@ -267,6 +285,7 @@ fn nested_levels_move_with_their_rows_opening_and_closing() {
     let (agent_row, run_row) = (placed(&pane, 1), placed(&pane, 2));
     let helper_row = vec![(4, placed(&pane, 4))];
     let stages = vec![(3, placed(&pane, 3)), (5, placed(&pane, 5))];
+    let slots = laid(&pane).layout.slots.clone();
     let rest = ink(&frame_wide(&ctx, &mut pane, &list, &mut time, 800.0));
     at_rest(&pane, &ctx, &rest, 1);
     for (what, toggles) in [("closing", 1), ("opening", 1)] {
@@ -275,8 +294,15 @@ fn nested_levels_move_with_their_rows_opening_and_closing() {
         }
         let shapes = half_way(&ctx, &mut pane, &list, &mut time);
         let ink = ink(&shapes);
-        check_line(&pane, time, &ink, (1, &agent_row), &helper_row, off, &format!("{what}: the agent's line"));
-        check_line(&pane, time, &ink, (2, &run_row), &stages, off, &format!("{what}: the run's line"));
+        check_line(
+            &pane,
+            time,
+            &ink,
+            Line { parent: (1, &agent_row), children: &helper_row, slots: &slots },
+            off,
+            &format!("{what}: the agent's line"),
+        );
+        check_line(&pane, time, &ink, Line { parent: (2, &run_row), children: &stages, slots: &slots }, off, &format!("{what}: the run's line"));
         check_under_top(&pane, time, &ink, 1, off, what);
         settle(&ctx, &mut pane, &list, &mut time);
     }
