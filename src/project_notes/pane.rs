@@ -6,10 +6,16 @@
 //! a new one, saving 600 ms after the last change, and looking again every 2 s for a change
 //! made outside nex (an agent writing to the note). The one disk write on the frame loop is
 //! the save when a pane with unsaved changes is closed (which first waits for a save already
-//! running, so the text lands under that save's file name).
+//! running, so the text lands under that save's file name); that is for a note on this machine
+//! only.
 //!
 //! The note's folder is a [`Folder`]: on this machine, or on an ssh host, where every read and
-//! write goes through that host's nex-host (`store`).
+//! write goes through that host's nex-host (`store`). Nothing for a remote note runs on the
+//! frame, not even its last write when the pane is closed (that goes to a thread of its own). A
+//! lost connection keeps the text and the byline says so; saves are tried again every few
+//! seconds. A first read that fails for any reason but the file being gone (the host can't be
+//! reached) leaves the pane waiting, showing why, and is tried again; what is typed meanwhile is
+//! played in once the text is.
 //!
 //! A save never overwrites what someone else wrote since the pane last read the file: it
 //! writes only over the text it read (`store::save_over`), else the pane offers the two
@@ -131,8 +137,11 @@ pub struct NotePane {
     /// The file's text as someone else changed it, while ours is unsaved: nothing is saved
     /// until one of the two is chosen.
     conflict: Option<String>,
-    /// Why the last save failed, shown in the byline until one works.
+    /// Why the last save failed, or the first read (the pane is not loaded then), shown in
+    /// the byline until one works.
     error: Option<String>,
+    /// When the first read that failed is tried again.
+    load_retry_at: Option<Instant>,
     /// When a save made a new note because its file was gone.
     recreated_at: Option<Instant>,
     /// The pane this one was opened from.
@@ -161,6 +170,7 @@ impl NotePane {
             writes: 0,
             conflict: None,
             error: None,
+            load_retry_at: None,
             recreated_at: None,
             origin: None,
             load: Job::new(),
@@ -172,20 +182,31 @@ impl NotePane {
 
     /// Open note `file` of folder `folder`: its text is read in the background.
     pub fn open(ctx: &egui::Context, folder: Folder, file: String) -> NotePane {
-        let mut pane = NotePane::blank(ctx, folder.clone(), file.clone());
-        pane.load.start("nex-note-open", ctx.clone(), move || store::read(&folder, &file));
+        let mut pane = NotePane::blank(ctx, folder, file);
+        pane.start_load();
         pane
+    }
+
+    /// Start the first read, or the making of the new note: also how a failed one is tried again.
+    fn start_load(&mut self) {
+        self.load_retry_at = None;
+        let (folder, file) = (self.folder.clone(), self.file.clone());
+        if self.creating {
+            self.load.start("nex-note-new", self.ctx.clone(), move || {
+                let (note, text) = store::create(&folder, UNTITLED, "")?;
+                Ok((text, Some(note)))
+            });
+        } else {
+            self.load.start("nex-note-open", self.ctx.clone(), move || store::read(&folder, &file));
+        }
     }
 
     /// Make a note `Untitled` in folder `folder` and open it: its file is made in the
     /// background, and the caret goes to its title once it's there.
     pub fn create(ctx: &egui::Context, folder: Folder) -> NotePane {
-        let mut pane = NotePane::blank(ctx, folder.clone(), String::new());
+        let mut pane = NotePane::blank(ctx, folder, String::new());
         pane.creating = true;
-        pane.load.start("nex-note-new", ctx.clone(), move || {
-            let (note, text) = store::create(&folder, UNTITLED, "")?;
-            Ok((text, Some(note)))
-        });
+        pane.start_load();
         pane
     }
 
@@ -246,6 +267,18 @@ impl NotePane {
         let mut put = None;
         if let Some(result) = self.load.poll() {
             put = self.loaded_from(result);
+        }
+        // A first read that couldn't be done is tried again.
+        if !self.loaded
+            && !self.load.running()
+            && let Some(at) = self.load_retry_at
+        {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.start_load();
+            } else {
+                ctx.request_repaint_after(left);
+            }
         }
         if let Some(result) = self.save.poll() {
             put = self.saved(result);
@@ -322,6 +355,10 @@ impl NotePane {
     /// The first read or the new note's file is in.
     fn loaded_from(&mut self, result: io::Result<(String, Option<Note>)>) -> Option<(String, Note)> {
         let put = self.take_loaded(result);
+        if !self.loaded {
+            // Still waiting for the text: what came early stays until it's in.
+            return put;
+        }
         for early in std::mem::take(&mut self.early) {
             match early {
                 Early::Key(key, modifiers) => {
@@ -337,10 +374,20 @@ impl NotePane {
 
     /// [`loaded_from`](Self::loaded_from), before what came early is played in.
     fn take_loaded(&mut self, result: io::Result<(String, Option<Note>)>) -> Option<(String, Note)> {
+        self.read_at = Instant::now();
+        match &result {
+            // A note whose file is gone shows empty; typing in it makes the note (see `save_job`).
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            // Any other failure (a host that can't be reached): not loaded, say why, try again.
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.load_retry_at = Some(Instant::now() + RETRY_AFTER);
+                return None;
+            }
+            Ok(_) => self.error = None,
+        }
         let creating = std::mem::take(&mut self.creating);
         self.loaded = true;
-        self.read_at = Instant::now();
-        // A note that can't be read shows empty; typing in it makes the note (see `save_job`).
         let Ok((text, note)) = result else { return None };
         self.editor.set_text(&text);
         self.saved_text = text;
@@ -511,12 +558,16 @@ impl NotePane {
     /// Draw the byline and the editor in `rect`; `Some` when the back chevron was tapped. The
     /// pane's card is already drawn, and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
-        if !self.loaded {
+        if !self.loaded && self.error.is_none() {
             return None;
         }
         let NotePaint { pane, focused, theme, back } = args;
         let (left, right) = column(rect);
         let row = Rect::from_min_max(Pos2::new(left, rect.top() + BYLINE_TOP), Pos2::new(right, rect.top() + BYLINE_TOP + BYLINE_HEIGHT));
+        if !self.loaded {
+            // The first read failed: only the byline row, saying why.
+            return self.paint_byline(ui, painter, row, theme, back, pane).0;
+        }
         let (action, choice) = self.paint_byline(ui, painter, row, theme, back, pane);
         let body = Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + BYLINE_GAP), rect.max);
         let animate = crate::ui::glide::animations(ui.ctx());
@@ -562,7 +613,14 @@ impl NotePane {
             }
             x += BACK_WIDTH;
         }
-        let Some(note) = &self.note else { return (action, choice) };
+        let Some(note) = &self.note else {
+            if !self.loaded
+                && let Some(error) = &self.error
+            {
+                painter.text(Pos2::new(x, row.center().y), Align2::LEFT_CENTER, error, FontId::proportional(12.5), theme.red);
+            }
+            return (action, choice);
+        };
         let words = byline_words(note, now_ms());
         let icon = Rect::from_min_size(Pos2::new(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
         match note.edited_by.as_ref().and_then(agent_process) {
@@ -624,7 +682,9 @@ enum Choice {
 impl Drop for NotePane {
     /// Closing a pane with unsaved changes writes them now: a small local write, and the
     /// only one a frame waits for. A save still running is waited for (2 s) so the text goes
-    /// to the file name that save gave the note. Whatever can't be written over the file (it
+    /// to the file name that save gave the note. A note on another machine never writes on
+    /// the frame (that is a round trip): its close goes to a thread of its own, which waits for
+    /// a running save and then writes. Whatever can't be written over the file (it
     /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
     fn drop(&mut self) {
         if !self.loaded {
@@ -639,11 +699,12 @@ impl Drop for NotePane {
             text: self.editor.text(),
             conflict: self.conflict.take().is_some(),
         };
-        if !self.save.running() {
+        let remote = !self.folder.is_local();
+        if !remote && !self.save.running() {
             close.write(None);
             return;
         }
-        if let Some(done) = self.save.wait(CLOSE_WAIT) {
+        if !remote && let Some(done) = self.save.wait(CLOSE_WAIT) {
             close.write(Some(done));
             return;
         }
@@ -651,6 +712,7 @@ impl Drop for NotePane {
         // thread of its own rather than racing it with the file and base it began with.
         let mut save = std::mem::take(&mut self.save);
         let _ = std::thread::Builder::new().name("nex-note-close".into()).spawn(move || {
+            // (Nothing to wait for when no save runs.)
             let done = save.wait(CLOSE_WAIT_MORE);
             close.write(done);
         });
@@ -1150,6 +1212,70 @@ mod tests {
         wait(&ctx, &mut pane, |p| p.conflict.is_some());
         assert!(notes::read(&dir, pane.file()).expect("the file").contains("the agent's"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn remote_folder() -> Folder {
+        let target = crate::remote::SshTarget { opts: vec![], destination: "example-host.invalid".into() };
+        Folder::remote(store::Host::ssh(target), PathBuf::from("/home/user/project"))
+    }
+
+    #[test]
+    fn a_remote_note_that_cant_be_reached_keeps_waiting_and_says_why() {
+        let ctx = egui::Context::default();
+        let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+        wait(&ctx, &mut pane, |p| !p.load.running());
+        assert!(!pane.loaded);
+        assert!(pane.error.is_some());
+        assert!(pane.load_retry_at.is_some());
+        pane.insert_text("typed ");
+        assert_eq!(pane.early.len(), 1);
+        assert!(!pane.unsaved());
+        // The text comes in (a later try): what was typed is played into it.
+        pane.loaded_from(Ok(("# Plan\n".into(), None)));
+        assert!(pane.loaded);
+        assert!(pane.error.is_none());
+        assert!(pane.early.is_empty());
+        assert!(pane.text().contains("typed "), "{:?}", pane.text());
+        assert!(pane.unsaved());
+    }
+
+    #[test]
+    fn a_missing_note_still_opens_empty() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("missing");
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), "nothing.md".into());
+        wait(&ctx, &mut pane, |p| p.loaded);
+        assert!(pane.error.is_none());
+        assert!(pane.text().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_loses_the_connection_keeps_the_text() {
+        let (ctx, dir, mut pane) = open_plan("lost-connection");
+        wait(&ctx, &mut pane, |p| p.loaded);
+        pane.insert_text("kept ");
+        let before = pane.text();
+        let files = md_files(&dir);
+        let gone = io::Error::new(io::ErrorKind::NotConnected, "Not connected to example-host: gone");
+        assert!(pane.saved(Err(gone)).is_none());
+        assert_eq!(pane.text(), before);
+        assert_eq!(pane.error.as_deref(), Some("Not connected to example-host: gone"));
+        let due = pane.due_at.expect("a retry is due").saturating_duration_since(Instant::now());
+        assert!(due > RETRY_AFTER - Duration::from_secs(1) && due <= RETRY_AFTER, "{due:?}");
+        assert_eq!(md_files(&dir), files);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_a_remote_note_doesnt_wait_on_the_frame() {
+        let ctx = egui::Context::default();
+        let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+        pane.loaded_from(Ok(("# Plan\n".into(), None)));
+        pane.insert_text("typed ");
+        let start = Instant::now();
+        drop(pane);
+        assert!(start.elapsed() < Duration::from_millis(200), "{:?}", start.elapsed());
     }
 
     #[test]
