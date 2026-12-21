@@ -12,8 +12,10 @@
 //! nex (the Agents pane and the note pane) and `nex-host note` (agents, from the command
 //! line) both go through here. Times are unix milliseconds ([`crate::util::now_ms`]).
 
-use std::io;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -75,57 +77,432 @@ pub fn notes_dir(dir: &Path) -> PathBuf {
     dir.join(DIR)
 }
 
+/// How far past the recorded edit a file's mtime may be before it counts as changed outside
+/// nex (writing the file and recording the edit are not at the same instant).
+const SLACK_MS: u64 = 2000;
+
+/// What the index records of one note.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Entry {
+    title: String,
+    started_by: Option<Author>,
+    started_at: u64,
+    edited_by: Option<Author>,
+    edited_at: u64,
+}
+
+/// The sidecar's contents.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Index {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    notes: BTreeMap<String, Entry>,
+}
+
+/// The index of `dir`'s notes; empty when it's missing or doesn't parse.
+fn load_index(dir: &Path) -> Index {
+    std::fs::read_to_string(notes_dir(dir).join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Write the index: to a temporary file in the same folder, then over the real one.
+fn store_index(dir: &Path, index: &mut Index) -> io::Result<()> {
+    index.version = 1;
+    let folder = notes_dir(dir);
+    let tmp = folder.join(format!("{INDEX}.tmp"));
+    let json = serde_json::to_string_pretty(index).map_err(io::Error::other)?;
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, folder.join(INDEX))
+}
+
+/// The lines of `text` that aren't in fenced code (the fence lines themselves aren't either).
+fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut fenced = false;
+    text.lines().filter(move |line| {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+            return false;
+        }
+        !fenced
+    })
+}
+
 /// `title` as a file stem: lowercase ASCII letters and digits, every other run of characters
 /// one `-`, none at either end, at most 60 characters; `untitled` when nothing is left.
 pub fn slug(title: &str) -> String {
-    let _ = title;
-    UNTITLED.to_lowercase()
+    let mut out = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(60);
+    let out = out.trim_end_matches('-');
+    if out.is_empty() { UNTITLED.to_lowercase() } else { out.to_string() }
 }
 
 /// The text's title: its first line that is a level-1 heading (`# Title`), trimmed, outside
 /// fenced code; `None` when it has none or it's empty.
 pub fn title_of(text: &str) -> Option<String> {
-    let _ = text;
-    None
+    let title = prose_lines(text).find_map(|l| l.strip_prefix("# "))?.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+/// Whether `line` is a checkbox list item, and if so whether it's ticked.
+fn checkbox(line: &str) -> Option<bool> {
+    let t = line.trim_start_matches([' ', '\t']);
+    let after_marker = match t.as_bytes().first()? {
+        b'-' | b'*' | b'+' => &t[1..],
+        b'0'..=b'9' => {
+            let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+            let rest = &t[digits..];
+            rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?
+        }
+        _ => return None,
+    };
+    let b = after_marker.strip_prefix(' ')?.strip_prefix('[')?;
+    let (mark, rest) = (b.chars().next()?, &b[1..]);
+    let rest = rest.strip_prefix(']')?;
+    if !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    match mark {
+        ' ' => Some(false),
+        'x' | 'X' => Some(true),
+        _ => None,
+    }
 }
 
 /// `(ticked, all)`: the text's checkbox list items (`- [ ]`, `- [x]`, `* [X]`, `1. [ ]`, at
 /// any indent), outside fenced code.
 pub fn checkboxes(text: &str) -> (usize, usize) {
-    let _ = text;
-    (0, 0)
+    prose_lines(text).filter_map(checkbox).fold((0, 0), |(ticked, all), t| (ticked + usize::from(t), all + 1))
+}
+
+/// `file` is a name in the notes folder: no folders in it, and `.md`.
+fn check_name(file: &str) -> io::Result<()> {
+    if file.contains('/') || file.contains("..") || !file.ends_with(".md") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{file:?} isn't a note file name")));
+    }
+    Ok(())
+}
+
+fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The note `file` with `text`, as `entry` records it; `mtime` is the file's, to notice an
+/// edit made outside nex (none: trust the entry).
+fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Option<u64>) -> Note {
+    let (checked, boxes) = checkboxes(text);
+    let stem = file.strip_suffix(".md").unwrap_or(file);
+    let fallback = mtime.unwrap_or(0);
+    let title = title_of(text).or_else(|| entry.map(|e| e.title.clone())).unwrap_or_else(|| stem.to_string());
+    let (started_by, started_at, edited_by, edited_at) = match entry {
+        Some(e) if mtime.is_none_or(|m| m <= e.edited_at + SLACK_MS) => (e.started_by.clone(), e.started_at, e.edited_by.clone(), e.edited_at),
+        Some(e) => (e.started_by.clone(), e.started_at, None, fallback),
+        None => (None, fallback, None, fallback),
+    };
+    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes }
 }
 
 /// Every note in `dir`, the latest edited first. A folder with no notes folder has none.
 pub fn list(dir: &Path) -> io::Result<Vec<Note>> {
-    let _ = dir;
-    Ok(Vec::new())
+    let folder = notes_dir(dir);
+    if !folder.exists() {
+        return Ok(Vec::new());
+    }
+    let index = load_index(dir);
+    let mut notes = Vec::new();
+    for item in std::fs::read_dir(&folder)? {
+        let Ok(item) = item else { continue };
+        let Ok(name) = item.file_name().into_string() else { continue };
+        if name.starts_with('.') || !name.ends_with(".md") {
+            continue;
+        }
+        let Ok(meta) = item.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
+        notes.push(note_of(&name, &text, index.notes.get(&name), Some(mtime_ms(&meta))));
+    }
+    notes.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| a.file.cmp(&b.file)));
+    Ok(notes)
 }
 
 /// The note `file`'s text.
 pub fn read(dir: &Path, file: &str) -> io::Result<String> {
+    check_name(file)?;
     std::fs::read_to_string(notes_dir(dir).join(file))
+}
+
+/// Write a new file for `slug` under the first free name, never over anything.
+fn write_new(dir: &Path, index: &Index, slug: &str, text: &str) -> io::Result<String> {
+    let folder = notes_dir(dir);
+    for n in 1.. {
+        let name = if n == 1 { format!("{slug}.md") } else { format!("{slug}-{n}.md") };
+        if index.notes.contains_key(&name) {
+            continue;
+        }
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(&name)) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                return Ok(name);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("an unbounded loop returns or fails")
 }
 
 /// Make a note in `dir` titled `title` (blank: [`UNTITLED`]) by `by` at `now`: its file is
 /// `<slug>.md` (`<slug>-2.md`, … when taken) holding `# <title>`, a blank line and `body`
 /// (just `body` when it starts with a `# ` heading of its own, whose title it then has).
 pub fn create(dir: &Path, title: &str, body: &str, by: &Author, now: u64) -> io::Result<Note> {
-    let _ = (dir, title, body, by, now);
-    Err(io::Error::other("notes: not built yet"))
+    let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(UNTITLED);
+    let (title, text) = match title_of_leading(body) {
+        Some(own) => (own, body.to_string()),
+        None if body.is_empty() => (title.to_string(), format!("# {title}\n")),
+        None => (title.to_string(), format!("# {title}\n\n{body}")),
+    };
+    std::fs::create_dir_all(notes_dir(dir))?;
+    let mut index = load_index(dir);
+    let file = write_new(dir, &index, &slug(&title), &text)?;
+    let entry = Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now };
+    let note = note_of(&file, &text, Some(&entry), None);
+    index.notes.insert(file, entry);
+    store_index(dir, &mut index)?;
+    Ok(note)
+}
+
+/// The title of `body` when it starts (past blank lines) with a `# ` heading line.
+fn title_of_leading(body: &str) -> Option<String> {
+    let first = body.trim_start().lines().next()?;
+    first.starts_with("# ").then(|| title_of(first)).flatten()
+}
+
+/// Whether `stem` is `slug`'s file stem: the slug itself, or with a `-N` after it.
+fn is_stem_of(stem: &str, slug: &str) -> bool {
+    stem == slug || stem.strip_prefix(slug).and_then(|r| r.strip_prefix('-')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Write `text` as note `file`'s text, edited by `by` at `now`. When its title's slug is no
 /// longer the file's, the file is renamed to the new slug (made unique as in [`create`];
 /// never over another note). Returns the note, under its file name now.
 pub fn save(dir: &Path, file: &str, text: &str, by: &Author, now: u64) -> io::Result<Note> {
-    let _ = (dir, file, text, by, now);
-    Err(io::Error::other("notes: not built yet"))
+    check_name(file)?;
+    let folder = notes_dir(dir);
+    let path = folder.join(file);
+    if !path.is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
+    }
+    let mut index = load_index(dir);
+    let old = index.notes.get(file).cloned();
+    let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| UNTITLED.to_string());
+    let stem = file.strip_suffix(".md").unwrap_or(file);
+    let new_file = if is_stem_of(stem, &slug(&title)) {
+        let tmp = folder.join(format!("{file}.tmp"));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        file.to_string()
+    } else {
+        let name = write_new(dir, &index, &slug(&title), text)?;
+        std::fs::remove_file(&path)?;
+        name
+    };
+    let entry = Entry {
+        title,
+        started_by: old.as_ref().map_or_else(|| Some(by.clone()), |e| e.started_by.clone()),
+        started_at: old.as_ref().map_or(now, |e| e.started_at),
+        edited_by: Some(by.clone()),
+        edited_at: now,
+    };
+    index.notes.remove(file);
+    let note = note_of(&new_file, text, Some(&entry), None);
+    index.notes.insert(new_file, entry);
+    store_index(dir, &mut index)?;
+    Ok(note)
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
 /// that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
-    let _ = (dir, name);
-    Ok(None)
+    let mut notes = list(dir)?;
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let at = notes
+        .iter()
+        .position(|n| n.file == name)
+        .or_else(|| notes.iter().position(|n| n.file.strip_suffix(".md") == Some(stem)))
+        .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)));
+    Ok(at.map(|i| notes.swap_remove(i)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::testing::tmp;
+    use crate::util::now_ms;
+
+    fn agent() -> Author {
+        Author::Agent { name: "builder".into(), cli: Some("claude".into()) }
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Release checklist — v0.21.0"), "release-checklist-v0-21-0");
+        assert_eq!(slug("  ##  "), "untitled");
+        assert_eq!(slug("Wave 5 ideas"), "wave-5-ideas");
+        assert!(slug(&"word ".repeat(40)).len() <= 60);
+        assert!(!slug(&"word ".repeat(40)).ends_with('-'));
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(title_of("intro\n# First\n# Second\n").as_deref(), Some("First"));
+        assert_eq!(title_of("## Not this\n#Nor this\n"), None);
+        assert_eq!(title_of("```\n# in a fence\n```\n# Real  \n").as_deref(), Some("Real"));
+        assert_eq!(title_of("~~~\n# in a fence\n~~~\n"), None);
+        assert_eq!(title_of("# \n"), None);
+        assert_eq!(title_of("nothing"), None);
+    }
+
+    #[test]
+    fn counting_checkboxes() {
+        assert_eq!(checkboxes("- [ ] a\n* [x] b\n1. [X] c\n  \t- [ ] d\n2) [ ] e\n+ [x]"), (3, 6));
+        assert_eq!(checkboxes("```\n- [ ] no\n```\n"), (0, 0));
+        assert_eq!(checkboxes("-[ ] no\n- [ ]x no\n- [] no\n- [y] no\n"), (0, 0));
+    }
+
+    #[test]
+    fn create_lists_and_never_overwrites() {
+        let dir = tmp("notes-create");
+        let note = create(&dir, "Wave 5 ideas", "- [ ] one\n", &agent(), now_ms()).unwrap();
+        assert_eq!(note.file, "wave-5-ideas.md");
+        assert_eq!(read(&dir, &note.file).unwrap(), "# Wave 5 ideas\n\n- [ ] one\n");
+        let again = create(&dir, "Wave 5 ideas", "", &Author::You, now_ms()).unwrap();
+        assert_eq!(again.file, "wave-5-ideas-2.md");
+        assert_eq!(read(&dir, &again.file).unwrap(), "# Wave 5 ideas\n");
+        let blank = create(&dir, "  ", "", &Author::You, 5).unwrap();
+        assert_eq!((blank.file.as_str(), blank.title.as_str()), ("untitled.md", UNTITLED));
+        let listed = list(&dir).unwrap();
+        assert_eq!(listed.len(), 3);
+        let first = listed.iter().find(|n| n.file == "wave-5-ideas.md").unwrap();
+        assert_eq!(first.title, "Wave 5 ideas");
+        assert_eq!(first.started_by, Some(agent()));
+        assert_eq!(first.edited_by, Some(agent()));
+        assert_eq!((first.checked, first.boxes), (0, 1));
+        assert_eq!(first.started_at, first.edited_at);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_body_with_its_own_heading_is_kept_verbatim() {
+        let dir = tmp("notes-heading");
+        let note = create(&dir, "Ignored", "\n# Mine\n\ntext\n", &Author::You, now_ms()).unwrap();
+        assert_eq!((note.file.as_str(), note.title.as_str()), ("mine.md", "Mine"));
+        assert_eq!(read(&dir, "mine.md").unwrap(), "\n# Mine\n\ntext\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_keeps_or_renames() {
+        let dir = tmp("notes-save");
+        let t = now_ms();
+        create(&dir, "Plan", "", &Author::You, t).unwrap();
+        create(&dir, "Other", "", &Author::You, t).unwrap();
+
+        let same = save(&dir, "plan.md", "# Plan\n\nmore\n", &agent(), t + 10).unwrap();
+        assert_eq!(same.file, "plan.md");
+        assert_eq!(same.edited_by, Some(agent()));
+        assert_eq!(same.started_by, Some(Author::You));
+
+        let moved = save(&dir, "plan.md", "# Better plan\n", &agent(), t + 20).unwrap();
+        assert_eq!(moved.file, "better-plan.md");
+        assert!(!notes_dir(&dir).join("plan.md").exists());
+        assert!(!load_index(&dir).notes.contains_key("plan.md"));
+        let found = find(&dir, "better-plan").unwrap().unwrap();
+        assert_eq!((found.started_by, found.edited_by), (Some(Author::You), Some(agent())));
+
+        let clash = save(&dir, "better-plan.md", "# Other\n", &agent(), t + 30).unwrap();
+        assert_eq!(clash.file, "other-2.md");
+        assert_eq!(read(&dir, "other.md").unwrap(), "# Other\n");
+        // A numbered file keeps its name while its title's slug still fits.
+        assert_eq!(save(&dir, "other-2.md", "# Other\n\nx\n", &agent(), t + 40).unwrap().file, "other-2.md");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_outside_edit_has_no_author() {
+        let dir = tmp("notes-outside");
+        let t = now_ms();
+        create(&dir, "Plan", "", &Author::You, t).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(10);
+        std::fs::File::options().write(true).open(notes_dir(&dir).join("plan.md")).unwrap().set_modified(later).unwrap();
+        let note = list(&dir).unwrap().remove(0);
+        assert_eq!(note.edited_by, None);
+        assert_eq!(note.edited_at, u64::try_from(later.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap());
+        assert_eq!(note.started_by, Some(Author::You));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_index_is_no_error() {
+        let dir = tmp("notes-index");
+        create(&dir, "Plan", "", &Author::You, now_ms()).unwrap();
+        let index = notes_dir(&dir).join(INDEX);
+        std::fs::remove_file(&index).unwrap();
+        let notes = list(&dir).unwrap();
+        assert_eq!((notes.len(), notes[0].started_by.clone()), (1, None));
+        std::fs::write(&index, "{nope").unwrap();
+        assert_eq!(list(&dir).unwrap()[0].started_by, None);
+        save(&dir, "plan.md", "# Plan\nx\n", &agent(), now_ms()).unwrap();
+        let fixed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
+        assert_eq!(fixed["version"], 1);
+        assert_eq!(fixed["notes"]["plan.md"]["started_by"]["kind"], "agent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_markdown_files_are_notes() {
+        let dir = tmp("notes-only-md");
+        assert!(list(&dir).unwrap().is_empty());
+        let folder = notes_dir(&dir);
+        std::fs::create_dir_all(folder.join("sub.md")).unwrap();
+        std::fs::write(folder.join("README.txt"), "x").unwrap();
+        std::fs::write(folder.join(".hidden.md"), "x").unwrap();
+        std::fs::write(folder.join("real.md"), "no heading\n").unwrap();
+        let notes = list(&dir).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].file.as_str(), notes[0].title.as_str()), ("real.md", "real"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_with_folders_are_refused() {
+        let dir = tmp("notes-names");
+        for bad in ["../x.md", "a/b.md", "plain.txt"] {
+            assert_eq!(read(&dir, bad).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad}");
+            assert_eq!(save(&dir, bad, "# x", &Author::You, 1).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad}");
+        }
+        assert_eq!(save(&dir, "missing.md", "# x", &Author::You, 1).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finding_by_file_stem_or_title() {
+        let dir = tmp("notes-find");
+        create(&dir, "Release Checklist", "", &Author::You, now_ms()).unwrap();
+        for name in ["release-checklist.md", "release-checklist", "release checklist"] {
+            assert_eq!(find(&dir, name).unwrap().unwrap().file, "release-checklist.md", "{name}");
+        }
+        assert!(find(&dir, "nope").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

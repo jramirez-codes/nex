@@ -1,6 +1,6 @@
 //! The commands agents use to work with each other (`skill.rs` is their manual).
 //!
-//! These are `ls`, `spawn`, `send`, `done`, `recv`, `read`, `pipe`, `worktree`; their
+//! These are `ls`, `spawn`, `send`, `done`, `recv`, `read`, `pipe`, `worktree`, `note`; their
 //! synopsis is `HELP` in `main.rs` (`nex-host help`).
 //!
 //! A TEXT or TASK of `-` is read from stdin. Who's sending comes from `$NEX_AGENT_ID`,
@@ -12,6 +12,7 @@
 //!   mod.rs        this file: `spawn`, and what the commands share
 //!   args.rs       the options and words a command was given
 //!   mail.rs       send, done, recv, read
+//!   note.rs       note: the folder's project notes
 //!   pipe.rs       pipe, pipe-run
 //!   worktree.rs   worktrees: --worktree, worktree ls | prune
 //!   tree.rs       ls, as a tree
@@ -25,12 +26,14 @@ use crate::client;
 
 mod args;
 mod mail;
+mod note;
 mod pipe;
 mod tree;
 mod worktree;
 
 pub(crate) use args::Args;
 pub use mail::{done, read, recv, send};
+pub use note::note;
 pub use pipe::{pipe, pipe_run};
 pub use tree::tree;
 pub use worktree::{worktree, worktrees};
