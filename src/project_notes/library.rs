@@ -3,8 +3,9 @@
 //! are [`Folder`]s: on this machine, or on an ssh host (listed through its nex-host). The app
 //! watches the folders its agents work in; a note pane puts its own saves in at once.
 //!
-//! A listing job lists the local folders one by one and each host's folders in one request,
-//! every host on its own thread, so a slow host holds up no other. A host's folders are listed
+//! Two listing jobs run at once: one lists the local folders one by one, the other each host's
+//! folders in one request, every host on its own thread, so a slow host holds up no local
+//! folder and no other host. A host's folders are listed
 //! less often than local ones (each listing is a round trip). A host whose nex-host is too old
 //! for notes has no notes to show, and isn't asked again for a while (the user may update it
 //! by hand meanwhile); one that can't be reached keeps the notes shown last.
@@ -40,10 +41,14 @@ pub struct Library {
     requested: Vec<Folder>,
     /// The folders listed so far, and when each one's last listing finished.
     watched: HashMap<Folder, Instant>,
-    /// The listing under way, one job for every folder it was started for, and when it
-    /// started.
+    /// The listing of local folders under way, one job for every folder it was started for,
+    /// and when it started.
     listing: Job<Listing>,
     listing_since: Option<Instant>,
+    /// The same for the folders on ssh hosts, a job of their own: a host that is slow to
+    /// answer holds up no local folder.
+    remote_listing: Job<Listing>,
+    remote_listing_since: Option<Instant>,
     /// When a note pane last [`put`](Library::put) a save into each folder: a listing that
     /// started before it may not have seen that save, and is dropped for that folder.
     put_at: HashMap<Folder, Instant>,
@@ -114,20 +119,25 @@ impl Library {
         }
         self.old_hosts.retain(|h, _| dirs.iter().any(|d| d.host() == Some(h)));
         self.requested.clone_from(&dirs);
-        if self.listing.running() {
-            return;
-        }
         let now = Instant::now();
-        let due = self.due(&dirs, now);
-        if due.is_empty() {
-            return;
+        let (remote, local): (Vec<Folder>, Vec<Folder>) = self.due(&dirs, now).into_iter().partition(|d| !d.is_local());
+        // Two jobs, so a host that is slow to answer never holds up the local folders.
+        if !local.is_empty() && !self.listing.running() {
+            let listed = local.clone();
+            if self.listing.start("nex-notes-list", ctx.clone(), move || list_all(listed)) {
+                self.listing_since = Some(now);
+            } else {
+                // Try again in a few seconds rather than every poll.
+                local.into_iter().for_each(|d| _ = self.watched.insert(d, now));
+            }
         }
-        let started = self.listing.start("nex-notes-list", ctx.clone(), move || list_all(due));
-        if started {
-            self.listing_since = Some(now);
-        } else {
-            // Try again in a few seconds rather than every poll.
-            self.watched.values_mut().for_each(|at| *at = now);
+        if !remote.is_empty() && !self.remote_listing.running() {
+            let listed = remote.clone();
+            if self.remote_listing.start("nex-notes-list-hosts", ctx.clone(), move || list_all(listed)) {
+                self.remote_listing_since = Some(now);
+            } else {
+                remote.into_iter().for_each(|d| _ = self.watched.insert(d, now));
+            }
         }
     }
 
@@ -154,12 +164,20 @@ impl Library {
 
     /// Take the listings that finished. Returns whether any folder's notes changed.
     pub fn poll(&mut self) -> bool {
-        let Some(listed) = self.listing.poll() else { return false };
-        self.take(listed, Instant::now())
+        let before = self.generation;
+        let now = Instant::now();
+        if let Some(listed) = self.listing.poll() {
+            self.take(listed, self.listing_since, now);
+        }
+        if let Some(listed) = self.remote_listing.poll() {
+            self.take(listed, self.remote_listing_since, now);
+        }
+        self.generation != before
     }
 
-    /// Take what a listing found, at `now`. Returns whether any folder's notes changed.
-    fn take(&mut self, listed: Listing, now: Instant) -> bool {
+    /// Take what a listing that started at `since` found, at `now`. Returns whether any
+    /// folder's notes changed.
+    fn take(&mut self, listed: Listing, since: Option<Instant>, now: Instant) -> bool {
         let before = self.generation;
         for (dir, notes) in listed {
             // A folder dropped while its listing ran stays dropped.
@@ -168,7 +186,7 @@ impl Library {
             }
             // A save put in after the listing began: the listing may predate it (a renamed
             // note's old name). Listed again on the next watch.
-            if self.listing_since.zip(self.put_at.get(&dir)).is_some_and(|(since, put)| *put >= since) {
+            if since.zip(self.put_at.get(&dir)).is_some_and(|(since, put)| *put >= since) {
                 continue;
             }
             self.watched.insert(dir.clone(), now);
@@ -376,6 +394,7 @@ mod tests {
         let (a, b, here) = (remote("example-host", "/home/user/p"), remote("devbox", "/home/user/p"), Folder::local(PathBuf::from("/home/user/p")));
         library.take(
             vec![(a.clone(), Ok(vec![note("a.md", 1)])), (b.clone(), Ok(vec![note("b.md", 1), note("c.md", 2)])), (here.clone(), Ok(vec![]))],
+            None,
             Instant::now(),
         );
         // `take` only keeps folders being watched.
@@ -383,6 +402,7 @@ mod tests {
         library.requested = vec![a.clone(), b.clone(), here.clone()];
         library.take(
             vec![(a.clone(), Ok(vec![note("a.md", 1)])), (b.clone(), Ok(vec![note("b.md", 1), note("c.md", 2)])), (here.clone(), Ok(vec![]))],
+            None,
             Instant::now(),
         );
         assert_eq!(library.notes(&a).map(<[Note]>::len), Some(1));
@@ -396,7 +416,7 @@ mod tests {
         let folder = remote("example-host", "/home/user/p");
         library.requested = vec![folder.clone()];
         assert!(library.notes(&folder).is_none());
-        library.take(vec![(folder.clone(), Ok(vec![]))], Instant::now());
+        library.take(vec![(folder.clone(), Ok(vec![]))], None, Instant::now());
         assert_eq!(library.notes(&folder), Some(&[][..]));
     }
 
@@ -406,10 +426,10 @@ mod tests {
         let (old, fine) = (remote("example-host", "/home/user/p"), remote("devbox", "/home/user/p"));
         library.requested = vec![old.clone(), fine.clone()];
         let t0 = Instant::now();
-        library.take(vec![(old.clone(), Ok(vec![note("a.md", 1)])), (fine.clone(), Ok(vec![note("b.md", 1)]))], t0);
+        library.take(vec![(old.clone(), Ok(vec![note("a.md", 1)])), (fine.clone(), Ok(vec![note("b.md", 1)]))], None, t0);
         let before = library.generation();
         let t1 = t0 + Duration::from_secs(10);
-        assert!(library.take(vec![(old.clone(), failed(io::ErrorKind::InvalidInput)), (fine.clone(), Ok(vec![note("b.md", 1)]))], t1));
+        assert!(library.take(vec![(old.clone(), failed(io::ErrorKind::InvalidInput)), (fine.clone(), Ok(vec![note("b.md", 1)]))], None, t1));
         assert_eq!(library.generation(), before + 1);
         assert!(library.notes(&old).is_none());
         assert_eq!(library.notes(&fine).map(<[Note]>::len), Some(1));
@@ -419,7 +439,7 @@ mod tests {
         assert_eq!(library.due(&dirs, t1 + Duration::from_secs(59)), vec![fine.clone()]);
         assert_eq!(library.due(&dirs, t1 + Duration::from_secs(60)), vec![old.clone(), fine.clone()]);
         // Updated meanwhile: a listing that works clears the mark.
-        library.take(vec![(old.clone(), Ok(vec![]))], t1 + Duration::from_secs(61));
+        library.take(vec![(old.clone(), Ok(vec![]))], None, t1 + Duration::from_secs(61));
         assert_eq!(library.notes(&old), Some(&[][..]));
     }
 
@@ -428,7 +448,7 @@ mod tests {
         let mut library = Library::new();
         let folder = remote("example-host", "/home/user/p");
         library.requested = vec![folder.clone()];
-        library.take(vec![(folder.clone(), failed(io::ErrorKind::InvalidInput))], Instant::now());
+        library.take(vec![(folder.clone(), failed(io::ErrorKind::InvalidInput))], None, Instant::now());
         assert_eq!(library.generation(), 0);
         assert!(library.notes(&folder).is_none());
     }
@@ -438,9 +458,9 @@ mod tests {
         let mut library = Library::new();
         let folder = remote("example-host", "/home/user/p");
         library.requested = vec![folder.clone()];
-        library.take(vec![(folder.clone(), Ok(vec![note("a.md", 1)]))], Instant::now());
+        library.take(vec![(folder.clone(), Ok(vec![note("a.md", 1)]))], None, Instant::now());
         let before = library.generation();
-        assert!(!library.take(vec![(folder.clone(), failed(io::ErrorKind::NotConnected))], Instant::now()));
+        assert!(!library.take(vec![(folder.clone(), failed(io::ErrorKind::NotConnected))], None, Instant::now()));
         assert_eq!(library.generation(), before);
         assert_eq!(library.notes(&folder).map(<[Note]>::len), Some(1));
     }
@@ -451,7 +471,7 @@ mod tests {
         let (far, here) = (remote("example-host", "/home/user/p"), Folder::local(PathBuf::from("/home/user/p")));
         library.requested = vec![far.clone(), here.clone()];
         let t0 = Instant::now();
-        library.take(vec![(far.clone(), Ok(vec![])), (here.clone(), Ok(vec![]))], t0);
+        library.take(vec![(far.clone(), Ok(vec![])), (here.clone(), Ok(vec![]))], None, t0);
         let dirs = [far.clone(), here.clone()];
         assert!(library.due(&dirs, t0 + Duration::from_secs(2)).is_empty());
         assert_eq!(library.due(&dirs, t0 + Duration::from_secs(3)), vec![here.clone()]);
@@ -473,9 +493,35 @@ mod tests {
         let mut library = Library::new();
         let folder = remote("example-host", "/home/user/p");
         library.requested = vec![folder.clone()];
-        library.take(vec![(folder, failed(io::ErrorKind::InvalidInput))], Instant::now());
+        library.take(vec![(folder, failed(io::ErrorKind::InvalidInput))], None, Instant::now());
         assert_eq!(library.old_hosts.len(), 1);
         library.watch(&egui::Context::default(), vec![Folder::local(PathBuf::from("/tmp/nowhere-nex-test"))]);
         assert!(library.old_hosts.is_empty());
+    }
+
+    #[test]
+    fn local_folders_are_listed_while_a_host_is_still_answering() {
+        let ctx = egui::Context::default();
+        let path = std::env::temp_dir().join(format!("nex-library-slow-host-{}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("a temp folder");
+        let (here, far) = (Folder::local(path.clone()), remote("example-host", "/home/user/p"));
+        let mut library = Library::new();
+        // A host whose ssh hangs: its job ends only after 300 ms.
+        assert!(library.remote_listing.start("slow-host", ctx.clone(), || {
+            std::thread::sleep(Duration::from_millis(300));
+            Listing::new()
+        }));
+        library.watch(&ctx, vec![here.clone(), far]);
+        assert!(library.listing.running());
+        for _ in 0..200 {
+            library.poll();
+            if library.watched.contains_key(&here) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(library.watched.contains_key(&here));
+        assert!(library.remote_listing.running(), "the host job is still going");
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
