@@ -1,0 +1,149 @@
+//! `note`: the project notes of the folder an agent works in (`.nex/notes`, see
+//! `nex_host::notes`): make, list, read and edit them.
+
+use std::io::{self, Read};
+use std::path::Path;
+
+use nex_host::notes::{self, Author, Note};
+use nex_host::util::now_ms;
+
+use crate::client;
+use crate::commands::args::Args;
+use crate::commands::{bad, me};
+
+const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append]] [--cwd DIR]";
+
+/// `note ls | new | show | edit`, in the current folder (or `--cwd`).
+pub fn note(args: &[String]) -> io::Result<i32> {
+    let a = Args::parse(args, &["--file", "--cwd"], &["--json", "--append"])?;
+    let dir = match a.value("--cwd") {
+        Some(c) => nex_host::paths::expand_home(c),
+        None => std::env::current_dir()?,
+    };
+    let (sub, words) = match a.words.split_first() {
+        Some((s, w)) => (s.as_str(), w),
+        None => ("ls", &[][..]),
+    };
+    match sub {
+        "ls" | "list" if words.is_empty() => ls(&dir, a.flag("--json")),
+        "new" => new(&dir, words, &a),
+        "show" | "cat" if words.len() == 1 => {
+            let found = named(&dir, &words[0])?;
+            print!("{}", notes::read(&dir, &found.file)?);
+            Ok(0)
+        }
+        "edit" if !words.is_empty() => edit(&dir, words, &a),
+        _ => Err(bad(USAGE)),
+    }
+}
+
+/// Who's running this: the agent it's in, or someone at a shell.
+fn author() -> Author {
+    let Some(id) = me() else { return Author::You };
+    match client::session(&id) {
+        Some(s) => Author::Agent { name: s.name, cli: Some(s.kind) },
+        None => Author::Agent { name: id, cli: None },
+    }
+}
+
+fn named(dir: &Path, name: &str) -> io::Result<Note> {
+    notes::find(dir, name)?.ok_or_else(|| bad(format!("no note \"{name}\" in {} (nex-host note ls lists them)", nex_host::paths::tilde(dir))))
+}
+
+/// The text to write: `--file F`, or stdin when the last word is `-`. The words before the
+/// `-` are returned too.
+fn body<'a>(words: &'a [String], a: &Args) -> io::Result<(&'a [String], Option<String>)> {
+    if let Some(f) = a.value("--file") {
+        return Ok((words, Some(std::fs::read_to_string(nex_host::paths::expand_home(f))?)));
+    }
+    match words.split_last() {
+        Some((last, before)) if last == "-" => {
+            let mut s = String::new();
+            io::stdin().read_to_string(&mut s)?;
+            Ok((before, Some(s)))
+        }
+        _ => Ok((words, None)),
+    }
+}
+
+fn new(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
+    let (title, text) = body(words, a)?;
+    let made = notes::create(dir, &title.join(" "), &text.unwrap_or_default(), &author(), now_ms())?;
+    println!("Made {} in {}.", made.file, nex_host::paths::tilde(dir));
+    Ok(0)
+}
+
+fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
+    let (name, new_text) = match body(words, a)? {
+        (before, Some(t)) if before.len() == 1 => (&before[0], t),
+        _ => return Err(bad(USAGE)),
+    };
+    let found = named(dir, name)?;
+    let mut text = new_text;
+    if a.flag("--append") {
+        let mut old = notes::read(dir, &found.file)?;
+        if !old.is_empty() && !old.ends_with('\n') {
+            old.push('\n');
+        }
+        old.push_str(&text);
+        text = old;
+    }
+    let saved = notes::save(dir, &found.file, &text, &author(), now_ms())?;
+    println!("Saved {}.", saved.file);
+    Ok(0)
+}
+
+fn ls(dir: &Path, json: bool) -> io::Result<i32> {
+    let all = notes::list(dir)?;
+    if json {
+        let rows: Vec<_> = all
+            .iter()
+            .map(|n| {
+                serde_json::json!({
+                    "file": n.file, "title": n.title,
+                    "started_by": n.started_by.as_ref().map(Author::label), "started_at": n.started_at,
+                    "edited_by": n.edited_by.as_ref().map(Author::label), "edited_at": n.edited_at,
+                    "checked": n.checked, "boxes": n.boxes,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(rows));
+        return Ok(0);
+    }
+    if all.is_empty() {
+        println!("No notes in {} yet. Make one: nex-host note new \"TITLE\"", nex_host::paths::tilde(dir));
+    }
+    let now = now_ms();
+    for n in &all {
+        let who = n.edited_by.as_ref().map_or("edited outside nex", Author::label);
+        let mut line = format!("{}\t{}\t{who} {} ago", n.file, n.title, age(now.saturating_sub(n.edited_at)));
+        if n.boxes > 0 {
+            line.push_str(&format!("\t{}/{} done", n.checked, n.boxes));
+        }
+        println!("{line}");
+    }
+    Ok(0)
+}
+
+/// `now`, `5m`, `3h`, `2d`: how long ago, roughly.
+fn age(ms: u64) -> String {
+    match ms / 1000 {
+        s if s < 60 => "now".into(),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::age;
+
+    #[test]
+    fn ages() {
+        assert_eq!(age(10_000), "now");
+        assert_eq!(age(5 * 60_000), "5m");
+        assert_eq!(age(3 * 3_600_000), "3h");
+        assert_eq!(age(2 * 86_400_000), "2d");
+    }
+}

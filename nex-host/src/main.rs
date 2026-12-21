@@ -85,13 +85,15 @@ Agents working together (nex-host skill prints the manual for agents):
   nex-host pipe NAME TASK [--bg] | pipe ls         run a pipeline (.nex/pipelines/NAME.toml)
   nex-host worktree ls | prune [--all] [--dry-run] the worktrees --worktree made; prune removes
                                                    the unused, clean ones whose branch is merged
+  nex-host note ls | new TITLE | show NAME | edit NAME [--file F | -] [--append]
+                                                   the folder's project notes (.nex/notes), shown in nex
   nex-host skill [install|remove]                  the manual, or install it for Claude Code, Codex and Pi
   nex-host savings [--json]                        symdex's token-savings dashboard (`symdex savings`)
   TO / WHO: an id, a name, @parent, @children, @task or user. TEXT `-`: read from stdin.
 
 Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host.";
 
-    const USAGE: &str = "usage: nex-host run|launch|attach|subagent|list|spawn|send|done|recv|read|pipe|worktree|skill|savings|watch|kill|forget|shim|connect|--version (see nex-host help)";
+    const USAGE: &str = "usage: nex-host run|launch|attach|subagent|list|spawn|send|done|recv|read|pipe|note|worktree|skill|savings|watch|kill|forget|shim|connect|--version (see nex-host help)";
 
     /// A subcommand, with what it was given.
     #[derive(Debug, PartialEq)]
@@ -120,6 +122,7 @@ Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host
         Pipe(&'a [String]),
         PipeRun(&'a [String]),
         Worktree(&'a [String]),
+        Note(&'a [String]),
         Skill(&'a [String]),
         /// `savings ARGS…`: `symdex savings ARGS…`.
         Savings(&'a [String]),
@@ -161,6 +164,7 @@ Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host
                 "pipe" => Command::Pipe(rest),
                 "pipe-run" => Command::PipeRun(rest),
                 "worktree" | "worktrees" => Command::Worktree(rest),
+                "note" | "notes" => Command::Note(rest),
                 "skill" => Command::Skill(rest),
                 "savings" => Command::Savings(rest),
                 "watch" => Command::Watch,
@@ -247,6 +251,7 @@ Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host
             Command::Pipe(rest) => commands::pipe(rest),
             Command::PipeRun(rest) => commands::pipe_run(rest),
             Command::Worktree(rest) => commands::worktrees(rest),
+            Command::Note(rest) => commands::note(rest),
             Command::Skill(rest) => skill::run(rest),
             Command::Savings(rest) => context::savings(rest, &context::path_of(None)),
             Command::Watch => client::watch(),
@@ -365,6 +370,8 @@ Everything lives in ~/.nex (or $NEX_HOME); remove that folder to remove nex-host
             assert!(Command::parse(&v(&["shim", "bogus"])).is_err());
             let args = v(&["send", "lead", "hi"]);
             assert_eq!(Command::parse(&args).unwrap(), Command::Send(&args[1..]));
+            let args = v(&["notes", "ls"]);
+            assert_eq!(Command::parse(&args).unwrap(), Command::Note(&args[1..]));
             let args = v(&["subagent", "a1", "s1"]);
             assert_eq!(Command::parse(&args).unwrap(), Command::Subagent("a1", "s1"));
             assert!(Command::parse(&v(&["subagent", "a1"])).is_err(), "an agent and a sub-agent");
