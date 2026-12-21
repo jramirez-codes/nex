@@ -14,7 +14,7 @@
 //! other agent on screen (`Viewing`) has fainter glass of its own. An agent on screen also
 //! has a "Viewing" pill on its card (`Pinned` in a pinned pane), a member an eye. Narrow (a phone), the type is bigger and the levels tighter.
 //!
-//! A local agent's card whose folder has project notes ends with a Notes group, laid out as
+//! A standalone agent's card (local, or on an ssh host whose notes are listed) ends with a Notes group, even when its folder has no notes yet, laid out as
 //! a nested pipeline and its stages are: a Notes row (its chevron folds the group; open by
 //! default on the card whose agent is on screen), a row per note, and `+ New note`. A click on
 //! a note asks the app to open it, on `+ New note` to make one; right-clicking the card offers
@@ -274,7 +274,7 @@ pub struct PaintArgs<'a> {
     pub notes: &'a [Notice],
     /// Which agents are on screen: their `Tab N` is in the accent color.
     pub viewing: &'a Viewing,
-    /// Each local agent's folder's project notes: its card's Notes group.
+    /// Each standalone agent's folder's project notes, local or on its host: its card's Notes group.
     pub project_notes: &'a crate::project_notes::Library,
     /// The note (folder, file) shown in a note pane of the tab on screen (the focused one
     /// first): its row is highlighted.

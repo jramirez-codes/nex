@@ -3,9 +3,10 @@
 //! frame: the [`Board`](crate::agents::group::Board) flattened into rows (each team's top
 //! row, then its members depth first), with each row's words, badge, place in its team's
 //! tree, a pipeline's steps and an agent's links to the pipelines it started, and the
-//! header's counts; a local agent's card also holds its folder's project notes (a Notes row,
-//! a row per note and `+ New note`, after the card's members). A frame only reads it: what changes on its own (the time in a state,
-//! what's on screen, the pointer) is worked out as it's drawn.
+//! header's counts; a standalone agent's card, local or on an ssh host, also holds its folder's
+//! project notes (a Notes row, a row per note and `+ New note`, after the card's members), even
+//! when the folder has none yet. A frame only reads it: what changes on its own (the time in a
+//! state, what's on screen, the pointer) is worked out as it's drawn.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use super::text;
 use crate::agents::group::{Board, Group, Origin, board, step_of};
 use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status};
+use crate::project_notes::store::Host;
 use crate::project_notes::{Folder, Library};
 
 /// How a row's status shows: the badge on its avatar, its segment in a pipeline's step bar,
@@ -65,7 +67,7 @@ pub(super) enum RowKind {
     Agent,
     /// A member of a team (a stage, a helper, a sub-agent): compact.
     Sub,
-    /// The "Notes" row of a local agent's card: its folder's notes, folding on a click.
+    /// The "Notes" row of an agent's card: its folder's notes, folding on a click.
     NotesGroup,
     /// One project note, under the Notes row.
     Note,
@@ -169,13 +171,15 @@ pub(super) struct Row {
 
 impl Row {
     /// The folder whose notes this card can hold: a standalone agent's top row, its agent
-    /// local and working in a folder. Pipelines, members and notes rows have none.
+    /// working in a folder, on this machine or on an ssh host (the host's own `direct` route is
+    /// the app's to fill in). Pipelines, members and notes rows have none.
     pub(super) fn notes_folder(&self) -> Option<Folder> {
         if self.kind != RowKind::Agent || self.parent.is_some() {
             return None;
         }
         match (&self.agent.source, self.agent.cwd.as_deref()) {
             (Source::Local, Some(dir)) => Some(Folder::local(dir.to_path_buf())),
+            (Source::Remote { target, .. }, Some(dir)) => Some(Folder::remote(Host::ssh(target.clone()), dir.to_path_buf())),
             _ => None,
         }
     }
@@ -231,8 +235,8 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    /// `agents` as rows, with each local agent's folder's notes from `notes` (see the module
-    /// docs).
+    /// `agents` as rows, with each standalone agent's folder's notes from `notes` (see the
+    /// module docs).
     pub(super) fn new(agents: &Agents, notes: &Library) -> Rows {
         let board = board(agents);
 
@@ -331,16 +335,15 @@ impl Rows {
         self.teams.push(TeamSpan { key: g.lead.pane, rows: top..self.rows.len(), notes: members_end });
     }
 
-    /// The Notes group of the card whose top row is `top`, when its agent is local, works in
-    /// a folder and that folder has notes: the Notes row, a row per note, `+ New note`.
+    /// The Notes group of the card whose top row is `top`, when its agent is standalone, works
+    /// in a folder and `notes` lists that folder (it doesn't for a remote folder whose host
+    /// hasn't been listed, or whose nex-host is too old): the Notes row, a row per note,
+    /// `+ New note`. A folder without notes still gets the group.
     fn add_notes(&mut self, team: usize, top: usize, notes: &Library) {
         let lead = Arc::clone(&self.rows[top].agent);
         let Some(folder) = self.rows[top].notes_folder() else { return };
         let dir = &folder.dir;
         let Some(list) = notes.notes(&folder) else { return };
-        if list.is_empty() {
-            return;
-        }
         let key = |which: &str| {
             let mut h = DefaultHasher::new();
             (lead.pane, &folder, which).hash(&mut h);
@@ -366,9 +369,17 @@ impl Rows {
             note: Some(NoteRow { key, folder: folder.clone(), item }),
         };
         let count = list.len();
-        let words = if count == 1 { "1 note".to_string() } else { format!("{count} notes") };
+        let words = match count {
+            0 => "No notes".to_string(),
+            1 => "1 note".to_string(),
+            _ => format!("{count} notes"),
+        };
+        let shown = match folder.host() {
+            None => crate::uri::tilde(dir),
+            Some(_) => text::folder(&lead).unwrap_or_else(|| dir.display().to_string()),
+        };
         let group = self.rows.len();
-        let meta = vec![Meta::Text(words), Meta::Text(crate::uri::tilde(dir))];
+        let meta = vec![Meta::Text(words), Meta::Text(shown)];
         self.rows.push(row(top, 1, false, "Notes".into(), meta, NoteItem::Group { count }, key("group")));
         for n in list {
             let who = n.started_by.as_ref().map_or("Someone", |a| a.label()).to_string();

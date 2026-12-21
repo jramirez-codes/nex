@@ -1,4 +1,4 @@
-//! The Notes group in a local agent's card: which cards get one, what its rows say, where
+//! The Notes group in an agent's card, local or remote: which cards get one, what its rows say, where
 //! they go, how it folds, what clicks on it ask for, and when its rows are made again.
 
 use std::collections::HashSet;
@@ -10,6 +10,7 @@ use crate::agents::Request;
 use crate::agents::Target;
 use crate::agents::view::layout::{Layout, Metrics, layout};
 use crate::agents::view::rows::{Meta, NoteItem, Row, RowKind, Rows};
+use crate::project_notes::store::Host;
 use crate::project_notes::{Author, Folder, Note};
 
 const DIR: &str = "/tmp/demo";
@@ -70,31 +71,100 @@ fn a_local_agent_whose_folder_has_notes_gets_a_group_after_its_members() {
 }
 
 #[test]
-fn pipelines_remote_agents_and_folders_without_notes_get_none() {
+fn a_folder_without_notes_gets_a_group_with_just_new_note() {
+    let rows = rows_with(vec![at(1, DIR)], &Library::new());
+    use RowKind::*;
+    assert_eq!(kinds(&rows), [Agent, NotesGroup, NewNote]);
+    let text = |s: &str| Meta::Text(s.into());
+    assert_eq!(rows.rows[1].meta, [text("No notes"), text(DIR)]);
+    assert!(matches!(rows.rows[1].note.as_ref().map(|n| &n.item), Some(NoteItem::Group { count: 0 })));
+    assert!(rows.rows[2].last && rows.rows[2].parent == Some(1), "+ New note hangs on the └ elbow");
+    assert_eq!(rows.teams[0].notes, 1);
+
+    // Folded (not on screen): only the Notes row; open: `+ New note` too.
+    assert_eq!(layout(&rows, 800.0, &HashSet::new()).rows.len(), 2);
+    assert_eq!(layout(&rows, 800.0, &open_all(&rows)).rows.len(), 3);
+}
+
+#[test]
+fn pipelines_stages_and_agents_without_a_folder_get_none() {
     let lib = library();
     let pipe = Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Working) };
     let stage = Agent { cwd: Some(PathBuf::from(DIR)), ..agent(2, Some(1)) };
-    let rows = rows_with(vec![pipe, stage], &lib);
-    assert!(rows.rows.iter().all(|r| r.note.is_none()), "a pipeline and its stages");
+    let nowhere = agent(3, None);
+    assert!(nowhere.cwd.is_none());
+    let rows = rows_with(vec![pipe, stage, nowhere], &lib);
+    assert!(rows.rows.iter().all(|r| r.note.is_none()), "a pipeline, its stage, and an agent with no folder");
+}
 
-    let remote = Agent {
-        source: Source::Remote {
-            host: "devbox".into(),
-            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
-            session: "s".into(),
-            pane: None,
-            asleep: false,
-        },
-        ..at(1, DIR)
-    };
-    assert!(rows_with(vec![remote], &lib).rows.iter().all(|r| r.note.is_none()));
+fn remote_target() -> crate::remote::SshTarget {
+    crate::remote::SshTarget { opts: vec![], destination: "example-host".into() }
+}
 
-    let other = vec![at(1, "/tmp/other"), agent(2, None)];
-    let with = rows_with(other.clone(), &lib);
-    let without = rows_with(other, &Library::new());
-    assert_eq!(kinds(&with), kinds(&without));
-    assert_eq!(with.teams, without.teams);
-    assert_eq!(with.index, without.index);
+/// Agent `pane` on `example-host`, working in `dir`.
+fn remote_at(pane: u64, dir: &str) -> Agent {
+    Agent {
+        source: Source::Remote { host: "example-host".into(), target: remote_target(), session: "s1".into(), pane: None, asleep: false },
+        ..at(pane, dir)
+    }
+}
+
+fn remote_folder(dir: &str) -> Folder {
+    Folder::remote(Host::ssh(remote_target()), PathBuf::from(dir))
+}
+
+#[test]
+fn a_remote_agent_gets_its_hosts_notes() {
+    let mut lib = Library::new();
+    lib.set(remote_folder(DIR), vec![note("a.md", "Remote A", None, 2, 0, 0), note("b.md", "Remote B", None, 1, 0, 0)]);
+    let rows = rows_with(vec![remote_at(1, DIR)], &lib);
+    use RowKind::*;
+    assert_eq!(kinds(&rows), [Agent, NotesGroup, Note, Note, NewNote]);
+    let names: Vec<&str> = rows.rows[1..].iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Notes", "Remote A", "Remote B", "New note"]);
+    assert_eq!(rows.rows[1].meta[0], Meta::Text("2 notes".into()));
+    assert_eq!(rows.rows[0].notes_folder(), Some(remote_folder(DIR)));
+    assert_eq!(group_of(&rows, 0).note.as_ref().map(|n| n.folder.clone()), Some(remote_folder(DIR)));
+
+    // The same path listed only on this machine says nothing about the host's.
+    let mut local_only = Library::new();
+    local_only.set(Folder::local(PathBuf::from(DIR)), vec![note("a.md", "Local A", None, 1, 0, 0)]);
+    let rows = rows_with(vec![remote_at(1, DIR)], &local_only);
+    assert_eq!(kinds(&rows), [Agent]);
+}
+
+#[test]
+fn an_unlisted_or_old_host_shows_no_group() {
+    let rows = rows_with(vec![remote_at(1, DIR)], &Library::new());
+    assert_eq!(kinds(&rows), [RowKind::Agent]);
+    assert!(rows.rows.iter().all(|r| r.note.is_none()), "no `No notes`, no `+ New note`");
+}
+
+#[test]
+fn new_note_on_an_empty_group_asks_for_a_note_in_that_folder() {
+    let view = on_screen(1);
+    let mut remote_lib = Library::new();
+    remote_lib.set(remote_folder(DIR), vec![]);
+    for (agent, lib, folder) in [(at(1, DIR), Library::new(), Folder::local(PathBuf::from(DIR))), (remote_at(1, DIR), remote_lib, remote_folder(DIR))]
+    {
+        let ctx = context(false);
+        let agents = Agents::new(vec![agent]);
+        let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+        if shown(&pane) == 2 {
+            // Not on screen (a remote card isn't): folded, so open it first.
+            let group = row_key(&pane, RowKind::NotesGroup, 0);
+            let at = on(&pane, group);
+            click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
+            settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+            assert!(pane.requests.is_empty(), "folding asks the app for nothing");
+        }
+        assert_eq!(shown(&pane), 3, "the group is open");
+        let new = row_key(&pane, RowKind::NewNote, 0);
+        let at = on(&pane, new);
+        click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
+        assert_eq!(pane.requests, vec![Request::NewNote { folder }]);
+    }
 }
 
 #[test]
