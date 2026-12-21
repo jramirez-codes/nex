@@ -116,7 +116,7 @@ fn ls(dir: &Path, json: bool) -> io::Result<i32> {
     let now = now_ms();
     for n in &all {
         let who = n.edited_by.as_ref().map_or("edited outside nex", Author::label);
-        let mut line = format!("{}\t{}\t{who} {} ago", n.file, n.title, age(now.saturating_sub(n.edited_at)));
+        let mut line = format!("{}\t{}\t{who} {}", n.file, n.title, age(now.saturating_sub(n.edited_at)));
         if n.boxes > 0 {
             line.push_str(&format!("\t{}/{} done", n.checked, n.boxes));
         }
@@ -125,13 +125,13 @@ fn ls(dir: &Path, json: bool) -> io::Result<i32> {
     Ok(0)
 }
 
-/// `now`, `5m`, `3h`, `2d`: how long ago, roughly.
+/// `just now`, `5m ago`, `3h ago`, `2d ago`: how long ago, roughly.
 fn age(ms: u64) -> String {
     match ms / 1000 {
-        s if s < 60 => "now".into(),
-        s if s < 3600 => format!("{}m", s / 60),
-        s if s < 86_400 => format!("{}h", s / 3600),
-        s => format!("{}d", s / 86_400),
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86_400),
     }
 }
 
@@ -141,9 +141,9 @@ mod tests {
 
     #[test]
     fn ages() {
-        assert_eq!(age(10_000), "now");
-        assert_eq!(age(5 * 60_000), "5m");
-        assert_eq!(age(3 * 3_600_000), "3h");
-        assert_eq!(age(2 * 86_400_000), "2d");
+        assert_eq!(age(10_000), "just now");
+        assert_eq!(age(5 * 60_000), "5m ago");
+        assert_eq!(age(3 * 3_600_000), "3h ago");
+        assert_eq!(age(2 * 86_400_000), "2d ago");
     }
 }
