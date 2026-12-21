@@ -207,6 +207,12 @@ impl TeamSpan {
         self.notes - self.rows.start > 1
     }
 
+    /// Whether its card opens: it has members or a Notes group (its expandable content), so
+    /// its top row has the chevron. A closed card shows only its top row.
+    pub(super) fn opens(&self) -> bool {
+        self.rows.end - self.rows.start > 1
+    }
+
     /// Its members' rows, not its top row or its notes rows.
     pub(super) fn members(&self) -> Range<usize> {
         self.rows.start + 1..self.notes
