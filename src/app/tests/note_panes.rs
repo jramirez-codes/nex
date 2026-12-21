@@ -414,6 +414,12 @@ fn a_note_pane_comes_back_with_its_tab() {
     let beside = order(&h)[0];
     let note = add_note(&mut h, &dir, beside);
     let file = h.app.panes.note(note).unwrap().file().to_string();
+    // Zoomed in two steps: the zoom comes back with it.
+    h.app.focus_pane(note);
+    h.act(Action::FontBigger);
+    h.act(Action::FontBigger);
+    let zoomed = h.app.pane_font(note);
+    assert_eq!(zoomed, h.app.cfg.font_size + 2.0);
     let kinds = |s: &TestApp| -> Vec<String> {
         let name = |id: PaneId| if s.app.panes.note(id).is_some() { "note" } else { "terminal" }.to_string();
         s.app.tabs.iter().map(|t| shape(&t.root, &name)).collect()
@@ -427,6 +433,7 @@ fn a_note_pane_comes_back_with_its_tab() {
     assert_eq!(r.app.tabs.len(), 2);
     let restored = r.app.tabs[1].root.panes().into_iter().find(|&id| r.app.panes.note(id).is_some()).expect("no note pane in the second tab");
     assert_eq!(r.app.panes.note(restored).unwrap().file(), file);
+    assert_eq!(r.app.pane_font(restored), zoomed, "the note pane's zoom comes back");
     wait_for_text(&mut r, restored);
     assert!(r.app.panes.note(restored).unwrap().text().contains("first words"));
     assert_eq!(r.app.panes.ids(PaneKind::Note).count(), 1);
