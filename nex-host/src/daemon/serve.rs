@@ -146,6 +146,10 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
             Some(_) => Response::error("it's still running: kill it first"),
             None => Response::error(format!("no session {id}")),
         },
+        // Part A (the build) answers these through `crate::notes`.
+        Request::NoteList { .. } | Request::NoteRead { .. } | Request::NoteMake { .. } | Request::NoteSave { .. } => {
+            Response::error(format!("{}: notes aren't served yet", proto::BAD_REQUEST))
+        }
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
         Request::Attach { .. } => Response::error(format!("{}: attach is a stream", proto::BAD_REQUEST)),

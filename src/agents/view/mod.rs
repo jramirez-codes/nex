@@ -278,7 +278,7 @@ pub struct PaintArgs<'a> {
     pub project_notes: &'a crate::project_notes::Library,
     /// The note (folder, file) shown in a note pane of the tab on screen (the focused one
     /// first): its row is highlighted.
-    pub open_note: Option<(&'a std::path::Path, &'a str)>,
+    pub open_note: Option<(&'a crate::project_notes::Folder, &'a str)>,
 }
 
 /// Everything a frame's drawing shares.
@@ -394,7 +394,7 @@ impl AgentsPane {
             let Some(row) = rows.rows.get(team.notes).filter(|r| r.kind == RowKind::NotesGroup) else { continue };
             let Some(note) = &row.note else { continue };
             let on_screen = || viewing::seen_under(viewing, &rows.rows[team.rows.start].agent, None).is_some();
-            if self.notes_open.get(&note.dir).copied().unwrap_or_else(on_screen) {
+            if self.notes_open.get(&note.folder).copied().unwrap_or_else(on_screen) {
                 open.insert(row.key());
             }
         }

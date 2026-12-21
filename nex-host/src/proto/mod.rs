@@ -78,15 +78,20 @@ mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
 pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
-pub use request::{BAD_REQUEST, Failure, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, read_response, write_request};
+pub use request::{
+    BAD_REQUEST, Failure, NO_SUCH_NOTE, NoteFolder, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, note_error, note_failure,
+    read_response, write_request,
+};
 pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
 pub use status::{BUSY_WINDOW_MS, status, title_mark};
 
 /// Bumped whenever a change here would confuse the other side. (4: `nex-host watch` sends
 /// a blank line every [`KEEPALIVE_MS`] that nothing else is sent, and nex counts a watch
 /// that goes quiet for longer as disconnected: a host with a protocol-3 nex-host gets this
-/// one, rather than nex taking its quiet for a lost connection.)
-pub const PROTOCOL: u32 = 4;
+/// one, rather than nex taking its quiet for a lost connection. 5: the daemon serves a
+/// folder's project notes, `note_list`, `note_read`, `note_make` and `note_save`; an older
+/// daemon answers them `bad request`, and nex shows no notes for that host.)
+pub const PROTOCOL: u32 = 5;
 /// The `nex-host` version, which nex compares to its own to decide whether to reinstall.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often `watch` resends the session list when nothing has changed.

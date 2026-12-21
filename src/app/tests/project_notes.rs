@@ -11,6 +11,7 @@ use crate::app::tests::{TempDir, TestApp};
 use crate::app::workspace::panes::PaneRequest;
 use crate::config::Config;
 use crate::pane::Axis;
+use crate::project_notes::Folder;
 use crate::session::PaneKind;
 
 /// A window with an Agents pane focused, and a folder with one note.
@@ -33,14 +34,14 @@ fn ask(h: &mut TestApp, agents: u64, request: crate::agents::Request) {
 #[test]
 fn opening_a_note_splits_a_note_pane_beside_the_agents_pane() {
     let (mut h, dir, file, agents) = window();
-    let open = || crate::agents::Request::OpenNote { dir: dir.path().to_path_buf(), file: file.clone() };
+    let open = || crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: file.clone() };
     ask(&mut h, agents, open());
     let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
     assert_eq!(h.app.focused_pane(), Some(id));
     assert_eq!(h.app.panes.note(id).unwrap().origin, Some(agents));
     let tab = h.app.cur_tab().unwrap();
     assert!(tab.contains(agents) && tab.contains(id), "beside the Agents pane, in its tab");
-    assert_eq!(h.app.shown_note(), Some((dir.path().to_path_buf(), file.clone())));
+    assert_eq!(h.app.shown_note(), Some((Folder::local(dir.path().to_path_buf()), file.clone())));
 
     // Asking again focuses the pane instead of opening another.
     h.app.focus_pane(agents);
@@ -60,7 +61,7 @@ fn opening_a_note_splits_a_note_pane_beside_the_agents_pane() {
 #[test]
 fn a_new_note_is_made_in_the_folder_and_opened() {
     let (mut h, dir, _, agents) = window();
-    ask(&mut h, agents, crate::agents::Request::NewNote { dir: dir.path().to_path_buf() });
+    ask(&mut h, agents, crate::agents::Request::NewNote { folder: Folder::local(dir.path().to_path_buf()) });
     let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
     assert_eq!(h.app.focused_pane(), Some(id));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -70,7 +71,7 @@ fn a_new_note_is_made_in_the_folder_and_opened() {
     }
     assert_eq!(h.app.panes.note(id).unwrap().file(), "untitled.md");
     assert!(notes::notes_dir(dir.path()).join("untitled.md").exists());
-    assert_eq!(h.app.project_notes.notes(dir.path()).len(), 1, "the library has it at once");
+    assert_eq!(h.app.project_notes.notes(&Folder::local(dir.path().to_path_buf())).unwrap_or_default().len(), 1, "the library has it at once");
 }
 
 fn key(h: &mut TestApp, key: egui::Key, modifiers: egui::Modifiers) {
@@ -80,7 +81,7 @@ fn key(h: &mut TestApp, key: egui::Key, modifiers: egui::Modifiers) {
 /// A window with a note pane focused and `text` typed into it.
 fn typed_note(text: &str) -> (TestApp, TempDir, u64) {
     let (mut h, dir, file, agents) = window();
-    ask(&mut h, agents, crate::agents::Request::OpenNote { dir: dir.path().to_path_buf(), file });
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file });
     let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
     assert_eq!(h.app.focused_pane(), Some(id));
     // Typing before the note is read would be overwritten by it.

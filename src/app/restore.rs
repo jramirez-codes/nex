@@ -524,7 +524,8 @@ impl App {
                 // Its leaf holds the note's file; without one there is nothing to open.
                 let file = p.note.clone()?;
                 let dir = p.cwd.clone()?;
-                self.add_pane_as(id, Pane::Note(crate::project_notes::pane::NotePane::open(ctx, dir, file)), None);
+                let folder = crate::project_notes::Folder::local(dir);
+                self.add_pane_as(id, Pane::Note(crate::project_notes::pane::NotePane::open(ctx, folder, file)), None);
                 Some(id)
             }
         }

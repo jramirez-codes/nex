@@ -579,7 +579,7 @@ impl App {
                     notes: &app.ssh.agent_notes,
                     viewing: &viewing,
                     project_notes: &app.project_notes,
-                    open_note: shown_note.as_ref().map(|(d, f)| (d.as_path(), f.as_str())),
+                    open_note: shown_note.as_ref().map(|(d, f)| (d, f.as_str())),
                 };
                 a.paint(ui, painter, content, args);
                 app.pane_requests.extend(a.requests.drain(..).map(|r| (id, PaneRequest::Agents(r))));

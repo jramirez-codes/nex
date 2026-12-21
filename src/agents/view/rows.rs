@@ -11,13 +11,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::text;
 use crate::agents::group::{Board, Group, Origin, board, step_of};
 use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status};
-use crate::project_notes::Library;
+use crate::project_notes::{Folder, Library};
 
 /// How a row's status shows: the badge on its avatar, its segment in a pipeline's step bar,
 /// the dot on a link to it, and the header's counts.
@@ -104,7 +103,7 @@ pub(in crate::agents) struct NoteRow {
     /// Its key ([`AgentKey::Note`]): a notes row is never an agent.
     pub(in crate::agents) key: AgentKey,
     /// The folder whose notes they are.
-    pub(in crate::agents) dir: PathBuf,
+    pub(in crate::agents) folder: Folder,
     pub(in crate::agents) item: NoteItem,
 }
 
@@ -171,12 +170,12 @@ pub(super) struct Row {
 impl Row {
     /// The folder whose notes this card can hold: a standalone agent's top row, its agent
     /// local and working in a folder. Pipelines, members and notes rows have none.
-    pub(super) fn notes_dir(&self) -> Option<&std::path::Path> {
+    pub(super) fn notes_folder(&self) -> Option<Folder> {
         if self.kind != RowKind::Agent || self.parent.is_some() {
             return None;
         }
         match (&self.agent.source, self.agent.cwd.as_deref()) {
-            (Source::Local, Some(dir)) => Some(dir),
+            (Source::Local, Some(dir)) => Some(Folder::local(dir.to_path_buf())),
             _ => None,
         }
     }
@@ -336,15 +335,15 @@ impl Rows {
     /// a folder and that folder has notes: the Notes row, a row per note, `+ New note`.
     fn add_notes(&mut self, team: usize, top: usize, notes: &Library) {
         let lead = Arc::clone(&self.rows[top].agent);
-        let Some(dir) = self.rows[top].notes_dir().map(std::path::Path::to_path_buf) else { return };
-        let dir = &dir;
-        let list = notes.notes(dir);
+        let Some(folder) = self.rows[top].notes_folder() else { return };
+        let dir = &folder.dir;
+        let Some(list) = notes.notes(&folder) else { return };
         if list.is_empty() {
             return;
         }
         let key = |which: &str| {
             let mut h = DefaultHasher::new();
-            (lead.pane, dir, which).hash(&mut h);
+            (lead.pane, &folder, which).hash(&mut h);
             AgentKey::Note(h.finish())
         };
         let row = |parent: usize, level: usize, last: bool, name: String, meta: Vec<Meta>, item: NoteItem, key: AgentKey| Row {
@@ -364,7 +363,7 @@ impl Rows {
             task: None,
             meta,
             steps: Vec::new(),
-            note: Some(NoteRow { key, dir: dir.clone(), item }),
+            note: Some(NoteRow { key, folder: folder.clone(), item }),
         };
         let count = list.len();
         let words = if count == 1 { "1 note".to_string() } else { format!("{count} notes") };

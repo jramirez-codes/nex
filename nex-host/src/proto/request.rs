@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
+use crate::notes::Note;
 use crate::proto::{Message, MessageKind, Payload, RESTARTING, Session};
 #[cfg(doc)]
 use crate::proto::{SHELL_KIND, USER, version_line};
@@ -175,6 +176,71 @@ pub enum Request {
     /// The daemon's [`version_line`], answered in `text`. A daemon from before this request
     /// answers `bad request`: it's older than any client that asks.
     Version,
+    /// The project notes (`crate::notes`) of each folder in `dirs` (absolute, or starting
+    /// with `~/`), on this machine. Answered in `folders`, one per folder in the order asked,
+    /// each with its notes or why they couldn't be listed. A daemon from before protocol 5
+    /// answers `bad request`: that host has no notes for nex.
+    NoteList {
+        dirs: Vec<String>,
+    },
+    /// Note `file`'s text and metadata, in folder `dir`. Answered in `text` and `note`; a
+    /// missing file is an error starting [`NO_SUCH_NOTE`].
+    NoteRead {
+        dir: String,
+        file: String,
+    },
+    /// Make a note in folder `dir`, by you, at the host's time. With `title`:
+    /// `notes::create(dir, title, text)` (`text` is the body); without:
+    /// `notes::remake(dir, text)` (`text` is the whole note). Answered with the new `note`
+    /// and the `text` its file holds.
+    NoteMake {
+        dir: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        text: String,
+    },
+    /// `notes::save_over(dir, file, base, text)`, by you, at the host's time. Written:
+    /// answered with the `note` (under its file name now). Not written because the file no
+    /// longer holds `base`: answered with `changed`, and the file's `text` and `note` as they
+    /// are now. A missing file is an error starting [`NO_SUCH_NOTE`].
+    NoteSave {
+        dir: String,
+        file: String,
+        base: String,
+        text: String,
+    },
+}
+
+/// How the daemon's answer to a note request about a file that isn't there starts: the
+/// client reads it as [`io::ErrorKind::NotFound`] (see [`note_error`]).
+pub const NO_SUCH_NOTE: &str = "no such note";
+
+/// One folder's answer to [`Request::NoteList`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteFolder {
+    /// The folder, as it was asked for.
+    pub dir: String,
+    /// Its notes (none when it has none, or when `error` says why they couldn't be listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The answer to a note request that failed with `e`: [`NO_SUCH_NOTE`] for a missing file,
+/// so the client can tell (see [`note_error`]).
+pub fn note_failure(e: &io::Error) -> Response {
+    if e.kind() == io::ErrorKind::NotFound { Response::error(format!("{NO_SUCH_NOTE}: {e}")) } else { Response::error(e.to_string()) }
+}
+
+/// What a failed note request's error text means, as an [`io::Error`]: [`NO_SUCH_NOTE`] is
+/// [`io::ErrorKind::NotFound`], anything else as [`Response::into_result`] has it.
+pub fn note_error(text: &str) -> io::Error {
+    if text.starts_with(NO_SUCH_NOTE) {
+        io::Error::new(io::ErrorKind::NotFound, text.to_string())
+    } else {
+        io::Error::new(Failure::of(text).kind(), text.to_string())
+    }
 }
 
 /// The daemon's answer.
@@ -202,6 +268,15 @@ pub struct Response {
     /// over once they're done. Its version line, or `older` when it's too old to say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
+    /// With `note_list`: each folder's notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<NoteFolder>>,
+    /// With `note_read`, `note_make` and `note_save`: the note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Note>,
+    /// With `note_save`: not written, the file changed since `base` (its text is in `text`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
 }
 
 impl Response {

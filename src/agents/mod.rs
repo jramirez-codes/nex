@@ -57,12 +57,12 @@ pub enum Request {
     Focus(AgentKey),
     /// `Delete` on this agent: for one on an ssh host, stop it (after asking).
     Dismiss(AgentKey),
-    /// Open note `file` of folder `dir` in a pane beside the Agents pane, or focus the pane
-    /// already showing it.
-    OpenNote { dir: std::path::PathBuf, file: String },
-    /// Make a note `Untitled` in folder `dir`, open it as [`Request::OpenNote`] does, with
+    /// Open note `file` of folder `folder` in a pane beside the Agents pane, or focus the
+    /// pane already showing it.
+    OpenNote { folder: crate::project_notes::Folder, file: String },
+    /// Make a note `Untitled` in folder `folder`, open it as [`Request::OpenNote`] does, with
     /// the caret in its title.
-    NewNote { dir: std::path::PathBuf },
+    NewNote { folder: crate::project_notes::Folder },
 }
 
 /// Something the keys can be on.
@@ -87,7 +87,7 @@ pub struct AgentsPane {
     expanded: HashSet<AgentKey>,
     /// Which folders' Notes groups are open, as the user left them (a folder not here is open
     /// on the card whose agent is on screen, folded on the others).
-    notes_open: HashMap<std::path::PathBuf, bool>,
+    notes_open: HashMap<crate::project_notes::Folder, bool>,
     /// Each row's team's top row's key, for the rows of teams (a top row's own), as of the
     /// last list.
     team_of: HashMap<AgentKey, AgentKey>,
@@ -200,11 +200,11 @@ impl AgentsPane {
         match note.item {
             NoteItem::Group { .. } => {
                 let open = self.view.open.contains(&key);
-                self.notes_open.insert(note.dir, !open);
+                self.notes_open.insert(note.folder, !open);
                 self.view.reveal_selection = true;
             }
-            NoteItem::Note { file, .. } => self.requests.push(Request::OpenNote { dir: note.dir, file }),
-            NoteItem::New => self.requests.push(Request::NewNote { dir: note.dir }),
+            NoteItem::Note { file, .. } => self.requests.push(Request::OpenNote { folder: note.folder, file }),
+            NoteItem::New => self.requests.push(Request::NewNote { folder: note.folder }),
         }
         true
     }

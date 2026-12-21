@@ -2,31 +2,30 @@
 //! already showing that note), making a new note, which note the tab on screen shows, and
 //! keeping the local agents' folders' notes listed (`App::project_notes`).
 
-use std::path::PathBuf;
-
 use crate::agents::model::{AgentKind, Source};
 use crate::app::App;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tab::Tab;
 use crate::pane::{Axis, PaneId};
+use crate::project_notes::Folder;
 use crate::project_notes::pane::NotePane;
 
 impl App {
-    /// Open note `file` of folder `dir` in a pane beside `from` (the Agents pane that asked),
-    /// or focus the pane already showing it.
-    pub(in crate::app) fn open_note(&mut self, ctx: &egui::Context, from: PaneId, dir: PathBuf, file: String) {
-        let shown = self.panes.notes().find(|(_, n)| n.dir() == dir && n.file() == file).map(|(id, _)| id);
+    /// Open note `file` of folder `folder` in a pane beside `from` (the Agents pane that
+    /// asked), or focus the pane already showing it.
+    pub(in crate::app) fn open_note(&mut self, ctx: &egui::Context, from: PaneId, folder: Folder, file: String) {
+        let shown = self.panes.notes().find(|(_, n)| *n.folder() == folder && n.file() == file).map(|(id, _)| id);
         if let Some(id) = shown {
             self.focus_pane(id);
             return;
         }
-        self.show_note_pane(ctx, from, NotePane::open(ctx, dir, file));
+        self.show_note_pane(ctx, from, NotePane::open(ctx, folder, file));
     }
 
-    /// Make a note `Untitled` in folder `dir`, then open it as [`open_note`](Self::open_note)
-    /// does, with the caret in its title.
-    pub(in crate::app) fn new_note(&mut self, ctx: &egui::Context, from: PaneId, dir: PathBuf) {
-        self.show_note_pane(ctx, from, NotePane::create(ctx, dir));
+    /// Make a note `Untitled` in folder `folder`, then open it as
+    /// [`open_note`](Self::open_note) does, with the caret in its title.
+    pub(in crate::app) fn new_note(&mut self, ctx: &egui::Context, from: PaneId, folder: Folder) {
+        self.show_note_pane(ctx, from, NotePane::create(ctx, folder));
     }
 
     /// Put note pane `note` on screen: split off `from` on a desktop, a tab of its own in the
@@ -46,24 +45,25 @@ impl App {
 
     /// The note (folder, file) a note pane of the tab on screen shows, the focused pane's
     /// first: the Agents pane highlights its row.
-    pub(in crate::app) fn shown_note(&self) -> Option<(PathBuf, String)> {
+    pub(in crate::app) fn shown_note(&self) -> Option<(Folder, String)> {
         let tab = self.cur_tab()?;
-        let note = |id: PaneId| self.panes.note(id).map(|n| (n.dir().to_path_buf(), n.file().to_string()));
+        let note = |id: PaneId| self.panes.note(id).map(|n| (n.folder().clone(), n.file().to_string()));
         note(tab.focused).or_else(|| tab.root.panes().into_iter().find_map(note))
     }
 
     /// Keep the local agents' folders' notes listed, once per process poll: every folder a
     /// local agent works in (a pipeline has none of its own), each once.
     pub(in crate::app) fn watch_project_notes(&mut self, ctx: &egui::Context) {
-        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut dirs: Vec<Folder> = Vec::new();
         for agent in self.agents.tracker.agents().iter() {
             if agent.source != Source::Local || agent.kind == AgentKind::Pipeline {
                 continue;
             }
-            if let Some(cwd) = &agent.cwd
-                && !dirs.contains(cwd)
-            {
-                dirs.push(cwd.clone());
+            if let Some(cwd) = &agent.cwd {
+                let folder = Folder::local(cwd.clone());
+                if !dirs.contains(&folder) {
+                    dirs.push(folder);
+                }
             }
         }
         self.project_notes.watch(ctx, dirs);
@@ -82,7 +82,7 @@ impl App {
         for (_, pane) in self.panes.notes_mut() {
             let file = pane.file().to_string();
             if let Some((old, note)) = pane.poll(ctx) {
-                puts.push((pane.dir().to_path_buf(), old, note));
+                puts.push((pane.folder().clone(), old, note));
             }
             renamed |= pane.file() != file;
         }

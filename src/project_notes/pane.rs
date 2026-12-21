@@ -8,13 +8,16 @@
 //! the save when a pane with unsaved changes is closed (which first waits for a save already
 //! running, so the text lands under that save's file name).
 //!
+//! The note's folder is a [`Folder`]: on this machine, or on an ssh host, where every read and
+//! write goes through that host's nex-host (`store`).
+//!
 //! A save never overwrites what someone else wrote since the pane last read the file: it
-//! writes only over the text it read (`notes::save_over`), else the pane offers the two
+//! writes only over the text it read (`store::save_over`), else the pane offers the two
 //! texts (`Use theirs` / `Keep mine`). A file that was renamed or removed under the pane is
 //! found again by its start time and author, or made anew from the editor's text.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -24,6 +27,7 @@ use nex_host::util::now_ms;
 use crate::jobs::Job;
 use crate::pane::PaneId;
 use crate::project_notes::editor::{Editor, EditorArgs};
+use crate::project_notes::store::{self, Folder};
 use crate::project_notes::{Author, Note};
 use crate::ui::icons;
 use crate::ui::paint::bold;
@@ -104,7 +108,7 @@ enum Early {
 /// A note pane (see the module docs).
 pub struct NotePane {
     ctx: egui::Context,
-    dir: PathBuf,
+    folder: Folder,
     /// The note's file in its folder; empty while a new note is being made.
     file: String,
     /// Its metadata as last listed or saved.
@@ -141,10 +145,10 @@ pub struct NotePane {
 }
 
 impl NotePane {
-    fn blank(ctx: &egui::Context, dir: PathBuf, file: String) -> NotePane {
+    fn blank(ctx: &egui::Context, folder: Folder, file: String) -> NotePane {
         NotePane {
             ctx: ctx.clone(),
-            dir,
+            folder,
             file,
             note: None,
             editor: Editor::new(""),
@@ -166,29 +170,33 @@ impl NotePane {
         }
     }
 
-    /// Open note `file` of folder `dir`: its text is read in the background.
-    pub fn open(ctx: &egui::Context, dir: PathBuf, file: String) -> NotePane {
-        let mut pane = NotePane::blank(ctx, dir.clone(), file.clone());
-        pane.load.start("nex-note-open", ctx.clone(), move || read_note(&dir, &file));
+    /// Open note `file` of folder `folder`: its text is read in the background.
+    pub fn open(ctx: &egui::Context, folder: Folder, file: String) -> NotePane {
+        let mut pane = NotePane::blank(ctx, folder.clone(), file.clone());
+        pane.load.start("nex-note-open", ctx.clone(), move || store::read(&folder, &file));
         pane
     }
 
-    /// Make a note `Untitled` in folder `dir` and open it: its file is made in the background,
-    /// and the caret goes to its title once it's there.
-    pub fn create(ctx: &egui::Context, dir: PathBuf) -> NotePane {
-        let mut pane = NotePane::blank(ctx, dir.clone(), String::new());
+    /// Make a note `Untitled` in folder `folder` and open it: its file is made in the
+    /// background, and the caret goes to its title once it's there.
+    pub fn create(ctx: &egui::Context, folder: Folder) -> NotePane {
+        let mut pane = NotePane::blank(ctx, folder.clone(), String::new());
         pane.creating = true;
         pane.load.start("nex-note-new", ctx.clone(), move || {
-            let note = notes::create(&dir, UNTITLED, "", &Author::You, now_ms())?;
-            let text = notes::read(&dir, &note.file)?;
+            let (note, text) = store::create(&folder, UNTITLED, "")?;
             Ok((text, Some(note)))
         });
         pane
     }
 
     /// The folder whose note this is.
+    pub fn folder(&self) -> &Folder {
+        &self.folder
+    }
+
+    /// The folder's path (on its machine).
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.folder.dir
     }
 
     /// The note's file in its folder (empty while a new note is being made).
@@ -210,9 +218,10 @@ impl NotePane {
         self.editor.text()
     }
 
-    /// The note's folder, with `~` for home: what the header shows after the title.
+    /// The note's folder, with `~` for home (and its host, when it's on one): what the
+    /// header shows after the title.
     pub fn subtitle(&self) -> String {
-        crate::uri::tilde(&self.dir)
+        self.folder.label()
     }
 
     /// Whether the text has changes not yet in the file.
@@ -260,9 +269,9 @@ impl NotePane {
             return;
         }
         self.read_at = Instant::now();
-        let (dir, file, note, writes) = (self.dir.clone(), self.file.clone(), self.note.clone(), self.writes);
+        let (dir, file, note, writes) = (self.folder.clone(), self.file.clone(), self.note.clone(), self.writes);
         self.reread.start("nex-note-read", self.ctx.clone(), move || {
-            let found = match read_note(&dir, &file) {
+            let found = match store::read(&dir, &file) {
                 Ok((text, note)) => Reread::Text(text, note),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => match moved(&dir, note.as_ref()) {
                     Some((text, note)) => Reread::Moved(text, note),
@@ -425,7 +434,7 @@ impl NotePane {
         }
         self.writes += 1;
         self.saving_text = text.clone();
-        let (dir, file, note, base) = (self.dir.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone());
+        let (dir, file, note, base) = (self.folder.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone());
         let started = self.save.start("nex-note-save", ctx.clone(), move || save_job(&dir, &file, note.as_ref(), &base, &text));
         if !started {
             self.due_at = Some(Instant::now() + SAVE_AFTER);
@@ -613,7 +622,7 @@ impl Drop for NotePane {
         }
         self.note_changes();
         let close = Close {
-            dir: self.dir.clone(),
+            dir: self.folder.clone(),
             file: std::mem::take(&mut self.file),
             saved_text: std::mem::take(&mut self.saved_text),
             saving_text: std::mem::take(&mut self.saving_text),
@@ -640,7 +649,7 @@ impl Drop for NotePane {
 
 /// What a closing note pane still has to write, once its running save (if any) is done.
 struct Close {
-    dir: PathBuf,
+    dir: Folder,
     file: String,
     saved_text: String,
     saving_text: String,
@@ -673,15 +682,14 @@ impl Close {
         if self.text == as_edited(&self.saved_text) {
             return;
         }
-        let now = now_ms();
         if !self.conflict && !self.file.is_empty() {
-            match notes::save_over(&self.dir, &self.file, &self.saved_text, &self.text, &Author::You, now) {
+            match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
                 Ok(Saved::Written(_)) => return,
                 Ok(Saved::Changed { .. }) => self.conflict = true,
                 Err(_) => {}
             }
         }
-        let _ = notes::remake(&self.dir, &copy_body(&self.text, self.conflict), &Author::You, now);
+        let _ = store::remake(&self.dir, &copy_body(&self.text, self.conflict));
     }
 }
 
@@ -702,25 +710,17 @@ fn copy_body(text: &str, copy: bool) -> String {
     if copy { format!("# {} (your copy)\n\n{text}", new_title(text)) } else { text.to_string() }
 }
 
-/// The note's text and its metadata, as the file has them now.
-fn read_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note>)> {
-    let text = notes::read(dir, file)?;
-    Ok((text, notes::find(dir, file)?))
-}
-
 /// Where note `old` went after its file was renamed outside nex, and its text.
-fn moved(dir: &Path, old: Option<&Note>) -> Option<(String, Note)> {
-    let note = notes::find_moved(dir, old?).ok()??;
-    let text = notes::read(dir, &note.file).ok()?;
+fn moved(dir: &Folder, old: Option<&Note>) -> Option<(String, Note)> {
+    let (note, text) = store::find_moved(dir, old?).ok()??;
     Some((text, note))
 }
 
 /// The save, off the frame: write `text` over `base` in `file`; when the file is gone, look
 /// for where it went, else make `text` a note again.
-fn save_job(dir: &Path, file: &str, note: Option<&Note>, base: &str, text: &str) -> io::Result<Done> {
-    let now = now_ms();
+fn save_job(dir: &Folder, file: &str, note: Option<&Note>, base: &str, text: &str) -> io::Result<Done> {
     if !file.is_empty() {
-        match notes::save_over(dir, file, base, text, &Author::You, now) {
+        match store::save_over(dir, file, base, text) {
             // What it wrote, as written: a read now, outside the folder's lock, could take in
             // an agent's write since and make it the next save's base, overwriting it unseen.
             Ok(Saved::Written(note)) => return Ok(Done::Written(note, text.to_string())),
@@ -732,8 +732,7 @@ fn save_job(dir: &Path, file: &str, note: Option<&Note>, base: &str, text: &str)
     if let Some((text, note)) = moved(dir, note) {
         return Ok(Done::Moved { text, note });
     }
-    let note = notes::remake(dir, text, &Author::You, now)?;
-    let disk = notes::read(dir, &note.file).unwrap_or_else(|_| text.to_string());
+    let (note, disk) = store::remake(dir, text)?;
     Ok(Done::Recreated(note, disk))
 }
 
@@ -828,6 +827,8 @@ fn civil_date(ms: u64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// 2026-12-18T10:00:00Z in unix ms.
@@ -929,7 +930,7 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = temp_dir("open");
         let made = notes::create(&dir, "Plan", "first words\n", &Author::You, now_ms()).expect("the note is made");
-        let mut pane = NotePane::open(&ctx, dir.clone(), made.file.clone());
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file.clone());
         assert!(!pane.loaded);
         assert_eq!(pane.title(), "Untitled");
         wait(&ctx, &mut pane, |p| p.loaded);
@@ -952,7 +953,7 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = temp_dir("close");
         let made = notes::create(&dir, "Plan", "", &Author::You, now_ms()).expect("the note is made");
-        let mut pane = NotePane::open(&ctx, dir.clone(), made.file.clone());
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file.clone());
         wait(&ctx, &mut pane, |p| p.loaded);
         pane.insert_text("written at the end");
         drop(pane);
@@ -965,7 +966,7 @@ mod tests {
     fn a_new_note_is_made_in_the_folder() {
         let ctx = egui::Context::default();
         let dir = temp_dir("new");
-        let mut pane = NotePane::create(&ctx, dir.clone());
+        let mut pane = NotePane::create(&ctx, Folder::local(dir.clone()));
         let puts = wait(&ctx, &mut pane, |p| p.loaded);
         assert_eq!(pane.file(), "untitled.md");
         assert_eq!(puts.len(), 1);
@@ -983,7 +984,7 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = temp_dir(name);
         let made = notes::create(&dir, "Plan", "first words\n", &Author::You, now_ms()).expect("the note is made");
-        let mut pane = NotePane::open(&ctx, dir.clone(), made.file);
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file);
         wait(&ctx, &mut pane, |p| p.loaded);
         (ctx, dir, pane)
     }
@@ -1113,7 +1114,7 @@ mod tests {
         let path = notes::notes_dir(&dir).join(&made.file);
         std::fs::write(&path, "# Plan\r\n\r\n- [ ] one\r\n").expect("crlf text");
         let before = std::fs::metadata(&path).and_then(|m| m.modified()).expect("mtime");
-        let mut pane = NotePane::open(&ctx, dir.clone(), made.file.clone());
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file.clone());
         wait(&ctx, &mut pane, |p| p.loaded);
         assert!(!pane.unsaved());
         pane.start_save(&ctx);
@@ -1146,7 +1147,7 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = temp_dir("early");
         let made = notes::create(&dir, "Plan", "body\n", &Author::You, now_ms()).expect("the note is made");
-        let mut pane = NotePane::open(&ctx, dir.clone(), made.file);
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file);
         pane.insert_text("early ");
         assert!(pane.key(Key::Enter, Modifiers::NONE));
         wait(&ctx, &mut pane, |p| p.loaded);
@@ -1167,7 +1168,7 @@ mod tests {
             panic!("a conflict")
         };
         let close = Close {
-            dir: dir.clone(),
+            dir: Folder::local(dir.clone()),
             file: made.file.clone(),
             saved_text: read,
             saving_text: saving.clone(),
@@ -1184,7 +1185,7 @@ mod tests {
     fn a_note_made_again_has_its_heading_once() {
         let dir = temp_dir("remade");
         let text = "intro\n\n# Plan\nbody\n";
-        let Done::Recreated(note, _) = save_job(&dir, "", None, "", text).expect("made") else { panic!("not made") };
+        let Done::Recreated(note, _) = save_job(&Folder::local(dir.clone()), "", None, "", text).expect("made") else { panic!("not made") };
         assert_eq!(notes::read(&dir, &note.file).expect("the file"), text);
         let _ = std::fs::remove_dir_all(&dir);
     }

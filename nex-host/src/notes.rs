@@ -51,8 +51,8 @@ impl Author {
     }
 }
 
-/// One note, as listed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One note, as listed. Also what the daemon sends of one (`proto::Request::NoteList`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     /// Its file's name in [`DIR`]: `release-checklist.md`. What names it to nex and the CLI.
     pub file: String,
@@ -60,16 +60,20 @@ pub struct Note {
     /// file's stem.
     pub title: String,
     /// Who started it; `None` when nothing recorded it (a file with no index entry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<Author>,
     /// When it was started (unix ms; the file's mtime when nothing recorded it).
     pub started_at: u64,
     /// Who last edited it; `None` when it was changed outside nex, or nothing recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_by: Option<Author>,
     /// When it was last edited (unix ms): the recorded edit, or the file's mtime when that's
     /// newer.
     pub edited_at: u64,
     /// Its ticked checkboxes (`- [x]`), and all of them (see [`checkboxes`]).
+    #[serde(default)]
     pub checked: usize,
+    #[serde(default)]
     pub boxes: usize,
 }
 

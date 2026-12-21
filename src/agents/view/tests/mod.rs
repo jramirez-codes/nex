@@ -96,7 +96,7 @@ fn frame_library(
     viewing: &Viewing,
     notes: &[crate::ui::notice::Notice],
     library: &Library,
-    open: Option<(&std::path::Path, &str)>,
+    open: Option<(&crate::project_notes::Folder, &str)>,
 ) {
     *time += 0.05;
     let theme = Theme::from_config(&crate::config::Config::default());

@@ -2,7 +2,7 @@
 //! they go, how it folds, what clicks on it ask for, and when its rows are made again.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::frame::{context, laid};
 use super::*;
@@ -10,7 +10,7 @@ use crate::agents::Request;
 use crate::agents::Target;
 use crate::agents::view::layout::{Layout, Metrics, layout};
 use crate::agents::view::rows::{Meta, NoteItem, Row, RowKind, Rows};
-use crate::project_notes::{Author, Note};
+use crate::project_notes::{Author, Folder, Note};
 
 const DIR: &str = "/tmp/demo";
 
@@ -22,7 +22,7 @@ fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: us
 fn library() -> Library {
     let mut l = Library::new();
     l.set(
-        PathBuf::from(DIR),
+        Folder::local(PathBuf::from(DIR)),
         vec![
             note("checklist.md", "Release checklist", Some(Author::You), 3000, 4, 9),
             note("ideas.md", "Wave ideas", Some(Author::Agent { name: "builder".into(), cli: None }), 2000, 0, 0),
@@ -121,7 +121,7 @@ fn the_rows_say_what_the_notes_are() {
     assert_eq!((file.as_str(), *edited_at), ("checklist.md", 3000));
 
     let mut one = Library::new();
-    one.set(PathBuf::from(DIR), vec![note("a.md", "A", None, 1, 0, 0)]);
+    one.set(Folder::local(PathBuf::from(DIR)), vec![note("a.md", "A", None, 1, 0, 0)]);
     let rows = rows_with(vec![at(1, DIR)], &one);
     assert_eq!(rows.rows[1].meta[0], Meta::Text("1 note".into()));
 }
@@ -267,7 +267,7 @@ fn folding_one_card_folds_the_folders_group_on_every_card() {
     let at = on(&pane, group);
     click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
     assert!(pane.requests.is_empty(), "folding asks the app for nothing");
-    assert_eq!(pane.notes_open.get(Path::new(DIR)), Some(&false));
+    assert_eq!(pane.notes_open.get(&Folder::local(PathBuf::from(DIR))), Some(&false));
     settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
     assert_eq!(shown(&pane), 4, "both cards are folded");
     // Unfold the other card's: both open.
@@ -289,12 +289,12 @@ fn clicking_a_note_or_new_note_asks_the_app_and_the_notes_row_asks_nothing() {
     let first = row_key(&pane, RowKind::Note, 0);
     let at = on(&pane, first);
     click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
-    assert_eq!(pane.requests, vec![Request::OpenNote { dir: PathBuf::from(DIR), file: "checklist.md".into() }]);
+    assert_eq!(pane.requests, vec![Request::OpenNote { folder: Folder::local(PathBuf::from(DIR)), file: "checklist.md".into() }]);
     pane.requests.clear();
     let new = row_key(&pane, RowKind::NewNote, 0);
     let at = on(&pane, new);
     click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
-    assert_eq!(pane.requests, vec![Request::NewNote { dir: PathBuf::from(DIR) }]);
+    assert_eq!(pane.requests, vec![Request::NewNote { folder: Folder::local(PathBuf::from(DIR)) }]);
     assert_eq!(pane.selected, Some(new), "the selection moved there");
     pane.requests.clear();
     // Enter and Space do as a click does.
@@ -308,7 +308,7 @@ fn clicking_a_note_or_new_note_asks_the_app_and_the_notes_row_asks_nothing() {
     pane.selected = Some(group);
     assert!(pane.key(egui::Key::Enter, egui::Modifiers::NONE));
     assert!(pane.requests.is_empty());
-    assert_eq!(pane.notes_open.get(Path::new(DIR)), Some(&false));
+    assert_eq!(pane.notes_open.get(&Folder::local(PathBuf::from(DIR))), Some(&false));
 }
 
 #[test]
@@ -329,7 +329,17 @@ fn the_open_note_has_glass_under_it() {
     let agents = Agents::new(vec![at(1, DIR)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     for _ in 0..4 {
-        super::frame_library(&ctx, &mut pane, &agents, &mut time, vec![], &on_screen(1), &[], &lib, Some((Path::new(DIR), "ideas.md")));
+        super::frame_library(
+            &ctx,
+            &mut pane,
+            &agents,
+            &mut time,
+            vec![],
+            &on_screen(1),
+            &[],
+            &lib,
+            Some((&Folder::local(PathBuf::from(DIR)), "ideas.md")),
+        );
     }
     let glassed: Vec<AgentKey> = pane.view.drawn_glass.iter().map(|g| g.0).filter(|k| matches!(k, AgentKey::Note(_))).collect();
     assert_eq!(glassed, [row_key(&pane, RowKind::Note, 1)]);
@@ -338,14 +348,14 @@ fn the_open_note_has_glass_under_it() {
 #[test]
 fn only_a_local_agents_top_row_offers_new_note() {
     let rows = rows_with(vec![at(1, DIR), helper(2, "build", None, 2), agent(5, None)], &library());
-    let offers: Vec<Option<&Path>> = rows.rows.iter().map(Row::notes_dir).collect();
-    assert_eq!(offers[0], Some(Path::new(DIR)));
+    let offers: Vec<Option<Folder>> = rows.rows.iter().map(Row::notes_folder).collect();
+    assert_eq!(offers[0], Some(Folder::local(PathBuf::from(DIR))));
     assert_eq!(offers[1], None, "a member");
     assert!(offers[2..].iter().take(5).all(Option::is_none), "the notes rows");
     assert_eq!(*offers.last().expect("rows"), None, "an agent with no folder");
     let pipe = rows_with(vec![Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Idle) }], &library());
-    assert_eq!(pipe.rows[0].notes_dir(), None);
-    assert_eq!(group_of(&rows, 0).note.as_ref().map(|n| n.dir.clone()), Some(PathBuf::from(DIR)));
+    assert_eq!(pipe.rows[0].notes_folder(), None);
+    assert_eq!(group_of(&rows, 0).note.as_ref().map(|n| n.folder.clone()), Some(Folder::local(PathBuf::from(DIR))));
 }
 
 #[test]
@@ -357,7 +367,7 @@ fn rows_are_made_again_when_the_notes_change_and_not_otherwise() {
     assert!(remade);
     let (again, remade) = state.rows(&agents, &lib);
     assert!(!remade && Arc::ptr_eq(&first, &again));
-    lib.set(PathBuf::from(DIR), vec![note("a.md", "A", None, 1, 0, 0)]);
+    lib.set(Folder::local(PathBuf::from(DIR)), vec![note("a.md", "A", None, 1, 0, 0)]);
     let (changed, remade) = state.rows(&agents, &lib);
     assert!(remade);
     assert_eq!(changed.rows.len(), 4);

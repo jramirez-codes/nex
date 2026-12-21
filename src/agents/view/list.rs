@@ -3,7 +3,6 @@
 //! their clicks. What the painters share in a frame is [`List`].
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use egui::{Painter, Pos2, Rect, Sense, Vec2};
 
@@ -73,7 +72,7 @@ impl AgentsPane {
         body: Rect,
         laid: &LaidOut,
         inset: f32,
-        open_note: Option<(&Path, &str)>,
+        open_note: Option<(&crate::project_notes::Folder, &str)>,
     ) -> bool {
         let ui = f.ui;
         let now = f.time;
@@ -216,7 +215,15 @@ impl AgentsPane {
 
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.
     /// `holding`: a hold was under way when the frame began.
-    fn paint_rows(&mut self, l: &List, motion: &Motion, marks: &Marks, glide_key: Option<AgentKey>, holding: bool, open_note: Option<(&Path, &str)>) {
+    fn paint_rows(
+        &mut self,
+        l: &List,
+        motion: &Motion,
+        marks: &Marks,
+        glide_key: Option<AgentKey>,
+        holding: bool,
+        open_note: Option<(&crate::project_notes::Folder, &str)>,
+    ) {
         let (f, h, ui, now, origin, body) = (l.f, &l.h, l.f.ui, l.now, l.origin, l.body);
         // Members first, so a team's top row is over them as they slide under it.
         let mut pressed = None;
@@ -261,8 +268,8 @@ impl AgentsPane {
                 self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
             }
             // The note open in a note pane is marked as a member on screen is.
-            let is_open = matches!(&row.note, Some(NoteRow { dir, item: NoteItem::Note { file, .. }, .. })
-                if open_note.is_some_and(|(d, n)| d == dir.as_path() && n == file));
+            let is_open = matches!(&row.note, Some(NoteRow { folder, item: NoteItem::Note { file, .. }, .. })
+                if open_note.is_some_and(|(d, n)| d == folder && n == file));
             if is_open {
                 let (at, radius) = paint::row_glass(rect, false);
                 paint::glass(&rp, at, radius, paint::GLASS_FULL * 0.7, f.theme.accent);
@@ -310,10 +317,10 @@ impl AgentsPane {
                 // long press, which is the hold that scrolls cut-off lines (and egui would take
                 // it for a right click too).
                 let finger = self.view.reveal.is_some_and(|r| r.touch);
-                if let Some(dir) = row.notes_dir().filter(|_| !finger) {
+                if let Some(folder) = row.notes_folder().filter(|_| !finger) {
                     resp.context_menu(|ui| {
                         if ui.button("New note").clicked() {
-                            self.requests.push(Request::NewNote { dir: dir.to_path_buf() });
+                            self.requests.push(Request::NewNote { folder: folder.clone() });
                             ui.close();
                         }
                     });

@@ -93,6 +93,16 @@ pub fn kill(reach: Reach<'_>, id: &str) -> Result<(), HostError> {
     }
 }
 
+/// Send `request` to the host's daemon, however nex reaches it, and read its one-line answer
+/// (a failed answer comes back `Ok`, as the daemon gave it: see `Response::into_result`).
+/// Over ssh it runs `nex-host connect` with the request as its input. Blocks.
+#[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
+pub fn ask(reach: Reach<'_>, request: &proto::Request) -> Result<proto::Response, HostError> {
+    // Part B (the build) writes this.
+    let _ = (reach, request);
+    Err(HostError::Remote(RemoteError::Other("not written yet".into())))
+}
+
 /// Put the shim in the host's shell config (see `nex-host/src/shim.rs`). Blocks.
 pub fn install_shim(target: &SshTarget) -> Result<(), HostError> {
     run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} shim install"), None).map(drop)
