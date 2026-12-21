@@ -618,7 +618,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs notes::create_keyed dedupe (part A)"]
     fn a_make_with_the_same_key_twice_answers_the_same_file() {
         let state = state();
         let folder = Scratch::new("keyed");

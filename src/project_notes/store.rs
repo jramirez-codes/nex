@@ -476,7 +476,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs notes::create_keyed dedupe (part A)"]
     fn a_local_make_with_one_key_is_made_once() {
         let dir = std::env::temp_dir().join(format!("nex-store-key-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
