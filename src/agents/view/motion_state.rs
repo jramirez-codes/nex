@@ -11,7 +11,7 @@ use crate::agents::model::AgentKey;
 use crate::agents::motion::{self, Glide, Openness, Slot};
 use crate::agents::view::LaidOut;
 use crate::agents::view::layout::{Layout, Placed};
-use crate::agents::view::rows::{Row, Rows, Section};
+use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 use crate::ui::glide::ease_in_out;
 
 /// The selection's glass between frames. It's drawn on its card's rect as the card is
@@ -85,7 +85,12 @@ impl Motion {
             .enumerate()
             .map(|(at, p)| {
                 let row = &rows.rows[p.row];
-                let anchor = row.parent.map(|_| top_of(p));
+                // A note slides under its Notes row as the group folds, a member under its
+                // team's top row.
+                let anchor = match row.kind {
+                    RowKind::Note | RowKind::NewNote => row.parent.map(|g| rows.rows[g].key()),
+                    _ => row.parent.map(|_| top_of(p)),
+                };
                 Slot {
                     key: row.key(),
                     y: p.rect.top(),
@@ -95,7 +100,9 @@ impl Motion {
                 }
             })
             .collect();
-        let closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
+        let mut closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
+        let groups: HashSet<AgentKey> = rows.rows.iter().filter(|r| r.kind == RowKind::NotesGroup).map(Row::key).collect();
+        closed.extend(groups.iter().filter(|k| !laid.open.contains(k)));
         self.rows.update(now, animate, slots, &closed);
 
         let headers = layout.headers.iter().map(|(section, r)| Slot { key: *section, y: r.top(), h: r.height(), anchor: None, data: *r }).collect();
@@ -108,7 +115,8 @@ impl Motion {
             .collect();
         self.connectors.update(now, animate, connectors, &HashSet::new());
 
-        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team()).map(|t| t.key).collect();
+        // A Notes group's chevron turns as a team's does.
+        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens()).map(|t| t.key).chain(groups).collect();
         for key in &teams {
             self.teams.set(now, *key, laid.open.contains(key), animate);
         }

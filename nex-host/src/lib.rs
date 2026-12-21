@@ -10,6 +10,7 @@
 //!   subagents.rs  sub-agents an agent runs inside its own process: what the CLIs share
 //!   transcript.rs a sub-agent's transcript as terminal text, followed live (its tab)
 //!   paths.rs      where nex-host keeps its socket and lock (~/.nex/run)
+//!   notes.rs      project notes: a folder's markdown notes in .nex/notes (shared with nex)
 //!   sys.rs        the raw system calls used in more than one place, each a safe function:
 //!                 terminal size and modes, file lock, signals, process groups
 //!   util.rs       small helpers for both sides: a lock a panicked thread left poisoned, the
@@ -35,11 +36,12 @@
 //! ```
 //!
 //! Without the default `daemon` feature only `proto`, `clis`, `subagents`, `transcript`,
-//! `paths`, `sys` and `util` are built: that's what nex itself uses.
+//! `notes`, `paths`, `sys` and `util` are built: that's what nex itself uses.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod clis;
+pub mod notes;
 pub mod paths;
 pub mod proto;
 pub mod subagents;

@@ -1,0 +1,661 @@
+//! The live-preview markdown editor, in the style of Obsidian: one centred column where
+//! markdown renders as you type, and only the block holding the caret shows its raw syntax
+//! (a heading's `#`, a list's marker, `**`, a code fence); every other line is drawn as
+//! rendered, with its markers hidden. Without the keyboard (the pane isn't focused) every
+//! line renders. It paints itself with egui's painter: no `TextEdit`.
+//!
+//! `model` (the document as lines, what kind each is, Enter's list continuation, ticking a
+//! task, the text edits: nothing here draws), `inline` (`code`, bold, italic and links as
+//! styled spans, and the map from shown chars back to source columns), `view` (laying each
+//! line out as a galley, painting them, and answering where a char is and what a click
+//! hit), and this file (the [`Editor`]: caret, selection, keys, undo, scrolling, the mouse).
+//! The pane around it (byline, saving, which keys reach it) is `project_notes::pane`.
+
+mod inline;
+mod model;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
+
+use crate::project_notes::editor::model::{LineKind, Pos};
+use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
+use crate::ui::scroll::ScrollView;
+use crate::ui::theme::Theme;
+
+/// What [`Editor::show`] needs besides where.
+pub struct EditorArgs<'a> {
+    /// The editor's own id, for its widgets and what egui keeps for it.
+    pub id: Id,
+    pub theme: &'a Theme,
+    /// Its pane has the keyboard: the caret is drawn (and blinks).
+    pub focused: bool,
+    /// Animations are on.
+    pub animate: bool,
+}
+
+/// What a frame of the editor did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EditorOutput {
+    /// The text changed this frame (a click ticked a checkbox).
+    pub changed: bool,
+    /// It shows a blinking caret: the app keeps repainting for it.
+    pub blinks: bool,
+}
+
+/// The most undo steps kept.
+const UNDO_DEPTH: usize = 200;
+
+/// The document and caret at one moment, for undo.
+#[derive(Clone)]
+struct Snap {
+    lines: Vec<String>,
+    caret: Pos,
+    anchor: Option<Pos>,
+}
+
+/// What the held mouse button is doing.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    None,
+    /// It pressed text: moving selects.
+    Text,
+    /// It pressed a checkbox: releasing ticks it.
+    Box,
+    /// A finger is down: a tap places the caret, a long press selects a word, and moving
+    /// scrolls (the scroll view's, not ours).
+    Finger,
+    /// The finger's long press already took the word under it.
+    Held,
+}
+
+/// A live-preview editor over one markdown text (see the module docs).
+pub struct Editor {
+    lines: Vec<String>,
+    caret: Pos,
+    /// The other end of the selection, when something is selected.
+    anchor: Option<Pos>,
+    /// The x the caret keeps going up and down.
+    pref_x: Option<f32>,
+    changed: bool,
+    scroll: ScrollView,
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    /// The last thing was typing a word: more of it joins the same undo step.
+    typing: bool,
+    /// Scroll the caret into view on the next frame.
+    reveal_caret: bool,
+    /// Counts the edits, so a layout knows if it still fits the text.
+    edits: u64,
+    /// The last frame's layout (also what Up and Down move through).
+    view: Option<(LayoutKey, Layout)>,
+    view_h: f32,
+    drag: Drag,
+}
+
+impl Editor {
+    pub fn new(text: &str) -> Editor {
+        Editor {
+            lines: model::lines_of(text),
+            caret: Pos::default(),
+            anchor: None,
+            pref_x: None,
+            changed: false,
+            scroll: ScrollView::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
+            reveal_caret: false,
+            edits: 0,
+            view: None,
+            view_h: 600.0,
+            drag: Drag::None,
+        }
+    }
+
+    /// `text` as [`text`](Self::text) would give it back once loaded with
+    /// [`new`](Self::new) or [`set_text`](Self::set_text) (`\r\n` made `\n`).
+    pub fn as_loaded(text: &str) -> String {
+        model::join(&model::lines_of(text))
+    }
+
+    /// The whole text, lines joined with `\n` (ending in one when the text it was given did).
+    pub fn text(&self) -> String {
+        model::join(&self.lines)
+    }
+
+    /// Replace the text (it changed on disk): the caret stays on its line and column, as far
+    /// as the new text has them. Doesn't count as a change ([`take_changed`](Self::take_changed)).
+    pub fn set_text(&mut self, text: &str) {
+        self.lines = model::lines_of(text);
+        self.caret = model::clamp(&self.lines, self.caret);
+        self.anchor = self.anchor.map(|a| model::clamp(&self.lines, a)).filter(|a| *a != self.caret);
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
+        self.edits += 1;
+    }
+
+    /// Put the caret at the end of the first line (a new note's title) and select that
+    /// line's text after its `# `, so typing replaces `Untitled`.
+    pub fn caret_to_title(&mut self) {
+        let end = model::line_len(&self.lines, 0);
+        let from = if self.lines[0].starts_with("# ") { 2 } else { 0 };
+        self.caret = Pos::new(0, end);
+        self.anchor = (from < end).then_some(Pos::new(0, from));
+        self.typing = false;
+        self.reveal_caret = true;
+    }
+
+    /// Whether the text changed (typing, a key, a paste, a ticked checkbox) since the last
+    /// call; clears it.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// The caret's line and column (in chars).
+    #[cfg(test)]
+    pub fn caret(&self) -> (usize, usize) {
+        (self.caret.line, self.caret.col)
+    }
+
+    /// Put the caret at a line and column, with nothing selected.
+    #[cfg(test)]
+    pub fn set_caret(&mut self, line: usize, col: usize) {
+        self.move_to(model::clamp(&self.lines, Pos::new(line, col)), false);
+    }
+
+    // ---- the selection and the caret
+
+    /// The selection's ends, first first.
+    fn selection(&self) -> Option<(Pos, Pos)> {
+        let a = self.anchor.filter(|a| *a != self.caret)?;
+        Some((a.min(self.caret), a.max(self.caret)))
+    }
+
+    fn move_to(&mut self, to: Pos, extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.caret);
+        } else {
+            self.anchor = None;
+        }
+        self.caret = to;
+        if self.anchor == Some(to) {
+            self.anchor = None;
+        }
+        self.typing = false;
+        self.reveal_caret = true;
+        self.pref_x = None;
+    }
+
+    fn end(&self) -> Pos {
+        let last = self.lines.len() - 1;
+        Pos::new(last, model::line_len(&self.lines, last))
+    }
+
+    /// The layout of the last frame, if it still fits the text.
+    fn fresh(&self) -> Option<&Layout> {
+        self.view.as_ref().filter(|(k, l)| k.edits == self.edits && self.caret.line < l.lines.len()).map(|(_, l)| l)
+    }
+
+    // ---- editing
+
+    fn snapshot(&self) -> Snap {
+        Snap { lines: self.lines.clone(), caret: self.caret, anchor: self.anchor }
+    }
+
+    fn push_undo(&mut self, snap: Snap) {
+        self.undo.push(snap);
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn checkpoint(&mut self) {
+        let snap = self.snapshot();
+        self.push_undo(snap);
+    }
+
+    /// The text changed under a step already recorded.
+    fn edited(&mut self) {
+        self.changed = true;
+        self.edits += 1;
+        self.reveal_caret = true;
+        self.pref_x = None;
+    }
+
+    fn restore(&mut self, s: Snap) {
+        self.lines = s.lines;
+        self.caret = s.caret;
+        self.anchor = s.anchor;
+        self.typing = false;
+        self.edited();
+    }
+
+    fn undo(&mut self) {
+        if let Some(s) = self.undo.pop() {
+            let now = self.snapshot();
+            self.redo.push(now);
+            self.restore(s);
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(s) = self.redo.pop() {
+            let now = self.snapshot();
+            self.undo.push(now);
+            self.restore(s);
+        }
+    }
+
+    /// Delete what is selected; whether anything was.
+    fn delete_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else { return false };
+        model::delete(&mut self.lines, a, b);
+        self.caret = a;
+        self.anchor = None;
+        true
+    }
+
+    fn kind_of_line(&self, line: usize) -> LineKind {
+        model::classify(&self.lines)[line]
+    }
+
+    /// Delete `from..to` as one step, leaving the caret at `from`.
+    fn delete_range(&mut self, from: Pos, to: Pos) {
+        self.checkpoint();
+        model::delete(&mut self.lines, from, to);
+        self.caret = from;
+        self.anchor = None;
+        self.typing = false;
+        self.edited();
+    }
+
+    fn backspace(&mut self, word: bool) {
+        if self.selection().is_some() {
+            self.checkpoint();
+            self.delete_selection();
+            self.typing = false;
+            return self.edited();
+        }
+        let Pos { line, col } = self.caret;
+        if col == 0 {
+            if line > 0 {
+                let prev = Pos::new(line - 1, model::line_len(&self.lines, line - 1));
+                self.delete_range(prev, self.caret);
+            }
+            return;
+        }
+        let kind = self.kind_of_line(line);
+        let marker = model::marker_len(&self.lines[line], kind);
+        let to = if (kind.is_list() || kind == LineKind::Quote) && col == marker {
+            Pos::new(line, 0)
+        } else if word {
+            Pos::new(line, model::word_left(&self.lines[line], col))
+        } else {
+            Pos::new(line, col - 1)
+        };
+        self.delete_range(to, self.caret);
+    }
+
+    fn delete_forward(&mut self, word: bool) {
+        if self.selection().is_some() {
+            self.checkpoint();
+            self.delete_selection();
+            self.typing = false;
+            return self.edited();
+        }
+        let Pos { line, col } = self.caret;
+        let len = model::line_len(&self.lines, line);
+        let to = if col < len {
+            Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 })
+        } else if line + 1 < self.lines.len() {
+            Pos::new(line + 1, 0)
+        } else {
+            return;
+        };
+        self.delete_range(self.caret, to);
+    }
+
+    fn enter(&mut self) {
+        self.checkpoint();
+        self.delete_selection();
+        self.caret = model::enter(&mut self.lines, self.caret);
+        self.typing = false;
+        self.edited();
+    }
+
+    /// Tab and Shift+Tab: indent or outdent a list line, else spaces.
+    fn tab(&mut self, outdent: bool) {
+        let line = self.caret.line;
+        let list = self.kind_of_line(line).is_list();
+        let step = if list { 2 } else { 4 };
+        if !outdent && !list {
+            return self.insert_text(&" ".repeat(4));
+        }
+        self.checkpoint();
+        self.typing = false;
+        let removed = if outdent {
+            let n = self.lines[line].chars().take_while(|c| *c == ' ').take(step).count();
+            self.lines[line].drain(..n);
+            n
+        } else {
+            self.lines[line].insert_str(0, "  ");
+            0
+        };
+        let shift = |p: &mut Pos| {
+            if p.line == line {
+                p.col = if outdent { p.col.saturating_sub(removed) } else { p.col + 2 };
+            }
+        };
+        shift(&mut self.caret);
+        if let Some(a) = self.anchor.as_mut() {
+            shift(a);
+        }
+        self.edited();
+    }
+
+    fn horizontal(&mut self, right: bool, extend: bool, word: bool) {
+        if !extend && let Some((a, b)) = self.selection() {
+            return self.move_to(if right { b } else { a }, false);
+        }
+        let Pos { line, col } = self.caret;
+        let len = model::line_len(&self.lines, line);
+        let to = match (right, col, len) {
+            (false, 0, _) if line > 0 => Pos::new(line - 1, model::line_len(&self.lines, line - 1)),
+            (false, 0, _) => self.caret,
+            (false, _, _) => Pos::new(line, if word { model::word_left(&self.lines[line], col) } else { col - 1 }),
+            (true, c, l) if c >= l && line + 1 < self.lines.len() => Pos::new(line + 1, 0),
+            (true, c, l) if c >= l => self.caret,
+            (true, _, _) => Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 }),
+        };
+        self.move_to(to, extend);
+    }
+
+    /// Up or Down by a visual row (`rows` of them), or a page.
+    fn vertical(&mut self, dir: i32, extend: bool, page: bool) {
+        let caret = self.caret;
+        let mut x = self.pref_x;
+        let to = match self.fresh() {
+            Some(l) => {
+                let here = l.caret_rect(caret.line, caret.col);
+                let want = x.unwrap_or(here.min.x);
+                x = Some(want);
+                if page {
+                    let y = here.center().y + dir as f32 * (self.view_h - 40.0).max(40.0);
+                    l.at(want, y)
+                } else {
+                    l.vertical(caret, dir, want)
+                }
+            }
+            None => {
+                let by = if page { 20 } else { 1 };
+                let line = (caret.line as i64 + i64::from(dir) * by).clamp(0, self.lines.len() as i64 - 1) as usize;
+                (line != caret.line).then(|| Pos::new(line, caret.col.min(model::line_len(&self.lines, line))))
+            }
+        };
+        let to = to.unwrap_or(if dir < 0 { Pos::default() } else { self.end() });
+        self.move_to(to, extend);
+        self.pref_x = x;
+    }
+
+    /// Home and End: the visual row's ends, or the document's.
+    fn home_end(&mut self, end: bool, extend: bool, doc: bool) {
+        let Pos { line, col } = self.caret;
+        let to = if doc {
+            if end { self.end() } else { Pos::default() }
+        } else {
+            let bounds = self.fresh().and_then(|l| l.row_bounds(line, col));
+            let (first, last) = bounds.unwrap_or((0, model::line_len(&self.lines, line)));
+            Pos::new(line, if end { last } else { first })
+        };
+        self.move_to(to, extend);
+    }
+
+    /// Whether the editor takes `key` with `modifiers` (see [`key`](Self::key)): exactly its
+    /// own combinations, so the app's (Ctrl+Alt+arrows to move the focus, Alt+Shift+arrows
+    /// to swap panes, Ctrl+PageUp/PageDown and Ctrl+Tab for tabs, …) still reach the app from
+    /// a note. Where a text editor's usual keys are also the app's (Ctrl+Shift+Left/Right,
+    /// tabs; Shift+Home/End/PageUp/PageDown, scrolling), a note selects text with them.
+    pub fn wants(key: Key, modifiers: Modifiers) -> bool {
+        let m = modifiers;
+        let plain = !m.ctrl && !m.alt && !m.command && !m.mac_cmd;
+        match key {
+            Key::ArrowLeft | Key::ArrowRight | Key::Backspace | Key::Delete => plain || word_key(m),
+            Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown => plain,
+            Key::Home | Key::End => plain || command_key(m),
+            Key::Enter | Key::Tab => plain,
+            Key::A | Key::Y => command_key(m) && !m.shift,
+            Key::Z => command_key(m),
+            _ => false,
+        }
+    }
+
+    /// A key for the editor (arrows, Home/End, Enter, Backspace, Delete, Tab, Ctrl+A, …),
+    /// when it [`wants`](Self::wants) it. Returns whether it used it.
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if !Editor::wants(key, modifiers) {
+            return false;
+        }
+        let m = modifiers;
+        let word = word_key(m);
+        let command = command_key(m);
+        match key {
+            Key::ArrowLeft => self.horizontal(false, m.shift, word),
+            Key::ArrowRight => self.horizontal(true, m.shift, word),
+            Key::ArrowUp => self.vertical(-1, m.shift, false),
+            Key::ArrowDown => self.vertical(1, m.shift, false),
+            Key::PageUp => self.vertical(-1, m.shift, true),
+            Key::PageDown => self.vertical(1, m.shift, true),
+            Key::Home => self.home_end(false, m.shift, command),
+            Key::End => self.home_end(true, m.shift, command),
+            Key::Backspace => self.backspace(word),
+            Key::Delete => self.delete_forward(word),
+            Key::Enter => self.enter(),
+            Key::Tab => self.tab(m.shift),
+            Key::A => {
+                self.anchor = Some(Pos::default());
+                self.caret = self.end();
+                self.typing = false;
+            }
+            Key::Z if m.shift => self.redo(),
+            Key::Z => self.undo(),
+            Key::Y => self.redo(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Typed text, at the caret (over the selection).
+    pub fn insert_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let one_line = !text.contains(['\n', '\r']);
+        if !(self.typing && one_line && self.selection().is_none()) {
+            self.checkpoint();
+        }
+        self.delete_selection();
+        self.caret = model::insert(&mut self.lines, self.caret, text);
+        // A word stays open for more; a space after it closes the step.
+        self.typing = one_line && !text.chars().all(char::is_whitespace);
+        self.edited();
+    }
+
+    /// Pasted text, at the caret (over the selection); newlines make lines. They split
+    /// plainly, so a pasted list stays as it was.
+    pub fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        self.delete_selection();
+        self.caret = model::insert(&mut self.lines, self.caret, text);
+        self.typing = false;
+        self.edited();
+    }
+
+    /// The selected text, if anything is selected.
+    pub fn copy(&self) -> Option<String> {
+        let (a, b) = self.selection()?;
+        Some(model::range_text(&self.lines, a, b))
+    }
+
+    /// The selected text, taken out.
+    pub fn cut(&mut self) -> Option<String> {
+        let text = self.copy()?;
+        self.checkpoint();
+        self.delete_selection();
+        self.typing = false;
+        self.edited();
+        Some(text)
+    }
+
+    // ---- drawing and the mouse
+
+    /// Lay out for this frame, unless last frame's layout still fits.
+    fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool) {
+        let kinds = model::classify(&self.lines);
+        let raw = model::raw_lines(&kinds, self.caret.line, focused);
+        let key = LayoutKey {
+            edits: self.edits,
+            raw: (raw.start, raw.end),
+            width: width.to_bits(),
+            ppp: p.ctx().pixels_per_point().to_bits(),
+            colors: [t.text, t.text_bright, t.text_dim, t.accent],
+        };
+        if self.view.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let layout = view::layout(p, &self.lines, &kinds, raw, t, width);
+        self.view = Some((key, layout));
+    }
+
+    fn layout(&self) -> Option<&Layout> {
+        self.view.as_ref().map(|(_, l)| l)
+    }
+
+    fn select_word(&mut self, pos: Pos) {
+        let word = model::word_at(&self.lines[pos.line], pos.col);
+        self.anchor = Some(Pos::new(pos.line, word.start)).filter(|_| !word.is_empty());
+        self.caret = Pos::new(pos.line, word.end);
+        self.typing = false;
+    }
+
+    /// The mouse (and finger) for this frame: a press places the caret (or catches a checkbox), moving
+    /// with it down selects, a double-click selects a word, a click on a box ticks it. A
+    /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
+    /// Returns whether the text changed.
+    fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
+        let Some(left) = self.layout().map(|l| l.left) else { return false };
+        let to_col = |pos: egui::Pos2, scroll: f32| Vec2::new(pos.x - rect.left() - left, pos.y - rect.top() + scroll);
+        let (pointer, pressed, down, shift, touching) = ui.input(|i| {
+            (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, i.any_touches())
+        });
+        // A tap's release has no pointer left on some frames: the response kept where it was.
+        let pointer = resp.interact_pointer_pos().or(pointer);
+        let at = pointer.map(|p| to_col(p, self.scroll.pos));
+        let hit = at.and_then(|a| self.layout().and_then(|l| l.hit(a)));
+        if resp.hovered() {
+            let icon = if matches!(hit, Some(Hit::Box(_))) { CursorIcon::PointingHand } else { CursorIcon::Text };
+            ui.ctx().set_cursor_icon(icon);
+        }
+        let mut changed = false;
+        if pressed && resp.hovered() {
+            match hit {
+                _ if touching => self.drag = Drag::Finger,
+                Some(Hit::Box(_)) => self.drag = Drag::Box,
+                Some(Hit::Text(pos)) => {
+                    self.drag = Drag::Text;
+                    self.move_to(pos, shift);
+                }
+                None => {}
+            }
+        } else if self.drag == Drag::Text && down {
+            let to = at.and_then(|a| self.layout().and_then(|l| l.at(a.x, a.y)));
+            if let Some(to) = to.filter(|to| *to != self.caret) {
+                self.move_to(to, true);
+            }
+        } else if self.drag == Drag::Finger && (crate::ui::hold::pressed_and_held(resp) || resp.long_touched()) {
+            // A long press selects the word under the finger, and the rest of the touch is
+            // not a scroll.
+            if let Some(Hit::Text(pos)) = hit {
+                self.select_word(pos);
+            }
+            self.scroll.pan.ignore();
+            self.drag = Drag::Held;
+        }
+        if resp.double_clicked()
+            && let Some(Hit::Text(pos)) = hit
+        {
+            self.select_word(pos);
+        } else if resp.clicked()
+            && self.drag == Drag::Finger
+            && let Some(Hit::Text(pos)) = hit
+        {
+            self.move_to(pos, false);
+        }
+        if resp.clicked()
+            && matches!(self.drag, Drag::Box | Drag::Finger)
+            && let Some(Hit::Box(line)) = hit
+        {
+            let before = self.snapshot();
+            if model::toggle_task(&mut self.lines, line) {
+                self.push_undo(before);
+                self.typing = false;
+                self.changed = true;
+                self.edits += 1;
+                changed = true;
+            }
+        }
+        if !down {
+            self.drag = Drag::None;
+        }
+        changed
+    }
+
+    /// Draw the editor into `rect` (scrolling inside it) and handle the mouse there: clicks
+    /// place the caret, a click on a checkbox ticks it.
+    pub fn show(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: EditorArgs) -> EditorOutput {
+        let _ = args.animate; // the scroll's easing follows the app's setting itself
+        let t = args.theme;
+        let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        self.view_h = rect.height();
+        let resp = ui.interact(rect, args.id, Sense::click_and_drag());
+        self.lay_out(&p, rect.width(), t, args.focused);
+        let changed = self.mouse(ui, rect, &resp);
+        self.lay_out(&p, rect.width(), t, args.focused);
+        let Some((_, lay)) = &self.view else { return EditorOutput::default() };
+        let reveal = std::mem::take(&mut self.reveal_caret).then(|| {
+            let r = lay.caret_rect(self.caret.line, self.caret.col);
+            r.min.y - 12.0..r.max.y + 12.0
+        });
+        self.scroll.update(ui, rect, lay.height, reveal);
+        let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
+        let selection = if args.focused { self.selection() } else { None };
+        let caret = args.focused.then_some(self.caret);
+        view::paint(&p, lay, origin, t, selection, caret);
+        self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
+        EditorOutput { changed, blinks: false }
+    }
+}
+
+/// The modifier that moves a word at a time: Ctrl, with Shift or not, or Alt without it
+/// (Alt+Shift+arrows swap panes); Option on macOS.
+fn word_key(m: Modifiers) -> bool {
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => (m.ctrl && !m.alt || m.alt && !m.ctrl && !m.shift) && !m.mac_cmd,
+        crate::platform::ShortcutStyle::Cmd => m.alt && !m.ctrl && !m.mac_cmd,
+    }
+}
+
+/// The command modifier (Ctrl, Cmd on macOS), with nothing else but Shift.
+fn command_key(m: Modifiers) -> bool {
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => m.ctrl && !m.alt && !m.mac_cmd,
+        crate::platform::ShortcutStyle::Cmd => m.mac_cmd && !m.alt && !m.ctrl,
+    }
+}

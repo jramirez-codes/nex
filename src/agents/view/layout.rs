@@ -3,7 +3,8 @@
 //! connectors (`branch_slots`). Pure geometry, so the tests check it directly.
 //!
 //! A section is a header, then its teams' cards, [`CARD_GAP`] apart: each team's top row,
-//! and its members after it, inside the card, while the team is open. Cards sit `side` in
+//! and its members after it, inside the card, while the team is open, then a local agent's
+//! Notes row (always) and, while that is open, its notes and `+ New note`. Cards sit `side` in
 //! from the body's edges and the list starts at the body's top: the first header's room above
 //! its title is the same gap as above any other section's, and its height keeps the first
 //! card's border (stroked inside it, and the glow round one on screen) clear of the pane's
@@ -40,8 +41,8 @@ pub(super) fn text_lines(row: &Row, m: &Metrics, long: bool) -> usize {
     let task = row.task.is_some() as usize;
     match row.kind {
         RowKind::Agent => 1 + task.max(long as usize) + 1,
-        RowKind::Sub if m.narrow => 1 + task + 1,
-        RowKind::Sub => 2,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote if m.narrow => 1 + task + 1,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => 2,
         RowKind::Pipeline => 2,
     }
 }
@@ -165,6 +166,9 @@ pub(super) struct Placed {
     pub(super) avatar: Rect,
     /// Where its text starts: the avatar's right edge plus [`Metrics::gap`].
     pub(super) text_x: f32,
+    /// It's its card's last row: its highlight keeps off the card's bottom edge as off its
+    /// sides (see `paint::member_rect`).
+    pub(super) last: bool,
 }
 
 /// Where everything goes (see the module docs).
@@ -190,7 +194,7 @@ pub(super) fn row_height(row: &Row, m: &Metrics, long: bool) -> f32 {
     match row.kind {
         RowKind::Pipeline => m.pipeline_h,
         RowKind::Agent => 2.0 * m.agent_pad + text_lines(row, m, long) as f32 * m.pitch,
-        RowKind::Sub => 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch,
     }
 }
 
@@ -218,8 +222,20 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 y += CARD_GAP;
             }
             let top = y;
-            let shown = if team.is_team() && open.contains(&team.key) { team.rows.clone() } else { team.rows.start..team.rows.start + 1 };
-            for i in shown {
+            // The top row, and while the card is open its members, its Notes row, and its
+            // notes while that is open.
+            let card_open = team.opens() && open.contains(&team.key);
+            let members = if card_open { team.members() } else { 0..0 };
+            let notes_open = rows.rows.get(team.notes).filter(|r| r.kind == RowKind::NotesGroup).is_some_and(|r| open.contains(&r.key()));
+            let notes = if !card_open {
+                0..0
+            } else if notes_open {
+                team.notes..team.rows.end
+            } else {
+                team.notes..(team.notes + 1).min(team.rows.end)
+            };
+            let before = placed.len();
+            for i in std::iter::once(team.rows.start).chain(members).chain(notes) {
                 let row = &rows.rows[i];
                 let h = row_height(row, &m, long.contains(&row.key()));
                 let rect = Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, h));
@@ -229,8 +245,23 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 let centre_y = if row.kind == RowKind::Pipeline { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
-                placed.push(Placed { row: i, rect, level, avatar, text_x });
+                placed.push(Placed { row: i, rect, level, avatar, text_x, last: false });
                 y += h;
+            }
+            // A card ending in a notes row has exactly as much room under that row's tile as
+            // over its top row's: the last row ends there (its tile stays where it is, so the
+            // notes' tiles keep their spacing), and so does the card.
+            if placed.len() > before
+                && let Some(last) = placed.last_mut()
+            {
+                last.last = true;
+            }
+            let top_gap = placed.get(before).filter(|_| placed.len() > before + 1).map(|first| first.avatar.top() - top);
+            if let (Some(top_gap), Some(last)) = (top_gap, placed.last_mut())
+                && rows.rows[last.row].kind.is_note()
+            {
+                y = last.avatar.bottom() + top_gap;
+                last.rect.max.y = y;
             }
             cards.push((team.key, Rect::from_min_max(Pos2::new(m.side, top), Pos2::new(width - m.side, y))));
         }
@@ -270,9 +301,10 @@ type Run = (f32, f32, f32);
 /// [`branch_slots`] for one open team's rows `group`, which are consecutive in `rows`.
 fn team_slots(group: &[Placed], rows: &Rows, m: &Metrics, out: &mut Vec<(Rect, bool)>) {
     let n = group.len();
-    let first = group[0].row;
     let row = |i: usize| &rows.rows[group[i].row];
-    let parent = |i: usize| row(i).parent.and_then(|p| p.checked_sub(first)).filter(|&p| p < n);
+    // A row's parent's place in `group`: its rows aren't consecutive when the members are
+    // hidden and the notes show.
+    let parent = |i: usize| row(i).parent.and_then(|p| group.iter().position(|g| g.row == p));
     // The column each connected row's connector hangs off.
     let mut column: Vec<Option<f32>> = vec![None; n];
     for i in 0..n {

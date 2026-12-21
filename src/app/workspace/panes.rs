@@ -18,6 +18,7 @@ use crate::agents::{self, AgentsPane};
 use crate::file_explorer::{self, FileExplorer};
 use crate::git_diff::{self, GitDiff};
 use crate::pane::{PaneId, PaneKind};
+use crate::project_notes::pane::NotePane;
 use crate::terminal::Terminal;
 use crate::ui::icons;
 
@@ -33,7 +34,7 @@ pub(in crate::app) struct Panes {
     pub(in crate::app) followed: Option<u64>,
 }
 
-/// A pane, as the kind it is. Terminals, file explorers, Changes and Agents panes share the
+/// A pane, as the kind it is. Terminals, file explorers, Changes, Agents and note panes share the
 /// pane id space and the split tree.
 // A window has a handful of panes, each kept in place in the map: boxing the big kinds would
 // only add an indirection.
@@ -43,6 +44,7 @@ pub(in crate::app) enum Pane {
     Explorer(FileExplorer),
     Diff(GitDiff),
     Agents(AgentsPane),
+    Note(NotePane),
 }
 
 /// What a pane asked for while painting (a terminal in some folder, a file shown in Files, a
@@ -74,17 +76,20 @@ impl Pane {
             Pane::Explorer(b) => (Cow::Owned(b.title()), icons::EXPLORER_PROCESS),
             Pane::Diff(d) => (Cow::Owned(d.title()), icons::DIFF_PROCESS),
             Pane::Agents(a) => (Cow::Owned(a.title()), icons::AGENTS_PROCESS),
+            Pane::Note(n) => (Cow::Owned(n.title()), icons::NOTE_PROCESS),
         }
     }
 
     /// The folder the pane works in on this machine: the shell's cwd, or the folder a Files
-    /// or Changes pane shows (`None` for one on an ssh host, and for Agents).
+    /// or Changes pane shows (`None` for one on an ssh host, for a note on another machine, and
+    /// for Agents).
     pub(in crate::app) fn cwd(&self) -> Option<PathBuf> {
         match self {
             Pane::Terminal(t) => t.cwd.clone(),
             Pane::Explorer(b) => Some(b).filter(|b| b.transport().is_none()).map(|b| b.dir.clone()),
             Pane::Diff(d) => Some(d).filter(|d| d.transport().is_none()).map(|d| d.dir.clone()),
             Pane::Agents(_) => None,
+            Pane::Note(n) => n.folder().is_local().then(|| n.dir().to_path_buf()),
         }
     }
 
@@ -97,6 +102,7 @@ impl Pane {
             Pane::Explorer(b) => Some(b.location()),
             Pane::Diff(d) => Some(d.location()),
             Pane::Agents(_) => None,
+            Pane::Note(n) => n.folder().is_local().then(|| Location::local(n.dir().to_path_buf())),
         }
     }
 
@@ -106,7 +112,7 @@ impl Pane {
         match self {
             Pane::Explorer(b) => b.escape_closes(),
             Pane::Diff(d) => d.escape_closes(),
-            Pane::Terminal(_) | Pane::Agents(_) => false,
+            Pane::Terminal(_) | Pane::Agents(_) | Pane::Note(_) => false,
         }
     }
 
@@ -116,7 +122,7 @@ impl Pane {
             Pane::Explorer(_) => Zoom::Own,
             Pane::Diff(_) => Zoom::Font { smooth: true },
             Pane::Terminal(_) => Zoom::Font { smooth: false },
-            Pane::Agents(_) => Zoom::Fixed,
+            Pane::Agents(_) | Pane::Note(_) => Zoom::Fixed,
         }
     }
 
@@ -124,7 +130,7 @@ impl Pane {
     pub(in crate::app) fn zoom_by(&mut self, factor: f32, at: Option<Pos2>) {
         match self {
             Pane::Explorer(b) => b.zoom_by(factor, at),
-            Pane::Terminal(_) | Pane::Diff(_) | Pane::Agents(_) => {}
+            Pane::Terminal(_) | Pane::Diff(_) | Pane::Agents(_) | Pane::Note(_) => {}
         }
     }
 
@@ -132,7 +138,7 @@ impl Pane {
     pub(in crate::app) fn reset_zoom(&mut self) {
         match self {
             Pane::Explorer(b) => b.reset_zoom(),
-            Pane::Terminal(_) | Pane::Diff(_) | Pane::Agents(_) => {}
+            Pane::Terminal(_) | Pane::Diff(_) | Pane::Agents(_) | Pane::Note(_) => {}
         }
     }
 
@@ -142,6 +148,7 @@ impl Pane {
         match self {
             Pane::Explorer(b) => b.refresh_if_stale(),
             Pane::Diff(d) => d.refresh_if_stale(),
+            Pane::Note(n) => n.refresh_if_stale(),
             Pane::Terminal(_) | Pane::Agents(_) => return false,
         }
         true
@@ -160,6 +167,7 @@ impl Pane {
             Pane::Agents(a) => {
                 a.key(key, modifiers);
             }
+            Pane::Note(n) => return n.key(key, modifiers),
             Pane::Terminal(_) => return false,
         }
         true
@@ -171,6 +179,7 @@ impl Pane {
             Pane::Explorer(_) => PaneKind::Explorer,
             Pane::Diff(_) => PaneKind::Diff,
             Pane::Agents(_) => PaneKind::Agents,
+            Pane::Note(_) => PaneKind::Note,
         }
     }
 
@@ -204,6 +213,14 @@ impl Pane {
 
     pub(in crate::app) fn agents_mut(&mut self) -> Option<&mut AgentsPane> {
         if let Pane::Agents(a) = self { Some(a) } else { None }
+    }
+
+    pub(in crate::app) fn note(&self) -> Option<&NotePane> {
+        if let Pane::Note(n) = self { Some(n) } else { None }
+    }
+
+    pub(in crate::app) fn note_mut(&mut self) -> Option<&mut NotePane> {
+        if let Pane::Note(n) = self { Some(n) } else { None }
     }
 }
 
@@ -291,6 +308,24 @@ impl Panes {
 
     pub(in crate::app) fn agents_mut(&mut self, id: PaneId) -> Option<&mut AgentsPane> {
         self.get_mut(id)?.agents_mut()
+    }
+
+    /// Note pane `id`, if it is one.
+    pub(in crate::app) fn note(&self, id: PaneId) -> Option<&NotePane> {
+        self.get(id)?.note()
+    }
+
+    pub(in crate::app) fn note_mut(&mut self, id: PaneId) -> Option<&mut NotePane> {
+        self.get_mut(id)?.note_mut()
+    }
+
+    /// Every note pane, with its id.
+    pub(in crate::app) fn notes(&self) -> impl Iterator<Item = (PaneId, &NotePane)> {
+        self.by_id.iter().filter_map(|(&id, p)| Some((id, p.note()?)))
+    }
+
+    pub(in crate::app) fn notes_mut(&mut self) -> impl Iterator<Item = (PaneId, &mut NotePane)> {
+        self.by_id.iter_mut().filter_map(|(&id, p)| Some((id, p.note_mut()?)))
     }
 }
 

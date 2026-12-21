@@ -109,6 +109,9 @@ pub struct App {
     dnd: Option<crate::platform::Dnd>,
     /// Uploads, the shared mic, watched agents and their dialogs (see `ssh/`).
     ssh: ssh::SshState,
+    /// The local agents' folders' project notes, for the Agents pane (see
+    /// `workspace/notes.rs`).
+    project_notes: crate::project_notes::Library,
     /// Restoring the last session and keeping the session file (see `restore.rs`).
     session: restore::SessionState,
     /// The host every pane works on, where this window is a thin client (Android,
@@ -311,6 +314,7 @@ impl App {
             sticky: Vec::new(),
             dnd: crate::platform::Dnd::new(cc),
             ssh: ssh::SshState::default(),
+            project_notes: crate::project_notes::Library::new(),
             session: restore::SessionState::new(session, save_session, session_lock),
             connect: connect::Connect::new(remote_window, remote_arg.as_deref()),
             next_remote_cwd: None,
@@ -320,11 +324,13 @@ impl App {
 
 impl eframe::App for App {
     // The one sanctioned OS check outside platform/: eframe's `on_exit` has a different signature per renderer.
-    /// Stop sharing the microphone, so hosts get their own `~/.asoundrc` back.
+    /// Stop sharing the microphone, so hosts get their own `~/.asoundrc` back. Save the
+    /// session, then close the note panes and wait for their last writes.
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_mics();
         self.save_session_on_exit();
+        self.finish_notes_on_exit();
     }
 
     /// The same on iOS, where eframe draws with wgpu (no glow context to pass).
@@ -332,6 +338,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.stop_mics();
         self.save_session_on_exit();
+        self.finish_notes_on_exit();
     }
 
     /// Files dragged in from another window, reported as winit does on X11, and the system
@@ -443,6 +450,7 @@ impl eframe::App for App {
         if let Some(after) = self.poll_background(ctx) {
             ctx.request_repaint_after(after);
         }
+        self.poll_project_notes(ctx);
         self.trim_heap_when_due();
 
         // We draw everything ourselves; never let egui give keyboard focus to a widget
@@ -567,7 +575,11 @@ impl App {
             return;
         }
         let Some(id) = self.focused_pane() else { return };
+        // A note pane isn't a terminal (the mouse reads `term_rects` as terminals): its card is
+        // where its text goes.
+        let note = self.pane_kind(id) == Some(crate::pane::PaneKind::Note);
         let rects = match target {
+            chrome::keyboard_button::Target::Terminal if note => &self.frame.card_rects,
             chrome::keyboard_button::Target::Terminal => &self.frame.term_rects,
             chrome::keyboard_button::Target::Agents => &self.frame.card_rects,
         };
@@ -818,6 +830,7 @@ impl App {
             listing_shown |= self.panes.get_mut(id).is_some_and(Pane::refresh_if_stale);
         }
         self.track_agents();
+        self.watch_project_notes(ctx);
         let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
         let agent_pane = ids.into_iter().any(|id| self.is_agent_pane(id));
         // An agent's resume id can change (a new conversation) with nothing else changing:
@@ -862,6 +875,8 @@ impl App {
                     }
                 }
                 PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
+                PaneRequest::Agents(agents::Request::OpenNote { folder, file }) => self.open_note(ctx, pane, folder, file),
+                PaneRequest::Agents(agents::Request::NewNote { folder }) => self.new_note(ctx, pane, folder),
             }
         }
     }

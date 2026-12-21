@@ -12,8 +12,9 @@
 //! Each job wakes the UI ([`Wake`]) once its result is sent, so the frame that polls it comes
 //! right away.
 
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// What a job wakes once it has sent something: usually the egui context to repaint.
 pub trait Wake: Send + 'static {
@@ -133,6 +134,30 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
+    /// Block until the current job's result is in, for at most `timeout`, and take it as
+    /// [`poll`](Self::poll) would. `None` when the time ran out (the job goes on) or none runs.
+    /// For the rare place that must not lose a result (a pane closing).
+    pub fn wait(&mut self, timeout: Duration) -> Option<T> {
+        let end = Instant::now() + timeout;
+        loop {
+            let rx = self.rx.as_ref()?;
+            match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok((generation, msg)) if generation == self.generation => {
+                    if self.once {
+                        self.rx = None;
+                    }
+                    return Some(msg);
+                }
+                Ok(_) => continue,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.rx = None;
+                    return None;
+                }
+            }
+        }
+    }
+
     /// A job is on its way (started, and its result not yet taken).
     pub fn running(&self) -> bool {
         self.rx.is_some()
@@ -237,6 +262,27 @@ mod tests {
         fn count(&self) -> usize {
             self.0.load(Ordering::SeqCst)
         }
+    }
+
+    #[test]
+    fn wait_takes_a_result_that_comes_in_time_and_gives_up_otherwise() {
+        let mut job = Job::new();
+        job.start("t", Counter::default(), || {
+            std::thread::sleep(Duration::from_millis(50));
+            7
+        });
+        assert_eq!(job.wait(Duration::from_secs(5)), Some(7));
+        assert!(!job.running());
+
+        let mut slow = Job::new();
+        slow.start("t", Counter::default(), || {
+            std::thread::sleep(Duration::from_millis(500));
+            8
+        });
+        assert_eq!(slow.wait(Duration::from_millis(20)), None);
+        assert!(slow.running(), "the job goes on");
+        assert_eq!(slow.wait(Duration::from_secs(5)), Some(8));
+        assert_eq!(slow.wait(Duration::from_millis(1)), None, "none runs");
     }
 
     /// Poll until `f` gives something, as frames would.

@@ -179,7 +179,21 @@ fn shapes_of(
     ctx.run(input, |ctx| {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
-            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes: &[], viewing: &Viewing::default() });
+            pane.paint(
+                ui,
+                ui.painter(),
+                rect,
+                PaintArgs {
+                    pane: 1,
+                    focused: true,
+                    c: &theme,
+                    agents,
+                    notes: &[],
+                    viewing: &Viewing::default(),
+                    project_notes: &crate::project_notes::Library::new(),
+                    open_note: None,
+                },
+            );
         });
     })
     .shapes

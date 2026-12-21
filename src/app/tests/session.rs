@@ -15,7 +15,7 @@ fn restored(s: Session) -> TestApp {
 }
 
 fn leaf(kind: PaneKind, cwd: &std::path::Path, font_size: Option<f32>) -> PaneNode {
-    PaneNode::Leaf(PaneState { kind, cwd: Some(cwd.to_path_buf()), font_size, command: None, sticky: None })
+    PaneNode::Leaf(PaneState { kind, cwd: Some(cwd.to_path_buf()), font_size, command: None, sticky: None, note: None, note_host: None })
 }
 
 #[test]
@@ -282,7 +282,17 @@ fn only_the_shown_tab_opens_before_the_first_frame() {
 fn lazy_restore_keeps_ids_and_layout() {
     let (_guard, dir) = dir_of("session-ids");
     // Tab 0 and 1 share the pinned pane (number 0); the shown tab is 1, so it opens it.
-    let pin = || PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: Some(dir.clone()), font_size: None, command: None, sticky: Some(0) });
+    let pin = || {
+        PaneNode::Leaf(PaneState {
+            kind: PaneKind::Explorer,
+            cwd: Some(dir.clone()),
+            font_size: None,
+            command: None,
+            sticky: Some(0),
+            note: None,
+            note_host: None,
+        })
+    };
     let mut s = terminal_tabs(&dir, 3, 1);
     for (i, t) in s.tabs.iter_mut().enumerate().take(2) {
         let root = std::mem::replace(&mut t.root, pin());

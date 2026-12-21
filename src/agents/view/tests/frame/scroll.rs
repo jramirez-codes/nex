@@ -77,7 +77,21 @@ fn a_cards_border_is_never_cut_by_the_lists_edge() {
             .run(input(time), |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents: &list, notes: &[], viewing: &viewing });
+                    pane.paint(
+                        ui,
+                        ui.painter(),
+                        rect,
+                        PaintArgs {
+                            pane: 1,
+                            focused: true,
+                            c: &theme,
+                            agents: &list,
+                            notes: &[],
+                            viewing: &viewing,
+                            project_notes: &crate::project_notes::Library::new(),
+                            open_note: None,
+                        },
+                    );
                 });
             })
             .shapes;

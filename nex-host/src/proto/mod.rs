@@ -28,7 +28,8 @@
 //!               and the text it arrives as: [`render`], [`clip`], [`paste`]
 //!   frame.rs    the frames an attached client sends: [`frame`], [`resize_frame`]
 //!   tests.rs
-//!   fixtures/   every line, byte for byte: protocol-4.jsonl (now) and protocol-3.jsonl
+//!   fixtures/   every line, byte for byte: protocol-5.jsonl (now), protocol-4.jsonl and
+//!               protocol-3.jsonl
 //! ```
 //!
 //! # Compatibility
@@ -55,6 +56,9 @@
 //!   (`daemon/serve.rs`, `daemon/state.rs`), and the client tries once more
 //!   (`client::retrying`).
 //! - A `recv` that finds nothing in time answers [`TIMED_OUT`] (`daemon/serve.rs`).
+//! - The note requests (`note_list`, `note_read`, `note_make`, `note_save`; protocol 5) are
+//!   answered `bad request` by an older daemon, and nex then shows no notes for that host
+//!   (`daemon/serve.rs`).
 //! - A `recv` is answered with more than one message only when it asks with `max`; an older
 //!   daemon ignores `max` and answers with one, which the client takes as a batch of one
 //!   (`client::recv_all`, `daemon/serve.rs`).
@@ -78,15 +82,20 @@ mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
 pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
-pub use request::{BAD_REQUEST, Failure, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, read_response, write_request};
+pub use request::{
+    BAD_REQUEST, Failure, NO_SUCH_NOTE, NoteFolder, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, note_error, note_failure,
+    read_response, write_request,
+};
 pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
 pub use status::{BUSY_WINDOW_MS, status, title_mark};
 
 /// Bumped whenever a change here would confuse the other side. (4: `nex-host watch` sends
 /// a blank line every [`KEEPALIVE_MS`] that nothing else is sent, and nex counts a watch
 /// that goes quiet for longer as disconnected: a host with a protocol-3 nex-host gets this
-/// one, rather than nex taking its quiet for a lost connection.)
-pub const PROTOCOL: u32 = 4;
+/// one, rather than nex taking its quiet for a lost connection. 5: the daemon serves a
+/// folder's project notes, `note_list`, `note_read`, `note_make` and `note_save`; an older
+/// daemon answers them `bad request`, and nex shows no notes for that host.)
+pub const PROTOCOL: u32 = 5;
 /// The `nex-host` version, which nex compares to its own to decide whether to reinstall.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often `watch` resends the session list when nothing has changed.

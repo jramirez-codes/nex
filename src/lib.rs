@@ -15,6 +15,7 @@ mod jobs;
 mod link;
 mod pane;
 mod platform;
+mod project_notes;
 mod remote;
 mod render;
 mod session;

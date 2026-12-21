@@ -14,6 +14,12 @@
 //! other agent on screen (`Viewing`) has fainter glass of its own. An agent on screen also
 //! has a "Viewing" pill on its card (`Pinned` in a pinned pane), a member an eye. Narrow (a phone), the type is bigger and the levels tighter.
 //!
+//! A standalone agent's card (local, or on an ssh host whose notes are listed) ends with a Notes group, even when its folder has no notes yet, laid out as
+//! a nested pipeline and its stages are: a Notes row (its chevron folds the group; open by
+//! default on the card whose agent is on screen), a row per note, and `+ New note`. A click on
+//! a note asks the app to open it, on `+ New note` to make one; right-clicking the card offers
+//! "New note" too.
+//!
 //! The work divides by role: `rows` (what each row shows, worked out once per change of
 //! the list), `text` (the words), `layout` (where everything goes), `titles` (which titles
 //! run on into line 2, kept between frames), `paint` (the leaf painters), `viewing` (what's
@@ -50,6 +56,7 @@ mod paint;
 mod pulse;
 mod reveal;
 mod rows;
+pub(in crate::agents) use rows::{NoteItem, NoteRow};
 #[cfg(test)]
 mod tests;
 mod text;
@@ -69,9 +76,10 @@ use crate::agents::view::notes::Swipe;
 use crate::agents::view::paint::{empty_state, notes_layout};
 use crate::agents::view::pulse::Pulse;
 use crate::agents::view::reveal::{Held, Reveal};
-use crate::agents::view::rows::Rows;
+use crate::agents::view::rows::{RowKind, Rows};
 use crate::agents::view::titles::Titles;
 use crate::agents::{AgentsPane, Target};
+use crate::project_notes::Library;
 use crate::ui::glide::{Lerp, animations};
 use crate::ui::notice::{Notice, NoticeKey, Notices};
 use crate::ui::theme::Theme;
@@ -94,8 +102,13 @@ pub(super) struct ViewState {
     pub(super) jumping: Option<Jump>,
     /// The egui pass the list was last drawn in.
     painted: Option<u64>,
-    /// The rows, made again only when the list's generation changes.
+    /// The rows, made again only when the list's or the notes' generation changes.
     rows: Option<Arc<Rows>>,
+    /// The open set a layout is made with: the open teams and the open Notes groups (kept
+    /// to reuse its room).
+    pub(in crate::agents) open: HashSet<AgentKey>,
+    /// The Notes rows of the last rows, by key: what a click or key on one does.
+    pub(in crate::agents) note_rows: HashMap<AgentKey, NoteRow>,
     /// The top rows whose title runs on into line 2, kept until what they depend on changes.
     titles: Titles,
     /// Where they go: kept until the rows, the width or the open teams change.
@@ -149,6 +162,8 @@ impl ViewState {
             jumping: None,
             painted: None,
             rows: None,
+            open: HashSet::new(),
+            note_rows: HashMap::new(),
             titles: Titles::default(),
             laid: None,
             motion: Motion::default(),
@@ -168,13 +183,13 @@ impl ViewState {
         }
     }
 
-    /// `agents` as rows: the ones made last time, unless the list changed since. Says
-    /// whether they were made again.
-    fn rows(&mut self, agents: &Agents) -> (Arc<Rows>, bool) {
-        if let Some(rows) = self.rows.as_ref().filter(|r| r.generation == agents.generation()) {
+    /// `agents` as rows: the ones made last time, unless the list or `notes` changed since.
+    /// Says whether they were made again.
+    fn rows(&mut self, agents: &Agents, notes: &Library) -> (Arc<Rows>, bool) {
+        if let Some(rows) = self.rows.as_ref().filter(|r| r.generation == agents.generation() && r.notes_generation == notes.generation()) {
             return (Arc::clone(rows), false);
         }
-        let rows = Arc::new(Rows::new(agents));
+        let rows = Arc::new(Rows::new(agents, notes));
         self.rows = Some(Arc::clone(&rows));
         (rows, true)
     }
@@ -259,6 +274,11 @@ pub struct PaintArgs<'a> {
     pub notes: &'a [Notice],
     /// Which agents are on screen: their `Tab N` is in the accent color.
     pub viewing: &'a Viewing,
+    /// Each standalone agent's folder's project notes, local or on its host: its card's Notes group.
+    pub project_notes: &'a crate::project_notes::Library,
+    /// The note (folder, file) shown in a note pane of the tab on screen (the focused one
+    /// first): its row is highlighted.
+    pub open_note: Option<(&'a crate::project_notes::Folder, &'a str)>,
 }
 
 /// Everything a frame's drawing shares.
@@ -293,7 +313,7 @@ impl AgentsPane {
     /// Draw the pane into `rect` (below the pane header, edge to edge of the card), showing
     /// what `args` says (see [`PaintArgs`]).
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: PaintArgs) {
-        let PaintArgs { pane, focused, c, agents, notes, viewing } = args;
+        let PaintArgs { pane, focused, c, agents, notes, viewing, project_notes, open_note } = args;
         let ctx = ui.ctx().clone();
         let (time, window_focused) = ctx.input(|i| (i.time, i.focused));
         let f = Frame {
@@ -318,7 +338,7 @@ impl AgentsPane {
             return;
         }
 
-        let (rows, remade) = self.view.rows(agents);
+        let (rows, remade) = self.view.rows(agents, project_notes);
         if remade {
             self.remade(&rows);
         }
@@ -328,7 +348,9 @@ impl AgentsPane {
             self.expanded.extend(viewing::teams_to_open(viewing, &was, &rows));
         }
         let long = self.view.titles.long(painter, &rows, body.width(), viewing, f.now);
-        let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &self.expanded, &long);
+        let open = self.open_set(&rows, viewing);
+        let (laid, relaid, resized) = self.view.laid_out(&rows, body.width(), &open, &long);
+        self.view.open = open;
         if relaid {
             self.note_layout(&laid);
             // A resize puts everything in place at once: rows gliding behind a window's edge
@@ -344,7 +366,7 @@ impl AgentsPane {
         }
 
         self.scroll_to(&f, body, &laid, inset);
-        let busy = self.paint_list(&f, painter, body, &laid, inset);
+        let busy = self.paint_list(&f, painter, body, &laid, inset, open_note);
         self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), laid.layout.content_h + inset);
         self.float_notes(&f, painter, &notes);
         if busy {
@@ -361,19 +383,43 @@ impl AgentsPane {
         }
     }
 
+    /// The teams and Notes groups that are open: `expanded`, and the Notes row of every folder
+    /// whose group is open ([`AgentsPane::notes_open`]: by default the card whose agent is on
+    /// screen). Reuses the set kept in the view state.
+    fn open_set(&mut self, rows: &Rows, viewing: &Viewing) -> HashSet<AgentKey> {
+        let mut open = std::mem::take(&mut self.view.open);
+        open.clear();
+        open.extend(self.expanded.iter().copied());
+        for team in &rows.teams {
+            let Some(row) = rows.rows.get(team.notes).filter(|r| r.kind == RowKind::NotesGroup) else { continue };
+            let Some(note) = &row.note else { continue };
+            let on_screen = || viewing::seen_under(viewing, &rows.rows[team.rows.start].agent, None).is_some();
+            if self.notes_open.get(&note.folder).copied().unwrap_or_else(on_screen) {
+                open.insert(row.key());
+            }
+        }
+        open
+    }
+
     /// The header's counts after the pane's title, each in its color: `2 need you`,
     /// `7 working`, `1 in review` (non-zero ones only), as of the last frame drawn.
     pub fn header_counts(&self) -> Vec<(Color32, &str)> {
         self.view.rows.as_ref().map_or_else(Vec::new, |r| r.counts.iter().map(|(b, t)| (paint::badge_color(*b), t.as_str())).collect())
     }
 
-    /// The rows were made again (the list changed): each team member's team is noted for the
-    /// keys, and teams that broke up, or whose top row is gone, close.
+    /// The rows were made again (the list changed): each row of a card that opens (its
+    /// members and its notes rows too) has its card noted for the keys, and teams that broke up, or whose top row is gone, close.
     fn remade(&mut self, rows: &Rows) {
         self.team_of.clear();
-        for team in rows.teams.iter().filter(|t| t.is_team()) {
+        self.view.note_rows.clear();
+        for team in rows.teams.iter().filter(|t| t.opens()) {
             for row in &rows.rows[team.rows.clone()] {
                 self.team_of.insert(row.key(), team.key);
+            }
+        }
+        for row in &rows.rows {
+            if let Some(note) = &row.note {
+                self.view.note_rows.insert(note.key, note.clone());
             }
         }
         // A team's top row is its own team: what's open is what's still a team.
@@ -434,7 +480,7 @@ impl AgentsPane {
         let placed = item.data.placed();
         let r = placed.rect.translate(origin + Vec2::new(0.0, item.y(now) - placed.rect.top()));
         let top = item.data.rows.teams[item.data.row().team].key == key;
-        let (r, radius) = paint::row_glass(r, top);
+        let (r, radius) = paint::row_glass(r, top, placed.last);
         Some((key, r, radius))
     }
 

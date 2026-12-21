@@ -297,6 +297,11 @@ ssh-mic = off        # no mic button in ssh panes
   progress bar. A piece of Liquid Glass marks the selected card and glides from card to card. The
   label in the title bar opens the pane as a tab of its own and tells you at a glance when an
   agent is waiting. Click a card to jump to its pane.
+- **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
+  a foldable Notes group in the agent's card. A note opens in a pane beside it with a
+  live-preview editor (markdown renders as you type; the line you're on shows its syntax), and
+  agents keep their own with `nex-host note`. Agents on an ssh host get their notes too, read
+  and saved through that host's nex-host.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
   pane, such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many
   panes as you like; each keeps its own place and size in every tab.
@@ -377,6 +382,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 | `nex-host read WHO [--lines N]`                 | An agent's screen as text                                       |
 | `nex-host ls`                                   | What's running                                                  |
 | `nex-host pipe NAME "TASK" [--bg]`, `pipe ls`   | Run a pipeline, or list the ones there are                      |
+| `nex-host note ls`, `note new TITLE`, `note show NAME`, `note edit NAME [-]` | The folder's project notes, shown in the Agents pane |
 | `nex-host worktree ls`, `worktree prune [--all] [--dry-run]` | The worktrees agents made; prune removes the unused, clean ones whose branch is merged |
 | `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code, Codex and Pi |
 | `nex-host savings [--json]`                     | symdex's token-savings dashboard (when symdex is installed, agents get it as an MCP server) |

@@ -91,8 +91,10 @@ impl<K, D> Default for Glide<K, D> {
 impl<K: Hash + Eq + Copy, D> Glide<K, D> {
     /// Head for `slots` (everything there is now, with anchors before what hangs off
     /// them); whatever isn't among them leaves. `closed` holds the anchors that closed:
-    /// what hung off one slides back under it as it leaves. `animate` false puts it all in
-    /// place at once.
+    /// what hung off one slides back under it as it leaves, and when that anchor leaves too
+    /// (a card closing takes its Notes row, which its notes hang off), under the first anchor
+    /// up the chain that stays, if any anchor on the way closed. `animate` false puts it all
+    /// in place at once.
     pub fn update(&mut self, now: f64, animate: bool, slots: Vec<Slot<K, D>>, closed: &HashSet<K>) {
         let animate = animate && self.primed;
         self.primed |= !slots.is_empty();
@@ -122,14 +124,29 @@ impl<K: Hash + Eq + Copy, D> Glide<K, D> {
             self.items.insert(s.key, it);
         }
         let gone: Vec<K> = self.items.keys().filter(|k| !listed.contains(*k)).copied().collect();
+        let gone_set: HashSet<K> = gone.iter().copied().collect();
         for key in gone {
             if !animate {
                 self.items.remove(&key);
                 continue;
             }
-            // Under its team's top row, if that's what it left for.
-            let under =
-                self.items[&key].anchor.filter(|a| closed.contains(a)).and_then(|a| self.items.get(&a)).filter(|a| !a.leaving).map(|a| a.y.target());
+            // Under its team's top row, if that's what it left for: its anchor, or if that
+            // leaves too (a closing card takes its Notes row with it) the anchor's anchor.
+            let under = {
+                let mut at = self.items[&key].anchor;
+                let mut shut = false;
+                let mut hops = 0;
+                while let Some(a) = at {
+                    shut |= closed.contains(&a);
+                    let Some(item) = self.items.get(&a) else { break };
+                    if !(gone_set.contains(&a) || item.leaving) || hops == 8 {
+                        break;
+                    }
+                    hops += 1;
+                    at = item.anchor;
+                }
+                at.filter(|a| shut && !gone_set.contains(a)).and_then(|a| self.items.get(&a)).filter(|a| !a.leaving).map(|a| a.y.target())
+            };
             let it = self.items.get_mut(&key).expect("listed above");
             it.leaving = true;
             it.opacity.set(now, 0.0, true);
@@ -237,6 +254,23 @@ mod tests {
         g.update(5.0, true, vec![slot(1, 0.0, None), slot(3, 40.0, Some(1))], &none);
         g.update(6.0, true, vec![slot(1, 0.0, None)], &HashSet::from([1]));
         assert_eq!(g.get(&3).unwrap().y(7.0), 0.0);
+    }
+
+    #[test]
+    fn a_gone_one_whose_anchor_goes_too_slides_under_the_anchors_anchor() {
+        let mut g: Glide<u8, ()> = Glide::default();
+        let none = HashSet::new();
+        let all = || vec![slot(1, 0.0, None), slot(2, 50.0, Some(1)), slot(3, 100.0, Some(2))];
+        g.update(0.0, true, all(), &none);
+        g.update(1.0, true, vec![slot(1, 0.0, None)], &HashSet::from([1]));
+        assert_eq!(g.get(&2).unwrap().y(1.0 + MOVE), 0.0);
+        assert_eq!(g.get(&3).unwrap().y(1.0 + MOVE), 0.0);
+        // Nothing on the chain closed: they stay where they were.
+        let mut g: Glide<u8, ()> = Glide::default();
+        g.update(0.0, true, all(), &none);
+        g.update(1.0, true, vec![slot(1, 0.0, None)], &none);
+        assert_eq!(g.get(&2).unwrap().y(1.0 + MOVE), 50.0);
+        assert_eq!(g.get(&3).unwrap().y(1.0 + MOVE), 100.0);
     }
 
     #[test]
