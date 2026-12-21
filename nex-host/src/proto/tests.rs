@@ -303,7 +303,10 @@ fn requests() -> Vec<(&'static str, Request)> {
         ("request note list", Request::NoteList { dirs: vec!["/home/user/project".into(), "~/work/demo".into()] }),
         ("request note read", Request::NoteRead { dir: "/home/user/project".into(), file: "plan.md".into() }),
         ("request note make minimal", Request::NoteMake { dir: "/home/user/project".into(), title: None, text: "# Plan\n".into(), key: None }),
-        ("request note make full", Request::NoteMake { dir: "~/work/demo".into(), title: Some("Plan".into()), text: "- [ ] one\n".into(), key: Some("k-1".into()) }),
+        (
+            "request note make full",
+            Request::NoteMake { dir: "~/work/demo".into(), title: Some("Plan".into()), text: "- [ ] one\n".into(), key: Some("k-1".into()) },
+        ),
         (
             "request note save",
             Request::NoteSave {
