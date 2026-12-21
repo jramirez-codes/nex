@@ -447,6 +447,7 @@ impl eframe::App for App {
         if let Some(after) = self.poll_background(ctx) {
             ctx.request_repaint_after(after);
         }
+        self.poll_project_notes(ctx);
         self.trim_heap_when_due();
 
         // We draw everything ourselves; never let egui give keyboard focus to a widget
@@ -822,6 +823,7 @@ impl App {
             listing_shown |= self.panes.get_mut(id).is_some_and(Pane::refresh_if_stale);
         }
         self.track_agents();
+        self.watch_project_notes(ctx);
         let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
         let agent_pane = ids.into_iter().any(|id| self.is_agent_pane(id));
         // An agent's resume id can change (a new conversation) with nothing else changing:

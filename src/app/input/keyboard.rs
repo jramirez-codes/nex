@@ -240,6 +240,11 @@ impl App {
         self.focused_pane().and_then(|id| self.panes.explorer_mut(id))
     }
 
+    /// The focused pane's note editor, if it's a note pane.
+    fn focused_note(&mut self) -> Option<&mut crate::project_notes::pane::NotePane> {
+        self.focused_pane().and_then(|id| self.panes.note_mut(id))
+    }
+
     /// A key press goes to the first taker: a shortcut, a file explorer, the search field, or
     /// the shell. Returns whether it ran a shortcut.
     fn on_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
@@ -260,8 +265,8 @@ impl App {
         false
     }
 
-    /// A key for the focused pane (no shortcut lookup): its own keys for an Agents, Changes or
-    /// file explorer pane, the search field while it's open, else the shell.
+    /// A key for the focused pane (no shortcut lookup): its own keys for an Agents, Changes,
+    /// note or file explorer pane, the search field while it's open, else the shell.
     pub(in crate::app) fn key_to_pane(&mut self, key: Key, modifiers: Modifiers) {
         let pane = self.focused_pane().and_then(|id| self.panes.get_mut(id));
         // Files, Changes and Agents panes take the key themselves.
@@ -317,6 +322,10 @@ impl App {
         if mods.ctrl || mods.mac_cmd {
             return;
         }
+        if let Some(n) = self.focused_note() {
+            n.insert_text(text);
+            return;
+        }
         if let Some(b) = self.focused_explorer() {
             b.text(text);
             return;
@@ -339,6 +348,20 @@ impl App {
     /// in its location or rename field); in a terminal `keymap::clipboard_key` decides between
     /// the clipboard and a control character.
     fn on_clipboard(&mut self, ctx: &egui::Context, event: Event, mods: Modifiers) {
+        if let Some(n) = self.focused_note() {
+            let copied = match event {
+                Event::Paste(text) => {
+                    n.paste(&text);
+                    None
+                }
+                Event::Cut => n.cut(),
+                _ => n.copy(),
+            };
+            if let Some(text) = copied {
+                ctx.copy_text(text);
+            }
+            return;
+        }
         if let Some(b) = self.focused_explorer().filter(|b| b.editing()) {
             match event {
                 Event::Paste(text) => {

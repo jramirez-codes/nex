@@ -6,11 +6,11 @@ use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2
 
 use crate::ui::file_icons::paint_glyph;
 use crate::ui::glide::smoothstep;
-use crate::ui::icons::icon_folder;
+use crate::ui::icons::{icon_file, icon_folder};
 use crate::ui::paint::{bold, top_radius};
 #[cfg(doc)]
 use crate::ui::process::title_mark;
-use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, Kind, PIPELINE_PROCESS, initial, kind};
+use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, Kind, NOTE_PROCESS, PIPELINE_PROCESS, initial, kind};
 
 /// The Git logo (Devicons' "git"), for Changes panes.
 const GIT_LOGO: char = '\u{e702}';
@@ -27,6 +27,7 @@ pub fn tile_color(process: &str) -> Color32 {
         "claude" => Color32::from_rgb(0xd9, 0x77, 0x57),
         "codex" => Color32::from_rgb(0xf2, 0xf2, 0xf2),
         AGENTS_PROCESS => Color32::from_rgb(0x5e, 0x5c, 0xe6),
+        NOTE_PROCESS => Color32::from_rgb(0x6b, 0x6b, 0x72),
         PIPELINE_PROCESS => Color32::from_rgb(0x30, 0xa4, 0x8c),
         "cargo" | "rustc" => Color32::from_rgb(0xb7, 0x41, 0x0e),
         "go" => Color32::from_rgb(0x00, 0xad, 0xd8),
@@ -106,6 +107,7 @@ pub fn app_tile(p: &Painter, r: Rect, process: &str, mark: Option<&str>, phase: 
         Kind::Folder => icon_folder(&p, Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.6, r.height() * 0.48)), fg),
         Kind::Diff => paint_glyph(&p, r.center(), r.width() * 0.56, GIT_LOGO, fg),
         Kind::Agents => sparkles(&p, r, fg),
+        Kind::Note => icon_file(&p, Rect::from_center_size(r.center(), Vec2::splat(r.height() * 0.56)), fg),
         Kind::Pipeline => blocks(&p, r, fg, phase),
         Kind::Other => {
             p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, initial(process), bold(r.height() * 0.58), fg);
@@ -229,6 +231,7 @@ pub fn header_glyph(p: &Painter, r: Rect, process: &str, mark: Option<&str>, col
         Kind::Folder => icon_folder(p, Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.82)), color),
         Kind::Diff => paint_glyph(p, r.center(), r.width() * 1.05, GIT_LOGO, color),
         Kind::Agents => sparkles(p, r.expand(r.width() * 0.2), color),
+        Kind::Note => icon_file(p, r, color),
         Kind::Pipeline => blocks(p, r.expand(r.width() * 0.15), color, None),
         Kind::Shell => {
             let rr = Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.82));

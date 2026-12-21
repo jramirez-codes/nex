@@ -257,6 +257,7 @@ impl App {
                     font_size: self.pane_fonts.get(id).copied(),
                     command: self.panes.terminal(*id).and_then(|t| t.running_command(|argv, pid| resume(n, argv, pid))),
                     sticky,
+                    note: self.panes.note(*id).map(|n| n.file().to_string()),
                 })
             }
             Node::Split { axis, ratio, a, b } => {
@@ -271,10 +272,12 @@ impl App {
         let agents = saved.kind == PaneKind::Agents;
         PaneState {
             kind: saved.kind,
-            cwd: (!agents).then(|| restore_dir(saved.cwd.as_ref())),
+            // A note's folder is where its file is: it isn't moved to one that exists.
+            cwd: if saved.kind == PaneKind::Note { saved.cwd.clone() } else { (!agents).then(|| restore_dir(saved.cwd.as_ref())) },
             font_size: if agents { None } else { saved.font_size },
             command: if saved.kind == PaneKind::Terminal { saved.command.clone() } else { None },
             sticky,
+            note: saved.note.clone(),
         }
     }
 
@@ -517,6 +520,13 @@ impl App {
                 self.add_pane_as(id, Pane::Agents(crate::agents::AgentsPane::new()), None);
                 Some(id)
             }
+            PaneKind::Note => {
+                // Its leaf holds the note's file; without one there is nothing to open.
+                let file = p.note.clone()?;
+                let dir = p.cwd.clone()?;
+                self.add_pane_as(id, Pane::Note(crate::project_notes::pane::NotePane::open(ctx, dir, file)), None);
+                Some(id)
+            }
         }
     }
 
@@ -696,7 +706,7 @@ mod tests {
     #[test]
     fn a_failed_leaf_hands_its_split_to_its_sibling() {
         use crate::pane::Axis;
-        let leaf = || PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: None, font_size: None, command: None, sticky: None });
+        let leaf = || PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: None, font_size: None, command: None, sticky: None, note: None });
         let split = |a, b| PaneNode::Split { axis: Axis::Horizontal, ratio: 0.3, a: Box::new(a), b: Box::new(b) };
         let tree = split(leaf(), split(leaf(), leaf()));
         assert_eq!(build(&tree, &[Some(7), None, Some(9)], &mut 0).unwrap().panes(), vec![7, 9]);
@@ -706,7 +716,7 @@ mod tests {
 
     fn terminal(argv: &[&str]) -> PaneNode {
         let command = (!argv.is_empty()).then(|| argv.iter().map(|a| a.to_string()).collect());
-        PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: None, font_size: None, command, sticky: None })
+        PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: None, font_size: None, command, sticky: None, note: None })
     }
 
     fn two_shells_and_files(argv: &[&str]) -> Session {
@@ -770,13 +780,21 @@ mod tests {
             root: PaneNode::Split {
                 axis: Axis::Horizontal,
                 ratio: 0.5,
-                a: Box::new(PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: None, font_size: None, command: None, sticky: None })),
+                a: Box::new(PaneNode::Leaf(PaneState {
+                    kind: PaneKind::Explorer,
+                    cwd: None,
+                    font_size: None,
+                    command: None,
+                    sticky: None,
+                    note: None,
+                })),
                 b: Box::new(PaneNode::Leaf(PaneState {
                     kind: PaneKind::Terminal,
                     cwd: Some(cwd.into()),
                     font_size: None,
                     command: None,
                     sticky: None,
+                    note: None,
                 })),
             },
             focused: 0,
