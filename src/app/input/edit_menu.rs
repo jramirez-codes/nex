@@ -38,7 +38,7 @@ pub(in crate::app) struct EditMenu {
     /// Where the selection was last seen, so a fading menu stays put.
     target: Option<Rect>,
     /// Not drawn yet: the click that opened it is no tap elsewhere.
-    fresh: bool,
+    pub(in crate::app) fresh: bool,
 }
 
 /// What kind of pane a menu is over: what its selection and its buttons act on.
@@ -222,7 +222,8 @@ impl App {
         };
         let selected = self.has_menu_selection(pane, target);
         let now = self.selection_rect(pane);
-        let finger = self.input.mouse.finger_down();
+        // A terminal's finger is tracked by its press; a note's by the pane it went down on.
+        let finger = self.input.mouse.finger_down() || (self.input.mouse.note_finger == Some(pane) && ctx.input(|i| i.any_touches()));
         let avoid = self.chrome.keyboard_button.rect;
         let Some(menu) = self.input.edit_menu.as_mut() else { return };
         if !selected || now.is_none() {

@@ -24,6 +24,18 @@ const MAX_DT: f32 = 0.1;
 /// syntax and shifts its text under a pointer that hasn't moved.
 const HOLD_SLOP: f32 = 8.0;
 pub(super) const DRAG_SLOP: f32 = 3.0;
+/// Presses this close in time (seconds) and place (points) are one run of clicks.
+const CLICK_GAP: f64 = 0.6;
+const CLICK_REACH: f32 = 6.0;
+
+/// The first press of a run of clicks: when the last of the run was, where, the edit count
+/// then, and the text the first one was on.
+struct Press {
+    time: f64,
+    pointer: Pos2,
+    edits: u64,
+    pos: Pos,
+}
 
 /// What selecting by touch or mouse keeps between frames.
 #[derive(Default)]
@@ -31,6 +43,8 @@ pub struct Touch {
     /// Where the pointer was pressed (or held), and whether it has since moved past the slop.
     origin: Option<Pos2>,
     moved: bool,
+    /// What a double or triple click acts on.
+    first: Option<Press>,
     /// The word a long press took (its ends): moving on extends from it.
     word: Option<(Pos, Pos)>,
     /// A mouse drag moved while its button was down.
@@ -107,6 +121,32 @@ impl Editor {
     pub(super) fn pressed_at(&mut self, pointer: Option<Pos2>) {
         self.touch.origin = pointer;
         self.touch.moved = false;
+    }
+
+    /// A press on `hit` at `time`: the first of a run of clicks keeps its text position, since
+    /// placing the caret shows the line's syntax and the later ones land on shifted text.
+    pub(super) fn click_from(&mut self, time: f64, pointer: Option<Pos2>, hit: Option<Hit>) {
+        let edits = self.edits;
+        if let Some(run) = &mut self.touch.first
+            && run.edits == edits
+            && time - run.time <= CLICK_GAP
+            && pointer.is_some_and(|p| p.distance(run.pointer) <= CLICK_REACH)
+        {
+            run.time = time;
+            return;
+        }
+        self.touch.first = match (pointer, hit) {
+            (Some(pointer), Some(Hit::Text(pos))) => Some(Press { time, pointer, edits, pos }),
+            _ => None,
+        };
+    }
+
+    /// The text a double or triple click on `hit` is meant for: what its first press was on.
+    pub(super) fn click_pos(&self, hit: Option<Hit>) -> Option<Pos> {
+        match hit {
+            Some(Hit::Text(pos)) => Some(self.touch.first.as_ref().filter(|f| f.edits == self.edits).map_or(pos, |f| f.pos)),
+            _ => None,
+        }
     }
 
     /// Whether the pointer, now at `pointer`, has been more than `slop` from where it was
@@ -195,7 +235,7 @@ impl Editor {
         let finger = touching || matches!(self.drag, Drag::Finger | Drag::Held);
         let style = if finger { MenuStyle::Touch } else { MenuStyle::Mouse };
         if resp.triple_clicked()
-            && let Some(Hit::Text(pos)) = hit
+            && let Some(pos) = self.click_pos(hit)
         {
             self.move_to(pos, false);
             self.select_line();
@@ -282,6 +322,18 @@ mod tests {
             }
             rig.frame(&mut e, vec![button(p, false)]);
             assert_eq!(e.copy(), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn double_and_triple_clicks_take_what_the_first_press_was_on() {
+        for (text, line, col, clicks, word) in [("top\n```\nfirst\nsecond\n```", 3, 2, 3, "second"), ("top\none **bold** word", 1, 14, 2, "word")] {
+            let (mut rig, mut e) = laid_out(text);
+            let p = spot(&e, line, col);
+            for _ in 0..clicks {
+                rig.click(&mut e, p);
+            }
+            assert_eq!(e.copy().as_deref(), Some(word), "{text:?}");
         }
     }
 

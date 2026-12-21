@@ -635,3 +635,35 @@ fn a_mouse_menus_fifth_button_selects_all() {
     s.tap_item(MenuItem::SelectAll, false);
     assert_eq!(s.note_selection(id), Some(s.app.panes.note(id).unwrap().text()));
 }
+
+#[test]
+fn a_notes_menu_hides_while_a_finger_is_down_on_the_note() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    let card = s.note_card(id);
+    s.long_press(p);
+    assert!(s.app.edit_menu_rect().is_some());
+
+    // A scroll: the menu is away while the finger is down, and back once it lifts.
+    let from = Pos2::new(card.center().x, card.bottom() - 100.0);
+    s.touch(0, TouchPhase::Start, from);
+    s.frames(FADE_IN);
+    assert_eq!(s.app.edit_menu_rect(), None, "the menu showed under a finger");
+    for k in 1..=5 {
+        s.touch(0, TouchPhase::Move, from - Vec2::new(0.0, 12.0 * k as f32));
+    }
+    s.touch(0, TouchPhase::End, from - Vec2::new(0.0, 60.0));
+    s.frames(FADE_IN);
+    assert!(s.app.edit_menu_rect().is_some(), "the menu did not come back");
+
+    // A slow tap elsewhere closes it, though it had faded out under the finger: also the menu
+    // over empty space, which has no selection for the tap to clear.
+    s.close_note_menu(id);
+    s.long_press(Pos2::new(card.center().x - 100.0, card.bottom() - 120.0));
+    assert!(s.menu().is_some());
+    s.touch(0, TouchPhase::Start, from);
+    s.frames(20);
+    s.touch(0, TouchPhase::End, from);
+    s.frames(FADE_IN);
+    assert_eq!(s.menu(), None, "a slow tap left the menu up");
+}
