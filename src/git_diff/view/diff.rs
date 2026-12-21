@@ -519,6 +519,7 @@ mod tests {
             cyan: k(6),
             accent: k(7),
             selection: k(8),
+            selection_text: None,
         }
     }
 
