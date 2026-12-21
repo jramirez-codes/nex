@@ -1,5 +1,6 @@
 //! Opening a project note from the Agents pane: a note pane in a tab of its own, focused; asking
-//! again shows and focuses the one open (under any name its file had); a new note is made in the folder; the pane comes back with the session.
+//! again shows and focuses the one open (under any name its file had); a new note is made in
+//! the folder; the pane comes back with the session.
 
 use std::time::{Duration, Instant};
 
