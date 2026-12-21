@@ -307,3 +307,53 @@ fn nested_levels_move_with_their_rows_opening_and_closing() {
         settle(&ctx, &mut pane, &list, &mut time);
     }
 }
+
+/// A helper joining an open team slides out from under its top row: the elbows already
+/// there stay drawn on their rows the whole time, the line reaching the lowest one drawn.
+#[test]
+fn a_member_joining_an_open_team_leaves_the_tree_drawn() {
+    let ctx = context(true);
+    let before = Agents::new(vec![agent(1, None), helper(2, "build", None, 2), helper(3, "test", None, 3), agent(9, None)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.toggle_team(key(1));
+    settle(&ctx, &mut pane, &before, &mut time);
+    let off = offset(&pane, 1);
+    let members = [2, 3].map(|k| (k, placed(&pane, k)));
+    let after = team();
+    for n in 0..6 {
+        let ink = ink(&frame_wide(&ctx, &mut pane, &after, &mut time, 800.0));
+        let centres: Vec<f32> = members.iter().map(|(k, at)| drawn_centre(&pane, time, *k, at, off)).collect();
+        for c in &centres {
+            assert!(ink.arms.iter().any(|a| (a.bottom() - c).abs() < 1.0), "frame {n}: an elbow at {c}: {:?}", ink.arms);
+        }
+        let x = placed(&pane, 1).avatar.center().x + off.x;
+        let bottom = ink.stems.iter().filter(|r| (r.center().x - x).abs() < 1.5).map(|r| r.bottom()).fold(f32::MIN, f32::max);
+        let lowest = ink.arms.iter().map(|a| a.bottom()).fold(f32::MIN, f32::max);
+        assert!(bottom <= lowest + 1.0, "frame {n}: no line past the lowest arm {lowest}: {bottom}");
+    }
+}
+
+/// A helper moved from one open team to another: the team it left has no connectors
+/// any more, and none are drawn on it while its old ones would be fading.
+#[test]
+fn a_team_left_with_no_connectors_draws_none_while_its_old_ones_go() {
+    let ctx = context(true);
+    let mut moved = helper(2, "build", None, 2);
+    let mut other = agent(3, Some(9));
+    other.session = Some("other".into());
+    let before = Agents::new(vec![agent(1, None), moved.clone(), agent(9, None), other.clone()]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.toggle_team(key(1));
+    pane.toggle_team(key(9));
+    settle(&ctx, &mut pane, &before, &mut time);
+    let top = placed(&pane, 1);
+    moved.team.parent = Some(key(9));
+    let after = Agents::new(vec![agent(1, None), agent(9, None), moved, other]);
+    for n in 0..3 {
+        let ink = ink(&frame_wide(&ctx, &mut pane, &after, &mut time, 800.0));
+        let off = Vec2::new(row_rect(&pane, 1).min.x - top.rect.min.x, drawn_y(&pane, time, 1) - top.rect.top() + offset(&pane, 1).y);
+        let row = top.rect.translate(off);
+        let on_it: Vec<&Rect> = ink.stems.iter().chain(&ink.arms).filter(|r| r.intersects(row.shrink2(Vec2::new(0.0, 1.0)))).collect();
+        assert!(on_it.is_empty(), "frame {n}: connectors left on a1's card at {row:?}: {on_it:?}");
+    }
+}

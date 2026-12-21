@@ -102,49 +102,108 @@ fn chains_of(pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
 /// coordinates) and how opaque it is, `None` when it isn't drawn.
 pub(super) fn place(c: &Connectors, at: impl Fn(AgentKey) -> Option<(f32, f32)>) -> Vec<Mark> {
     let mut marks = Vec::new();
-    let mut kept: Vec<(Piece, f32, f32)> = Vec::new();
+    let mut kept: Vec<Kept> = Vec::new();
+    // Where the last line down a column started: a line split round an avatar sitting on it
+    // goes on as the next chain down that column, and never starts above it.
+    let mut above: Option<(f32, f32)> = None;
     for chain in &c.chains {
-        // Without its last piece's row the line has no end to reach.
-        let Some(end) = chain.last() else { continue };
-        if at(end.owner).is_none() {
-            continue;
-        }
+        let (Some(first), Some(end)) = (chain.first(), chain.last()) else { continue };
         kept.clear();
         for piece in chain {
             if let Some((y, opacity)) = at(piece.owner) {
-                kept.push((*piece, y - piece.owner_top, opacity));
+                kept.push(Kept { piece: *piece, dy: y - piece.owner_top, opacity, line: opacity });
             }
         }
-        place_chain(&kept, &mut marks);
+        if kept.is_empty() {
+            continue;
+        }
+        // The line starts where its first piece (its parent's, as laid out) is drawn.
+        let mut lo = match kept.first() {
+            Some(k) if k.piece == *first => k.top(),
+            _ => kept.iter().map(Kept::top).fold(f32::INFINITY, f32::min),
+        };
+        let x = first.slot.left();
+        if let Some((ax, alo)) = above
+            && (ax - x).abs() < 0.01
+        {
+            lo = lo.max(alo);
+        }
+        above = Some((x, lo));
+        // Without its last piece's row the line has no end to reach.
+        if at(end.owner).is_none() {
+            continue;
+        }
+        place_chain(&mut kept, lo, end.is_elbow() && end.last, &mut marks);
     }
     marks
 }
 
-/// One chain's marks, from its kept pieces and their shifts and opacities.
-fn place_chain(kept: &[(Piece, f32, f32)], marks: &mut Vec<Mark>) {
-    let (Some(first), Some(last)) = (kept.first(), kept.last()) else { return };
-    let lo = first.0.slot.top() + first.1;
-    let hi = last.0.line_bottom() + last.1;
+/// A piece of a chain this frame: how far its row has moved from where it was laid out, how
+/// opaque that row is, and how opaque the line is through it (as its most opaque row
+/// further down: the line is there as long as a child below it shows).
+struct Kept {
+    piece: Piece,
+    dy: f32,
+    opacity: f32,
+    line: f32,
+}
+
+impl Kept {
+    fn top(&self) -> f32 {
+        self.piece.slot.top() + self.dy
+    }
+
+    /// Its arm's height, drawn now.
+    fn centre(&self) -> f32 {
+        self.piece.slot.center().y + self.dy
+    }
+}
+
+/// One chain's marks from `kept`, its pieces drawn now, the line starting at `lo`. A line that
+/// ends in an L (`to_arm`) ends at the lowest arm drawn, whichever row that is (a member
+/// joining slides out from its top row, members trade places as they re-sort); another
+/// ends at its lowest piece.
+fn place_chain(kept: &mut [Kept], lo: f32, to_arm: bool, marks: &mut Vec<Mark>) {
+    let hi = if to_arm {
+        kept.iter().filter(|k| k.piece.is_elbow()).map(Kept::centre).fold(f32::NEG_INFINITY, f32::max)
+    } else {
+        kept.iter().map(|k| k.piece.line_bottom() + k.dy).fold(f32::NEG_INFINITY, f32::max)
+    };
     if hi <= lo {
         return;
+    }
+    // Down the line in the order the rows are drawn, not as laid out.
+    kept.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let mut below = 0.0_f32;
+    for k in kept.iter_mut().rev() {
+        below = below.max(k.opacity);
+        k.line = below;
     }
     // Each piece's stretch is [j, next j]: it starts at its own top, but not before the
     // one above has reached its own arm, and never above the one before it.
     let mut j = lo;
-    for (k, &(piece, dy, opacity)) in kept.iter().enumerate() {
-        let next = match kept.get(k + 1) {
-            Some(&(n, ndy, _)) => {
-                let floor = if piece.is_elbow() { piece.slot.center().y + dy } else { piece.slot.top() + dy };
-                let start = (n.slot.top() + ndy).max(floor).max(j);
-                if start < hi { start } else { hi }
+    for (i, k) in kept.iter().enumerate() {
+        let next = match kept.get(i + 1) {
+            Some(n) => {
+                let floor = if k.piece.is_elbow() { k.centre() } else { k.top() };
+                n.top().max(floor).max(j).min(hi)
             }
             None => hi,
         };
-        let centre = piece.slot.center().y + dy;
-        if piece.is_elbow() && centre >= lo - 0.01 && centre <= hi + 0.01 {
-            marks.push(Mark::Elbow { slot: piece.slot.translate(egui::vec2(0.0, dy)), last: piece.last, top: j, bottom: next, opacity });
+        let centre = k.centre();
+        if k.piece.is_elbow() && centre >= lo - 0.01 && centre <= hi + 0.01 {
+            // The lowest arm drawn ends the line: an L.
+            let last = k.piece.last || centre >= hi - 0.01;
+            let slot = k.piece.slot.translate(egui::vec2(0.0, k.dy));
+            if last || (k.line - k.opacity).abs() < 1e-3 {
+                marks.push(Mark::Elbow { slot, last, top: j, bottom: next, opacity: k.opacity });
+            } else {
+                // A ├ fading in or out on a line that stays: the line through it stays too.
+                marks.push(Mark::Elbow { slot, last, top: j, bottom: j, opacity: k.opacity });
+                marks.push(Mark::Run { x: k.piece.slot.left(), top: j, bottom: next, opacity: k.line });
+            }
         } else if next > j {
-            marks.push(Mark::Run { x: piece.slot.left(), top: j, bottom: next, opacity });
+            marks.push(Mark::Run { x: k.piece.slot.left(), top: j, bottom: next, opacity: k.line });
         }
         j = next;
     }
