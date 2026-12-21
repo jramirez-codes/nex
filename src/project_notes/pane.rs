@@ -758,8 +758,10 @@ impl NotePane {
         self.editor.selection_rect()
     }
 
-    /// Draw the byline and the editor in `rect`; `Some` when the back chevron was tapped. The
-    /// pane's card is already drawn, and nothing goes under the editor.
+    /// Draw the editor in `rect`, from the top, with the notice row above it only while there
+    /// is something to say or a back chevron (see [`notice`](Self::notice)); `Some` when the
+    /// back chevron was tapped or the edit menu is asked for. The pane's card is already drawn,
+    /// and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
         if !self.loaded && self.error.is_none() {
             return None;
@@ -816,8 +818,9 @@ impl NotePane {
         }
     }
 
-    /// The byline row: who edited last and when, and on the right who started the note (or
-    /// what needs saying instead). Returns a tapped back chevron and a tapped conflict choice.
+    /// The notice row: the back chevron on a phone, then what [`notice`](Self::notice) says (a
+    /// conflict with its two choices against the right edge, a failed save, a note made again).
+    /// Returns a tapped back chevron and a tapped conflict choice.
     fn paint_notice(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> (Option<NoteAction>, Option<Choice>) {
         let mut action = None;
         let mut choice = None;
@@ -834,21 +837,24 @@ impl NotePane {
         }
         let font = FontId::proportional(12.5);
         let at = Pos2::new(x, row.center().y);
+        let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.text_dim).size().x;
         match self.notice() {
             None => {}
             Some(Notice::Conflict) => {
-                // `Changed outside nex ·  Use theirs  Keep mine`, the two choices to tap.
-                let label = painter.text(at, Align2::LEFT_CENTER, "Changed outside nex \u{b7}", font.clone(), theme.yellow);
-                let gap = 10.0;
-                let mut start = label.right() + gap;
-                for (word, pick) in [("Use theirs", Choice::Theirs), ("Keep mine", Choice::Mine)] {
-                    let drawn = painter.text(Pos2::new(start, row.center().y), Align2::LEFT_CENTER, word, font.clone(), theme.accent);
-                    let r = Rect::from_min_max(Pos2::new(drawn.left(), row.top()), Pos2::new(drawn.right(), row.bottom()));
+                // `Changed outside nex ·  Use theirs  Keep mine`: the two choices at the right
+                // edge, always whole; the label before them only where it fits.
+                let (label, words) = ("Changed outside nex \u{b7}", [("Use theirs", Choice::Theirs), ("Keep mine", Choice::Mine)]);
+                let slots = conflict_slots(x, row.right(), width(label), [width(words[0].0), width(words[1].0)]);
+                if let Some(left) = slots.label {
+                    painter.text(Pos2::new(left, row.center().y), Align2::LEFT_CENTER, label, font.clone(), theme.yellow);
+                }
+                for ((word, pick), (left, right)) in words.into_iter().zip(slots.choices) {
+                    painter.text(Pos2::new(left, row.center().y), Align2::LEFT_CENTER, word, font.clone(), theme.accent);
+                    let r = Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(right, row.bottom()));
                     let resp = ui.interact(r, Id::new(("note-conflict", pane, word)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() {
                         choice = Some(pick);
                     }
-                    start = drawn.right() + gap;
                 }
             }
             Some(Notice::Error(text)) => {
@@ -1151,12 +1157,47 @@ fn column(rect: Rect) -> (f32, f32) {
     (left, (left + width).min(rect.right() - COLUMN_MIN_SIDE.min(rect.width() / 2.0)))
 }
 
+/// Where a conflict's words go in a notice row from `left` to `right` (see [`conflict_slots`]).
+#[derive(Debug, PartialEq)]
+struct ConflictSlots {
+    /// The label's left edge; `None` when there's no room for it.
+    label: Option<f32>,
+    /// `Use theirs` and `Keep mine`: each one's left and right edge.
+    choices: [(f32, f32); 2],
+}
+
+/// The space between a conflict's words.
+const CONFLICT_GAP: f32 = 10.0;
+
+/// Lay a conflict's words out in a row from `left` to `right`: the two choices (`widths`)
+/// against the right edge, whole whatever the width (neither may be cut off: each keeps
+/// someone's text), and the label (`label_w` wide) just before them only when it fits.
+fn conflict_slots(left: f32, right: f32, label_w: f32, widths: [f32; 2]) -> ConflictSlots {
+    let mine = (right - widths[1], right);
+    let theirs = (mine.0 - CONFLICT_GAP - widths[0], mine.0 - CONFLICT_GAP);
+    let label_left = theirs.0 - CONFLICT_GAP - label_w;
+    ConflictSlots { label: (label_left >= left).then_some(label_left), choices: [theirs, mine] }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
     use crate::project_notes::Author;
+
+    #[test]
+    fn a_narrow_conflict_row_keeps_both_choices_whole() {
+        // Wide: the label, then both choices against the right edge.
+        let wide = conflict_slots(0.0, 600.0, 140.0, [70.0, 65.0]);
+        assert_eq!(wide.choices, [(455.0, 525.0), (535.0, 600.0)]);
+        assert_eq!(wide.label, Some(305.0));
+        // Too narrow for the label: it goes, and both choices are still whole and inside.
+        let narrow = conflict_slots(44.0, 260.0, 140.0, [70.0, 65.0]);
+        assert_eq!(narrow.label, None);
+        assert_eq!(narrow.choices, [(115.0, 185.0), (195.0, 260.0)]);
+        assert!(narrow.choices.iter().all(|&(l, r)| l >= 44.0 && r <= 260.0 && r - l > 60.0));
+    }
 
     #[test]
     fn the_column_is_centred_and_never_wider_than_the_page() {
