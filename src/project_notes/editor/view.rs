@@ -376,7 +376,7 @@ pub fn layout(
                     zoom,
                 };
                 if !hidden {
-                    let line_colors = colors.as_ref().and_then(|c| code.iter().position(|&m| m == n).and_then(|k| c.get(k)));
+                    let line_colors = colors.as_ref().and_then(|c| code.binary_search(&n).ok().and_then(|k| c.get(k)));
                     // The first row clears the Copy button in the block's corner.
                     let room =
                         if std::mem::take(&mut first_shown) && has_code { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + 4.0) * zoom } else { 0.0 };

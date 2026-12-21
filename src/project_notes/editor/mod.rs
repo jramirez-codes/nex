@@ -116,6 +116,8 @@ pub struct Editor {
     drag: Drag,
     /// The code blocks' syntax colours, kept per block.
     highlights: Highlights,
+    /// The egui pass the text was last laid out in.
+    laid_out: u64,
     /// The code blocks' Copy buttons.
     copy: copy_button::CopyState,
     /// Selecting by touch or mouse (see `touch`).
@@ -140,6 +142,7 @@ impl Editor {
             view_h: 600.0,
             drag: Drag::None,
             highlights: Highlights::default(),
+            laid_out: 0,
             copy: copy_button::CopyState::default(),
             touch: touch::Touch::default(),
         }
@@ -559,11 +562,19 @@ impl Editor {
             colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
             zoom: zoom.to_bits(),
         };
-        if self.view.as_ref().is_some_and(|(k, _)| *k == key) {
+        // Code left to colour lays out again, but once a frame: a layout's worth of lines.
+        let frame = p.ctx().cumulative_pass_nr();
+        let resume = self.highlights.pending() && self.laid_out != frame;
+        if !resume && self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
         let layout = view::layout(p, &self.lines, &kinds, raw, t, width, zoom, &mut self.highlights);
         self.view = Some((key, layout));
+        self.laid_out = frame;
+        // Code left to colour: the next frame lays out again and does more of it.
+        if self.highlights.pending() {
+            p.ctx().request_repaint();
+        }
     }
 
     fn layout(&self) -> Option<&Layout> {

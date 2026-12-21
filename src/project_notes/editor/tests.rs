@@ -428,6 +428,37 @@ fn layout_of(e: &Editor) -> &Layout {
 }
 
 #[test]
+fn a_keystroke_in_a_long_code_block_highlights_a_bounded_number_of_lines() {
+    use crate::project_notes::editor::highlight::LINE_BUDGET;
+    let settle = |rig: &mut Rig, e: &mut Editor| {
+        for _ in 0..3000 / LINE_BUDGET + 2 {
+            rig.frame(e, vec![]);
+        }
+        assert!(!e.highlights.pending(), "later frames finish the colouring");
+    };
+    let mut rig = Rig::new();
+    let mut e = Editor::new(&format!("```rust\n{}```", "let a = 1;\n".repeat(3000)));
+    e.set_caret(1500, 0);
+    settle(&mut rig, &mut e);
+    assert_eq!(e.highlights.highlighted, 3000);
+
+    e.insert_text("x");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.highlights.highlighted - 3000, 1, "only the edited line");
+
+    // An opening comment recolours all that follows, a budget's worth at a time.
+    let before = e.highlights.highlighted;
+    e.insert_text("/*");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.highlights.highlighted - before, LINE_BUDGET, "one budget a frame");
+    assert!(e.highlights.pending());
+    settle(&mut rig, &mut e);
+    let last = &layout_of(&e).lines[3000];
+    let colors: Vec<_> = last.galley.as_ref().expect("drawn").job.sections.iter().map(|s| s.format.color).collect();
+    assert_eq!(colors.len(), 1, "the last line is all comment: {colors:?}");
+}
+
+#[test]
 fn a_click_in_a_rendered_code_line_lands_on_the_char() {
     let mut rig = Rig::new();
     let e = rendered_code(&mut rig);
