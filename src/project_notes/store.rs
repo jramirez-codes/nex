@@ -17,11 +17,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nex_host::notes::{self, Saved};
+use nex_host::proto::{self, Request, Response};
 use nex_host::util::now_ms;
 
 use crate::project_notes::{Author, Note};
-use crate::remote::SshTarget;
 use crate::remote::ssh::host::RemoteHost;
+use crate::remote::{self, SshTarget};
 
 /// An ssh host whose notes nex reaches through its `nex-host`: the host's name as the Agents
 /// pane has it ([`SshTarget`]), and the window's own connection when that host is the one the
@@ -136,9 +137,9 @@ pub fn list(folder: &Folder) -> io::Result<Vec<Note>> {
 /// why they couldn't be listed. The whole call fails when the host can't be asked (or is too
 /// old for notes: `InvalidInput`).
 pub fn list_on(host: &Host, dirs: &[PathBuf]) -> io::Result<Vec<(PathBuf, io::Result<Vec<Note>>)>> {
-    // Part B (the build) writes this.
-    let _ = (host, dirs);
-    Err(not_yet())
+    let asked: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    let response = ask(host, Request::NoteList { dirs: asked })?;
+    folders_of(dirs, response)
 }
 
 /// Note `file`'s text, and its metadata (`None` when it isn't listed).
@@ -148,7 +149,12 @@ pub fn read(folder: &Folder, file: &str) -> io::Result<(String, Option<Note>)> {
             let text = notes::read(&folder.dir, file)?;
             Ok((text, notes::find(&folder.dir, file)?))
         }
-        Place::Host(_) => Err(not_yet()),
+        Place::Host(host) => {
+            let request = Request::NoteRead { dir: dir_text(folder), file: file.to_string() };
+            let response = ask(host, request)?;
+            let text = response.text.ok_or_else(|| io::Error::other("nex-host sent no text"))?;
+            Ok((text, response.note))
+        }
     }
 }
 
@@ -161,7 +167,10 @@ pub fn create(folder: &Folder, title: &str, body: &str) -> io::Result<(Note, Str
             let text = notes::read(&folder.dir, &note.file)?;
             Ok((note, text))
         }
-        Place::Host(_) => Err(not_yet()),
+        Place::Host(host) => {
+            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: Some(title.to_string()), text: body.to_string() })?;
+            made_of(response, None)
+        }
     }
 }
 
@@ -174,7 +183,10 @@ pub fn remake(folder: &Folder, text: &str) -> io::Result<(Note, String)> {
             let disk = notes::read(&folder.dir, &note.file).unwrap_or_else(|_| text.to_string());
             Ok((note, disk))
         }
-        Place::Host(_) => Err(not_yet()),
+        Place::Host(host) => {
+            let response = ask(host, Request::NoteMake { dir: dir_text(folder), title: None, text: text.to_string() })?;
+            made_of(response, Some(text))
+        }
     }
 }
 
@@ -183,7 +195,10 @@ pub fn remake(folder: &Folder, text: &str) -> io::Result<(Note, String)> {
 pub fn save_over(folder: &Folder, file: &str, base: &str, text: &str) -> io::Result<Saved> {
     match &folder.place {
         Place::Local => notes::save_over(&folder.dir, file, base, text, &Author::You, now_ms()),
-        Place::Host(_) => Err(not_yet()),
+        Place::Host(host) => {
+            let request = Request::NoteSave { dir: dir_text(folder), file: file.to_string(), base: base.to_string(), text: text.to_string() };
+            saved_of(ask(host, request)?)
+        }
     }
 }
 
@@ -191,7 +206,7 @@ pub fn save_over(folder: &Folder, file: &str, base: &str, text: &str) -> io::Res
 pub fn find_moved(folder: &Folder, old: &Note) -> io::Result<Option<(Note, String)>> {
     let Some(note) = (match &folder.place {
         Place::Local => notes::find_moved(&folder.dir, old)?,
-        Place::Host(_) => return Err(not_yet()),
+        Place::Host(_) => list(folder)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by),
     }) else {
         return Ok(None);
     };
@@ -199,7 +214,142 @@ pub fn find_moved(folder: &Folder, old: &Note) -> io::Result<Option<(Note, Strin
     Ok(Some((note, text)))
 }
 
-/// Part B replaces every use of this.
-fn not_yet() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "remote notes aren't written yet")
+/// `folder`'s path as the request names it.
+fn dir_text(folder: &Folder) -> String {
+    folder.dir.to_string_lossy().into_owned()
+}
+
+/// Send `request` to `host`'s nex-host. A host that can't be reached is `NotConnected`; a
+/// failed answer is its error (see `note_error`).
+fn ask(host: &Host, request: Request) -> io::Result<Response> {
+    let response = remote::host::ask(host.reach(), &request)
+        .map_err(|e| io::Error::new(io::ErrorKind::NotConnected, format!("Not connected to {}: {e}", host.target.host())))?;
+    checked(response)
+}
+
+/// `response` when it's ok, else its error as an `io::Error` (`failed` when it gave no text).
+fn checked(response: Response) -> io::Result<Response> {
+    if response.ok { Ok(response) } else { Err(proto::note_error(response.error.as_deref().unwrap_or("failed"))) }
+}
+
+/// What a `NoteList` answer holds, for each of `dirs` in the order asked.
+fn folders_of(dirs: &[PathBuf], response: Response) -> io::Result<Vec<(PathBuf, io::Result<Vec<Note>>)>> {
+    let folders = response.folders.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "nex-host sent no folders: it is too old for notes"))?;
+    let mut folders = folders.into_iter();
+    Ok(dirs
+        .iter()
+        .map(|dir| {
+            let notes = match folders.next() {
+                Some(folder) => match folder.error {
+                    Some(e) => Err(io::Error::other(e)),
+                    None => Ok(folder.notes),
+                },
+                None => Err(io::Error::other("nex-host didn't list this folder")),
+            };
+            (dir.clone(), notes)
+        })
+        .collect())
+}
+
+/// What a `NoteMake` answer holds: the note, and the text its file holds (`sent` when the
+/// answer has none).
+fn made_of(response: Response, sent: Option<&str>) -> io::Result<(Note, String)> {
+    let note = response.note.ok_or_else(|| io::Error::other("nex-host sent no note"))?;
+    let text = match (response.text, sent) {
+        (Some(text), _) => text,
+        (None, Some(sent)) => sent.to_string(),
+        (None, None) => return Err(io::Error::other("nex-host sent no text")),
+    };
+    Ok((note, text))
+}
+
+/// What a `NoteSave` answer says happened.
+fn saved_of(response: Response) -> io::Result<Saved> {
+    let note = response.note.ok_or_else(|| io::Error::other("nex-host sent no note"))?;
+    if response.changed {
+        let text = response.text.ok_or_else(|| io::Error::other("nex-host sent no text"))?;
+        Ok(Saved::Changed { text, note })
+    } else {
+        Ok(Saved::Written(note))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    use nex_host::proto::NoteFolder;
+
+    use super::*;
+
+    fn note(file: &str) -> Note {
+        Note { file: file.into(), title: file.into(), started_by: None, started_at: 1, edited_by: None, edited_at: 2, checked: 0, boxes: 0 }
+    }
+
+    fn host(name: &str) -> Host {
+        Host::ssh(SshTarget { opts: vec![], destination: name.into() })
+    }
+
+    fn hash_of(f: &Folder) -> u64 {
+        let mut h = DefaultHasher::new();
+        f.hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn a_save_that_was_written_or_found_changed() {
+        let written = Response { ok: true, note: Some(note("a.md")), ..Response::default() };
+        assert_eq!(saved_of(written).unwrap(), Saved::Written(note("a.md")));
+        let changed = Response { ok: true, note: Some(note("a.md")), text: Some("new".into()), changed: true, ..Response::default() };
+        assert_eq!(saved_of(changed).unwrap(), Saved::Changed { text: "new".into(), note: note("a.md") });
+    }
+
+    #[test]
+    fn failed_answers_read_as_their_io_errors() {
+        let kind = |text: &str| checked(Response::error(text)).unwrap_err().kind();
+        assert_eq!(kind("no such note: a.md"), io::ErrorKind::NotFound);
+        assert_eq!(kind("bad request: unknown op"), io::ErrorKind::InvalidInput);
+        assert_eq!(kind("disk full"), io::ErrorKind::Other);
+        assert_eq!(checked(Response { ok: false, ..Response::default() }).unwrap_err().to_string(), "failed");
+        assert!(checked(Response::ok()).is_ok());
+    }
+
+    #[test]
+    fn a_listing_maps_back_to_the_folders_asked() {
+        let dirs = [PathBuf::from("/home/user/a"), PathBuf::from("/home/user/b"), PathBuf::from("/home/user/c")];
+        let folders = vec![
+            NoteFolder { dir: "/home/user/a".into(), notes: vec![note("a.md")], error: None },
+            NoteFolder { dir: "/home/user/b".into(), notes: vec![], error: Some("permission denied".into()) },
+        ];
+        let listed = folders_of(&dirs, Response { ok: true, folders: Some(folders), ..Response::default() }).unwrap();
+        assert_eq!(listed.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>(), dirs);
+        assert_eq!(listed[0].1.as_ref().unwrap(), &vec![note("a.md")]);
+        assert_eq!(listed[1].1.as_ref().unwrap_err().to_string(), "permission denied");
+        assert!(listed[2].1.is_err());
+    }
+
+    #[test]
+    fn an_answer_without_folders_is_not_a_notes_answer() {
+        let e = folders_of(&[PathBuf::from("/home/user/a")], Response::ok()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_made_note_comes_with_its_text() {
+        let made = Response { ok: true, note: Some(note("a.md")), text: Some("# A\n".into()), ..Response::default() };
+        assert_eq!(made_of(made, Some("sent")).unwrap(), (note("a.md"), "# A\n".to_string()));
+        let bare = Response { ok: true, note: Some(note("a.md")), ..Response::default() };
+        assert_eq!(made_of(bare, Some("sent")).unwrap().1, "sent");
+    }
+
+    #[test]
+    fn folders_on_the_same_host_are_equal_however_it_is_reached() {
+        let dir = PathBuf::from("/home/user/project");
+        let a = Folder::remote(host("example-host"), dir.clone());
+        let b = Folder::remote(host("example-host"), dir.clone());
+        assert_eq!((&a, hash_of(&a)), (&b, hash_of(&b)));
+        assert_ne!(a, Folder::remote(host("devbox"), dir.clone()));
+        assert_ne!(a, Folder::local(dir));
+    }
 }
