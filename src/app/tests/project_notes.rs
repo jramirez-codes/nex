@@ -646,6 +646,72 @@ fn a_new_note_that_took_the_old_name_is_not_deleted() {
     assert!(notes::read(dir.path(), &file).unwrap().contains("another"));
 }
 
+/// Hold `dir`'s notes lock, as a writer in the middle of a write does: a delete waits for it.
+#[cfg(unix)]
+fn hold_notes_lock(dir: &std::path::Path) -> std::fs::File {
+    let path = notes::notes_dir(dir).join(".lock");
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(path).unwrap();
+    assert!(nex_host::sys::try_lock(&file));
+    file
+}
+
+#[cfg(unix)]
+fn listed(h: &TestApp, folder: &Folder) -> Vec<notes::Note> {
+    h.app.project_notes.notes(folder).unwrap_or_default().to_vec()
+}
+
+/// While a delete waits, the folder is still listed: the note stays out of the list and can't
+/// be opened, and another note that takes its name shows.
+#[test]
+#[cfg(unix)]
+fn a_note_being_deleted_is_neither_listed_nor_opened() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let all = notes::list(dir.path()).unwrap();
+    h.app.project_notes.set(folder.clone(), all.clone());
+    let held = hold_notes_lock(dir.path());
+    ask_delete(&mut h, agents, folder.clone(), &file);
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+
+    h.app.project_notes.set(folder.clone(), all.clone());
+    assert!(listed(&h, &folder).is_empty(), "a listing doesn't bring it back");
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: folder.clone(), file: file.clone() });
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 0, "not opened");
+    assert!(h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("being deleted")));
+
+    let other = notes::Note { started_at: all[0].started_at + 1, ..all[0].clone() };
+    h.app.project_notes.set(folder.clone(), vec![other.clone()]);
+    assert_eq!(listed(&h, &folder), vec![other]);
+    assert!(!h.app.project_notes.is_deleting(&folder, &file));
+
+    drop(held);
+    until(&mut h, "the delete", |_| note_files(&dir).is_empty());
+}
+
+/// A delete that fails puts the note's row back.
+#[test]
+#[cfg(unix)]
+fn a_note_whose_delete_fails_is_listed_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let all = notes::list(dir.path()).unwrap();
+    h.app.project_notes.set(folder.clone(), all.clone());
+    let held = hold_notes_lock(dir.path());
+    ask_delete(&mut h, agents, folder.clone(), &file);
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(listed(&h, &folder).is_empty());
+    let notes_dir = notes::notes_dir(dir.path());
+    std::fs::set_permissions(&notes_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    drop(held);
+    until(&mut h, "the failure", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("Couldn't delete")));
+    let back = listed(&h, &folder);
+    std::fs::set_permissions(&notes_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(back, all);
+    assert!(!h.app.project_notes.is_deleting(&folder, &file));
+}
+
 /// A hand-written note (nothing records it) that changes while the alert is up: it isn't
 /// deleted, the toast says why, and its tab closes so that nothing writes the old text back.
 #[test]
