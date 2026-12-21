@@ -37,6 +37,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// The longest a closing pane waits for a save that's running.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How much longer a closed pane's last write waits for a slow save, off the UI thread.
+const CLOSE_WAIT_MORE: Duration = Duration::from_secs(60);
 /// How often the file is looked at for changes made outside nex.
 const REREAD_EVERY: Duration = Duration::from_secs(2);
 /// The widest the page's column gets.
@@ -504,8 +506,14 @@ impl NotePane {
         if out.blinks {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
-        if let Some(due) = self.due_at.filter(|_| self.conflict.is_none()) {
+        // A save that's due once the running one is done: its end wakes the pane (a job's
+        // end repaints), so no repaint every frame meanwhile.
+        if let Some(due) = self.due_at.filter(|_| self.conflict.is_none() && !self.save.running()) {
             ui.ctx().request_repaint_after(due.saturating_duration_since(Instant::now()));
+        }
+        // The "made again" notice shows for a while, then goes: one repaint when it's over.
+        if self.recreated_at.is_some_and(|at| at.elapsed() >= NOTICE_FOR) {
+            self.recreated_at = None;
         }
         if let Some(at) = self.recreated_at {
             ui.ctx().request_repaint_after(NOTICE_FOR.saturating_sub(at.elapsed()));
@@ -604,38 +612,76 @@ impl Drop for NotePane {
             return;
         }
         self.note_changes();
-        let mut conflict = self.conflict.take().is_some();
-        if self.save.running() {
-            match self.save.wait(CLOSE_WAIT) {
-                Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
-                    self.file = note.file;
-                    self.saved_text = disk;
-                }
-                Some(Ok(Done::Moved { text, note })) => {
-                    self.file = note.file;
-                    conflict |= as_edited(&text) != self.saving_text;
-                    self.saved_text = text;
-                }
-                Some(Ok(Done::Changed { text, .. })) => {
-                    conflict |= as_edited(&text) != self.saving_text;
-                    self.saved_text = text;
-                }
-                _ => {}
-            }
+        let close = Close {
+            dir: self.dir.clone(),
+            file: std::mem::take(&mut self.file),
+            saved_text: std::mem::take(&mut self.saved_text),
+            saving_text: std::mem::take(&mut self.saving_text),
+            text: self.editor.text(),
+            conflict: self.conflict.take().is_some(),
+        };
+        if !self.save.running() {
+            close.write(None);
+            return;
         }
-        let text = self.editor.text();
-        if text == as_edited(&self.saved_text) {
+        if let Some(done) = self.save.wait(CLOSE_WAIT) {
+            close.write(Some(done));
+            return;
+        }
+        // The save is slow (a locked folder, a slow disk): the last write waits for it on a
+        // thread of its own rather than racing it with the file and base it began with.
+        let mut save = std::mem::take(&mut self.save);
+        let _ = std::thread::Builder::new().name("nex-note-close".into()).spawn(move || {
+            let done = save.wait(CLOSE_WAIT_MORE);
+            close.write(done);
+        });
+    }
+}
+
+/// What a closing note pane still has to write, once its running save (if any) is done.
+struct Close {
+    dir: PathBuf,
+    file: String,
+    saved_text: String,
+    saving_text: String,
+    /// The editor's text.
+    text: String,
+    conflict: bool,
+}
+
+impl Close {
+    /// Write what's unsaved, given how the running save ended (`None`: none ran, or its end
+    /// never came). Ours goes over the file's text only where that is still what was read;
+    /// else into a new note, a copy, so nothing typed is lost.
+    fn write(mut self, done: Option<io::Result<Done>>) {
+        match done {
+            Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
+                self.file = note.file;
+                self.saved_text = disk;
+            }
+            Some(Ok(Done::Moved { text, note })) => {
+                self.file = note.file;
+                self.conflict |= as_edited(&text) != self.saving_text;
+                self.saved_text = text;
+            }
+            Some(Ok(Done::Changed { text, .. })) => {
+                self.conflict |= as_edited(&text) != self.saving_text;
+                self.saved_text = text;
+            }
+            _ => {}
+        }
+        if self.text == as_edited(&self.saved_text) {
             return;
         }
         let now = now_ms();
-        if !conflict && !self.file.is_empty() {
-            match notes::save_over(&self.dir, &self.file, &self.saved_text, &text, &Author::You, now) {
+        if !self.conflict && !self.file.is_empty() {
+            match notes::save_over(&self.dir, &self.file, &self.saved_text, &self.text, &Author::You, now) {
                 Ok(Saved::Written(_)) => return,
-                Ok(Saved::Changed { .. }) => conflict = true,
+                Ok(Saved::Changed { .. }) => self.conflict = true,
                 Err(_) => {}
             }
         }
-        let _ = notes::create(&self.dir, &new_title(&text), &copy_body(&text, conflict), &Author::You, now);
+        let _ = notes::remake(&self.dir, &copy_body(&self.text, self.conflict), &Author::You, now);
     }
 }
 
@@ -686,7 +732,7 @@ fn save_job(dir: &Path, file: &str, note: Option<&Note>, base: &str, text: &str)
     if let Some((text, note)) = moved(dir, note) {
         return Ok(Done::Moved { text, note });
     }
-    let note = notes::create(dir, &new_title(text), text, &Author::You, now)?;
+    let note = notes::remake(dir, text, &Author::You, now)?;
     let disk = notes::read(dir, &note.file).unwrap_or_else(|_| text.to_string());
     Ok(Done::Recreated(note, disk))
 }
@@ -1107,6 +1153,39 @@ mod tests {
         let text = pane.text();
         assert!(text.contains("early ") && text.contains("# Plan") && text.contains("body"), "{text:?}");
         assert!(pane.unsaved());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_close_after_a_renaming_save_writes_to_the_new_name() {
+        let dir = temp_dir("close-chain");
+        let made = notes::create(&dir, "Plan", "", &Author::You, now_ms()).expect("the note is made");
+        let read = notes::read(&dir, &made.file).expect("the file");
+        // The running save renamed the note; the close's write comes after it.
+        let saving = "# Better plan\n".to_string();
+        let Saved::Written(renamed) = notes::save_over(&dir, &made.file, &read, &saving, &Author::You, now_ms()).expect("saved") else {
+            panic!("a conflict")
+        };
+        let close = Close {
+            dir: dir.clone(),
+            file: made.file.clone(),
+            saved_text: read,
+            saving_text: saving.clone(),
+            text: "# Better plan\nmore\n".into(),
+            conflict: false,
+        };
+        close.write(Some(Ok(Done::Written(renamed.clone(), saving))));
+        assert_eq!(md_files(&dir), [renamed.file.clone()], "no copy, no second note");
+        assert_eq!(notes::read(&dir, &renamed.file).expect("the file"), "# Better plan\nmore\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_made_again_has_its_heading_once() {
+        let dir = temp_dir("remade");
+        let text = "intro\n\n# Plan\nbody\n";
+        let Done::Recreated(note, _) = save_job(&dir, "", None, "", text).expect("made") else { panic!("not made") };
+        assert_eq!(notes::read(&dir, &note.file).expect("the file"), text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

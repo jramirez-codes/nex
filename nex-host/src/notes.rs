@@ -112,6 +112,9 @@ fn tmp_name(target: &str) -> String {
 struct Lock {
     #[cfg(unix)]
     _file: std::fs::File,
+    /// How long taking it waited, in ms: a write's time is the caller's `now` plus this, so
+    /// a save that waited isn't taken for an edit made outside nex (see `SLACK_MS`).
+    waited: u64,
 }
 
 /// Take the lock of `dir`'s notes folder (which must exist), waiting for whoever holds it.
@@ -125,13 +128,13 @@ fn lock(dir: &Path) -> io::Result<Lock> {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    Ok(Lock { _file: file })
+    Ok(Lock { _file: file, waited: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX) })
 }
 
 /// Without file locks (not unix), writers just go one after another as they happen to.
 #[cfg(not(unix))]
 fn lock(_dir: &Path) -> io::Result<Lock> {
-    Ok(Lock {})
+    Ok(Lock { waited: 0 })
 }
 
 /// The index of `dir`'s notes; empty when it's missing or doesn't parse.
@@ -305,12 +308,25 @@ pub fn create(dir: &Path, title: &str, body: &str, by: &Author, now: u64) -> io:
         None if body.is_empty() => (title.to_string(), format!("# {title}\n")),
         None => (title.to_string(), format!("# {title}\n\n{body}")),
     };
+    make(dir, title, &text, by, now)
+}
+
+/// Make a note in `dir` holding exactly `text` (a note's whole text, as a pane had it), by
+/// `by` at `now`: titled by its first `# ` heading wherever it is (else [`UNTITLED`]), its
+/// file named for that title as in [`create`].
+pub fn remake(dir: &Path, text: &str, by: &Author, now: u64) -> io::Result<Note> {
+    make(dir, title_of(text).unwrap_or_else(|| UNTITLED.to_string()), text, by, now)
+}
+
+/// Write a new note titled `title` holding `text`, under the folder's lock.
+fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64) -> io::Result<Note> {
     std::fs::create_dir_all(notes_dir(dir))?;
-    let _lock = lock(dir)?;
+    let lock = lock(dir)?;
+    let now = now.saturating_add(lock.waited);
     let mut index = load_index(dir);
-    let file = write_new(dir, &index, &slug(&title), &text)?;
+    let file = write_new(dir, &index, &slug(&title), text)?;
     let entry = Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now };
-    let note = note_of(&file, &text, Some(&entry), None);
+    let note = note_of(&file, text, Some(&entry), None);
     index.notes.insert(file, entry);
     store_index(dir, &mut index)?;
     Ok(note)
@@ -354,7 +370,8 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
     if !folder.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
     }
-    let _lock = lock(dir)?;
+    let lock = lock(dir)?;
+    let now = now.saturating_add(lock.waited);
     let current = std::fs::read_to_string(&path)
         .map_err(|e| if e.kind() == io::ErrorKind::NotFound { io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")) } else { e })?;
     let mut index = load_index(dir);
@@ -560,6 +577,35 @@ mod tests {
         // Who started it is still unknown; who edited it isn't.
         assert!(fixed["notes"]["plan.md"]["started_by"].is_null());
         assert_eq!(fixed["notes"]["plan.md"]["edited_by"]["kind"], "agent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_that_waited_for_the_lock_is_still_nexs() {
+        let dir = tmp("notes-lock-wait");
+        let made = create(&dir, "Plan", "", &Author::You, now_ms()).unwrap();
+        let held = lock(&dir).unwrap();
+        let (d, f) = (dir.clone(), made.file.clone());
+        let saver = std::thread::spawn(move || save(&d, &f, "# Plan\nx\n", &agent(), now_ms()).unwrap());
+        std::thread::sleep(Duration::from_millis(SLACK_MS + 300));
+        drop(held);
+        saver.join().unwrap();
+        let listed = list(&dir).unwrap().remove(0);
+        assert_eq!(listed.edited_by, Some(agent()), "taken for an edit outside nex");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remade_note_keeps_its_text_as_it_was() {
+        let dir = tmp("notes-remake");
+        let text = "intro line\n\n# Plan\n\n- [ ] one\n";
+        let note = remake(&dir, text, &Author::You, now_ms()).unwrap();
+        assert_eq!((note.file.as_str(), note.title.as_str()), ("plan.md", "Plan"));
+        assert_eq!(read(&dir, &note.file).unwrap(), text);
+        let bare = remake(&dir, "just words\n", &Author::You, now_ms()).unwrap();
+        assert_eq!(read(&dir, &bare.file).unwrap(), "just words\n");
+        assert_eq!(bare.title, UNTITLED);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
