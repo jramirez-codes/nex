@@ -427,35 +427,51 @@ fn layout_of(e: &Editor) -> &Layout {
     &e.view.as_ref().expect("laid out").1
 }
 
+/// Frames of `e` until its code colours are in and laid out.
+fn colored(rig: &mut Rig, e: &mut Editor) {
+    rig.frame(e, vec![]);
+    while e.highlights.busy() {
+        std::thread::yield_now();
+        rig.frame(e, vec![]);
+    }
+}
+
+/// The colours the text of line `line` is drawn in.
+fn drawn(e: &Editor, line: usize) -> Vec<egui::Color32> {
+    layout_of(e).lines[line].galley.as_ref().expect("drawn").job.sections.iter().map(|s| s.format.color).collect()
+}
+
+#[test]
+fn a_code_blocks_layout_does_not_wait_for_its_colours() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("```ts\nconst a: number = 1;\n```");
+    let gate = e.highlights.gate.clone();
+    let held = gate.lock().unwrap();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(drawn(&e, 1).len(), 1, "plain until the colours are ready");
+    drop(held);
+    colored(&mut rig, &mut e);
+    assert!(drawn(&e, 1).len() > 1, "then laid out again: {:?}", drawn(&e, 1));
+}
+
 #[test]
 fn a_keystroke_in_a_long_code_block_highlights_a_bounded_number_of_lines() {
-    use crate::project_notes::editor::highlight::LINE_BUDGET;
-    let settle = |rig: &mut Rig, e: &mut Editor| {
-        for _ in 0..3000 / LINE_BUDGET + 2 {
-            rig.frame(e, vec![]);
-        }
-        assert!(!e.highlights.pending(), "later frames finish the colouring");
-    };
+    use std::sync::atomic::Ordering;
     let mut rig = Rig::new();
     let mut e = Editor::new(&format!("```rust\n{}```", "let a = 1;\n".repeat(3000)));
     e.set_caret(1500, 0);
-    settle(&mut rig, &mut e);
-    assert_eq!(e.highlights.highlighted, 3000);
+    colored(&mut rig, &mut e);
+    let read = e.highlights.highlighted.clone();
+    assert_eq!(read.load(Ordering::Relaxed), 3000);
 
     e.insert_text("x");
-    rig.frame(&mut e, vec![]);
-    assert_eq!(e.highlights.highlighted - 3000, 1, "only the edited line");
+    colored(&mut rig, &mut e);
+    assert_eq!(read.load(Ordering::Relaxed), 3001, "only the edited line");
 
-    // An opening comment recolours all that follows, a budget's worth at a time.
-    let before = e.highlights.highlighted;
+    // An opening comment recolours all that follows.
     e.insert_text("/*");
-    rig.frame(&mut e, vec![]);
-    assert_eq!(e.highlights.highlighted - before, LINE_BUDGET, "one budget a frame");
-    assert!(e.highlights.pending());
-    settle(&mut rig, &mut e);
-    let last = &layout_of(&e).lines[3000];
-    let colors: Vec<_> = last.galley.as_ref().expect("drawn").job.sections.iter().map(|s| s.format.color).collect();
-    assert_eq!(colors.len(), 1, "the last line is all comment: {colors:?}");
+    colored(&mut rig, &mut e);
+    assert_eq!(drawn(&e, 3000).len(), 1, "the last line is all comment: {:?}", drawn(&e, 3000));
 }
 
 #[test]
@@ -712,6 +728,7 @@ fn an_empty_line_is_as_tall_as_a_body_line() {
 fn a_new_palette_recolours_the_code() {
     let mut rig = Rig::new();
     let (mut e, _) = laid_out(&mut rig, "```rust\nlet a = 1;\n```\nafter", 3);
+    colored(&mut rig, &mut e);
     let colors = |e: &Editor| {
         let galley = layout_of(e).lines[1].galley.clone().expect("code");
         galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>()
@@ -719,7 +736,7 @@ fn a_new_palette_recolours_the_code() {
     let new = egui::Color32::from_rgb(1, 2, 3);
     assert!(!colors(&e).contains(&new));
     rig.theme.magenta = new;
-    rig.frame(&mut e, vec![]);
+    colored(&mut rig, &mut e);
     assert!(colors(&e).contains(&new), "the keyword takes the new colour: {:?}", colors(&e));
 }
 

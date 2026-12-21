@@ -2,14 +2,21 @@
 //! (`crate::git_diff::syntax`: syntect with two-face's syntaxes, coloured from the terminal
 //! palette as the diff is). Each block's colours are kept with the parser's state at every
 //! line, so an edit is re-read from the edited line only until the state is what it was
-//! before. One layout reads at most [`LINE_BUDGET`] lines; the rest keep their old colours
-//! until the next one ([`Highlights::pending`]).
+//! before. All reading is done on a `nex-note-colors` thread, as a grammar's first use can
+//! take hundreds of milliseconds: a layout shows what has arrived ([`Highlights::colors`]),
+//! and [`Highlights::poll`] says when more has.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 
-use egui::Color32;
+use egui::{Color32, Context};
+use syntect::parsing::SyntaxReference;
 
 use crate::git_diff::syntax::{Stream, Token, syntax_for_lang};
 use crate::git_diff::view::diff::token_color;
@@ -33,45 +40,159 @@ const TOKENS: [Token; 10] = [
     Token::Punct,
 ];
 
-/// The most lines one layout highlights (about 10 ms of Rust in an optimised build).
-pub const LINE_BUDGET: usize = 64;
+/// The colour of each of [`TOKENS`] in a theme.
+type Palette = [Color32; TOKENS.len()];
 
-/// One line of a kept block.
+/// How many lines at the start and at the end `old` and `new` share.
+fn shared<T: AsRef<str>>(old: &[T], new: &[String]) -> (usize, usize) {
+    let same = |(a, b): &(&T, &String)| a.as_ref() == b.as_str();
+    let head = old.iter().zip(new).take_while(same).count();
+    let most = old.len().min(new.len()) - head;
+    let tail = old.iter().rev().zip(new.iter().rev()).take(most).take_while(same).count();
+    (head, tail)
+}
+
+/// Make `old` (and its lines' `colors`) hold the text `new`. Unchanged lines keep what they
+/// have; changed ones are made by `line`, with no colours. Returns whether anything changed.
+fn retext<T: AsRef<str>>(old: &mut Vec<T>, colors: &mut Arc<Vec<LineColors>>, new: &[String], line: impl Fn(&String) -> T) -> bool {
+    let (head, tail) = shared(old, new);
+    let (gone, come) = (head..old.len() - tail, head..new.len() - tail);
+    if gone.is_empty() && come.is_empty() {
+        return false;
+    }
+    Arc::make_mut(colors).splice(gone.clone(), come.clone().map(|_| LineColors::new()));
+    old.splice(gone, new[come].iter().map(line));
+    true
+}
+
+/// A code block as the layout knows it.
+#[derive(Default)]
+struct Block {
+    /// What the worker knows the block by.
+    id: u64,
+    /// The language as written.
+    lang: String,
+    /// The theme's token colours.
+    palette: Palette,
+    lines: Vec<String>,
+    /// The latest colours to arrive, moved along with the edits made since.
+    colors: Arc<Vec<LineColors>>,
+    /// Counts the block's texts, and says which one `colors` were made from.
+    version: u64,
+    colored: u64,
+}
+
+/// A block's text, for the worker to colour.
+struct Job {
+    id: u64,
+    version: u64,
+    syntax: &'static SyntaxReference,
+    palette: Palette,
+    lines: Vec<String>,
+}
+
+/// What the layout tells the worker.
+enum Request {
+    Color(Job),
+    /// The block with this id is gone.
+    Forget(u64),
+}
+
+/// A block's colours, made from the text of `version`.
+struct Colored {
+    id: u64,
+    version: u64,
+    colors: Arc<Vec<LineColors>>,
+}
+
+/// One line of a block, as the worker keeps it.
 struct Line {
     text: String,
-    /// The parser's state before and after the line when it was last coloured.
+    /// The parser's state before and after the line when it was last read.
     read: Option<(Arc<Stream>, Arc<Stream>)>,
 }
 
-/// A code block's colours, and what is needed to bring them up to date after an edit.
+impl AsRef<str> for Line {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+/// What the worker keeps of a block, to bring it up to date after an edit.
 #[derive(Default)]
-struct Block {
-    /// The language as written.
-    lang: String,
-    /// A hash of the theme's token colours.
-    theme: u64,
+struct Read {
     lines: Vec<Line>,
     colors: Arc<Vec<LineColors>>,
 }
 
-impl Block {
-    /// How many lines at the start and at the end `lines` shares with the block's.
-    fn shared(&self, lines: &[String]) -> (usize, usize) {
-        let head = self.lines.iter().zip(lines).take_while(|(a, b)| a.text == **b).count();
-        let most = self.lines.len().min(lines.len()) - head;
-        let tail = self.lines.iter().rev().zip(lines.iter().rev()).take(most).take_while(|(a, b)| a.text == **b).count();
-        (head, tail)
+/// The worker's side of the channels, and what the tests watch it by.
+struct Worker {
+    requests: Receiver<Request>,
+    done: Sender<Colored>,
+    /// How many lines were ever highlighted.
+    #[cfg(test)]
+    highlighted: Arc<AtomicUsize>,
+    /// Held by a test to keep the worker from reading.
+    #[cfg(test)]
+    gate: Arc<Mutex<()>>,
+}
+
+impl Worker {
+    /// Colour what is asked for, the latest text of each block, until the editor is gone.
+    fn run(self, ctx: Context) {
+        let mut reads: HashMap<u64, Read> = HashMap::new();
+        while let Ok(first) = self.requests.recv() {
+            #[cfg(test)]
+            let _open = self.gate.lock();
+            let mut jobs = BTreeMap::new();
+            for request in std::iter::once(first).chain(self.requests.try_iter()) {
+                match request {
+                    Request::Color(job) => {
+                        jobs.insert(job.id, job);
+                    }
+                    Request::Forget(id) => {
+                        jobs.remove(&id);
+                        reads.remove(&id);
+                    }
+                }
+            }
+            for job in jobs.into_values() {
+                let colors = self.color(reads.entry(job.id).or_default(), &job);
+                if self.done.send(Colored { id: job.id, version: job.version, colors }).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        }
     }
 
-    /// Take `lines` as the block's text. Unchanged lines keep their state and colours.
-    fn retext(&mut self, lines: &[String]) {
-        let (head, tail) = self.shared(lines);
-        let (old, new) = (head..self.lines.len() - tail, head..lines.len() - tail);
-        if old.is_empty() && new.is_empty() {
-            return;
+    /// Bring `read` up to date with `job`'s text.
+    fn color(&self, read: &mut Read, job: &Job) -> Arc<Vec<LineColors>> {
+        retext(&mut read.lines, &mut read.colors, &job.lines, |text| Line { text: text.clone(), read: None });
+        let mut state = Arc::new(Stream::new(job.syntax));
+        for (i, line) in read.lines.iter_mut().enumerate() {
+            if let Some((before, after)) = &line.read
+                && *before == state
+            {
+                state = Arc::clone(after);
+                continue;
+            }
+            let mut stream = (*state).clone();
+            let tokens = stream.line(&line.text);
+            Arc::make_mut(&mut read.colors)[i] = tokens
+                .into_iter()
+                .filter_map(|(range, token)| {
+                    let color = job.palette[TOKENS.iter().position(|&k| k == token)?];
+                    Some((char_range(&line.text, &range), color))
+                })
+                .collect();
+            let after = Arc::new(stream);
+            line.read = Some((state, Arc::clone(&after)));
+            state = after;
+            #[cfg(test)]
+            self.highlighted.fetch_add(1, Ordering::Relaxed);
         }
-        Arc::make_mut(&mut self.colors).splice(old.clone(), new.clone().map(|_| LineColors::new()));
-        self.lines.splice(old, lines[new].iter().map(|text| Line { text: text.clone(), read: None }));
+        Arc::clone(&read.colors)
     }
 }
 
@@ -82,32 +203,32 @@ pub struct Highlights {
     kept: Vec<Block>,
     /// The blocks asked for since the last `end_layout`.
     asked: Vec<Block>,
-    /// Lines highlighted since the last `end_layout`.
-    spent: usize,
-    /// Whether a block asked for since the last `end_layout` ran out of budget.
-    behind: bool,
-    /// Whether the last layout left lines to highlight.
-    pending: bool,
+    /// The last id given to a block.
+    ids: u64,
+    /// The channels to the worker, started for the first block in a known language.
+    worker: Option<(Sender<Request>, Receiver<Colored>)>,
     /// How many lines were ever highlighted, for the tests.
     #[cfg(test)]
-    pub highlighted: usize,
+    pub highlighted: Arc<AtomicUsize>,
+    /// Held by a test to keep the worker from reading.
+    #[cfg(test)]
+    pub gate: Arc<Mutex<()>>,
 }
 
 impl Highlights {
     /// The colours of a code block in language `lang` (the word after its opening fence, as
     /// written: `rust`, `py`, `RS`), whose code lines are `lines` (fences left out): one
     /// entry per line. `None` when `lang` is empty or no grammar knows it: the block is plain
-    /// monospace. Lines over the layout's budget keep what they had (none, if new).
-    pub fn colors(&mut self, lang: &str, lines: &[String], t: &Theme) -> Option<Arc<Vec<LineColors>>> {
+    /// monospace. Never waits: a changed text is sent to the worker, and until its colours
+    /// arrive unchanged lines keep theirs and the others have none. `ctx` is repainted then.
+    pub fn colors(&mut self, ctx: &Context, lang: &str, lines: &[String], t: &Theme) -> Option<Arc<Vec<LineColors>>> {
         let syntax = syntax_for_lang(lang)?;
-        let mut hasher = DefaultHasher::new();
-        format!("{:?}", TOKENS.map(|k| token_color(k, t))).hash(&mut hasher);
-        let theme = hasher.finish();
+        let palette = TOKENS.map(|k| token_color(k, t));
 
         // The kept block this one was: the one sharing the most lines, if at least half.
         let mut best: Option<(usize, usize)> = None;
-        for (i, b) in self.kept.iter().enumerate().filter(|(_, b)| b.lang == lang && b.theme == theme) {
-            let (head, tail) = b.shared(lines);
+        for (i, b) in self.kept.iter().enumerate().filter(|(_, b)| b.lang == lang && b.palette == palette) {
+            let (head, tail) = shared(&b.lines, lines);
             let same = head + tail;
             if same * 2 >= b.lines.len() && best.is_none_or(|(_, most)| same > most) {
                 best = Some((i, same));
@@ -118,33 +239,17 @@ impl Highlights {
         }
         let mut block = match best {
             Some((i, _)) => self.kept.swap_remove(i),
-            None => Block { lang: lang.to_string(), theme, ..Block::default() },
+            None => {
+                self.ids += 1;
+                Block { id: self.ids, lang: lang.to_string(), palette, ..Block::default() }
+            }
         };
-        block.retext(lines);
-
-        let mut state = Arc::new(Stream::new(syntax));
-        for (i, line) in block.lines.iter_mut().enumerate() {
-            if let Some((before, after)) = &line.read
-                && *before == state
-            {
-                state = Arc::clone(after);
-                continue;
-            }
-            if self.spent >= LINE_BUDGET {
-                self.behind = true;
-                break;
-            }
-            let mut stream = (*state).clone();
-            let tokens = stream.line(&line.text);
-            Arc::make_mut(&mut block.colors)[i] =
-                tokens.into_iter().map(|(range, token)| (char_range(&line.text, &range), token_color(token, t))).collect();
-            let after = Arc::new(stream);
-            line.read = Some((state, Arc::clone(&after)));
-            state = after;
-            self.spent += 1;
-            #[cfg(test)]
-            {
-                self.highlighted += 1;
+        if retext(&mut block.lines, &mut block.colors, lines, String::clone) {
+            block.version += 1;
+            let job = Job { id: block.id, version: block.version, syntax, palette, lines: block.lines.clone() };
+            if let Some((requests, _)) = self.worker(ctx) {
+                // A worker that is gone leaves the code plain.
+                let _ = requests.send(Request::Color(job));
             }
         }
         let colors = Arc::clone(&block.colors);
@@ -152,17 +257,56 @@ impl Highlights {
         Some(colors)
     }
 
-    /// A layout is done: forget the blocks it didn't ask for (gone), so what is kept never
-    /// outgrows the note, and give the next one a fresh budget.
-    pub fn end_layout(&mut self) {
-        self.kept = std::mem::take(&mut self.asked);
-        self.pending = std::mem::take(&mut self.behind);
-        self.spent = 0;
+    /// The worker's channels, starting it if need be. `None` when no thread can be had.
+    fn worker(&mut self, ctx: &Context) -> Option<&(Sender<Request>, Receiver<Colored>)> {
+        if self.worker.is_none() {
+            let (requests, to_read) = mpsc::channel();
+            let (done, colored) = mpsc::channel();
+            let worker = Worker {
+                requests: to_read,
+                done,
+                #[cfg(test)]
+                highlighted: Arc::clone(&self.highlighted),
+                #[cfg(test)]
+                gate: Arc::clone(&self.gate),
+            };
+            let ctx = ctx.clone();
+            std::thread::Builder::new().name("nex-note-colors".into()).spawn(move || worker.run(ctx)).ok()?;
+            self.worker = Some((requests, colored));
+        }
+        self.worker.as_ref()
     }
 
-    /// Whether the last layout left lines to highlight: lay out again for them.
-    pub fn pending(&self) -> bool {
-        self.pending
+    /// Take in the colours that have arrived. Whether any did that a layout should show.
+    pub fn poll(&mut self) -> bool {
+        let Some((_, colored)) = &self.worker else { return false };
+        let mut fresh = false;
+        for done in colored.try_iter() {
+            // Colours of a text edited since would be on the wrong lines: newer ones follow.
+            if let Some(block) = self.kept.iter_mut().find(|b| b.id == done.id && b.version == done.version) {
+                block.colors = done.colors;
+                block.colored = done.version;
+                fresh = true;
+            }
+        }
+        fresh
+    }
+
+    /// Whether colours are still to come.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.kept.iter().any(|b| b.colored != b.version)
+    }
+
+    /// A layout is done: forget the blocks it didn't ask for (gone), so what is kept never
+    /// outgrows the note.
+    pub fn end_layout(&mut self) {
+        let gone = std::mem::replace(&mut self.kept, std::mem::take(&mut self.asked));
+        if let Some((requests, _)) = &self.worker {
+            for block in gone {
+                let _ = requests.send(Request::Forget(block.id));
+            }
+        }
     }
 }
 
@@ -202,14 +346,60 @@ mod tests {
         Theme::from_config(&crate::config::Config::default())
     }
 
+    /// One layout of one block in `lang`: what it shows at once.
+    fn show(h: &mut Highlights, lang: &str, code: &[String], t: &Theme) -> Option<Arc<Vec<LineColors>>> {
+        let colors = h.colors(&Context::default(), lang, code, t);
+        h.end_layout();
+        colors
+    }
+
+    /// Lay one rust block out until its colours are in.
+    fn lay(h: &mut Highlights, code: &[String], t: &Theme) -> Arc<Vec<LineColors>> {
+        show(h, "rust", code, t).unwrap();
+        while h.busy() {
+            h.poll();
+            std::thread::yield_now();
+        }
+        show(h, "rust", code, t).unwrap()
+    }
+
+    fn highlighted(h: &Highlights) -> usize {
+        h.highlighted.load(Ordering::Relaxed)
+    }
+
     #[test]
     fn rust_block_matches_the_diff_panes_spans() {
         let code = lines(&["fn main() {", "    let é = \"hi\"; // c", "}"]);
         let t = theme();
-        let got = Highlights::default().colors("rust", &code, &t).unwrap();
-        let want = fresh(&code, &t);
-        assert_eq!(*got, want);
+        let got = lay(&mut Highlights::default(), &code, &t);
+        assert_eq!(*got, fresh(&code, &t));
         assert!(got.iter().any(|l| !l.is_empty()));
+    }
+
+    #[test]
+    fn a_layout_does_not_wait_for_the_colours() {
+        let t = theme();
+        let code = lines(&["let a = 1;"]);
+        let mut h = Highlights::default();
+        let gate = Arc::clone(&h.gate);
+        let held = gate.lock().unwrap();
+        let first = show(&mut h, "rust", &code, &t).unwrap();
+        assert_eq!(*first, vec![LineColors::new()], "plain until the colours are ready");
+        assert!(!h.poll() && h.busy());
+        drop(held);
+        assert_eq!(*lay(&mut h, &code, &t), fresh(&code, &t));
+    }
+
+    #[test]
+    fn unchanged_lines_keep_their_colours_while_an_edit_is_read() {
+        let t = theme();
+        let mut h = Highlights::default();
+        let old = lay(&mut h, &lines(&["let a = 1;", "let b = 2;"]), &t);
+        let gate = Arc::clone(&h.gate);
+        let _held = gate.lock().unwrap();
+        let now = show(&mut h, "rust", &lines(&["let a = 1;", "let b = 20;"]), &t).unwrap();
+        assert_eq!(now[0], old[0]);
+        assert!(now[1].is_empty());
     }
 
     #[test]
@@ -217,17 +407,10 @@ mod tests {
         let code = lines(&["x = 1"]);
         let t = theme();
         let mut h = Highlights::default();
-        assert!(h.colors("py", &code, &t).is_some());
-        assert!(h.colors("RS", &code, &t).is_some());
-        assert!(h.colors("nosuchlang", &code, &t).is_none());
-        assert!(h.colors("", &code, &t).is_none());
-    }
-
-    /// One layout of one rust block.
-    fn lay(h: &mut Highlights, code: &[String], t: &Theme) -> Arc<Vec<LineColors>> {
-        let colors = h.colors("rust", code, t).unwrap();
-        h.end_layout();
-        colors
+        assert!(show(&mut h, "py", &code, &t).is_some());
+        assert!(show(&mut h, "RS", &code, &t).is_some());
+        assert!(show(&mut h, "nosuchlang", &code, &t).is_none());
+        assert!(show(&mut h, "", &code, &t).is_none());
     }
 
     #[test]
@@ -237,33 +420,13 @@ mod tests {
         let mut h = Highlights::default();
         lay(&mut h, &a, &t);
         lay(&mut h, &a, &t);
-        assert_eq!(h.highlighted, 3);
+        assert_eq!(highlighted(&h), 3);
         let b = lines(&["let a = 1;", "let b = 20;", "let c = 3;"]);
         assert_eq!(*lay(&mut h, &b, &t), fresh(&b, &t));
-        assert_eq!(h.highlighted, 4);
-    }
-
-    #[test]
-    fn a_long_change_is_highlighted_over_several_layouts() {
-        let t = theme();
-        let mut code = vec!["let a = 1;".to_string(); LINE_BUDGET * 3];
-        let mut h = Highlights::default();
-        for _ in 0..3 {
-            lay(&mut h, &code, &t);
-        }
-        assert!(!h.pending());
-        let old = lay(&mut h, &code, &t);
-        // An opening comment changes every line after it.
-        code[0] = "/*".to_string();
-        let before = h.highlighted;
-        let first = lay(&mut h, &code, &t);
-        assert_eq!(h.highlighted - before, LINE_BUDGET);
-        assert!(h.pending());
-        assert_eq!(first.last(), old.last(), "the rest keep their colours meanwhile");
-        lay(&mut h, &code, &t);
-        let done = lay(&mut h, &code, &t);
-        assert!(!h.pending());
-        assert_eq!(*done, fresh(&code, &t));
+        assert_eq!(highlighted(&h), 4);
+        let c = lines(&["/*", "let b = 20;", "let c = 3;"]);
+        assert_eq!(*lay(&mut h, &c, &t), fresh(&c, &t));
+        assert_eq!(highlighted(&h), 7);
     }
 
     #[test]
@@ -272,12 +435,16 @@ mod tests {
         let a = lines(&["let a = 1;"]);
         let b = lines(&["let b = 2;"]);
         let mut h = Highlights::default();
-        h.colors("rust", &a, &t);
-        h.colors("rust", &b, &t);
+        h.colors(&Context::default(), "rust", &a, &t);
+        h.colors(&Context::default(), "rust", &b, &t);
         h.end_layout();
+        while h.busy() {
+            h.poll();
+            std::thread::yield_now();
+        }
         lay(&mut h, &a, &t);
         assert_eq!(h.kept.len(), 1);
         lay(&mut h, &b, &t);
-        assert_eq!(h.highlighted, 3);
+        assert_eq!(highlighted(&h), 3);
     }
 }
