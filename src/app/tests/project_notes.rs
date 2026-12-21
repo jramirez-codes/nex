@@ -378,3 +378,141 @@ fn a_reused_name_opens_its_own_note_after_that_note_was_closed() {
     assert_eq!(h.app.panes.note(opened).map(|n| n.file()), Some("untitled.md"));
     assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 2);
 }
+
+/// `Delete` on the note row of `file` in `folder`, as the Agents pane asks it.
+fn ask_delete(h: &mut TestApp, agents: u64, folder: Folder, file: &str) {
+    ask(h, agents, crate::agents::Request::DeleteNote { folder, file: file.into(), title: "Plan".into() });
+}
+
+/// The files of the folder's notes folder that are notes.
+fn note_files(dir: &TempDir) -> Vec<String> {
+    let found = std::fs::read_dir(notes::notes_dir(dir.path())).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect());
+    let mut files: Vec<String> = found.unwrap_or_default();
+    files.retain(|f| f.ends_with(".md"));
+    files
+}
+
+/// A window with the note open and text typed into it that isn't saved yet.
+fn open_with_unsaved_typing() -> (TestApp, TempDir, String, u64, u64) {
+    let (mut h, dir, file, agents) = window();
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: file.clone() });
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    h.app.panes.note_mut(id).unwrap().insert_text("typed just before the delete");
+    (h, dir, file, agents, id)
+}
+
+#[test]
+fn delete_asks_first_and_cancel_deletes_nothing() {
+    let (mut h, dir, file, agents, id) = open_with_unsaved_typing();
+    let folder = Folder::local(dir.path().to_path_buf());
+    ask_delete(&mut h, agents, folder.clone(), &file);
+    assert!(
+        matches!(&h.app.ssh.agent_prompt, Some(crate::app::ssh::hosts::AgentPrompt::DeleteNote { file: f, .. }) if *f == file),
+        "{:?}",
+        h.app.ssh.agent_prompt
+    );
+    assert!(h.app.ssh_modal_open(), "the alert takes the keyboard");
+    assert!(notes::notes_dir(dir.path()).join(&file).exists(), "nothing is deleted before the answer");
+    key(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    h.frames(3);
+    assert!(h.app.ssh.agent_prompt.is_none());
+    assert!(notes::notes_dir(dir.path()).join(&file).exists());
+    assert!(h.app.panes.note(id).is_some(), "its pane stays");
+}
+
+#[test]
+fn a_confirmed_delete_removes_the_note_closes_its_pane_and_writes_nothing_back() {
+    let (mut h, dir, file, agents, id) = open_with_unsaved_typing();
+    let folder = Folder::local(dir.path().to_path_buf());
+    ask_delete(&mut h, agents, folder.clone(), &file);
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(h.app.panes.note(id).is_none(), "its pane is closed at once");
+    until(&mut h, "the file is gone", |_| !notes::notes_dir(dir.path()).join(&file).exists());
+    // Give a write-back every chance to happen.
+    for _ in 0..30 {
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(note_files(&dir).is_empty(), "no note, no copy: {:?}", note_files(&dir));
+    assert!(notes::list(dir.path()).unwrap().is_empty(), "its index entry is gone too");
+    assert!(h.app.chrome.toast.is_none(), "nothing failed");
+}
+
+#[test]
+fn a_deleted_notes_pane_leaves_no_copy_of_its_unsaved_text() {
+    let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
+    // Its file is gone already: a pane that wrote its text back would make a note of it.
+    notes::delete(dir.path(), &file).unwrap();
+    let ctx = h.ctx.clone();
+    h.app.delete_note(&ctx, Folder::local(dir.path().to_path_buf()), file);
+    assert!(h.app.panes.note(id).is_none());
+    for _ in 0..30 {
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(note_files(&dir).is_empty(), "{:?}", note_files(&dir));
+    assert!(h.app.chrome.toast.is_none(), "a note that was gone already is no failure");
+}
+
+#[test]
+fn a_delete_takes_the_note_out_of_the_list_in_the_same_frame() {
+    let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
+    let folder = Folder::local(dir.path().to_path_buf());
+    h.app.project_notes.set(folder.clone(), notes::list(dir.path()).unwrap());
+    assert!(h.app.project_notes.notes(&folder).unwrap().iter().any(|n| n.file == file));
+    let ctx = h.ctx.clone();
+    h.app.delete_note(&ctx, folder.clone(), file.clone());
+    assert!(h.app.project_notes.notes(&folder).unwrap().iter().all(|n| n.file != file), "gone from the Notes group at once");
+    assert!(h.app.panes.note(id).is_none());
+}
+
+/// A stand-in `ssh` that records what it is sent and answers with the line in `answer`.
+/// Changes `PATH` (every test of nextest runs in a process of its own).
+#[cfg(target_os = "linux")]
+fn fake_ssh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("nex-app-{name}-{}", std::process::id()));
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (log, answer) = (root.join("log"), root.join("answer"));
+    std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
+    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: the test's own process, before it starts anything that reads the environment.
+    unsafe {
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        std::env::set_var("FAKE_LOG", &log);
+        std::env::set_var("FAKE_ANSWER", &answer);
+    }
+    (log, answer)
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_remote_note_is_deleted_through_its_host_and_an_old_host_says_so() {
+    use crate::project_notes::store::Host;
+    use crate::remote::SshTarget;
+    use nex_host::proto::Response;
+    let (log, answer) = fake_ssh("delete");
+    let (mut h, _dir, _file, agents) = window();
+    let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
+    let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
+    let reply = |r: &Response| std::fs::write(&answer, format!("{}\n", serde_json::to_string(r).unwrap())).unwrap();
+
+    reply(&Response::ok());
+    ask_delete(&mut h, agents, folder.clone(), "plan.md");
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    until(&mut h, "the request reached the host", |_| std::fs::read_to_string(&log).is_ok_and(|s| s.contains("note_delete")));
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("plan.md") && sent.contains("/home/user/project"), "{sent}");
+    h.frames(3);
+    assert!(h.app.chrome.toast.is_none(), "it worked");
+
+    // An older nex-host doesn't know the request.
+    reply(&Response::error("bad request: unknown op"));
+    ask_delete(&mut h, agents, folder, "plan.md");
+    key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("too old")));
+    let said = h.app.chrome.toast.as_ref().map(|t| t.text().to_string()).unwrap_or_default();
+    assert!(said.starts_with("Couldn't delete the note") && said.contains("example-host"), "{said}");
+}

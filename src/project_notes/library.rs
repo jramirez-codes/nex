@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
-use crate::jobs::Job;
+use crate::jobs::{Job, Jobs};
 use crate::project_notes::Note;
 use crate::project_notes::store::{self, Folder, Host};
 
@@ -54,6 +54,8 @@ pub struct Library {
     /// The hosts whose nex-host is too old for notes, and when that was found out: their
     /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`] has passed.
     old_hosts: HashMap<Host, Instant>,
+    /// The deletes under way, each with the folder and file it deletes.
+    deleting: Jobs<io::Result<()>, (Folder, String)>,
 }
 
 impl Library {
@@ -99,6 +101,33 @@ impl Library {
         notes.push(note);
         self.put_at.insert(dir.clone(), Instant::now());
         self.set(dir.clone(), notes);
+    }
+
+    /// Note `file` of `dir` was deleted: its entry goes now, and a listing that began before
+    /// this (and still has it) doesn't bring it back; the next listing is the truth.
+    pub fn remove(&mut self, dir: &Folder, file: &str) {
+        let Some(listed) = self.notes(dir) else { return };
+        let notes: Vec<Note> = listed.iter().filter(|n| n.file != file).cloned().collect();
+        self.put_at.insert(dir.clone(), Instant::now());
+        self.set(dir.clone(), notes);
+    }
+
+    /// Delete note `file` of `dir` (its file and index entry, [`store::delete`]) in the
+    /// background, and take it out of the list now. What happens to it is told by
+    /// [`poll_deleted`](Self::poll_deleted).
+    pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String) {
+        self.remove(&dir, &file);
+        let work = (dir.clone(), file.clone());
+        self.deleting.push("nex-note-delete", ctx.clone(), (dir, file), move || store::delete(&work.0, &work.1));
+    }
+
+    /// The deletes that finished: each note's folder and file, and how it went (`NotFound`
+    /// when it was gone already; a thread that died is `Other`).
+    pub fn poll_deleted(&mut self) -> Vec<(Folder, String, io::Result<()>)> {
+        let done = self.deleting.poll();
+        done.into_iter()
+            .map(|((dir, file), result)| (dir, file, result.unwrap_or_else(|| Err(io::Error::other("the delete didn't finish")))))
+            .collect()
     }
 
     /// Keep the folders `dirs` listed (the agents' folders): a new one is listed at once,
@@ -315,6 +344,46 @@ mod tests {
         let files: Vec<_> = library.notes(&dir).unwrap_or_default().iter().map(|n| n.file.as_str()).collect();
         assert_eq!(files, ["plan.md", "other.md"]);
         assert_eq!(library.generation(), 2);
+    }
+
+    #[test]
+    fn remove_drops_the_entry_at_once_and_only_when_listed() {
+        let mut library = Library::new();
+        let dir = Folder::local(PathBuf::from("/tmp/demo"));
+        library.set(dir.clone(), vec![note("a.md", 1), note("b.md", 2)]);
+        let before = library.generation();
+        library.remove(&dir, "a.md");
+        let files: Vec<_> = library.notes(&dir).unwrap_or_default().iter().map(|n| n.file.as_str()).collect();
+        assert_eq!(files, ["b.md"]);
+        assert_eq!(library.generation(), before + 1);
+        // A folder not listed (a host's) has nothing to take it out of.
+        let far = remote("example-host", "/home/user/project");
+        library.remove(&far, "a.md");
+        assert!(library.notes(&far).is_none());
+    }
+
+    #[test]
+    fn a_listing_that_began_before_a_remove_doesnt_bring_the_note_back() {
+        let path = std::env::temp_dir().join(format!("nex-library-remove-{}", std::process::id()));
+        let notes_dir = nex_host::notes::notes_dir(&path);
+        let dir = Folder::local(path.clone());
+        std::fs::create_dir_all(&notes_dir).unwrap();
+        std::fs::write(notes_dir.join("untitled.md"), "# Untitled\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut library = Library::new();
+        library.watch(&ctx, vec![dir.clone()]);
+        // The note is deleted while that listing (which found it) runs.
+        library.remove(&dir, "untitled.md");
+        for _ in 0..200 {
+            if library.listing.thread_ended() && !library.listing.running() {
+                break;
+            }
+            library.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        library.poll();
+        assert!(library.notes(&dir).unwrap_or_default().is_empty());
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]
