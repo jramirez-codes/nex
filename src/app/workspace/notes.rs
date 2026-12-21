@@ -6,29 +6,29 @@ use crate::agents::model::{AgentKind, Source};
 use crate::app::App;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tab::Tab;
-use crate::pane::{Axis, PaneId};
+use crate::pane::PaneId;
 use crate::project_notes::Folder;
 use crate::project_notes::pane::NotePane;
 use crate::project_notes::store::Host;
 
 impl App {
-    /// Open note `file` of folder `folder` in a pane beside `from` (the Agents pane that
-    /// asked), or focus the pane already showing it.
+    /// Open note `file` of folder `folder` in a tab of its own, or, when a pane already shows
+    /// it (under this name or one its file had before), show that pane's tab and focus it.
     pub(in crate::app) fn open_note(&mut self, ctx: &egui::Context, from: PaneId, folder: Folder, file: String) {
-        let shown = self.panes.notes().find(|(_, n)| *n.folder() == folder && n.file() == file).map(|(id, _)| id);
+        let shown = self.panes.notes().find(|(_, n)| n.is_note(&folder, &file)).map(|(id, _)| id);
         if let Some(id) = shown {
             self.focus_pane(id);
             return;
         }
         let folder = self.linked(folder);
-        self.show_note_pane(ctx, from, NotePane::open(ctx, folder, file));
+        self.show_note_pane(from, NotePane::open(ctx, folder, file));
     }
 
-    /// Make a note `Untitled` in folder `folder`, then open it as
-    /// [`open_note`](Self::open_note) does, with the caret in its title.
+    /// Make a note `Untitled` in folder `folder`, then open it in a tab
+    /// of its own, as [`open_note`](Self::open_note) does, with the caret in its title.
     pub(in crate::app) fn new_note(&mut self, ctx: &egui::Context, from: PaneId, folder: Folder) {
         let folder = self.linked(folder);
-        self.show_note_pane(ctx, from, NotePane::create(ctx, folder));
+        self.show_note_pane(from, NotePane::create(ctx, folder));
     }
 
     /// `folder` with its host reached the way it is now: over the window's own connection
@@ -42,18 +42,14 @@ impl App {
         folder
     }
 
-    /// Put note pane `note` on screen: split off `from` on a desktop, a tab of its own in the
-    /// touch layout (Back returns to the tab it was opened from).
-    fn show_note_pane(&mut self, ctx: &egui::Context, from: PaneId, mut note: NotePane) {
+    /// Put note pane `note` on screen in a new tab of its own, shown (Back returns to the tab
+    /// it was opened from).
+    fn show_note_pane(&mut self, from: PaneId, mut note: NotePane) {
         note.origin = Some(from);
         let new = self.add_pane(Pane::Note(note), None);
-        if self.cfg.sidebar() {
-            let tab = self.with_sticky(Tab::new(new, new));
-            let i = self.tabs.push(tab);
-            self.show_tab(i);
-        } else {
-            self.attach_split(ctx, from, Axis::Horizontal, new);
-        }
+        let tab = self.with_sticky(Tab::new(new, new));
+        let i = self.tabs.push(tab);
+        self.show_tab(i);
         self.mark_session_dirty();
     }
 
