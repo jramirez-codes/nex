@@ -1,7 +1,8 @@
 //! The editor's keys and edits, and a few frames through a real egui context.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
+use super::view::{Hit, Layout};
 use super::*;
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -216,6 +217,18 @@ impl Rig {
         texts
     }
 
+    /// A finger at `pos` in `phase`, as egui-winit sends it: a touch with the pointer.
+    fn touch(&mut self, e: &mut Editor, phase: TouchPhase, pos: Pos2) {
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+        let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: None }];
+        match phase {
+            TouchPhase::Start => ev.extend([Event::PointerMoved(pos), button(true)]),
+            TouchPhase::Move => ev.push(Event::PointerMoved(pos)),
+            _ => ev.extend([button(false), Event::PointerGone]),
+        }
+        self.frame(e, ev);
+    }
+
     fn click(&mut self, e: &mut Editor, at: Pos2) {
         let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
         for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
@@ -338,4 +351,133 @@ fn a_long_note_scrolls_to_the_caret() {
         rig.frame(&mut e, vec![]);
     }
     assert!(e.scroll.pos > 100.0, "scrolled to {}", e.scroll.pos);
+}
+
+// ---- code blocks that aren't raw
+
+const CODE_NOTE: &str = "```\nlet x = 1;\n```\nafter the block, a longer line";
+
+fn rendered_code(rig: &mut Rig) -> Editor {
+    let mut e = Editor::new(CODE_NOTE);
+    e.set_caret(3, 0);
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    e
+}
+
+fn layout_of(e: &Editor) -> &Layout {
+    &e.view.as_ref().expect("laid out").1
+}
+
+#[test]
+fn a_click_in_a_rendered_code_line_lands_on_the_char() {
+    let mut rig = Rig::new();
+    let e = rendered_code(&mut rig);
+    let lay = layout_of(&e);
+    assert!(lay.lines[0].hidden && !lay.lines[1].raw, "the block is rendered");
+    let (x, y) = (lay.caret_rect(1, 3).min.x + 0.5, lay.lines[1].top + 2.0);
+    assert_eq!(lay.col_at(1, Vec2::new(x, y)), 3);
+    assert_eq!(lay.hit(Vec2::new(x, y)), Some(Hit::Text(Pos::new(1, 3))));
+    let past = lay.hit(Vec2::new(600.0, y));
+    assert_eq!(past, Some(Hit::Text(Pos::new(1, 10))), "past the end is the end");
+    let on_fence = lay.hit(Vec2::new(x, lay.lines[0].top));
+    assert!(matches!(on_fence, Some(Hit::Text(p)) if p.line == 1), "a hidden fence goes to the code: {on_fence:?}");
+}
+
+#[test]
+fn up_and_down_keep_their_x_through_a_code_block() {
+    let mut rig = Rig::new();
+    let mut e = rendered_code(&mut rig);
+    e.set_caret(3, 6);
+    rig.frame(&mut e, vec![]);
+    let x = layout_of(&e).caret_rect(3, 6).min.x;
+    e.key(Key::ArrowUp, NONE);
+    let (line, col) = e.caret();
+    assert_eq!(line, 1, "past the hidden fence");
+    let at = layout_of(&e).caret_rect(1, col).min.x;
+    assert!((at - x).abs() < 8.0, "x {x} became {at}");
+    assert!(col > 0);
+    rig.focused = false;
+    rig.frame(&mut e, vec![]);
+    rig.focused = true;
+    e.key(Key::ArrowDown, NONE);
+    let (line, col) = e.caret();
+    assert_eq!(line, 3);
+    let back = layout_of(&e).caret_rect(3, col).min.x;
+    assert!((back - x).abs() < 8.0, "x {x} came back as {back}");
+}
+
+#[test]
+fn a_selection_in_a_rendered_code_block_is_highlighted() {
+    let mut rig = Rig::new();
+    rig.focused = false;
+    let mut e = rendered_code(&mut rig);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    let rects = lay.selection_rects(Pos::new(1, 2), Pos::new(1, 6));
+    assert_eq!(rects.len(), 1);
+    let want = lay.caret_rect(1, 6).min.x - lay.caret_rect(1, 2).min.x;
+    assert!((rects[0].width() - want).abs() < 0.5 && want > 10.0, "{} vs {want}", rects[0].width());
+    assert!(!lay.selection_rects(Pos::new(1, 5), Pos::new(3, 2)).is_empty());
+}
+
+// ---- finger and mouse
+
+fn long_note() -> Editor {
+    Editor::new(&(0..80).map(|i| format!("line number {i}")).collect::<Vec<_>>().join("\n"))
+}
+
+#[test]
+fn a_finger_drag_scrolls_and_a_mouse_drag_selects() {
+    let mut rig = Rig::new();
+    let mut e = long_note();
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let (from, to) = (Pos2::new(300.0, 400.0), Pos2::new(300.0, 100.0));
+    rig.touch(&mut e, TouchPhase::Start, from);
+    for k in 1..=10 {
+        rig.touch(&mut e, TouchPhase::Move, from + (to - from) * (k as f32 / 10.0));
+    }
+    rig.touch(&mut e, TouchPhase::End, to);
+    for _ in 0..5 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert!(e.scroll.pos > 100.0, "scrolled to {}", e.scroll.pos);
+    assert_eq!(e.copy(), None, "no selection");
+    assert_eq!(e.caret(), (0, 0), "the caret didn't move");
+
+    let mut rig = Rig::new();
+    let mut e = long_note();
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let down = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+    rig.frame(&mut e, vec![Event::PointerMoved(from)]);
+    rig.frame(&mut e, vec![down(from, true)]);
+    rig.frame(&mut e, vec![Event::PointerMoved(to)]);
+    assert!(e.copy().is_some(), "the mouse selects");
+}
+
+#[test]
+fn a_tap_places_the_caret_and_a_long_press_takes_a_word() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("alpha beta gamma\nsecond line");
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    let y = lay.lines[1].top + 4.0 - e.scroll.pos;
+    let x = lay.left + 3.0;
+    rig.touch(&mut e, TouchPhase::Start, Pos2::new(x, y));
+    rig.touch(&mut e, TouchPhase::End, Pos2::new(x, y));
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.caret(), (1, 0), "a tap");
+    assert_eq!(e.copy(), None);
+    // Hold on "beta": 6..10 of the first line.
+    let lay = layout_of(&e);
+    let at = Pos2::new(lay.left + lay.caret_rect(0, 7).min.x, lay.lines[0].top + 4.0 - e.scroll.pos);
+    rig.touch(&mut e, TouchPhase::Start, at);
+    for _ in 0..40 {
+        rig.time += 0.05;
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(e.copy().as_deref(), Some("beta"));
 }

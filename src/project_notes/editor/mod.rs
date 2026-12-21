@@ -64,6 +64,11 @@ enum Drag {
     Text,
     /// It pressed a checkbox: releasing ticks it.
     Box,
+    /// A finger is down: a tap places the caret, a long press selects a word, and moving
+    /// scrolls (the scroll view's, not ours).
+    Finger,
+    /// The finger's long press already took the word under it.
+    Held,
 }
 
 /// A live-preview editor over one markdown text (see the module docs).
@@ -504,14 +509,25 @@ impl Editor {
         self.view.as_ref().map(|(_, l)| l)
     }
 
-    /// The mouse for this frame: a press places the caret (or catches a checkbox), moving
-    /// with it down selects, a double-click selects a word, a click on a box ticks it.
+    fn select_word(&mut self, pos: Pos) {
+        let word = model::word_at(&self.lines[pos.line], pos.col);
+        self.anchor = Some(Pos::new(pos.line, word.start)).filter(|_| !word.is_empty());
+        self.caret = Pos::new(pos.line, word.end);
+        self.typing = false;
+    }
+
+    /// The mouse (and finger) for this frame: a press places the caret (or catches a checkbox), moving
+    /// with it down selects, a double-click selects a word, a click on a box ticks it. A
+    /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
     /// Returns whether the text changed.
     fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
         let Some(left) = self.layout().map(|l| l.left) else { return false };
         let to_col = |pos: egui::Pos2, scroll: f32| Vec2::new(pos.x - rect.left() - left, pos.y - rect.top() + scroll);
-        let (pointer, pressed, down, shift) =
-            ui.input(|i| (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift));
+        let (pointer, pressed, down, shift, touching) = ui.input(|i| {
+            (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, i.any_touches())
+        });
+        // A tap's release has no pointer left on some frames: the response kept where it was.
+        let pointer = resp.interact_pointer_pos().or(pointer);
         let at = pointer.map(|p| to_col(p, self.scroll.pos));
         let hit = at.and_then(|a| self.layout().and_then(|l| l.hit(a)));
         if resp.hovered() {
@@ -521,6 +537,7 @@ impl Editor {
         let mut changed = false;
         if pressed && resp.hovered() {
             match hit {
+                _ if touching => self.drag = Drag::Finger,
                 Some(Hit::Box(_)) => self.drag = Drag::Box,
                 Some(Hit::Text(pos)) => {
                     self.drag = Drag::Text;
@@ -533,17 +550,27 @@ impl Editor {
             if let Some(to) = to.filter(|to| *to != self.caret) {
                 self.move_to(to, true);
             }
+        } else if self.drag == Drag::Finger && (crate::ui::hold::pressed_and_held(resp) || resp.long_touched()) {
+            // A long press selects the word under the finger, and the rest of the touch is
+            // not a scroll.
+            if let Some(Hit::Text(pos)) = hit {
+                self.select_word(pos);
+            }
+            self.scroll.pan.ignore();
+            self.drag = Drag::Held;
         }
         if resp.double_clicked()
             && let Some(Hit::Text(pos)) = hit
         {
-            let word = model::word_at(&self.lines[pos.line], pos.col);
-            self.anchor = Some(Pos::new(pos.line, word.start)).filter(|_| !word.is_empty());
-            self.caret = Pos::new(pos.line, word.end);
-            self.typing = false;
+            self.select_word(pos);
+        } else if resp.clicked()
+            && self.drag == Drag::Finger
+            && let Some(Hit::Text(pos)) = hit
+        {
+            self.move_to(pos, false);
         }
         if resp.clicked()
-            && self.drag == Drag::Box
+            && matches!(self.drag, Drag::Box | Drag::Finger)
             && let Some(Hit::Box(line)) = hit
         {
             let before = self.snapshot();
