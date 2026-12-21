@@ -13,9 +13,14 @@ All notable changes to nex are documented here. The format follows
   `index.json`, so the files stay clean markdown). A local agent's card in the Agents pane
   shows its folder's notes as a foldable **Notes** group after its other rows, on the same
   connector lines as a pipeline's stages: each note with who started it, its ticked
-  checkboxes and when it was last edited, and a last **New note** row. A card's right-click
-  menu has **New note** too. Pipelines never get one, and a card whose folder has no notes
-  looks as before.
+  checkboxes and when it was last edited, and a last **New note** row. Every agent card that
+  works in a folder has the group, so a folder's first note starts there too (its Notes row
+  says "No notes"), and a card's right-click menu has **New note**. Pipelines never get one.
+- Notes for agents on other machines: nex-host (protocol 5) serves a folder's notes to nex, so
+  the cards of agents on an ssh host, on the desktop and on Android, show and edit that
+  folder's notes, read and saved through the host in the background. A note pane that loses
+  its connection keeps the text and says so. With an older nex-host on the host, its agents'
+  cards simply show no notes until it's restarted.
 - A note opens as a pane of its own beside the Agents pane, with a live-preview markdown
   editor in the style of Obsidian: markdown renders as you type, and only the line (or code
   block) with the caret shows its raw syntax. Headings, bold, italic, inline code, links,
