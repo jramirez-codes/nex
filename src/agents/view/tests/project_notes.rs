@@ -10,10 +10,14 @@ use crate::agents::Request;
 use crate::agents::Target;
 use crate::agents::view::layout::{Layout, Metrics, Placed, layout};
 use crate::agents::view::rows::{Meta, NoteItem, Row, RowKind, Rows};
-use crate::project_notes::store::Host;
+use crate::project_notes::store::{Host, Identity};
 use crate::project_notes::{Author, Folder, Note};
 
 const DIR: &str = "/tmp/demo";
+
+fn identity(started_at: u64, started_by: Option<Author>) -> Identity {
+    Identity { started_at, started_by }
+}
 
 fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: usize, boxes: usize) -> Note {
     Note { file: file.into(), title: title.into(), started_by: by.clone(), started_at: edited_at, edited_by: by, edited_at, checked, boxes }
@@ -189,7 +193,7 @@ fn the_rows_say_what_the_notes_are() {
     assert_eq!(words(&rows.rows[3]), [text("builder")], "no count without checkboxes");
     assert_eq!(words(&rows.rows[4]), [text("Someone")], "nothing recorded who started it");
     assert!(rows.rows[5].meta.is_empty());
-    let NoteItem::Note { file, edited_at } = &rows.rows[2].note.as_ref().expect("a note").item else { panic!("a note") };
+    let NoteItem::Note { file, edited_at, .. } = &rows.rows[2].note.as_ref().expect("a note").item else { panic!("a note") };
     assert_eq!((file.as_str(), *edited_at), ("checklist.md", 3000));
 
     let mut one = Library::new();
@@ -736,7 +740,12 @@ fn right_clicking_a_note_selects_it_and_its_menu_deletes_it() {
     click_delete(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view);
     assert_eq!(
         pane.requests,
-        vec![Request::DeleteNote { folder: Folder::local(PathBuf::from(DIR)), file: "ideas.md".into(), title: title_of(&pane, note) }]
+        vec![Request::DeleteNote {
+            folder: Folder::local(PathBuf::from(DIR)),
+            file: "ideas.md".into(),
+            title: title_of(&pane, note),
+            identity: identity(2000, Some(Author::Agent { name: "builder".into(), cli: None }))
+        }]
     );
     assert_eq!(title_of(&pane, note), "Wave ideas");
 }
@@ -789,7 +798,12 @@ fn delete_on_a_selected_note_row_asks_to_delete_it_and_on_other_rows_to_stop_the
     assert!(pane.key(egui::Key::Delete, egui::Modifiers::NONE));
     assert_eq!(
         pane.requests,
-        vec![Request::DeleteNote { folder: Folder::local(PathBuf::from(DIR)), file: "loose.md".into(), title: "Loose".into() }]
+        vec![Request::DeleteNote {
+            folder: Folder::local(PathBuf::from(DIR)),
+            file: "loose.md".into(),
+            title: "Loose".into(),
+            identity: identity(1000, None)
+        }]
     );
     pane.requests.clear();
     pane.selected = Some(key(1));

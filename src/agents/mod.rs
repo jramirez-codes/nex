@@ -64,8 +64,8 @@ pub enum Request {
     /// the caret in its title.
     NewNote { folder: crate::project_notes::Folder },
     /// `Delete` on a note row: delete note `file` of `folder` (after asking), `title` being
-    /// what the row calls it.
-    DeleteNote { folder: crate::project_notes::Folder, file: String, title: String },
+    /// what the row calls it and `identity` which note it showed.
+    DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
 }
 
 /// Something the keys can be on.

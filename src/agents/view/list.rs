@@ -218,9 +218,9 @@ impl AgentsPane {
     /// name being its title. `None` for any other row.
     pub(in crate::agents) fn delete_note_request(&self, key: AgentKey) -> Option<Request> {
         let note = self.view.note_rows.get(&key)?;
-        let NoteItem::Note { file, .. } = &note.item else { return None };
+        let NoteItem::Note { file, identity, .. } = &note.item else { return None };
         let title = self.view.rows.as_ref()?.rows.iter().find(|r| r.key() == key).map(|r| r.name.clone())?;
-        Some(Request::DeleteNote { folder: note.folder.clone(), file: file.clone(), title })
+        Some(Request::DeleteNote { folder: note.folder.clone(), file: file.clone(), title, identity: identity.clone() })
     }
 
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.
