@@ -82,3 +82,5 @@
 {"ok":false,"error":"no such note: plan.md"}
 # request note delete
 {"op":"note_delete","dir":"/home/user/project","file":"plan.md"}
+# request note delete identity
+{"op":"note_delete","dir":"/home/user/project","file":"plan.md","identity":{"started_at":1700000000000,"started_by":{"kind":"you"}}}

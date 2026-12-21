@@ -348,25 +348,18 @@ fn delete_after(dir: &Folder, file: &mut String, mut identity: Identity, saves: 
             Err(e) => failed = Some(e),
         }
     }
-    // Only the note that was asked for: the file may be another's by now.
-    let listed = store::list(dir)?;
-    if !listed.iter().any(|n| n.file == *file && identity.is(n)) {
-        let old = Note {
-            file: file.clone(),
-            title: String::new(),
-            started_at: identity.started_at,
-            started_by: identity.started_by,
-            edited_by: None,
-            edited_at: 0,
-            checked: 0,
-            boxes: 0,
-        };
-        match nex_host::notes::moved_from(&old, listed) {
-            Some(note) => *file = note.file,
-            None => return Err(failed.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such note"))),
+    // Only the note that was asked for, wherever it is: the machine that has it checks and
+    // removes it under one lock.
+    match store::delete(dir, file, &identity) {
+        Ok(name) => {
+            *file = name;
+            Ok(())
         }
+        // After a failed save, a note that isn't found is that save's error: it may have
+        // renamed it.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(failed.unwrap_or(e)),
+        Err(e) => Err(e),
     }
-    store::delete(dir, file)
 }
 
 /// List the local folders `due`, one by one.

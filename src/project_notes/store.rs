@@ -80,26 +80,7 @@ pub enum Place {
     Host(Host),
 }
 
-/// Which note a note is, whatever its file is called now: when it was started, and by whom.
-/// A file name alone doesn't say: a retitle renames a note, and the next one made or
-/// retitled can take the old name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Identity {
-    pub started_at: u64,
-    /// `None` for a note nothing had recorded: then `started_at` is its file's time, which
-    /// another such note can share.
-    pub started_by: Option<Author>,
-}
-
-impl Identity {
-    pub fn of(note: &Note) -> Identity {
-        Identity { started_at: note.started_at, started_by: note.started_by.clone() }
-    }
-
-    pub fn is(&self, note: &Note) -> bool {
-        note.started_at == self.started_at && note.started_by == self.started_by
-    }
-}
+pub use nex_host::notes::Identity;
 
 /// A folder whose notes nex shows: where it is, and its path there. What the library keys
 /// folders by, what a note pane edits in, and what the Agents pane's notes rows name.
@@ -237,12 +218,17 @@ pub fn save_over(folder: &Folder, file: &str, base: &str, text: &str) -> io::Res
     }
 }
 
-/// Delete note `file` of `folder`: its file and its index entry (`notes::delete`). A missing
-/// file is `NotFound`; a host whose nex-host is too old to know the request is `InvalidInput`.
-pub fn delete(folder: &Folder, file: &str) -> io::Result<()> {
+/// Delete the note `identity` of `folder`, last seen as `file`, and say what its file was
+/// called: checked and removed under the folder's lock, on the machine it's on
+/// (`notes::delete_if`). `NotFound` when it isn't there; a host whose nex-host is too old to
+/// know the request is `InvalidInput`.
+pub fn delete(folder: &Folder, file: &str, identity: &Identity) -> io::Result<String> {
     match &folder.place {
-        Place::Local => notes::delete(&folder.dir, file),
-        Place::Host(host) => ask(host, Request::NoteDelete { dir: dir_text(folder), file: file.to_string() }).map(drop),
+        Place::Local => notes::delete_if(&folder.dir, file, identity),
+        Place::Host(host) => {
+            let request = Request::NoteDelete { dir: dir_text(folder), file: file.to_string(), identity: Some(identity.clone()) };
+            Ok(ask(host, request)?.text.unwrap_or_else(|| file.to_string()))
+        }
     }
 }
 
@@ -485,9 +471,10 @@ mod tests {
         let folder = Folder::local(dir.clone());
         let made = notes::create(&dir, "Plan", "words\n", &Author::You, now_ms()).unwrap();
         assert!(list(&folder).unwrap().iter().any(|n| n.file == made.file));
-        delete(&folder, &made.file).unwrap();
+        let which = Identity::of(&made);
+        assert_eq!(delete(&folder, &made.file, &which).unwrap(), made.file);
         assert!(list(&folder).unwrap().is_empty());
-        assert_eq!(delete(&folder, &made.file).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(delete(&folder, &made.file, &which).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -541,15 +528,19 @@ mod tests {
         let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
 
         std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
-        delete(&folder, "plan.md").unwrap();
+        let which = Identity { started_at: 5, started_by: Some(Author::You) };
+        assert_eq!(delete(&folder, "plan.md", &which).unwrap(), "plan.md");
         let sent = std::fs::read_to_string(&log).unwrap();
-        assert!(sent.contains("note_delete") && sent.contains("plan.md") && sent.contains("/home/user/project"), "sent: {sent}");
+        assert!(
+            sent.contains("note_delete") && sent.contains("plan.md") && sent.contains("/home/user/project") && sent.contains("started_at"),
+            "sent: {sent}"
+        );
 
         std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
-        assert_eq!(delete(&folder, "plan.md").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(delete(&folder, "plan.md", &which).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 
         std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("no such note: plan.md")).unwrap())).unwrap();
-        assert_eq!(delete(&folder, "plan.md").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(delete(&folder, "plan.md", &which).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&root);
     }
 
