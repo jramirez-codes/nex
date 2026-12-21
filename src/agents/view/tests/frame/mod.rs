@@ -4,6 +4,7 @@
 //!
 //! - `glass`: the selection's glass, where it sits, glides, opens and fades.
 //! - `teams`: teams, their members, and the helpers and runs drawn under an agent.
+//! - `connectors`: the connectors moving with their rows as a team opens and closes.
 //! - `notices`: host notices above the list, dismissing and swiping them.
 //! - `scroll`: the wheel, the scrollbar and a card's border at the list's edge.
 
@@ -11,6 +12,7 @@ use super::*;
 use crate::agents::{Request, Target};
 use crate::ui::glide::set_animations;
 
+mod connectors;
 mod glass;
 mod notices;
 mod scroll;

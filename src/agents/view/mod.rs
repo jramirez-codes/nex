@@ -22,7 +22,8 @@
 //!
 //! The work divides by role: `rows` (what each row shows, worked out once per change of
 //! the list), `text` (the words), `layout` (where everything goes), `titles` (which titles
-//! run on into line 2, kept between frames), `paint` (the leaf painters), `viewing` (what's
+//! run on into line 2, kept between frames), `connectors` (the tree connectors moving with
+//! their rows), `paint` (the leaf painters), `viewing` (what's
 //! on screen), `reveal` (a press and hold scrolling cut-off lines), `motion_state` (where
 //! everything that moves is, and the selection's glass), `list` (the list's drawing: headers,
 //! cards, glass, connectors, rows), `notes` (the host notices: swipes,
@@ -48,6 +49,7 @@
 //! them at rest, and a notice is dismissed with its close (×) or a sideways swipe, the list
 //! gliding up as it fades.
 
+mod connectors;
 mod layout;
 mod list;
 mod motion_state;
@@ -70,8 +72,9 @@ use std::time::Instant;
 use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
 
 use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
+use crate::agents::view::connectors::{Connectors, team_connectors};
 use crate::agents::view::layout::Layout;
-use crate::agents::view::motion_state::{Connectors, Glass, Motion};
+use crate::agents::view::motion_state::{Glass, Motion};
 use crate::agents::view::notes::Swipe;
 use crate::agents::view::paint::{empty_state, notes_layout};
 use crate::agents::view::pulse::Pulse;
@@ -229,30 +232,14 @@ struct LaidOut {
     /// The top rows whose title runs on into line 2 ([`paint::long_titles`]).
     long: HashSet<AgentKey>,
     layout: Arc<Layout>,
-    /// Each open team's connectors ([`Layout::slots`] split by team), by its top row's key.
-    connectors: Vec<(AgentKey, Connectors)>,
+    /// Each open team's connectors ([`Layout::slots`] tied to their rows), by its top row's key.
+    connectors: Vec<(AgentKey, Arc<Connectors>)>,
 }
 
 impl LaidOut {
     fn new(rows: &Arc<Rows>, width: f32, open: &HashSet<AgentKey>, long: &HashSet<AgentKey>) -> LaidOut {
         let layout = layout::layout_titled(rows, width, open, long);
-        // Each connector is within the rows of its team: the one at its middle.
-        let mut by_team: HashMap<usize, Vec<(Rect, bool)>> = HashMap::new();
-        for &(r, last) in &layout.slots {
-            let y = r.center().y;
-            let at = layout.rows.partition_point(|p| p.rect.bottom() <= y).min(layout.rows.len().saturating_sub(1));
-            if let Some(p) = layout.rows.get(at) {
-                by_team.entry(rows.rows[p.row].team).or_default().push((r, last));
-            }
-        }
-        let connectors = by_team
-            .into_iter()
-            .filter_map(|(team, slots)| {
-                let key = rows.teams[team].key;
-                let top = layout.rows.iter().find(|p| rows.rows[p.row].key() == key)?.rect.top();
-                Some((key, Connectors { top, slots }))
-            })
-            .collect();
+        let connectors = team_connectors(rows, &layout).into_iter().map(|(key, c)| (key, Arc::new(c))).collect();
         LaidOut { rows: Arc::clone(rows), width, open: open.clone(), long: long.clone(), layout: Arc::new(layout), connectors }
     }
 
