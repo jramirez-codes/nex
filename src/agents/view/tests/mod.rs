@@ -8,6 +8,7 @@
 //! - `paint`: rows, badges and step bars as painted.
 //! - `frame` (`view/mod.rs`): whole frames — keys, clicks, motion and caching in its `mod.rs`; the selection's glass, teams, notices and scrolling in a file each.
 //! - `glass`: the selection's glass gliding to every kind of row, asleep agents' too.
+//! - `project_notes`: the Notes group in a local agent's card.
 //! - `perf`: what a frame saves (the pulse's repaints, caches), pinned.
 //! - `reveal`: holding or right-clicking to scroll cut-off lines.
 //! - `viewing`: what's on screen, and teams opening for it.
@@ -17,6 +18,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::agents::model::{Agent, AgentKey, AgentKind, Source, Status, Team};
+use crate::project_notes::Library;
 use egui::Pos2;
 
 mod frame;
@@ -24,6 +26,7 @@ mod glass;
 mod layout;
 mod paint;
 mod perf;
+mod project_notes;
 mod reveal;
 mod rows;
 mod text;
@@ -79,6 +82,22 @@ fn frame_with(
     viewing: &Viewing,
     notes: &[crate::ui::notice::Notice],
 ) {
+    frame_library(ctx, pane, agents, time, events, viewing, notes, &Library::new(), None);
+}
+
+/// [`frame_with`], with the folders' project `library` and the note `open` in a note pane.
+#[allow(clippy::too_many_arguments)]
+fn frame_library(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    events: Vec<egui::Event>,
+    viewing: &Viewing,
+    notes: &[crate::ui::notice::Notice],
+    library: &Library,
+    open: Option<(&std::path::Path, &str)>,
+) {
     *time += 0.05;
     let theme = Theme::from_config(&crate::config::Config::default());
     let input = egui::RawInput {
@@ -94,16 +113,7 @@ fn frame_with(
                 ui,
                 ui.painter(),
                 rect,
-                PaintArgs {
-                    pane: 1,
-                    focused: true,
-                    c: &theme,
-                    agents,
-                    notes,
-                    viewing,
-                    project_notes: &crate::project_notes::Library::new(),
-                    open_note: None,
-                },
+                PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, viewing, project_notes: library, open_note: open },
             );
         });
     });

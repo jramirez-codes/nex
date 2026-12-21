@@ -24,6 +24,7 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
         task: None,
         meta: Vec::new(),
         steps: Vec::new(),
+        note: None,
     }
 }
 

@@ -20,6 +20,13 @@
 //! agents are shared (`Arc`) down to the rows, which are made again only when the list
 //! changes: a frame copies none of them.
 //!
+//! A local agent's card whose folder has project notes ends with a foldable Notes group (the
+//! Notes row, a row per note, `+ New note`): open by default on the card whose agent is on
+//! screen, and folded on the others; folding one folds the folder's group on every card (kept
+//! here for the session, [`AgentsPane`]'s `notes_open`). A click, or Enter or Space, on a note
+//! asks the app to open it ([`Request::OpenNote`]), on `+ New note` to make one
+//! ([`Request::NewNote`]), on the Notes row folds it.
+//!
 //! The keys move through the pane's stops, as drawn last frame in reading order: each shown
 //! row, then each of its links ([`Target`]).
 
@@ -81,6 +88,9 @@ pub struct AgentsPane {
     targets: Vec<(Target, Rect)>,
     /// The open teams, by their top row's key.
     expanded: HashSet<AgentKey>,
+    /// Which folders' Notes groups are open, as the user left them (a folder not here is open
+    /// on the card whose agent is on screen, folded on the others).
+    notes_open: HashMap<std::path::PathBuf, bool>,
     /// Each row's team's top row's key, for the rows of teams (a top row's own), as of the
     /// last list.
     team_of: HashMap<AgentKey, AgentKey>,
@@ -102,6 +112,7 @@ impl AgentsPane {
             scroll: ScrollView::default(),
             targets: Vec::new(),
             expanded: HashSet::new(),
+            notes_open: HashMap::new(),
             team_of: HashMap::new(),
             view: view::ViewState::new(),
         }
@@ -128,7 +139,7 @@ impl AgentsPane {
                 NavKey::End => self.move_by(isize::MAX),
                 NavKey::Activate => {
                     if let Some(pane) = selected {
-                        self.jump(pane);
+                        self.activate(pane);
                     }
                 }
                 NavKey::PageUp | NavKey::PageDown | NavKey::Back => return false,
@@ -142,7 +153,7 @@ impl AgentsPane {
                         self.toggle_team(lead);
                     }
                 }
-                Some(pane) => self.jump(pane),
+                Some(pane) => self.activate(pane),
                 None => {}
             },
             Key::Delete | Key::Backspace => {
@@ -171,6 +182,34 @@ impl AgentsPane {
     /// jumped to since a key last moved the highlight.
     pub fn highlighted(&self) -> Option<AgentKey> {
         self.selected.filter(|_| !self.view.jumped)
+    }
+
+    /// What Enter (or Space on a row that isn't a team's) does on `key`: a notes row does as a
+    /// click on it does, any other row jumps to its agent.
+    fn activate(&mut self, key: AgentKey) {
+        if !self.note_click(key) {
+            self.jump(key);
+        }
+    }
+
+    /// A click on `key`, if it's a notes row (else `false`): the Notes row folds its group, a
+    /// note asks the app to open it, `+ New note` to make one. The row is selected.
+    fn note_click(&mut self, key: AgentKey) -> bool {
+        use view::NoteItem;
+        let Some(note) = self.view.note_rows.get(&key).cloned() else { return false };
+        self.selected = Some(key);
+        self.view.jumped = false;
+        self.view.jumping = None;
+        match note.item {
+            NoteItem::Group { .. } => {
+                let open = self.view.open.contains(&key);
+                self.notes_open.insert(note.dir, !open);
+                self.view.reveal_selection = true;
+            }
+            NoteItem::Note { file, .. } => self.requests.push(Request::OpenNote { dir: note.dir, file }),
+            NoteItem::New => self.requests.push(Request::NewNote { dir: note.dir }),
+        }
+        true
     }
 
     /// Highlight `pane` and ask to jump to its agent. The highlight isn't drawn again until a

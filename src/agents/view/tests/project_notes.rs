@@ -1,0 +1,366 @@
+//! The Notes group in a local agent's card: which cards get one, what its rows say, where
+//! they go, how it folds, what clicks on it ask for, and when its rows are made again.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use super::frame::{context, laid};
+use super::*;
+use crate::agents::Request;
+use crate::agents::Target;
+use crate::agents::view::layout::{Layout, Metrics, layout};
+use crate::agents::view::rows::{Meta, NoteItem, Row, RowKind, Rows};
+use crate::project_notes::{Author, Note};
+
+const DIR: &str = "/tmp/demo";
+
+fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: usize, boxes: usize) -> Note {
+    Note { file: file.into(), title: title.into(), started_by: by.clone(), started_at: edited_at, edited_by: by, edited_at, checked, boxes }
+}
+
+/// A library with three notes in `/tmp/demo`: the latest edited first.
+fn library() -> Library {
+    let mut l = Library::new();
+    l.set(
+        PathBuf::from(DIR),
+        vec![
+            note("checklist.md", "Release checklist", Some(Author::You), 3000, 4, 9),
+            note("ideas.md", "Wave ideas", Some(Author::Agent { name: "builder".into(), cli: None }), 2000, 0, 0),
+            note("loose.md", "Loose", None, 1000, 0, 0),
+        ],
+    );
+    l
+}
+
+/// Agent `pane` working in `dir`.
+fn at(pane: u64, dir: &str) -> Agent {
+    Agent { cwd: Some(PathBuf::from(dir)), ..agent(pane, None) }
+}
+
+fn rows_with(agents: Vec<Agent>, lib: &Library) -> Rows {
+    Rows::new(&Agents::new(agents), lib)
+}
+
+fn kinds(rows: &Rows) -> Vec<RowKind> {
+    rows.rows.iter().map(|r| r.kind).collect()
+}
+
+fn group_of(rows: &Rows, team: usize) -> &Row {
+    &rows.rows[rows.teams[team].notes]
+}
+
+fn open_all(rows: &Rows) -> HashSet<AgentKey> {
+    rows.rows.iter().map(Row::key).collect()
+}
+
+#[test]
+fn a_local_agent_whose_folder_has_notes_gets_a_group_after_its_members() {
+    let rows = rows_with(vec![at(1, DIR), helper(2, "build", None, 2)], &library());
+    use RowKind::*;
+    assert_eq!(kinds(&rows), [Agent, Sub, NotesGroup, Note, Note, Note, NewNote]);
+    let team = &rows.teams[0];
+    assert_eq!((team.rows.clone(), team.notes), (0..7, 2));
+    assert_eq!(team.members(), 1..2);
+    assert!(team.is_team(), "it has a member");
+    let names: Vec<&str> = rows.rows[2..].iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Notes", "Release checklist", "Wave ideas", "Loose", "New note"]);
+    assert!(rows.rows[2..].iter().all(|r| r.note.is_some() && r.team == 0));
+    assert_eq!(rows.rows[2].parent, Some(0));
+    assert!(rows.rows[3..].iter().all(|r| r.parent == Some(2)));
+}
+
+#[test]
+fn pipelines_remote_agents_and_folders_without_notes_get_none() {
+    let lib = library();
+    let pipe = Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Working) };
+    let stage = Agent { cwd: Some(PathBuf::from(DIR)), ..agent(2, Some(1)) };
+    let rows = rows_with(vec![pipe, stage], &lib);
+    assert!(rows.rows.iter().all(|r| r.note.is_none()), "a pipeline and its stages");
+
+    let remote = Agent {
+        source: Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: "s".into(),
+            pane: None,
+            asleep: false,
+        },
+        ..at(1, DIR)
+    };
+    assert!(rows_with(vec![remote], &lib).rows.iter().all(|r| r.note.is_none()));
+
+    let other = vec![at(1, "/tmp/other"), agent(2, None)];
+    let with = rows_with(other.clone(), &lib);
+    let without = rows_with(other, &Library::new());
+    assert_eq!(kinds(&with), kinds(&without));
+    assert_eq!(with.teams, without.teams);
+    assert_eq!(with.index, without.index);
+}
+
+#[test]
+fn two_agents_in_one_folder_each_have_a_group_with_keys_of_their_own() {
+    let rows = rows_with(vec![at(1, DIR), at(2, DIR)], &library());
+    assert_eq!(rows.rows.len(), 12);
+    let keys: HashSet<AgentKey> = rows.rows.iter().map(Row::key).collect();
+    assert_eq!(keys.len(), 12, "every row has its own key");
+    assert!(rows.rows.iter().filter(|r| r.note.is_some()).all(|r| matches!(r.key(), AgentKey::Note(_))));
+    assert_eq!(rows.index.len(), 12);
+}
+
+#[test]
+fn the_rows_say_what_the_notes_are() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    let words = |r: &Row| r.meta.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>();
+    let text = |s: &str| format!("{:?}", Meta::Text(s.into()));
+    assert_eq!(words(&rows.rows[1]), [text("3 notes"), text(DIR)]);
+    assert_eq!(words(&rows.rows[2]), [text("You"), text("4/9 done")]);
+    assert_eq!(words(&rows.rows[3]), [text("builder")], "no count without checkboxes");
+    assert_eq!(words(&rows.rows[4]), [text("Someone")], "nothing recorded who started it");
+    assert!(rows.rows[5].meta.is_empty());
+    let NoteItem::Note { file, edited_at } = &rows.rows[2].note.as_ref().expect("a note").item else { panic!("a note") };
+    assert_eq!((file.as_str(), *edited_at), ("checklist.md", 3000));
+
+    let mut one = Library::new();
+    one.set(PathBuf::from(DIR), vec![note("a.md", "A", None, 1, 0, 0)]);
+    let rows = rows_with(vec![at(1, DIR)], &one);
+    assert_eq!(rows.rows[1].meta[0], Meta::Text("1 note".into()));
+}
+
+#[test]
+fn a_lone_agent_with_notes_isnt_a_team() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    assert!(!rows.teams[0].is_team());
+    assert_eq!(rows.teams[0].notes, 1);
+    assert!(!rows.breathes);
+    let mut working = at(1, DIR);
+    working.status = Status::Idle;
+    assert!(rows_with(vec![working], &library()).counts.is_empty(), "the counts don't see notes rows");
+}
+
+#[test]
+fn an_open_group_is_the_notes_row_unlinked_then_linked_notes_and_a_last_new_note() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    let open = open_all(&rows);
+    let l = layout(&rows, 800.0, &open);
+    assert_eq!(l.rows.len(), 6);
+    let placed = |i: usize| &l.rows[i];
+    let m = l.metrics;
+    assert_eq!((rows.rows[1].level, rows.rows[1].linked), (1, false));
+    assert!(rows.rows[2..].iter().all(|r| r.level == 2 && r.linked));
+    assert!(rows.rows[5].last && !rows.rows[4].last);
+    // The Notes row's tile sits one step in, a note's two.
+    assert_eq!(placed(1).avatar.left() - placed(0).rect.left(), m.pad + m.step);
+    assert_eq!(placed(2).avatar.left() - placed(0).rect.left(), m.pad + 2.0 * m.step);
+    assert_eq!(placed(1).avatar.size(), Vec2::splat(m.sub_avatar));
+    // Heights: two lines for the Notes row and the notes, one for `+ New note`.
+    let two = 2.0 * m.sub_pad + 2.0 * m.pitch;
+    assert_eq!(placed(1).rect.height(), two);
+    assert_eq!(placed(3).rect.height(), two);
+    assert_eq!(placed(5).rect.height(), 2.0 * m.sub_pad + m.pitch);
+    // Connectors: an arm for each note and `+ New note`, the last one ending there; nothing
+    // for the Notes row.
+    let arms: Vec<(Rect, bool)> = l.slots.iter().copied().filter(|(r, _)| r.width() > 0.0).collect();
+    assert_eq!(arms.iter().filter(|a| !a.1).count(), 3, "one ├ per note");
+    assert_eq!(arms.iter().filter(|a| a.1).count(), 1, "└ for + New note");
+    let at_row = |i: usize, r: &Rect| r.center().y >= placed(i).rect.top() && r.center().y < placed(i).rect.bottom();
+    assert!(arms.iter().all(|(r, _)| !at_row(0, r) && !at_row(1, r)));
+    assert!(arms.iter().find(|a| a.1).is_some_and(|(r, _)| at_row(5, r) || at_row(4, r) || at_row(3, r) || at_row(2, r)));
+    // The line comes down from under the Notes row's icon.
+    let icon_x = placed(1).avatar.center().x;
+    assert!(l.slots.iter().all(|(r, _)| r.left() >= icon_x - 0.01), "no connector left of the Notes row's icon");
+    assert!(l.slots.iter().any(|(r, _)| r.width() == 0.0 && (r.left() - icon_x).abs() < 0.01 && r.top() >= placed(1).avatar.bottom()));
+}
+
+#[test]
+fn a_folded_group_places_only_the_notes_row_and_draws_no_connectors() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    let l = layout(&rows, 800.0, &HashSet::new());
+    assert_eq!(l.rows.len(), 2);
+    assert_eq!(rows.rows[l.rows[1].row].kind, RowKind::NotesGroup);
+    assert!(l.slots.is_empty());
+}
+
+#[test]
+fn a_closed_team_still_shows_its_notes_row_and_lines_run_from_its_icon_only() {
+    let rows = rows_with(vec![at(1, DIR), helper(2, "build", None, 2)], &library());
+    let mut open = open_all(&rows);
+    open.remove(&key(1));
+    let l: Layout = layout(&rows, 800.0, &open);
+    let shown: Vec<RowKind> = l.rows.iter().map(|p| rows.rows[p.row].kind).collect();
+    use RowKind::*;
+    assert_eq!(shown, [Agent, NotesGroup, Note, Note, Note, NewNote]);
+    let icon_x = l.rows[1].avatar.center().x;
+    assert_eq!(l.slots.iter().filter(|(r, _)| r.width() > 0.0).count(), 4);
+    assert!(l.slots.iter().all(|(r, _)| r.left() >= icon_x - 0.01));
+    // Closed and folded: the top row and the Notes row.
+    open.retain(|k| !matches!(k, AgentKey::Note(_)));
+    assert_eq!(layout(&rows, 800.0, &open).rows.len(), 2);
+}
+
+#[test]
+fn on_the_phone_every_notes_row_is_at_least_44_tall() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    let l = layout(&rows, 400.0, &open_all(&rows));
+    assert!(l.metrics.narrow);
+    for p in &l.rows[1..] {
+        assert!(p.rect.height() >= 44.0, "{:?} is {} tall", rows.rows[p.row].kind, p.rect.height());
+    }
+    assert_eq!(Metrics::NARROW.sub_avatar, l.rows[1].avatar.width());
+}
+
+/// Settles frames of `pane` over `agents` and `lib` looking at `viewing`.
+fn settle(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: &Library, time: &mut f64, viewing: &Viewing) {
+    for _ in 0..24 {
+        super::frame_library(ctx, pane, agents, time, vec![], viewing, &[], lib, None);
+    }
+}
+
+/// A click at `at`, with the library.
+fn click_at(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: &Library, time: &mut f64, at: Pos2, viewing: &Viewing) {
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
+        super::frame_library(ctx, pane, agents, time, events, viewing, &[], lib, None);
+    }
+}
+
+/// A point on the row of `key` clear of its chevron.
+fn on(pane: &AgentsPane, key: AgentKey) -> Pos2 {
+    let r = pane.targets.iter().find(|(t, _)| *t == Target::Row(key)).expect("a stop").1;
+    r.translate(Vec2::new(0.0, pane.view.inset - pane.scroll.pos)).left_top() + Vec2::new(150.0, 15.0)
+}
+
+fn on_screen(pane: u64) -> Viewing {
+    Viewing { panes: vec![pane], primary: Some(pane), pinned: vec![] }
+}
+
+fn row_key(pane: &AgentsPane, kind: RowKind, n: usize) -> AgentKey {
+    let l = laid(pane);
+    l.rows.rows.iter().filter(|r| r.kind == kind).nth(n).map(Row::key).expect("a row")
+}
+
+fn shown(pane: &AgentsPane) -> usize {
+    laid(pane).layout.rows.len()
+}
+
+#[test]
+fn a_group_is_open_on_the_card_in_view_and_folded_on_the_others() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR), at(2, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &on_screen(1));
+    // Card 1: top, Notes, 3 notes and new; card 2: top and its Notes row.
+    assert_eq!(shown(&pane), 6 + 2);
+    let kinds: Vec<RowKind> = laid(&pane).layout.rows.iter().map(|p| laid(&pane).rows.rows[p.row].kind).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == RowKind::Note).count(), 3);
+}
+
+#[test]
+fn folding_one_card_folds_the_folders_group_on_every_card() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR), at(2, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let view = on_screen(1);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    let group = row_key(&pane, RowKind::NotesGroup, 0);
+    let at = on(&pane, group);
+    click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
+    assert!(pane.requests.is_empty(), "folding asks the app for nothing");
+    assert_eq!(pane.notes_open.get(Path::new(DIR)), Some(&false));
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    assert_eq!(shown(&pane), 4, "both cards are folded");
+    // Unfold the other card's: both open.
+    let other = row_key(&pane, RowKind::NotesGroup, 1);
+    let at = on(&pane, other);
+    click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    assert_eq!(shown(&pane), 6 * 2);
+}
+
+#[test]
+fn clicking_a_note_or_new_note_asks_the_app_and_the_notes_row_asks_nothing() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let view = on_screen(1);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    let first = row_key(&pane, RowKind::Note, 0);
+    let at = on(&pane, first);
+    click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
+    assert_eq!(pane.requests, vec![Request::OpenNote { dir: PathBuf::from(DIR), file: "checklist.md".into() }]);
+    pane.requests.clear();
+    let new = row_key(&pane, RowKind::NewNote, 0);
+    let at = on(&pane, new);
+    click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
+    assert_eq!(pane.requests, vec![Request::NewNote { dir: PathBuf::from(DIR) }]);
+    assert_eq!(pane.selected, Some(new), "the selection moved there");
+    pane.requests.clear();
+    // Enter and Space do as a click does.
+    pane.selected = Some(first);
+    assert!(pane.key(egui::Key::Enter, egui::Modifiers::NONE));
+    assert!(pane.key(egui::Key::Space, egui::Modifiers::NONE));
+    assert_eq!(pane.requests.len(), 2);
+    assert!(pane.requests.iter().all(|r| matches!(r, Request::OpenNote { .. })));
+    pane.requests.clear();
+    let group = row_key(&pane, RowKind::NotesGroup, 0);
+    pane.selected = Some(group);
+    assert!(pane.key(egui::Key::Enter, egui::Modifiers::NONE));
+    assert!(pane.requests.is_empty());
+    assert_eq!(pane.notes_open.get(Path::new(DIR)), Some(&false));
+}
+
+#[test]
+fn notes_rows_are_never_marked_as_on_screen() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &on_screen(1));
+    assert_eq!(pane.view.focus, Some(key(1)));
+    assert!(pane.view.drawn_glass.iter().all(|(k, _, _)| !matches!(k, AgentKey::Note(_))));
+}
+
+#[test]
+fn the_open_note_has_glass_under_it() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    for _ in 0..4 {
+        super::frame_library(&ctx, &mut pane, &agents, &mut time, vec![], &on_screen(1), &[], &lib, Some((Path::new(DIR), "ideas.md")));
+    }
+    let glassed: Vec<AgentKey> = pane.view.drawn_glass.iter().map(|g| g.0).filter(|k| matches!(k, AgentKey::Note(_))).collect();
+    assert_eq!(glassed, [row_key(&pane, RowKind::Note, 1)]);
+}
+
+#[test]
+fn only_a_local_agents_top_row_offers_new_note() {
+    let rows = rows_with(vec![at(1, DIR), helper(2, "build", None, 2), agent(5, None)], &library());
+    let offers: Vec<Option<&Path>> = rows.rows.iter().map(Row::notes_dir).collect();
+    assert_eq!(offers[0], Some(Path::new(DIR)));
+    assert_eq!(offers[1], None, "a member");
+    assert!(offers[2..].iter().take(5).all(Option::is_none), "the notes rows");
+    assert_eq!(*offers.last().expect("rows"), None, "an agent with no folder");
+    let pipe = rows_with(vec![Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Idle) }], &library());
+    assert_eq!(pipe.rows[0].notes_dir(), None);
+    assert_eq!(group_of(&rows, 0).note.as_ref().map(|n| n.dir.clone()), Some(PathBuf::from(DIR)));
+}
+
+#[test]
+fn rows_are_made_again_when_the_notes_change_and_not_otherwise() {
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let mut lib = Library::new();
+    let mut state = crate::agents::view::ViewState::new();
+    let (first, remade) = state.rows(&agents, &lib);
+    assert!(remade);
+    let (again, remade) = state.rows(&agents, &lib);
+    assert!(!remade && Arc::ptr_eq(&first, &again));
+    lib.set(PathBuf::from(DIR), vec![note("a.md", "A", None, 1, 0, 0)]);
+    let (changed, remade) = state.rows(&agents, &lib);
+    assert!(remade);
+    assert_eq!(changed.rows.len(), 4);
+    let (_, remade) = state.rows(&agents, &lib);
+    assert!(!remade);
+}

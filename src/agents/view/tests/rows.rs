@@ -6,7 +6,7 @@ use super::*;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section};
 
 fn rows(agents: Vec<Agent>) -> Rows {
-    Rows::new(&Agents::new(agents))
+    Rows::new(&Agents::new(agents), &Library::new())
 }
 
 fn row(rows: &Rows, pane: u64) -> &Row {

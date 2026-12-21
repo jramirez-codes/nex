@@ -50,13 +50,14 @@ fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
                     task: Some(format!("task {pane}")),
                     meta: Vec::new(),
                     steps: Vec::new(),
+                    note: None,
                 });
             }
-            teams.push(TeamSpan { key: rows[start].key(), rows: start..rows.len() });
+            teams.push(TeamSpan { key: rows[start].key(), rows: start..rows.len(), notes: rows.len() });
         }
         spans.push((section, from..teams.len()));
     }
-    Rows { generation: 0, rows, teams, sections: spans, counts: Vec::new(), breathes: false, index: HashMap::new() }
+    Rows { generation: 0, notes_generation: 0, rows, teams, sections: spans, counts: Vec::new(), breathes: false, index: HashMap::new() }
 }
 
 /// One section holding one team.
