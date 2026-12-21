@@ -324,11 +324,13 @@ impl App {
 
 impl eframe::App for App {
     // The one sanctioned OS check outside platform/: eframe's `on_exit` has a different signature per renderer.
-    /// Stop sharing the microphone, so hosts get their own `~/.asoundrc` back.
+    /// Stop sharing the microphone, so hosts get their own `~/.asoundrc` back. Save the
+    /// session, then close the note panes and wait for their last writes.
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_mics();
         self.save_session_on_exit();
+        self.finish_notes_on_exit();
     }
 
     /// The same on iOS, where eframe draws with wgpu (no glow context to pass).
@@ -336,6 +338,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.stop_mics();
         self.save_session_on_exit();
+        self.finish_notes_on_exit();
     }
 
     /// Files dragged in from another window, reported as winit does on X11, and the system

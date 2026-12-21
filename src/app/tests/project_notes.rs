@@ -121,6 +121,16 @@ fn an_app_shortcut_the_editor_doesnt_use_still_runs() {
 }
 
 #[test]
+fn quitting_closes_the_note_panes_and_their_text_is_written() {
+    let (mut h, dir, id) = typed_note("on quit ");
+    let file = h.app.panes.note(id).unwrap().file().to_string();
+    h.app.finish_notes_on_exit();
+    assert!(!h.app.panes.has(PaneKind::Note));
+    let text = notes::read(dir.path(), &file).expect("the note");
+    assert!(text.contains("on quit "), "{text:?}");
+}
+
+#[test]
 fn an_ime_commit_types_into_the_note() {
     let (mut h, _dir, id) = typed_note("");
     h.frame(vec![egui::Event::Ime(egui::ImeEvent::Commit("hi".into()))]);

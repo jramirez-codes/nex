@@ -82,14 +82,12 @@ static CLOSE_REPORTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CLOSES: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// What closing panes said since the last call: each a line for a toast.
-#[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
 pub fn take_close_reports() -> Vec<String> {
     std::mem::take(&mut *CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// Wait until every close thread has finished, or `limit` has passed: for the app's quit,
 /// after it dropped its note panes.
-#[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
 pub fn finish_closes(limit: Duration) {
     let end = Instant::now() + limit;
     loop {

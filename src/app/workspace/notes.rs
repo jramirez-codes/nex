@@ -118,5 +118,19 @@ impl App {
             self.mark_session_dirty();
             ctx.request_repaint();
         }
+        // A closed note pane whose text couldn't be saved kept a copy here: say where.
+        for report in crate::project_notes::pane::take_close_reports() {
+            self.toast_long(ctx, report);
+        }
+    }
+
+    /// On quit: close every note pane (each writes what's unsaved, on a thread of its own),
+    /// then wait for those writes, up to 10 s, so a remote note's last save isn't cut off.
+    pub(in crate::app) fn finish_notes_on_exit(&mut self) {
+        let ids: Vec<PaneId> = self.panes.notes().map(|(id, _)| id).collect();
+        for id in ids {
+            self.forget_pane(id);
+        }
+        crate::project_notes::pane::finish_closes(std::time::Duration::from_secs(10));
     }
 }
