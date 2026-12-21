@@ -198,7 +198,8 @@ pub fn block(kinds: &[LineKind], line: usize) -> Range<usize> {
 }
 
 /// The lines shown raw: the caret's block while `focused`, else none.
-pub fn raw_lines(kinds: &[LineKind], caret_line: usize, focused: bool) -> Range<usize> {
+pub fn raw_lines(kinds: &[LineKind], caret_line: usize, selection: Option<(usize, usize)>, focused: bool) -> Range<usize> {
+    let _ = selection;
     if focused && caret_line < kinds.len() { block(kinds, caret_line) } else { 0..0 }
 }
 
@@ -448,9 +449,9 @@ mod tests {
         }
         assert_eq!(block(&kinds, 5), 5..6);
         assert_eq!(block(&kinds, 7), 6..8, "an unclosed fence runs to the end");
-        assert_eq!(raw_lines(&kinds, 0, true), 0..1);
-        assert_eq!(raw_lines(&kinds, 2, true), 1..5);
-        assert_eq!(raw_lines(&kinds, 2, false), 0..0);
+        assert_eq!(raw_lines(&kinds, 0, None, true), 0..1);
+        assert_eq!(raw_lines(&kinds, 2, None, true), 1..5);
+        assert_eq!(raw_lines(&kinds, 2, None, false), 0..0);
         let two = classify(&ls("```\na\n```\n```\nb\n```"));
         assert_eq!(block(&two, 2), 0..3);
         assert_eq!(block(&two, 3), 3..6);

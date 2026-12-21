@@ -527,7 +527,8 @@ impl Editor {
     /// Lay out for this frame, unless last frame's layout still fits.
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
-        let raw = model::raw_lines(&kinds, self.caret.line, focused);
+        let selection = self.selection().map(|(a, b)| (a.line, b.line));
+        let raw = model::raw_lines(&kinds, self.caret.line, selection, focused);
         let key = LayoutKey {
             edits: self.edits,
             raw: (raw.start, raw.end),
