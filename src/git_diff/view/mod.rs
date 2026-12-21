@@ -20,7 +20,7 @@ use crate::ui::{icons, paint};
 use crate::git_diff::git::status::{Change, Status};
 use crate::git_diff::{Column, GitDiff};
 
-mod diff;
+pub(crate) mod diff;
 pub(in crate::git_diff) mod list;
 mod toolbar;
 

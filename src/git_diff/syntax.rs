@@ -121,6 +121,24 @@ pub fn syntax_for(path: &str, first_line: Option<&str>) -> Option<&'static Synta
     found.filter(|s| s.name != "Plain Text")
 }
 
+/// The grammar for a code block's language name (`rust`, `py`, `RS`, `c++`): as a file
+/// extension the way [`syntax_for`] resolves one, then by the grammar's own name or token
+/// (`SyntaxSet::find_syntax_by_token`). `None` for an empty or unknown name, or Plain Text.
+pub fn syntax_for_lang(lang: &str) -> Option<&'static SyntaxReference> {
+    let lang = lang.trim();
+    if lang.is_empty() {
+        return None;
+    }
+    syntax_for(&format!("x.{lang}"), None).or_else(|| syntaxes().find_syntax_by_token(lang).filter(|s| s.name != "Plain Text"))
+}
+
+/// The tokens of each of `lines` (one code block, in order) in grammar `syntax`: what the
+/// diff pane's `Stream` gives the same lines (byte ranges).
+pub fn highlight_lines(syntax: &SyntaxReference, lines: &[&str]) -> Vec<Tokens> {
+    let mut stream = Stream::new(syntax);
+    lines.iter().map(|l| stream.line(l)).collect()
+}
+
 /// One side of a hunk being read, line by line.
 struct Stream {
     state: ParseState,

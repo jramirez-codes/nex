@@ -436,7 +436,7 @@ fn hunk_card(p: &Painter, card: Rect, h: &Hunk, c: &Theme) {
 }
 
 /// A token's color, from the terminal palette.
-fn token_color(t: Token, c: &Theme) -> Color32 {
+pub(crate) fn token_color(t: Token, c: &Theme) -> Color32 {
     match t {
         Token::Keyword => c.magenta,
         Token::String => c.green,
