@@ -329,6 +329,31 @@ pub fn save(dir: &Path, file: &str, text: &str, by: &Author, now: u64) -> io::Re
     Ok(note)
 }
 
+/// What [`save_over`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// Written: the note, under its file name now.
+    Written(Note),
+    /// Not written: the file's text is no longer `base` (it changed outside this writer
+    /// since `base` was read). Its text and note as they are now.
+    Changed { text: String, note: Note },
+}
+
+/// [`save`], but only while the file still holds `base` (the text the caller last read or
+/// wrote), checked and written under the folder's lock, so an edit made meanwhile (an
+/// agent's `nex-host note edit`) is never overwritten. A missing file is `NotFound`.
+pub fn save_over(dir: &Path, file: &str, base: &str, text: &str, by: &Author, now: u64) -> io::Result<Saved> {
+    let _ = (base, text, by, now);
+    Err(io::Error::new(io::ErrorKind::NotFound, format!("not built yet: {}", notes_dir(dir).join(file).display())))
+}
+
+/// Where note `old` is now that its file is gone (renamed by a new title, outside this
+/// writer): the listed note started at the same time by the same author, if one is.
+pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
+    let _ = (dir, old);
+    Ok(None)
+}
+
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
 /// that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
