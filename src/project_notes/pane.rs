@@ -5,14 +5,20 @@
 //! The file work all runs in background jobs: reading the note when the pane opens, making
 //! a new one, saving 600 ms after the last change, and looking again every 2 s for a change
 //! made outside nex (an agent writing to the note). The one disk write on the frame loop is
-//! the save when a pane with unsaved changes is closed.
+//! the save when a pane with unsaved changes is closed (which first waits for a save already
+//! running, so the text lands under that save's file name).
+//!
+//! A save never overwrites what someone else wrote since the pane last read the file: it
+//! writes only over the text it read (`notes::save_over`), else the pane offers the two
+//! texts (`Use theirs` / `Keep mine`). A file that was renamed or removed under the pane is
+//! found again by its start time and author, or made anew from the editor's text.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use nex_host::notes::{self, UNTITLED};
+use nex_host::notes::{self, Saved, UNTITLED};
 use nex_host::util::now_ms;
 
 use crate::jobs::Job;
@@ -25,6 +31,12 @@ use crate::ui::theme::Theme;
 
 /// How long after the last change the note is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(600);
+/// The wait before a failed save is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+/// How long the byline says a note's file was gone.
+const NOTICE_FOR: Duration = Duration::from_secs(5);
+/// The longest a closing pane waits for a save that's running.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// How often the file is looked at for changes made outside nex.
 const REREAD_EVERY: Duration = Duration::from_secs(2);
 /// The widest the page's column gets.
@@ -60,6 +72,26 @@ pub enum NoteAction {
     Back,
 }
 
+/// What a save job did.
+enum Done {
+    /// Written: the note, under its file name now, and the text the file holds (the store may
+    /// add a heading when a new title renames the file).
+    Written(Note, String),
+    /// Not written: the file holds `text` now, not what the save was based on.
+    Changed { text: String, note: Note },
+    /// The file was renamed outside nex: it is `note`, holding `text`. Not written.
+    Moved { text: String, note: Note },
+    /// The file was gone: the text is a new note, `note`.
+    Recreated(Note, String),
+}
+
+/// What a re-read found.
+enum Reread {
+    Text(String, Option<Note>),
+    Moved(String, Note),
+    Gone,
+}
+
 /// A note pane (see the module docs).
 pub struct NotePane {
     ctx: egui::Context,
@@ -73,19 +105,28 @@ pub struct NotePane {
     loaded: bool,
     /// A new note's file is still to be made, and its title selected when it lands.
     creating: bool,
-    /// The text as last read from or written to the file.
+    /// The text as last read from or written to the file: what a save is based on.
     saved_text: String,
     /// What the running save writes, which becomes `saved_text` when it lands.
     saving_text: String,
-    /// When the text last changed without being saved since.
-    edited_at: Option<Instant>,
+    /// When the next save is due: 600 ms after the last change, or later after an error.
+    due_at: Option<Instant>,
     /// When the file was last looked at.
     read_at: Instant,
+    /// Bumped by every save that starts: a re-read that began before one is stale.
+    writes: u64,
+    /// The file's text as someone else changed it, while ours is unsaved: nothing is saved
+    /// until one of the two is chosen.
+    conflict: Option<String>,
+    /// Why the last save failed, shown in the byline until one works.
+    error: Option<String>,
+    /// When a save made a new note because its file was gone.
+    recreated_at: Option<Instant>,
     /// The pane this one was opened from.
     pub origin: Option<PaneId>,
     load: Job<io::Result<(String, Option<Note>)>>,
-    save: Job<io::Result<Note>>,
-    reread: Job<io::Result<(String, Option<Note>)>>,
+    save: Job<io::Result<Done>>,
+    reread: Job<(u64, Reread)>,
 }
 
 impl NotePane {
@@ -100,8 +141,12 @@ impl NotePane {
             creating: false,
             saved_text: String::new(),
             saving_text: String::new(),
-            edited_at: None,
+            due_at: None,
             read_at: Instant::now(),
+            writes: 0,
+            conflict: None,
+            error: None,
+            recreated_at: None,
             origin: None,
             load: Job::new(),
             save: Job::new(),
@@ -147,6 +192,12 @@ impl NotePane {
         }
     }
 
+    /// The editor's text, as it is now (maybe not saved yet).
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        self.editor.text()
+    }
+
     /// The note's folder, with `~` for home: what the header shows after the title.
     pub fn subtitle(&self) -> String {
         crate::uri::tilde(&self.dir)
@@ -154,7 +205,7 @@ impl NotePane {
 
     /// Whether the text has changes not yet in the file.
     pub fn unsaved(&self) -> bool {
-        self.edited_at.is_some() || self.save.running()
+        self.due_at.is_some() || self.save.running() || self.conflict.is_some()
     }
 
     /// Take the jobs that finished and start the save once the last change is 600 ms old. A
@@ -166,37 +217,25 @@ impl NotePane {
             put = self.loaded_from(result);
         }
         if let Some(result) = self.save.poll() {
-            match result {
-                Ok(note) => {
-                    let old = std::mem::replace(&mut self.file, note.file.clone());
-                    self.saved_text = std::mem::take(&mut self.saving_text);
-                    self.note = Some(note.clone());
-                    put = Some((old, note));
-                }
-                // Tried again after the next change, or at once if the text moved on.
-                Err(_) => self.edited_at = Some(Instant::now()),
-            }
+            put = self.saved(result);
         }
-        if let Some(Ok((text, note))) = self.reread.poll() {
-            // Text typed since the read began wins over the file's.
-            if self.loaded && self.edited_at.is_none() && !self.save.running() {
-                if text != self.saved_text {
-                    self.editor.set_text(&text);
-                    self.saved_text = text;
-                }
-                if note.is_some() {
-                    self.note = note;
-                }
+        if let Some((writes, found)) = self.reread.poll() {
+            // A read that began before a save may hold older text than the save wrote; and
+            // text typed since wins over the file's.
+            if writes == self.writes && self.loaded && !self.unsaved() {
+                put = put.or(self.read_again(found));
             }
         }
         self.note_changes();
         if self.loaded
-            && let Some(at) = self.edited_at
+            && self.conflict.is_none()
+            && let Some(due) = self.due_at
         {
-            match SAVE_AFTER.checked_sub(at.elapsed()) {
-                Some(left) => ctx.request_repaint_after(left),
-                None if !self.save.running() => self.start_save(ctx),
-                None => {}
+            let left = due.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            } else if !self.save.running() {
+                self.start_save(ctx);
             }
         }
         put
@@ -209,8 +248,44 @@ impl NotePane {
             return;
         }
         self.read_at = Instant::now();
-        let (dir, file) = (self.dir.clone(), self.file.clone());
-        self.reread.start("nex-note-read", self.ctx.clone(), move || read_note(&dir, &file));
+        let (dir, file, note, writes) = (self.dir.clone(), self.file.clone(), self.note.clone(), self.writes);
+        self.reread.start("nex-note-read", self.ctx.clone(), move || {
+            let found = match read_note(&dir, &file) {
+                Ok((text, note)) => Reread::Text(text, note),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => match moved(&dir, note.as_ref()) {
+                    Some((text, note)) => Reread::Moved(text, note),
+                    None => Reread::Gone,
+                },
+                // Looked at again in a couple of seconds.
+                Err(_) => Reread::Gone,
+            };
+            (writes, found)
+        });
+    }
+
+    /// A re-read that is still current, with nothing unsaved: what the file holds now.
+    fn read_again(&mut self, found: Reread) -> Option<(String, Note)> {
+        match found {
+            Reread::Text(text, note) => {
+                if text != self.saved_text {
+                    self.editor.set_text(&text);
+                    self.saved_text = text;
+                }
+                if note.is_some() {
+                    self.note = note;
+                }
+                None
+            }
+            Reread::Moved(text, note) => {
+                self.editor.set_text(&text);
+                self.saved_text = text;
+                let old = std::mem::replace(&mut self.file, note.file.clone());
+                self.note = Some(note.clone());
+                Some((old, note))
+            }
+            // Kept as it is: the next save makes it again.
+            Reread::Gone => None,
+        }
     }
 
     /// The first read or the new note's file is in.
@@ -218,7 +293,7 @@ impl NotePane {
         let creating = std::mem::take(&mut self.creating);
         self.loaded = true;
         self.read_at = Instant::now();
-        // A note that can't be read shows empty; typing in it writes the file.
+        // A note that can't be read shows empty; typing in it makes the note (see `save_job`).
         let Ok((text, note)) = result else { return None };
         self.editor.set_text(&text);
         self.saved_text = text;
@@ -235,24 +310,104 @@ impl NotePane {
         self.note.clone().filter(|_| creating).map(|n| (old, n))
     }
 
+    /// A save finished.
+    fn saved(&mut self, result: io::Result<Done>) -> Option<(String, Note)> {
+        let done = match result {
+            Ok(done) => done,
+            Err(e) => {
+                // Not again before a few seconds, then after the next change at the latest.
+                self.error = Some(e.to_string());
+                self.due_at = Some(Instant::now() + RETRY_AFTER);
+                return None;
+            }
+        };
+        self.error = None;
+        let saving = std::mem::take(&mut self.saving_text);
+        match done {
+            Done::Written(note, disk) => {
+                self.written(&saving, disk);
+                Some(self.follow(note))
+            }
+            Done::Recreated(note, disk) => {
+                self.recreated_at = Some(Instant::now());
+                self.written(&saving, disk);
+                Some(self.follow(note))
+            }
+            Done::Changed { text, note } => {
+                self.note = Some(note);
+                self.differs(text, &saving);
+                None
+            }
+            Done::Moved { text, note } => {
+                let put = self.follow(note);
+                self.differs(text, &saving);
+                Some(put)
+            }
+        }
+    }
+
+    /// The file holds `disk` after a save of `saving`: that is what the next save is based
+    /// on, and what the editor shows if nothing was typed meanwhile.
+    fn written(&mut self, saving: &str, disk: String) {
+        if disk != saving && self.editor.text() == saving {
+            self.editor.set_text(&disk);
+        }
+        self.saved_text = disk;
+    }
+
+    /// Now the note is `note`, under its file name: `(old file, note)` for the library.
+    fn follow(&mut self, note: Note) -> (String, Note) {
+        let old = std::mem::replace(&mut self.file, note.file.clone());
+        self.note = Some(note.clone());
+        (old, note)
+    }
+
+    /// The file holds `theirs`, and the save wrote `ours`: the same, or a conflict.
+    fn differs(&mut self, theirs: String, ours: &str) {
+        if theirs == ours {
+            self.saved_text = theirs;
+        } else {
+            self.conflict = Some(theirs);
+            self.due_at = None;
+        }
+    }
+
+    /// Conflict: take the file's text over ours.
+    pub fn use_theirs(&mut self) {
+        if let Some(theirs) = self.conflict.take() {
+            self.editor.set_text(&theirs);
+            self.saved_text = theirs;
+            self.due_at = None;
+        }
+    }
+
+    /// Conflict: write ours over the file's text.
+    pub fn keep_mine(&mut self, ctx: &egui::Context) {
+        if let Some(theirs) = self.conflict.take() {
+            self.saved_text = theirs;
+            self.start_save(ctx);
+        }
+    }
+
     fn start_save(&mut self, ctx: &egui::Context) {
-        self.edited_at = None;
+        self.due_at = None;
         let text = self.editor.text();
         if text == self.saved_text {
             return;
         }
+        self.writes += 1;
         self.saving_text = text.clone();
-        let (dir, file) = (self.dir.clone(), self.file.clone());
-        let started = self.save.start("nex-note-save", ctx.clone(), move || notes::save(&dir, &file, &text, &Author::You, now_ms()));
+        let (dir, file, note, base) = (self.dir.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone());
+        let started = self.save.start("nex-note-save", ctx.clone(), move || save_job(&dir, &file, note.as_ref(), &base, &text));
         if !started {
-            self.edited_at = Some(Instant::now());
+            self.due_at = Some(Instant::now() + SAVE_AFTER);
         }
     }
 
     /// Note a change the editor made (typing, a key, a click on a checkbox).
     fn note_changes(&mut self) {
         if self.editor.take_changed() {
-            self.edited_at = Some(Instant::now());
+            self.due_at = Some(Instant::now() + SAVE_AFTER);
         }
     }
 
@@ -299,7 +454,7 @@ impl NotePane {
         let NotePaint { pane, focused, theme, back } = args;
         let (left, right) = column(rect);
         let row = Rect::from_min_max(Pos2::new(left, rect.top() + BYLINE_TOP), Pos2::new(right, rect.top() + BYLINE_TOP + BYLINE_HEIGHT));
-        let action = self.paint_byline(ui, painter, row, theme, back, pane);
+        let (action, choice) = self.paint_byline(ui, painter, row, theme, back, pane);
         let body = Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + BYLINE_GAP), rect.max);
         let animate = crate::ui::glide::animations(ui.ctx());
         let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate });
@@ -307,15 +462,26 @@ impl NotePane {
         if out.blinks {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
-        if let Some(left) = self.edited_at.and_then(|at| SAVE_AFTER.checked_sub(at.elapsed())) {
-            ui.ctx().request_repaint_after(left);
+        if let Some(due) = self.due_at.filter(|_| self.conflict.is_none()) {
+            ui.ctx().request_repaint_after(due.saturating_duration_since(Instant::now()));
+        }
+        if let Some(at) = self.recreated_at {
+            ui.ctx().request_repaint_after(NOTICE_FOR.saturating_sub(at.elapsed()));
+        }
+        if let Some(choice) = choice {
+            match choice {
+                Choice::Theirs => self.use_theirs(),
+                Choice::Mine => self.keep_mine(ui.ctx()),
+            }
         }
         action
     }
 
-    /// The byline row: who edited last and when, and on the right who started the note.
-    fn paint_byline(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> Option<NoteAction> {
+    /// The byline row: who edited last and when, and on the right who started the note (or
+    /// what needs saying instead). Returns a tapped back chevron and a tapped conflict choice.
+    fn paint_byline(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> (Option<NoteAction>, Option<Choice>) {
         let mut action = None;
+        let mut choice = None;
         let mut x = row.left();
         if back {
             let hit = Rect::from_center_size(Pos2::new(x + BACK_WIDTH / 2.0, row.center().y), Vec2::new(BACK_WIDTH, BACK_WIDTH));
@@ -327,7 +493,7 @@ impl NotePane {
             }
             x += BACK_WIDTH;
         }
-        let Some(note) = &self.note else { return action };
+        let Some(note) = &self.note else { return (action, choice) };
         let words = byline_words(note, now_ms());
         let icon = Rect::from_min_size(Pos2::new(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
         match note.edited_by.as_ref().and_then(agent_process) {
@@ -339,35 +505,142 @@ impl NotePane {
         let name = painter.text(at(x), Align2::LEFT_CENTER, &words.name, bold(13.0), theme.text_bright);
         x = name.right() + WORD_GAP;
         let edited = painter.text(at(x), Align2::LEFT_CENTER, &words.edited, FontId::proportional(12.5), theme.text_dim);
-        if let Some(started) = &words.started {
+        let font = FontId::proportional(12.5);
+        let right = Pos2::new(row.right(), row.center().y);
+        let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.text_dim).size().x;
+        let room = |w: f32| edited.right() + 16.0 + w <= row.right();
+        if self.conflict.is_some() {
+            // `Changed outside nex ·  Use theirs  Keep mine`, the two choices to tap.
+            let (label, theirs, mine) = ("Changed outside nex \u{b7}", "Use theirs", "Keep mine");
+            let gap = 10.0;
+            let mut end = row.right();
+            for (word, pick) in [(mine, Choice::Mine), (theirs, Choice::Theirs)] {
+                let w = width(word);
+                let r = Rect::from_min_max(Pos2::new(end - w, row.top()), Pos2::new(end, row.bottom()));
+                let resp = ui.interact(r, Id::new(("note-conflict", pane, word)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                painter.text(Pos2::new(end, row.center().y), Align2::RIGHT_CENTER, word, font.clone(), theme.accent);
+                if resp.clicked() {
+                    choice = Some(pick);
+                }
+                end -= w + gap;
+            }
+            painter.text(Pos2::new(end + gap / 2.0, row.center().y), Align2::RIGHT_CENTER, label, font.clone(), theme.yellow);
+        } else if let Some(error) = &self.error {
+            let text = format!("Couldn't save: {error}");
+            if room(width(&text)) {
+                painter.text(right, Align2::RIGHT_CENTER, text, font, theme.red);
+            }
+        } else if self.recreated_at.is_some_and(|at| at.elapsed() < NOTICE_FOR) {
+            let text = "The note's file was gone: saved as a new note";
+            if room(width(text)) {
+                painter.text(right, Align2::RIGHT_CENTER, text, font, theme.text_dim);
+            }
+        } else if let Some(started) = &words.started {
             let color = theme.text_dim.gamma_multiply(0.75);
-            let font = FontId::proportional(12.5);
-            let width = painter.layout_no_wrap(started.clone(), font.clone(), color).size().x;
-            if edited.right() + 16.0 + width <= row.right() {
-                painter.text(Pos2::new(row.right(), row.center().y), Align2::RIGHT_CENTER, started, font, color);
+            if room(width(started)) {
+                painter.text(right, Align2::RIGHT_CENTER, started, font, color);
             }
         }
-        action
+        (action, choice)
     }
+}
+
+/// What a tap in a conflicted byline chose.
+#[derive(Clone, Copy)]
+enum Choice {
+    Theirs,
+    Mine,
 }
 
 impl Drop for NotePane {
     /// Closing a pane with unsaved changes writes them now: a small local write, and the
-    /// only one a frame waits for.
+    /// only one a frame waits for. A save still running is waited for (2 s) so the text goes
+    /// to the file name that save gave the note. Whatever can't be written over the file (it
+    /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
     fn drop(&mut self) {
-        if self.loaded && self.editor.take_changed() | self.edited_at.is_some() {
-            let text = self.editor.text();
-            if text != self.saved_text {
-                let _ = notes::save(&self.dir, &self.file, &text, &Author::You, now_ms());
+        if !self.loaded {
+            return;
+        }
+        self.note_changes();
+        let mut conflict = self.conflict.take().is_some();
+        if self.save.running() {
+            match self.save.wait(CLOSE_WAIT) {
+                Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
+                    self.file = note.file;
+                    self.saved_text = disk;
+                }
+                Some(Ok(Done::Moved { text, note })) => {
+                    self.file = note.file;
+                    conflict |= text != self.saving_text;
+                    self.saved_text = text;
+                }
+                Some(Ok(Done::Changed { text, .. })) => {
+                    conflict |= text != self.saving_text;
+                    self.saved_text = text;
+                }
+                _ => {}
             }
         }
+        let text = self.editor.text();
+        if text == self.saved_text {
+            return;
+        }
+        let now = now_ms();
+        if !conflict && !self.file.is_empty() {
+            match notes::save_over(&self.dir, &self.file, &self.saved_text, &text, &Author::You, now) {
+                Ok(Saved::Written(_)) => return,
+                Ok(Saved::Changed { .. }) => conflict = true,
+                Err(_) => {}
+            }
+        }
+        let _ = notes::create(&self.dir, &new_title(&text), &copy_body(&text, conflict), &Author::You, now);
     }
+}
+
+/// The title a note made from `text` gets: its `# ` heading, else `Untitled`.
+fn new_title(text: &str) -> String {
+    notes::title_of(text).unwrap_or_else(|| UNTITLED.to_string())
+}
+
+/// `text` as the body of a new note: itself, or under a heading saying it's a copy.
+fn copy_body(text: &str, copy: bool) -> String {
+    if copy { format!("# {} (your copy)\n\n{text}", new_title(text)) } else { text.to_string() }
 }
 
 /// The note's text and its metadata, as the file has them now.
 fn read_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note>)> {
     let text = notes::read(dir, file)?;
     Ok((text, notes::find(dir, file)?))
+}
+
+/// Where note `old` went after its file was renamed outside nex, and its text.
+fn moved(dir: &Path, old: Option<&Note>) -> Option<(String, Note)> {
+    let note = notes::find_moved(dir, old?).ok()??;
+    let text = notes::read(dir, &note.file).ok()?;
+    Some((text, note))
+}
+
+/// The save, off the frame: write `text` over `base` in `file`; when the file is gone, look
+/// for where it went, else make `text` a note again.
+fn save_job(dir: &Path, file: &str, note: Option<&Note>, base: &str, text: &str) -> io::Result<Done> {
+    let now = now_ms();
+    if !file.is_empty() {
+        match notes::save_over(dir, file, base, text, &Author::You, now) {
+            Ok(Saved::Written(note)) => {
+                let disk = notes::read(dir, &note.file).unwrap_or_else(|_| text.to_string());
+                return Ok(Done::Written(note, disk));
+            }
+            Ok(Saved::Changed { text, note }) => return Ok(Done::Changed { text, note }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some((text, note)) = moved(dir, note) {
+        return Ok(Done::Moved { text, note });
+    }
+    let note = notes::create(dir, &new_title(text), text, &Author::You, now)?;
+    let disk = notes::read(dir, &note.file).unwrap_or_else(|_| text.to_string());
+    Ok(Done::Recreated(note, disk))
 }
 
 /// The page's column in `rect`: as wide as the editor's, centred.
@@ -604,6 +877,135 @@ mod tests {
         assert_eq!(puts.len(), 1);
         assert_eq!(puts[0].0, "");
         assert!(notes::notes_dir(&dir).join("untitled.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn agent() -> Author {
+        Author::Agent { name: "builder".into(), cli: Some("claude".into()) }
+    }
+
+    /// An open, loaded pane over a note "Plan" in a fresh folder.
+    fn open_plan(name: &str) -> (egui::Context, PathBuf, NotePane) {
+        let ctx = egui::Context::default();
+        let dir = temp_dir(name);
+        let made = notes::create(&dir, "Plan", "first words\n", &Author::You, now_ms()).expect("the note is made");
+        let mut pane = NotePane::open(&ctx, dir.clone(), made.file);
+        wait(&ctx, &mut pane, |p| p.loaded);
+        (ctx, dir, pane)
+    }
+
+    fn md_files(dir: &Path) -> Vec<String> {
+        let mut files: Vec<String> = std::fs::read_dir(notes::notes_dir(dir))
+            .expect("the notes folder")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|f| f.ends_with(".md"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_note_renamed_under_the_pane_is_followed_and_nothing_typed_is_lost() {
+        let (ctx, dir, mut pane) = open_plan("renamed");
+        let old = pane.file().to_string();
+        // An agent gives it a new title: its file is renamed.
+        notes::save(&dir, &old, "# Plan B\n\nfirst words\nagent line\n", &agent(), now_ms()).expect("the agent's edit");
+        pane.insert_text("mine ");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        wait(&ctx, &mut pane, |p| p.conflict.is_some());
+        assert_eq!(pane.file(), "plan-b.md");
+        assert!(pane.text().contains("mine "), "typed text stays in the editor");
+        // No save is started again and again.
+        let writes = pane.writes;
+        for _ in 0..20 {
+            pane.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pane.writes, writes);
+        // Keeping mine writes it over the new file.
+        pane.keep_mine(&ctx);
+        wait(&ctx, &mut pane, |p| !p.unsaved());
+        let text = notes::read(&dir, "plan-b.md").expect("the renamed file");
+        assert!(text.contains("mine "), "{text}");
+        assert_eq!(md_files(&dir), ["plan-b.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_note_is_made_again_from_the_editor() {
+        let (ctx, dir, mut pane) = open_plan("deleted");
+        let old = pane.file().to_string();
+        std::fs::remove_file(notes::notes_dir(&dir).join(&old)).expect("the file goes");
+        pane.insert_text("typed after ");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        let puts = wait(&ctx, &mut pane, |p| p.recreated_at.is_some());
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].0, old);
+        let files = md_files(&dir);
+        assert_eq!(files, [pane.file().to_string()]);
+        let text = notes::read(&dir, pane.file()).expect("the new note");
+        assert!(text.contains("typed after "), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_made_outside_is_not_overwritten_until_chosen() {
+        let (ctx, dir, mut pane) = open_plan("conflict");
+        let file = pane.file().to_string();
+        let theirs = "# Plan\n\nfirst words\nagent line\n";
+        notes::save(&dir, &file, theirs, &agent(), now_ms()).expect("the agent's edit");
+        pane.insert_text("mine ");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        wait(&ctx, &mut pane, |p| p.conflict.is_some());
+        assert_eq!(notes::read(&dir, &file).expect("the file"), theirs, "nothing was written");
+
+        // Use theirs: the editor has the agent's text.
+        pane.use_theirs();
+        assert_eq!(pane.text(), theirs);
+        assert!(!pane.unsaved());
+
+        // Again, and keep mine.
+        pane.insert_text("mine ");
+        notes::save(&dir, &file, "# Plan\n\nsecond agent edit\n", &agent(), now_ms()).expect("another edit");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        wait(&ctx, &mut pane, |p| p.conflict.is_some());
+        pane.keep_mine(&ctx);
+        wait(&ctx, &mut pane, |p| !p.unsaved());
+        assert!(notes::read(&dir, &file).expect("the file").contains("mine "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_while_a_save_runs_saves_under_that_saves_file() {
+        let (ctx, dir, mut pane) = open_plan("close-saving");
+        pane.insert_text("first ");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        pane.poll(&ctx);
+        assert!(pane.save.running() || !pane.unsaved(), "the save started");
+        pane.insert_text("and later ");
+        drop(pane);
+        let files = md_files(&dir);
+        assert_eq!(files.len(), 1, "{files:?}");
+        let text = notes::read(&dir, &files[0]).expect("the file");
+        assert!(text.contains("first ") && text.contains("and later "), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_re_read_that_began_before_a_save_is_ignored() {
+        let (ctx, dir, mut pane) = open_plan("stale");
+        let before = pane.text();
+        pane.writes = 3;
+        pane.reread.start("test-reread", ctx.clone(), || (2, Reread::Text("older text\n".into(), None)));
+        for _ in 0..200 {
+            pane.poll(&ctx);
+            if !pane.reread.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!pane.reread.running());
+        assert_eq!(pane.text(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
