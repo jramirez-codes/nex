@@ -440,19 +440,60 @@ fn a_confirmed_delete_removes_the_note_closes_its_pane_and_writes_nothing_back()
 }
 
 #[test]
-fn a_deleted_notes_pane_leaves_no_copy_of_its_unsaved_text() {
+fn a_note_that_cant_be_found_is_said_so_and_its_unsaved_text_kept() {
     let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
     // Its file is gone already: a pane that wrote its text back would make a note of it.
     notes::delete(dir.path(), &file).unwrap();
     let ctx = h.ctx.clone();
     h.app.delete_note(&ctx, Folder::local(dir.path().to_path_buf()), file);
     assert!(h.app.panes.note(id).is_none());
-    for _ in 0..30 {
-        h.frames(1);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(note_files(&dir).is_empty(), "{:?}", note_files(&dir));
-    assert!(h.app.chrome.toast.is_none(), "a note that was gone already is no failure");
+    until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("renamed or is already gone")));
+    settle_jobs(&mut h);
+    assert!(note_files(&dir).is_empty(), "the pane wrote nothing back: {:?}", note_files(&dir));
+    let kept = copies();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let said = h.app.chrome.toast.as_ref().unwrap().text().to_string();
+    assert!(said.contains(&kept[0].display().to_string()), "{said}");
+    let _ = std::fs::remove_file(&kept[0]);
+}
+
+#[test]
+fn a_note_someone_else_retitled_is_deleted_under_its_new_name() {
+    let (mut h, dir, file, _agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    h.app.project_notes.set(folder.clone(), notes::list(dir.path()).unwrap());
+    let base = notes::read(dir.path(), &file).unwrap();
+    let agent = Author::Agent { name: "builder".into(), cli: None };
+    notes::save_over(dir.path(), &file, &base, "# Better plan\n", &agent, now_ms()).unwrap();
+    // Listed again while the alert is up: the old name is no longer there.
+    h.app.project_notes.set(folder.clone(), notes::list(dir.path()).unwrap());
+    assert!(!note_files(&dir).contains(&file), "renamed");
+    let ctx = h.ctx.clone();
+    h.app.delete_note(&ctx, folder, file);
+    until(&mut h, "the renamed note is deleted", |_| note_files(&dir).is_empty());
+    settle_jobs(&mut h);
+    assert!(h.app.chrome.toast.is_none(), "nothing failed");
+}
+
+/// Closing the window right after confirming (the delete can close the last tab itself)
+/// still deletes: quit waits for it.
+#[test]
+#[cfg(target_os = "linux")]
+fn quitting_waits_for_a_delete_under_way() {
+    use crate::project_notes::store::Host;
+    use crate::remote::SshTarget;
+    let (log, answer) = fake_ssh("quit-delete");
+    let slow = "#!/bin/sh\nsleep 1\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n";
+    std::fs::write(log.parent().unwrap().join("bin").join("ssh"), slow).unwrap();
+    let ok = serde_json::to_string(&nex_host::proto::Response::ok()).unwrap();
+    std::fs::write(&answer, format!("{ok}\n")).unwrap();
+    let (mut h, _dir, _file, _agents) = window();
+    let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
+    let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
+    let ctx = h.ctx.clone();
+    h.app.delete_note(&ctx, folder, "plan.md".into());
+    h.app.finish_notes_on_exit();
+    assert!(std::fs::read_to_string(&log).is_ok_and(|s| s.contains("note_delete")), "the delete was done before quit returned");
 }
 
 /// Where closing and doomed panes keep copies under test.

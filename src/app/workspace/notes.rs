@@ -146,9 +146,8 @@ impl App {
         }
         for deleted in self.project_notes.poll_deleted() {
             let (folder, file, result, copies) = (deleted.folder, deleted.file, deleted.result, deleted.copies);
-            // Gone already is as good as deleted; any other failure leaves the note, which the
-            // next listing shows again.
-            let Some(e) = result.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound) else {
+            // A failure leaves the note, which the next listing shows again.
+            let Err(e) = result else {
                 // Under the name a save gave it, a listing may have put it back meanwhile.
                 self.project_notes.remove(&folder, &file);
                 continue;
@@ -158,6 +157,7 @@ impl App {
                 (std::io::ErrorKind::InvalidInput, Some(host)) => {
                     format!("Couldn't delete the note: the nex-host on {host} is too old for that. Update it.")
                 }
+                (std::io::ErrorKind::NotFound, _) => "Couldn't find the note to delete: it was renamed or is already gone.".to_string(),
                 _ => format!("Couldn't delete the note: {e}"),
             };
             for copy in copies {
@@ -207,12 +207,15 @@ impl App {
     }
 
     /// On quit: close every note pane (each writes what's unsaved, on a thread of its own),
-    /// then wait for those writes, up to 10 s, so a remote note's last save isn't cut off.
+    /// then wait for those writes and for deletes under way, up to 10 s in all, so a remote
+    /// note's last save or a confirmed delete isn't cut off.
     pub(in crate::app) fn finish_notes_on_exit(&mut self) {
         let ids: Vec<PaneId> = self.panes.notes().map(|(id, _)| id).collect();
         for id in ids {
             self.forget_pane(id);
         }
-        crate::project_notes::pane::finish_closes(std::time::Duration::from_secs(10));
+        let (limit, start) = (std::time::Duration::from_secs(10), std::time::Instant::now());
+        crate::project_notes::pane::finish_closes(limit);
+        self.project_notes.finish_deletes(limit.saturating_sub(start.elapsed()));
     }
 }

@@ -71,6 +71,9 @@ pub struct Library {
     /// The hosts whose nex-host is too old for notes, and when that was found out: their
     /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`] has passed.
     old_hosts: HashMap<Host, Instant>,
+    /// Notes a folder listed once and no longer does, by their old name: a delete asked
+    /// for under that name (a row or an alert from before) finds a renamed one by it.
+    vanished: HashMap<(Folder, String), Note>,
     /// The deletes under way, each with the folder and file it deletes.
     deleting: Jobs<(String, io::Result<()>), Deleting>,
 }
@@ -105,6 +108,11 @@ impl Library {
     pub fn set(&mut self, dir: Folder, mut notes: Vec<Note>) {
         notes.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| a.file.cmp(&b.file)));
         if self.by_dir.get(&dir) != Some(&notes) {
+            for old in self.by_dir.get(&dir).into_iter().flatten() {
+                if !notes.iter().any(|n| n.file == old.file) {
+                    self.vanished.insert((dir.clone(), old.file.clone()), old.clone());
+                }
+            }
             self.by_dir.insert(dir, notes);
             self.generation += 1;
         }
@@ -135,15 +143,31 @@ impl Library {
     /// deleted. `copies` of unsaved text are removed once it's gone. What happens to it is
     /// told by [`poll_deleted`](Self::poll_deleted).
     pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String, mut saves: Vec<Doomed>, copies: Vec<PathBuf>) {
+        // What the note was, to find it by if it has another name by now.
+        let listed = self.notes(&dir).and_then(|notes| notes.iter().find(|n| n.file == file));
+        let known = listed.or_else(|| self.vanished.get(&(dir.clone(), file.clone()))).cloned();
         self.remove(&dir, &file);
         let (folder, mut name, made) = (dir.clone(), file.clone(), copies.clone());
         self.deleting.push("nex-note-delete", ctx.clone(), (dir, file, copies), move || {
-            let result = delete_after(&folder, &mut name, &mut saves);
-            if result.as_ref().map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true) {
+            let result = delete_after(&folder, &mut name, &mut saves, known);
+            if result.is_ok() {
                 made.iter().for_each(|path| _ = std::fs::remove_file(path));
             }
             (name, result)
         });
+    }
+
+    /// Wait until every delete under way has finished, or `limit` has passed: for the app's
+    /// quit. How they went is dropped; a failed one's copies stay, and the next run says so.
+    pub fn finish_deletes(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.deleting.poll();
+            if self.deleting.is_empty() || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// The deletes that finished (a thread that died is `Other`).
@@ -306,7 +330,7 @@ impl Library {
 /// Wait for `saves`, then delete note `file` of `dir`, `file` becoming the name a save left
 /// it under. A save still running stops the delete; after a failed one, a file that isn't
 /// there is that save's error, as it may have renamed the note.
-fn delete_after(dir: &Folder, file: &mut String, saves: &mut [Doomed]) -> io::Result<()> {
+fn delete_after(dir: &Folder, file: &mut String, saves: &mut [Doomed], known: Option<Note>) -> io::Result<()> {
     let mut failed = None;
     for save in saves {
         match save.settle()? {
@@ -315,10 +339,18 @@ fn delete_after(dir: &Folder, file: &mut String, saves: &mut [Doomed]) -> io::Re
             Err(e) => failed = Some(e),
         }
     }
-    match (store::delete(dir, file), failed) {
-        (Err(e), Some(save)) if e.kind() == io::ErrorKind::NotFound => Err(save),
-        (result, _) => result,
+    let gone = match store::delete(dir, file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => e,
+        result => return result,
+    };
+    // Someone else's retitle renamed it: delete it where it is now.
+    if let Some(old) = known
+        && let Some((note, _)) = store::find_moved(dir, &old)?
+    {
+        *file = note.file;
+        return store::delete(dir, file);
     }
+    Err(failed.unwrap_or(gone))
 }
 
 /// List the local folders `due`, one by one.
