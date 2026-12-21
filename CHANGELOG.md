@@ -31,11 +31,22 @@ All notable changes to nex are documented here. The format follows
   editor in the style of Obsidian: markdown renders as you type, and only the line (or code
   block) with the caret shows its raw syntax. Headings, bold, italic, inline code, links,
   lists, checkboxes (ticked with a click), quotes and code blocks; Enter continues a list and
-  ends it on an empty item. It saves as you type, a byline says who edited it last and when,
-  and note panes come back with the session.
-- `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME` and
-  `note edit NAME [--file F | -] [--append]` let agents keep notes for the folder they work
-  in, recorded under their name.
+  ends it on an empty item. It saves as you type, and note panes come back with the session.
+  The page starts with the note's text (no header above it); its rendering matches Obsidian's
+  live preview with the default theme (heading sizes and weights, bullets with indent guides,
+  tasks that strike through when ticked, quotes, rules, inline code and code blocks), only the
+  caret's line shows its markdown, and an empty line is as tall as a line of text, so typing
+  on it moves nothing. A code block with a language is syntax-coloured by the Changes pane's
+  highlighter.
+- Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
+  font zooms; each note pane keeps its own zoom.
+- Delete a note from the Agents pane: right-click (or long-press) its row and pick **Delete**,
+  or press Delete on it. After you confirm, its file goes, and an open pane of it closes
+  without writing it back. nex-host (protocol 6) deletes notes on an ssh host; an older one
+  says it can't.
+- `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
+  `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
+  folder they work in, recorded under their name.
 
 ### Changed
 
