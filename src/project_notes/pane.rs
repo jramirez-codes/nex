@@ -352,6 +352,34 @@ impl NotePane {
         }
     }
 
+    /// What a pane that never loaded still has to write: the text typed into it (or pasted),
+    /// as a note of its own. `None` when nothing was typed (keys alone don't count).
+    fn early_close(&mut self) -> Option<Close> {
+        let early = std::mem::take(&mut self.early);
+        if !early.iter().any(|e| matches!(e, Early::Text(_) | Early::Paste(_))) {
+            return None;
+        }
+        let mut editor = Editor::new("");
+        for e in early {
+            match e {
+                Early::Key(key, modifiers) => {
+                    editor.key(key, modifiers);
+                }
+                Early::Text(text) => editor.insert_text(&text),
+                Early::Paste(text) => editor.paste(&text),
+            }
+        }
+        let text = editor.text();
+        (!text.is_empty()).then(|| Close {
+            dir: self.folder.clone(),
+            file: String::new(),
+            saved_text: String::new(),
+            saving_text: String::new(),
+            text,
+            conflict: true,
+        })
+    }
+
     /// The first read or the new note's file is in.
     fn loaded_from(&mut self, result: io::Result<(String, Option<Note>)>) -> Option<(String, Note)> {
         let put = self.take_loaded(result);
@@ -686,8 +714,13 @@ impl Drop for NotePane {
     /// the frame (that is a round trip): its close goes to a thread of its own, which waits for
     /// a running save and then writes. Whatever can't be written over the file (it
     /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
+    /// Text typed into a pane whose note never loaded is written the same way (as a copy,
+    /// on a thread of its own, local or not).
     fn drop(&mut self) {
         if !self.loaded {
+            if let Some(close) = self.early_close() {
+                let _ = std::thread::Builder::new().name("nex-note-close".into()).spawn(move || close.write(None));
+            }
             return;
         }
         self.note_changes();
@@ -1237,6 +1270,21 @@ mod tests {
         assert!(pane.early.is_empty());
         assert!(pane.text().contains("typed "), "{:?}", pane.text());
         assert!(pane.unsaved());
+    }
+
+    #[test]
+    fn text_typed_into_a_pane_that_never_loaded_is_kept_on_close() {
+        let ctx = egui::Context::default();
+        let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+        pane.insert_text("lost? ");
+        let close = pane.early_close().expect("something to write");
+        assert_eq!(close.text, "lost? ");
+        assert!(close.conflict && close.file.is_empty());
+        // Keys alone are nothing to keep.
+        let mut other = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+        assert!(other.key(Key::Enter, Modifiers::NONE));
+        assert!(other.early_close().is_none());
+        drop(pane);
     }
 
     #[test]
