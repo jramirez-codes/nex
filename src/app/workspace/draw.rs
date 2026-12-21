@@ -592,7 +592,7 @@ impl App {
         let (id, focused) = (pane.id, pane.focused);
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let back = app.cfg.sidebar();
-            let zoom = 1.0;
+            let zoom = app.render_font(id) / app.cfg.font_size;
             let action = app
                 .panes
                 .note_mut(id)

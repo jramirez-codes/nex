@@ -177,25 +177,25 @@ fn set_text_clamps_the_caret_and_is_no_change() {
 
 // ---- frames
 
-struct Rig {
+pub(super) struct Rig {
     ctx: egui::Context,
     time: f64,
-    width: f32,
+    pub(super) width: f32,
     focused: bool,
     edited: bool,
     /// The zoom the editor is shown at.
-    zoom: f32,
+    pub(super) zoom: f32,
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new() -> Rig {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
         Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false, zoom: 1.0 }
     }
 
     /// One frame of `e`; the text it painted.
-    fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
+    pub(super) fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
         self.time += 0.05;
         let theme = Theme::from_config(&crate::config::Config::default());
         let input = egui::RawInput {
