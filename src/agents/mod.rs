@@ -145,7 +145,7 @@ impl AgentsPane {
         }
         match key {
             Key::Space => match selected {
-                Some(pane) if !matches!(pane, AgentKey::Sub(_)) && self.team_of.contains_key(&pane) => {
+                Some(pane) if !matches!(pane, AgentKey::Sub(_)) && self.team_of.contains_key(&pane) && !self.view.note_rows.contains_key(&pane) => {
                     if let Some(lead) = self.team_of.get(&pane).copied() {
                         self.toggle_team(lead);
                     }

@@ -8,7 +8,7 @@ use super::frame::{context, laid};
 use super::*;
 use crate::agents::Request;
 use crate::agents::Target;
-use crate::agents::view::layout::{Layout, Metrics, layout};
+use crate::agents::view::layout::{Layout, Metrics, Placed, layout};
 use crate::agents::view::rows::{Meta, NoteItem, Row, RowKind, Rows};
 use crate::project_notes::store::Host;
 use crate::project_notes::{Author, Folder, Note};
@@ -81,8 +81,9 @@ fn a_folder_without_notes_gets_a_group_with_just_new_note() {
     assert!(rows.rows[2].last && rows.rows[2].parent == Some(1), "+ New note hangs on the └ elbow");
     assert_eq!(rows.teams[0].notes, 1);
 
-    // Folded (not on screen): only the Notes row; open: `+ New note` too.
-    assert_eq!(layout(&rows, 800.0, &HashSet::new()).rows.len(), 2);
+    // Closed card: only the top row; open but folded: the Notes row; open: `+ New note` too.
+    assert_eq!(layout(&rows, 800.0, &HashSet::new()).rows.len(), 1);
+    assert_eq!(layout(&rows, 800.0, &HashSet::from([key(1)])).rows.len(), 2);
     assert_eq!(layout(&rows, 800.0, &open_all(&rows)).rows.len(), 3);
 }
 
@@ -150,6 +151,7 @@ fn new_note_on_an_empty_group_asks_for_a_note_in_that_folder() {
         let ctx = context(false);
         let agents = Agents::new(vec![agent]);
         let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+        pane.expanded.insert(key(1));
         settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
         if shown(&pane) == 2 {
             // Not on screen (a remote card isn't): folded, so open it first.
@@ -208,63 +210,177 @@ fn a_lone_agent_with_notes_isnt_a_team() {
 }
 
 #[test]
-fn an_open_group_is_the_notes_row_unlinked_then_linked_notes_and_a_last_new_note() {
+fn an_open_card_has_a_linked_notes_row_linked_notes_and_a_last_new_note() {
     let rows = rows_with(vec![at(1, DIR)], &library());
     let open = open_all(&rows);
     let l = layout(&rows, 800.0, &open);
     assert_eq!(l.rows.len(), 6);
     let placed = |i: usize| &l.rows[i];
     let m = l.metrics;
-    assert_eq!((rows.rows[1].level, rows.rows[1].linked), (1, false));
+    assert_eq!((rows.rows[1].level, rows.rows[1].linked), (1, true));
     assert!(rows.rows[2..].iter().all(|r| r.level == 2 && r.linked));
     assert!(rows.rows[5].last && !rows.rows[4].last);
     // The Notes row's tile sits one step in, a note's two.
     assert_eq!(placed(1).avatar.left() - placed(0).rect.left(), m.pad + m.step);
     assert_eq!(placed(2).avatar.left() - placed(0).rect.left(), m.pad + 2.0 * m.step);
     assert_eq!(placed(1).avatar.size(), Vec2::splat(m.sub_avatar));
-    // Heights: two lines for the Notes row and the notes, one for `+ New note`.
+    // Heights: every notes row is two lines, as a member's.
     let two = 2.0 * m.sub_pad + 2.0 * m.pitch;
-    assert_eq!(placed(1).rect.height(), two);
-    assert_eq!(placed(3).rect.height(), two);
-    assert_eq!(placed(5).rect.height(), 2.0 * m.sub_pad + m.pitch);
-    // Connectors: an arm for each note and `+ New note`, the last one ending there; nothing
-    // for the Notes row.
+    for i in 1..6 {
+        assert_eq!(placed(i).rect.height(), two);
+    }
+    // Connectors: an elbow for the Notes row off the card's tile, one for each note and
+    // `+ New note` off the Notes row's, the last of each column ending there.
     let arms: Vec<(Rect, bool)> = l.slots.iter().copied().filter(|(r, _)| r.width() > 0.0).collect();
-    assert_eq!(arms.iter().filter(|a| !a.1).count(), 3, "one ├ per note");
-    assert_eq!(arms.iter().filter(|a| a.1).count(), 1, "└ for + New note");
+    assert_eq!(arms.len(), 5);
+    assert_eq!(arms.iter().filter(|a| a.1).count(), 1, "└ for + New note, ├ for the Notes row and each note");
     let at_row = |i: usize, r: &Rect| r.center().y >= placed(i).rect.top() && r.center().y < placed(i).rect.bottom();
-    assert!(arms.iter().all(|(r, _)| !at_row(0, r) && !at_row(1, r)));
-    assert!(arms.iter().find(|a| a.1).is_some_and(|(r, _)| at_row(5, r) || at_row(4, r) || at_row(3, r) || at_row(2, r)));
-    // The line comes down from under the Notes row's icon.
+    assert!(arms.iter().all(|(r, _)| !at_row(0, r)));
+    assert!(arms.iter().any(|(r, _)| at_row(1, r)), "the Notes row has its elbow");
+    // The notes' line comes down from under the Notes row's icon, the Notes row's from the card's.
     let icon_x = placed(1).avatar.center().x;
-    assert!(l.slots.iter().all(|(r, _)| r.left() >= icon_x - 0.01), "no connector left of the Notes row's icon");
+    assert!(l.slots.iter().all(|(r, _)| r.left() >= placed(0).avatar.center().x - 0.01));
     assert!(l.slots.iter().any(|(r, _)| r.width() == 0.0 && (r.left() - icon_x).abs() < 0.01 && r.top() >= placed(1).avatar.bottom()));
 }
 
 #[test]
-fn a_folded_group_places_only_the_notes_row_and_draws_no_connectors() {
+fn a_folded_group_places_the_top_row_and_the_notes_row_and_only_the_notes_rows_elbow() {
     let rows = rows_with(vec![at(1, DIR)], &library());
-    let l = layout(&rows, 800.0, &HashSet::new());
+    let open = HashSet::from([key(1)]);
+    let l = layout(&rows, 800.0, &open);
     assert_eq!(l.rows.len(), 2);
     assert_eq!(rows.rows[l.rows[1].row].kind, RowKind::NotesGroup);
-    assert!(l.slots.is_empty());
+    let elbows: Vec<_> = l.slots.iter().filter(|(r, _)| r.width() > 0.0).collect();
+    assert_eq!(elbows.len(), 1);
+    assert!(elbows[0].0.center().y >= l.rows[1].rect.top() && elbows[0].0.center().y < l.rows[1].rect.bottom());
 }
 
 #[test]
-fn a_closed_team_still_shows_its_notes_row_and_lines_run_from_its_icon_only() {
+fn an_open_card_ending_with_new_note_has_its_top_padding_below_it() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    for width in [800.0, 400.0] {
+        for (open, last) in [(open_all(&rows), 5), (HashSet::from([key(1)]), 1)] {
+            let l = layout(&rows, width, &open);
+            let card = l.cards[0].1;
+            assert_eq!(l.rows.len(), last + 1);
+            let below = card.bottom() - l.rows[last].avatar.bottom();
+            let above = l.rows[0].avatar.top() - card.top();
+            // The room under it is the top row's tile's room over it, or its own row's if more.
+            assert!(below >= above - 0.01, "{width}: {below} below, {above} above");
+        }
+    }
+}
+
+#[test]
+fn the_notes_sections_tiles_are_evenly_spaced() {
     let rows = rows_with(vec![at(1, DIR), helper(2, "build", None, 2)], &library());
+    for width in [800.0, 400.0] {
+        let l = layout(&rows, width, &open_all(&rows));
+        let notes: Vec<_> = l.rows.iter().filter(|p| rows.rows[p.row].kind.is_note()).collect();
+        assert_eq!(notes.len(), 5);
+        let step = notes[1].avatar.center().y - notes[0].avatar.center().y;
+        for w in notes.windows(2) {
+            assert!((w[1].avatar.center().y - w[0].avatar.center().y - step).abs() < 0.01, "{width}");
+        }
+        let member = l.rows.iter().find(|p| rows.rows[p.row].kind == RowKind::Sub && rows.rows[p.row].task.is_none()).expect("a member");
+        for p in &notes {
+            assert_eq!(p.rect.height(), member.rect.height(), "{width}");
+        }
+    }
+}
+
+#[test]
+fn a_closed_team_hides_its_members_and_notes() {
+    let rows = rows_with(vec![at(1, DIR), helper(2, "build", None, 2)], &library());
+    assert!(rows.teams[0].opens() && rows.teams[0].is_team());
     let mut open = open_all(&rows);
     open.remove(&key(1));
     let l: Layout = layout(&rows, 800.0, &open);
     let shown: Vec<RowKind> = l.rows.iter().map(|p| rows.rows[p.row].kind).collect();
+    assert_eq!(shown, [RowKind::Agent], "no member, Notes row, note or + New note");
+    assert!(l.slots.is_empty());
+    // Open: the member, the Notes row, its notes.
+    let l = layout(&rows, 800.0, &open_all(&rows));
+    assert_eq!(l.rows.len(), 1 + 1 + 1 + 3 + 1);
+}
+
+#[test]
+fn a_lone_agent_collapsed_shows_one_row_and_expanded_shows_its_notes_group() {
+    let rows = rows_with(vec![at(1, DIR)], &library());
+    assert!(rows.teams[0].opens());
+    assert!(!rows.teams[0].is_team());
+    assert_eq!(layout(&rows, 800.0, &HashSet::new()).rows.len(), 1);
+    let l = layout(&rows, 800.0, &open_all(&rows));
+    let shown: Vec<RowKind> = l.rows.iter().map(|p| rows.rows[p.row].kind).collect();
     use RowKind::*;
     assert_eq!(shown, [Agent, NotesGroup, Note, Note, Note, NewNote]);
-    let icon_x = l.rows[1].avatar.center().x;
-    assert_eq!(l.slots.iter().filter(|(r, _)| r.width() > 0.0).count(), 4);
-    assert!(l.slots.iter().all(|(r, _)| r.left() >= icon_x - 0.01));
-    // Closed and folded: the top row and the Notes row.
-    open.retain(|k| !matches!(k, AgentKey::Note(_)));
-    assert_eq!(layout(&rows, 800.0, &open).rows.len(), 2);
+    // Open, the group folded: the top row and the Notes row.
+    assert_eq!(layout(&rows, 800.0, &HashSet::from([key(1)])).rows.len(), 2);
+}
+
+#[test]
+fn a_pipeline_has_no_notes_and_no_chevron_of_its_own_beyond_its_stages() {
+    let lone = Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Idle) };
+    let rows = rows_with(vec![lone.clone()], &library());
+    assert!(!rows.teams[0].opens());
+    assert!(rows.rows.iter().all(|r| !r.kind.is_note()));
+    let mut stage = at(2, DIR);
+    stage.team.parent = Some(key(1));
+    let rows = rows_with(vec![lone, stage], &library());
+    let team = &rows.teams[0];
+    assert_eq!(team.opens(), team.is_team());
+    assert!(team.opens());
+    assert!(rows.rows.iter().all(|r| !r.kind.is_note()));
+}
+
+/// An agent with a run nested under it (a stage under that) and a Notes group.
+fn nested_run_and_notes() -> Rows {
+    let mut run = pipeline(2, Status::Working);
+    run.team = Team { parent: Some(key(1)), started: 10, ..run.team };
+    let mut stage = agent(5, None);
+    stage.team.parent = Some(key(2));
+    rows_with(vec![at(1, DIR), run, stage], &library())
+}
+
+#[test]
+fn notes_rows_sit_as_a_nested_pipeline_does() {
+    let rows = nested_run_and_notes();
+    let team = &rows.teams[0];
+    assert!(rows.rows[team.notes].kind == RowKind::NotesGroup, "the card has a Notes group");
+    for width in [800.0, 400.0] {
+        let l = layout(&rows, width, &open_all(&rows));
+        let m = l.metrics;
+        let placed = |kind: fn(&Row) -> bool| l.rows.iter().filter(|p| kind(&rows.rows[p.row])).collect::<Vec<_>>();
+        let run = placed(|r| r.key() == key(2))[0];
+        let group = placed(|r| r.kind == RowKind::NotesGroup)[0];
+        let stage = placed(|r| r.key() == key(5))[0];
+        // The nested run's tile is at the card's own level (0), its stage's one step in: the
+        // Notes row's is at the stage's, so a step in from the run's.
+        assert_eq!(run.level, 0);
+        assert_eq!(group.avatar.left() - run.avatar.left(), m.step, "{width}");
+        assert_eq!(
+            (group.level, group.avatar.left(), group.avatar.size(), group.text_x),
+            (stage.level, stage.avatar.left(), stage.avatar.size(), stage.text_x),
+            "{width}"
+        );
+        assert_eq!((group.rect.height(), stage.rect.height()), (stage.rect.height(), stage.rect.height()), "{width}");
+        let elbow = |p: &Placed| {
+            l.slots.iter().filter(|(r, _)| r.width() > 0.0 && r.center().y >= p.rect.top() && r.center().y < p.rect.bottom()).map(|(r, _)| *r).next()
+        };
+        let (e_stage, e_group) = (elbow(stage).expect("stage elbow"), elbow(group).expect("notes elbow"));
+        // Both elbows run to their tile; each starts at its parent's tile column: the stage's
+        // at the run's, the Notes row's at the card's.
+        let top = &l.rows[0];
+        assert_eq!(e_group.right(), e_stage.right(), "{width}");
+        assert_eq!((e_group.left(), e_stage.left()), (top.avatar.center().x, run.avatar.center().x), "{width}");
+        assert_eq!(e_group.height(), e_stage.height());
+        assert_eq!(e_group.top() - group.rect.top(), e_stage.top() - stage.rect.top());
+        // A note and `+ New note` sit a step further in, as a stage's own sub-agents would.
+        for p in placed(|r| matches!(r.kind, RowKind::Note | RowKind::NewNote)) {
+            assert_eq!(p.avatar.left() - group.avatar.left(), m.step, "{width}");
+            assert_eq!((p.avatar.size(), p.rect.height()), (stage.avatar.size(), stage.rect.height()), "{width}");
+        }
+    }
 }
 
 #[test]
@@ -318,6 +434,7 @@ fn a_group_is_open_on_the_card_in_view_and_folded_on_the_others() {
     let lib = library();
     let agents = Agents::new(vec![at(1, DIR), at(2, DIR)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.extend([key(1), key(2)]);
     settle(&ctx, &mut pane, &agents, &lib, &mut time, &on_screen(1));
     // Card 1: top, Notes, 3 notes and new; card 2: top and its Notes row.
     assert_eq!(shown(&pane), 6 + 2);
@@ -331,6 +448,7 @@ fn folding_one_card_folds_the_folders_group_on_every_card() {
     let lib = library();
     let agents = Agents::new(vec![at(1, DIR), at(2, DIR)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.extend([key(1), key(2)]);
     let view = on_screen(1);
     settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
     let group = row_key(&pane, RowKind::NotesGroup, 0);
@@ -354,6 +472,7 @@ fn clicking_a_note_or_new_note_asks_the_app_and_the_notes_row_asks_nothing() {
     let lib = library();
     let agents = Agents::new(vec![at(1, DIR)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.insert(key(1));
     let view = on_screen(1);
     settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
     let first = row_key(&pane, RowKind::Note, 0);
@@ -398,6 +517,7 @@ fn the_open_note_has_glass_under_it() {
     let lib = library();
     let agents = Agents::new(vec![at(1, DIR)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.insert(key(1));
     for _ in 0..4 {
         super::frame_library(
             &ctx,
@@ -475,4 +595,35 @@ fn new_note_is_offered_only_where_the_card_has_its_notes_group() {
     // A pipeline never.
     let rows = rows_with(vec![Agent { cwd: Some(PathBuf::from(DIR)), ..pipeline(1, Status::Idle) }], &Library::new());
     assert_eq!(rows.new_note_folder(0), None);
+}
+
+#[test]
+fn opening_a_lone_agents_card_slides_its_notes_out_and_closing_slides_them_back() {
+    let ctx = context(true);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    let view = Viewing { panes: vec![], primary: None, pinned: vec![] };
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    assert_eq!(shown(&pane), 1, "a closed card shows its top row only");
+    let top = pane.view.motion.rows.get(&key(1)).unwrap().target_y();
+    let frame = |pane: &mut AgentsPane, time: &mut f64| super::frame_library(&ctx, pane, &agents, time, vec![], &view, &[], &lib, None);
+
+    pane.toggle_team(key(1));
+    frame(&mut pane, &mut time);
+    let group = row_key(&pane, RowKind::NotesGroup, 0);
+    let notes = pane.view.motion.rows.get(&group).unwrap();
+    assert_eq!((notes.y(time - 0.05), notes.opacity(time - 0.05)), (top, 0.0), "starts under the top row, unseen");
+    assert!(pane.view.motion.teams.get(time, &key(1)) < 1.0);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    assert_eq!(pane.view.motion.teams.get(time, &key(1)), 1.0, "the chevron has turned");
+    assert_eq!(shown(&pane), 2, "the top row and the Notes row, its group folded");
+
+    pane.toggle_team(key(1));
+    frame(&mut pane, &mut time);
+    frame(&mut pane, &mut time);
+    let notes = pane.view.motion.rows.get(&group).unwrap();
+    assert!(notes.leaving && notes.target_y() == top, "slides back under the top row");
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    assert!(pane.view.motion.rows.get(&group).is_none());
 }

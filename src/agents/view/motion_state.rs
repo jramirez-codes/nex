@@ -100,7 +100,7 @@ impl Motion {
                 }
             })
             .collect();
-        let mut closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
+        let mut closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
         let groups: HashSet<AgentKey> = rows.rows.iter().filter(|r| r.kind == RowKind::NotesGroup).map(Row::key).collect();
         closed.extend(groups.iter().filter(|k| !laid.open.contains(k)));
         self.rows.update(now, animate, slots, &closed);
@@ -116,7 +116,7 @@ impl Motion {
         self.connectors.update(now, animate, connectors, &HashSet::new());
 
         // A Notes group's chevron turns as a team's does.
-        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team()).map(|t| t.key).chain(groups).collect();
+        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens()).map(|t| t.key).chain(groups).collect();
         for key in &teams {
             self.teams.set(now, *key, laid.open.contains(key), animate);
         }

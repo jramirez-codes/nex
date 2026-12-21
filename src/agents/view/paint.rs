@@ -478,7 +478,7 @@ pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewin
         .filter(|r| may_run_on(r))
         .filter(|r| {
             let mut right = width - m.side - m.pad;
-            if rows.teams[r.team].is_team() {
+            if rows.teams[r.team].opens() {
                 right -= 22.0;
             }
             let age = p.layout_no_wrap(elapsed(now.saturating_duration_since(r.agent.since)), ui_font(m.font3), Color32::WHITE);

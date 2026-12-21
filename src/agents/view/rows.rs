@@ -365,7 +365,7 @@ impl Rows {
             team,
             parent: Some(parent),
             level,
-            linked: level > 1,
+            linked: true,
             last,
             badge: Badge::Idle,
             name,

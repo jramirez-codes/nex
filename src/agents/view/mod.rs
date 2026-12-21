@@ -407,13 +407,13 @@ impl AgentsPane {
         self.view.rows.as_ref().map_or_else(Vec::new, |r| r.counts.iter().map(|(b, t)| (paint::badge_color(*b), t.as_str())).collect())
     }
 
-    /// The rows were made again (the list changed): each team member's team is noted for the
-    /// keys, and teams that broke up, or whose top row is gone, close.
+    /// The rows were made again (the list changed): each row of a card that opens (its
+    /// members and its notes rows too) has its card noted for the keys, and teams that broke up, or whose top row is gone, close.
     fn remade(&mut self, rows: &Rows) {
         self.team_of.clear();
         self.view.note_rows.clear();
-        for team in rows.teams.iter().filter(|t| t.is_team()) {
-            for row in &rows.rows[team.rows.start..team.notes] {
+        for team in rows.teams.iter().filter(|t| t.opens()) {
+            for row in &rows.rows[team.rows.clone()] {
                 self.team_of.insert(row.key(), team.key);
             }
         }

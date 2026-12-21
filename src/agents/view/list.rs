@@ -282,7 +282,7 @@ impl AgentsPane {
                 seen,
                 primary,
                 pinned,
-                open: ((row.parent.is_none() && item.data.rows.teams[row.team].is_team()) || row.kind == RowKind::NotesGroup)
+                open: ((row.parent.is_none() && item.data.rows.teams[row.team].opens()) || row.kind == RowKind::NotesGroup)
                     .then(|| motion.teams.get(now, &key)),
                 held,
             };
@@ -319,9 +319,13 @@ impl AgentsPane {
                 // hold that scrolls cut-off lines (and egui would take it for a right click too).
                 let finger = self.view.reveal.is_some_and(|r| r.touch);
                 if let Some(folder) = item.data.rows.new_note_folder(placed.row).filter(|_| !finger) {
+                    let card = item.data.rows.teams[row.team].key;
                     resp.context_menu(|ui| {
                         if ui.button("New note").clicked() {
                             self.requests.push(Request::NewNote { folder: folder.clone() });
+                            // Open the card and its group, so the new note shows.
+                            self.expanded.insert(card);
+                            self.notes_open.insert(folder.clone(), true);
                             ui.close();
                         }
                     });
