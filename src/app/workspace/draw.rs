@@ -592,12 +592,15 @@ impl App {
         let (id, focused) = (pane.id, pane.focused);
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let back = app.cfg.sidebar();
+            let zoom = app.render_font(id) / app.cfg.font_size;
             let action = app
                 .panes
                 .note_mut(id)
-                .and_then(|n| n.paint(ui, painter, content, crate::project_notes::pane::NotePaint { pane: id, focused, theme, back }));
-            if let Some(crate::project_notes::pane::NoteAction::Back) = action {
-                app.pending.push(Action::GoBack);
+                .and_then(|n| n.paint(ui, painter, content, crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom }));
+            match action {
+                Some(crate::project_notes::pane::NoteAction::Back) => app.pending.push(Action::GoBack),
+                Some(crate::project_notes::pane::NoteAction::Menu(style)) => app.open_edit_menu(id, style),
+                None => {}
             }
         });
     }

@@ -80,6 +80,8 @@ pub enum Place {
     Host(Host),
 }
 
+pub use nex_host::notes::Identity;
+
 /// A folder whose notes nex shows: where it is, and its path there. What the library keys
 /// folders by, what a note pane edits in, and what the Agents pane's notes rows name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -216,11 +218,25 @@ pub fn save_over(folder: &Folder, file: &str, base: &str, text: &str) -> io::Res
     }
 }
 
+/// Delete the note `identity` of `folder`, last seen as `file`, and say what its file was
+/// called: checked and removed under the folder's lock, on the machine it's on
+/// (`notes::delete_if`). `NotFound` when it isn't there; a host whose nex-host is too old to
+/// know the request is `InvalidInput`.
+pub fn delete(folder: &Folder, file: &str, identity: &Identity) -> io::Result<String> {
+    match &folder.place {
+        Place::Local => notes::delete_if(&folder.dir, file, identity),
+        Place::Host(host) => {
+            let request = Request::NoteDelete { dir: dir_text(folder), file: file.to_string(), identity: Some(identity.clone()) };
+            Ok(ask(host, request)?.text.unwrap_or_else(|| file.to_string()))
+        }
+    }
+}
+
 /// Where note `old` is now that its file is gone (`notes::find_moved`), with its text.
 pub fn find_moved(folder: &Folder, old: &Note) -> io::Result<Option<(Note, String)>> {
     let Some(note) = (match &folder.place {
         Place::Local => notes::find_moved(&folder.dir, old)?,
-        Place::Host(_) => list(folder)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by),
+        Place::Host(_) => notes::moved_from(old, list(folder)?),
     }) else {
         return Ok(None);
     };
@@ -447,6 +463,85 @@ mod tests {
         assert_eq!(kind("disk full"), io::ErrorKind::Other);
         assert_eq!(checked(Response { ok: false, ..Response::default() }).unwrap_err().to_string(), "failed");
         assert!(checked(Response::ok()).is_ok());
+    }
+
+    #[test]
+    fn a_local_delete_removes_the_file_and_a_missing_one_is_not_found() {
+        let dir = std::env::temp_dir().join(format!("nex-store-delete-{}", std::process::id()));
+        let folder = Folder::local(dir.clone());
+        let made = notes::create(&dir, "Plan", "words\n", &Author::You, now_ms()).unwrap();
+        assert!(list(&folder).unwrap().iter().any(|n| n.file == made.file));
+        let which = Identity::of(&made);
+        assert_eq!(delete(&folder, &made.file, &which).unwrap(), made.file);
+        assert!(list(&folder).unwrap().is_empty());
+        assert_eq!(delete(&folder, &made.file, &which).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two notes nothing recorded, with equal file times: a host's listing must not take one
+    /// for the other renamed. Changes `PATH` (a process of its own under nextest).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_unrecorded_note_is_never_followed_on_a_host() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("nex-store-moved-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let answer = root.join("answer");
+        std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat > /dev/null\ncat \"$FAKE_ANSWER\"\n").unwrap();
+        std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: the process's own test, before any thread of it reads the environment.
+        unsafe {
+            std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+            std::env::set_var("FAKE_ANSWER", &answer);
+        }
+        let folders = vec![NoteFolder { dir: "/home/user/project".into(), notes: vec![note("b.md")], error: None }];
+        let listing = Response { ok: true, folders: Some(folders), text: Some("# b\n".into()), ..Response::default() };
+        std::fs::write(&answer, format!("{}\n", serde_json::to_string(&listing).unwrap())).unwrap();
+        let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
+        assert!(find_moved(&folder, &note("a.md")).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A delete over a stand-in `ssh` that records the request it is sent and answers with
+    /// what the test says: a `note_delete` goes out, an ok answer is `Ok`, and the `bad request`
+    /// an older nex-host answers is `InvalidInput`. Changes `PATH` (every test of nextest
+    /// runs in a process of its own).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_delete_on_a_host_sends_note_delete_and_an_old_host_is_invalid_input() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let (log, answer) = (root.join("log"), root.join("answer"));
+        std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
+        std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: the process's own test, before any thread of it reads the environment.
+        unsafe {
+            std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+            std::env::set_var("FAKE_LOG", &log);
+            std::env::set_var("FAKE_ANSWER", &answer);
+        }
+        let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
+
+        std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
+        let which = Identity { started_at: 5, started_by: Some(Author::You) };
+        assert_eq!(delete(&folder, "plan.md", &which).unwrap(), "plan.md");
+        let sent = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            sent.contains("note_delete") && sent.contains("plan.md") && sent.contains("/home/user/project") && sent.contains("started_at"),
+            "sent: {sent}"
+        );
+
+        std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
+        assert_eq!(delete(&folder, "plan.md", &which).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+
+        std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("no such note: plan.md")).unwrap())).unwrap();
+        assert_eq!(delete(&folder, "plan.md", &which).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

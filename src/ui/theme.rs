@@ -49,6 +49,10 @@ pub struct Theme {
     pub cyan: Color32,
     /// The highlight color (`accent` in the config; [`ACCENT`] by default).
     pub accent: Color32,
+    /// A text selection's background, as the terminal draws one (`selection-background`).
+    pub selection: Color32,
+    /// Selected text's colour (`selection-foreground`); unset keeps the text's own.
+    pub selection_text: Option<Color32>,
 }
 
 impl Theme {
@@ -68,6 +72,8 @@ impl Theme {
             magenta: soften(cfg.palette[5]),
             cyan: soften(cfg.palette[6]),
             accent: cfg.accent,
+            selection: cfg.selection_background,
+            selection_text: cfg.selection_foreground,
         }
     }
 

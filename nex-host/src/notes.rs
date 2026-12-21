@@ -488,7 +488,106 @@ pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
     if old.started_by.is_none() {
         return Ok(None);
     }
-    Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by))
+    Ok(moved_from(old, list(dir)?))
+}
+
+/// The one of `listed` that note `old` became under another name, as [`find_moved`] matches
+/// it: for a listing of a folder on another machine too. `None` for a note nothing had
+/// recorded.
+pub fn moved_from(old: &Note, listed: Vec<Note>) -> Option<Note> {
+    old.started_by.as_ref()?;
+    listed.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by)
+}
+
+/// Delete note `file` of `dir`: its file and its index entry, under the folder's lock. A
+/// missing file is `NotFound` (its index entry, if any, is dropped all the same).
+pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
+    check_name(file)?;
+    let folder = notes_dir(dir);
+    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
+    if !folder.is_dir() {
+        return Err(missing());
+    }
+    let _lock = lock(dir)?;
+    remove_locked(dir, file)
+}
+
+/// [`delete`], with the folder's lock held.
+fn remove_locked(dir: &Path, file: &str) -> io::Result<()> {
+    let gone = match std::fs::remove_file(notes_dir(dir).join(file)) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        // Still there: its entry (author, dates) stays too.
+        Err(e) => return Err(e),
+    };
+    let mut index = load_index(dir);
+    // The file is gone either way; an index that can't be written only keeps a stale entry,
+    // which `list` ignores, so it never fails a delete that happened.
+    if index.notes.remove(file).is_some() {
+        let _ = store_index(dir, &mut index);
+    }
+    if gone { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))) }
+}
+
+/// Which note a note is, whatever its file is called now: when it was started, and by whom.
+/// A file name alone doesn't say: a retitle renames a note, and the next one made or
+/// retitled can take the old name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub started_at: u64,
+    /// `None` for a note nothing had recorded: then `started_at` is its file's time, which
+    /// another such note can share, and which changes when the file is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<Author>,
+}
+
+impl Identity {
+    pub fn of(note: &Note) -> Identity {
+        Identity { started_at: note.started_at, started_by: note.started_by.clone() }
+    }
+
+    pub fn is(&self, note: &Note) -> bool {
+        note.started_at == self.started_at && note.started_by == self.started_by
+    }
+}
+
+/// Delete the note `identity` of `dir`, last seen as `file`, and say what its file was
+/// called: the check and the delete happen under the folder's lock, so a note that takes
+/// the name meanwhile is never the one deleted. When `file` is another note by now, the one
+/// asked for is deleted where it is (never one nothing recorded, see [`moved_from`]).
+/// `NotFound` when it isn't there; `Other`, saying so, when `file` is there and nothing
+/// recorded can tell whether it is the same note.
+pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<String> {
+    check_name(file)?;
+    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
+    if !notes_dir(dir).is_dir() {
+        return Err(missing());
+    }
+    let _lock = lock(dir)?;
+    let listed = list(dir)?;
+    let named = listed.iter().find(|n| n.file == file);
+    let name = if named.is_some_and(|n| identity.is(n)) {
+        file.to_string()
+    } else {
+        let unrecorded = named.is_some() && identity.started_by.is_none();
+        let old = Note {
+            file: file.to_string(),
+            title: String::new(),
+            started_by: identity.started_by.clone(),
+            started_at: identity.started_at,
+            edited_by: None,
+            edited_at: 0,
+            checked: 0,
+            boxes: 0,
+        };
+        match moved_from(&old, listed) {
+            Some(note) => note.file,
+            None if unrecorded => return Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
+            None => return Err(missing()),
+        }
+    };
+    remove_locked(dir, &name)?;
+    Ok(name)
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
@@ -716,6 +815,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn deleting_a_note_removes_its_file_and_entry() {
+        let dir = tmp("notes-delete");
+        let gone = create(&dir, "Gone", "", &agent(), now_ms()).unwrap();
+        let kept = create(&dir, "Kept", "", &agent(), now_ms()).unwrap();
+        delete(&dir, &gone.file).unwrap();
+        assert!(!notes_dir(&dir).join(&gone.file).exists());
+        assert!(!load_index(&dir).notes.contains_key(&gone.file));
+        let listed = list(&dir).unwrap();
+        assert_eq!(listed.iter().map(|n| n.file.as_str()).collect::<Vec<_>>(), [kept.file.as_str()]);
+        assert!(load_index(&dir).notes.contains_key(&kept.file));
+        assert_eq!(delete(&dir, &gone.file).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_missing_file_drops_its_stale_entry() {
+        let dir = tmp("notes-delete-stale");
+        let note = create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        std::fs::remove_file(notes_dir(&dir).join(&note.file)).unwrap();
+        assert!(load_index(&dir).notes.contains_key(&note.file));
+        assert_eq!(delete(&dir, &note.file).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!load_index(&dir).notes.contains_key(&note.file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_removal_keeps_the_index_entry() {
+        let dir = tmp("notes-delete-fails");
+        let note = create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        // Something `remove_file` can't remove, and isn't `NotFound`: a folder of that name.
+        let path = notes_dir(&dir).join(&note.file);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let err = delete(&dir, &note.file).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::NotFound);
+        assert!(load_index(&dir).notes.contains_key(&note.file), "the entry stays while the note might");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_name_with_a_folder_is_refused() {
+        let dir = tmp("notes-delete-bad");
+        create(&dir, "Plan", "", &agent(), now_ms()).unwrap();
+        assert_eq!(delete(&dir, "../x.md").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(md_count(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn leftovers(dir: &Path) -> Vec<String> {
         std::fs::read_dir(notes_dir(dir)).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect()
     }
@@ -883,6 +1031,50 @@ mod tests {
         assert_eq!(old.started_by, None);
         std::fs::remove_file(folder.join("a.md")).unwrap();
         assert!(find_moved(&dir, &old).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The delete waits for the folder's lock before it looks: a writer holding it renames
+    /// the note and gives its name to another, and the one asked for is deleted, not that.
+    /// Unix only: the lock is a no-op elsewhere.
+    #[test]
+    #[cfg(unix)]
+    fn a_delete_checks_the_note_under_the_lock() {
+        let dir = tmp("notes-delete-if-locked");
+        let made = create(&dir, "Plan", "old\n", &Author::You, 1_000).unwrap();
+        let which = Identity::of(&made);
+        let held = lock(&dir).unwrap();
+        let at = (dir.clone(), made.file.clone());
+        let delete = std::thread::spawn(move || delete_if(&at.0, &at.1, &which));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let folder = notes_dir(&dir);
+        std::fs::rename(folder.join(&made.file), folder.join("better.md")).unwrap();
+        std::fs::write(folder.join(&made.file), "# Plan\nnew\n").unwrap();
+        let mut index = load_index(&dir);
+        let entry = index.notes.remove(&made.file).unwrap();
+        index.notes.insert("better.md".into(), entry);
+        store_index(&dir, &mut index).unwrap();
+        drop(held);
+        assert_eq!(delete.join().unwrap().unwrap(), "better.md");
+        assert!(std::fs::read_to_string(folder.join(&made.file)).unwrap().contains("new"));
+        assert!(!folder.join("better.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_delete_of_an_unrecorded_note_that_changed_says_so_and_keeps_it() {
+        let dir = tmp("notes-delete-if-changed");
+        let folder = notes_dir(&dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("hand.md"), "# Hand\n").unwrap();
+        let listed = list(&dir).unwrap();
+        let which = Identity { started_at: listed[0].started_at - 5_000, started_by: None };
+        let e = delete_if(&dir, "hand.md", &which).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+        assert!(e.to_string().contains("changed since you asked"), "{e}");
+        assert!(folder.join("hand.md").exists());
+        assert_eq!(delete_if(&dir, "hand.md", &Identity::of(&listed[0])).unwrap(), "hand.md");
+        assert_eq!(delete_if(&dir, "hand.md", &which).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

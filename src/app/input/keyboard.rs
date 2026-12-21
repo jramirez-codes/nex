@@ -59,6 +59,7 @@ impl App {
                 }
                 Event::Ime(egui::ImeEvent::Commit(text)) => {
                     let Some(text) = self.armed_ctrl_text(text) else { continue };
+                    self.close_note_menu_on_typing();
                     if let Some(n) = self.focused_note() {
                         n.insert_text(&text);
                     } else if let Some(t) = self.focused_terminal() {
@@ -77,6 +78,7 @@ impl App {
         for typed in platform::typed_text() {
             match typed {
                 platform::Typed::Paste(text) => {
+                    self.close_note_menu_on_typing();
                     if let Some(n) = self.focused_note() {
                         n.paste(&text);
                     } else if let Some(t) = self.focused_terminal() {
@@ -244,6 +246,13 @@ impl App {
         self.focused_pane().and_then(|id| self.panes.explorer_mut(id))
     }
 
+    /// Typing into a note closes the edit menu, as typing into a terminal does.
+    fn close_note_menu_on_typing(&mut self) {
+        if self.focused_note().is_some() {
+            self.close_edit_menu(false);
+        }
+    }
+
     /// The focused pane's note editor, if it's a note pane.
     fn focused_note(&mut self) -> Option<&mut crate::project_notes::pane::NotePane> {
         self.focused_pane().and_then(|id| self.panes.note_mut(id))
@@ -264,6 +273,7 @@ impl App {
         // A note's editor takes its own editing keys before the app's shortcuts (Ctrl+Shift+
         // Left selects a word, Shift+End a line); the Text event that may follow is dropped.
         if editor_key(key, modifiers) && self.focused_note().is_some_and(|n| n.key(key, modifiers)) {
+            self.close_edit_menu(false);
             return true;
         }
         if let Some(action) = keymap::lookup(&self.bindings, key, modifiers) {
@@ -278,8 +288,10 @@ impl App {
     /// note or file explorer pane, the search field while it's open, else the shell.
     pub(in crate::app) fn key_to_pane(&mut self, key: Key, modifiers: Modifiers) {
         let pane = self.focused_pane().and_then(|id| self.panes.get_mut(id));
-        // Files, Changes and Agents panes take the key themselves.
+        // Files, Changes, Agents and note panes take the key themselves (an on-screen
+        // keyboard's Enter and Backspace come this way).
         if pane.is_some_and(|p| p.key(key, modifiers)) {
+            self.close_note_menu_on_typing();
             return;
         }
         if self.input.search.is_some() {
@@ -331,6 +343,7 @@ impl App {
         if mods.ctrl || mods.mac_cmd {
             return;
         }
+        self.close_note_menu_on_typing();
         if let Some(n) = self.focused_note() {
             n.insert_text(text);
             return;
@@ -357,6 +370,9 @@ impl App {
     /// in its location or rename field); in a terminal `keymap::clipboard_key` decides between
     /// the clipboard and a control character.
     fn on_clipboard(&mut self, ctx: &egui::Context, event: Event, mods: Modifiers) {
+        if event != Event::Copy {
+            self.close_note_menu_on_typing();
+        }
         if let Some(n) = self.focused_note() {
             let copied = match event {
                 Event::Paste(text) => {

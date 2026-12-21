@@ -152,6 +152,7 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         Request::NoteRead { dir, file } => note_read(&dir, &file),
         Request::NoteMake { dir, title, text, key } => note_make(&dir, title.as_deref(), &text, key.as_deref()),
         Request::NoteSave { dir, file, base, text } => note_save(&dir, &file, &base, &text),
+        Request::NoteDelete { dir, file, identity } => note_delete(&dir, &file, identity.as_ref()),
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
         Request::Attach { .. } => Response::error(format!("{}: attach is a stream", proto::BAD_REQUEST)),
@@ -193,6 +194,20 @@ fn note_make(dir: &str, title: Option<&str>, text: &str, key: Option<&str>) -> R
             let disk = notes::read(&dir, &note.file).unwrap_or_else(|_| text.to_string());
             Response { ok: true, text: Some(disk), note: Some(note), ..Response::default() }
         }
+        Err(e) => note_failure(&e),
+    }
+}
+
+/// Remove note `file` of folder `dir`; with `identity`, only that note, answering with the
+/// file it was in.
+fn note_delete(dir: &str, file: &str, identity: Option<&notes::Identity>) -> Response {
+    let dir = expand_home(dir);
+    let deleted = match identity {
+        None => notes::delete(&dir, file).map(|()| file.to_string()),
+        Some(identity) => notes::delete_if(&dir, file, identity),
+    };
+    match deleted {
+        Ok(name) => Response { text: Some(name), ..Response::ok() },
         Err(e) => note_failure(&e),
     }
 }
@@ -588,6 +603,29 @@ mod tests {
         assert_eq!(stale.note.unwrap().file, "roadmap.md");
         let still = answer(&state, read(&dir, "roadmap.md"));
         assert_eq!(still.text.as_deref(), Some("# Roadmap\n\n- [x] one\n"), "the stale save wrote nothing");
+    }
+
+    #[test]
+    fn a_note_is_deleted() {
+        let state = state();
+        let folder = Scratch::new("delete");
+        let dir = folder.dir();
+        let made = answer(&state, make(&dir, Some("Plan"), ""));
+        assert!(made.ok, "{made:?}");
+        let delete = || Request::NoteDelete { dir: dir.clone(), file: "plan.md".into(), identity: None };
+        let note = made.note.expect("made");
+        let other = notes::Identity { started_at: note.started_at + 1, started_by: note.started_by.clone() };
+        let refused = answer(&state, Request::NoteDelete { dir: dir.clone(), file: "plan.md".into(), identity: Some(other) });
+        assert!(refused.error.as_deref().is_some_and(|e| e.starts_with(nex_host::proto::NO_SUCH_NOTE)), "{refused:?}");
+
+        let deleted = answer(&state, delete());
+        assert!(deleted.ok, "{deleted:?}");
+        let listed = answer(&state, Request::NoteList { dirs: vec![dir.clone()] }).folders.unwrap();
+        assert!(listed[0].notes.is_empty());
+
+        let again = answer(&state, delete());
+        assert!(!again.ok);
+        assert!(again.error.as_deref().is_some_and(|e| e.starts_with(nex_host::proto::NO_SUCH_NOTE)), "{again:?}");
     }
 
     #[test]

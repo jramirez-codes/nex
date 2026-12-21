@@ -18,7 +18,7 @@ pub mod git;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
-mod view;
+pub(crate) mod view;
 
 pub use view::PaintArgs;
 

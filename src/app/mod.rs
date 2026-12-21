@@ -877,6 +877,9 @@ impl App {
                 PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
                 PaneRequest::Agents(agents::Request::OpenNote { folder, file }) => self.open_note(ctx, pane, folder, file),
                 PaneRequest::Agents(agents::Request::NewNote { folder }) => self.new_note(ctx, pane, folder),
+                PaneRequest::Agents(agents::Request::DeleteNote { folder, file, title, identity }) => {
+                    self.confirm_delete_note(folder, file, title, identity)
+                }
             }
         }
     }

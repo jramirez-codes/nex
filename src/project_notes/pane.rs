@@ -1,6 +1,7 @@
-//! The note pane: one note of one folder, a byline at the top of the page (who last edited
-//! it and when, who started it), and the live-preview editor below it, saving to the file as
-//! you type.
+//! The note pane: one note of one folder in the live-preview editor, from the top of the page
+//! (no header: the note's own first heading is its title), saving to the file as you type.
+//! A notice row takes the top of the page only while there is something to say (a conflict, a
+//! failed save) and, on a phone, for the back chevron.
 //!
 //! The file work all runs in background jobs: reading the note when the pane opens, making
 //! a new one, saving 600 ms after the last change, and looking again every 2 s for a change
@@ -12,11 +13,11 @@
 //! The note's folder is a [`Folder`]: on this machine, or on an ssh host, where every read and
 //! write goes through that host's nex-host (`store`). Nothing for a remote note runs on the
 //! frame, not even its last write when the pane is closed (that goes to a thread of its own). A
-//! lost connection keeps the text and the byline says so; saves are tried again every few
+//! lost connection keeps the text and the notice row says so; saves are tried again every few
 //! seconds. A first read that fails for any reason but the file being gone (the host can't be
 //! reached) leaves the pane waiting, showing why, and is tried again; what is typed meanwhile is
 //! played in once the text is (a note on this machine that can't be read opens empty, with the
-//! reason in the byline, and is not retried). A new link to the host tries what waits again at
+//! reason in the notice row, and is not retried). A new link to the host tries what waits again at
 //! once.
 //!
 //! A close that can't be written anywhere (the host is offline, the disk is full) keeps the text
@@ -34,24 +35,23 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Ui, Vec2};
 use nex_host::notes::{self, Saved, UNTITLED};
 use nex_host::util::now_ms;
 
 use crate::jobs::Job;
 use crate::pane::PaneId;
+use crate::project_notes::Note;
 use crate::project_notes::editor::{Editor, EditorArgs};
-use crate::project_notes::store::{self, Folder};
-use crate::project_notes::{Author, Note};
+use crate::project_notes::store::{self, Folder, Identity};
 use crate::ui::icons;
-use crate::ui::paint::bold;
 use crate::ui::theme::Theme;
 
 /// How long after the last change the note is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// The wait before a failed save is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
-/// How long the byline says a note's file was gone.
+/// How long the notice row says a note's file was gone.
 const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// The longest a closing pane waits for a save that's running.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -65,21 +65,18 @@ const COLUMN_MAX: f32 = 680.0;
 const COLUMN_MARGIN: f32 = 56.0;
 /// The least free space at a side of the page.
 const COLUMN_MIN_SIDE: f32 = 18.0;
-/// The byline's distance from the top of the page, and its height.
-const BYLINE_TOP: f32 = 18.0;
-const BYLINE_HEIGHT: f32 = 22.0;
-/// The space between the byline and the editor.
-const BYLINE_GAP: f32 = 12.0;
-/// The editor's icon (its tile) and the space after it and between the byline's words.
-const ICON: f32 = 18.0;
-const WORD_GAP: f32 = 8.0;
+/// The notice row's distance from the top of the page, and its height (when it shows).
+const NOTICE_TOP: f32 = 10.0;
+const NOTICE_HEIGHT: f32 = 22.0;
+/// The space between the notice row and the editor.
+const NOTICE_GAP: f32 = 6.0;
 /// The back button's width on a phone.
 const BACK_WIDTH: f32 = 44.0;
 
 /// What closes that couldn't write their text said, for the app to show.
 static CLOSE_REPORTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The threads that finish closing panes (`nex-note-close`), for the app to wait for on quit.
-static CLOSES: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+static CLOSES: Mutex<Vec<(Folder, JoinHandle<()>)>> = Mutex::new(Vec::new());
 
 /// What closing panes said since the last call: each a line for a toast.
 pub fn take_close_reports() -> Vec<String> {
@@ -93,11 +90,11 @@ pub fn finish_closes(limit: Duration) {
     loop {
         let (done, left) = {
             let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
-            let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *closes).into_iter().partition(JoinHandle::is_finished);
+            let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *closes).into_iter().partition(|(_, h)| h.is_finished());
             *closes = rest;
             (done, closes.len())
         };
-        for handle in done {
+        for (_, handle) in done {
             let _ = handle.join();
         }
         if left == 0 || Instant::now() >= end {
@@ -107,12 +104,26 @@ pub fn finish_closes(limit: Duration) {
     }
 }
 
+/// Wait until no closed pane is still writing into `folder`, or `limit` has passed (`false`):
+/// for a delete there, which such a write would undo by making the note again. Off the UI
+/// thread.
+pub fn wait_closes(folder: &Folder, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        let writing = CLOSES.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(f, h)| f == folder && !h.is_finished());
+        if !writing || Instant::now() >= end {
+            return !writing;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Run `work` on a `nex-note-close` thread that [`finish_closes`] waits for.
-fn spawn_close(work: impl FnOnce() + Send + 'static) {
+fn spawn_close(folder: Folder, work: impl FnOnce() + Send + 'static) {
     let Ok(handle) = std::thread::Builder::new().name("nex-note-close".into()).spawn(work) else { return };
     let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
-    closes.retain(|h| !h.is_finished());
-    closes.push(handle);
+    closes.retain(|(_, h)| !h.is_finished());
+    closes.push((folder, handle));
 }
 
 /// What a note pane's paint needs besides where.
@@ -120,8 +131,10 @@ pub struct NotePaint<'a> {
     pub pane: PaneId,
     pub focused: bool,
     pub theme: &'a Theme,
-    /// A back chevron leads the byline (the phone layout, where the note has a tab of its own).
+    /// A back chevron at the top left (the phone layout, where the note has a tab of its own).
     pub back: bool,
+    /// How big the text is drawn: 1.0 is the normal size (the pane's own zoom).
+    pub zoom: f32,
 }
 
 /// What painting a note pane asked for.
@@ -129,6 +142,8 @@ pub struct NotePaint<'a> {
 pub enum NoteAction {
     /// The back chevron was tapped.
     Back,
+    /// Selecting ended: show the edit menu over the selection, in this style.
+    Menu(crate::ui::edit_menu::MenuStyle),
 }
 
 /// What a save job did.
@@ -357,6 +372,56 @@ impl NotePane {
         self.due_at.is_some() || self.save.running() || self.conflict.is_some()
     }
 
+    /// The note was deleted: forget everything unsaved and anything still to write, so
+    /// dropping the pane (which writes what's unsaved) writes nothing, not even a copy.
+    pub fn discard(&mut self) {
+        self.early.clear();
+        self.due_at = None;
+        self.conflict = None;
+        self.saving_text.clear();
+        self.saved_text.clear();
+        self.file.clear();
+        self.creating = false;
+        // An unloaded pane's close writes only what was typed early, which is cleared.
+        self.loaded = false;
+    }
+
+    /// Whether this pane's note is note `identity`, asked for as `file`: by its metadata,
+    /// under any name, or by the name while no metadata is in. A note nothing recorded has
+    /// only its file time, which a write changes: any pane on that file with such a note is
+    /// taken for it, so none is left to write a deleted note back.
+    pub fn is_note(&self, identity: &Identity, file: &str) -> bool {
+        let named = self.file == file || self.former.iter().any(|f| f == file);
+        match &self.note {
+            Some(note) if identity.started_by.is_none() => note.started_by.is_none() && named,
+            Some(note) => identity.is(note),
+            None => self.file == file,
+        }
+    }
+
+    /// The note is about to be deleted: keep what isn't in its file yet in a copy on this
+    /// machine, in case the delete fails. `None` when there is nothing to keep.
+    pub fn keep_unsaved(&self) -> io::Result<Option<PathBuf>> {
+        let text = if !self.loaded {
+            self.early_text()
+        } else {
+            let text = self.editor.text();
+            (self.conflict.is_some() || text != as_edited(&self.saved_text)).then_some(text)
+        };
+        let Some(text) = text else { return Ok(None) };
+        let dir = copies_dir().ok_or_else(|| io::Error::other("no folder for copies"))?;
+        write_copy(&dir, &text).map(Some)
+    }
+
+    /// The note is being deleted: [`discard`](Self::discard) the pane and hand over its
+    /// running save, which the delete has to wait for. The save's result never reaches the
+    /// pane, and no other save starts.
+    pub fn doom(&mut self) -> Doomed {
+        let save = std::mem::take(&mut self.save);
+        self.discard();
+        Doomed { save }
+    }
+
     /// Take the jobs that finished and start the save once the last change is 600 ms old. A
     /// finished save (or a new note's file, once made) returns `(old file, note)` for the
     /// library, the file's name now being the note's.
@@ -459,25 +524,31 @@ impl NotePane {
         }
     }
 
-    /// What a pane that never loaded still has to write: the text typed into it (or pasted),
-    /// as a note of its own. `None` when nothing was typed (keys alone don't count).
-    fn early_close(&mut self) -> Option<Close> {
-        let early = std::mem::take(&mut self.early);
-        if !early.iter().any(|e| matches!(e, Early::Text(_) | Early::Paste(_))) {
+    /// The text typed (or pasted) before the note's own was in. `None` when nothing was
+    /// (keys alone don't count).
+    fn early_text(&self) -> Option<String> {
+        if !self.early.iter().any(|e| matches!(e, Early::Text(_) | Early::Paste(_))) {
             return None;
         }
         let mut editor = Editor::new("");
-        for e in early {
+        for e in &self.early {
             match e {
                 Early::Key(key, modifiers) => {
-                    editor.key(key, modifiers);
+                    editor.key(*key, *modifiers);
                 }
-                Early::Text(text) => editor.insert_text(&text),
-                Early::Paste(text) => editor.paste(&text),
+                Early::Text(text) => editor.insert_text(text),
+                Early::Paste(text) => editor.paste(text),
             }
         }
-        let text = editor.text();
-        (!text.is_empty()).then(|| Close {
+        Some(editor.text()).filter(|t| !t.is_empty())
+    }
+
+    /// What a pane that never loaded still has to write: [`early_text`](Self::early_text),
+    /// as a note of its own.
+    fn early_close(&mut self) -> Option<Close> {
+        let text = self.early_text();
+        self.early.clear();
+        text.map(|text| Close {
             dir: self.folder.clone(),
             file: String::new(),
             saved_text: String::new(),
@@ -708,23 +779,62 @@ impl NotePane {
         text
     }
 
-    /// Draw the byline and the editor in `rect`; `Some` when the back chevron was tapped. The
-    /// pane's card is already drawn, and nothing goes under the editor.
+    /// The selected text, if any (for the edit menu's Copy).
+    pub fn selection_text(&self) -> Option<String> {
+        self.editor.copy()
+    }
+
+    /// Cut the selection out: the text taken, if anything was selected.
+    pub fn cut_selection(&mut self) -> Option<String> {
+        self.cut()
+    }
+
+    /// Whether something is selected.
+    pub fn has_selection(&self) -> bool {
+        self.editor.has_selection()
+    }
+
+    /// Select the caret's line.
+    pub fn select_line(&mut self) {
+        self.editor.select_line();
+    }
+
+    /// Select the whole note.
+    pub fn select_all(&mut self) {
+        self.editor.select_all();
+    }
+
+    /// Select nothing.
+    pub fn clear_selection(&mut self) {
+        self.editor.clear_selection();
+    }
+
+    /// Where the selection is on screen, as last painted.
+    pub fn selection_rect(&self) -> Option<Rect> {
+        self.editor.selection_rect()
+    }
+
+    /// Draw the editor in `rect`, from the top, with the notice row above it only while there
+    /// is something to say or a back chevron (see [`notice`](Self::notice)); `Some` when the
+    /// back chevron was tapped or the edit menu is asked for. The pane's card is already drawn,
+    /// and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
         if !self.loaded && self.error.is_none() {
             return None;
         }
-        let NotePaint { pane, focused, theme, back } = args;
+        let NotePaint { pane, focused, theme, back, zoom } = args;
         let (left, right) = column(rect);
-        let row = Rect::from_min_max(Pos2::new(left, rect.top() + BYLINE_TOP), Pos2::new(right, rect.top() + BYLINE_TOP + BYLINE_HEIGHT));
+        let row = Rect::from_min_max(Pos2::new(left, rect.top() + NOTICE_TOP), Pos2::new(right, rect.top() + NOTICE_TOP + NOTICE_HEIGHT));
         if !self.loaded {
-            // The first read failed: only the byline row, saying why.
-            return self.paint_byline(ui, painter, row, theme, back, pane).0;
+            // The first read failed: only the notice row, saying why.
+            return self.paint_notice(ui, painter, row, theme, back, pane).0;
         }
-        let (action, choice) = self.paint_byline(ui, painter, row, theme, back, pane);
-        let body = Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + BYLINE_GAP), rect.max);
+        // No header: the editor starts at the top, unless there's a notice or a back chevron.
+        let body =
+            if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
+        let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::glide::animations(ui.ctx());
-        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate });
+        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
         if out.blinks {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -747,12 +857,27 @@ impl NotePane {
                 Choice::Mine => self.keep_mine(ui.ctx()),
             }
         }
-        action
+        action.or(out.menu.map(NoteAction::Menu))
     }
 
-    /// The byline row: who edited last and when, and on the right who started the note (or
-    /// what needs saying instead). Returns a tapped back chevron and a tapped conflict choice.
-    fn paint_byline(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> (Option<NoteAction>, Option<Choice>) {
+    /// What the notice row has to say now, if anything: a conflict (with its two choices), a
+    /// failed save or first read, or that the note's file was gone and was made again.
+    fn notice(&self) -> Option<Notice> {
+        if self.conflict.is_some() {
+            Some(Notice::Conflict)
+        } else if let Some(error) = &self.error {
+            Some(Notice::Error(if self.loaded { format!("Couldn't save: {error}") } else { error.clone() }))
+        } else if self.recreated_at.is_some_and(|at| at.elapsed() < NOTICE_FOR) {
+            Some(Notice::Recreated)
+        } else {
+            None
+        }
+    }
+
+    /// The notice row: the back chevron on a phone, then what [`notice`](Self::notice) says (a
+    /// conflict with its two choices against the right edge, a failed save, a note made again).
+    /// Returns a tapped back chevron and a tapped conflict choice.
+    fn paint_notice(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> (Option<NoteAction>, Option<Choice>) {
         let mut action = None;
         let mut choice = None;
         let mut x = row.left();
@@ -766,59 +891,33 @@ impl NotePane {
             }
             x += BACK_WIDTH;
         }
-        let Some(note) = &self.note else {
-            if !self.loaded
-                && let Some(error) = &self.error
-            {
-                painter.text(Pos2::new(x, row.center().y), Align2::LEFT_CENTER, error, FontId::proportional(12.5), theme.red);
-            }
-            return (action, choice);
-        };
-        let words = byline_words(note, now_ms());
-        let icon = Rect::from_min_size(Pos2::new(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
-        match note.edited_by.as_ref().and_then(agent_process) {
-            Some(process) => icons::app_tile(painter, icon, &process, None, None),
-            None => person_tile(painter, icon, theme.text_dim),
-        }
-        x += ICON + WORD_GAP;
-        let at = |x: f32| Pos2::new(x, row.center().y);
-        let name = painter.text(at(x), Align2::LEFT_CENTER, &words.name, bold(13.0), theme.text_bright);
-        x = name.right() + WORD_GAP;
-        let edited = painter.text(at(x), Align2::LEFT_CENTER, &words.edited, FontId::proportional(12.5), theme.text_dim);
         let font = FontId::proportional(12.5);
-        let right = Pos2::new(row.right(), row.center().y);
+        let at = Pos2::new(x, row.center().y);
         let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.text_dim).size().x;
-        let room = |w: f32| edited.right() + 16.0 + w <= row.right();
-        if self.conflict.is_some() {
-            // `Changed outside nex ·  Use theirs  Keep mine`, the two choices to tap.
-            let (label, theirs, mine) = ("Changed outside nex \u{b7}", "Use theirs", "Keep mine");
-            let gap = 10.0;
-            let mut end = row.right();
-            for (word, pick) in [(mine, Choice::Mine), (theirs, Choice::Theirs)] {
-                let w = width(word);
-                let r = Rect::from_min_max(Pos2::new(end - w, row.top()), Pos2::new(end, row.bottom()));
-                let resp = ui.interact(r, Id::new(("note-conflict", pane, word)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                painter.text(Pos2::new(end, row.center().y), Align2::RIGHT_CENTER, word, font.clone(), theme.accent);
-                if resp.clicked() {
-                    choice = Some(pick);
+        match self.notice() {
+            None => {}
+            Some(Notice::Conflict) => {
+                // `Changed outside nex ·  Use theirs  Keep mine`: the two choices at the right
+                // edge, always whole; the label before them only where it fits.
+                let (label, words) = ("Changed outside nex \u{b7}", [("Use theirs", Choice::Theirs), ("Keep mine", Choice::Mine)]);
+                let slots = conflict_slots(x, row.right(), width(label), [width(words[0].0), width(words[1].0)]);
+                if let Some(left) = slots.label {
+                    painter.text(Pos2::new(left, row.center().y), Align2::LEFT_CENTER, label, font.clone(), theme.yellow);
                 }
-                end -= w + gap;
+                for ((word, pick), (left, right)) in words.into_iter().zip(slots.choices) {
+                    painter.text(Pos2::new(left, row.center().y), Align2::LEFT_CENTER, word, font.clone(), theme.accent);
+                    let r = Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(right, row.bottom()));
+                    let resp = ui.interact(r, Id::new(("note-conflict", pane, word)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        choice = Some(pick);
+                    }
+                }
             }
-            painter.text(Pos2::new(end + gap / 2.0, row.center().y), Align2::RIGHT_CENTER, label, font.clone(), theme.yellow);
-        } else if let Some(error) = &self.error {
-            let text = format!("Couldn't save: {error}");
-            if room(width(&text)) {
-                painter.text(right, Align2::RIGHT_CENTER, text, font, theme.red);
+            Some(Notice::Error(text)) => {
+                painter.text(at, Align2::LEFT_CENTER, text, font, theme.red);
             }
-        } else if self.recreated_at.is_some_and(|at| at.elapsed() < NOTICE_FOR) {
-            let text = "The note's file was gone: saved as a new note";
-            if room(width(text)) {
-                painter.text(right, Align2::RIGHT_CENTER, text, font, theme.text_dim);
-            }
-        } else if let Some(started) = &words.started {
-            let color = theme.text_dim.gamma_multiply(0.75);
-            if room(width(started)) {
-                painter.text(right, Align2::RIGHT_CENTER, started, font, color);
+            Some(Notice::Recreated) => {
+                painter.text(at, Align2::LEFT_CENTER, "The note's file was gone: saved as a new note", font, theme.text_dim);
             }
         }
         (action, choice)
@@ -830,6 +929,16 @@ impl NotePane {
 enum Choice {
     Theirs,
     Mine,
+}
+
+/// What the notice row says (see [`NotePane::notice`]).
+enum Notice {
+    /// Changed outside nex while ours is unsaved: `Use theirs` / `Keep mine`.
+    Conflict,
+    /// A failed save (`Couldn't save: …`), or why the first read failed.
+    Error(String),
+    /// The note's file was gone, so the save made it again.
+    Recreated,
 }
 
 impl Drop for NotePane {
@@ -848,7 +957,7 @@ impl Drop for NotePane {
         if !self.loaded {
             if let Some(mut close) = self.early_close() {
                 close.copy_first(copies_dir().as_deref());
-                spawn_close(move || close.write(None));
+                spawn_close(self.folder.clone(), move || close.write(None));
             }
             return;
         }
@@ -877,11 +986,33 @@ impl Drop for NotePane {
         // The save is slow (a locked folder, a slow disk): the last write waits for it on a
         // thread of its own rather than racing it with the file and base it began with.
         let mut save = std::mem::take(&mut self.save);
-        spawn_close(move || {
+        spawn_close(self.folder.clone(), move || {
             // (Nothing to wait for when no save runs.)
             let done = save.wait(CLOSE_WAIT_MORE);
             close.write(done);
         });
+    }
+}
+
+/// The save a pane of a note being deleted had running (see [`NotePane::doom`]).
+pub struct Doomed {
+    save: Job<io::Result<Done>>,
+}
+
+impl Doomed {
+    /// Wait for that save, off the UI thread, as long as a closed pane's last write does:
+    /// the note as it left it, under its name now (`None`: no save ran, or it wrote nothing).
+    /// The outer error: it is still running, so nothing may be deleted yet (it could make
+    /// the note again). The inner one: it failed.
+    pub fn settle(&mut self) -> io::Result<io::Result<Option<Note>>> {
+        if !self.save.running() {
+            return Ok(Ok(None));
+        }
+        let done = self.save.wait(CLOSE_WAIT_MORE).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the note is still being saved"))?;
+        Ok(done.map(|done| match done {
+            Done::Written(note, _) | Done::Recreated(note, _) | Done::Moved { note, .. } => Some(note),
+            Done::Changed { .. } => None,
+        }))
     }
 }
 
@@ -1104,86 +1235,26 @@ fn column(rect: Rect) -> (f32, f32) {
     (left, (left + width).min(rect.right() - COLUMN_MIN_SIDE.min(rect.width() / 2.0)))
 }
 
-/// The process name whose tile stands for an agent: its CLI, else its name.
-fn agent_process(author: &Author) -> Option<String> {
-    match author {
-        Author::You => None,
-        Author::Agent { name, cli } => Some(cli.clone().unwrap_or_else(|| name.clone())),
-    }
+/// Where a conflict's words go in a notice row from `left` to `right` (see [`conflict_slots`]).
+#[derive(Debug, PartialEq)]
+struct ConflictSlots {
+    /// The label's left edge; `None` when there's no room for it.
+    label: Option<f32>,
+    /// `Use theirs` and `Keep mine`: each one's left and right edge.
+    choices: [(f32, f32); 2],
 }
 
-/// A person: a head and shoulders on a grey tile, for you or nobody.
-fn person_tile(painter: &Painter, r: Rect, color: Color32) {
-    painter.rect_filled(r, 5, Color32::from_rgb(0x3a, 0x3a, 0x40));
-    painter.circle_filled(r.center() + Vec2::new(0.0, -r.height() * 0.14), r.width() * 0.17, color);
-    let shoulders = Rect::from_center_size(r.center() + Vec2::new(0.0, r.height() * 0.27), Vec2::new(r.width() * 0.56, r.height() * 0.3));
-    painter.rect_filled(shoulders, egui::CornerRadius { nw: 5, ne: 5, sw: 1, se: 1 }, color);
-    painter.rect_stroke(r, 5, Stroke::new(1.0_f32, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
-}
+/// The space between a conflict's words.
+const CONFLICT_GAP: f32 = 10.0;
 
-/// The words of a note's byline.
-#[derive(Debug, PartialEq, Eq)]
-struct Byline {
-    /// Who edited last: `You`, an agent's name, `Someone` when nothing recorded it.
-    name: String,
-    /// `edited 4 min ago`.
-    edited: String,
-    /// `Started by you · Dec 18`; `None` when nothing says when or by whom.
-    started: Option<String>,
-}
-
-fn byline_words(note: &Note, now: u64) -> Byline {
-    let name = note.edited_by.as_ref().map_or("Someone", Author::label).to_string();
-    let edited = format!("edited {}", long_age(note.edited_at, now));
-    let by = note.started_by.as_ref().map(|a| match a {
-        Author::You => "you".to_string(),
-        Author::Agent { name, .. } => name.clone(),
-    });
-    let started = match (by, note.started_at) {
-        (Some(by), 0) => Some(format!("Started by {by}")),
-        (Some(by), at) => Some(format!("Started by {by} \u{b7} {}", date_label(at, now))),
-        (None, 0) => None,
-        (None, at) => Some(format!("Started {}", date_label(at, now))),
-    };
-    Byline { name, edited, started }
-}
-
-/// How long ago `at` (unix ms) was, in words: `just now`, `3 min ago`, `2 h ago`,
-/// `yesterday`, then the date.
-fn long_age(at: u64, now: u64) -> String {
-    const MIN: u64 = 60_000;
-    const HOUR: u64 = 60 * MIN;
-    const DAY: u64 = 24 * HOUR;
-    let ago = now.saturating_sub(at);
-    match ago {
-        a if a < MIN => "just now".to_string(),
-        a if a < HOUR => format!("{} min ago", a / MIN),
-        a if a < DAY => format!("{} h ago", a / HOUR),
-        a if a < 2 * DAY => "yesterday".to_string(),
-        _ => date_label(at, now),
-    }
-}
-
-/// `at` (unix ms) as a UTC date: `Dec 18`, with the year when it isn't `now`'s.
-fn date_label(at: u64, now: u64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let (year, month, day) = civil_date(at);
-    let month = MONTHS[(month as usize).saturating_sub(1).min(11)];
-    if year == civil_date(now).0 { format!("{month} {day}") } else { format!("{month} {day}, {year}") }
-}
-
-/// The UTC `(year, month, day)` of `ms` since the epoch (Howard Hinnant's days-to-civil).
-fn civil_date(ms: u64) -> (i64, u32, u32) {
-    let z = (ms / 86_400_000) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+/// Lay a conflict's words out in a row from `left` to `right`: the two choices (`widths`)
+/// against the right edge, whole whatever the width (neither may be cut off: each keeps
+/// someone's text), and the label (`label_w` wide) just before them only when it fits.
+fn conflict_slots(left: f32, right: f32, label_w: f32, widths: [f32; 2]) -> ConflictSlots {
+    let mine = (right - widths[1], right);
+    let theirs = (mine.0 - CONFLICT_GAP - widths[0], mine.0 - CONFLICT_GAP);
+    let label_left = theirs.0 - CONFLICT_GAP - label_w;
+    ConflictSlots { label: (label_left >= left).then_some(label_left), choices: [theirs, mine] }
 }
 
 #[cfg(test)]
@@ -1191,71 +1262,19 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-
-    /// 2026-12-18T10:00:00Z in unix ms.
-    const DEC_18: u64 = 1_797_588_000_000;
-    const MIN: u64 = 60_000;
-    const HOUR: u64 = 60 * MIN;
-    const DAY: u64 = 24 * HOUR;
-
-    fn note(started_by: Option<Author>, edited_by: Option<Author>, started_at: u64, edited_at: u64) -> Note {
-        Note { file: "plan.md".into(), title: "Plan".into(), started_by, started_at, edited_by, edited_at, checked: 0, boxes: 0 }
-    }
-
-    fn builder() -> Author {
-        Author::Agent { name: "builder".into(), cli: Some("claude".into()) }
-    }
+    use crate::project_notes::Author;
 
     #[test]
-    fn dates_are_utc_from_unix_ms() {
-        assert_eq!(civil_date(0), (1970, 1, 1));
-        assert_eq!(civil_date(DEC_18), (2026, 12, 18));
-        // A leap day, and the day after.
-        assert_eq!(civil_date(1_709_164_800_000), (2024, 2, 29));
-        assert_eq!(civil_date(1_709_164_800_000 + DAY), (2024, 3, 1));
-        assert_eq!(date_label(DEC_18, DEC_18), "Dec 18");
-        assert_eq!(date_label(DEC_18 - 365 * DAY, DEC_18), "Dec 18, 2025");
-    }
-
-    #[test]
-    fn ages_are_in_words() {
-        let now = DEC_18;
-        assert_eq!(long_age(now, now), "just now");
-        assert_eq!(long_age(now - 59_000, now), "just now");
-        assert_eq!(long_age(now - 3 * MIN, now), "3 min ago");
-        assert_eq!(long_age(now - 2 * HOUR - 5 * MIN, now), "2 h ago");
-        assert_eq!(long_age(now - 30 * HOUR, now), "yesterday");
-        assert_eq!(long_age(now - 5 * DAY, now), "Dec 13");
-        assert_eq!(long_age(now - 400 * DAY, now), "Nov 13, 2025");
-        // A clock a little ahead of ours.
-        assert_eq!(long_age(now + MIN, now), "just now");
-    }
-
-    #[test]
-    fn the_byline_says_who_and_when() {
-        let now = DEC_18 + 4 * MIN;
-        let by_agent = byline_words(&note(Some(Author::You), Some(builder()), DEC_18 - 3 * DAY, DEC_18), now);
-        assert_eq!(by_agent.name, "builder");
-        assert_eq!(by_agent.edited, "edited 4 min ago");
-        assert_eq!(by_agent.started.as_deref(), Some("Started by you \u{b7} Dec 15"));
-
-        let by_you = byline_words(&note(Some(builder()), Some(Author::You), DEC_18 - 2 * DAY, DEC_18), now);
-        assert_eq!(by_you.name, "You");
-        assert_eq!(by_you.started.as_deref(), Some("Started by builder \u{b7} Dec 16"));
-
-        let nobody = byline_words(&note(None, None, DEC_18 - 3 * DAY, DEC_18), now);
-        assert_eq!(nobody.name, "Someone");
-        assert_eq!(nobody.started.as_deref(), Some("Started Dec 15"));
-
-        let unrecorded = byline_words(&note(None, None, 0, DEC_18), now);
-        assert_eq!(unrecorded.started, None);
-    }
-
-    #[test]
-    fn an_agent_is_shown_by_its_cli() {
-        assert_eq!(agent_process(&builder()).as_deref(), Some("claude"));
-        assert_eq!(agent_process(&Author::Agent { name: "builder".into(), cli: None }).as_deref(), Some("builder"));
-        assert_eq!(agent_process(&Author::You), None);
+    fn a_narrow_conflict_row_keeps_both_choices_whole() {
+        // Wide: the label, then both choices against the right edge.
+        let wide = conflict_slots(0.0, 600.0, 140.0, [70.0, 65.0]);
+        assert_eq!(wide.choices, [(455.0, 525.0), (535.0, 600.0)]);
+        assert_eq!(wide.label, Some(305.0));
+        // Too narrow for the label: it goes, and both choices are still whole and inside.
+        let narrow = conflict_slots(44.0, 260.0, 140.0, [70.0, 65.0]);
+        assert_eq!(narrow.label, None);
+        assert_eq!(narrow.choices, [(115.0, 185.0), (195.0, 260.0)]);
+        assert!(narrow.choices.iter().all(|&(l, r)| l >= 44.0 && r <= 260.0 && r - l > 60.0));
     }
 
     #[test]
@@ -1663,12 +1682,12 @@ mod tests {
 
     #[test]
     fn finish_closes_waits_for_the_threads_but_not_forever() {
-        spawn_close(|| std::thread::sleep(Duration::from_millis(100)));
+        spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(100)));
         let start = Instant::now();
         finish_closes(Duration::from_secs(2));
         assert!(start.elapsed() >= Duration::from_millis(90) && start.elapsed() < Duration::from_secs(2));
         assert!(CLOSES.lock().unwrap().is_empty());
-        spawn_close(|| std::thread::sleep(Duration::from_secs(5)));
+        spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_secs(5)));
         let start = Instant::now();
         finish_closes(Duration::from_millis(100));
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -1802,6 +1821,75 @@ mod tests {
             panic!("not made")
         };
         assert_eq!(notes::read(&dir, &note.file).expect("the file"), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pane closed just before the delete is still writing: the delete waits for it. Done
+    /// first, that write would find the file gone and make the note again.
+    #[test]
+    fn a_delete_waits_for_a_closed_panes_last_write() {
+        let (ctx, dir, pane) = open_plan("delete-closing");
+        let folder = Folder::local(dir.clone());
+        let file = pane.file.clone();
+        let close = Close {
+            dir: folder.clone(),
+            file: file.clone(),
+            saved_text: pane.saved_text.clone(),
+            saving_text: String::new(),
+            text: "# Plan\ntyped before closing\n".into(),
+            conflict: false,
+            copy: None,
+            make_key: store::make_key(),
+        };
+        drop(pane);
+        spawn_close(folder.clone(), move || {
+            std::thread::sleep(Duration::from_millis(300));
+            close.write(None);
+        });
+        let which = Identity::of(&notes::list(&dir).expect("listed")[0]);
+        let mut library = crate::project_notes::library::Library::new();
+        library.delete(&ctx, folder, file, which, Vec::new(), Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(done) = library.poll_deleted().pop() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "never deleted");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(md_files(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The save is running and hasn't written when the delete comes: the delete waits for
+    /// it. Done first, the save would find the file gone and make the note again.
+    #[test]
+    fn a_delete_waits_for_the_running_save() {
+        let (ctx, dir, mut pane) = open_plan("delete-slow-save");
+        let folder = Folder::local(dir.clone());
+        let (file, base, at) = (pane.file.clone(), pane.saved_text.clone(), folder.clone());
+        pane.save.start("nex-test-save", ctx.clone(), move || {
+            std::thread::sleep(Duration::from_millis(300));
+            save_job(&at, &file, None, &base, "# Plan\nmore\n", &store::make_key())
+        });
+        let file = pane.file.clone();
+        let mut library = crate::project_notes::library::Library::new();
+        let which = Identity::of(&notes::list(&dir).expect("listed")[0]);
+        library.delete(&ctx, folder, file, which, vec![pane.doom()], Vec::new());
+        drop(pane);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(done) = library.poll_deleted().pop() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "never deleted");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(md_files(&dir), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -177,37 +177,68 @@ fn set_text_clamps_the_caret_and_is_no_change() {
 
 // ---- frames
 
-struct Rig {
+pub(super) struct Rig {
     ctx: egui::Context,
     time: f64,
-    width: f32,
+    pub(super) width: f32,
     focused: bool,
     edited: bool,
+    /// The zoom the editor is shown at.
+    pub(super) zoom: f32,
+    /// The pane is used by finger.
+    pub(super) touch: bool,
+    pub(super) theme: Theme,
+    /// Something drawn over the editor (a menu, a dialog) that takes the pointer there.
+    pub(super) cover: Option<Rect>,
+    /// The rects the last frame painted.
+    pub(super) rects: Vec<egui::Rect>,
+    /// The last frame's recoloured text: the colour, and what it is clipped to.
+    tinted: Vec<(egui::Color32, Rect)>,
+    /// Everything put on the clipboard so far.
+    pub(super) copied: Vec<String>,
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new() -> Rig {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
-        Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false }
+        Rig {
+            ctx,
+            time: 0.0,
+            width: 800.0,
+            focused: true,
+            edited: false,
+            zoom: 1.0,
+            touch: false,
+            theme: Theme::from_config(&crate::config::Config::default()),
+            cover: None,
+            rects: Vec::new(),
+            tinted: Vec::new(),
+            copied: Vec::new(),
+        }
     }
 
     /// One frame of `e`; the text it painted.
-    fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
+    pub(super) fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
         self.time += 0.05;
-        let theme = Theme::from_config(&crate::config::Config::default());
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 600.0))),
             time: Some(self.time),
             events,
             ..Default::default()
         };
-        let focused = self.focused;
+        let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
         let mut changed = false;
+        let (theme, cover) = (&self.theme, self.cover);
         let out = self.ctx.run(input, |ctx| {
+            if let Some(r) = cover {
+                egui::Area::new(Id::new("cover")).order(egui::Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
+                    ui.allocate_exact_size(r.size(), egui::Sense::click());
+                });
+            }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let args = EditorArgs { id: Id::new("editor"), theme: &theme, focused, animate: false };
+                let args = EditorArgs { id: Id::new("editor"), theme, focused, animate: false, zoom, touch };
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;
@@ -215,8 +246,23 @@ impl Rig {
         });
         self.edited |= changed;
         let mut texts = Vec::new();
+        self.rects.clear();
+        self.tinted = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => t.override_text_color.map(|c| (c, s.clip_rect)),
+                _ => None,
+            })
+            .collect();
         for s in &out.shapes {
             collect(&s.shape, &mut texts);
+            collect_rects(&s.shape, &mut self.rects);
+        }
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = c {
+                self.copied.push(text.clone());
+            }
         }
         texts
     }
@@ -233,11 +279,19 @@ impl Rig {
         self.frame(e, ev);
     }
 
-    fn click(&mut self, e: &mut Editor, at: Pos2) {
+    pub(super) fn click(&mut self, e: &mut Editor, at: Pos2) {
         let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
         for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
             self.frame(e, events);
         }
+    }
+}
+
+fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+    match shape {
+        egui::Shape::Rect(r) => out.push(r.rect),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_rects(s, out)),
+        _ => {}
     }
 }
 
@@ -371,6 +425,84 @@ fn rendered_code(rig: &mut Rig) -> Editor {
 
 fn layout_of(e: &Editor) -> &Layout {
     &e.view.as_ref().expect("laid out").1
+}
+
+/// Frames of `e` until its code colours are in and laid out.
+fn colored(rig: &mut Rig, e: &mut Editor) {
+    rig.frame(e, vec![]);
+    while e.highlights.busy() {
+        std::thread::yield_now();
+        rig.frame(e, vec![]);
+    }
+}
+
+/// The colours the text of line `line` is drawn in.
+fn drawn(e: &Editor, line: usize) -> Vec<egui::Color32> {
+    layout_of(e).lines[line].galley.as_ref().expect("drawn").job.sections.iter().map(|s| s.format.color).collect()
+}
+
+#[test]
+fn a_code_blocks_layout_does_not_wait_for_its_colours() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("```ts\nconst a: number = 1;\n```");
+    let gate = e.highlights.gate.clone();
+    let held = gate.lock().unwrap();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(drawn(&e, 1).len(), 1, "plain until the colours are ready");
+    drop(held);
+    colored(&mut rig, &mut e);
+    assert!(drawn(&e, 1).len() > 1, "then laid out again: {:?}", drawn(&e, 1));
+}
+
+/// The colour each char of line `line` is drawn in.
+fn drawn_chars(e: &Editor, line: usize) -> Vec<egui::Color32> {
+    let job = &layout_of(e).lines[line].galley.as_ref().expect("drawn").job;
+    job.sections.iter().flat_map(|s| job.text[s.byte_range.clone()].chars().map(|_| s.format.color)).collect()
+}
+
+#[test]
+fn a_keystrokes_own_frame_keeps_the_lines_colours() {
+    let line = "let é = \"a😀b\"; // c";
+    // A block of one line and one of more, typed in before, inside and after multi-byte chars.
+    for text in [format!("```rust\n{line}\n```"), format!("```rust\n{line}\nlet z = 1;\n```")] {
+        for (col, typed) in [(4, "x"), (5, "x"), (10, "é"), (11, "😀"), (line.chars().count(), "d")] {
+            let mut rig = Rig::new();
+            let mut e = Editor::new(&text);
+            e.set_caret(1, col);
+            colored(&mut rig, &mut e);
+            let mut want = drawn_chars(&e, 1);
+            assert!(want.windows(2).any(|w| w[0] != w[1]), "coloured");
+
+            let gate = e.highlights.gate.clone();
+            let _held = gate.lock().unwrap();
+            e.insert_text(typed);
+            rig.frame(&mut e, vec![]);
+            let got = drawn_chars(&e, 1);
+            // The typed char's own colour is the worker's to say.
+            want.insert(col, got[col]);
+            assert_eq!(got, want, "{typed} at {col} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_keystroke_in_a_long_code_block_highlights_a_bounded_number_of_lines() {
+    use std::sync::atomic::Ordering;
+    let mut rig = Rig::new();
+    let mut e = Editor::new(&format!("```rust\n{}```", "let a = 1;\n".repeat(3000)));
+    e.set_caret(1500, 0);
+    colored(&mut rig, &mut e);
+    let read = e.highlights.highlighted.clone();
+    assert_eq!(read.load(Ordering::Relaxed), 3000);
+
+    e.insert_text("x");
+    colored(&mut rig, &mut e);
+    assert_eq!(read.load(Ordering::Relaxed), 3001, "only the edited line");
+
+    // An opening comment recolours all that follows.
+    e.insert_text("/*");
+    colored(&mut rig, &mut e);
+    assert_eq!(drawn(&e, 3000).len(), 1, "the last line is all comment: {:?}", drawn(&e, 3000));
 }
 
 #[test]
@@ -508,5 +640,198 @@ fn the_editor_wants_only_its_own_combinations() {
         assert!(Editor::wants(Key::Z, m(true, false, true)), "Ctrl+Shift+Z");
         assert!(Editor::wants(Key::ArrowLeft, m(false, true, false)), "Alt+Left: a word");
         assert!(Editor::wants(Key::End, Modifiers::SHIFT), "Shift+End: select");
+    }
+}
+
+/// A laid-out editor on `text`, its caret on `line`, after two frames.
+fn laid_out(rig: &mut Rig, text: &str, line: usize) -> (Editor, Vec<String>) {
+    let mut e = Editor::new(text);
+    e.set_caret(line, 0);
+    rig.frame(&mut e, vec![]);
+    let shown = rig.frame(&mut e, vec![]);
+    (e, shown)
+}
+
+#[test]
+fn headings_are_sized_like_obsidians() {
+    let mut rig = Rig::new();
+    let (e, _) = laid_out(&mut rig, "# a\n## a\n### a\n#### a\n##### a\n###### a\nbody", 6);
+    let lay = layout_of(&e);
+    for (k, scale) in [1.802_f32, 1.602, 1.424, 1.266, 1.125, 1.0].into_iter().enumerate() {
+        let v = &lay.lines[k];
+        assert!((v.pitch - 16.0 * scale * 1.2).abs() < 1e-3, "H{} line height {}", k + 1, v.pitch);
+        let galley = v.galley.as_ref().expect("text");
+        let font = &galley.job.sections[0].format.font_id;
+        assert!((font.size - 16.0 * scale).abs() < 1e-3, "H{} font {}", k + 1, font.size);
+        assert_eq!(font.family, crate::ui::paint::bold(1.0).family, "H{} is in the bold face", k + 1);
+    }
+    assert!((lay.lines[6].pitch - 24.0).abs() < 1e-3, "body line height");
+}
+
+#[test]
+fn heading_weights_are_700_then_600() {
+    assert_eq!(super::view::heading_weight(1), 700);
+    for n in 2..=6 {
+        assert_eq!(super::view::heading_weight(n), 600);
+    }
+}
+
+#[test]
+fn syntax_shows_on_the_caret_line_only() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "# H\n**bold** x\nplain", 2);
+    assert!(!shown.iter().any(|t| t.contains('#') || t.contains("**")), "{shown:?}");
+    e.set_caret(1, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t.contains("**")), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains('#')), "{shown:?}");
+    e.set_caret(0, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t == "# H"), "{shown:?}");
+}
+
+#[test]
+fn a_task_is_dimmed_and_struck_when_checked() {
+    let mut rig = Rig::new();
+    let (e, _) = laid_out(&mut rig, "- [x] done\n- [ ] todo\nend", 2);
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let lay = layout_of(&e);
+    let fmt = |n: usize| lay.lines[n].galley.as_ref().expect("text").job.sections[0].format.clone();
+    assert_eq!(fmt(0).color, theme.text_dim);
+    assert!(fmt(0).strikethrough.width > 0.0);
+    assert_eq!(fmt(1).color, theme.text);
+    assert_eq!(fmt(1).strikethrough.width, 0.0);
+}
+
+#[test]
+fn code_fences_are_raw_with_the_caret_inside() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "```\nx\n```\nafter", 3);
+    assert!(!shown.iter().any(|t| t.contains("```")), "{shown:?}");
+    e.set_caret(1, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert_eq!(shown.iter().filter(|t| t.as_str() == "```").count(), 2, "{shown:?}");
+}
+
+#[test]
+fn a_rule_is_drawn_and_raw_on_its_line() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "a\n---\nb", 0);
+    assert!(!shown.iter().any(|t| t.contains("---")), "{shown:?}");
+    e.set_caret(1, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t == "---"), "{shown:?}");
+}
+
+#[test]
+fn zoom_scales_every_size() {
+    let note = "# Title\n\n- item\n  - nested\n> quote\n```\ncode\n```\nbody";
+    let mut rig = Rig::new();
+    let (e1, _) = laid_out(&mut rig, note, 8);
+    let h1 = layout_of(&e1).height;
+    rig.zoom = 2.0;
+    let (e2, _) = laid_out(&mut rig, note, 8);
+    let lay = layout_of(&e2);
+    assert!((lay.lines[8].pitch / 1.5 - 32.0).abs() < 1e-3, "the body font is 32");
+    assert!((lay.height / h1 - 2.0).abs() < 0.01, "{} vs {h1}", lay.height);
+}
+
+#[test]
+fn an_empty_line_is_as_tall_as_a_body_line() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "text\n\nmore", 1);
+    let lay = layout_of(&e);
+    let (body, blank) = ((lay.lines[0].pitch, lay.lines[0].height), (lay.lines[1].pitch, lay.lines[1].height));
+    assert_eq!(body, blank, "the same line height");
+    let (caret_empty, caret_text) = (lay.caret_rect(1, 0), lay.caret_rect(0, 2));
+    assert!((caret_empty.height() - caret_text.height()).abs() < 1e-3, "{caret_empty:?} {caret_text:?}");
+    assert!((caret_empty.height() - blank.1).abs() < 1e-3);
+    let (before, top) = (lay.height, lay.lines[1].top);
+    typed(&mut e, "x");
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    assert_eq!(lay.height, before, "typing on an empty line moves nothing");
+    assert_eq!(lay.lines[1].top, top);
+}
+
+#[test]
+fn a_new_palette_recolours_the_code() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "```rust\nlet a = 1;\n```\nafter", 3);
+    colored(&mut rig, &mut e);
+    let colors = |e: &Editor| {
+        let galley = layout_of(e).lines[1].galley.clone().expect("code");
+        galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>()
+    };
+    let new = egui::Color32::from_rgb(1, 2, 3);
+    assert!(!colors(&e).contains(&new));
+    rig.theme.magenta = new;
+    colored(&mut rig, &mut e);
+    assert!(colors(&e).contains(&new), "the keyword takes the new colour: {:?}", colors(&e));
+}
+
+#[test]
+fn a_raw_list_line_has_no_indent_guides() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "- a\n  - nested\nend", 2);
+    let guide = |rig: &Rig, e: &Editor| {
+        let lay = layout_of(e);
+        let (x, y) = (lay.left + 12.0, lay.lines[1].top + lay.lines[1].height / 2.0);
+        rig.rects.iter().any(|r| r.width() < 1.2 && (r.center().x - x).abs() < 0.5 && (r.center().y - y).abs() < 0.5)
+    };
+    assert!(guide(&rig, &e), "a rendered nested line has its guide");
+    e.set_caret(1, 4);
+    rig.frame(&mut e, vec![]);
+    assert!(!guide(&rig, &e), "a raw one has none");
+}
+
+#[test]
+fn selected_text_takes_the_selection_foreground() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "hello world", 0);
+    for _ in 0..5 {
+        e.key(Key::ArrowRight, SHIFT);
+    }
+    rig.frame(&mut e, vec![]);
+    assert!(rig.tinted.is_empty(), "unset: the text keeps its colour");
+    let color = egui::Color32::from_rgb(1, 2, 3);
+    rig.theme.selection_text = Some(color);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    let [(c, clip)] = rig.tinted[..] else { panic!("one recoloured run: {:?}", rig.tinted) };
+    assert_eq!(c, color);
+    let selected = lay.selection_rects(super::model::Pos::new(0, 0), super::model::Pos::new(0, 5))[0];
+    assert!((clip.width() - selected.width()).abs() < 1.0, "only the selected chars: {clip:?} {selected:?}");
+}
+
+#[test]
+fn inline_code_sits_on_the_bodys_baseline() {
+    let note = "body `code` x\n## head `code` x\n- item `code` x\n> quote `code` x\nend";
+    for zoom in [1.0, 2.0] {
+        let mut rig = Rig::new();
+        rig.zoom = zoom;
+        let (e, _) = laid_out(&mut rig, note, 4);
+        let lay = layout_of(&e);
+        for v in &lay.lines[..4] {
+            let galley = v.galley.as_ref().expect("text");
+            let row = &galley.rows[0];
+            let text = galley.text();
+            let at = |i: usize| &row.glyphs[i];
+            let (body, code) = (at(0), at(text.find("code").expect("code")));
+            assert!((body.pos.y - code.pos.y).abs() <= 0.5, "{text} at {zoom}: {} vs {}", body.pos.y, code.pos.y);
+            // The drawn glyphs moved too: the `x` in the body and the code's `c` end alike.
+            let bottom = |g: &egui::epaint::text::Glyph| {
+                let first = g.first_vertex as usize;
+                row.visuals.mesh.vertices[first..first + 4].iter().map(|v| v.pos.y).fold(f32::MIN, f32::max)
+            };
+            let x = at(text.chars().count() - 1);
+            assert!((bottom(x) - bottom(code)).abs() <= 1.5, "{text} at {zoom}: {} vs {}", bottom(x), bottom(code));
+            // The pill is the code's own font box, padded the same above and below.
+            let top = v.top + row.min_y() + code.pos.y - code.font_impl_ascent;
+            let middle = top + code.font_impl_height / 2.0;
+            let pill = rig.rects.iter().any(|r| (r.center().y - middle).abs() < 0.1 && (r.height() - code.font_impl_height - 2.0 * zoom).abs() < 0.1);
+            assert!(pill, "{text} at {zoom}: no pill around {middle}");
+        }
     }
 }

@@ -12,6 +12,8 @@ pub struct Span {
     pub italic: bool,
     pub code: bool,
     pub link: bool,
+    /// `~~struck through~~`.
+    pub strike: bool,
     /// Where `text` is in the source, in chars.
     pub src: Range<usize>,
 }
@@ -22,6 +24,7 @@ struct Style {
     italic: bool,
     code: bool,
     link: bool,
+    strike: bool,
 }
 
 /// `text` as styled spans. Markers that don't close stay as plain text.
@@ -37,14 +40,14 @@ fn push(out: &mut Vec<Span>, chars: &[char], src: Range<usize>, s: Style) {
         return;
     }
     if let Some(last) = out.last_mut() {
-        let same = (last.bold, last.italic, last.code, last.link) == (s.bold, s.italic, s.code, s.link);
+        let same = (last.bold, last.italic, last.code, last.link, last.strike) == (s.bold, s.italic, s.code, s.link, s.strike);
         if same && last.src.end == src.start {
             last.text.extend(&chars[src.clone()]);
             last.src.end = src.end;
             return;
         }
     }
-    out.push(Span { text: chars[src.clone()].iter().collect(), bold: s.bold, italic: s.italic, code: s.code, link: s.link, src });
+    out.push(Span { text: chars[src.clone()].iter().collect(), bold: s.bold, italic: s.italic, code: s.code, link: s.link, strike: s.strike, src });
 }
 
 fn alnum(chars: &[char], i: usize) -> bool {
@@ -66,6 +69,7 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
             '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1, Style { code: true, ..style }, false)),
             '[' => link(chars, i, hi).map(|(t, end)| (t, end, Style { link: true, ..style }, true)),
             '*' | '_' => emphasis(chars, i, hi, style),
+            '~' => strike(chars, i, hi).map(|(t, end)| (t, end, Style { strike: true, ..style }, false)),
             _ => None,
         };
         let Some((content, end, inner, plain)) = found else {
@@ -95,6 +99,21 @@ fn link(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
     }
     let end = find(chars, close + 2, hi, &[')'])?;
     Some((i + 1..close, end + 1))
+}
+
+/// `~~struck~~` at `i`: the content's range and where the construct ends.
+fn strike(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
+    if chars.get(i + 1) != Some(&'~') || i + 2 >= hi || chars[i + 2].is_whitespace() {
+        return None;
+    }
+    let mut from = i + 3;
+    while let Some(j) = find(chars, from, hi, &['~', '~']) {
+        if !chars[j - 1].is_whitespace() {
+            return Some((i + 2..j, j + 2));
+        }
+        from = j + 1;
+    }
+    None
 }
 
 /// `**bold**` or `*italic*` (or the `_` forms) at `i`.
@@ -182,6 +201,15 @@ mod tests {
         let col = |n| source_col(&s, n);
         assert_eq!((col(0), col(2), col(3), col(5)), (0, 4, 7, 9));
         assert_eq!((shown_col(&s, 4), shown_col(&s, 3), shown_col(&s, 6), shown_col(&s, 9)), (2, 2, 3, 5));
+    }
+
+    #[test]
+    fn strikethrough_spans() {
+        let s = spans("a ~~gone~~ b ~~open ~x~");
+        assert_eq!(s.iter().map(|s| (s.text.as_str(), s.strike)).collect::<Vec<_>>(), [("a ", false), ("gone", true), (" b ~~open ~x~", false)]);
+        assert_eq!(s[1].src, 4..8);
+        let nested = spans("~~**x**~~");
+        assert!(nested[0].strike && nested[0].bold);
     }
 
     #[test]

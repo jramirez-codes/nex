@@ -535,7 +535,8 @@ impl App {
                     }
                     None => crate::project_notes::Folder::local(dir),
                 };
-                self.add_pane_as(id, Pane::Note(crate::project_notes::pane::NotePane::open(ctx, folder, file)), None);
+                // Its own zoom comes back with it, as a Changes pane's does.
+                self.add_pane_as(id, Pane::Note(crate::project_notes::pane::NotePane::open(ctx, folder, file)), p.font_size);
                 Some(id)
             }
         }

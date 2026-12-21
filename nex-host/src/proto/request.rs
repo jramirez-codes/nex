@@ -214,6 +214,16 @@ pub enum Request {
         base: String,
         text: String,
     },
+    /// `notes::delete(dir, file)`: remove note `file`'s file and its index entry. With
+    /// `identity`: `notes::delete_if`, only that note, wherever it is now, checked and removed
+    /// under one lock. Answered `ok` with the name of the file deleted in `text`; a note that isn't there is an error starting [`NO_SUCH_NOTE`]. A daemon
+    /// from before protocol 6 answers `bad request`.
+    NoteDelete {
+        dir: String,
+        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<crate::notes::Identity>,
+    },
 }
 
 /// How the daemon's answer to a note request about a file that isn't there starts: the

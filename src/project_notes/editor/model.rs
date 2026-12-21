@@ -21,9 +21,11 @@ impl Pos {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Blank,
-    /// `#`×n then a space; 4 or more `#` count as 3.
+    /// `#`×n then a space; 7 or more `#` count as 6.
     Heading(u8),
     Paragraph,
+    /// A horizontal rule: `---`, `***` or `___` (three or more of one char, spaces allowed).
+    Rule,
     Bullet {
         indent: usize,
     },
@@ -130,13 +132,32 @@ pub fn classify(lines: &[String]) -> Vec<LineKind> {
         .collect()
 }
 
+/// Three or more of one of `-`, `*`, `_` and nothing but spaces besides.
+fn is_rule(l: &str) -> bool {
+    let mut marks = l.chars().filter(|c| !c.is_whitespace());
+    let Some(first) = marks.next().filter(|c| matches!(c, '-' | '*' | '_')) else {
+        return false;
+    };
+    let mut n = 1;
+    for c in marks {
+        if c != first {
+            return false;
+        }
+        n += 1;
+    }
+    n >= 3
+}
+
 fn kind_of(l: &str) -> LineKind {
     if l.trim().is_empty() {
         return LineKind::Blank;
     }
+    if is_rule(l) {
+        return LineKind::Rule;
+    }
     let hashes = l.chars().take_while(|c| *c == '#').count();
     if hashes > 0 && l.chars().nth(hashes) == Some(' ') {
-        return LineKind::Heading(hashes.min(3) as u8);
+        return LineKind::Heading(hashes.min(6) as u8);
     }
     if let Some(it) = item(l) {
         return match (it.task, it.number) {
@@ -164,6 +185,7 @@ pub fn marker_len(line: &str, kind: LineKind) -> usize {
                 1
             }
         }
+        LineKind::Rule => line.chars().count(),
         _ => 0,
     }
 }
@@ -197,9 +219,15 @@ pub fn block(kinds: &[LineKind], line: usize) -> Range<usize> {
     start..kinds.len()
 }
 
-/// The lines shown raw: the caret's block while `focused`, else none.
-pub fn raw_lines(kinds: &[LineKind], caret_line: usize, focused: bool) -> Range<usize> {
-    if focused && caret_line < kinds.len() { block(kinds, caret_line) } else { 0..0 }
+/// The lines shown raw while `focused`: the caret's line, or with a selection every line from its
+/// first to its last. A fenced code block the caret or selection touches is raw as a whole.
+pub fn raw_lines(kinds: &[LineKind], caret_line: usize, selection: Option<(usize, usize)>, focused: bool) -> Range<usize> {
+    if !focused || kinds.is_empty() {
+        return 0..0;
+    }
+    let (a, b) = selection.map_or((caret_line, caret_line), |(a, b)| (a.min(b), a.max(b)));
+    let (a, b) = (a.min(kinds.len() - 1), b.min(kinds.len() - 1));
+    block(kinds, a).start..block(kinds, b).end
 }
 
 /// Flip `[ ]` and `[x]` on a task line; false (nothing changed) on any other line.
@@ -397,7 +425,10 @@ mod tests {
     fn classifying_lines() {
         use LineKind::*;
         let k = |t: &str| classify(&ls(t));
-        assert_eq!(k("# a\n## b\n### c\n#### d\n##### e"), [Heading(1), Heading(2), Heading(3), Heading(3), Heading(3)]);
+        assert_eq!(k("# a\n## b\n### c\n#### d\n##### e"), [Heading(1), Heading(2), Heading(3), Heading(4), Heading(5)]);
+        assert_eq!(k("###### f\n####### g"), [Heading(6), Heading(6)]);
+        assert_eq!(k("---\n***\n___\n- - -\n--\n---x\n-*-"), [Rule, Rule, Rule, Rule, Paragraph, Paragraph, Paragraph]);
+        assert_eq!(k("```\n---\n```"), [Fence, Code, Fence]);
         assert_eq!(k("#nospace"), [Paragraph]);
         assert_eq!(k("#"), [Paragraph]);
         assert_eq!(k("- a\n* b\n+ c\n  - d"), [Bullet { indent: 0 }, Bullet { indent: 0 }, Bullet { indent: 0 }, Bullet { indent: 2 }]);
@@ -448,9 +479,13 @@ mod tests {
         }
         assert_eq!(block(&kinds, 5), 5..6);
         assert_eq!(block(&kinds, 7), 6..8, "an unclosed fence runs to the end");
-        assert_eq!(raw_lines(&kinds, 0, true), 0..1);
-        assert_eq!(raw_lines(&kinds, 2, true), 1..5);
-        assert_eq!(raw_lines(&kinds, 2, false), 0..0);
+        assert_eq!(raw_lines(&kinds, 0, None, true), 0..1);
+        assert_eq!(raw_lines(&kinds, 2, None, true), 1..5);
+        assert_eq!(raw_lines(&kinds, 2, None, false), 0..0);
+        assert_eq!(raw_lines(&kinds, 0, Some((0, 0)), true), 0..1);
+        assert_eq!(raw_lines(&kinds, 5, Some((0, 5)), true), 0..6, "a selection takes every line");
+        assert_eq!(raw_lines(&kinds, 0, Some((0, 2)), true), 0..5, "and a block it touches whole");
+        assert_eq!(raw_lines(&kinds, 0, Some((5, 0)), true), 0..6, "either way round");
         let two = classify(&ls("```\na\n```\n```\nb\n```"));
         assert_eq!(block(&two, 2), 0..3);
         assert_eq!(block(&two, 3), 3..6);

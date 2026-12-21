@@ -10,10 +10,14 @@ use crate::agents::Request;
 use crate::agents::Target;
 use crate::agents::view::layout::{Layout, Metrics, Placed, layout};
 use crate::agents::view::rows::{Meta, NoteItem, Row, RowKind, Rows};
-use crate::project_notes::store::Host;
+use crate::project_notes::store::{Host, Identity};
 use crate::project_notes::{Author, Folder, Note};
 
 const DIR: &str = "/tmp/demo";
+
+fn identity(started_at: u64, started_by: Option<Author>) -> Identity {
+    Identity { started_at, started_by }
+}
 
 fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: usize, boxes: usize) -> Note {
     Note { file: file.into(), title: title.into(), started_by: by.clone(), started_at: edited_at, edited_by: by, edited_at, checked, boxes }
@@ -189,7 +193,7 @@ fn the_rows_say_what_the_notes_are() {
     assert_eq!(words(&rows.rows[3]), [text("builder")], "no count without checkboxes");
     assert_eq!(words(&rows.rows[4]), [text("Someone")], "nothing recorded who started it");
     assert!(rows.rows[5].meta.is_empty());
-    let NoteItem::Note { file, edited_at } = &rows.rows[2].note.as_ref().expect("a note").item else { panic!("a note") };
+    let NoteItem::Note { file, edited_at, .. } = &rows.rows[2].note.as_ref().expect("a note").item else { panic!("a note") };
     assert_eq!((file.as_str(), *edited_at), ("checklist.md", 3000));
 
     let mut one = Library::new();
@@ -665,4 +669,144 @@ fn a_cards_last_rows_highlight_keeps_off_its_bottom_edge_as_off_its_sides() {
             assert!((card.bottom() - h.bottom() - side).abs() < 0.01, "{kind:?} {width}: {} under it, {side} beside it", card.bottom() - h.bottom());
         }
     }
+}
+
+/// Runs `frames` of events through the pane over `lib`; whether egui has a menu open after.
+fn pointer_frames(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    lib: &Library,
+    time: &mut f64,
+    viewing: &Viewing,
+    frames: Vec<Vec<egui::Event>>,
+) -> bool {
+    for events in frames {
+        super::frame_library(ctx, pane, agents, time, events, viewing, &[], lib, None);
+    }
+    egui::Popup::is_any_open(ctx)
+}
+
+/// A right click at `at`; whether a menu is open after it.
+fn right_click(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: &Library, time: &mut f64, at: Pos2, viewing: &Viewing) -> bool {
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    pointer_frames(
+        ctx,
+        pane,
+        agents,
+        lib,
+        time,
+        viewing,
+        vec![vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![], vec![]],
+    )
+}
+
+/// A finger held at `at` for a second and lifted; whether a menu is open after it.
+fn long_touch(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: &Library, time: &mut f64, at: Pos2, viewing: &Viewing) -> bool {
+    use egui::{Event, PointerButton, TouchPhase};
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos: at, force: None };
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut frames = vec![vec![touch(TouchPhase::Start), Event::PointerMoved(at), button(true)]];
+    frames.extend((0..20).map(|_| vec![touch(TouchPhase::Move), Event::PointerMoved(at)]));
+    frames.push(vec![touch(TouchPhase::End), button(false)]);
+    frames.push(vec![]);
+    frames.push(vec![]);
+    pointer_frames(ctx, pane, agents, lib, time, viewing, frames)
+}
+
+/// The Delete button of the menu just opened at `at`, clicked.
+fn click_delete(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: &Library, time: &mut f64, at: Pos2, viewing: &Viewing) {
+    click_at(ctx, pane, agents, lib, time, at + Vec2::new(25.0, 16.0), viewing);
+}
+
+fn title_of(pane: &AgentsPane, key: AgentKey) -> String {
+    laid(pane).rows.rows.iter().find(|r| r.key() == key).map(|r| r.name.clone()).expect("a row")
+}
+
+#[test]
+fn right_clicking_a_note_selects_it_and_its_menu_deletes_it() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.insert(key(1));
+    let view = on_screen(1);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    let note = row_key(&pane, RowKind::Note, 1);
+    let spot = on(&pane, note);
+    assert!(right_click(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view), "a menu opens");
+    assert_eq!(pane.selected, Some(note), "the row is selected");
+    assert!(pane.requests.is_empty(), "opening it asks for nothing");
+    click_delete(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view);
+    assert_eq!(
+        pane.requests,
+        vec![Request::DeleteNote {
+            folder: Folder::local(PathBuf::from(DIR)),
+            file: "ideas.md".into(),
+            title: title_of(&pane, note),
+            identity: identity(2000, Some(Author::Agent { name: "builder".into(), cli: None }))
+        }]
+    );
+    assert_eq!(title_of(&pane, note), "Wave ideas");
+}
+
+#[test]
+fn a_long_touch_on_a_note_opens_the_same_menu_and_it_stays_open() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.insert(key(1));
+    let view = on_screen(1);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    let note = row_key(&pane, RowKind::Note, 0);
+    let spot = on(&pane, note);
+    assert!(long_touch(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view), "the hold's reveal doesn't hide the menu");
+    assert_eq!(pane.selected, Some(note));
+    assert!(pane.requests.is_empty(), "the hold is not a click");
+    click_delete(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view);
+    assert!(matches!(pane.requests.as_slice(), [Request::DeleteNote { file, .. }] if file == "checklist.md"), "{:?}", pane.requests);
+}
+
+#[test]
+fn the_new_note_and_notes_rows_have_no_menu() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.insert(key(1));
+    let view = on_screen(1);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    for kind in [RowKind::NewNote, RowKind::NotesGroup] {
+        let spot = on(&pane, row_key(&pane, kind, 0));
+        assert!(!right_click(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view), "{kind:?}");
+        assert!(!long_touch(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view), "{kind:?}");
+    }
+}
+
+#[test]
+fn delete_on_a_selected_note_row_asks_to_delete_it_and_on_other_rows_to_stop_them() {
+    let ctx = context(false);
+    let lib = library();
+    let agents = Agents::new(vec![at(1, DIR)]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    pane.expanded.insert(key(1));
+    let view = on_screen(1);
+    settle(&ctx, &mut pane, &agents, &lib, &mut time, &view);
+    let note = row_key(&pane, RowKind::Note, 2);
+    pane.selected = Some(note);
+    assert!(pane.key(egui::Key::Delete, egui::Modifiers::NONE));
+    assert_eq!(
+        pane.requests,
+        vec![Request::DeleteNote {
+            folder: Folder::local(PathBuf::from(DIR)),
+            file: "loose.md".into(),
+            title: "Loose".into(),
+            identity: identity(1000, None)
+        }]
+    );
+    pane.requests.clear();
+    pane.selected = Some(key(1));
+    assert!(pane.key(egui::Key::Delete, egui::Modifiers::NONE));
+    assert_eq!(pane.requests, vec![Request::Dismiss(key(1))]);
 }

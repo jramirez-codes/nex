@@ -17,7 +17,7 @@ use std::sync::Arc;
 use super::text;
 use crate::agents::group::{Board, Group, Origin, board, step_of};
 use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status};
-use crate::project_notes::store::Host;
+use crate::project_notes::store::{Host, Identity};
 use crate::project_notes::{Folder, Library};
 
 /// How a row's status shows: the badge on its avatar, its segment in a pipeline's step bar,
@@ -114,8 +114,9 @@ pub(in crate::agents) struct NoteRow {
 pub(in crate::agents) enum NoteItem {
     /// The Notes row, over `count` notes.
     Group { count: usize },
-    /// A note: its file, and when it was last edited (unix ms) for its age.
-    Note { file: String, edited_at: u64 },
+    /// A note: its file, when it was last edited (unix ms) for its age, and which note it is
+    /// (for a delete, which must not hit another that has taken the file's name since).
+    Note { file: String, edited_at: u64, identity: Identity },
     /// `+ New note`.
     New,
 }
@@ -393,7 +394,7 @@ impl Rows {
             if n.boxes > 0 {
                 meta.push(Meta::Text(format!("{}/{} done", n.checked, n.boxes)));
             }
-            let item = NoteItem::Note { file: n.file.clone(), edited_at: n.edited_at };
+            let item = NoteItem::Note { file: n.file.clone(), edited_at: n.edited_at, identity: Identity::of(n) };
             self.rows.push(row(group, 1, false, n.title.clone(), meta, item, key(&n.file)));
         }
         self.rows.push(row(group, 1, true, "New note".into(), Vec::new(), NoteItem::New, key("+new")));

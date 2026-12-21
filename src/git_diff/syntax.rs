@@ -121,8 +121,21 @@ pub fn syntax_for(path: &str, first_line: Option<&str>) -> Option<&'static Synta
     found.filter(|s| s.name != "Plain Text")
 }
 
-/// One side of a hunk being read, line by line.
-struct Stream {
+/// The grammar for a code block's language name (`rust`, `py`, `RS`, `c++`): as a file
+/// extension the way [`syntax_for`] resolves one, then by the grammar's own name or token
+/// (`SyntaxSet::find_syntax_by_token`). `None` for an empty or unknown name, or Plain Text.
+pub fn syntax_for_lang(lang: &str) -> Option<&'static SyntaxReference> {
+    let lang = lang.trim();
+    if lang.is_empty() {
+        return None;
+    }
+    syntax_for(&format!("x.{lang}"), None).or_else(|| syntaxes().find_syntax_by_token(lang).filter(|s| s.name != "Plain Text"))
+}
+
+/// One side of a hunk (or a note's code block) being read, line by line. A clone is the state
+/// after the lines read so far, to resume from; equal states colour what follows alike.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stream {
     state: ParseState,
     stack: ScopeStack,
     /// Set once the parser fails; the rest of the stream is left uncolored.
@@ -130,11 +143,13 @@ struct Stream {
 }
 
 impl Stream {
-    fn new(syntax: &SyntaxReference) -> Stream {
+    /// A stream at the start of a text in grammar `syntax`.
+    pub fn new(syntax: &SyntaxReference) -> Stream {
         Stream { state: ParseState::new(syntax), stack: ScopeStack::new(), broken: false }
     }
 
-    fn line(&mut self, text: &str) -> Tokens {
+    /// The tokens of the next line (byte ranges).
+    pub fn line(&mut self, text: &str) -> Tokens {
         if self.broken {
             return Vec::new();
         }

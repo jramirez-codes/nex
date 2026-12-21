@@ -47,8 +47,10 @@ impl App {
             ctx.input(|i| (super::pointer_events(i), i.any_touches(), i.multi_touch().is_some(), i.time, i.pointer.velocity()));
         let busy =
             pinching || self.input.pane_drag.is_some() || egui::DragAndDrop::has_any_payload(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
+        // A touch that selects in a note is the selection's: lifting it switches no tab.
+        let selecting = crate::project_notes::editor::take_gesture_claim(ctx);
         if let Some(s) = self.input.tab_swipe.as_mut() {
-            if busy || (s.phase == Phase::Pending && now - s.at >= LONG_PRESS) {
+            if busy || selecting || (s.phase == Phase::Pending && now - s.at >= LONG_PRESS) {
                 s.phase = Phase::Dead;
             }
         }

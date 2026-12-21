@@ -414,6 +414,12 @@ fn a_note_pane_comes_back_with_its_tab() {
     let beside = order(&h)[0];
     let note = add_note(&mut h, &dir, beside);
     let file = h.app.panes.note(note).unwrap().file().to_string();
+    // Zoomed in two steps: the zoom comes back with it.
+    h.app.focus_pane(note);
+    h.act(Action::FontBigger);
+    h.act(Action::FontBigger);
+    let zoomed = h.app.pane_font(note);
+    assert_eq!(zoomed, h.app.cfg.font_size + 2.0);
     let kinds = |s: &TestApp| -> Vec<String> {
         let name = |id: PaneId| if s.app.panes.note(id).is_some() { "note" } else { "terminal" }.to_string();
         s.app.tabs.iter().map(|t| shape(&t.root, &name)).collect()
@@ -427,7 +433,44 @@ fn a_note_pane_comes_back_with_its_tab() {
     assert_eq!(r.app.tabs.len(), 2);
     let restored = r.app.tabs[1].root.panes().into_iter().find(|&id| r.app.panes.note(id).is_some()).expect("no note pane in the second tab");
     assert_eq!(r.app.panes.note(restored).unwrap().file(), file);
+    assert_eq!(r.app.pane_font(restored), zoomed, "the note pane's zoom comes back");
     wait_for_text(&mut r, restored);
     assert!(r.app.panes.note(restored).unwrap().text().contains("first words"));
     assert_eq!(r.app.panes.ids(PaneKind::Note).count(), 1);
+}
+
+// --- Zoom ---
+
+#[test]
+fn a_note_pane_zooms_within_the_font_limits_alone_and_keeps_it_across_tabs() {
+    use crate::config::{FONT_MAX, FONT_MIN};
+    let Two { mut h, dir: _dir, shell, note, second, .. } = two_tabs();
+    let other_dir = TempDir::new("note-panes-other");
+    let other = add_note(&mut h, &other_dir, shell);
+    h.app.focus_pane(note);
+    let base = h.app.cfg.font_size;
+    let zoom = |h: &TestApp, id| h.app.render_font(id) / h.app.cfg.font_size;
+
+    h.act(Action::FontBigger);
+    assert_eq!(h.app.pane_font(note), base + 1.0);
+    assert_eq!(zoom(&h, note), (base + 1.0) / base);
+    h.act(Action::FontSmaller);
+    h.act(Action::FontSmaller);
+    assert_eq!(zoom(&h, note), (base - 1.0) / base);
+    assert_eq!((h.app.pane_font(other), h.app.pane_font(shell)), (base, base), "only the focused note zooms");
+    for _ in 0..200 {
+        h.app.apply(&h.ctx, Action::FontBigger);
+    }
+    assert_eq!(h.app.pane_font(note), FONT_MAX);
+    for _ in 0..200 {
+        h.app.apply(&h.ctx, Action::FontSmaller);
+    }
+    assert_eq!(h.app.pane_font(note), FONT_MIN);
+    h.act(Action::FontReset);
+    assert_eq!(zoom(&h, note), 1.0);
+
+    h.act(Action::FontBigger);
+    h.act(Action::PaneToTab(note, second));
+    assert_eq!(h.app.pane_font(note), base + 1.0, "the zoom goes with the pane");
+    assert_eq!(h.app.pane_font(other), base);
 }

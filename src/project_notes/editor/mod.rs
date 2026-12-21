@@ -8,20 +8,37 @@
 //! task, the text edits: nothing here draws), `inline` (`code`, bold, italic and links as
 //! styled spans, and the map from shown chars back to source columns), `view` (laying each
 //! line out as a galley, painting them, and answering where a char is and what a click
-//! hit), and this file (the [`Editor`]: caret, selection, keys, undo, scrolling, the mouse).
-//! The pane around it (byline, saving, which keys reach it) is `project_notes::pane`.
+//! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
+//! Copy button: hover, click, the "Copied" moment), `touch` (selecting by finger or mouse, and
+//! when the edit menu is asked for), and this file (the
+//! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
+//! (saving, which keys reach it) is `project_notes::pane`.
+//!
+//! The zoom comes in with each frame ([`EditorArgs::zoom`]); when it changes, the editor
+//! keeps one char where it was on screen (under a pinch, else the caret, else the top of the
+//! view) by scrolling after the new layout, and while two fingers are down the mouse and
+//! the finger scroll do nothing.
 
+mod copy_button;
+mod highlight;
 mod inline;
 mod model;
+mod touch;
 mod view;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod zoom_tests;
+
+pub use touch::take_gesture_claim;
 
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
+use crate::project_notes::editor::highlight::Highlights;
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
+use crate::ui::edit_menu::MenuStyle;
 use crate::ui::scroll::ScrollView;
 use crate::ui::theme::Theme;
 
@@ -34,6 +51,10 @@ pub struct EditorArgs<'a> {
     pub focused: bool,
     /// Animations are on.
     pub animate: bool,
+    /// How big the text is drawn: 1.0 is the normal size (its pane's zoom).
+    pub zoom: f32,
+    /// A finger is how this pane is used: the copy button always shows, faintly.
+    pub touch: bool,
 }
 
 /// What a frame of the editor did.
@@ -43,6 +64,8 @@ pub struct EditorOutput {
     pub changed: bool,
     /// It shows a blinking caret: the app keeps repainting for it.
     pub blinks: bool,
+    /// Selecting ended: ask for the edit menu over the selection, in this style.
+    pub menu: Option<MenuStyle>,
 }
 
 /// The most undo steps kept.
@@ -93,6 +116,12 @@ pub struct Editor {
     view: Option<(LayoutKey, Layout)>,
     view_h: f32,
     drag: Drag,
+    /// The code blocks' syntax colours, kept per block.
+    highlights: Highlights,
+    /// The code blocks' Copy buttons.
+    copy: copy_button::CopyState,
+    /// Selecting by touch or mouse (see `touch`).
+    touch: touch::Touch,
 }
 
 impl Editor {
@@ -112,6 +141,9 @@ impl Editor {
             view: None,
             view_h: 600.0,
             drag: Drag::None,
+            highlights: Highlights::default(),
+            copy: copy_button::CopyState::default(),
+            touch: touch::Touch::default(),
         }
     }
 
@@ -517,20 +549,24 @@ impl Editor {
     // ---- drawing and the mouse
 
     /// Lay out for this frame, unless last frame's layout still fits.
-    fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool) {
+    fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
-        let raw = model::raw_lines(&kinds, self.caret.line, focused);
+        let selection = self.selection().map(|(a, b)| (a.line, b.line));
+        let raw = model::raw_lines(&kinds, self.caret.line, selection, focused);
         let key = LayoutKey {
             edits: self.edits,
             raw: (raw.start, raw.end),
             width: width.to_bits(),
             ppp: p.ctx().pixels_per_point().to_bits(),
-            colors: [t.text, t.text_bright, t.text_dim, t.accent],
+            colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
+            zoom: zoom.to_bits(),
         };
-        if self.view.as_ref().is_some_and(|(k, _)| *k == key) {
+        // Code colours that have arrived since the last layout are shown by a new one.
+        let arrived = self.highlights.poll();
+        if !arrived && self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let layout = view::layout(p, &self.lines, &kinds, raw, t, width);
+        let layout = view::layout(p, &self.lines, &kinds, raw, t, width, zoom, &mut self.highlights);
         self.view = Some((key, layout));
     }
 
@@ -550,7 +586,15 @@ impl Editor {
     /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
     /// Returns whether the text changed.
     fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
+        if self.copy.swallows() {
+            return false;
+        }
         let Some(left) = self.layout().map(|l| l.left) else { return false };
+        if ui.input(|i| i.multi_touch().is_some()) {
+            // A pinch selects nothing and moves no caret; a drag that was going ends.
+            self.drag = Drag::None;
+            return false;
+        }
         let to_col = |pos: egui::Pos2, scroll: f32| Vec2::new(pos.x - rect.left() - left, pos.y - rect.top() + scroll);
         let (pointer, pressed, down, shift, touching) = ui.input(|i| {
             (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, i.any_touches())
@@ -565,31 +609,38 @@ impl Editor {
         }
         let mut changed = false;
         if pressed && resp.hovered() {
+            self.pressed_at(pointer);
+            self.click_from(ui.input(|i| i.time), pointer, hit);
             match hit {
                 _ if touching => self.drag = Drag::Finger,
                 Some(Hit::Box(_)) => self.drag = Drag::Box,
                 Some(Hit::Text(pos)) => {
                     self.drag = Drag::Text;
                     self.move_to(pos, shift);
+                    // A Shift+click that selected asks for the menu, as a drag does.
+                    if shift && self.has_selection() {
+                        self.mark_dragged();
+                    }
                 }
                 None => {}
             }
-        } else if self.drag == Drag::Text && down {
+        } else if self.drag == Drag::Text && down && self.moved_past(pointer, touch::DRAG_SLOP) {
             let to = at.and_then(|a| self.layout().and_then(|l| l.at(a.x, a.y)));
             if let Some(to) = to.filter(|to| *to != self.caret) {
                 self.move_to(to, true);
+                self.mark_dragged();
             }
+        } else if self.drag == Drag::Held && down {
+            self.hold_drag(ui, rect, at, pointer);
         } else if self.drag == Drag::Finger && (crate::ui::hold::pressed_and_held(resp) || resp.long_touched()) {
             // A long press selects the word under the finger, and the rest of the touch is
             // not a scroll.
-            if let Some(Hit::Text(pos)) = hit {
-                self.select_word(pos);
-            }
+            self.hold_start(hit, at, pointer);
             self.scroll.pan.ignore();
             self.drag = Drag::Held;
         }
         if resp.double_clicked()
-            && let Some(Hit::Text(pos)) = hit
+            && let Some(pos) = self.click_pos(hit)
         {
             self.select_word(pos);
         } else if resp.clicked()
@@ -598,6 +649,7 @@ impl Editor {
         {
             self.move_to(pos, false);
         }
+        self.clicks(resp, hit, touching);
         if resp.clicked()
             && matches!(self.drag, Drag::Box | Drag::Finger)
             && let Some(Hit::Box(line)) = hit
@@ -611,7 +663,9 @@ impl Editor {
                 changed = true;
             }
         }
+        self.claim_gesture(ui.ctx());
         if !down {
+            self.lifted();
             self.drag = Drag::None;
         }
         changed
@@ -622,24 +676,66 @@ impl Editor {
     pub fn show(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: EditorArgs) -> EditorOutput {
         let _ = args.animate; // the scroll's easing follows the app's setting itself
         let t = args.theme;
+        let zoom = args.zoom;
         let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         self.view_h = rect.height();
         let resp = ui.interact(rect, args.id, Sense::click_and_drag());
-        self.lay_out(&p, rect.width(), t, args.focused);
+        let anchor = self.zoom_anchor(ui, rect, zoom);
+        self.lay_out(&p, rect.width(), t, args.focused, zoom);
+        if let Some((pos, dy)) = anchor {
+            self.keep_anchored(rect, pos, dy);
+        }
+        self.copy_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
-        self.lay_out(&p, rect.width(), t, args.focused);
+        self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
         let reveal = std::mem::take(&mut self.reveal_caret).then(|| {
             let r = lay.caret_rect(self.caret.line, self.caret.col);
             r.min.y - 12.0..r.max.y + 12.0
         });
+        // A zoom keeps its anchor in place, and a pinch's fingers scroll nothing.
+        let reveal = reveal.filter(|_| anchor.is_none());
+        if ui.input(|i| i.multi_touch().is_some()) {
+            self.scroll.pan.ignore();
+        }
         self.scroll.update(ui, rect, lay.height, reveal);
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let selection = if args.focused { self.selection() } else { None };
         let caret = args.focused.then_some(self.caret);
         view::paint(&p, lay, origin, t, selection, caret);
+        self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
-        EditorOutput { changed, blinks: false }
+        self.note_selection_rect(rect, origin, args.focused);
+        EditorOutput { changed, blinks: false, menu: self.touch.menu.take() }
+    }
+
+    /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top
+    /// is below the top of `rect`. It is under the pinch's centre when two fingers are down inside
+    /// `rect`, else the caret when that is on screen, else the char at the top of the view.
+    fn zoom_anchor(&self, ui: &Ui, rect: Rect, zoom: f32) -> Option<(Pos, f32)> {
+        let (key, lay) = self.view.as_ref()?;
+        if key.zoom == zoom.to_bits() {
+            return None;
+        }
+        let pinch = ui.input(|i| i.multi_touch()).map(|m| m.center_pos).filter(|c| rect.contains(*c));
+        if let Some(c) = pinch {
+            let pos = lay.at(0.0, self.scroll.pos + c.y - rect.top())?;
+            return Some((pos, lay.caret_rect(pos.line, pos.col).min.y - self.scroll.pos));
+        }
+        let caret_dy = lay.caret_rect(self.caret.line, self.caret.col).min.y - self.scroll.pos;
+        if (0.0..rect.height()).contains(&caret_dy) {
+            return Some((self.caret, caret_dy));
+        }
+        let pos = lay.at(0.0, self.scroll.pos)?;
+        Some((pos, lay.caret_rect(pos.line, pos.col).min.y - self.scroll.pos))
+    }
+
+    /// Scroll so that `pos` sits `dy` below the top of `rect` again, in the new layout.
+    fn keep_anchored(&mut self, rect: Rect, pos: Pos, dy: f32) {
+        let Some((_, lay)) = &self.view else { return };
+        let top = lay.caret_rect(pos.line, pos.col).min.y;
+        let max = ScrollView::max_offset(lay.height, rect.height());
+        self.scroll.set((top - dy).clamp(0.0, max));
     }
 }
 

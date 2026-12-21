@@ -214,6 +214,15 @@ impl AgentsPane {
         }
     }
 
+    /// What `Delete` on row `key` asks for when it is a note's: delete that note, the row's
+    /// name being its title. `None` for any other row.
+    pub(in crate::agents) fn delete_note_request(&self, key: AgentKey) -> Option<Request> {
+        let note = self.view.note_rows.get(&key)?;
+        let NoteItem::Note { file, identity, .. } = &note.item else { return None };
+        let title = self.view.rows.as_ref()?.rows.iter().find(|r| r.key() == key).map(|r| r.name.clone())?;
+        Some(Request::DeleteNote { folder: note.folder.clone(), file: file.clone(), title, identity: identity.clone() })
+    }
+
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.
     /// `holding`: a hold was under way when the frame began.
     fn paint_rows(
@@ -336,6 +345,23 @@ impl AgentsPane {
                             ui.close();
                         }
                     });
+                }
+                // A note row, by mouse or finger (egui opens it on a secondary click and on a
+                // long touch): the row is selected, and the menu offers to delete the note.
+                if matches!(row.note, Some(NoteRow { item: NoteItem::Note { .. }, .. })) {
+                    if resp.secondary_clicked() || resp.long_touched() {
+                        self.selected = Some(key);
+                        self.view.jumped = false;
+                        self.view.jumping = None;
+                    }
+                    if let Some(delete) = self.delete_note_request(key) {
+                        resp.context_menu(|ui| {
+                            if ui.button("Delete").clicked() {
+                                self.requests.push(delete.clone());
+                                ui.close();
+                            }
+                        });
+                    }
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }

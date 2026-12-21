@@ -12,11 +12,13 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::jobs::Job;
+use crate::jobs::{Job, Jobs};
 use crate::project_notes::Note;
-use crate::project_notes::store::{self, Folder, Host};
+use crate::project_notes::pane::{self, Doomed};
+use crate::project_notes::store::{self, Folder, Host, Identity};
 
 /// How long after a folder's listing finished it is listed again.
 const RELIST_AFTER: Duration = Duration::from_secs(3);
@@ -28,8 +30,44 @@ const REMOTE_RELIST_AFTER: Duration = Duration::from_secs(10);
 /// How long a host whose nex-host is too old for notes is left alone before it is asked again.
 const OLD_HOST_RECHECK: Duration = Duration::from_secs(60);
 
+/// How long a delete waits for closed panes' last writes into its folder.
+const CLOSES_WAIT: Duration = Duration::from_secs(60);
+
 /// What one listing job brings back: each folder it listed and what it found.
 type Listing = Vec<(Folder, io::Result<Vec<Note>>)>;
+
+/// What is kept about a delete under way: the folder, the file asked for, which note, and the
+/// copies of unsaved text to remove once it worked.
+type Deleting = (Folder, String, Identity, Vec<PathBuf>);
+
+/// A note being deleted, left out of every listing until that is done.
+struct Going {
+    folder: Folder,
+    /// The file name the delete was asked under.
+    file: String,
+    identity: Identity,
+    /// Its row as last listed: shown again if the delete fails.
+    row: Option<Note>,
+}
+
+impl Going {
+    /// Whether `note`, listed in its folder, is the one going: by identity, so another note
+    /// that takes its name still shows. One nothing recorded is its name and file time.
+    fn is(&self, note: &Note) -> bool {
+        self.identity.is(note) && (self.identity.started_by.is_some() || note.file == self.file)
+    }
+}
+
+/// How one delete went.
+pub struct Deleted {
+    pub folder: Folder,
+    /// The name the note had when it was deleted (a save it waited for may have renamed it).
+    pub file: String,
+    /// `NotFound` when it was gone already.
+    pub result: io::Result<()>,
+    /// The copies of its panes' unsaved text still on disk: none when it was deleted.
+    pub copies: Vec<PathBuf>,
+}
 
 /// Each watched folder's notes (see the module docs).
 #[derive(Default)]
@@ -54,6 +92,10 @@ pub struct Library {
     /// The hosts whose nex-host is too old for notes, and when that was found out: their
     /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`] has passed.
     old_hosts: HashMap<Host, Instant>,
+    /// The deletes under way, each with the folder and file it deletes.
+    deleting: Jobs<(String, io::Result<()>), Deleting>,
+    /// The notes those deletes are for.
+    going: Vec<Going>,
 }
 
 impl Library {
@@ -82,8 +124,13 @@ impl Library {
     }
 
     /// Set folder `dir`'s notes to `notes` (sorted here, latest edited first), bumping the
-    /// generation if they differ.
+    /// generation if they differ. A note being deleted stays out, whatever lists it.
     pub fn set(&mut self, dir: Folder, mut notes: Vec<Note>) {
+        for going in self.going.iter_mut().filter(|g| g.folder == dir) {
+            if let Some(at) = notes.iter().position(|n| going.is(n)) {
+                going.row = Some(notes.remove(at));
+            }
+        }
         notes.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| a.file.cmp(&b.file)));
         if self.by_dir.get(&dir) != Some(&notes) {
             self.by_dir.insert(dir, notes);
@@ -99,6 +146,85 @@ impl Library {
         notes.push(note);
         self.put_at.insert(dir.clone(), Instant::now());
         self.set(dir.clone(), notes);
+    }
+
+    /// Note `file` of `dir` was deleted: its entry goes now, and a listing that began before
+    /// this (and still has it) doesn't bring it back; the next listing is the truth.
+    pub fn remove(&mut self, dir: &Folder, file: &str) {
+        let Some(listed) = self.notes(dir) else { return };
+        let notes: Vec<Note> = listed.iter().filter(|n| n.file != file).cloned().collect();
+        self.put_at.insert(dir.clone(), Instant::now());
+        self.set(dir.clone(), notes);
+    }
+
+    /// Delete the note `identity` of `dir`, last seen as `file` (its file and index entry,
+    /// [`store::delete`]), in the background, and take it out of the list now, and of every
+    /// listing until it's done. Another note that has taken the name is left alone. Closed panes' writes into `dir` and
+    /// `saves`, the saves its panes had running, are waited for first, and the name they left the note under is what is
+    /// deleted. `copies` of unsaved text are removed once it's gone. What happens to it is
+    /// told by [`poll_deleted`](Self::poll_deleted).
+    pub fn delete(&mut self, ctx: &egui::Context, dir: Folder, file: String, identity: Identity, mut saves: Vec<Doomed>, copies: Vec<PathBuf>) {
+        self.going.push(Going { folder: dir.clone(), file: file.clone(), identity: identity.clone(), row: None });
+        if let Some(listed) = self.notes(&dir).map(<[Note]>::to_vec) {
+            self.set(dir.clone(), listed);
+        }
+        let (folder, mut name, made) = (dir.clone(), file.clone(), copies.clone());
+        self.deleting.push("nex-note-delete", ctx.clone(), (dir, file, identity.clone(), copies), move || {
+            let result = delete_after(&folder, &mut name, identity, &mut saves);
+            if result.is_ok() {
+                made.iter().for_each(|path| _ = std::fs::remove_file(path));
+            }
+            (name, result)
+        });
+    }
+
+    /// Wait until every delete under way has finished, or `limit` has passed: for the app's
+    /// quit. How they went is dropped; a failed one's copies stay, and the next run says so.
+    pub fn finish_deletes(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.deleting.poll();
+            if self.deleting.is_empty() || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The deletes that finished (a thread that died is `Other`).
+    pub fn poll_deleted(&mut self) -> Vec<Deleted> {
+        let done = self.deleting.poll();
+        done.into_iter()
+            .map(|((folder, asked, identity, mut copies), done)| {
+                let (file, result) = done.unwrap_or_else(|| (asked.clone(), Err(io::Error::other("the delete didn't finish"))));
+                copies.retain(|path| path.exists());
+                self.done_going(&folder, &asked, &identity, &result);
+                Deleted { folder, file, result, copies }
+            })
+            .collect()
+    }
+
+    /// Whether `file` of `folder` is a note being deleted: not to be opened. Not once another
+    /// note is listed under the name.
+    pub fn is_deleting(&self, folder: &Folder, file: &str) -> bool {
+        let named = |g: &Going| g.file == file || g.row.as_ref().is_some_and(|n| n.file == file);
+        self.going.iter().any(|g| g.folder == *folder && named(g)) && !self.notes(folder).unwrap_or_default().iter().any(|n| n.file == file)
+    }
+
+    /// The delete of note `identity` of `dir`, asked as `file`, is done: listings show it
+    /// again if it's still there, from now.
+    fn done_going(&mut self, dir: &Folder, file: &str, identity: &Identity, result: &io::Result<()>) {
+        let Some(at) = self.going.iter().position(|g| g.folder == *dir && g.file == file && g.identity == *identity) else { return };
+        let going = self.going.remove(at);
+        // A listing begun before now may hold what was deleted.
+        self.put_at.insert(dir.clone(), Instant::now());
+        let failed = result.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound);
+        let Some(row) = going.row.filter(|_| failed) else { return };
+        let mut notes = self.notes(dir).unwrap_or_default().to_vec();
+        if !notes.iter().any(|n| n.file == row.file) {
+            notes.push(row);
+            self.set(dir.clone(), notes);
+        }
     }
 
     /// Keep the folders `dirs` listed (the agents' folders): a new one is listed at once,
@@ -246,6 +372,42 @@ impl Library {
     }
 }
 
+/// Wait for closed panes' writes into `dir` and for `saves`, then delete the note
+/// `identity`: at `file` when the note there is that one, else where the listing has it
+/// now (`file` becomes that name). A write still running stops the delete; after a failed
+/// save, a note that isn't found is that save's error, as it may have renamed it.
+fn delete_after(dir: &Folder, file: &mut String, mut identity: Identity, saves: &mut [Doomed]) -> io::Result<()> {
+    // A closed pane's last write still running would make the note again.
+    if !pane::wait_closes(dir, CLOSES_WAIT) {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "the note is still being saved"));
+    }
+    let mut failed = None;
+    for save in saves {
+        match save.settle()? {
+            // The name it left the note under; and if it had to make the note again, that
+            // one is it now.
+            Ok(Some(note)) => {
+                identity = Identity::of(&note);
+                *file = note.file;
+            }
+            Ok(None) => {}
+            Err(e) => failed = Some(e),
+        }
+    }
+    // Only the note that was asked for, wherever it is: the machine that has it checks and
+    // removes it under one lock.
+    match store::delete(dir, file, &identity) {
+        Ok(name) => {
+            *file = name;
+            Ok(())
+        }
+        // After a failed save, a note that isn't found is that save's error: it may have
+        // renamed it.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(failed.unwrap_or(e)),
+        Err(e) => Err(e),
+    }
+}
+
 /// List the local folders `due`, one by one.
 fn list_local(due: Vec<Folder>) -> Listing {
     due.into_iter()
@@ -315,6 +477,46 @@ mod tests {
         let files: Vec<_> = library.notes(&dir).unwrap_or_default().iter().map(|n| n.file.as_str()).collect();
         assert_eq!(files, ["plan.md", "other.md"]);
         assert_eq!(library.generation(), 2);
+    }
+
+    #[test]
+    fn remove_drops_the_entry_at_once_and_only_when_listed() {
+        let mut library = Library::new();
+        let dir = Folder::local(PathBuf::from("/tmp/demo"));
+        library.set(dir.clone(), vec![note("a.md", 1), note("b.md", 2)]);
+        let before = library.generation();
+        library.remove(&dir, "a.md");
+        let files: Vec<_> = library.notes(&dir).unwrap_or_default().iter().map(|n| n.file.as_str()).collect();
+        assert_eq!(files, ["b.md"]);
+        assert_eq!(library.generation(), before + 1);
+        // A folder not listed (a host's) has nothing to take it out of.
+        let far = remote("example-host", "/home/user/project");
+        library.remove(&far, "a.md");
+        assert!(library.notes(&far).is_none());
+    }
+
+    #[test]
+    fn a_listing_that_began_before_a_remove_doesnt_bring_the_note_back() {
+        let path = std::env::temp_dir().join(format!("nex-library-remove-{}", std::process::id()));
+        let notes_dir = nex_host::notes::notes_dir(&path);
+        let dir = Folder::local(path.clone());
+        std::fs::create_dir_all(&notes_dir).unwrap();
+        std::fs::write(notes_dir.join("untitled.md"), "# Untitled\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut library = Library::new();
+        library.watch(&ctx, vec![dir.clone()]);
+        // The note is deleted while that listing (which found it) runs.
+        library.remove(&dir, "untitled.md");
+        for _ in 0..200 {
+            if library.listing.thread_ended() && !library.listing.running() {
+                break;
+            }
+            library.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        library.poll();
+        assert!(library.notes(&dir).unwrap_or_default().is_empty());
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]

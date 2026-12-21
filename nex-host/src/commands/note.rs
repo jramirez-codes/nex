@@ -4,16 +4,16 @@
 use std::io::{self, Read};
 use std::path::Path;
 
-use nex_host::notes::{self, Author, Note};
+use nex_host::notes::{self, Author, Identity, Note};
 use nex_host::util::now_ms;
 
 use crate::client;
 use crate::commands::args::Args;
 use crate::commands::{bad, me};
 
-const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append]] [--cwd DIR]";
+const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append] | rm NAME] [--cwd DIR]";
 
-/// `note ls | new | show | edit`, in the current folder (or `--cwd`).
+/// `note ls | new | show | edit | rm`, in the current folder (or `--cwd`).
 pub fn note(args: &[String]) -> io::Result<i32> {
     let a = Args::parse(args, &["--file", "--cwd"], &["--json", "--append"])?;
     let dir = match a.value("--cwd") {
@@ -33,6 +33,11 @@ pub fn note(args: &[String]) -> io::Result<i32> {
             Ok(0)
         }
         "edit" if !words.is_empty() => edit(&dir, words, &a),
+        "rm" | "delete" if words.len() == 1 => {
+            let found = named_once(&dir, &words[0])?;
+            println!("Deleted {}", remove(&dir, &found)?);
+            Ok(0)
+        }
         _ => Err(bad(USAGE)),
     }
 }
@@ -48,6 +53,27 @@ fn author() -> Author {
 
 fn named(dir: &Path, name: &str) -> io::Result<Note> {
     notes::find(dir, name)?.ok_or_else(|| bad(format!("no note \"{name}\" in {} (nex-host note ls lists them)", nex_host::paths::tilde(dir))))
+}
+
+/// The one note `name` names, for a command that can't be undone: a file name or
+/// stem picks exactly one, a title that more than one note has is refused, naming their files.
+fn named_once(dir: &Path, name: &str) -> io::Result<Note> {
+    let found = named(dir, name)?;
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    if found.file == name || found.file.strip_suffix(".md") == Some(stem) {
+        return Ok(found);
+    }
+    let same: Vec<String> = notes::list(dir)?.into_iter().filter(|n| n.title.eq_ignore_ascii_case(name)).map(|n| n.file).collect();
+    if same.len() > 1 {
+        return Err(bad(format!("{} notes are titled \"{name}\" ({}); name one by its file", same.len(), same.join(", "))));
+    }
+    Ok(found)
+}
+
+/// Delete the note `found` was when it was resolved, and say what its file was called: by
+/// now its name may be another note's ([`notes::delete_if`]).
+fn remove(dir: &Path, found: &Note) -> io::Result<String> {
+    notes::delete_if(dir, &found.file, &Identity::of(found))
 }
 
 /// The text to write: `--file F`, or stdin when the last word is `-`. The words before the
@@ -157,7 +183,72 @@ fn age(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::age;
+    use super::{age, named_once, note, remove};
+    use nex_host::notes;
+
+    fn run(dir: &std::path::Path, words: &[&str]) -> std::io::Result<i32> {
+        let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        args.extend(["--cwd".to_string(), dir.to_string_lossy().into_owned()]);
+        note(&args)
+    }
+
+    #[test]
+    fn rm_deletes_by_title_and_by_file_name() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let by = notes::Author::You;
+        notes::create(&dir, "Release Plan", "", &by, 1).unwrap();
+        notes::create(&dir, "Other", "", &by, 2).unwrap();
+        assert_eq!(run(&dir, &["rm", "release plan"]).unwrap(), 0);
+        assert_eq!(notes::list(&dir).unwrap().len(), 1);
+        assert_eq!(run(&dir, &["delete", "other.md"]).unwrap(), 0);
+        assert!(notes::list(&dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_of_a_title_two_notes_share_fails_and_a_file_name_picks_one() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let by = notes::Author::You;
+        notes::create(&dir, "", "", &by, 1).unwrap();
+        notes::create(&dir, "", "", &by, 2).unwrap();
+        let err = run(&dir, &["rm", "Untitled"]).unwrap_err().to_string();
+        assert!(err.contains("untitled.md") && err.contains("untitled-2.md"), "{err}");
+        assert_eq!(notes::list(&dir).unwrap().len(), 2, "nothing deleted");
+        assert_eq!(run(&dir, &["rm", "untitled-2"]).unwrap(), 0);
+        let left: Vec<String> = notes::list(&dir).unwrap().into_iter().map(|n| n.file).collect();
+        assert_eq!(left, ["untitled.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_deletes_the_note_it_resolved_not_the_one_that_took_its_name() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let by = notes::Author::You;
+        notes::create(&dir, "Plan", "", &by, 1).unwrap();
+        let found = named_once(&dir, "Plan").unwrap();
+        // Between resolving and deleting: it's retitled, and a new note takes its name.
+        notes::save(&dir, "plan.md", "# Roadmap\n", &by, 2).unwrap();
+        notes::create(&dir, "Plan", "", &by, 3).unwrap();
+        assert_eq!(remove(&dir, &found).unwrap(), "roadmap.md");
+        let left: Vec<String> = notes::list(&dir).unwrap().into_iter().map(|n| n.file).collect();
+        assert_eq!(left, ["plan.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_of_an_unknown_name_fails() {
+        let dir = std::env::temp_dir().join(format!("nex-note-rm-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(run(&dir, &["rm", "nope"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ages() {

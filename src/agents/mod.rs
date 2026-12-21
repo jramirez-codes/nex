@@ -63,6 +63,9 @@ pub enum Request {
     /// Make a note `Untitled` in folder `folder`, open it as [`Request::OpenNote`] does, with
     /// the caret in its title.
     NewNote { folder: crate::project_notes::Folder },
+    /// `Delete` on a note row: delete note `file` of `folder` (after asking), `title` being
+    /// what the row calls it and `identity` which note it showed.
+    DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
 }
 
 /// Something the keys can be on.
@@ -122,7 +125,7 @@ impl AgentsPane {
     /// Arrow keys (and j / k / h / l) move through the rows, Home and End to the first and
     /// last. Enter jumps to the agent, Space opens or closes a team (on a sub-agent's row, or
     /// any other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host
-    /// (after asking). Returns whether the key was used.
+    /// or deletes a note (after asking). Returns whether the key was used.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         if modifiers.command || modifiers.alt || modifiers.ctrl {
             return false;
@@ -155,7 +158,8 @@ impl AgentsPane {
             },
             Key::Delete | Key::Backspace => {
                 if let Some(pane) = selected {
-                    self.requests.push(Request::Dismiss(pane));
+                    let request = self.delete_note_request(pane).unwrap_or(Request::Dismiss(pane));
+                    self.requests.push(request);
                 }
             }
             _ => return false,
