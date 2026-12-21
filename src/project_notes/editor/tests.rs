@@ -756,3 +756,34 @@ fn selected_text_takes_the_selection_foreground() {
     let selected = lay.selection_rects(super::model::Pos::new(0, 0), super::model::Pos::new(0, 5))[0];
     assert!((clip.width() - selected.width()).abs() < 1.0, "only the selected chars: {clip:?} {selected:?}");
 }
+
+#[test]
+fn inline_code_sits_on_the_bodys_baseline() {
+    let note = "body `code` x\n## head `code` x\n- item `code` x\n> quote `code` x\nend";
+    for zoom in [1.0, 2.0] {
+        let mut rig = Rig::new();
+        rig.zoom = zoom;
+        let (e, _) = laid_out(&mut rig, note, 4);
+        let lay = layout_of(&e);
+        for v in &lay.lines[..4] {
+            let galley = v.galley.as_ref().expect("text");
+            let row = &galley.rows[0];
+            let text = galley.text();
+            let at = |i: usize| &row.glyphs[i];
+            let (body, code) = (at(0), at(text.find("code").expect("code")));
+            assert!((body.pos.y - code.pos.y).abs() <= 0.5, "{text} at {zoom}: {} vs {}", body.pos.y, code.pos.y);
+            // The drawn glyphs moved too: the `x` in the body and the code's `c` end alike.
+            let bottom = |g: &egui::epaint::text::Glyph| {
+                let first = g.first_vertex as usize;
+                row.visuals.mesh.vertices[first..first + 4].iter().map(|v| v.pos.y).fold(f32::MIN, f32::max)
+            };
+            let x = at(text.chars().count() - 1);
+            assert!((bottom(x) - bottom(code)).abs() <= 1.5, "{text} at {zoom}: {} vs {}", bottom(x), bottom(code));
+            // The pill is the code's own font box, padded the same above and below.
+            let top = v.top + row.min_y() + code.pos.y - code.font_impl_ascent;
+            let middle = top + code.font_impl_height / 2.0;
+            let pill = rig.rects.iter().any(|r| (r.center().y - middle).abs() < 0.1 && (r.height() - code.font_impl_height - 2.0 * zoom).abs() < 0.1);
+            assert!(pill, "{text} at {zoom}: no pill around {middle}");
+        }
+    }
+}
