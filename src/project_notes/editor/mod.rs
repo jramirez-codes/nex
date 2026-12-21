@@ -556,7 +556,7 @@ impl Editor {
             raw: (raw.start, raw.end),
             width: width.to_bits(),
             ppp: p.ctx().pixels_per_point().to_bits(),
-            colors: [t.text, t.text_bright, t.text_dim, t.accent],
+            colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
             zoom: zoom.to_bits(),
         };
         if self.view.as_ref().is_some_and(|(k, _)| *k == key) {
@@ -674,7 +674,7 @@ impl Editor {
         if let Some((pos, dy)) = anchor {
             self.keep_anchored(rect, pos, dy);
         }
-        self.copy_buttons(ui, rect, args.touch);
+        self.copy_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };

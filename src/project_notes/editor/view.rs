@@ -108,7 +108,9 @@ pub struct LayoutKey {
     pub raw: (usize, usize),
     pub width: u32,
     pub ppp: u32,
-    pub colors: [Color32; 4],
+    /// The theme's colours a layout bakes in: the text's, and the palette the code's
+    /// syntax colours come from.
+    pub colors: [Color32; 10],
     /// The zoom's bits (`f32::to_bits`).
     pub zoom: u32,
 }
@@ -536,6 +538,15 @@ impl Layout {
         Rect::from_min_size(Pos2::new(b.right() - inset - side, b.top() + inset), Vec2::splat(side))
     }
 
+    /// Whether `r` (column coordinates) is over a row of text in code block `block`.
+    fn covers_text(&self, block: usize, r: Rect) -> bool {
+        let span = self.blocks[block].y_range();
+        self.lines
+            .iter()
+            .filter(|v| !v.hidden && span.contains(v.top))
+            .any(|v| v.galley.as_ref().is_some_and(|g| g.rows.iter().any(|row| row.rect().translate(Vec2::new(v.x, v.top)).intersects(r))))
+    }
+
     /// The caret's bar at `col` of `line`.
     pub fn caret_rect(&self, line: usize, col: usize) -> Rect {
         let v = &self.lines[line.min(self.lines.len() - 1)];
@@ -674,7 +685,7 @@ pub struct ButtonLook {
     pub alpha: f32,
     /// The pointer is on it.
     pub hot: bool,
-    /// It has just copied: a check and "Copied".
+    /// It has just copied: a check, and "Copied" where there is room.
     pub copied: bool,
 }
 
@@ -685,6 +696,8 @@ pub fn paint_copy_button(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, blo
     let tint = |c: Color32| c.gamma_multiply(look.alpha);
     let label = look.copied.then(|| p.layout_no_wrap(COPIED_LABEL.to_owned(), FontId::proportional(BODY_FONT * 0.75 * z), tint(t.text_dim)));
     let icon = r;
+    // The label only where it covers no text (a long first line leaves no room for it).
+    let label = label.filter(|g| !lay.covers_text(block, lay.copy_button(block).with_min_x(lay.copy_button(block).left() - g.size().x - 6.0 * z)));
     if let Some(g) = &label {
         r.min.x -= g.size().x + 6.0 * z;
     }
