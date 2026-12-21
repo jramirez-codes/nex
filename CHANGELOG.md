@@ -6,6 +6,34 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Project notes: markdown notes for the folder an agent works in, kept as plain `.md` files
+  in `<folder>/.nex/notes/` (who started and last edited each one is kept beside them, in
+  `index.json`, so the files stay clean markdown). A local agent's card in the Agents pane
+  shows its folder's notes as a foldable **Notes** group after its other rows, placed as a
+  pipeline the agent ran is (the Notes row where the run's row sits, the notes on connector
+  lines as its stages): each note with who started it and its ticked checkboxes, and a last
+  **New note** row. The group is part of the card's accordion: it
+  shows only while the card is open, and every agent card that works in a folder has the
+  expand chevron (a card that has it only for its notes starts closed). So a folder's first
+  note starts there too (its Notes row says "No notes"), and a card's right-click menu has
+  **New note**, which opens the card to show it. Pipelines never get one.
+- Notes for agents on other machines: nex-host (protocol 5) serves a folder's notes to nex, so
+  the cards of agents on an ssh host, on the desktop and on Android, show and edit that
+  folder's notes, read and saved through the host in the background. A note pane that loses
+  its connection keeps the text and says so. With an older nex-host on the host, its agents'
+  cards simply show no notes until it's restarted.
+- A note opens as a pane of its own beside the Agents pane, with a live-preview markdown
+  editor in the style of Obsidian: markdown renders as you type, and only the line (or code
+  block) with the caret shows its raw syntax. Headings, bold, italic, inline code, links,
+  lists, checkboxes (ticked with a click), quotes and code blocks; Enter continues a list and
+  ends it on an empty item. It saves as you type, a byline says who edited it last and when,
+  and note panes come back with the session.
+- `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME` and
+  `note edit NAME [--file F | -] [--append]` let agents keep notes for the folder they work
+  in, recorded under their name.
+
 ### Changed
 
 - A pipeline's icon is now a 3x3 grid of rounded blocks instead of three steps. While the

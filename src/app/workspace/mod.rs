@@ -11,6 +11,7 @@ pub(super) mod header;
 pub(super) mod history;
 pub(crate) mod layout;
 pub(super) mod metrics;
+pub(super) mod notes;
 pub(super) mod pane_drag;
 pub(super) mod panes;
 pub(super) mod sticky;
@@ -433,7 +434,7 @@ impl App {
         for t in tabs() {
             let focused = t.focused;
             match self.panes.get(focused) {
-                Some(Pane::Diff(_)) | Some(Pane::Agents(_)) => {}
+                Some(Pane::Diff(_)) | Some(Pane::Agents(_)) | Some(Pane::Note(_)) => {}
                 Some(Pane::Terminal(term)) => {
                     term.cwd.as_deref().map(Path::as_os_str).hash(&mut h);
                     term.process.hash(&mut h);

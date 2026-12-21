@@ -29,6 +29,8 @@ const COUNTS_MIN_W: f32 = 520.0;
 /// the gap after it.
 const COUNTS_GAP: f32 = 10.0;
 const COUNTS_FONT: f32 = 12.0;
+/// The space between a note pane's title and its folder.
+const NOTE_FOLDER_GAP: f32 = 8.0;
 const COUNT_DOT: f32 = 7.0;
 const COUNT_DOT_GAP: f32 = 5.0;
 
@@ -110,6 +112,7 @@ impl App {
 
         self.header_title_text(&h, &handle, bx - 4.0);
         self.header_counts(&h, bx - 4.0);
+        self.header_note_folder(&h, bx - 4.0);
         if pressed_in(ui, header) {
             self.pending.push(Action::FocusPane(pane.id));
         }
@@ -320,6 +323,18 @@ impl App {
             painter.circle_filled(Pos2::new(x + COUNT_DOT / 2.0, cy), COUNT_DOT / 2.0, *color);
             let at = Pos2::new(x + COUNT_DOT + COUNT_DOT_GAP, cy - galley.size().y / 2.0);
             painter.galley(at, galley, theme.text_dim);
+        }
+    }
+
+    /// A note pane's folder after its title, in small muted text, faded out before `right`.
+    fn header_note_folder(&self, h: &HeaderCtx<'_>, right: f32) {
+        let HeaderCtx { painter, header, pane, theme, m, cy, title_color, .. } = *h;
+        let Some(note) = self.panes.note(pane.id) else { return };
+        let (title, _) = self.pane_label(pane.id);
+        let left = title_left(header) + header_title_width(painter, &title, title_color, m.font) + NOTE_FOLDER_GAP;
+        if right > left {
+            let font = egui::FontId::proportional(COUNTS_FONT);
+            paint::faded_text(painter, Pos2::new(left, cy), &note.subtitle(), font, theme.text_dim, right - left, 24.0);
         }
     }
 

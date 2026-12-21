@@ -7,6 +7,8 @@ pub const EXPLORER_PROCESS: &str = "files";
 pub const DIFF_PROCESS: &str = "changes";
 /// Pseudo process name for Agents panes.
 pub const AGENTS_PROCESS: &str = "agents";
+/// Pseudo process name for note panes.
+pub const NOTE_PROCESS: &str = "note";
 /// Pseudo process name for a pipeline (`nex-host pipe`) in the Agents pane.
 pub const PIPELINE_PROCESS: &str = "pipeline";
 
@@ -17,6 +19,7 @@ pub(super) enum Kind {
     Folder,
     Diff,
     Agents,
+    Note,
     Pipeline,
     Other,
 }
@@ -28,6 +31,7 @@ pub(super) fn kind(process: &str) -> Kind {
         EXPLORER_PROCESS => Kind::Folder,
         DIFF_PROCESS => Kind::Diff,
         AGENTS_PROCESS => Kind::Agents,
+        NOTE_PROCESS => Kind::Note,
         PIPELINE_PROCESS => Kind::Pipeline,
         _ => Kind::Other,
     }
@@ -38,7 +42,7 @@ pub(super) fn kind(process: &str) -> Kind {
 /// icon takes the place of the tile's own glyph, animating as the program rewrites its title;
 /// a title without one leaves the tile as it was. File explorers keep their folder.
 pub fn title_mark<'a>(process: &str, title: &'a str) -> (Option<&'a str>, &'a str) {
-    if matches!(kind(process), Kind::Folder | Kind::Diff | Kind::Agents | Kind::Pipeline) {
+    if matches!(kind(process), Kind::Folder | Kind::Diff | Kind::Agents | Kind::Note | Kind::Pipeline) {
         return (None, title);
     }
     nex_host::proto::title_mark(title)

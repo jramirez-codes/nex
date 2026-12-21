@@ -24,13 +24,14 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
         task: None,
         meta: Vec::new(),
         steps: Vec::new(),
+        note: None,
     }
 }
 
 fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(width, h));
     let avatar = Rect::from_min_size(rect.min + Vec2::new(m.pad, 10.0), Vec2::splat(m.avatar));
-    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap }
+    Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, last: false }
 }
 
 fn texts(s: &Shape, out: &mut Vec<(String, Color32)>) {
@@ -139,6 +140,25 @@ fn a_teams_top_row_has_a_chevron_only_when_it_opens() {
     assert!((c.center().y - at.avatar.center().y).abs() < 0.01);
     let (hits, _) = paint_row(&r, &at, &m, &RowLook::default(), &Viewing::default());
     assert_eq!(hits.chevron, None);
+}
+
+#[test]
+fn a_note_row_shows_no_age() {
+    use crate::agents::view::rows::{NoteItem, NoteRow};
+    let m = Metrics::WIDE;
+    let two_days = std::time::Duration::from_secs(2 * 24 * 3600);
+    let edited_at = (std::time::SystemTime::now() - two_days).duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let mut r = bare(agent(1, None), RowKind::Note, Badge::Idle);
+    r.name = "Release checklist".into();
+    r.note = Some(NoteRow {
+        key: AgentKey::Note(7),
+        folder: crate::project_notes::Folder::local("/home/user/project".into()),
+        item: NoteItem::Note { file: "checklist.md".into(), edited_at },
+    });
+    let (_, texts) = paint_row(&r, &placed(&m, 400.0, m.sub_h), &m, &RowLook::default(), &Viewing::default());
+    let texts: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+    assert!(texts.contains(&"Release checklist"), "{texts:?}");
+    assert!(!texts.contains(&"2d"), "no age: {texts:?}");
 }
 
 #[test]
@@ -500,7 +520,7 @@ fn a_members_age_is_at_its_avatars_centre() {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(400.0, m.sub_h));
     let x = rect.left() + m.pad + m.step;
     let avatar = Rect::from_center_size(Pos2::new(x + m.sub_avatar / 2.0, rect.center().y), Vec2::splat(m.sub_avatar));
-    let at = Placed { row: 0, rect, level: 1, avatar, text_x: avatar.right() + m.gap };
+    let at = Placed { row: 0, rect, level: 1, avatar, text_x: avatar.right() + m.gap, last: false };
     for look in [RowLook::default(), RowLook { seen: 1.0, primary: 1.0, ..Default::default() }] {
         let (hits, _) = paint_row(&r, &at, &m, &look, &Viewing::default());
         assert!(hits.age.width() > 0.0);

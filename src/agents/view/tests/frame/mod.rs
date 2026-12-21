@@ -4,6 +4,7 @@
 //!
 //! - `glass`: the selection's glass, where it sits, glides, opens and fades.
 //! - `teams`: teams, their members, and the helpers and runs drawn under an agent.
+//! - `connectors`: the connectors moving with their rows as a team opens and closes.
 //! - `notices`: host notices above the list, dismissing and swiping them.
 //! - `scroll`: the wheel, the scrollbar and a card's border at the list's edge.
 
@@ -11,6 +12,7 @@ use super::*;
 use crate::agents::{Request, Target};
 use crate::ui::glide::set_animations;
 
+mod connectors;
 mod glass;
 mod notices;
 mod scroll;
@@ -31,6 +33,13 @@ pub(super) fn settle(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents
 }
 
 /// The layout the pane last drew.
+/// Where a member row `k`'s highlight and glass go (see `paint::member_rect`).
+pub(super) fn member_glass(pane: &AgentsPane, k: u64) -> Rect {
+    let l = laid(pane);
+    let last = l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key(k)).is_some_and(|p| p.last);
+    crate::agents::view::paint::member_rect(row_rect(pane, k), last)
+}
+
 pub(super) fn laid(pane: &AgentsPane) -> Arc<LaidOut> {
     Arc::clone(pane.view.laid.as_ref().expect("painted"))
 }
@@ -92,7 +101,21 @@ pub(super) fn frame_wide_with(
     ctx.run(input, |ctx| {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
-            pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, viewing: &viewing });
+            pane.paint(
+                ui,
+                ui.painter(),
+                rect,
+                PaintArgs {
+                    pane: 1,
+                    focused: true,
+                    c: &theme,
+                    agents,
+                    notes,
+                    viewing: &viewing,
+                    project_notes: &crate::project_notes::Library::new(),
+                    open_note: None,
+                },
+            );
         });
     })
     .shapes
@@ -721,7 +744,8 @@ fn every_width_keeps_one_vertical_rhythm() {
     member.task = Some("Reviewing the login fix against the plan".into());
     member.cwd = Some(folder.clone());
     let mut idle = agent(3, None);
-    idle.name = "Dogs".into();
+    // Long enough to run on into line 2 at the narrowest widths, whatever its age says.
+    idle.name = "Dogsbodyish".into();
     idle.cwd = Some(folder.clone());
     let mut run = pipeline(4, Status::Working);
     run.name = "feature".into();
@@ -742,8 +766,15 @@ fn every_width_keeps_one_vertical_rhythm() {
         fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
             match s {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
-                // Its layout box (what a line is centred by), not its glyphs' ink.
-                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), Rect::from_min_size(t.pos, t.galley.size()), clip)),
+                // Each of its rows' layout box (what a line is centred by), not its glyphs' ink:
+                // a title run on into line 2 is one galley of two lines. Each row goes by the
+                // whole text, so a row of one character (where the title happened to break)
+                // isn't taken for a glyph.
+                egui::Shape::Text(t) => {
+                    for row in &t.galley.rows {
+                        out.push((t.galley.text().to_string(), row.rect().translate(t.pos.to_vec2()), clip));
+                    }
+                }
                 _ => {}
             }
         }

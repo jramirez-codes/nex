@@ -15,6 +15,7 @@ use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Str
 
 use crate::agents::model::Viewing;
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
+use crate::agents::view::connectors::Mark;
 use crate::agents::view::layout::{self, Metrics, Placed};
 use crate::agents::view::reveal;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section, StepGroup};
@@ -226,7 +227,10 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     let r = placed.rect;
     let member = row.parent.is_some();
     if member {
-        highlight(p, member_rect(r), look);
+        highlight(p, member_rect(r, placed.last), look);
+    }
+    if row.kind.is_note() {
+        return note_row(f, p, placed, row, m, look);
     }
     // A sleeping agent's row is half as bright.
     let mut quiet = p.clone();
@@ -257,6 +261,54 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     let (shifted, worktree) = text_lines(f, p, placed, row, look, m, &ys, right, name_end);
     hits.worktree = worktree;
     hits.shifted = shifted;
+    hits
+}
+
+/// A Notes group's row (Notes, a note, `+ New note`): its tile, its name and meta line, a
+/// note's age (the Notes row's chevron) on the right. Highlighted as a member is; no badge.
+fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
+    let c = f.theme;
+    let r = placed.rect;
+    let a = placed.avatar;
+    let mut hits = RowHits::default();
+    let mut right = r.right() - m.pad;
+    match row.kind {
+        RowKind::NewNote => {
+            icons::icon_note_new(p, a, c.text_dim);
+            let galley = p.layout_no_wrap(row.name.clone(), ui_font(m.font2), c.text_dim);
+            let at = Pos2::new(placed.text_x, a.center().y - galley.size().y / 2.0);
+            p.galley(at, galley, c.text_dim);
+            return hits;
+        }
+        kind => {
+            p.rect_filled(a, 6.0, Color32::from_gray(58));
+            let ink = c.text.gamma_multiply(0.85);
+            let glyph = a.shrink(6.0);
+            if kind == RowKind::NotesGroup {
+                icons::icon_note_stack(p, glyph, ink);
+            } else {
+                icons::icon_note_page(p, glyph, ink);
+            }
+        }
+    }
+    // Centred on the tile: a card's last notes row can end short of its rect's middle.
+    let ys = layout::line_ys(row.kind, m, 2.0 * (a.center().y - r.top()));
+    let y1 = r.top() + ys[0];
+    let y2 = r.top() + ys.get(1).copied().unwrap_or(ys[0]);
+    if let Some(open) = look.open {
+        let at = Pos2::new(right - 6.0, a.center().y);
+        chevron(p, at, open, c.text_dim);
+        hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
+        right -= 22.0;
+    }
+    // No age: the name runs to the chevron's room, or the row's right edge.
+    let name_end = right;
+    let name = Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
+    let (off, _) = line(f, p, Pos2::new(placed.text_x, y1), &[name], (name_end - placed.text_x).max(0.0), look.held);
+    let mut meta = Vec::new();
+    push_meta(f, row, &mut meta, m.font3, 0.0);
+    let (off2, _) = line(f, p, Pos2::new(placed.text_x, y2), &meta, (right - placed.text_x).max(0.0), look.held);
+    hits.shifted = off.max(off2);
     hits
 }
 
@@ -394,6 +446,8 @@ fn text_lines(
             draw(&l1, 0, room_at(0));
             meta(1)
         }
+        // Drawn by `note_row`.
+        RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => None,
         RowKind::Sub => {
             // Narrow: its name, its task, its meta line, each cut short, none left out.
             draw(&[name()], 0, room_at(0));
@@ -434,7 +488,7 @@ pub(super) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewin
         .filter(|r| may_run_on(r))
         .filter(|r| {
             let mut right = width - m.side - m.pad;
-            if rows.teams[r.team].is_team() {
+            if rows.teams[r.team].opens() {
                 right -= 22.0;
             }
             let age = p.layout_no_wrap(elapsed(now.saturating_duration_since(r.agent.since)), ui_font(m.font3), Color32::WHITE);
@@ -461,15 +515,23 @@ fn pipeline_ys(m: &Metrics) -> [f32; 2] {
 pub(super) const MEMBER_RADIUS: u8 = 10;
 
 /// Where a member's highlight and Viewing ring go: its row, inset inside its team's card.
-pub(super) fn member_rect(r: Rect) -> Rect {
-    r.shrink2(Vec2::new(4.0, 1.5))
+pub(super) fn member_rect(r: Rect, last: bool) -> Rect {
+    let mut m = r.shrink2(Vec2::new(MEMBER_INSET.x, MEMBER_INSET.y));
+    // A card's last row ends at the card's edge: kept off it as off the sides.
+    if last {
+        m.max.y = r.max.y - MEMBER_INSET.x;
+    }
+    m
 }
+
+/// A member's highlight in from its row's rect: across, and down (from the row next to it).
+const MEMBER_INSET: Vec2 = Vec2::new(4.0, 1.5);
 
 /// The glass on a row whose rect (on screen) is `r`, and how round: a team's top row's
 /// is its own row, as round as its card's corners (a lone agent's card is its one row, so
 /// its glass is its card's); a member's is inset in its card ([`member_rect`]).
-pub(super) fn row_glass(r: Rect, top: bool) -> (Rect, f32) {
-    if top { (r, CARD_RADIUS as f32) } else { (member_rect(r), MEMBER_RADIUS as f32) }
+pub(super) fn row_glass(r: Rect, top: bool, last: bool) -> (Rect, f32) {
+    if top { (r, CARD_RADIUS as f32) } else { (member_rect(r, last), MEMBER_RADIUS as f32) }
 }
 
 /// A member's hover highlight (selected or on screen, its glass is drawn under it apart).
@@ -748,17 +810,19 @@ pub(super) fn step_bar(r: Rect, stages: &[usize]) -> Vec<(Rect, Vec<Rect>)> {
         .collect()
 }
 
-/// [`branch_slots`](crate::agents::view::layout::branch_slots)' connectors, moved by
-/// `offset` (content to screen): the connector icon in each slot, a plain line where one
-/// only runs on, on the pixel grid so the pieces of one line stack into a single column.
-pub(super) fn branch_lines(p: &Painter, slots: &[(Rect, bool)], offset: Vec2) {
-    let color = BRANCH_INK;
-    for &(r, last) in slots {
-        let r = r.translate(offset);
-        if r.width() <= 0.0 {
-            icons::icon_branch_run(p, r.left(), r.top(), r.bottom(), color);
-        } else {
-            icons::icon_branch(p, r, color, last);
+/// Draws a team's connector `marks` (see `connectors::place`), shifted by `offset` (content
+/// to screen), each as opaque as its row, in [`BRANCH_INK`].
+pub(super) fn connector_marks(p: &Painter, marks: &[Mark], offset: Vec2) {
+    for m in marks {
+        match *m {
+            Mark::Run { x, top, bottom, opacity } if opacity > 0.0 && bottom > top => {
+                icons::icon_branch_run(p, x + offset.x, top + offset.y, bottom + offset.y, BRANCH_INK.gamma_multiply(opacity));
+            }
+            Mark::Elbow { slot, last, top, bottom, opacity } if opacity > 0.0 => {
+                let ink = BRANCH_INK.gamma_multiply(opacity);
+                icons::icon_branch_part(p, slot.translate(offset), ink, last, top + offset.y, bottom + offset.y);
+            }
+            _ => {}
         }
     }
 }

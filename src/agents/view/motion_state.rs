@@ -10,8 +10,9 @@ use egui::Rect;
 use crate::agents::model::AgentKey;
 use crate::agents::motion::{self, Glide, Openness, Slot};
 use crate::agents::view::LaidOut;
+use crate::agents::view::connectors::Connectors;
 use crate::agents::view::layout::{Layout, Placed};
-use crate::agents::view::rows::{Row, Rows, Section};
+use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 use crate::ui::glide::ease_in_out;
 
 /// The selection's glass between frames. It's drawn on its card's rect as the card is
@@ -56,12 +57,6 @@ impl Drawn {
     }
 }
 
-/// A team's connectors, with the top of the team's top row they were laid out for.
-pub(super) struct Connectors {
-    pub(super) top: f32,
-    pub(super) slots: Vec<(Rect, bool)>,
-}
-
 /// Where everything that moves is.
 #[derive(Default)]
 pub(super) struct Motion {
@@ -69,7 +64,9 @@ pub(super) struct Motion {
     /// Each section's header (its rect as laid out, for its x and size); in the narrow list
     /// the height is the whole section's, for its group.
     pub(super) headers: Glide<Section, Rect>,
-    pub(super) connectors: Glide<AgentKey, Connectors>,
+    /// Each open team's connectors, kept while a closed team's fade out. Where they're drawn
+    /// isn't theirs: each piece goes with its row (see `connectors::place`).
+    pub(super) connectors: Glide<AgentKey, Arc<Connectors>>,
     /// How open each team is, for its chevron.
     pub(super) teams: Openness<AgentKey>,
 }
@@ -85,7 +82,12 @@ impl Motion {
             .enumerate()
             .map(|(at, p)| {
                 let row = &rows.rows[p.row];
-                let anchor = row.parent.map(|_| top_of(p));
+                // A note slides under its Notes row as the group folds, a member under its
+                // team's top row.
+                let anchor = match row.kind {
+                    RowKind::Note | RowKind::NewNote => row.parent.map(|g| rows.rows[g].key()),
+                    _ => row.parent.map(|_| top_of(p)),
+                };
                 Slot {
                     key: row.key(),
                     y: p.rect.top(),
@@ -95,20 +97,19 @@ impl Motion {
                 }
             })
             .collect();
-        let closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
+        let mut closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
+        let groups: HashSet<AgentKey> = rows.rows.iter().filter(|r| r.kind == RowKind::NotesGroup).map(Row::key).collect();
+        closed.extend(groups.iter().filter(|k| !laid.open.contains(k)));
         self.rows.update(now, animate, slots, &closed);
 
         let headers = layout.headers.iter().map(|(section, r)| Slot { key: *section, y: r.top(), h: r.height(), anchor: None, data: *r }).collect();
         self.headers.update(now, animate, headers, &HashSet::new());
 
-        let connectors = laid
-            .connectors
-            .iter()
-            .map(|(key, c)| Slot { key: *key, y: c.top, h: 0.0, anchor: None, data: Connectors { top: c.top, slots: c.slots.clone() } })
-            .collect();
+        let connectors = laid.connectors.iter().map(|(key, c)| Slot { key: *key, y: 0.0, h: 0.0, anchor: None, data: Arc::clone(c) }).collect();
         self.connectors.update(now, animate, connectors, &HashSet::new());
 
-        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.is_team()).map(|t| t.key).collect();
+        // A Notes group's chevron turns as a team's does.
+        let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens()).map(|t| t.key).chain(groups).collect();
         for key in &teams {
             self.teams.set(now, *key, laid.open.contains(key), animate);
         }

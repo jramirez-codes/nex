@@ -1,5 +1,7 @@
 use std::io::ErrorKind;
 
+use crate::notes::{Author, Note};
+
 use crate::proto::session::TITLE_EVENT_MAX;
 use crate::proto::*;
 fn session() -> Session {
@@ -298,6 +300,22 @@ fn requests() -> Vec<(&'static str, Request)> {
         ("request read minimal", Request::Read { id: id(), lines: None }),
         ("request read full", Request::Read { id: id(), lines: Some(100) }),
         ("request version", Request::Version),
+        ("request note list", Request::NoteList { dirs: vec!["/home/user/project".into(), "~/work/demo".into()] }),
+        ("request note read", Request::NoteRead { dir: "/home/user/project".into(), file: "plan.md".into() }),
+        ("request note make minimal", Request::NoteMake { dir: "/home/user/project".into(), title: None, text: "# Plan\n".into(), key: None }),
+        (
+            "request note make full",
+            Request::NoteMake { dir: "~/work/demo".into(), title: Some("Plan".into()), text: "- [ ] one\n".into(), key: Some("k-1".into()) },
+        ),
+        (
+            "request note save",
+            Request::NoteSave {
+                dir: "/home/user/project".into(),
+                file: "plan.md".into(),
+                base: "# Plan\n".into(),
+                text: "# Plan\n\n- [x] one\n".into(),
+            },
+        ),
     ]
 }
 
@@ -337,7 +355,21 @@ fn full_session() -> Session {
     }
 }
 
-/// The value behind each protocol 4 response fixture.
+/// A [`Note`] with every field set.
+fn full_note() -> Note {
+    Note {
+        file: "plan.md".into(),
+        title: "Plan".into(),
+        started_by: Some(Author::You),
+        started_at: 4_000,
+        edited_by: Some(Author::Agent { name: "builder".into(), cli: Some("claude".into()) }),
+        edited_at: 5_000,
+        checked: 1,
+        boxes: 3,
+    }
+}
+
+/// The value behind each response fixture of the current protocol.
 fn responses() -> Vec<(&'static str, Response)> {
     let msg = Message {
         id: "m12".into(),
@@ -375,7 +407,7 @@ fn responses() -> Vec<(&'static str, Response)> {
         ("response received", Response::ok().with_messages(vec![msg.clone()])),
         ("response received a batch", Response::ok().with_messages(vec![msg, second])),
         ("response screen", Response::ok().with_id("a1b2c3d4").with_text("$ cargo test\nok")),
-        ("response version", Response::ok().with_text("nex-host 0.19.0 (protocol 4)")),
+        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 5)")),
         ("response sessions full", listed(full_session())),
         ("response sessions minimal", listed(session())),
         ("response sessions sleeping", listed(Session { status: Status::Sleeping, ..session() })),
@@ -383,6 +415,23 @@ fn responses() -> Vec<(&'static str, Response)> {
         ("response bad request", Response::error(format!("{BAD_REQUEST}: unknown variant `x`"))),
         ("response timed out", Response::error(TIMED_OUT)),
         ("response restarting", Response::error(RESTARTING)),
+        (
+            "response note list",
+            Response {
+                ok: true,
+                folders: Some(vec![
+                    NoteFolder { dir: "/home/user/project".into(), notes: vec![full_note()], error: None },
+                    NoteFolder { dir: "~/work/demo".into(), notes: vec![], error: Some("Permission denied (os error 13)".into()) },
+                ]),
+                ..Response::default()
+            },
+        ),
+        ("response note", Response { ok: true, text: Some("# Plan\n".into()), note: Some(full_note()), ..Response::default() }),
+        (
+            "response note changed",
+            Response { ok: true, changed: true, text: Some("# Plan\n\n- [x] one\n".into()), note: Some(full_note()), ..Response::default() },
+        ),
+        ("response no such note", Response::error(format!("{NO_SUCH_NOTE}: plan.md"))),
     ]
 }
 
@@ -392,9 +441,9 @@ fn value<'a, T>(table: &'a [(&str, T)], name: &str) -> &'a T {
 }
 
 #[test]
-fn protocol_4_lines_are_pinned() {
+fn protocol_5_lines_are_pinned() {
     let (requests, responses) = (requests(), responses());
-    let fixtures = fixtures(include_str!("fixtures/protocol-4.jsonl"));
+    let fixtures = fixtures(include_str!("fixtures/protocol-5.jsonl"));
     for (name, line) in &fixtures {
         if name.starts_with("request ") {
             let want = value(&requests, name);
@@ -412,13 +461,43 @@ fn protocol_4_lines_are_pinned() {
 }
 
 #[test]
+fn protocol_4_lines_still_parse() {
+    // What protocol 4 said: today's values, but for its own version line, and without the
+    // note requests, which it didn't have.
+    let mut requests = requests();
+    requests.retain(|(n, _)| !n.starts_with("request note "));
+    let mut responses = responses();
+    responses.retain(|(n, _)| !n.starts_with("response note") && *n != "response no such note");
+    for (name, response) in &mut responses {
+        if *name == "response version" {
+            *response = Response::ok().with_text("nex-host 0.19.0 (protocol 4)");
+        }
+    }
+    let fixtures = fixtures(include_str!("fixtures/protocol-4.jsonl"));
+    for (name, line) in &fixtures {
+        if name.starts_with("request ") {
+            let parsed: Request = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed, *value(&requests, name), "{name}");
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), *line, "{name}");
+        } else {
+            assert_eq!(serde_json::from_str::<Response>(line).unwrap(), *value(&responses, name), "{name}");
+        }
+    }
+    for name in requests.iter().map(|(n, _)| n).chain(responses.iter().map(|(n, _)| n)) {
+        assert!(fixtures.iter().any(|(n, _)| n == name), "no line for {name}");
+    }
+}
+
+#[test]
 fn protocol_3_lines_still_parse() {
     // What protocol 3 said: today's values, but for its own version line, and without
     // sleeping sessions or batches, which it didn't have.
     let mut requests = requests();
-    requests.retain(|(n, _)| *n != "request recv batch");
+    requests.retain(|(n, _)| *n != "request recv batch" && !n.starts_with("request note "));
     let mut responses = responses();
-    responses.retain(|(n, _)| !["response sessions sleeping", "response received a batch"].contains(n));
+    responses.retain(|(n, _)| {
+        !["response sessions sleeping", "response received a batch", "response no such note"].contains(n) && !n.starts_with("response note")
+    });
     for (name, response) in &mut responses {
         if *name == "response version" {
             *response = Response::ok().with_text("nex-host 0.16.0 (protocol 3)");
@@ -500,4 +579,33 @@ fn recv_without_max_still_parses_and_unknown_fields_are_ignored() {
     // An old daemon ignores `max` the same way: serde skips fields it doesn't know.
     let r: Request = serde_json::from_str(r#"{"op":"recv","max":64,"future":1}"#).unwrap();
     assert!(matches!(r, Request::Recv { max: Some(64), .. }));
+}
+
+#[test]
+fn a_note_with_no_authors_or_checkboxes_is_sent_without_them() {
+    let note = Note { started_by: None, edited_by: None, checked: 0, boxes: 0, ..full_note() };
+    let line = serde_json::to_string(&note).unwrap();
+    assert!(!line.contains("started_by") && !line.contains("edited_by"), "{line}");
+    assert_eq!(serde_json::from_str::<Note>(&line).unwrap(), note);
+    let bare = r#"{"file":"a.md","title":"A","started_at":1,"edited_at":2}"#;
+    assert_eq!(serde_json::from_str::<Note>(bare).unwrap(), Note { file: "a.md".into(), title: "A".into(), started_at: 1, edited_at: 2, ..note });
+}
+
+#[test]
+fn a_note_save_from_a_client_parses() {
+    let line = r#"{"op":"note_save","dir":"/home/user/project","file":"plan.md","base":"a","text":"b"}"#;
+    let want = Request::NoteSave { dir: "/home/user/project".into(), file: "plan.md".into(), base: "a".into(), text: "b".into() };
+    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), want);
+    let list: Request = serde_json::from_str(r#"{"op":"note_list","dirs":[]}"#).unwrap();
+    assert_eq!(list, Request::NoteList { dirs: vec![] });
+}
+
+#[test]
+fn a_note_error_reads_from_its_text() {
+    assert_eq!(note_error("no such note: x").kind(), ErrorKind::NotFound);
+    assert_eq!(note_error("bad request: unknown variant").kind(), ErrorKind::InvalidInput);
+    assert_eq!(note_error("Permission denied").kind(), ErrorKind::Other);
+    let missing = note_failure(&std::io::Error::new(ErrorKind::NotFound, "plan.md"));
+    assert_eq!(missing.error.as_deref(), Some("no such note: plan.md"));
+    assert_eq!(note_failure(&std::io::Error::other("disk full")).error.as_deref(), Some("disk full"));
 }

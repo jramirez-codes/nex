@@ -5,7 +5,7 @@ use crate::agents::view::rows::Rows;
 use crate::agents::view::viewing::teams_to_open;
 
 fn rows(agents: Vec<Agent>) -> Rows {
-    Rows::new(&Agents::new(agents))
+    Rows::new(&Agents::new(agents), &Library::new())
 }
 
 /// Looking at `pane` only.

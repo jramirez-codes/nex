@@ -366,3 +366,28 @@ fn installs_and_watches_a_host() {
     drop(w);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_answer_is_the_first_json_line_of_the_output() {
+    let r = answer_of(b"\n  \n{\"ok\":true,\"text\":\"hi\"}\n{\"ok\":false}\n");
+    assert_eq!((r.ok, r.text.as_deref()), (true, Some("hi")));
+}
+
+#[test]
+fn output_that_is_no_answer_reads_as_an_old_daemons_bad_request() {
+    for output in [&b""[..], b"\n\n", b"usage: nex-host <command>\n  launch ...\n"] {
+        let r = answer_of(output);
+        assert_eq!(r.failure(), Some(proto::Failure::BadRequest), "{output:?}");
+    }
+    let r = answer_of(b"usage: nex-host <command>\n");
+    assert!(r.error.is_some_and(|e| e.contains("usage: nex-host")));
+}
+
+#[test]
+fn a_banner_before_the_answer_is_skipped() {
+    let r = answer_of(b"Welcome to example-host\n\n{\"ok\":true,\"text\":\"hi\"}\n");
+    assert_eq!((r.ok, r.text.as_deref()), (true, Some("hi")));
+    let r = answer_of(b"Welcome to example-host\nlast login: today\n");
+    assert_eq!(r.failure(), Some(proto::Failure::BadRequest));
+    assert!(r.error.is_some_and(|e| e.contains("Welcome to example-host")));
+}

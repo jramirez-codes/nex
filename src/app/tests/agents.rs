@@ -67,7 +67,14 @@ fn ctrl_shift_a_toggles_an_agents_pane_that_draws_jumps_and_restores() {
     h.screen.x = 1400.0;
     // The one that needs you comes first; Enter jumps to it, in this tab.
     assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(AgentKey::Pane(other)));
-    h.app.panes.agents_mut(id).unwrap().key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+    // Down past its card's Notes group (every agent with a folder has one) to the next agent.
+    for _ in 0..4 {
+        if h.app.panes.agents(id).unwrap().selected == Some(AgentKey::Pane(shell)) {
+            break;
+        }
+        h.app.panes.agents_mut(id).unwrap().key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+    }
+    assert_eq!(h.app.panes.agents(id).unwrap().selected, Some(AgentKey::Pane(shell)));
     h.app.panes.agents_mut(id).unwrap().key(egui::Key::Enter, egui::Modifiers::NONE);
     h.frames(1);
     h.frames(1);

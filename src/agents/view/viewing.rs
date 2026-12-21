@@ -20,7 +20,7 @@ pub(super) fn teams_to_open(viewing: &Viewing, was: &Viewing, rows: &Rows) -> Ve
         let parent = row.parent.map(|p| &*rows.rows[p].agent);
         seen_under(viewing, &row.agent, parent).is_some() && seen_under(was, &row.agent, parent).is_none()
     };
-    rows.teams.iter().filter(|t| t.is_team() && rows.rows[t.rows.start + 1..t.rows.end].iter().any(new)).map(|t| t.key).collect()
+    rows.teams.iter().filter(|t| t.is_team() && rows.rows[t.members()].iter().any(new)).map(|t| t.key).collect()
 }
 
 /// How a member `a`, started by `parent` (when that's in its team), is on screen: as it is,

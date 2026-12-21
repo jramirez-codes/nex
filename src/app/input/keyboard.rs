@@ -59,7 +59,9 @@ impl App {
                 }
                 Event::Ime(egui::ImeEvent::Commit(text)) => {
                     let Some(text) = self.armed_ctrl_text(text) else { continue };
-                    if let Some(t) = self.focused_terminal() {
+                    if let Some(n) = self.focused_note() {
+                        n.insert_text(&text);
+                    } else if let Some(t) = self.focused_terminal() {
                         t.input(text.into_bytes());
                     }
                 }
@@ -75,7 +77,9 @@ impl App {
         for typed in platform::typed_text() {
             match typed {
                 platform::Typed::Paste(text) => {
-                    if let Some(t) = self.focused_terminal() {
+                    if let Some(n) = self.focused_note() {
+                        n.paste(&text);
+                    } else if let Some(t) = self.focused_terminal() {
                         t.paste(&text);
                     }
                 }
@@ -240,6 +244,11 @@ impl App {
         self.focused_pane().and_then(|id| self.panes.explorer_mut(id))
     }
 
+    /// The focused pane's note editor, if it's a note pane.
+    fn focused_note(&mut self) -> Option<&mut crate::project_notes::pane::NotePane> {
+        self.focused_pane().and_then(|id| self.panes.note_mut(id))
+    }
+
     /// A key press goes to the first taker: a shortcut, a file explorer, the search field, or
     /// the shell. Returns whether it ran a shortcut.
     fn on_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
@@ -252,6 +261,11 @@ impl App {
             self.pending.push(Action::CancelPaneDrag);
             return true;
         }
+        // A note's editor takes its own editing keys before the app's shortcuts (Ctrl+Shift+
+        // Left selects a word, Shift+End a line); the Text event that may follow is dropped.
+        if editor_key(key, modifiers) && self.focused_note().is_some_and(|n| n.key(key, modifiers)) {
+            return true;
+        }
         if let Some(action) = keymap::lookup(&self.bindings, key, modifiers) {
             self.pending.push(action);
             return true;
@@ -260,8 +274,8 @@ impl App {
         false
     }
 
-    /// A key for the focused pane (no shortcut lookup): its own keys for an Agents, Changes or
-    /// file explorer pane, the search field while it's open, else the shell.
+    /// A key for the focused pane (no shortcut lookup): its own keys for an Agents, Changes,
+    /// note or file explorer pane, the search field while it's open, else the shell.
     pub(in crate::app) fn key_to_pane(&mut self, key: Key, modifiers: Modifiers) {
         let pane = self.focused_pane().and_then(|id| self.panes.get_mut(id));
         // Files, Changes and Agents panes take the key themselves.
@@ -317,6 +331,10 @@ impl App {
         if mods.ctrl || mods.mac_cmd {
             return;
         }
+        if let Some(n) = self.focused_note() {
+            n.insert_text(text);
+            return;
+        }
         if let Some(b) = self.focused_explorer() {
             b.text(text);
             return;
@@ -339,6 +357,20 @@ impl App {
     /// in its location or rename field); in a terminal `keymap::clipboard_key` decides between
     /// the clipboard and a control character.
     fn on_clipboard(&mut self, ctx: &egui::Context, event: Event, mods: Modifiers) {
+        if let Some(n) = self.focused_note() {
+            let copied = match event {
+                Event::Paste(text) => {
+                    n.paste(&text);
+                    None
+                }
+                Event::Cut => n.cut(),
+                _ => n.copy(),
+            };
+            if let Some(text) = copied {
+                ctx.copy_text(text);
+            }
+            return;
+        }
         if let Some(b) = self.focused_explorer().filter(|b| b.editing()) {
             match event {
                 Event::Paste(text) => {
@@ -403,4 +435,11 @@ impl App {
             t.input(bytes.to_vec());
         }
     }
+}
+
+/// Whether `key` with `modifiers` is one of a note's editor's own combinations
+/// ([`Editor::wants`](crate::project_notes::editor::Editor::wants)), which it gets before the
+/// app's shortcuts; any other combination goes to the shortcuts first.
+fn editor_key(key: Key, modifiers: Modifiers) -> bool {
+    crate::project_notes::editor::Editor::wants(key, modifiers)
 }

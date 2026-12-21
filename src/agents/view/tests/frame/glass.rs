@@ -14,7 +14,21 @@ fn viewing_shapes(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, t
             .run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused, c: &theme, agents, notes: &[], viewing });
+                    pane.paint(
+                        ui,
+                        ui.painter(),
+                        rect,
+                        PaintArgs {
+                            pane: 1,
+                            focused,
+                            c: &theme,
+                            agents,
+                            notes: &[],
+                            viewing,
+                            project_notes: &crate::project_notes::Library::new(),
+                            open_note: None,
+                        },
+                    );
                 });
             })
             .shapes;
@@ -187,7 +201,7 @@ fn the_glass_stays_on_the_top_row_as_its_card_opens_and_closes() {
 /// narrow; a member's stays inset in its row.
 #[test]
 fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
-    use crate::agents::view::paint::{GLASS_FULL, member_rect};
+    use crate::agents::view::paint::GLASS_FULL;
     for width in [760.0, 360.0] {
         let ctx = context(false);
         let list = Agents::new(vec![agent(1, None), helper(2, "build", None, 2), helper(3, "review", None, 3), agent(9, None)]);
@@ -209,7 +223,21 @@ fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    pane.paint(ui, ui.painter(), rect, PaintArgs { pane: 1, focused: true, c: &theme, agents: &list, notes: &[], viewing: &on_1 });
+                    pane.paint(
+                        ui,
+                        ui.painter(),
+                        rect,
+                        PaintArgs {
+                            pane: 1,
+                            focused: true,
+                            c: &theme,
+                            agents: &list,
+                            notes: &[],
+                            viewing: &on_1,
+                            project_notes: &crate::project_notes::Library::new(),
+                            open_note: None,
+                        },
+                    );
                 });
             });
         }
@@ -231,7 +259,7 @@ fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
         assert!(card.height() > fills[0].height() + 10.0, "width {width}: card {card:?} under {:?}", fills[0]);
         for k in [2, 3] {
             for (r, _) in glasses_on(&pane, key(k)) {
-                assert!(close(r, member_rect(row_rect(&pane, k))), "width {width}: member {k}: {r:?}");
+                assert!(close(r, member_glass(&pane, k)), "width {width}: member {k}: {r:?}");
             }
         }
     }
@@ -241,7 +269,6 @@ fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
 /// agent, always at a row's size, never a card's.
 #[test]
 fn the_glass_glides_between_a_member_and_its_top_row_at_row_size() {
-    use crate::agents::view::paint::member_rect;
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None), helper(2, "build", None, 2), helper(3, "review", None, 3), agent(9, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
@@ -250,7 +277,7 @@ fn the_glass_glides_between_a_member_and_its_top_row_at_row_size() {
     for _ in 0..24 {
         frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
     }
-    let (start, end) = (member_rect(row_rect(&pane, 2)), row_rect(&pane, 1));
+    let (start, end) = (member_glass(&pane, 2), row_rect(&pane, 1));
     let cap = end.height().max(start.height()) + 0.5;
     pane.selected = Some(key(1));
     let mut fills = Vec::new();

@@ -6,14 +6,16 @@ use std::collections::HashMap;
 
 use egui::{Painter, Pos2, Rect, Sense, Vec2};
 
-use crate::agents::AgentsPane;
 use crate::agents::model::AgentKey;
 use crate::agents::motion;
+use crate::agents::view::connectors;
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::motion_state::Motion;
-use crate::agents::view::paint::{self, CardLook, RowLook, branch_lines, section_header};
+use crate::agents::view::paint::{self, CardLook, RowLook, connector_marks, section_header};
 use crate::agents::view::reveal::Held;
+use crate::agents::view::rows::{NoteItem, NoteRow, RowKind};
 use crate::agents::view::{Frame, LaidOut};
+use crate::agents::{AgentsPane, Request};
 use crate::ui::glide::Lerp;
 
 /// What the list's painters share in a frame.
@@ -64,7 +66,15 @@ impl List<'_> {
 impl AgentsPane {
     /// The groups, headers, connectors and rows where the motion has them now, scrolled, with
     /// the clicks on the rows. Returns whether anything is still moving.
-    pub(super) fn paint_list(&mut self, f: &Frame, painter: &Painter, body: Rect, laid: &LaidOut, inset: f32) -> bool {
+    pub(super) fn paint_list(
+        &mut self,
+        f: &Frame,
+        painter: &Painter,
+        body: Rect,
+        laid: &LaidOut,
+        inset: f32,
+        open_note: Option<(&crate::project_notes::Folder, &str)>,
+    ) -> bool {
         let ui = f.ui;
         let now = f.time;
         let origin = body.min.to_vec2() + Vec2::new(0.0, inset - self.scroll.pos);
@@ -87,7 +97,7 @@ impl AgentsPane {
         let Cards { marks, glide_key } = self.paint_team_cards(&l, &motion);
         self.paint_selection_glass(&l, &motion, glide_key);
         self.paint_connectors(&l, &motion);
-        self.paint_rows(&l, &motion, &marks, glide_key, holding);
+        self.paint_rows(&l, &motion, &marks, glide_key, holding, open_note);
         // A hold whose row isn't drawn (or a right click's the pointer left) is over.
         if self.view.reveal.is_some_and(|r| !r.drawn) {
             self.view.reveal = None;
@@ -137,6 +147,10 @@ impl AgentsPane {
         let mut marks: Marks = HashMap::new();
         for (key, item) in motion.rows.iter() {
             let row = item.data.row();
+            // A notes row isn't an agent on screen, whatever agent it carries.
+            if row.note.is_some() {
+                continue;
+            }
             let parent = row.parent.map(|i| &*item.data.rows.rows[i].agent);
             marks.insert(*key, Self::seen(f, *key, &row.agent, parent));
         }
@@ -163,7 +177,7 @@ impl AgentsPane {
             let (seen, primary, _) = marks.get(&key).copied().unwrap_or_default();
             let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
             if strength > 0.01 {
-                let (at, radius) = paint::row_glass(t, true);
+                let (at, radius) = paint::row_glass(t, true, false);
                 paint::glass(&p, at, radius, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * opacity));
             }
@@ -191,18 +205,26 @@ impl AgentsPane {
         }
     }
 
-    /// Each team's connectors move with its top row and fade with its members.
+    /// Each team's connectors, each piece moving and fading with the row it is in. A team's
+    /// that are going draw only the lines whose rows go too (see `connectors::place`).
     fn paint_connectors(&self, l: &List, motion: &Motion) {
         for (_, item) in motion.connectors.iter() {
-            let mut p = l.bp.clone();
-            p.multiply_opacity(item.opacity(l.now));
-            branch_lines(&p, &item.data.slots, l.origin + Vec2::new(0.0, item.y(l.now) - item.data.top));
+            let marks = connectors::place(&item.data, item.leaving, |key| motion.rows.get(&key).map(|r| (r.y(l.now), r.opacity(l.now), r.leaving)));
+            connector_marks(&l.bp, &marks, l.origin);
         }
     }
 
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.
     /// `holding`: a hold was under way when the frame began.
-    fn paint_rows(&mut self, l: &List, motion: &Motion, marks: &Marks, glide_key: Option<AgentKey>, holding: bool) {
+    fn paint_rows(
+        &mut self,
+        l: &List,
+        motion: &Motion,
+        marks: &Marks,
+        glide_key: Option<AgentKey>,
+        holding: bool,
+        open_note: Option<(&crate::project_notes::Folder, &str)>,
+    ) {
         let (f, h, ui, now, origin, body) = (l.f, &l.h, l.f.ui, l.now, l.origin, l.body);
         // Members first, so a team's top row is over them as they slide under it.
         let mut pressed = None;
@@ -218,8 +240,14 @@ impl AgentsPane {
             if !rect.intersects(body) {
                 continue;
             }
-            let placed =
-                Placed { row: placed.row, rect, level: placed.level, avatar: placed.avatar.translate(shift), text_x: placed.text_x + shift.x };
+            let placed = Placed {
+                row: placed.row,
+                rect,
+                level: placed.level,
+                avatar: placed.avatar.translate(shift),
+                text_x: placed.text_x + shift.x,
+                last: placed.last,
+            };
             let leaving = item.leaving;
             let mut hovered = false;
             let mut held = None;
@@ -232,7 +260,7 @@ impl AgentsPane {
                     pressed = Some(key);
                 }
                 if !holding && hit.as_ref().is_some_and(|h| h.clicked()) {
-                    self.jump(key);
+                    self.activate(key);
                     ui.ctx().request_repaint();
                 }
             }
@@ -242,9 +270,17 @@ impl AgentsPane {
             // A member on screen: its own glass under it, as a card's.
             let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
             if row.parent.is_some() && strength > 0.01 {
-                let (at, radius) = paint::row_glass(rect, false);
+                let (at, radius) = paint::row_glass(rect, false, placed.last);
                 paint::glass(&rp, at, radius, strength, f.theme.accent);
                 self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
+            }
+            // The note open in a note pane is marked as a member on screen is.
+            let is_open = matches!(&row.note, Some(NoteRow { folder, item: NoteItem::Note { file, .. }, .. })
+                if open_note.is_some_and(|(d, n)| d == folder && n == file));
+            if is_open {
+                let (at, radius) = paint::row_glass(rect, false, placed.last);
+                paint::glass(&rp, at, radius, paint::GLASS_FULL * 0.7, f.theme.accent);
+                self.view.drawn_glass.push((key, at, paint::GLASS_FULL * 0.7 * item.opacity(now)));
             }
             let look = RowLook {
                 selected: glide_key == Some(key),
@@ -253,7 +289,8 @@ impl AgentsPane {
                 seen,
                 primary,
                 pinned,
-                open: (row.parent.is_none() && item.data.rows.teams[row.team].is_team()).then(|| motion.teams.get(now, &key)),
+                open: ((row.parent.is_none() && item.data.rows.teams[row.team].opens()) || row.kind == RowKind::NotesGroup)
+                    .then(|| motion.teams.get(now, &key)),
                 held,
             };
             let hits = paint::row(f, &rp, &placed, row, &item.data.layout.metrics, &look);
@@ -266,8 +303,12 @@ impl AgentsPane {
                 && let Some(resp) = h.interact(c, ("chevron", key))
             {
                 if resp.clicked() {
-                    self.selected = Some(key);
-                    self.toggle_team(key);
+                    if row.note.is_some() {
+                        self.note_click(key);
+                    } else {
+                        self.selected = Some(key);
+                        self.toggle_team(key);
+                    }
                     ui.ctx().request_repaint();
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -279,6 +320,23 @@ impl AgentsPane {
                 }
             }
             if let Some(resp) = hit {
+                // Right-click on an agent's card: make a note in its folder. Only where the card
+                // has its Notes group, so never for a host that can't keep notes (an older
+                // nex-host) or hasn't been listed yet. Not a finger's long press, which is the
+                // hold that scrolls cut-off lines (and egui would take it for a right click too).
+                let finger = self.view.reveal.is_some_and(|r| r.touch);
+                if let Some(folder) = item.data.rows.new_note_folder(placed.row).filter(|_| !finger) {
+                    let card = item.data.rows.teams[row.team].key;
+                    resp.context_menu(|ui| {
+                        if ui.button("New note").clicked() {
+                            self.requests.push(Request::NewNote { folder: folder.clone() });
+                            // Open the card and its group, so the new note shows.
+                            self.expanded.insert(card);
+                            self.notes_open.insert(folder.clone(), true);
+                            ui.close();
+                        }
+                    });
+                }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
         }

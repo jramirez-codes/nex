@@ -91,6 +91,9 @@ src/
 │   │                     backend.rs (GitBackend: on a remote::Machine, which picks between them)
 │   ├── syntax.rs         syntax colors (syntect with bat's grammars)
 │   └── view/             drawing and the mouse: the layout, toolbar, file list and diff
+├── project_notes/    markdown notes per agent folder: note panes, opened from the Agents pane
+│   ├── library.rs        each watched folder's notes, listed in the background
+│   └── pane.rs           the note pane (byline, saving as you type); editor/ is its live-preview editor
 ├── agents/           the Agents pane: every Claude Code / Codex agent at a glance
 │   ├── mod.rs            the pane's state and keys
 │   ├── model.rs          which panes are agents and what they're doing (Tracker)
@@ -191,7 +194,7 @@ Outside the Rust code:
   handle the error, take a poisoned lock with `nex_host::util::Locked::locked()`, or `expect`
   a true invariant with the reason.
 - **Panes live in the split tree** (`app/workspace/layout.rs`), keyed by `PaneId` (`pane.rs`).
-  A pane is a terminal, a file explorer, a Changes pane or an Agents pane (`pane::PaneKind`);
+  A pane is a terminal, a file explorer, a Changes pane, an Agents pane or a note pane (`pane::PaneKind`);
   `App::panes` keeps them all in one store, each as a `Pane` (`app/workspace/panes.rs`). Code
   that treats kinds differently matches on `Pane` (or `App::pane_kind(id)`) rather than testing
   one kind after another, so the compiler finds every place a new kind needs handling; code

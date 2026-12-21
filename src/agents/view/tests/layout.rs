@@ -8,24 +8,24 @@ use std::sync::Arc;
 
 /// One row to build: its kind, level, parent (an index in its team), and whether it's
 /// linked and last.
-type Spec = (RowKind, usize, Option<usize>, bool, bool);
+pub(super) type Spec = (RowKind, usize, Option<usize>, bool, bool);
 
-const TOP: Spec = (RowKind::Agent, 0, None, false, false);
-const PIPE: Spec = (RowKind::Pipeline, 0, None, false, false);
+pub(super) const TOP: Spec = (RowKind::Agent, 0, None, false, false);
+pub(super) const PIPE: Spec = (RowKind::Pipeline, 0, None, false, false);
 
 /// A member `level` steps in, off row `parent` of its team.
-fn member(level: usize, parent: usize, last: bool) -> Spec {
+pub(super) fn member(level: usize, parent: usize, last: bool) -> Spec {
     (RowKind::Sub, level, Some(parent), true, last)
 }
 
 /// A member that hangs off no connector (a pipeline an agent ran), at its parent's level.
-fn unlinked(level: usize, parent: usize) -> Spec {
+pub(super) fn unlinked(level: usize, parent: usize) -> Spec {
     (RowKind::Sub, level, Some(parent), false, false)
 }
 
 /// `Rows` for `sections`, each a list of teams, each a list of row specs (the first its top
 /// row). Panes are numbered from 1 in order.
-fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
+pub(super) fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
     let mut rows = Vec::new();
     let mut teams = Vec::new();
     let mut spans = Vec::new();
@@ -50,34 +50,35 @@ fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
                     task: Some(format!("task {pane}")),
                     meta: Vec::new(),
                     steps: Vec::new(),
+                    note: None,
                 });
             }
-            teams.push(TeamSpan { key: rows[start].key(), rows: start..rows.len() });
+            teams.push(TeamSpan { key: rows[start].key(), rows: start..rows.len(), notes: rows.len() });
         }
         spans.push((section, from..teams.len()));
     }
-    Rows { generation: 0, rows, teams, sections: spans, counts: Vec::new(), breathes: false, index: HashMap::new() }
+    Rows { generation: 0, notes_generation: 0, rows, teams, sections: spans, counts: Vec::new(), breathes: false, index: HashMap::new() }
 }
 
 /// One section holding one team.
-fn one_team(specs: Vec<Spec>) -> Rows {
+pub(super) fn one_team(specs: Vec<Spec>) -> Rows {
     rows_of(vec![(Section::Pipelines, vec![specs])])
 }
 
 /// The key of team `t`'s top row.
-fn team_key(rows: &Rows, t: usize) -> AgentKey {
+pub(super) fn team_key(rows: &Rows, t: usize) -> AgentKey {
     rows.teams[t].key
 }
 
-fn open_all(rows: &Rows) -> HashSet<AgentKey> {
+pub(super) fn open_all(rows: &Rows) -> HashSet<AgentKey> {
     rows.teams.iter().map(|t| t.key).collect()
 }
 
-const WIDE_W: f32 = 800.0;
+pub(super) const WIDE_W: f32 = 800.0;
 const NARROW_PX: f32 = 400.0;
 
 /// A pipeline of three stages, the middle one with two sub-agents.
-fn pipeline_specs() -> Vec<Spec> {
+pub(super) fn pipeline_specs() -> Vec<Spec> {
     vec![PIPE, member(1, 0, false), member(2, 1, false), member(2, 1, true), member(1, 0, false), member(1, 0, true)]
 }
 
