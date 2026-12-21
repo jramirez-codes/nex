@@ -15,7 +15,13 @@
 //! lost connection keeps the text and the byline says so; saves are tried again every few
 //! seconds. A first read that fails for any reason but the file being gone (the host can't be
 //! reached) leaves the pane waiting, showing why, and is tried again; what is typed meanwhile is
-//! played in once the text is.
+//! played in once the text is (a note on this machine that can't be read opens empty, with the
+//! reason in the byline, and is not retried). A new link to the host tries what waits again at
+//! once.
+//!
+//! A close that can't be written anywhere (the host is offline, the disk is full) keeps the text
+//! in a file of its own under nex's state folder and reports it ([`take_close_reports`]);
+//! [`finish_closes`] lets the app wait for the close threads when it quits.
 //!
 //! A save never overwrites what someone else wrote since the pane last read the file: it
 //! writes only over the text it read (`store::save_over`), else the pane offers the two
@@ -23,7 +29,9 @@
 //! found again by its start time and author, or made anew from the editor's text.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -67,6 +75,47 @@ const ICON: f32 = 18.0;
 const WORD_GAP: f32 = 8.0;
 /// The back button's width on a phone.
 const BACK_WIDTH: f32 = 44.0;
+
+/// What closes that couldn't write their text said, for the app to show.
+static CLOSE_REPORTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The threads that finish closing panes (`nex-note-close`), for the app to wait for on quit.
+static CLOSES: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// What closing panes said since the last call: each a line for a toast.
+#[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
+pub fn take_close_reports() -> Vec<String> {
+    std::mem::take(&mut *CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Wait until every close thread has finished, or `limit` has passed: for the app's quit,
+/// after it dropped its note panes.
+#[allow(dead_code)] // TEMPORARY: the lead removes it when the parts are in.
+pub fn finish_closes(limit: Duration) {
+    let end = Instant::now() + limit;
+    loop {
+        let (done, left) = {
+            let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
+            let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *closes).into_iter().partition(JoinHandle::is_finished);
+            *closes = rest;
+            (done, closes.len())
+        };
+        for handle in done {
+            let _ = handle.join();
+        }
+        if left == 0 || Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Run `work` on a `nex-note-close` thread that [`finish_closes`] waits for.
+fn spawn_close(work: impl FnOnce() + Send + 'static) {
+    let Ok(handle) = std::thread::Builder::new().name("nex-note-close".into()).spawn(work) else { return };
+    let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
+    closes.retain(|h| !h.is_finished());
+    closes.push(handle);
+}
 
 /// What a note pane's paint needs besides where.
 pub struct NotePaint<'a> {
@@ -225,7 +274,26 @@ impl NotePane {
     /// (`App::poll_project_notes`). Nothing for a local note.
     pub fn relink(&mut self, direct: Option<std::sync::Arc<crate::remote::ssh::host::RemoteHost>>) {
         if let store::Place::Host(host) = &mut self.folder.place {
+            let new_link = match (&host.direct, &direct) {
+                (_, None) => false,
+                (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
+                (None, Some(_)) => true,
+            };
             host.direct = direct;
+            if new_link {
+                self.retry_now();
+            }
+        }
+    }
+
+    /// Whatever waits to be tried again (a failed first read, a save after an error) is tried
+    /// at once: the host may be reachable now.
+    fn retry_now(&mut self) {
+        let now = Instant::now();
+        if !self.loaded {
+            self.load_retry_at = self.load_retry_at.map(|_| now);
+        } else if self.error.is_some() && self.due_at.is_some() {
+            self.due_at = Some(now);
         }
     }
 
@@ -405,12 +473,14 @@ impl NotePane {
         match &result {
             // A note whose file is gone shows empty; typing in it makes the note (see `save_job`).
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            // Any other failure (a host that can't be reached): not loaded, say why, try again.
-            Err(e) => {
+            // Any other failure on a host (it can't be reached): not loaded, say why, try again.
+            Err(e) if !self.folder.is_local() => {
                 self.error = Some(e.to_string());
                 self.load_retry_at = Some(Instant::now() + RETRY_AFTER);
                 return None;
             }
+            // On this machine it opens empty as for a missing file, the byline saying why.
+            Err(e) => self.error = Some(e.to_string()),
             Ok(_) => self.error = None,
         }
         let creating = std::mem::take(&mut self.creating);
@@ -718,7 +788,7 @@ impl Drop for NotePane {
     fn drop(&mut self) {
         if !self.loaded {
             if let Some(close) = self.early_close() {
-                let _ = std::thread::Builder::new().name("nex-note-close".into()).spawn(move || close.write(None));
+                spawn_close(move || close.write(None));
             }
             return;
         }
@@ -743,7 +813,7 @@ impl Drop for NotePane {
         // The save is slow (a locked folder, a slow disk): the last write waits for it on a
         // thread of its own rather than racing it with the file and base it began with.
         let mut save = std::mem::take(&mut self.save);
-        let _ = std::thread::Builder::new().name("nex-note-close".into()).spawn(move || {
+        spawn_close(move || {
             // (Nothing to wait for when no save runs.)
             let done = save.wait(CLOSE_WAIT_MORE);
             close.write(done);
@@ -766,7 +836,19 @@ impl Close {
     /// Write what's unsaved, given how the running save ended (`None`: none ran, or its end
     /// never came). Ours goes over the file's text only where that is still what was read;
     /// else into a new note, a copy, so nothing typed is lost.
-    fn write(mut self, done: Option<io::Result<Done>>) {
+    fn write(self, done: Option<io::Result<Done>>) {
+        #[cfg(not(test))]
+        let state = crate::platform::state_dir();
+        // Tests that drop a pane must not leave copies in the real state folder.
+        #[cfg(test)]
+        let state = Some(std::env::temp_dir().join(format!("nex-note-pane-state-{}", std::process::id())));
+        let copies = state.map(|dir| dir.join("unsaved-notes"));
+        self.write_in(done, copies.as_deref());
+    }
+
+    /// [`write`](Self::write), with the folder where a copy goes when nothing else can take
+    /// the text.
+    fn write_in(mut self, done: Option<io::Result<Done>>, copies: Option<&Path>) {
         match done {
             Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
                 self.file = note.file;
@@ -793,7 +875,27 @@ impl Close {
                 Err(_) => {}
             }
         }
-        let _ = store::remake(&self.dir, &copy_body(&self.text, self.conflict));
+        if store::remake(&self.dir, &copy_body(&self.text, self.conflict)).is_err() {
+            self.keep_copy(copies);
+        }
+    }
+
+    /// The text couldn't be written to its folder: keep it in a file of its own in `copies`
+    /// and say so (see [`take_close_reports`]).
+    fn keep_copy(&self, copies: Option<&Path>) {
+        let title = new_title(&self.text);
+        let label = self.dir.label();
+        let kept = copies.ok_or_else(|| io::Error::other("no folder for copies")).and_then(|dir| {
+            std::fs::create_dir_all(dir)?;
+            let path: PathBuf = dir.join(format!("{}-{}.md", notes::slug(&title), now_ms()));
+            std::fs::write(&path, &self.text)?;
+            Ok(path)
+        });
+        let report = match kept {
+            Ok(path) => format!("Couldn't save \u{201c}{title}\u{201d} to {label}: a copy is in {}", path.display()),
+            Err(e) => format!("Couldn't save \u{201c}{title}\u{201d} to {label}: {e}"),
+        };
+        CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner).push(report);
     }
 }
 
@@ -1284,6 +1386,72 @@ mod tests {
         assert!(other.key(Key::Enter, Modifiers::NONE));
         assert!(other.early_close().is_none());
         drop(pane);
+    }
+
+    #[test]
+    fn a_new_link_tries_what_waits_at_once() {
+        let ctx = egui::Context::default();
+        let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+        wait(&ctx, &mut pane, |p| !p.load.running());
+        let later = pane.load_retry_at.expect("a retry is waiting");
+        assert!(later > Instant::now());
+        pane.retry_now();
+        assert!(pane.load_retry_at.expect("still due") <= Instant::now());
+        // A save waiting after an error.
+        pane.loaded_from(Ok(("# Plan\n".into(), None)));
+        pane.error = Some("Not connected to example-host: gone".into());
+        pane.due_at = Some(Instant::now() + RETRY_AFTER);
+        pane.retry_now();
+        assert!(pane.due_at.expect("due") <= Instant::now());
+    }
+
+    #[test]
+    fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
+        let dir = temp_dir("copies");
+        let close = Close {
+            dir: remote_folder(),
+            file: String::new(),
+            saved_text: String::new(),
+            saving_text: String::new(),
+            text: "# Plan\nwords\n".into(),
+            conflict: true,
+        };
+        close.write_in(None, Some(&dir));
+        let files: Vec<_> = std::fs::read_dir(&dir).expect("the copies folder").map(|e| e.expect("entry").path()).collect();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("plan-") && n.ends_with(".md")));
+        assert_eq!(std::fs::read_to_string(&files[0]).expect("the copy"), "# Plan\nwords\n");
+        let reports = take_close_reports();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(reports[0].contains("\u{201c}Plan\u{201d}") && reports[0].contains(&files[0].display().to_string()), "{reports:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_local_note_that_cant_be_read_opens_empty_and_says_why() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("unreadable");
+        let made = notes::create(&dir, "Plan", "body\n", &Author::You, now_ms()).expect("the note is made");
+        std::fs::write(notes::notes_dir(&dir).join(&made.file), [0xff, 0xfe, 0xfd]).expect("bad bytes");
+        let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file);
+        wait(&ctx, &mut pane, |p| p.loaded);
+        assert!(pane.text().is_empty());
+        assert!(pane.error.is_some());
+        assert!(pane.load_retry_at.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_closes_waits_for_the_threads_but_not_forever() {
+        spawn_close(|| std::thread::sleep(Duration::from_millis(100)));
+        let start = Instant::now();
+        finish_closes(Duration::from_secs(2));
+        assert!(start.elapsed() >= Duration::from_millis(90) && start.elapsed() < Duration::from_secs(2));
+        assert!(CLOSES.lock().unwrap().is_empty());
+        spawn_close(|| std::thread::sleep(Duration::from_secs(5)));
+        let start = Instant::now();
+        finish_closes(Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
