@@ -494,8 +494,22 @@ pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
 /// Delete note `file` of `dir`: its file and its index entry, under the folder's lock. A
 /// missing file is `NotFound` (its index entry, if any, is dropped all the same).
 pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
-    let _ = (dir, file);
-    Err(io::Error::new(io::ErrorKind::Unsupported, "not built yet"))
+    check_name(file)?;
+    let folder = notes_dir(dir);
+    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
+    if !folder.is_dir() {
+        return Err(missing());
+    }
+    let _lock = lock(dir)?;
+    let removed = std::fs::remove_file(folder.join(file));
+    let mut index = load_index(dir);
+    if index.notes.remove(file).is_some() {
+        store_index(dir, &mut index)?;
+    }
+    match removed {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(missing()),
+        other => other,
+    }
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
