@@ -59,7 +59,9 @@ impl App {
                 }
                 Event::Ime(egui::ImeEvent::Commit(text)) => {
                     let Some(text) = self.armed_ctrl_text(text) else { continue };
-                    if let Some(t) = self.focused_terminal() {
+                    if let Some(n) = self.focused_note() {
+                        n.insert_text(&text);
+                    } else if let Some(t) = self.focused_terminal() {
                         t.input(text.into_bytes());
                     }
                 }
@@ -75,7 +77,9 @@ impl App {
         for typed in platform::typed_text() {
             match typed {
                 platform::Typed::Paste(text) => {
-                    if let Some(t) = self.focused_terminal() {
+                    if let Some(n) = self.focused_note() {
+                        n.paste(&text);
+                    } else if let Some(t) = self.focused_terminal() {
                         t.paste(&text);
                     }
                 }
@@ -257,6 +261,11 @@ impl App {
             self.pending.push(Action::CancelPaneDrag);
             return true;
         }
+        // A note's editor takes its own editing keys before the app's shortcuts (Ctrl+Shift+
+        // Left selects a word, Shift+End a line); the Text event that may follow is dropped.
+        if editor_key(key, modifiers) && self.focused_note().is_some_and(|n| n.key(key, modifiers)) {
+            return true;
+        }
         if let Some(action) = keymap::lookup(&self.bindings, key, modifiers) {
             self.pending.push(action);
             return true;
@@ -425,5 +434,28 @@ impl App {
         if let Some(t) = self.focused_terminal() {
             t.input(bytes.to_vec());
         }
+    }
+}
+
+/// Whether `key` is one a note's editor edits with, whatever the app binds it to: movement,
+/// deleting, Enter and Tab with any modifiers, and Ctrl (Cmd on macOS) with A, Z, Y (Shift+Z too).
+fn editor_key(key: Key, modifiers: Modifiers) -> bool {
+    match key {
+        Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown
+        | Key::Backspace
+        | Key::Delete
+        | Key::Enter
+        | Key::Tab => true,
+        // Ctrl+Shift+A is the app's (Agents).
+        Key::A => modifiers.command && !modifiers.shift,
+        Key::Z | Key::Y => modifiers.command,
+        _ => false,
     }
 }

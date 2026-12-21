@@ -572,7 +572,11 @@ impl App {
             return;
         }
         let Some(id) = self.focused_pane() else { return };
+        // A note pane isn't a terminal (the mouse reads `term_rects` as terminals): its card is
+        // where its text goes.
+        let note = self.pane_kind(id) == Some(crate::pane::PaneKind::Note);
         let rects = match target {
+            chrome::keyboard_button::Target::Terminal if note => &self.frame.card_rects,
             chrome::keyboard_button::Target::Terminal => &self.frame.term_rects,
             chrome::keyboard_button::Target::Agents => &self.frame.card_rects,
         };
