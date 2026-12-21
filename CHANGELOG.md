@@ -24,7 +24,10 @@ All notable changes to nex are documented here. The format follows
   folder's notes, read and saved through the host in the background. A note pane that loses
   its connection keeps the text and says so. With an older nex-host on the host, its agents'
   cards simply show no notes until it's restarted.
-- A note opens as a pane of its own beside the Agents pane, with a live-preview markdown
+- A note opens in a tab of its own (opening one that's already open shows the tab that has
+  it, even after the note was renamed), and its pane is like any other: drag it by its
+  header to another tab or split, move, split, zoom, pin or close it, and it keeps its text,
+  caret and unsaved edits. It has a live-preview markdown
   editor in the style of Obsidian: markdown renders as you type, and only the line (or code
   block) with the caret shows its raw syntax. Headings, bold, italic, inline code, links,
   lists, checkboxes (ticked with a click), quotes and code blocks; Enter continues a list and

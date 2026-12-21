@@ -1,5 +1,6 @@
-//! Opening a project note from the Agents pane: a note pane beside it, focused; asking again
-//! focuses the one open; a new note is made in the folder; the pane comes back with the session.
+//! Opening a project note from the Agents pane: a note pane in a tab of its own, focused; asking
+//! again shows and focuses the one open (under any name its file had); a new note is made in
+//! the folder; the pane comes back with the session.
 
 use std::time::{Duration, Instant};
 
@@ -32,15 +33,20 @@ fn ask(h: &mut TestApp, agents: u64, request: crate::agents::Request) {
 }
 
 #[test]
-fn opening_a_note_splits_a_note_pane_beside_the_agents_pane() {
+fn opening_a_note_opens_it_in_a_new_tab() {
     let (mut h, dir, file, agents) = window();
     let open = || crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: file.clone() };
+    let tabs = h.app.tabs.len();
     ask(&mut h, agents, open());
     let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
     assert_eq!(h.app.focused_pane(), Some(id));
     assert_eq!(h.app.panes.note(id).unwrap().origin, Some(agents));
+    assert_eq!(h.app.tabs.len(), tabs + 1, "a tab of its own");
     let tab = h.app.cur_tab().unwrap();
-    assert!(tab.contains(agents) && tab.contains(id), "beside the Agents pane, in its tab");
+    assert_eq!(tab.root.panes(), vec![id], "the shown tab holds only the note");
+    assert!(!tab.contains(agents));
+    let agents_tab = h.app.tabs.iter().find(|t| t.contains(agents)).expect("the Agents pane's tab");
+    assert!(!agents_tab.contains(id));
     assert_eq!(h.app.shown_note(), Some((Folder::local(dir.path().to_path_buf()), file.clone())));
 
     // Asking again focuses the pane instead of opening another.
@@ -48,6 +54,8 @@ fn opening_a_note_splits_a_note_pane_beside_the_agents_pane() {
     assert_eq!(h.app.focused_pane(), Some(agents));
     ask(&mut h, agents, open());
     assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 1);
+    assert_eq!(h.app.tabs.len(), tabs + 1);
+    assert!(h.app.cur_tab().unwrap().contains(id));
     assert_eq!(h.app.focused_pane(), Some(id));
 
     // The window's session has the note leaf.
@@ -213,4 +221,160 @@ fn remote_agents_folders_are_watched() {
     h.app.watch_project_notes(&h.ctx);
     assert!(h.app.project_notes.notes(&watched).is_some(), "the remote agent's folder is watched");
     assert!(h.app.project_notes.notes(&other).is_none(), "another folder on the host isn't");
+}
+
+#[test]
+fn opening_an_open_note_shows_its_tab_and_focuses_it() {
+    let (mut h, dir, file, agents) = window();
+    let open = || crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: file.clone() };
+    ask(&mut h, agents, open());
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    let note_tab = h.app.cur_tab().unwrap().uid;
+    h.app.focus_pane(agents);
+    h.pass(|app, ctx| app.new_tab(ctx, None, None));
+    h.frames(2);
+    // A terminal split off the note pane, zoomed.
+    h.app.focus_pane(id);
+    h.pass(|app, ctx| app.split(ctx, id, Axis::Vertical));
+    h.frames(2);
+    assert_eq!(h.app.cur_tab().unwrap().uid, note_tab);
+    assert_ne!(h.app.focused_pane(), Some(id), "the new terminal has focus");
+    h.act(crate::app::Action::ToggleZoom);
+    assert!(h.app.cur_tab().unwrap().zoomed);
+    h.app.focus_pane(agents);
+    assert_ne!(h.app.cur_tab().unwrap().uid, note_tab);
+    let tabs = h.app.tabs.len();
+
+    ask(&mut h, agents, open());
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 1);
+    assert_eq!(h.app.tabs.len(), tabs);
+    assert_eq!(h.app.cur_tab().unwrap().uid, note_tab);
+    assert_eq!(h.app.focused_pane(), Some(id));
+    assert!(!h.app.cur_tab().unwrap().zoomed);
+}
+
+#[test]
+fn a_note_from_the_agents_tab_opens_in_a_tab_it_can_leave() {
+    let (mut h, dir, file, first) = window();
+    h.app.focus_pane(first);
+    h.app.toggle_agents_tab();
+    h.frames(2);
+    assert!(h.app.tabs.home_shown());
+    let agents = h.app.focused_pane().expect("the home tab's Agents pane");
+    assert!(h.app.panes.agents(agents).is_some());
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file });
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    assert!(h.app.tabs.iter().any(|t| t.contains(id)), "a terminal tab holds it");
+    assert!(!h.app.tabs.home().unwrap().contains(id), "not the home tab");
+    let other = h.app.tabs.iter().find(|t| !t.contains(id)).expect("another terminal tab").uid;
+    let own = h.app.tabs.iter().find(|t| t.contains(id)).unwrap().uid;
+    h.act(crate::app::Action::PaneToTab(id, other));
+    assert!(h.app.tabs.iter().find(|t| t.uid == other).unwrap().contains(id));
+    assert!(h.app.tabs.iter().all(|t| t.uid != own), "its own tab is gone");
+}
+
+#[test]
+fn a_renamed_note_is_still_found_by_its_old_name() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let open = |file: String| crate::agents::Request::OpenNote { folder: folder.clone(), file };
+    ask(&mut h, agents, open(file.clone()));
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.app.panes.note(id).unwrap().text().is_empty() && Instant::now() < deadline {
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => key(&mut h, egui::Key::Home, egui::Modifiers::CTRL),
+        crate::platform::ShortcutStyle::Cmd => key(&mut h, egui::Key::ArrowUp, egui::Modifiers::MAC_CMD),
+    }
+    h.app.panes.note_mut(id).unwrap().insert_text("# Renamed plan\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.app.panes.note(id).unwrap().file() == file && Instant::now() < deadline {
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let new = h.app.panes.note(id).unwrap().file().to_string();
+    assert_ne!(new, file, "the note was renamed by its title");
+    for name in [file.clone(), new] {
+        h.app.focus_pane(agents);
+        ask(&mut h, agents, open(name));
+        assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 1);
+        assert_eq!(h.app.focused_pane(), Some(id));
+    }
+}
+
+#[test]
+fn a_new_note_opens_in_a_new_tab() {
+    let (mut h, dir, _, agents) = window();
+    let tabs = h.app.tabs.len();
+    ask(&mut h, agents, crate::agents::Request::NewNote { folder: Folder::local(dir.path().to_path_buf()) });
+    let id = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    assert_eq!(h.app.tabs.len(), tabs + 1);
+    assert_eq!(h.app.cur_tab().unwrap().root.panes(), vec![id]);
+    assert_eq!(h.app.focused_pane(), Some(id));
+}
+
+/// Frames (10 ms apart) until `done`, for up to 10 s; panics with `what` if it never is.
+fn until(h: &mut TestApp, what: &str, done: impl Fn(&TestApp) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(h) {
+        assert!(Instant::now() < deadline, "never: {what}");
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// New note (`untitled.md`) retitled `Plan` (renamed `plan.md`, `untitled.md` a former name),
+/// then a second New note, which nex-host names `untitled.md` again:
+/// `(window, folder, Agents pane, the Plan pane, the second pane)`.
+fn a_new_note_after_a_renamed_one() -> (TestApp, TempDir, u64, u64, u64) {
+    let (mut h, dir, _, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    ask(&mut h, agents, crate::agents::Request::NewNote { folder: folder.clone() });
+    let plan = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    until(&mut h, "the first note is made", |h| h.app.panes.note(plan).unwrap().file() == "untitled.md");
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => key(&mut h, egui::Key::Home, egui::Modifiers::CTRL),
+        crate::platform::ShortcutStyle::Cmd => key(&mut h, egui::Key::ArrowUp, egui::Modifiers::MAC_CMD),
+    }
+    h.app.panes.note_mut(plan).unwrap().insert_text("# Plan\n");
+    until(&mut h, "the note is renamed by its title", |h| {
+        let n = h.app.panes.note(plan).unwrap();
+        n.file() != "untitled.md" && !n.unsaved()
+    });
+    let renamed = h.app.panes.note(plan).unwrap().file().to_string();
+
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, crate::agents::Request::NewNote { folder: folder.clone() });
+    let second = h.app.panes.ids(PaneKind::Note).find(|&id| id != plan).expect("a second note pane");
+    until(&mut h, "the second note is made", |h| !h.app.panes.note(second).unwrap().file().is_empty());
+    assert_eq!(h.app.panes.note(second).unwrap().file(), "untitled.md", "nex-host reuses the free name");
+    assert_eq!(h.app.panes.note(plan).unwrap().file(), renamed);
+    (h, dir, agents, plan, second)
+}
+
+#[test]
+fn a_reused_name_opens_its_own_note_while_that_note_is_open() {
+    let (mut h, dir, agents, plan, second) = a_new_note_after_a_renamed_one();
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: "untitled.md".into() });
+    assert_eq!(h.app.focused_pane(), Some(second), "the pane whose file it is now, not the one it was");
+    assert_ne!(h.app.focused_pane(), Some(plan));
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 2);
+}
+
+#[test]
+fn a_reused_name_opens_its_own_note_after_that_note_was_closed() {
+    let (mut h, dir, agents, plan, second) = a_new_note_after_a_renamed_one();
+    h.act(crate::app::Action::ClosePane(second));
+    assert!(h.app.panes.note(second).is_none());
+    assert!(notes::notes_dir(dir.path()).join("untitled.md").exists());
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: "untitled.md".into() });
+    let opened = h.app.focused_pane().unwrap();
+    assert_ne!(opened, plan, "the Plan pane only was untitled.md");
+    assert_eq!(h.app.panes.note(opened).map(|n| n.file()), Some("untitled.md"));
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 2);
 }
