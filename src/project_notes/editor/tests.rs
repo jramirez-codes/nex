@@ -512,3 +512,115 @@ fn the_editor_wants_only_its_own_combinations() {
         assert!(Editor::wants(Key::End, Modifiers::SHIFT), "Shift+End: select");
     }
 }
+
+/// A laid-out editor on `text`, its caret on `line`, after two frames.
+fn laid_out(rig: &mut Rig, text: &str, line: usize) -> (Editor, Vec<String>) {
+    let mut e = Editor::new(text);
+    e.set_caret(line, 0);
+    rig.frame(&mut e, vec![]);
+    let shown = rig.frame(&mut e, vec![]);
+    (e, shown)
+}
+
+#[test]
+fn headings_are_sized_like_obsidians() {
+    let mut rig = Rig::new();
+    let (e, _) = laid_out(&mut rig, "# a\n## a\n### a\n#### a\n##### a\n###### a\nbody", 6);
+    let lay = layout_of(&e);
+    for (k, scale) in [1.802_f32, 1.602, 1.424, 1.266, 1.125, 1.0].into_iter().enumerate() {
+        let v = &lay.lines[k];
+        assert!((v.pitch - 16.0 * scale * 1.2).abs() < 1e-3, "H{} line height {}", k + 1, v.pitch);
+        let galley = v.galley.as_ref().expect("text");
+        let font = &galley.job.sections[0].format.font_id;
+        assert!((font.size - 16.0 * scale).abs() < 1e-3, "H{} font {}", k + 1, font.size);
+        assert_eq!(font.family, crate::ui::paint::bold(1.0).family, "H{} is in the bold face", k + 1);
+    }
+    assert!((lay.lines[6].pitch - 24.0).abs() < 1e-3, "body line height");
+}
+
+#[test]
+fn heading_weights_are_700_then_600() {
+    assert_eq!(super::view::heading_weight(1), 700);
+    for n in 2..=6 {
+        assert_eq!(super::view::heading_weight(n), 600);
+    }
+}
+
+#[test]
+fn syntax_shows_on_the_caret_line_only() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "# H\n**bold** x\nplain", 2);
+    assert!(!shown.iter().any(|t| t.contains('#') || t.contains("**")), "{shown:?}");
+    e.set_caret(1, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t.contains("**")), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains('#')), "{shown:?}");
+    e.set_caret(0, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t == "# H"), "{shown:?}");
+}
+
+#[test]
+fn a_task_is_dimmed_and_struck_when_checked() {
+    let mut rig = Rig::new();
+    let (e, _) = laid_out(&mut rig, "- [x] done\n- [ ] todo\nend", 2);
+    let theme = Theme::from_config(&crate::config::Config::default());
+    let lay = layout_of(&e);
+    let fmt = |n: usize| lay.lines[n].galley.as_ref().expect("text").job.sections[0].format.clone();
+    assert_eq!(fmt(0).color, theme.text_dim);
+    assert!(fmt(0).strikethrough.width > 0.0);
+    assert_eq!(fmt(1).color, theme.text);
+    assert_eq!(fmt(1).strikethrough.width, 0.0);
+}
+
+#[test]
+fn code_fences_are_raw_with_the_caret_inside() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "```\nx\n```\nafter", 3);
+    assert!(!shown.iter().any(|t| t.contains("```")), "{shown:?}");
+    e.set_caret(1, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert_eq!(shown.iter().filter(|t| t.as_str() == "```").count(), 2, "{shown:?}");
+}
+
+#[test]
+fn a_rule_is_drawn_and_raw_on_its_line() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "a\n---\nb", 0);
+    assert!(!shown.iter().any(|t| t.contains("---")), "{shown:?}");
+    e.set_caret(1, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t == "---"), "{shown:?}");
+}
+
+#[test]
+fn zoom_scales_every_size() {
+    let note = "# Title\n\n- item\n  - nested\n> quote\n```\ncode\n```\nbody";
+    let mut rig = Rig::new();
+    let (e1, _) = laid_out(&mut rig, note, 8);
+    let h1 = layout_of(&e1).height;
+    rig.zoom = 2.0;
+    let (e2, _) = laid_out(&mut rig, note, 8);
+    let lay = layout_of(&e2);
+    assert!((lay.lines[8].pitch / 1.5 - 32.0).abs() < 1e-3, "the body font is 32");
+    assert!((lay.height / h1 - 2.0).abs() < 0.01, "{} vs {h1}", lay.height);
+}
+
+#[test]
+fn an_empty_line_is_as_tall_as_a_body_line() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "text\n\nmore", 1);
+    let lay = layout_of(&e);
+    let (body, blank) = ((lay.lines[0].pitch, lay.lines[0].height), (lay.lines[1].pitch, lay.lines[1].height));
+    assert_eq!(body, blank, "the same line height");
+    let (caret_empty, caret_text) = (lay.caret_rect(1, 0), lay.caret_rect(0, 2));
+    assert!((caret_empty.height() - caret_text.height()).abs() < 1e-3, "{caret_empty:?} {caret_text:?}");
+    assert!((caret_empty.height() - blank.1).abs() < 1e-3);
+    let (before, top) = (lay.height, lay.lines[1].top);
+    typed(&mut e, "x");
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    assert_eq!(lay.height, before, "typing on an empty line moves nothing");
+    assert_eq!(lay.lines[1].top, top);
+}
