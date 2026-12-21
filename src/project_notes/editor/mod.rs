@@ -8,10 +8,12 @@
 //! task, the text edits: nothing here draws), `inline` (`code`, bold, italic and links as
 //! styled spans, and the map from shown chars back to source columns), `view` (laying each
 //! line out as a galley, painting them, and answering where a char is and what a click
-//! hit), `highlight` (a code block's syntax colours, kept per block), and this file (the
+//! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
+//! Copy button: hover, click, the "Copied" moment), and this file (the
 //! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
 //! (saving, which keys reach it) is `project_notes::pane`.
 
+mod copy_button;
 mod highlight;
 mod inline;
 mod model;
@@ -39,6 +41,8 @@ pub struct EditorArgs<'a> {
     pub animate: bool,
     /// How big the text is drawn: 1.0 is the normal size (its pane's zoom).
     pub zoom: f32,
+    /// A finger is how this pane is used: the copy button always shows, faintly.
+    pub touch: bool,
 }
 
 /// What a frame of the editor did.
@@ -100,6 +104,8 @@ pub struct Editor {
     drag: Drag,
     /// The code blocks' syntax colours, kept per block.
     highlights: Highlights,
+    /// The code blocks' Copy buttons.
+    copy: copy_button::CopyState,
 }
 
 impl Editor {
@@ -120,6 +126,7 @@ impl Editor {
             view_h: 600.0,
             drag: Drag::None,
             highlights: Highlights::default(),
+            copy: copy_button::CopyState::default(),
         }
     }
 
@@ -560,6 +567,9 @@ impl Editor {
     /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
     /// Returns whether the text changed.
     fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
+        if self.copy.swallows() {
+            return false;
+        }
         let Some(left) = self.layout().map(|l| l.left) else { return false };
         let to_col = |pos: egui::Pos2, scroll: f32| Vec2::new(pos.x - rect.left() - left, pos.y - rect.top() + scroll);
         let (pointer, pressed, down, shift, touching) = ui.input(|i| {
@@ -637,6 +647,7 @@ impl Editor {
         self.view_h = rect.height();
         let resp = ui.interact(rect, args.id, Sense::click_and_drag());
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
+        self.copy_buttons(ui, rect, args.touch);
         let changed = self.mouse(ui, rect, &resp);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
@@ -649,6 +660,7 @@ impl Editor {
         let selection = if args.focused { self.selection() } else { None };
         let caret = args.focused.then_some(self.caret);
         view::paint(&p, lay, origin, t, selection, caret);
+        self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
         EditorOutput { changed, blinks: false }
     }

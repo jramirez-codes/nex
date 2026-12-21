@@ -13,6 +13,7 @@ use egui::{Align, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, St
 use crate::project_notes::editor::highlight::{Highlights, LineColors};
 use crate::project_notes::editor::inline::{self, Span};
 use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::ui::icons;
 use crate::ui::paint::bold;
 use crate::ui::theme::Theme;
 
@@ -79,6 +80,14 @@ const CODE_GAP: f32 = 8.0;
 const CODE_RADIUS: f32 = 4.0;
 /// A code block's background, as a black alpha.
 const CODE_ALPHA: u8 = 60;
+/// The Copy button's side.
+const COPY_SIZE: f32 = 22.0;
+/// The Copy button's distance from the code block's top-right corner.
+const COPY_INSET: f32 = 6.0;
+/// The Copy button's alpha on a touch screen, where it is always shown.
+pub const COPY_TOUCH_ALPHA: f32 = 0.45;
+/// The Copy button's label once it has copied.
+const COPIED_LABEL: &str = "Copied";
 /// A blockquote's bar width.
 const QUOTE_BAR: f32 = 2.0;
 /// A blockquote's text indent, as a multiple of the body font.
@@ -141,6 +150,8 @@ pub struct Layout {
     pub height: f32,
     /// The backgrounds of the code blocks.
     pub blocks: Vec<Rect>,
+    /// The lines of each block's code (not its fences), by block: empty for a block with none.
+    pub block_code: Vec<Range<usize>>,
     /// The zoom it was laid out at (1.0: the normal size); every size in it is scaled by it.
     pub zoom: f32,
     /// The column's width.
@@ -326,6 +337,7 @@ pub fn layout(
     let left = ((pane_w - width) / 2.0).max(0.0);
     let mut views: Vec<LineView> = Vec::with_capacity(lines.len());
     let mut blocks = Vec::new();
+    let mut block_code = Vec::new();
     let mut y = TOP_PAD * zoom;
     let mut below = 0.0;
     let mut i = 0;
@@ -342,6 +354,7 @@ pub fn layout(
             y += below + CODE_GAP * zoom;
             let block_top = y;
             y += CODE_PAD_Y * zoom;
+            let mut first_shown = true;
             for n in span.clone() {
                 let hidden = kinds[n] == LineKind::Fence && !open;
                 let l = look(kinds[n], open, false, t, zoom);
@@ -362,7 +375,10 @@ pub fn layout(
                 };
                 if !hidden {
                     let line_colors = colors.as_ref().and_then(|c| code.iter().position(|&m| m == n).and_then(|k| c.get(k)));
-                    let b = build(kinds[n], &lines[n], open, &l, t, width - 2.0 * CODE_PAD * zoom, line_colors);
+                    // The first row clears the Copy button in the block's corner.
+                    let room =
+                        if std::mem::take(&mut first_shown) && has_code { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + 4.0) * zoom } else { 0.0 };
+                    let b = build(kinds[n], &lines[n], open, &l, t, width - 2.0 * CODE_PAD * zoom - room, line_colors);
                     v.height = l.lh;
                     if !b.job.is_empty() {
                         let g = p.layout_job(b.job);
@@ -379,6 +395,7 @@ pub fn layout(
             }
             y += CODE_PAD_Y * zoom;
             blocks.push(Rect::from_min_max(Pos2::new(0.0, block_top), Pos2::new(width, y)));
+            block_code.push(code.first().map_or(span.start..span.start, |&a| a..code[code.len() - 1] + 1));
             below = CODE_GAP * zoom;
             i = span.end;
             continue;
@@ -413,7 +430,7 @@ pub fn layout(
         i += 1;
     }
     hl.end_layout();
-    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, zoom, width }
+    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, block_code, zoom, width }
 }
 
 /// The rows of a galley: each one's first char, its char count and its centre y.
@@ -509,6 +526,14 @@ impl Layout {
         }
         let line = self.line_near(pos.y)?;
         Some(Hit::Text(Pos::new(line, self.col_at(line, pos))))
+    }
+
+    /// Code block `block`'s Copy button, in column coordinates: inset from the block's top-right
+    /// corner, inside its padding.
+    pub fn copy_button(&self, block: usize) -> Rect {
+        let b = self.blocks[block];
+        let (side, inset) = (COPY_SIZE * self.zoom, COPY_INSET * self.zoom);
+        Rect::from_min_size(Pos2::new(b.right() - inset - side, b.top() + inset), Vec2::splat(side))
     }
 
     /// The caret's bar at `col` of `line`.
@@ -638,6 +663,40 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
     if let Some(c) = caret {
         let r = at(lay.caret_rect(c.line, c.col));
         p.rect_filled(Rect::from_min_max(Pos2::new(r.min.x - 0.75, r.min.y), Pos2::new(r.min.x + 0.75, r.max.y)), 0.0, t.accent);
+    }
+}
+
+/// How a code block's Copy button is drawn.
+#[derive(Clone, Copy)]
+pub struct ButtonLook {
+    /// How opaque it is: 1.0, or [`COPY_TOUCH_ALPHA`] on a touch screen.
+    pub alpha: f32,
+    /// The pointer is on it.
+    pub hot: bool,
+    /// It has just copied: a check and "Copied".
+    pub copied: bool,
+}
+
+/// Paint block `block`'s Copy button, `origin` being the column's top-left on screen.
+pub fn paint_copy_button(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, block: usize, look: ButtonLook) {
+    let z = lay.zoom;
+    let mut r = lay.copy_button(block).translate(origin.to_vec2());
+    let tint = |c: Color32| c.gamma_multiply(look.alpha);
+    let label = look.copied.then(|| p.layout_no_wrap(COPIED_LABEL.to_owned(), FontId::proportional(BODY_FONT * 0.75 * z), tint(t.text_dim)));
+    let icon = r;
+    if let Some(g) = &label {
+        r.min.x -= g.size().x + 6.0 * z;
+    }
+    p.rect_filled(r, 4.0 * z, tint(Color32::from_white_alpha(if look.hot { 40 } else { 20 })));
+    if let Some(g) = label {
+        p.galley(Pos2::new(r.left() + 6.0 * z, r.center().y - g.size().y / 2.0), g, t.text_dim);
+    }
+    let glyph = icon.shrink(4.0 * z);
+    let color = tint(if look.hot || look.copied { t.text } else { t.text_dim });
+    if look.copied {
+        icons::icon_tick(p, glyph, color);
+    } else {
+        icons::icon_copy(p, glyph, color);
     }
 }
 

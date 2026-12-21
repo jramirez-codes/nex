@@ -177,7 +177,7 @@ fn set_text_clamps_the_caret_and_is_no_change() {
 
 // ---- frames
 
-struct Rig {
+pub(super) struct Rig {
     ctx: egui::Context,
     time: f64,
     width: f32,
@@ -185,17 +185,23 @@ struct Rig {
     edited: bool,
     /// The zoom the editor is shown at.
     zoom: f32,
+    /// The pane is used by finger.
+    pub(super) touch: bool,
+    /// The rects the last frame painted.
+    pub(super) rects: Vec<egui::Rect>,
+    /// Everything put on the clipboard so far.
+    pub(super) copied: Vec<String>,
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new() -> Rig {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
-        Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false, zoom: 1.0 }
+        Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false, zoom: 1.0, touch: false, rects: Vec::new(), copied: Vec::new() }
     }
 
     /// One frame of `e`; the text it painted.
-    fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
+    pub(super) fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
         self.time += 0.05;
         let theme = Theme::from_config(&crate::config::Config::default());
         let input = egui::RawInput {
@@ -204,12 +210,12 @@ impl Rig {
             events,
             ..Default::default()
         };
-        let (focused, zoom) = (self.focused, self.zoom);
+        let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
         let mut changed = false;
         let out = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let args = EditorArgs { id: Id::new("editor"), theme: &theme, focused, animate: false, zoom };
+                let args = EditorArgs { id: Id::new("editor"), theme: &theme, focused, animate: false, zoom, touch };
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;
@@ -217,8 +223,15 @@ impl Rig {
         });
         self.edited |= changed;
         let mut texts = Vec::new();
+        self.rects.clear();
         for s in &out.shapes {
             collect(&s.shape, &mut texts);
+            collect_rects(&s.shape, &mut self.rects);
+        }
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = c {
+                self.copied.push(text.clone());
+            }
         }
         texts
     }
@@ -235,11 +248,19 @@ impl Rig {
         self.frame(e, ev);
     }
 
-    fn click(&mut self, e: &mut Editor, at: Pos2) {
+    pub(super) fn click(&mut self, e: &mut Editor, at: Pos2) {
         let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
         for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
             self.frame(e, events);
         }
+    }
+}
+
+fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+    match shape {
+        egui::Shape::Rect(r) => out.push(r.rect),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_rects(s, out)),
+        _ => {}
     }
 }
 

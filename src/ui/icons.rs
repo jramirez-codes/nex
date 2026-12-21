@@ -410,6 +410,25 @@ pub fn branch_geometry(r: Rect, last: bool, ppp: f32) -> BranchGeometry {
     }
 }
 
+/// Two overlapping rounded squares (copy): the front one whole, the back one only where
+/// the front doesn't cover it.
+pub fn icon_copy(p: &Painter, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let o = r.center() - Vec2::splat(s / 2.0);
+    let at = |x: f32, y: f32| o + Vec2::new(x, y) * s;
+    let stroke = Stroke::new(1.3_f32, c);
+    p.rect_stroke(Rect::from_min_max(at(0.0, 0.32), at(0.68, 1.0)), 1.5, stroke, StrokeKind::Inside);
+    p.add(Shape::line(vec![at(0.32, 0.32), at(0.32, 0.0), at(1.0, 0.0), at(1.0, 0.68), at(0.68, 0.68)], stroke));
+}
+
+/// A check mark alone (copied).
+pub fn icon_tick(p: &Painter, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let ctr = r.center();
+    let at = |x: f32, y: f32| ctr + Vec2::new(x, y) * s;
+    p.add(Shape::line(vec![at(-0.3, 0.0), at(-0.08, 0.24), at(0.32, -0.22)], Stroke::new(1.6_f32, c)));
+}
+
 /// A round selection check: an outline when off, a filled disc with a tick when on.
 pub fn icon_check(p: &Painter, r: Rect, c: Color32, on: bool) {
     let ctr = r.center();
