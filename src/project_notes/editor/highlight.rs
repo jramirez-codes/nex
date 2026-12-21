@@ -52,15 +52,60 @@ fn shared<T: AsRef<str>>(old: &[T], new: &[String]) -> (usize, usize) {
     (head, tail)
 }
 
+/// How many chars at the start and at the end the lines `old` and `new` share.
+fn common(old: &str, new: &str) -> (usize, usize) {
+    let head = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+    let most = old.chars().count().min(new.chars().count()) - head;
+    let tail = old.chars().rev().zip(new.chars().rev()).take(most).take_while(|(a, b)| a == b).count();
+    (head, tail)
+}
+
+/// The colours to show on the changed line `new` until it is read: those of the start it
+/// shares with the old line `first`, and of the end it shares with the old line `last`,
+/// moved to where that end is now. A line edited in place has one old line for both.
+fn carried(first: Option<(&str, &LineColors)>, last: Option<(&str, &LineColors)>, new: &str) -> LineColors {
+    let len = new.chars().count();
+    let head = first.map_or(0, |(old, _)| common(old, new).0);
+    let tail = last.map_or(0, |(old, _)| common(old, new).1).min(len - head);
+    let mut out = LineColors::new();
+    if let Some((_, colors)) = first {
+        out.extend(colors.iter().filter(|(r, _)| r.start < head).map(|(r, c)| (r.start..r.end.min(head), *c)));
+    }
+    if let Some((old, colors)) = last {
+        let from = old.chars().count() - tail;
+        let to = len - tail;
+        for (r, c) in colors.iter().filter(|(r, _)| r.end > from) {
+            let moved = r.start.max(from) - from + to..r.end - from + to;
+            match out.last_mut() {
+                // One stretch around the change (typing in a string) covers what was typed.
+                Some((kept, color)) if *color == *c && kept.end == head && moved.start == to => kept.end = moved.end,
+                _ => out.push((moved, *c)),
+            }
+        }
+    }
+    out
+}
+
 /// Make `old` (and its lines' `colors`) hold the text `new`. Unchanged lines keep what they
-/// have; changed ones are made by `line`, with no colours. Returns whether anything changed.
+/// have; changed ones are made by `line`, with what [`carried`] over from the lines they
+/// replace (none for a line that replaces none). Returns whether anything changed.
 fn retext<T: AsRef<str>>(old: &mut Vec<T>, colors: &mut Arc<Vec<LineColors>>, new: &[String], line: impl Fn(&String) -> T) -> bool {
     let (head, tail) = shared(old, new);
     let (gone, come) = (head..old.len() - tail, head..new.len() - tail);
     if gone.is_empty() && come.is_empty() {
         return false;
     }
-    Arc::make_mut(colors).splice(gone.clone(), come.clone().map(|_| LineColors::new()));
+    let was = |i: usize| (old[i].as_ref(), &colors[i]);
+    let moved: Vec<LineColors> = come
+        .clone()
+        .map(|i| {
+            let (at, left) = (i - head, come.end - i);
+            let first = (at < gone.len()).then(|| was(gone.start + at));
+            let last = (left <= gone.len()).then(|| was(gone.end - left));
+            carried(first, last, &new[i])
+        })
+        .collect();
+    Arc::make_mut(colors).splice(gone.clone(), moved);
     old.splice(gone, new[come].iter().map(line));
     true
 }
@@ -220,25 +265,37 @@ impl Highlights {
     /// written: `rust`, `py`, `RS`), whose code lines are `lines` (fences left out): one
     /// entry per line. `None` when `lang` is empty or no grammar knows it: the block is plain
     /// monospace. Never waits: a changed text is sent to the worker, and until its colours
-    /// arrive unchanged lines keep theirs and the others have none. `ctx` is repainted then.
+    /// arrive unchanged lines keep theirs, edited ones keep what still fits and new ones have
+    /// none. `ctx` is repainted then.
     pub fn colors(&mut self, ctx: &Context, lang: &str, lines: &[String], t: &Theme) -> Option<Arc<Vec<LineColors>>> {
         let syntax = syntax_for_lang(lang)?;
         let palette = TOKENS.map(|k| token_color(k, t));
 
-        // The kept block this one was: the one sharing the most lines, if at least half.
-        let mut best: Option<(usize, usize)> = None;
+        // The kept block this one was: the one sharing the most lines, if at least half, or
+        // else (a short block, being typed in) most of the first line that differs.
+        let mut best: Option<(usize, (usize, usize))> = None;
         for (i, b) in self.kept.iter().enumerate().filter(|(_, b)| b.lang == lang && b.palette == palette) {
             let (head, tail) = shared(&b.lines, lines);
             let same = head + tail;
-            if same * 2 >= b.lines.len() && best.is_none_or(|(_, most)| same > most) {
-                best = Some((i, same));
-                if same == lines.len() && same == b.lines.len() {
-                    break;
+            let (chars, most_kept) = match (b.lines.get(head), lines.get(head)) {
+                (Some(old), Some(new)) => {
+                    let (start, end) = common(old, new);
+                    (start + end, (start + end) * 2 >= old.chars().count())
                 }
+                _ => (0, false),
+            };
+            let was_this = (same > 0 && same * 2 >= b.lines.len()) || most_kept;
+            if was_this && best.is_none_or(|(_, most)| (same, chars) > most) {
+                best = Some((i, (same, chars)));
+            }
+            if same == lines.len() && same == b.lines.len() {
+                best = Some((i, (same, chars)));
+                break;
             }
         }
         let mut block = match best {
-            Some((i, _)) => self.kept.swap_remove(i),
+            // In order, so that of two alike the first is taken first.
+            Some((i, _)) => self.kept.remove(i),
             None => {
                 self.ids += 1;
                 Block { id: self.ids, lang: lang.to_string(), palette, ..Block::default() }
@@ -399,7 +456,30 @@ mod tests {
         let _held = gate.lock().unwrap();
         let now = show(&mut h, "rust", &lines(&["let a = 1;", "let b = 20;"]), &t).unwrap();
         assert_eq!(now[0], old[0]);
-        assert!(now[1].is_empty());
+        // `let b = 20;`: what was before the typed `0` stays, what was after moves along.
+        let moved: LineColors = old[1].iter().map(|(r, c)| if r.start < 9 { (r.clone(), *c) } else { (r.start + 1..r.end + 1, *c) }).collect();
+        assert!(!moved.is_empty());
+        assert_eq!(now[1], moved);
+    }
+
+    #[test]
+    fn a_changed_line_carries_the_colours_that_still_fit() {
+        let (a, b) = (Color32::RED, Color32::BLUE);
+        let edit = |old: &str, spans: &[(Range<usize>, Color32)], new: &str| {
+            let spans = spans.to_vec();
+            carried(Some((old, &spans)), Some((old, &spans)), new)
+        };
+        // Typed inside a stretch, after a multi-byte char: it covers what was typed.
+        assert_eq!(edit("é \"😀\" x", &[(2..5, a), (6..7, b)], "é \"😀y\" x"), vec![(2..6, a), (7..8, b)]);
+        // Typed between stretches: the new char is plain.
+        assert_eq!(edit("é=1", &[(0..1, a), (2..3, b)], "é =1"), vec![(0..1, a), (3..4, b)]);
+        // Deleted: clamped to the new length.
+        assert_eq!(edit("é😀é", &[(0..3, a)], "é"), vec![(0..1, a)]);
+        // A line split in two, and joined again.
+        let whole = vec![(0..2, a), (3..5, b)];
+        assert_eq!(carried(None, Some(("ab cd", &whole)), "cd"), vec![(0..2, b)]);
+        let (left, right) = (vec![(0..2, a)], vec![(0..2, b)]);
+        assert_eq!(carried(Some(("ab", &left)), Some(("cd", &right)), "abcd"), vec![(0..2, a), (2..4, b)]);
     }
 
     #[test]

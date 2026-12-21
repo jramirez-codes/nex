@@ -454,6 +454,37 @@ fn a_code_blocks_layout_does_not_wait_for_its_colours() {
     assert!(drawn(&e, 1).len() > 1, "then laid out again: {:?}", drawn(&e, 1));
 }
 
+/// The colour each char of line `line` is drawn in.
+fn drawn_chars(e: &Editor, line: usize) -> Vec<egui::Color32> {
+    let job = &layout_of(e).lines[line].galley.as_ref().expect("drawn").job;
+    job.sections.iter().flat_map(|s| job.text[s.byte_range.clone()].chars().map(|_| s.format.color)).collect()
+}
+
+#[test]
+fn a_keystrokes_own_frame_keeps_the_lines_colours() {
+    let line = "let é = \"a😀b\"; // c";
+    // A block of one line and one of more, typed in before, inside and after multi-byte chars.
+    for text in [format!("```rust\n{line}\n```"), format!("```rust\n{line}\nlet z = 1;\n```")] {
+        for (col, typed) in [(4, "x"), (5, "x"), (10, "é"), (11, "😀"), (line.chars().count(), "d")] {
+            let mut rig = Rig::new();
+            let mut e = Editor::new(&text);
+            e.set_caret(1, col);
+            colored(&mut rig, &mut e);
+            let mut want = drawn_chars(&e, 1);
+            assert!(want.windows(2).any(|w| w[0] != w[1]), "coloured");
+
+            let gate = e.highlights.gate.clone();
+            let _held = gate.lock().unwrap();
+            e.insert_text(typed);
+            rig.frame(&mut e, vec![]);
+            let got = drawn_chars(&e, 1);
+            // The typed char's own colour is the worker's to say.
+            want.insert(col, got[col]);
+            assert_eq!(got, want, "{typed} at {col} in {text:?}");
+        }
+    }
+}
+
 #[test]
 fn a_keystroke_in_a_long_code_block_highlights_a_bounded_number_of_lines() {
     use std::sync::atomic::Ordering;
