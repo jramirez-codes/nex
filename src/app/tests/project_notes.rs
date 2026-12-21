@@ -104,8 +104,13 @@ fn the_editor_takes_its_selection_keys_before_the_app_does() {
     assert!(selected(&h).is_some_and(|t| t.starts_with("hello world")), "Shift+End");
 
     key(&mut h, Key::End, Modifiers::NONE);
-    key(&mut h, Key::ArrowLeft, Modifiers::CTRL | Modifiers::SHIFT);
-    let word = selected(&h).expect("Ctrl+Shift+Left selects");
+    // The word key: Ctrl on Linux and Windows, Option on macOS.
+    let word_key = match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => Modifiers::CTRL,
+        crate::platform::ShortcutStyle::Cmd => Modifiers::ALT,
+    };
+    key(&mut h, Key::ArrowLeft, word_key | Modifiers::SHIFT);
+    let word = selected(&h).expect("Ctrl+Shift+Left (Option+Shift+Left on macOS) selects");
     assert!(!word.is_empty(), "{word:?}");
 }
 
@@ -114,7 +119,12 @@ fn an_app_shortcut_the_editor_doesnt_use_still_runs() {
     use egui::{Key, Modifiers};
     let (mut h, _dir, id) = typed_note("hello");
     let before = h.app.panes.ids(PaneKind::Agents).count();
-    key(&mut h, Key::A, Modifiers::CTRL | Modifiers::SHIFT);
+    // The Agents toggle: Ctrl+Shift+A, Cmd+Shift+A on macOS.
+    let app_key = match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => Modifiers::CTRL,
+        crate::platform::ShortcutStyle::Cmd => Modifiers::MAC_CMD | Modifiers::COMMAND,
+    };
+    key(&mut h, Key::A, app_key | Modifiers::SHIFT);
     h.frames(2);
     assert_ne!(h.app.panes.ids(PaneKind::Agents).count(), before, "Ctrl+Shift+A toggled the Agents pane");
     assert!(h.app.panes.note(id).unwrap().text().contains("hello"));

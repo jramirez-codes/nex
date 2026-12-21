@@ -442,6 +442,7 @@ impl NotePane {
             saving_text: String::new(),
             text,
             conflict: true,
+            copy: None,
         })
     }
 
@@ -471,14 +472,19 @@ impl NotePane {
         match &result {
             // A note whose file is gone shows empty; typing in it makes the note (see `save_job`).
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            // Any other failure on a host (it can't be reached): not loaded, say why, try again.
-            Err(e) if !self.folder.is_local() => {
+            // A file on this machine that will stay unreadable (not UTF-8, or not ours to read)
+            // opens empty as for a missing file, the byline saying why: waiting would hold the
+            // keys forever.
+            Err(e) if self.folder.is_local() && matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied) => {
+                self.error = Some(e.to_string());
+            }
+            // Any other failure (a host that can't be reached, a passing local error): not
+            // loaded, say why, try again; what's typed meanwhile is kept for when it's in.
+            Err(e) => {
                 self.error = Some(e.to_string());
                 self.load_retry_at = Some(Instant::now() + RETRY_AFTER);
                 return None;
             }
-            // On this machine it opens empty as for a missing file, the byline saying why.
-            Err(e) => self.error = Some(e.to_string()),
             Ok(_) => self.error = None,
         }
         let creating = std::mem::take(&mut self.creating);
@@ -782,10 +788,14 @@ impl Drop for NotePane {
     /// a running save and then writes. Whatever can't be written over the file (it
     /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
     /// Text typed into a pane whose note never loaded is written the same way (as a copy,
-    /// on a thread of its own, local or not).
+    /// on a thread of its own, local or not). A note on another machine with anything unsaved
+    /// is first kept on this machine (`unsaved-notes` in nex's state folder; a small local
+    /// write), and that copy is removed once the host has the text: quitting while the host
+    /// doesn't answer loses nothing.
     fn drop(&mut self) {
         if !self.loaded {
-            if let Some(close) = self.early_close() {
+            if let Some(mut close) = self.early_close() {
+                close.copy_first(copies_dir().as_deref());
                 spawn_close(move || close.write(None));
             }
             return;
@@ -798,8 +808,11 @@ impl Drop for NotePane {
             saving_text: std::mem::take(&mut self.saving_text),
             text: self.editor.text(),
             conflict: self.conflict.take().is_some(),
+            copy: None,
         };
         let remote = !self.folder.is_local();
+        let mut close = close;
+        close.copy_first(copies_dir().as_deref());
         if !remote && !self.save.running() {
             close.write(None);
             return;
@@ -828,6 +841,9 @@ struct Close {
     /// The editor's text.
     text: String,
     conflict: bool,
+    /// A copy of `text` already kept on this machine (see [`Close::copy_first`]): removed once
+    /// the text is written where it belongs, else the copy the report names.
+    copy: Option<PathBuf>,
 }
 
 impl Close {
@@ -835,13 +851,25 @@ impl Close {
     /// never came). Ours goes over the file's text only where that is still what was read;
     /// else into a new note, a copy, so nothing typed is lost.
     fn write(self, done: Option<io::Result<Done>>) {
-        #[cfg(not(test))]
-        let state = crate::platform::state_dir();
-        // Tests that drop a pane must not leave copies in the real state folder.
-        #[cfg(test)]
-        let state = Some(std::env::temp_dir().join(format!("nex-note-pane-state-{}", std::process::id())));
-        let copies = state.map(|dir| dir.join("unsaved-notes"));
-        self.write_in(done, copies.as_deref());
+        self.write_in(done, copies_dir().as_deref());
+    }
+
+    /// For a note on another machine, before its last write goes to a thread: keep the text
+    /// on this machine first (in `copies`), when it has anything unsaved, so quitting while the
+    /// host doesn't answer (that thread is waited for only so long) loses nothing. The copy is
+    /// removed once the text is written on the host. A small local write.
+    fn copy_first(&mut self, copies: Option<&Path>) {
+        if self.dir.is_local() || self.text == as_edited(&self.saved_text) {
+            return;
+        }
+        self.copy = copies.and_then(|dir| write_copy(dir, &self.text).ok());
+    }
+
+    /// The text is where it belongs: the copy kept first isn't needed.
+    fn drop_copy(&mut self) {
+        if let Some(path) = self.copy.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// [`write`](Self::write), with the folder where a copy goes when nothing else can take
@@ -864,17 +892,35 @@ impl Close {
             _ => {}
         }
         if self.text == as_edited(&self.saved_text) {
+            self.drop_copy();
             return;
         }
         if !self.conflict && !self.file.is_empty() {
             match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
-                Ok(Saved::Written(_)) => return,
+                Ok(Saved::Written(_)) => {
+                    self.drop_copy();
+                    return;
+                }
                 Ok(Saved::Changed { .. }) => self.conflict = true,
-                Err(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // The write may have happened all the same (a host whose answer was lost or
+                // late): look before making a second note of the same text.
+                Err(_) => match store::read(&self.dir, &self.file) {
+                    Ok((text, _)) if as_edited(&text) == self.text => {
+                        self.drop_copy();
+                        return;
+                    }
+                    Ok(_) => self.conflict = true,
+                    Err(_) => {
+                        self.keep_copy(copies);
+                        return;
+                    }
+                },
             }
         }
-        if store::remake(&self.dir, &copy_body(&self.text, self.conflict)).is_err() {
-            self.keep_copy(copies);
+        match store::remake(&self.dir, &copy_body(&self.text, self.conflict)) {
+            Ok(_) => self.drop_copy(),
+            Err(_) => self.keep_copy(copies),
         }
     }
 
@@ -883,18 +929,35 @@ impl Close {
     fn keep_copy(&self, copies: Option<&Path>) {
         let title = new_title(&self.text);
         let label = self.dir.label();
-        let kept = copies.ok_or_else(|| io::Error::other("no folder for copies")).and_then(|dir| {
-            std::fs::create_dir_all(dir)?;
-            let path: PathBuf = dir.join(format!("{}-{}.md", notes::slug(&title), now_ms()));
-            std::fs::write(&path, &self.text)?;
-            Ok(path)
-        });
+        let kept = match &self.copy {
+            Some(path) => Ok(path.clone()),
+            None => copies.ok_or_else(|| io::Error::other("no folder for copies")).and_then(|dir| write_copy(dir, &self.text)),
+        };
         let report = match kept {
             Ok(path) => format!("Couldn't save \u{201c}{title}\u{201d} to {label}: a copy is in {}", path.display()),
             Err(e) => format!("Couldn't save \u{201c}{title}\u{201d} to {label}: {e}"),
         };
         CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner).push(report);
     }
+}
+
+/// Where a note's text is kept on this machine when it can't be written where it belongs:
+/// `<nex's state folder>/unsaved-notes`.
+fn copies_dir() -> Option<PathBuf> {
+    #[cfg(not(test))]
+    let state = crate::platform::state_dir();
+    // Tests that drop a pane must not leave copies in the real state folder.
+    #[cfg(test)]
+    let state = Some(std::env::temp_dir().join(format!("nex-note-pane-state-{}", std::process::id())));
+    state.map(|dir| dir.join("unsaved-notes"))
+}
+
+/// Keep `text` in folder `dir` as `<slug of its title>-<unix ms>.md`; the file's path.
+fn write_copy(dir: &Path, text: &str) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}-{}.md", notes::slug(&new_title(text)), now_ms()));
+    std::fs::write(&path, text)?;
+    Ok(path)
 }
 
 /// `text` as the editor holds it once loaded, `\r\n` made `\n` (`Editor::as_loaded`):
@@ -1404,18 +1467,52 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_kept_first_goes_once_the_text_is_written() {
+        let (folder, copies) = (temp_dir("copy-done"), temp_dir("copy-done-copies"));
+        let made = notes::create(&folder, "Plan", "", &Author::You, now_ms()).expect("the note is made");
+        let base = notes::read(&folder, &made.file).expect("the file");
+        let mut close = Close {
+            dir: Folder::local(folder.clone()),
+            file: made.file.clone(),
+            saved_text: base.clone(),
+            saving_text: String::new(),
+            text: format!("{base}more\n"),
+            conflict: false,
+            copy: None,
+        };
+        // A local note keeps no copy first: its write is quick and on the frame.
+        close.copy_first(Some(&copies));
+        assert!(close.copy.is_none());
+        // One that has a copy (as a remote one would) loses it once written.
+        close.copy = Some(write_copy(&copies, &close.text).expect("a copy"));
+        let copy = close.copy.clone().expect("a copy");
+        close.write_in(None, Some(&copies));
+        assert!(!copy.exists(), "the copy went");
+        assert!(notes::read(&folder, &made.file).expect("the file").ends_with("more\n"));
+        assert!(take_close_reports().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(&copies);
+    }
+
+    #[test]
     fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
         let dir = temp_dir("copies");
-        let close = Close {
+        let mut close = Close {
             dir: remote_folder(),
             file: String::new(),
             saved_text: String::new(),
             saving_text: String::new(),
             text: "# Plan\nwords\n".into(),
             conflict: true,
+            copy: None,
         };
+        // The copy is kept before the host is tried (quitting may not wait for it)...
+        close.copy_first(Some(&dir));
+        let listed = || std::fs::read_dir(&dir).expect("the copies folder").map(|e| e.expect("entry").path()).collect::<Vec<_>>();
+        assert_eq!(listed().len(), 1, "kept first");
+        // ...and stays, the only one, when the host can't take the text.
         close.write_in(None, Some(&dir));
-        let files: Vec<_> = std::fs::read_dir(&dir).expect("the copies folder").map(|e| e.expect("entry").path()).collect();
+        let files = listed();
         assert_eq!(files.len(), 1);
         assert!(files[0].file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("plan-") && n.ends_with(".md")));
         assert_eq!(std::fs::read_to_string(&files[0]).expect("the copy"), "# Plan\nwords\n");
@@ -1436,6 +1533,21 @@ mod tests {
         assert!(pane.text().is_empty());
         assert!(pane.error.is_some());
         assert!(pane.load_retry_at.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_passing_local_read_error_is_tried_again() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("passing");
+        let mut pane = NotePane::blank(&ctx, Folder::local(dir.clone()), "plan.md".into());
+        pane.take_loaded(Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted")));
+        assert!(!pane.loaded, "not opened empty for good");
+        assert!(pane.error.is_some() && pane.load_retry_at.is_some());
+        pane.insert_text("kept ");
+        pane.loaded_from(Ok(("# Plan\n".into(), None)));
+        assert!(pane.loaded && pane.error.is_none());
+        assert!(pane.text().contains("kept "));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1523,6 +1635,7 @@ mod tests {
             saving_text: saving.clone(),
             text: "# Better plan\nmore\n".into(),
             conflict: false,
+            copy: None,
         };
         close.write(Some(Ok(Done::Written(renamed.clone(), saving))));
         assert_eq!(md_files(&dir), [renamed.file.clone()], "no copy, no second note");

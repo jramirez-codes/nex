@@ -12,7 +12,7 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use nex_host::notes::{self, Saved};
@@ -219,12 +219,18 @@ fn dir_text(folder: &Folder) -> String {
 }
 
 /// Send `request` to `host`'s nex-host. A host that can't be reached is `NotConnected`; a
-/// failed answer is its error (see `note_error`).
+/// failed answer is its error (see `note_error`). One that doesn't answer in [`ASK_TIMEOUT`]
+/// is `TimedOut`, and until that call ends on its own (its ssh gives up) the host is asked
+/// nothing more: every request meanwhile is `TimedOut` at once, so a hung host never piles up
+/// threads and ssh processes, one per listing and save retry.
 fn ask(host: &Host, request: Request) -> io::Result<Response> {
     let name = host.target.host();
+    let waiting = || io::Error::new(io::ErrorKind::TimedOut, format!("Not connected to {name}: no answer in {} s", ASK_TIMEOUT.as_secs()));
+    if is_stuck(&host.target) {
+        return Err(waiting());
+    }
     let reach = host.clone();
-    let answer = with_timeout(move || remote::host::ask(reach.reach(), &request), ASK_TIMEOUT)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, format!("Not connected to {name}: no answer in {} s", ASK_TIMEOUT.as_secs())))?;
+    let answer = with_timeout(host.target.clone(), move || remote::host::ask(reach.reach(), &request), ASK_TIMEOUT).ok_or_else(waiting)?;
     let response = answer.map_err(|e| io::Error::new(io::ErrorKind::NotConnected, format!("Not connected to {name}: {e}")))?;
     checked(response)
 }
@@ -233,17 +239,56 @@ fn ask(host: &Host, request: Request) -> io::Result<Response> {
 /// otherwise hold its listing job (and a note pane's save) until ssh gave up, if ever.
 const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// What `f` returns, run on a thread of its own, or `None` when it hasn't returned within
-/// `limit` (the thread is left to end on its own).
-fn with_timeout<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, limit: Duration) -> Option<T> {
+/// The hosts with a request that outlived [`ASK_TIMEOUT`] and is still running: they're asked
+/// nothing more until it ends.
+static STUCK: Mutex<Vec<SshTarget>> = Mutex::new(Vec::new());
+
+/// Whether `target` has a request still running past its time (see [`STUCK`]).
+fn is_stuck(target: &SshTarget) -> bool {
+    STUCK.lock().unwrap_or_else(PoisonError::into_inner).contains(target)
+}
+
+/// How a call [`with_timeout`] runs stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Running,
+    /// Its caller gave up waiting: its host is in [`STUCK`] until it ends.
+    Abandoned,
+    Done,
+}
+
+/// What `f` (a request to host `target`) returns, run on a thread of its own, or `None` when
+/// it hasn't returned within `limit`. Then `target` is [`STUCK`] until `f` returns, when its
+/// thread takes it out again.
+fn with_timeout<T: Send + 'static>(target: SshTarget, f: impl FnOnce() -> T + Send + 'static, limit: Duration) -> Option<T> {
     let (tx, rx) = mpsc::channel();
+    let call = Arc::new(Mutex::new(Call::Running));
+    let theirs = Arc::clone(&call);
+    let late = target.clone();
     std::thread::Builder::new()
         .name("nex-notes-ask".into())
         .spawn(move || {
-            let _ = tx.send(f());
+            let answer = f();
+            let mut call = theirs.lock().unwrap_or_else(PoisonError::into_inner);
+            if *call == Call::Abandoned {
+                STUCK.lock().unwrap_or_else(PoisonError::into_inner).retain(|t| *t != late);
+            }
+            *call = Call::Done;
+            let _ = tx.send(answer);
         })
         .ok()?;
-    rx.recv_timeout(limit).ok()
+    if let Ok(answer) = rx.recv_timeout(limit) {
+        return Some(answer);
+    }
+    // Under the call's lock, so its thread, if it ends now, either was in time or sees this.
+    let mut state = call.lock().unwrap_or_else(PoisonError::into_inner);
+    if *state == Call::Done {
+        drop(state);
+        return rx.recv().ok();
+    }
+    *state = Call::Abandoned;
+    STUCK.lock().unwrap_or_else(PoisonError::into_inner).push(target);
+    None
 }
 
 /// `response` when it's ok, else its error as an `io::Error` (`failed` when it gave no text).
@@ -317,16 +362,30 @@ mod tests {
     }
 
     #[test]
-    fn a_request_that_gets_no_answer_in_time_gives_up() {
+    fn a_request_that_gets_no_answer_in_time_gives_up_and_its_host_waits() {
+        let target = SshTarget { opts: vec![], destination: "slow-host.invalid".into() };
         let slow = with_timeout(
+            target.clone(),
             || {
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(400));
                 1
             },
             Duration::from_millis(50),
         );
         assert_eq!(slow, None);
-        assert_eq!(with_timeout(|| 2, Duration::from_secs(5)), Some(2));
+        // Asked nothing more while that call runs: no thread or ssh piles up behind it.
+        assert!(is_stuck(&target));
+        let e = ask(&Host::ssh(target.clone()), Request::NoteList { dirs: vec![] }).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        // Once it ends, the host is asked again.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while is_stuck(&target) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!is_stuck(&target));
+        let fast = SshTarget { opts: vec![], destination: "fast-host.invalid".into() };
+        assert_eq!(with_timeout(fast.clone(), || 2, Duration::from_secs(5)), Some(2));
+        assert!(!is_stuck(&fast));
     }
 
     #[test]
