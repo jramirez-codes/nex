@@ -59,12 +59,9 @@ pub enum Request {
     Dismiss(AgentKey),
     /// Open note `file` of folder `dir` in a pane beside the Agents pane, or focus the pane
     /// already showing it.
-    // TEMP(notes build): until every part is merged; the lead removes these.
-    #[allow(dead_code)]
     OpenNote { dir: std::path::PathBuf, file: String },
     /// Make a note `Untitled` in folder `dir`, open it as [`Request::OpenNote`] does, with
     /// the caret in its title.
-    #[allow(dead_code)]
     NewNote { dir: std::path::PathBuf },
 }
 

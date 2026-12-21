@@ -93,8 +93,6 @@ pub enum AgentKey {
     Remote(u64),
     /// Not an agent: a row of an agent card's project-notes group (its Notes row, a note,
     /// `+ New note`), by a hash of the card and what it is. No pane or agent has it.
-    // TEMP(notes build): until every part is merged; the lead removes these.
-    #[allow(dead_code)]
     Note(u64),
 }
 

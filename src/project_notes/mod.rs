@@ -9,9 +9,6 @@
 //! `editor/` (the live-preview editor: its line model and its drawing and keys), `pane` (the
 //! note pane: one note, its byline, saving as you type).
 
-// TEMP(notes build): until every part is merged; the lead removes these.
-#![allow(dead_code, unused_imports)]
-
 pub mod editor;
 mod library;
 pub mod pane;

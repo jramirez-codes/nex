@@ -72,14 +72,12 @@ pub struct LineView {
 /// All the lines, laid out.
 pub struct Layout {
     pub lines: Vec<LineView>,
-    /// The column's width, and its left edge in the pane.
-    pub width: f32,
+    /// The column's left edge in the pane.
     pub left: f32,
     /// Everything's height, with the room below.
     pub height: f32,
     /// The backgrounds of the code blocks.
     pub blocks: Vec<Rect>,
-    pub raw: Range<usize>,
 }
 
 /// What a point is on.
@@ -329,7 +327,7 @@ pub fn layout(p: &Painter, lines: &[String], kinds: &[LineKind], raw: Range<usiz
         views.push(v);
         i += 1;
     }
-    Layout { lines: views, width, left, height: y + below + BOTTOM_PAD, blocks, raw }
+    Layout { lines: views, left, height: y + below + BOTTOM_PAD, blocks }
 }
 
 /// The rows of a galley: each one's first char, its char count and its centre y.

@@ -132,6 +132,7 @@ fn emphasis(chars: &[char], i: usize, hi: usize, style: Style) -> Option<(Range<
 }
 
 /// The shown text's length in chars.
+#[cfg(test)]
 pub fn shown_len(spans: &[Span]) -> usize {
     spans.iter().map(|s| s.src.len()).sum()
 }

@@ -275,12 +275,9 @@ pub struct PaintArgs<'a> {
     /// Which agents are on screen: their `Tab N` is in the accent color.
     pub viewing: &'a Viewing,
     /// Each local agent's folder's project notes: its card's Notes group.
-    // TEMP(notes build): until every part is merged; the lead removes these.
-    #[allow(dead_code)]
     pub project_notes: &'a crate::project_notes::Library,
     /// The note (folder, file) shown in a note pane of the tab on screen (the focused one
     /// first): its row is highlighted.
-    #[allow(dead_code)]
     pub open_note: Option<(&'a std::path::Path, &'a str)>,
 }
 

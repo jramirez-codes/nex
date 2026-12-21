@@ -145,11 +145,13 @@ impl Editor {
     }
 
     /// The caret's line and column (in chars).
+    #[cfg(test)]
     pub fn caret(&self) -> (usize, usize) {
         (self.caret.line, self.caret.col)
     }
 
     /// Put the caret at a line and column, with nothing selected.
+    #[cfg(test)]
     pub fn set_caret(&mut self, line: usize, col: usize) {
         self.move_to(model::clamp(&self.lines, Pos::new(line, col)), false);
     }
