@@ -437,25 +437,9 @@ impl App {
     }
 }
 
-/// Whether `key` is one a note's editor edits with, whatever the app binds it to: movement,
-/// deleting, Enter and Tab with any modifiers, and Ctrl (Cmd on macOS) with A, Z, Y (Shift+Z too).
+/// Whether `key` with `modifiers` is one of a note's editor's own combinations
+/// ([`Editor::wants`](crate::project_notes::editor::Editor::wants)), which it gets before the
+/// app's shortcuts; any other combination goes to the shortcuts first.
 fn editor_key(key: Key, modifiers: Modifiers) -> bool {
-    match key {
-        Key::ArrowLeft
-        | Key::ArrowRight
-        | Key::ArrowUp
-        | Key::ArrowDown
-        | Key::Home
-        | Key::End
-        | Key::PageUp
-        | Key::PageDown
-        | Key::Backspace
-        | Key::Delete
-        | Key::Enter
-        | Key::Tab => true,
-        // Ctrl+Shift+A is the app's (Agents).
-        Key::A => modifiers.command && !modifiers.shift,
-        Key::Z | Key::Y => modifiers.command,
-        _ => false,
-    }
+    crate::project_notes::editor::Editor::wants(key, modifiers)
 }

@@ -92,6 +92,13 @@ enum Reread {
     Gone,
 }
 
+/// Input that came before a note's text was in.
+enum Early {
+    Key(Key, Modifiers),
+    Text(String),
+    Paste(String),
+}
+
 /// A note pane (see the module docs).
 pub struct NotePane {
     ctx: egui::Context,
@@ -127,6 +134,8 @@ pub struct NotePane {
     load: Job<io::Result<(String, Option<Note>)>>,
     save: Job<io::Result<Done>>,
     reread: Job<(u64, Reread)>,
+    /// Keys, typing and pastes that came before the text was in, played into it once it is.
+    early: Vec<Early>,
 }
 
 impl NotePane {
@@ -151,6 +160,7 @@ impl NotePane {
             load: Job::new(),
             save: Job::new(),
             reread: Job::new(),
+            early: Vec::new(),
         }
     }
 
@@ -290,6 +300,22 @@ impl NotePane {
 
     /// The first read or the new note's file is in.
     fn loaded_from(&mut self, result: io::Result<(String, Option<Note>)>) -> Option<(String, Note)> {
+        let put = self.take_loaded(result);
+        for early in std::mem::take(&mut self.early) {
+            match early {
+                Early::Key(key, modifiers) => {
+                    self.editor.key(key, modifiers);
+                }
+                Early::Text(text) => self.editor.insert_text(&text),
+                Early::Paste(text) => self.editor.paste(&text),
+            }
+        }
+        self.note_changes();
+        put
+    }
+
+    /// [`loaded_from`](Self::loaded_from), before what came early is played in.
+    fn take_loaded(&mut self, result: io::Result<(String, Option<Note>)>) -> Option<(String, Note)> {
         let creating = std::mem::take(&mut self.creating);
         self.loaded = true;
         self.read_at = Instant::now();
@@ -364,7 +390,7 @@ impl NotePane {
 
     /// The file holds `theirs`, and the save wrote `ours`: the same, or a conflict.
     fn differs(&mut self, theirs: String, ours: &str) {
-        if theirs == ours {
+        if as_edited(&theirs) == ours {
             self.saved_text = theirs;
         } else {
             self.conflict = Some(theirs);
@@ -392,7 +418,7 @@ impl NotePane {
     fn start_save(&mut self, ctx: &egui::Context) {
         self.due_at = None;
         let text = self.editor.text();
-        if text == self.saved_text {
+        if text == as_edited(&self.saved_text) {
             return;
         }
         self.writes += 1;
@@ -416,6 +442,14 @@ impl NotePane {
         if key == Key::Escape {
             return false;
         }
+        if !self.loaded {
+            // Kept for when the text is in, rather than lost to it.
+            let wanted = Editor::wants(key, modifiers);
+            if wanted {
+                self.early.push(Early::Key(key, modifiers));
+            }
+            return wanted;
+        }
         let used = self.editor.key(key, modifiers);
         self.note_changes();
         used
@@ -423,12 +457,20 @@ impl NotePane {
 
     /// Typed text, at the caret.
     pub fn insert_text(&mut self, text: &str) {
+        if !self.loaded {
+            self.early.push(Early::Text(text.to_string()));
+            return;
+        }
         self.editor.insert_text(text);
         self.note_changes();
     }
 
     /// Pasted text, at the caret.
     pub fn paste(&mut self, text: &str) {
+        if !self.loaded {
+            self.early.push(Early::Paste(text.to_string()));
+            return;
+        }
         self.editor.paste(text);
         self.note_changes();
     }
@@ -571,18 +613,18 @@ impl Drop for NotePane {
                 }
                 Some(Ok(Done::Moved { text, note })) => {
                     self.file = note.file;
-                    conflict |= text != self.saving_text;
+                    conflict |= as_edited(&text) != self.saving_text;
                     self.saved_text = text;
                 }
                 Some(Ok(Done::Changed { text, .. })) => {
-                    conflict |= text != self.saving_text;
+                    conflict |= as_edited(&text) != self.saving_text;
                     self.saved_text = text;
                 }
                 _ => {}
             }
         }
         let text = self.editor.text();
-        if text == self.saved_text {
+        if text == as_edited(&self.saved_text) {
             return;
         }
         let now = now_ms();
@@ -595,6 +637,13 @@ impl Drop for NotePane {
         }
         let _ = notes::create(&self.dir, &new_title(&text), &copy_body(&text, conflict), &Author::You, now);
     }
+}
+
+/// `text` as the editor holds it once loaded, `\r\n` made `\n` (`Editor::as_loaded`):
+/// what the editor's text is compared with. The file's own text (CRLF and all) stays the
+/// base a save checks against, so opening and closing a CRLF note writes nothing.
+fn as_edited(text: &str) -> String {
+    Editor::as_loaded(text)
 }
 
 /// The title a note made from `text` gets: its `# ` heading, else `Untitled`.
@@ -626,10 +675,9 @@ fn save_job(dir: &Path, file: &str, note: Option<&Note>, base: &str, text: &str)
     let now = now_ms();
     if !file.is_empty() {
         match notes::save_over(dir, file, base, text, &Author::You, now) {
-            Ok(Saved::Written(note)) => {
-                let disk = notes::read(dir, &note.file).unwrap_or_else(|_| text.to_string());
-                return Ok(Done::Written(note, disk));
-            }
+            // What it wrote, as written: a read now, outside the folder's lock, could take in
+            // an agent's write since and make it the next save's base, overwriting it unseen.
+            Ok(Saved::Written(note)) => return Ok(Done::Written(note, text.to_string())),
             Ok(Saved::Changed { text, note }) => return Ok(Done::Changed { text, note }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -1008,6 +1056,57 @@ mod tests {
         }
         assert!(!pane.reread.running());
         assert_eq!(pane.text(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crlf_note_opened_and_closed_is_not_written() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("crlf");
+        let made = notes::create(&dir, "Plan", "", &agent(), now_ms()).expect("the note is made");
+        let path = notes::notes_dir(&dir).join(&made.file);
+        std::fs::write(&path, "# Plan\r\n\r\n- [ ] one\r\n").expect("crlf text");
+        let before = std::fs::metadata(&path).and_then(|m| m.modified()).expect("mtime");
+        let mut pane = NotePane::open(&ctx, dir.clone(), made.file.clone());
+        wait(&ctx, &mut pane, |p| p.loaded);
+        assert!(!pane.unsaved());
+        pane.start_save(&ctx);
+        assert!(!pane.save.running(), "nothing to save");
+        drop(pane);
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), "# Plan\r\n\r\n- [ ] one\r\n");
+        assert_eq!(std::fs::metadata(&path).and_then(|m| m.modified()).expect("mtime"), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_next_save_is_based_on_what_this_one_wrote() {
+        let (ctx, dir, mut pane) = open_plan("base");
+        pane.insert_text("mine ");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        wait(&ctx, &mut pane, |p| !p.unsaved());
+        let written = notes::read(&dir, pane.file()).expect("the file");
+        assert_eq!(pane.saved_text, written);
+        // An agent writes in the gap after that save: the next save doesn't overwrite it.
+        notes::save(&dir, pane.file(), "# Plan\n\nthe agent's\n", &agent(), now_ms()).expect("the agent's edit");
+        pane.insert_text("more ");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        wait(&ctx, &mut pane, |p| p.conflict.is_some());
+        assert!(notes::read(&dir, pane.file()).expect("the file").contains("the agent's"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typing_before_the_text_is_in_is_kept() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("early");
+        let made = notes::create(&dir, "Plan", "body\n", &Author::You, now_ms()).expect("the note is made");
+        let mut pane = NotePane::open(&ctx, dir.clone(), made.file);
+        pane.insert_text("early ");
+        assert!(pane.key(Key::Enter, Modifiers::NONE));
+        wait(&ctx, &mut pane, |p| p.loaded);
+        let text = pane.text();
+        assert!(text.contains("early ") && text.contains("# Plan") && text.contains("body"), "{text:?}");
+        assert!(pane.unsaved());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

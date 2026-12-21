@@ -481,3 +481,28 @@ fn a_tap_places_the_caret_and_a_long_press_takes_a_word() {
     }
     assert_eq!(e.copy().as_deref(), Some("beta"));
 }
+
+#[test]
+fn the_editor_wants_only_its_own_combinations() {
+    use crate::platform::{SHORTCUTS, ShortcutStyle};
+    let m = |ctrl: bool, alt: bool, shift: bool| Modifiers { ctrl, alt, shift, command: ctrl, mac_cmd: false };
+    for key in [Key::ArrowLeft, Key::ArrowUp, Key::Home, Key::PageDown, Key::Enter, Key::Backspace] {
+        assert!(Editor::wants(key, Modifiers::NONE), "{key:?}");
+        assert!(Editor::wants(key, Modifiers::SHIFT), "Shift+{key:?}");
+    }
+    // The app's: focus, swap and resize panes, switch tabs.
+    assert!(!Editor::wants(Key::ArrowLeft, m(true, true, false)), "Ctrl+Alt+Left");
+    assert!(!Editor::wants(Key::ArrowUp, m(false, true, true)), "Alt+Shift+Up");
+    assert!(!Editor::wants(Key::ArrowRight, m(true, true, true)), "Ctrl+Shift+Alt+Right");
+    assert!(!Editor::wants(Key::PageUp, m(true, false, false)), "Ctrl+PageUp");
+    assert!(!Editor::wants(Key::ArrowDown, m(true, false, false)), "Ctrl+Down");
+    assert!(!Editor::wants(Key::Tab, m(true, false, false)), "Ctrl+Tab");
+    assert!(!Editor::wants(Key::A, m(true, false, true)), "Ctrl+Shift+A");
+    if SHORTCUTS == ShortcutStyle::Ctrl {
+        assert!(Editor::wants(Key::ArrowLeft, m(true, false, true)), "Ctrl+Shift+Left: a word");
+        assert!(Editor::wants(Key::Home, m(true, false, false)), "Ctrl+Home");
+        assert!(Editor::wants(Key::Z, m(true, false, true)), "Ctrl+Shift+Z");
+        assert!(Editor::wants(Key::ArrowLeft, m(false, true, false)), "Alt+Left: a word");
+        assert!(Editor::wants(Key::End, Modifiers::SHIFT), "Shift+End: select");
+    }
+}

@@ -79,18 +79,38 @@ fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
         _ => return Err(bad(USAGE)),
     };
     let found = named(dir, name)?;
-    let mut text = new_text;
-    if a.flag("--append") {
-        let mut old = notes::read(dir, &found.file)?;
-        if !old.is_empty() && !old.ends_with('\n') {
-            old.push('\n');
-        }
-        old.push_str(&text);
-        text = old;
+    if !a.flag("--append") {
+        let saved = notes::save(dir, &found.file, &new_text, &author(), now_ms())?;
+        println!("Saved {}.", saved.file);
+        return Ok(0);
     }
-    let saved = notes::save(dir, &found.file, &text, &author(), now_ms())?;
+    // Appending: what's added goes after whatever the file holds when it's written, so an
+    // edit made meanwhile (nex saving the note) is kept: written only over the text it read,
+    // read again when that changed.
+    let mut file = found.file;
+    let mut tries = 0;
+    let saved = loop {
+        let old = notes::read(dir, &file)?;
+        match notes::save_over(dir, &file, &old, &appended(old.clone(), &new_text), &author(), now_ms())? {
+            notes::Saved::Written(note) => break note,
+            notes::Saved::Changed { note, .. } if tries < 10 => {
+                file = note.file;
+                tries += 1;
+            }
+            notes::Saved::Changed { .. } => return Err(io::Error::other("the note kept changing while appending to it; try again")),
+        }
+    };
     println!("Saved {}.", saved.file);
     Ok(0)
+}
+
+/// `old` with `text` after it, on a line of its own.
+fn appended(mut old: String, text: &str) -> String {
+    if !old.is_empty() && !old.ends_with('\n') {
+        old.push('\n');
+    }
+    old.push_str(text);
+    old
 }
 
 fn ls(dir: &Path, json: bool) -> io::Result<i32> {

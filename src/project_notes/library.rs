@@ -26,8 +26,13 @@ pub struct Library {
     requested: Vec<PathBuf>,
     /// The folders listed so far, and when each one's last listing finished.
     watched: HashMap<PathBuf, Instant>,
-    /// The listing under way, one job for every folder it was started for.
+    /// The listing under way, one job for every folder it was started for, and when it
+    /// started.
     listing: Job<Listing>,
+    listing_since: Option<Instant>,
+    /// When a note pane last [`put`](Library::put) a save into each folder: a listing that
+    /// started before it may not have seen that save, and is dropped for that folder.
+    put_at: HashMap<PathBuf, Instant>,
 }
 
 impl Library {
@@ -61,6 +66,7 @@ impl Library {
     pub fn put(&mut self, dir: &Path, old_file: &str, note: Note) {
         let mut notes: Vec<Note> = self.notes(dir).iter().filter(|n| n.file != old_file && n.file != note.file).cloned().collect();
         notes.push(note);
+        self.put_at.insert(dir.to_path_buf(), Instant::now());
         self.set(dir.to_path_buf(), notes);
     }
 
@@ -69,6 +75,7 @@ impl Library {
     /// `dirs` is dropped. Call it every poll.
     pub fn watch(&mut self, ctx: &egui::Context, dirs: Vec<PathBuf>) {
         self.watched.retain(|d, _| dirs.contains(d));
+        self.put_at.retain(|d, _| dirs.contains(d));
         let mut dropped_notes = false;
         self.by_dir.retain(|d, notes| {
             let keep = dirs.contains(d);
@@ -101,7 +108,9 @@ impl Library {
                 })
                 .collect()
         });
-        if !started {
+        if started {
+            self.listing_since = Some(now);
+        } else {
             // Try again in a few seconds rather than every poll.
             self.watched.values_mut().for_each(|at| *at = now);
         }
@@ -115,6 +124,11 @@ impl Library {
         for (dir, notes) in listed {
             // A folder dropped while its listing ran stays dropped.
             if !self.watching(&dir) {
+                continue;
+            }
+            // A save put in after the listing began: the listing may predate it (a renamed
+            // note's old name). Listed again on the next watch.
+            if self.listing_since.zip(self.put_at.get(&dir)).is_some_and(|(since, put)| *put >= since) {
                 continue;
             }
             self.watched.insert(dir.clone(), now);
@@ -203,6 +217,30 @@ mod tests {
         // Just listed: another watch starts nothing.
         library.watch(&ctx, vec![dir.clone()]);
         assert!(!library.listing.running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_that_began_before_a_put_doesnt_undo_it() {
+        let dir = std::env::temp_dir().join(format!("nex-library-put-{}", std::process::id()));
+        let notes_dir = nex_host::notes::notes_dir(&dir);
+        std::fs::create_dir_all(&notes_dir).unwrap();
+        std::fs::write(notes_dir.join("untitled.md"), "# Untitled\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut library = Library::new();
+        library.watch(&ctx, vec![dir.clone()]);
+        // A save renames the note while that listing (of the old name) runs.
+        library.put(&dir, "untitled.md", note("plan.md", 9));
+        for _ in 0..200 {
+            if library.listing.thread_ended() && !library.listing.running() {
+                break;
+            }
+            library.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        library.poll();
+        let files: Vec<_> = library.notes(&dir).iter().map(|n| n.file.as_str()).collect();
+        assert_eq!(files, ["plan.md"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

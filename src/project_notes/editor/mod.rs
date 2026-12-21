@@ -115,6 +115,12 @@ impl Editor {
         }
     }
 
+    /// `text` as [`text`](Self::text) would give it back once loaded with
+    /// [`new`](Self::new) or [`set_text`](Self::set_text) (`\r\n` made `\n`).
+    pub fn as_loaded(text: &str) -> String {
+        model::join(&model::lines_of(text))
+    }
+
     /// The whole text, lines joined with `\n` (ending in one when the text it was given did).
     pub fn text(&self) -> String {
         model::join(&self.lines)
@@ -409,11 +415,34 @@ impl Editor {
         self.move_to(to, extend);
     }
 
-    /// A key for the editor (arrows, Home/End, Enter, Backspace, Delete, Tab, Ctrl+A, …).
-    /// Returns whether it used it.
-    pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+    /// Whether the editor takes `key` with `modifiers` (see [`key`](Self::key)): exactly its
+    /// own combinations, so the app's (Ctrl+Alt+arrows to move the focus, Alt+Shift+arrows
+    /// to swap panes, Ctrl+PageUp/PageDown and Ctrl+Tab for tabs, …) still reach the app from
+    /// a note. Where a text editor's usual keys are also the app's (Ctrl+Shift+Left/Right,
+    /// tabs; Shift+Home/End/PageUp/PageDown, scrolling), a note selects text with them.
+    pub fn wants(key: Key, modifiers: Modifiers) -> bool {
         let m = modifiers;
-        let word = if cfg!(target_os = "macos") { m.alt } else { m.ctrl || m.alt };
+        let plain = !m.ctrl && !m.alt && !m.command && !m.mac_cmd;
+        match key {
+            Key::ArrowLeft | Key::ArrowRight | Key::Backspace | Key::Delete => plain || word_key(m),
+            Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown => plain,
+            Key::Home | Key::End => plain || command_key(m),
+            Key::Enter | Key::Tab => plain,
+            Key::A | Key::Y => command_key(m) && !m.shift,
+            Key::Z => command_key(m),
+            _ => false,
+        }
+    }
+
+    /// A key for the editor (arrows, Home/End, Enter, Backspace, Delete, Tab, Ctrl+A, …),
+    /// when it [`wants`](Self::wants) it. Returns whether it used it.
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if !Editor::wants(key, modifiers) {
+            return false;
+        }
+        let m = modifiers;
+        let word = word_key(m);
+        let command = command_key(m);
         match key {
             Key::ArrowLeft => self.horizontal(false, m.shift, word),
             Key::ArrowRight => self.horizontal(true, m.shift, word),
@@ -421,20 +450,20 @@ impl Editor {
             Key::ArrowDown => self.vertical(1, m.shift, false),
             Key::PageUp => self.vertical(-1, m.shift, true),
             Key::PageDown => self.vertical(1, m.shift, true),
-            Key::Home => self.home_end(false, m.shift, m.command),
-            Key::End => self.home_end(true, m.shift, m.command),
+            Key::Home => self.home_end(false, m.shift, command),
+            Key::End => self.home_end(true, m.shift, command),
             Key::Backspace => self.backspace(word),
             Key::Delete => self.delete_forward(word),
-            Key::Enter if !m.command => self.enter(),
-            Key::Tab if !m.command => self.tab(m.shift),
-            Key::A if m.command => {
+            Key::Enter => self.enter(),
+            Key::Tab => self.tab(m.shift),
+            Key::A => {
                 self.anchor = Some(Pos::default());
                 self.caret = self.end();
                 self.typing = false;
             }
-            Key::Z if m.command && m.shift => self.redo(),
-            Key::Z if m.command => self.undo(),
-            Key::Y if m.command => self.redo(),
+            Key::Z if m.shift => self.redo(),
+            Key::Z => self.undo(),
+            Key::Y => self.redo(),
             _ => return false,
         }
         true
@@ -611,5 +640,22 @@ impl Editor {
         view::paint(&p, lay, origin, t, selection, caret);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
         EditorOutput { changed, blinks: false }
+    }
+}
+
+/// The modifier that moves a word at a time: Ctrl, with Shift or not, or Alt without it
+/// (Alt+Shift+arrows swap panes); Option on macOS.
+fn word_key(m: Modifiers) -> bool {
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => (m.ctrl && !m.alt || m.alt && !m.ctrl && !m.shift) && !m.mac_cmd,
+        crate::platform::ShortcutStyle::Cmd => m.alt && !m.ctrl && !m.mac_cmd,
+    }
+}
+
+/// The command modifier (Ctrl, Cmd on macOS), with nothing else but Shift.
+fn command_key(m: Modifiers) -> bool {
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => m.ctrl && !m.alt && !m.mac_cmd,
+        crate::platform::ShortcutStyle::Cmd => m.mac_cmd && !m.alt && !m.ctrl,
     }
 }

@@ -198,7 +198,8 @@ fn checkbox(line: &str) -> Option<bool> {
         _ => return None,
     };
     let b = after_marker.strip_prefix(' ')?.strip_prefix('[')?;
-    let (mark, rest) = (b.chars().next()?, &b[1..]);
+    let mark = b.chars().next()?;
+    let rest = &b[mark.len_utf8()..];
     let rest = rest.strip_prefix(']')?;
     if !(rest.is_empty() || rest.starts_with(' ')) {
         return None;
@@ -358,6 +359,9 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         .map_err(|e| if e.kind() == io::ErrorKind::NotFound { io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")) } else { e })?;
     let mut index = load_index(dir);
     let old = index.notes.get(file).cloned();
+    // A note nothing recorded yet was started when its file was last written, by nobody
+    // known: as `list` shows it, so [`find_moved`] still finds it after this save renames it.
+    let first_seen = std::fs::metadata(&path).ok().map_or(now, |m| mtime_ms(&m));
     if base.is_some_and(|b| b != current) {
         let mtime = std::fs::metadata(&path).ok().map(|m| mtime_ms(&m));
         let note = note_of(file, &current, old.as_ref(), mtime);
@@ -379,8 +383,8 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
     };
     let entry = Entry {
         title,
-        started_by: old.as_ref().map_or_else(|| Some(by.clone()), |e| e.started_by.clone()),
-        started_at: old.as_ref().map_or(now, |e| e.started_at),
+        started_by: old.as_ref().and_then(|e| e.started_by.clone()),
+        started_at: old.as_ref().map_or(first_seen, |e| e.started_at),
         edited_by: Some(by.clone()),
         edited_at: now,
     };
@@ -409,10 +413,10 @@ pub fn save_over(dir: &Path, file: &str, base: &str, text: &str, by: &Author, no
 }
 
 /// Where note `old` is now that its file is gone (renamed by a new title, outside this
-/// writer): the listed note started at the same time by the same author, if one is.
+/// writer): the listed note started at the same time by the same author (or by nobody known,
+/// for a note nothing had recorded: its `started_at` is its file's time then), if one is.
 pub fn find_moved(dir: &Path, old: &Note) -> io::Result<Option<Note>> {
-    let Some(by) = &old.started_by else { return Ok(None) };
-    Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by.as_ref() == Some(by)))
+    Ok(list(dir)?.into_iter().find(|n| n.file != old.file && n.started_at == old.started_at && n.started_by == old.started_by))
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
@@ -464,6 +468,8 @@ mod tests {
         assert_eq!(checkboxes("- [ ] a\n* [x] b\n1. [X] c\n  \t- [ ] d\n2) [ ] e\n+ [x]"), (3, 6));
         assert_eq!(checkboxes("```\n- [ ] no\n```\n"), (0, 0));
         assert_eq!(checkboxes("-[ ] no\n- [ ]x no\n- [] no\n- [y] no\n"), (0, 0));
+        // A mark of more than one byte is no checkbox, and no panic.
+        assert_eq!(checkboxes("- [✓] tick\n- [é]\n* [日] x\n"), (0, 0));
     }
 
     #[test]
@@ -551,7 +557,23 @@ mod tests {
         save(&dir, "plan.md", "# Plan\nx\n", &agent(), now_ms()).unwrap();
         let fixed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
         assert_eq!(fixed["version"], 1);
-        assert_eq!(fixed["notes"]["plan.md"]["started_by"]["kind"], "agent");
+        // Who started it is still unknown; who edited it isn't.
+        assert!(fixed["notes"]["plan.md"]["started_by"].is_null());
+        assert_eq!(fixed["notes"]["plan.md"]["edited_by"]["kind"], "agent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_nothing_recorded_is_found_after_a_rename() {
+        let dir = tmp("notes-moved-unrecorded");
+        std::fs::create_dir_all(notes_dir(&dir)).unwrap();
+        std::fs::write(notes_dir(&dir).join("ideas.md"), "# Ideas\n").unwrap();
+        let seen = list(&dir).unwrap().remove(0);
+        assert_eq!(seen.started_by, None);
+        // An agent retitles it: the file is renamed, and the index records it for the first time.
+        save(&dir, "ideas.md", "# Better ideas\n", &agent(), now_ms()).unwrap();
+        let moved = find_moved(&dir, &seen).unwrap().expect("followed");
+        assert_eq!(moved.file, "better-ideas.md");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
