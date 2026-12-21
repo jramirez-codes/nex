@@ -165,7 +165,7 @@ pub struct NotePane {
     /// The note's file in its folder; empty while a new note is being made.
     file: String,
     /// The names its file had before (a save that retitled it, a rename outside nex), so a
-    /// row listed under an older name still finds this pane ([`is_note`](Self::is_note)).
+    /// row listed under an older name still finds this pane ([`showed`](Self::showed)).
     former: Vec<String>,
     /// Its metadata as last listed or saved.
     note: Option<Note>,
@@ -311,11 +311,25 @@ impl NotePane {
         &self.file
     }
 
-    /// Whether this pane shows note `file` of folder `folder`: the same folder on the same
-    /// machine (a host is the same by its name, however it is reached), and `file` its file
-    /// now or a name its file had before. A note still being made is no file yet.
-    pub fn is_note(&self, folder: &Folder, file: &str) -> bool {
-        !file.is_empty() && self.folder == *folder && (self.file == file || self.former.iter().any(|f| f == file))
+    /// Whether this pane shows note `file` of folder `folder` now: the same folder on the same
+    /// machine (a host is the same by its name, however it is reached), and `file` its file.
+    /// A note still being made is no file yet.
+    pub fn shows(&self, folder: &Folder, file: &str) -> bool {
+        !file.is_empty() && self.folder == *folder && self.file == file
+    }
+
+    /// Whether `file` of folder `folder` is a name this pane's file had before (a save that
+    /// retitled it, a rename outside nex). Such a name can be taken again by another note:
+    /// the app asks this only when no pane [`shows`](Self::shows) `file` and the folder lists
+    /// no note by that name, and [`forget_names`](Self::forget_names) drops one once it does.
+    pub fn showed(&self, folder: &Folder, file: &str) -> bool {
+        !file.is_empty() && self.folder == *folder && self.former.iter().any(|f| f == file)
+    }
+
+    /// Forget the former names that are another note's now (`listed`: whether the folder's
+    /// listing has a note by that name).
+    pub fn forget_names(&mut self, listed: impl Fn(&str) -> bool) {
+        self.former.retain(|f| !listed(f));
     }
 
     /// The note's title; `Untitled` while it loads.
@@ -1745,20 +1759,25 @@ mod tests {
         let (ctx, dir, mut pane) = open_plan("is-note");
         let folder = Folder::local(dir.clone());
         let first = pane.file().to_string();
-        assert!(pane.is_note(&folder, &first));
-        assert!(!pane.is_note(&folder, "other.md"));
-        assert!(!pane.is_note(&folder, ""), "a note being made is no file");
-        assert!(!pane.is_note(&Folder::local(dir.join("elsewhere")), &first), "another folder");
-        assert!(!pane.is_note(&remote_folder(), &first), "another machine");
+        assert!(pane.shows(&folder, &first) && !pane.showed(&folder, &first));
+        assert!(!pane.shows(&folder, "other.md") && !pane.showed(&folder, "other.md"));
+        assert!(!pane.shows(&folder, ""), "a note being made is no file");
+        assert!(!pane.shows(&Folder::local(dir.join("elsewhere")), &first), "another folder");
+        assert!(!pane.shows(&remote_folder(), &first), "another machine");
 
-        // A save under a new title renames the file: both names find the pane.
+        // A save under a new title renames the file: the old name is a former one.
         pane.editor.set_text("# Better plan\nfirst words\n");
         pane.note_changes();
         pane.due_at = Some(Instant::now());
         wait(&ctx, &mut pane, |p| p.file() != first && !p.save.running());
         let renamed = pane.file().to_string();
-        assert!(pane.is_note(&folder, &renamed));
-        assert!(pane.is_note(&folder, &first), "the old name still finds it");
+        assert!(pane.shows(&folder, &renamed));
+        assert!(!pane.shows(&folder, &first) && pane.showed(&folder, &first), "the old name still finds it");
+        assert!(!pane.showed(&Folder::local(dir.join("elsewhere")), &first));
+
+        // Once another note has that name, it's that note's.
+        pane.forget_names(|f| f == first);
+        assert!(!pane.showed(&folder, &first));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1770,9 +1789,9 @@ mod tests {
         if let crate::project_notes::store::Place::Host(h) = &mut other.place {
             h.direct = None;
         }
-        assert!(pane.is_note(&other, "plan.md"));
+        assert!(pane.shows(&other, "plan.md"));
         let elsewhere = crate::remote::SshTarget { opts: vec![], destination: "other-host.invalid".into() };
-        assert!(!pane.is_note(&Folder::remote(store::Host::ssh(elsewhere), PathBuf::from("/home/user/project")), "plan.md"));
+        assert!(!pane.shows(&Folder::remote(store::Host::ssh(elsewhere), PathBuf::from("/home/user/project")), "plan.md"));
     }
 
     #[test]

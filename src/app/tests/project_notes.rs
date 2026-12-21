@@ -315,3 +315,66 @@ fn a_new_note_opens_in_a_new_tab() {
     assert_eq!(h.app.cur_tab().unwrap().root.panes(), vec![id]);
     assert_eq!(h.app.focused_pane(), Some(id));
 }
+
+/// Frames (10 ms apart) until `done`, for up to 10 s; panics with `what` if it never is.
+fn until(h: &mut TestApp, what: &str, done: impl Fn(&TestApp) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(h) {
+        assert!(Instant::now() < deadline, "never: {what}");
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// New note (`untitled.md`) retitled `Plan` (renamed `plan.md`, `untitled.md` a former name),
+/// then a second New note, which nex-host names `untitled.md` again:
+/// `(window, folder, Agents pane, the Plan pane, the second pane)`.
+fn a_new_note_after_a_renamed_one() -> (TestApp, TempDir, u64, u64, u64) {
+    let (mut h, dir, _, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    ask(&mut h, agents, crate::agents::Request::NewNote { folder: folder.clone() });
+    let plan = h.app.panes.ids(PaneKind::Note).next().expect("a note pane");
+    until(&mut h, "the first note is made", |h| h.app.panes.note(plan).unwrap().file() == "untitled.md");
+    match crate::platform::SHORTCUTS {
+        crate::platform::ShortcutStyle::Ctrl => key(&mut h, egui::Key::Home, egui::Modifiers::CTRL),
+        crate::platform::ShortcutStyle::Cmd => key(&mut h, egui::Key::ArrowUp, egui::Modifiers::MAC_CMD),
+    }
+    h.app.panes.note_mut(plan).unwrap().insert_text("# Plan\n");
+    until(&mut h, "the note is renamed by its title", |h| {
+        let n = h.app.panes.note(plan).unwrap();
+        n.file() != "untitled.md" && !n.unsaved()
+    });
+    let renamed = h.app.panes.note(plan).unwrap().file().to_string();
+
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, crate::agents::Request::NewNote { folder: folder.clone() });
+    let second = h.app.panes.ids(PaneKind::Note).find(|&id| id != plan).expect("a second note pane");
+    until(&mut h, "the second note is made", |h| !h.app.panes.note(second).unwrap().file().is_empty());
+    assert_eq!(h.app.panes.note(second).unwrap().file(), "untitled.md", "nex-host reuses the free name");
+    assert_eq!(h.app.panes.note(plan).unwrap().file(), renamed);
+    (h, dir, agents, plan, second)
+}
+
+#[test]
+fn a_reused_name_opens_its_own_note_while_that_note_is_open() {
+    let (mut h, dir, agents, plan, second) = a_new_note_after_a_renamed_one();
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: "untitled.md".into() });
+    assert_eq!(h.app.focused_pane(), Some(second), "the pane whose file it is now, not the one it was");
+    assert_ne!(h.app.focused_pane(), Some(plan));
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 2);
+}
+
+#[test]
+fn a_reused_name_opens_its_own_note_after_that_note_was_closed() {
+    let (mut h, dir, agents, plan, second) = a_new_note_after_a_renamed_one();
+    h.act(crate::app::Action::ClosePane(second));
+    assert!(h.app.panes.note(second).is_none());
+    assert!(notes::notes_dir(dir.path()).join("untitled.md").exists());
+    h.app.focus_pane(agents);
+    ask(&mut h, agents, crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file: "untitled.md".into() });
+    let opened = h.app.focused_pane().unwrap();
+    assert_ne!(opened, plan, "the Plan pane only was untitled.md");
+    assert_eq!(h.app.panes.note(opened).map(|n| n.file()), Some("untitled.md"));
+    assert_eq!(h.app.panes.ids(PaneKind::Note).count(), 2);
+}

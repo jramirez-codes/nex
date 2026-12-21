@@ -13,15 +13,27 @@ use crate::project_notes::store::Host;
 
 impl App {
     /// Open note `file` of folder `folder` in a tab of its own, or, when a pane already shows
-    /// it (under this name or one its file had before), show that pane's tab and focus it.
+    /// it, show that pane's tab and focus it (see [`note_pane_for`](Self::note_pane_for)).
     pub(in crate::app) fn open_note(&mut self, ctx: &egui::Context, from: PaneId, folder: Folder, file: String) {
-        let shown = self.panes.notes().find(|(_, n)| n.is_note(&folder, &file)).map(|(id, _)| id);
-        if let Some(id) = shown {
+        if let Some(id) = self.note_pane_for(&folder, &file) {
             self.focus_pane(id);
             return;
         }
         let folder = self.linked(folder);
         self.show_note_pane(from, NotePane::open(ctx, folder, file));
+    }
+
+    /// The pane showing note `file` of folder `folder`: one whose file it is now, else one
+    /// whose file it was before (a row listed under its old name), but only while the folder
+    /// lists no note by that name: nex-host gives a free name to the next note made
+    /// (`untitled.md` again), which is that note's and not the renamed one's. Of several
+    /// panes, the one opened first.
+    fn note_pane_for(&self, folder: &Folder, file: &str) -> Option<PaneId> {
+        let first = |hit: &dyn Fn(&NotePane) -> bool| self.panes.notes().filter(|(_, n)| hit(n)).map(|(id, _)| id).min();
+        first(&|n| n.shows(folder, file)).or_else(|| {
+            let listed = self.project_notes.notes(folder).is_some_and(|notes| notes.iter().any(|n| n.file == file));
+            if listed { None } else { first(&|n| n.showed(folder, file)) }
+        })
     }
 
     /// Make a note `Untitled` in folder `folder`, then open it in a tab
@@ -92,7 +104,8 @@ impl App {
     /// each note pane's loads and saves. A save goes into the library at once; a note
     /// renamed by its new title (or made just now) is a change to the session.
     pub(in crate::app) fn poll_project_notes(&mut self, ctx: &egui::Context) {
-        if self.project_notes.poll() {
+        let mut listed = self.project_notes.poll();
+        if listed {
             ctx.request_repaint();
         }
         let mut renamed = false;
@@ -109,6 +122,15 @@ impl App {
         }
         for (dir, old, note) in puts {
             self.project_notes.put(&dir, &old, note);
+            listed = true;
+        }
+        // A name a pane's file had before that a note of the folder has now is that note's.
+        if listed {
+            for (_, pane) in self.panes.notes_mut() {
+                if let Some(notes) = self.project_notes.notes(pane.folder()) {
+                    pane.forget_names(|f| notes.iter().any(|n| n.file == f));
+                }
+            }
         }
         if renamed {
             self.mark_session_dirty();
