@@ -645,7 +645,8 @@ fn line_centres(shapes: &[egui::epaint::ClippedShape], pane: &AgentsPane, n: u64
     let r = row_rect(pane, n).intersect(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0)));
     let mut ys: Vec<f32> = texts_at(shapes)
         .iter()
-        .filter(|(t, tr)| r.contains(tr.center()) && tr.left() > r.left() + 40.0 && t.chars().count() > 2)
+        // Not the age: it sits at the tile's centre, apart from the lines.
+        .filter(|(t, tr)| r.contains(tr.center()) && tr.left() > r.left() + 40.0 && t.chars().count() > 2 && t != "now")
         .map(|(_, tr)| tr.center().y - r.top())
         .collect();
     ys.sort_by(f32::total_cmp);
@@ -761,7 +762,8 @@ fn every_width_keeps_one_vertical_rhythm() {
             let text_left = p.avatar.right() - p.rect.left() + r.left();
             let mut ys: Vec<f32> = texts
                 .iter()
-                .filter(|(t, tr, _)| r.contains(tr.center()) && tr.left() >= text_left - 0.5 && t.chars().count() > 1)
+                // Not the age: it sits at the tile's centre, apart from the lines.
+                .filter(|(t, tr, _)| r.contains(tr.center()) && tr.left() >= text_left - 0.5 && t.chars().count() > 1 && t != "now")
                 .map(|(_, tr, _)| tr.center().y - r.top())
                 .collect();
             ys.sort_by(f32::total_cmp);
