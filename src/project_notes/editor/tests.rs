@@ -187,6 +187,9 @@ pub(super) struct Rig {
     pub(super) zoom: f32,
     /// The pane is used by finger.
     pub(super) touch: bool,
+    pub(super) theme: Theme,
+    /// Something drawn over the editor (a menu, a dialog) that takes the pointer there.
+    pub(super) cover: Option<Rect>,
     /// The rects the last frame painted.
     pub(super) rects: Vec<egui::Rect>,
     /// Everything put on the clipboard so far.
@@ -197,13 +200,24 @@ impl Rig {
     pub(super) fn new() -> Rig {
         let ctx = egui::Context::default();
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
-        Rig { ctx, time: 0.0, width: 800.0, focused: true, edited: false, zoom: 1.0, touch: false, rects: Vec::new(), copied: Vec::new() }
+        Rig {
+            ctx,
+            time: 0.0,
+            width: 800.0,
+            focused: true,
+            edited: false,
+            zoom: 1.0,
+            touch: false,
+            theme: Theme::from_config(&crate::config::Config::default()),
+            cover: None,
+            rects: Vec::new(),
+            copied: Vec::new(),
+        }
     }
 
     /// One frame of `e`; the text it painted.
     pub(super) fn frame(&mut self, e: &mut Editor, events: Vec<Event>) -> Vec<String> {
         self.time += 0.05;
-        let theme = Theme::from_config(&crate::config::Config::default());
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 600.0))),
             time: Some(self.time),
@@ -212,10 +226,16 @@ impl Rig {
         };
         let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
         let mut changed = false;
+        let (theme, cover) = (&self.theme, self.cover);
         let out = self.ctx.run(input, |ctx| {
+            if let Some(r) = cover {
+                egui::Area::new(Id::new("cover")).order(egui::Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
+                    ui.allocate_exact_size(r.size(), egui::Sense::click());
+                });
+            }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let args = EditorArgs { id: Id::new("editor"), theme: &theme, focused, animate: false, zoom, touch };
+                let args = EditorArgs { id: Id::new("editor"), theme, focused, animate: false, zoom, touch };
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;
@@ -644,4 +664,19 @@ fn an_empty_line_is_as_tall_as_a_body_line() {
     let lay = layout_of(&e);
     assert_eq!(lay.height, before, "typing on an empty line moves nothing");
     assert_eq!(lay.lines[1].top, top);
+}
+
+#[test]
+fn a_new_palette_recolours_the_code() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "```rust\nlet a = 1;\n```\nafter", 3);
+    let colors = |e: &Editor| {
+        let galley = layout_of(e).lines[1].galley.clone().expect("code");
+        galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>()
+    };
+    let new = egui::Color32::from_rgb(1, 2, 3);
+    assert!(!colors(&e).contains(&new));
+    rig.theme.magenta = new;
+    rig.frame(&mut e, vec![]);
+    assert!(colors(&e).contains(&new), "the keyword takes the new colour: {:?}", colors(&e));
 }
