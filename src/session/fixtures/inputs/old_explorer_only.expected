@@ -1,1 +1,1 @@
-Ok(Session { tabs: [], active: 0, explorer: Some(TabState { root: Leaf(PaneState { kind: Explorer, cwd: Some("/x"), font_size: None, command: None, sticky: None, note: None }), focused: 0, zoomed: false }), explorer_active: true })
+Ok(Session { tabs: [], active: 0, explorer: Some(TabState { root: Leaf(PaneState { kind: Explorer, cwd: Some("/x"), font_size: None, command: None, sticky: None, note: None, note_host: None }), focused: 0, zoomed: false }), explorer_active: true })

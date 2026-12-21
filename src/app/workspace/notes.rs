@@ -1,6 +1,6 @@
 //! Project notes in the window: opening a note pane from the Agents pane (focusing the one
 //! already showing that note), making a new note, which note the tab on screen shows, and
-//! keeping the local agents' folders' notes listed (`App::project_notes`).
+//! keeping the agents' folders' notes listed (`App::project_notes`).
 
 use crate::agents::model::{AgentKind, Source};
 use crate::app::App;
@@ -9,6 +9,7 @@ use crate::app::workspace::tab::Tab;
 use crate::pane::{Axis, PaneId};
 use crate::project_notes::Folder;
 use crate::project_notes::pane::NotePane;
+use crate::project_notes::store::Host;
 
 impl App {
     /// Open note `file` of folder `folder` in a pane beside `from` (the Agents pane that
@@ -51,16 +52,24 @@ impl App {
         note(tab.focused).or_else(|| tab.root.panes().into_iter().find_map(note))
     }
 
-    /// Keep the local agents' folders' notes listed, once per process poll: every folder a
-    /// local agent works in (a pipeline has none of its own), each once.
+    /// Keep the agents' folders' notes listed, once per process poll: every folder an agent
+    /// works in, on this machine or another (a pipeline has none of its own, a sub-agent
+    /// shares its parent's), each once.
     pub(in crate::app) fn watch_project_notes(&mut self, ctx: &egui::Context) {
         let mut dirs: Vec<Folder> = Vec::new();
         for agent in self.agents.tracker.agents().iter() {
-            if agent.source != Source::Local || agent.kind == AgentKind::Pipeline {
+            if agent.kind == AgentKind::Pipeline {
                 continue;
             }
             if let Some(cwd) = &agent.cwd {
-                let folder = Folder::local(cwd.clone());
+                let folder = match &agent.source {
+                    Source::Local => Folder::local(cwd.clone()),
+                    Source::Remote { target, .. } => {
+                        let direct = self.ssh.remote_hosts.direct_host(target);
+                        Folder::remote(Host { target: target.clone(), direct }, cwd.clone())
+                    }
+                    _ => continue,
+                };
                 if !dirs.contains(&folder) {
                     dirs.push(folder);
                 }
@@ -80,6 +89,9 @@ impl App {
         let mut renamed = false;
         let mut puts = Vec::new();
         for (_, pane) in self.panes.notes_mut() {
+            if let Some(target) = pane.folder().host().map(|h| h.target.clone()) {
+                pane.relink(self.ssh.remote_hosts.direct_host(&target));
+            }
             let file = pane.file().to_string();
             if let Some((old, note)) = pane.poll(ctx) {
                 puts.push((pane.folder().clone(), old, note));

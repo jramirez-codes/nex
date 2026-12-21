@@ -76,6 +76,9 @@ pub struct PaneState {
     pub sticky: Option<u32>,
     /// A note pane's file in its folder (`cwd`): `plan.md`. `None` for every other kind.
     pub note: Option<String>,
+    /// A note pane's host when its folder (`cwd`) is on one; `None` for a local note and
+    /// every other kind.
+    pub note_host: Option<crate::remote::SshTarget>,
 }
 
 pub use crate::pane::PaneKind;
@@ -167,11 +170,18 @@ impl Serialize for NodeOut<'_> {
             kind: &'static str,
             #[serde(skip_serializing_if = "Option::is_none")]
             note: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            note_host: Option<HostOut<'a>>,
             /// Only a number other than the first pin's 0.
             #[serde(skip_serializing_if = "Option::is_none")]
             pin: Option<u32>,
             #[serde(skip_serializing_if = "Option::is_none")]
             sticky: Option<bool>,
+        }
+        #[derive(Serialize)]
+        struct HostOut<'a> {
+            destination: &'a str,
+            opts: &'a [String],
         }
         #[derive(Serialize)]
         struct Split<'a> {
@@ -187,6 +197,7 @@ impl Serialize for NodeOut<'_> {
                 font_size: p.font_size.map(Short),
                 kind: p.kind.name(),
                 note: p.note.as_deref().filter(|_| p.kind == PaneKind::Note),
+                note_host: p.note_host.as_ref().filter(|_| p.kind == PaneKind::Note).map(|h| HostOut { destination: &h.destination, opts: &h.opts }),
                 pin: p.sticky.filter(|&n| n != 0),
                 sticky: p.sticky.map(|_| true),
             }
@@ -308,9 +319,18 @@ struct RawNode {
     font_size: Loose<f64>,
     kind: Loose<String>,
     note: Loose<String>,
+    note_host: Loose<Obj<RawHost>>,
     pin: Loose<u64>,
     ratio: Loose<f64>,
     sticky: Loose<bool>,
+}
+
+/// A note's host as saved: how to `ssh` to it again.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawHost {
+    destination: Loose<String>,
+    opts: Loose<Vec<Loose<String>>>,
 }
 
 impl RawSession {
@@ -365,7 +385,15 @@ fn sanitize_node(raw: RawNode, depth: usize) -> Option<PaneNode> {
         let sticky = raw.sticky.ok().filter(|&s| s).map(|_| raw.pin.ok().and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
         // A note leaf names its file, a plain `.md` name in its folder: else it isn't restored.
         let note = if kind == PaneKind::Note { Some(raw.note.ok().filter(|f| note_file_ok(f))?) } else { None };
-        return Some(PaneNode::Leaf(PaneState { kind, cwd, font_size, command, sticky, note }));
+        // Its host, if the folder is on one: a bad one drops the leaf too, as a note pane on
+        // the wrong machine would show another folder's notes.
+        let note_host = match raw.note_host {
+            _ if kind != PaneKind::Note => None,
+            Loose::Missing | Loose::Null => None,
+            Loose::Ok(h) => Some(sanitize_host(h.0)?),
+            Loose::Bad => return None,
+        };
+        return Some(PaneNode::Leaf(PaneState { kind, cwd, font_size, command, sticky, note, note_host }));
     }
     let axis = match raw.axis.ok()?.as_str() {
         "horizontal" => Axis::Horizontal,
@@ -379,6 +407,18 @@ fn sanitize_node(raw: RawNode, depth: usize) -> Option<PaneNode> {
     let a = sanitize_node(raw.a.ok()?.0, depth + 1)?;
     let b = sanitize_node(raw.b.ok()?.0, depth + 1)?;
     Some(PaneNode::Split { axis, ratio: ratio.clamp(RATIO_MIN, RATIO_MAX), a: Box::new(a), b: Box::new(b) })
+}
+
+/// A saved host: a destination that is not empty and can't be taken for an `ssh` option, and
+/// options without a line break.
+fn sanitize_host(raw: RawHost) -> Option<crate::remote::SshTarget> {
+    let destination = raw.destination.ok().filter(|d| !d.is_empty() && !d.starts_with('-') && !d.contains(['\n', '\r']))?;
+    let opts = match raw.opts {
+        Loose::Missing | Loose::Null => Vec::new(),
+        Loose::Ok(o) => o.into_iter().map(Loose::ok).collect::<Option<Vec<String>>>()?,
+        Loose::Bad => return None,
+    };
+    (!opts.iter().any(|o| o.contains(['\n', '\r']))).then_some(crate::remote::SshTarget { opts, destination })
 }
 
 /// Whether `file` can be a note's file name: one `.md` name in the notes folder.

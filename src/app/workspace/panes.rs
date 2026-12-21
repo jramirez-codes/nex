@@ -81,14 +81,15 @@ impl Pane {
     }
 
     /// The folder the pane works in on this machine: the shell's cwd, or the folder a Files
-    /// or Changes pane shows (`None` for one on an ssh host, and for Agents).
+    /// or Changes pane shows (`None` for one on an ssh host, for a note on another machine, and
+    /// for Agents).
     pub(in crate::app) fn cwd(&self) -> Option<PathBuf> {
         match self {
             Pane::Terminal(t) => t.cwd.clone(),
             Pane::Explorer(b) => Some(b).filter(|b| b.transport().is_none()).map(|b| b.dir.clone()),
             Pane::Diff(d) => Some(d).filter(|d| d.transport().is_none()).map(|d| d.dir.clone()),
             Pane::Agents(_) => None,
-            Pane::Note(n) => Some(n.dir().to_path_buf()),
+            Pane::Note(n) => n.folder().is_local().then(|| n.dir().to_path_buf()),
         }
     }
 
@@ -101,7 +102,7 @@ impl Pane {
             Pane::Explorer(b) => Some(b.location()),
             Pane::Diff(d) => Some(d.location()),
             Pane::Agents(_) => None,
-            Pane::Note(n) => Some(Location::local(n.dir().to_path_buf())),
+            Pane::Note(n) => n.folder().is_local().then(|| Location::local(n.dir().to_path_buf())),
         }
     }
 
