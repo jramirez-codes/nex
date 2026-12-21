@@ -667,3 +667,49 @@ fn a_notes_menu_hides_while_a_finger_is_down_on_the_note() {
     s.frames(FADE_IN);
     assert_eq!(s.menu(), None, "a slow tap left the menu up");
 }
+
+#[test]
+fn an_on_screen_keyboards_enter_and_backspace_close_a_notes_menu() {
+    let (mut s, _dir, id) = note_window();
+    let blank = s.on_alpha(id) - Vec2::new(0.0, 22.0);
+    // What a phone's keyboard sends goes to `key_to_pane`, not through a key event.
+    for key in [Key::Enter, Key::Backspace] {
+        s.long_press(blank);
+        assert!(s.menu().is_some(), "no menu for {key:?}");
+        s.app.key_to_pane(key, Modifiers::NONE);
+        assert_eq!(s.menu(), None, "{key:?} left the menu up");
+        s.frames(FADE_IN);
+    }
+    s.long_press(blank);
+    s.frame(vec![Event::Ime(egui::ImeEvent::Commit("x".into()))]);
+    assert_eq!(s.menu(), None, "an IME commit left the menu up");
+}
+
+#[test]
+fn selecting_in_a_note_by_finger_switches_no_tab_on_lift() {
+    let (mut s, _dir, id) = note_window();
+    let p = s.on_alpha(id);
+    let swiped = p + Vec2::new(200.0, 0.0);
+    // Held only until the word is taken, then dragged sideways at once.
+    s.touch(0, TouchPhase::Start, p);
+    for _ in 0..HOLD {
+        if s.note_selection(id).is_some() {
+            break;
+        }
+        s.frames(1);
+    }
+    assert_eq!(s.note_selection(id).as_deref(), Some("alpha"));
+    for k in 1..=5 {
+        s.touch(0, TouchPhase::Move, p + (swiped - p) * (k as f32 / 5.0));
+    }
+    s.touch(0, TouchPhase::End, swiped);
+    s.frames(FADE_IN);
+    assert_eq!(s.app.focused_pane(), Some(id), "the selection's drag switched tabs");
+
+    // The same way with no hold is still a swipe.
+    s.close_note_menu(id);
+    s.frames(40);
+    s.swipe(p, swiped, 5);
+    s.frames(FADE_IN);
+    assert_ne!(s.app.focused_pane(), Some(id), "a swipe over the note no longer switches tabs");
+}

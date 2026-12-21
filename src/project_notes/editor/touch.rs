@@ -37,6 +37,17 @@ struct Press {
     pos: Pos,
 }
 
+/// Where the editor says that a finger is selecting in it (see [`take_gesture_claim`]).
+fn claim_id() -> egui::Id {
+    egui::Id::new("note-selecting")
+}
+
+/// Whether a finger selected in a note since the last call: the touch is that selection's,
+/// so the app gives it to no other gesture (a tab swipe).
+pub fn take_gesture_claim(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(claim_id())).is_some()
+}
+
 /// What selecting by touch or mouse keeps between frames.
 #[derive(Default)]
 pub struct Touch {
@@ -115,6 +126,13 @@ impl Editor {
     /// Whether column point `at` is below the last line that takes room.
     fn below_text(lay: &Layout, at: Vec2) -> bool {
         lay.lines.iter().rev().find(|v| !v.hidden).is_none_or(|v| at.y > v.top + v.height)
+    }
+
+    /// While a finger that selected is down (its lift included), the touch is the selection's.
+    pub(super) fn claim_gesture(&self, ctx: &egui::Context) {
+        if self.drag == Drag::Held {
+            ctx.data_mut(|d| d.insert_temp(claim_id(), true));
+        }
     }
 
     /// The pointer went down (or a finger was held) at `pointer`: what moves are measured from.

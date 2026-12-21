@@ -31,6 +31,8 @@ mod tests;
 #[cfg(test)]
 mod zoom_tests;
 
+pub use touch::take_gesture_claim;
+
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
 use crate::project_notes::editor::highlight::Highlights;
@@ -670,6 +672,7 @@ impl Editor {
                 changed = true;
             }
         }
+        self.claim_gesture(ui.ctx());
         if !down {
             self.lifted();
             self.drag = Drag::None;
