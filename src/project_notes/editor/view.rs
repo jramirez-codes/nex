@@ -640,7 +640,8 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
     if let Some((a, b)) = selection {
         for r in lay.selection_rects(a, b) {
             if shown(r.top(), r.height()) {
-                p.rect_filled(at(r), 0.0, t.accent.gamma_multiply(60.0 / 255.0));
+                // The terminal's selection colour, so a selection looks the same in every pane.
+                p.rect_filled(at(r), 0.0, t.selection);
             }
         }
     }

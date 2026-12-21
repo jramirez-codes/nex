@@ -24,9 +24,11 @@ pub const GAP: f32 = 8.0;
 /// One of the menu's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MenuItem {
+    Cut,
     Copy,
     Paste,
     SelectAll,
+    SelectLine,
     Open,
     Search,
 }
@@ -35,9 +37,11 @@ impl MenuItem {
     /// The button's icon.
     pub fn glyph(self) -> EditGlyph {
         match self {
+            MenuItem::Cut => EditGlyph::Cut,
             MenuItem::Copy => EditGlyph::Copy,
             MenuItem::Paste => EditGlyph::Paste,
             MenuItem::SelectAll => EditGlyph::SelectAll,
+            MenuItem::SelectLine => EditGlyph::SelectLine,
             MenuItem::Open => EditGlyph::Open,
             MenuItem::Search => EditGlyph::Search,
         }
@@ -46,9 +50,11 @@ impl MenuItem {
     /// The button's label.
     pub fn label(self) -> &'static str {
         match self {
+            MenuItem::Cut => "Cut",
             MenuItem::Copy => "Copy",
             MenuItem::Paste => "Paste",
             MenuItem::SelectAll => "Select All",
+            MenuItem::SelectLine => "Select Line",
             MenuItem::Open => "Open",
             MenuItem::Search => "Search",
         }

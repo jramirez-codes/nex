@@ -78,9 +78,11 @@ pub fn icon_section(p: &Painter, r: Rect, c: Color32, g: SectionGlyph) {
 /// The edit menu's glyphs (codicons).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditGlyph {
+    Cut,
     Copy,
     Paste,
     SelectAll,
+    SelectLine,
     Open,
     Search,
 }
@@ -88,11 +90,13 @@ pub enum EditGlyph {
 impl EditGlyph {
     pub fn char(self) -> char {
         match self {
-            EditGlyph::Copy => '\u{ebcc}',      // copy
-            EditGlyph::Paste => '\u{eac0}',     // clippy (a clipboard)
-            EditGlyph::SelectAll => '\u{ebb1}', // check-all
-            EditGlyph::Open => '\u{eb14}',      // link-external
-            EditGlyph::Search => '\u{ea6d}',    // search
+            EditGlyph::Cut => '\u{eb3b}',        // remove (the codicons have no scissors)
+            EditGlyph::Copy => '\u{ebcc}',       // copy
+            EditGlyph::Paste => '\u{eac0}',      // clippy (a clipboard)
+            EditGlyph::SelectAll => '\u{ebb1}',  // check-all
+            EditGlyph::SelectLine => '\u{eb85}', // list-selection
+            EditGlyph::Open => '\u{eb14}',       // link-external
+            EditGlyph::Search => '\u{ea6d}',     // search
         }
     }
 }

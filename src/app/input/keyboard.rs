@@ -264,6 +264,7 @@ impl App {
         // A note's editor takes its own editing keys before the app's shortcuts (Ctrl+Shift+
         // Left selects a word, Shift+End a line); the Text event that may follow is dropped.
         if editor_key(key, modifiers) && self.focused_note().is_some_and(|n| n.key(key, modifiers)) {
+            self.close_edit_menu(false);
             return true;
         }
         if let Some(action) = keymap::lookup(&self.bindings, key, modifiers) {
@@ -330,6 +331,9 @@ impl App {
     fn on_text(&mut self, text: &str, mods: Modifiers) {
         if mods.ctrl || mods.mac_cmd {
             return;
+        }
+        if self.focused_note().is_some() {
+            self.close_edit_menu(false);
         }
         if let Some(n) = self.focused_note() {
             n.insert_text(text);

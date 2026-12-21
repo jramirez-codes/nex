@@ -9,7 +9,8 @@
 //! styled spans, and the map from shown chars back to source columns), `view` (laying each
 //! line out as a galley, painting them, and answering where a char is and what a click
 //! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
-//! Copy button: hover, click, the "Copied" moment), and this file (the
+//! Copy button: hover, click, the "Copied" moment), `touch` (selecting by finger or mouse, and
+//! when the edit menu is asked for), and this file (the
 //! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
 //! (saving, which keys reach it) is `project_notes::pane`.
 //!
@@ -22,6 +23,7 @@ mod copy_button;
 mod highlight;
 mod inline;
 mod model;
+mod touch;
 mod view;
 
 #[cfg(test)]
@@ -34,6 +36,7 @@ use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, 
 use crate::project_notes::editor::highlight::Highlights;
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
+use crate::ui::edit_menu::MenuStyle;
 use crate::ui::scroll::ScrollView;
 use crate::ui::theme::Theme;
 
@@ -59,6 +62,8 @@ pub struct EditorOutput {
     pub changed: bool,
     /// It shows a blinking caret: the app keeps repainting for it.
     pub blinks: bool,
+    /// Selecting ended: ask for the edit menu over the selection, in this style.
+    pub menu: Option<MenuStyle>,
 }
 
 /// The most undo steps kept.
@@ -113,6 +118,8 @@ pub struct Editor {
     highlights: Highlights,
     /// The code blocks' Copy buttons.
     copy: copy_button::CopyState,
+    /// Selecting by touch or mouse (see `touch`).
+    touch: touch::Touch,
 }
 
 impl Editor {
@@ -134,6 +141,7 @@ impl Editor {
             drag: Drag::None,
             highlights: Highlights::default(),
             copy: copy_button::CopyState::default(),
+            touch: touch::Touch::default(),
         }
     }
 
@@ -610,13 +618,14 @@ impl Editor {
             let to = at.and_then(|a| self.layout().and_then(|l| l.at(a.x, a.y)));
             if let Some(to) = to.filter(|to| *to != self.caret) {
                 self.move_to(to, true);
+                self.mark_dragged();
             }
+        } else if self.drag == Drag::Held && down {
+            self.hold_drag(ui, rect, at, pointer.map(|p| p.y));
         } else if self.drag == Drag::Finger && (crate::ui::hold::pressed_and_held(resp) || resp.long_touched()) {
             // A long press selects the word under the finger, and the rest of the touch is
             // not a scroll.
-            if let Some(Hit::Text(pos)) = hit {
-                self.select_word(pos);
-            }
+            self.hold_start(hit, at);
             self.scroll.pan.ignore();
             self.drag = Drag::Held;
         }
@@ -630,6 +639,7 @@ impl Editor {
         {
             self.move_to(pos, false);
         }
+        self.clicks(resp, hit, touching);
         if resp.clicked()
             && matches!(self.drag, Drag::Box | Drag::Finger)
             && let Some(Hit::Box(line)) = hit
@@ -644,6 +654,7 @@ impl Editor {
             }
         }
         if !down {
+            self.lifted();
             self.drag = Drag::None;
         }
         changed
@@ -683,7 +694,8 @@ impl Editor {
         view::paint(&p, lay, origin, t, selection, caret);
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
-        EditorOutput { changed, blinks: false }
+        self.note_selection_rect(rect, origin, args.focused);
+        EditorOutput { changed, blinks: false, menu: self.touch.menu.take() }
     }
 
     /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top

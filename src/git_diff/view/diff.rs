@@ -518,6 +518,7 @@ mod tests {
             magenta: k(5),
             cyan: k(6),
             accent: k(7),
+            selection: k(8),
         }
     }
 
