@@ -6,6 +6,26 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Project notes: markdown notes for the folder an agent works in, kept as plain `.md` files
+  in `<folder>/.nex/notes/` (who started and last edited each one is kept beside them, in
+  `index.json`, so the files stay clean markdown). A local agent's card in the Agents pane
+  shows its folder's notes as a foldable **Notes** group after its other rows, on the same
+  connector lines as a pipeline's stages: each note with who started it, its ticked
+  checkboxes and when it was last edited, and a last **New note** row. A card's right-click
+  menu has **New note** too. Pipelines never get one, and a card whose folder has no notes
+  looks as before.
+- A note opens as a pane of its own beside the Agents pane, with a live-preview markdown
+  editor in the style of Obsidian: markdown renders as you type, and only the line (or code
+  block) with the caret shows its raw syntax. Headings, bold, italic, inline code, links,
+  lists, checkboxes (ticked with a click), quotes and code blocks; Enter continues a list and
+  ends it on an empty item. It saves as you type, a byline says who edited it last and when,
+  and note panes come back with the session.
+- `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME` and
+  `note edit NAME [--file F | -] [--append]` let agents keep notes for the folder they work
+  in, recorded under their name.
+
 ### Changed
 
 - A pipeline's icon is now a 3x3 grid of rounded blocks instead of three steps. While the
