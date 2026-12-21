@@ -1036,7 +1036,9 @@ mod tests {
 
     /// The delete waits for the folder's lock before it looks: a writer holding it renames
     /// the note and gives its name to another, and the one asked for is deleted, not that.
+    /// Unix only: the lock is a no-op elsewhere.
     #[test]
+    #[cfg(unix)]
     fn a_delete_checks_the_note_under_the_lock() {
         let dir = tmp("notes-delete-if-locked");
         let made = create(&dir, "Plan", "old\n", &Author::You, 1_000).unwrap();
