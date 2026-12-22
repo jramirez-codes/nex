@@ -26,7 +26,7 @@ const HOLD_SLOP: f32 = 8.0;
 pub(super) const DRAG_SLOP: f32 = 3.0;
 /// Presses this close in time (seconds) and place (points) are one run of clicks.
 const CLICK_GAP: f64 = 0.6;
-const CLICK_REACH: f32 = 6.0;
+pub(super) const CLICK_REACH: f32 = 6.0;
 
 /// The first press of a run of clicks: when the last of the run was, where, the edit count
 /// then, and the text the first one was on.

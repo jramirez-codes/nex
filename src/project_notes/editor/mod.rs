@@ -135,6 +135,23 @@ pub struct Editor {
     folds: Folds,
     /// The line under the pointer: its fold arrow shows.
     hover_line: Option<usize>,
+    /// What the held button or finger pressed: a click acts on that, wherever it is by the
+    /// release (the press can focus the pane, which shows the caret's syntax and moves things).
+    pressed: Option<Hit>,
+    /// The last click that folded or unfolded.
+    fold_click: Option<FoldClick>,
+}
+
+/// A click on a fold arrow. Clicked again in the same place, it is the same arrow's, though a
+/// marker that came to show there has moved it.
+#[derive(Clone, Copy)]
+struct FoldClick {
+    at: egui::Pos2,
+    line: usize,
+    /// The scroll offset, edit count and [`Folds::rev`] after it: any change ends it.
+    scroll: f32,
+    edits: u64,
+    folds: u64,
 }
 
 impl Editor {
@@ -159,6 +176,8 @@ impl Editor {
             touch: touch::Touch::default(),
             folds: Folds::default(),
             hover_line: None,
+            pressed: None,
+            fold_click: None,
         }
     }
 
@@ -413,6 +432,8 @@ impl Editor {
             shift(a);
         }
         self.edited();
+        // Indented, it can have become part of what is folded above it.
+        self.show_lines(line..line + 1);
     }
 
     /// Bring the folds up to the text as it is now (an edit may have come since the last layout),
@@ -601,10 +622,14 @@ impl Editor {
             self.checkpoint();
         }
         self.delete_selection();
+        let from = self.caret.line;
         self.caret = model::insert(&mut self.lines, self.caret, text);
         // A word stays open for more; a space after it closes the step.
         self.typing = one_line && !text.chars().all(char::is_whitespace);
         self.edited();
+        if !one_line {
+            self.show_lines(from..self.caret.line);
+        }
     }
 
     /// Pasted text, at the caret (over the selection); newlines make lines. They split
@@ -644,7 +669,13 @@ impl Editor {
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
         self.settle_folds(&kinds);
-        let reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
+        let mut reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
+        // Text stays still under a pointer that selects: what syntax shows changes on release.
+        if matches!(self.drag, Drag::Text | Drag::Held)
+            && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits)
+        {
+            reveal.inline = last.reveal.inline.clone();
+        }
         let key = LayoutKey {
             edits: self.edits,
             reveal,
@@ -696,6 +727,11 @@ impl Editor {
         let pointer = resp.interact_pointer_pos().or(pointer);
         let at = pointer.map(|p| to_col(p, self.scroll.pos));
         let hit = at.and_then(|a| self.layout().and_then(|l| l.hit(a)));
+        self.fold_click = self.fold_click.filter(|c| {
+            (c.scroll, c.edits, c.folds) == (self.scroll.pos, self.edits, self.folds.rev())
+                && pointer.is_none_or(|p| p.distance(c.at) <= touch::CLICK_REACH)
+        });
+        let hit = self.fold_click.filter(|_| pointer.is_some()).map(|c| Hit::Fold(c.line)).or(hit);
         self.hover_line = hit.filter(|_| resp.hovered()).map(|h| match h {
             Hit::Box(line) | Hit::Fold(line) => line,
             Hit::Text(pos) => pos.line,
@@ -707,6 +743,7 @@ impl Editor {
         let mut changed = false;
         if pressed && resp.hovered() {
             self.pressed_at(pointer);
+            self.pressed = hit;
             self.click_from(ui.input(|i| i.time), pointer, hit);
             match hit {
                 _ if touching => self.drag = Drag::Finger,
@@ -742,14 +779,14 @@ impl Editor {
             self.select_word(pos);
         } else if resp.clicked()
             && self.drag == Drag::Finger
-            && let Some(Hit::Text(pos)) = hit
+            && let Some(Hit::Text(pos)) = self.pressed
         {
-            self.move_to(pos, false);
+            self.move_to(model::clamp(&self.lines, pos), false);
         }
         self.clicks(resp, hit, touching);
         if resp.clicked()
             && matches!(self.drag, Drag::Box | Drag::Finger)
-            && let Some(Hit::Box(line)) = hit
+            && let Some(Hit::Box(line)) = self.pressed
         {
             let before = self.snapshot();
             if model::toggle_task(&mut self.lines, line) {
@@ -762,14 +799,16 @@ impl Editor {
         }
         if resp.clicked()
             && matches!(self.drag, Drag::Box | Drag::Finger)
-            && let Some(Hit::Fold(line)) = hit
+            && let Some(Hit::Fold(line)) = self.pressed
         {
             self.toggle_fold(line);
+            self.fold_click = pointer.map(|at| FoldClick { at, line, scroll: self.scroll.pos, edits: self.edits, folds: self.folds.rev() });
         }
         self.claim_gesture(ui.ctx());
         if !down {
             self.lifted();
             self.drag = Drag::None;
+            self.pressed = None;
         }
         changed
     }

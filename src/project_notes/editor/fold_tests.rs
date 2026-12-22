@@ -1,6 +1,6 @@
 //! Folding in the whole editor: the arrows, what they hide, and the caret and edits around it.
 
-use egui::{Event, Key, Modifiers, Pos2, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::Pos;
@@ -351,4 +351,98 @@ fn ending_a_list_after_a_folded_item_leaves_it_folded() {
     rig.frame(&mut e, vec![]);
     assert_eq!(e.text(), "- a\n  - b\n");
     assert_eq!(shown(&e), [0, 2]);
+}
+
+/// A click (or a tap) at `at` in a pane without the keyboard, which the press gives it.
+fn focusing_click(rig: &mut Rig, e: &mut Editor, at: Pos2, finger: bool) {
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+    let touch = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos: at, force: None };
+    let on = |phase, event| if finger { vec![touch(phase), Event::PointerMoved(at), event] } else { vec![Event::PointerMoved(at), event] };
+    rig.frame(e, on(TouchPhase::Start, button(true)));
+    rig.focused = true;
+    rig.frame(e, vec![]);
+    rig.frame(e, vec![]);
+    let mut up = on(TouchPhase::End, button(false));
+    if finger {
+        up.push(Event::PointerGone);
+    }
+    rig.frame(e, up);
+    rig.frame(e, vec![]);
+}
+
+#[test]
+fn a_click_that_focuses_the_pane_folds_the_carets_heading() {
+    for (width, col) in [(800.0, 4), (800.0, 0), (360.0, 4), (360.0, 0)] {
+        for finger in [false, true] {
+            let mut rig = Rig::new();
+            (rig.width, rig.touch, rig.focused) = (width, finger, false);
+            let mut e = Editor::new("# Title\nbody\nmore");
+            e.set_caret(0, col);
+            rig.frame(&mut e, vec![]);
+            rig.frame(&mut e, vec![]);
+            let at = on_screen(&e, lay(&e).fold_arrow(0).expect("an arrow").center());
+            focusing_click(&mut rig, &mut e, at, finger);
+            assert_eq!(shown(&e), [0], "{width} wide, caret at {col}, finger {finger}");
+            assert_eq!(e.caret(), (0, col), "the caret stays");
+            // The marker shows now, and the arrow is elsewhere: the same place still opens it.
+            for _ in 0..30 {
+                rig.frame(&mut e, vec![]);
+            }
+            focusing_click(&mut rig, &mut e, at, finger);
+            assert_eq!(shown(&e), [0, 1, 2], "again: {width} wide, caret at {col}, finger {finger}");
+        }
+    }
+}
+
+#[test]
+fn away_and_back_a_click_on_the_marker_places_the_caret() {
+    let mut rig = Rig::new();
+    rig.focused = false;
+    let mut e = Editor::new("# Title\nbody");
+    e.set_caret(0, 4);
+    rig.frame(&mut e, vec![]);
+    let at = on_screen(&e, lay(&e).fold_arrow(0).expect("an arrow").center());
+    focusing_click(&mut rig, &mut e, at, false);
+    assert_eq!(shown(&e), [0]);
+    // (Later, so it is no double click.)
+    for _ in 0..30 {
+        rig.frame(&mut e, vec![Event::PointerMoved(at + Vec2::new(200.0, 100.0))]);
+    }
+    rig.click(&mut e, at);
+    assert_eq!(shown(&e), [0], "it is the marker's place now");
+    assert!(e.caret().1 < 2, "{:?}", e.caret());
+}
+
+#[test]
+fn a_click_that_focuses_the_pane_ticks_the_carets_task() {
+    for finger in [false, true] {
+        let mut rig = Rig::new();
+        (rig.touch, rig.focused) = (finger, false);
+        let mut e = Editor::new("- [ ] task\nmore");
+        e.set_caret(0, 3);
+        rig.frame(&mut e, vec![]);
+        rig.frame(&mut e, vec![]);
+        let at = on_screen(&e, lay(&e).lines[0].checkbox().expect("a box").center());
+        focusing_click(&mut rig, &mut e, at, finger);
+        assert_eq!(e.text(), "- [x] task\nmore", "finger {finger}");
+        assert_eq!(e.caret(), (0, 3));
+    }
+}
+
+#[test]
+fn typed_lines_and_an_indented_one_stay_in_sight() {
+    let (mut rig, mut e) = open("# A\na\n# B\nb", 2, 0);
+    click_arrow(&mut rig, &mut e, 0);
+    e.insert_text("new\n");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "# A\na\nnew\n# B\nb");
+    assert_eq!(shown(&e), [0, 1, 2, 3, 4]);
+
+    let (mut rig, mut e) = open("- a\n  - b\n- c", 2, 3);
+    click_arrow(&mut rig, &mut e, 0);
+    (e.anchor, e.caret) = (Some(Pos::new(0, 2)), Pos::new(2, 3));
+    e.key(Key::Tab, NONE);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "- a\n  - b\n  - c");
+    assert_eq!(shown(&e), [0, 1, 2]);
 }

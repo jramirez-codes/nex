@@ -181,7 +181,7 @@ pub(super) struct Rig {
     ctx: egui::Context,
     time: f64,
     pub(super) width: f32,
-    focused: bool,
+    pub(super) focused: bool,
     edited: bool,
     /// The zoom the editor is shown at.
     pub(super) zoom: f32,
@@ -1084,4 +1084,68 @@ fn the_fonts_have_the_arrow() {
     for font in [egui::FontId::proportional(16.0), crate::ui::paint::bold(16.0)] {
         assert!(rig.ctx.fonts_mut(|f| f.has_glyph(&font, '→')), "{font:?}");
     }
+}
+
+#[test]
+fn a_drag_selects_what_it_was_over_and_the_text_stays_under_it() {
+    let link = "see [Docs](https://example.com/a/long/address) now";
+    // The text, where it is pressed and dragged to, and what that selects.
+    for (text, from, to, want) in [
+        ("some **bold** word", 1, 11, "ome **bold**"),
+        ("some **bold** word", 9, 16, "ld** wo"),
+        ("some **bold** word", 16, 8, "old** wo"),
+        (link, 1, 8, "ee [Doc"),
+        ("go -> on `x` end", 1, 11, "o -> on `x`"),
+    ] {
+        let mut rig = Rig::new();
+        let (mut e, _) = laid_out(&mut rig, &format!("{text}\nend"), 1);
+        let lay = layout_of(&e);
+        let spot = |col: usize| Pos2::new(lay.left + lay.caret_rect(0, col).min.x, lay.lines[0].top + 10.0);
+        let (a, b) = (spot(from), spot(to));
+        let shown = |e: &Editor| layout_of(e).lines[0].galley.as_ref().expect("text").text().to_owned();
+        let before = shown(&e);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+        rig.frame(&mut e, vec![Event::PointerMoved(a), button(a, true)]);
+        for k in 1..=8 {
+            rig.frame(&mut e, vec![Event::PointerMoved(a + (b - a) * (k as f32 / 8.0))]);
+            assert_eq!(shown(&e), before, "{text:?} while dragging");
+        }
+        for _ in 0..5 {
+            rig.frame(&mut e, vec![]);
+        }
+        assert_eq!(e.copy().as_deref(), Some(want), "{text:?} held still");
+        assert_eq!(shown(&e), before);
+        rig.frame(&mut e, vec![button(b, false)]);
+        rig.frame(&mut e, vec![]);
+        assert_eq!(e.copy().as_deref(), Some(want), "{text:?} released");
+        assert_eq!(shown(&e) != before, to != 16, "{text:?}: released, the syntax beside the caret shows");
+    }
+}
+
+#[test]
+fn a_held_finger_selects_by_words_over_still_text() {
+    let mut rig = Rig::new();
+    rig.touch = true;
+    let (mut e, _) = laid_out(&mut rig, "some **bold** word\nend", 1);
+    let lay = layout_of(&e);
+    let spot = |col: usize| Pos2::new(lay.left + lay.caret_rect(0, col).min.x + 1.0, lay.lines[0].top + 10.0);
+    let (a, b) = (spot(1), spot(9));
+    let shown = |e: &Editor| layout_of(e).lines[0].galley.as_ref().expect("text").text().to_owned();
+    rig.touch(&mut e, TouchPhase::Start, a);
+    for _ in 0..40 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(e.copy().as_deref(), Some("some"));
+    for k in 1..=8 {
+        rig.touch(&mut e, TouchPhase::Move, a + (b - a) * (k as f32 / 8.0));
+    }
+    for _ in 0..5 {
+        rig.frame(&mut e, vec![]);
+        assert_eq!(shown(&e), "some bold word");
+    }
+    assert_eq!(e.copy().as_deref(), Some("some **bold"));
+    rig.touch(&mut e, TouchPhase::End, b);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.copy().as_deref(), Some("some **bold"));
+    assert_eq!(shown(&e), "some **bold** word");
 }
