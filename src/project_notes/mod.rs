@@ -5,10 +5,33 @@
 //!
 //! Not to be confused with the Agents pane's host notices (`agents/view/notes.rs`).
 //!
-//! `store` (where a folder is, [`Folder`]: this machine or an ssh host, and reading and
-//! writing its notes there), `library` (each watched folder's notes, listed in the background, for the Agents pane),
-//! `editor/` (the live-preview editor: its line model and its drawing and keys), `pane` (the
-//! note pane: one note, its byline, saving as you type).
+//! # The parts
+//!
+//! - [`store`]: where a folder is ([`Folder`]: this machine or an ssh host), and reading and
+//!   writing its notes there. Every call blocks, so the others make them from background jobs.
+//! - `library` ([`Library`]): each watched folder's notes, listed again every few seconds, for
+//!   the Agents pane's rows. It also runs the deletes.
+//! - [`pane`]: one open note. It loads the text, saves it as you type, and settles conflicts
+//!   with whoever else writes the file.
+//! - [`editor`]: the live-preview markdown editor inside the pane: the text, the caret, the
+//!   keys and the drawing. It knows nothing of files.
+//!
+//! # From disk to screen, and back
+//!
+//! 1. The app gives [`Library::watch`] the folders its agents work in. The library lists them
+//!    through [`store::list`], and the Agents pane draws a row for each note.
+//! 2. Clicking a row opens a [`pane::NotePane`], whose first job reads the file with
+//!    [`store::read`].
+//! 3. When the text is in, the pane hands it to its [`editor::Editor`], which draws it every
+//!    frame from [`pane::NotePane::paint`].
+//! 4. Typing changes the editor's text. Shortly after the last change the pane writes it with
+//!    [`store::save_over`], which refuses if the file no longer holds what the pane last read;
+//!    the pane then asks which of the two texts to keep.
+//! 5. The saved note goes back to the app from [`pane::NotePane::poll`], and
+//!    [`Library::put`] updates its row without waiting for the next listing.
+//!
+//! Start with [`store`] for the words used everywhere (`Folder`, `Host`), then
+//! [`pane::NotePane`].
 
 pub mod editor;
 mod library;
