@@ -16,10 +16,13 @@ use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use nex_host::notes::{self, Saved};
 use nex_host::util::now_ms;
 
-use crate::project_notes::pane::{
-    CLOSES, Close, Done, NotePane, RETRY_AFTER, Reread, SAVE_AFTER, column, conflict_slots, finish_closes, save_job, spawn_close, take_close_reports,
-    write_copy,
-};
+use crate::project_notes::pane::close::{CLOSES, Close, spawn_close};
+use crate::project_notes::pane::copies::write_copy;
+use crate::project_notes::pane::load::Reread;
+use crate::project_notes::pane::notice::conflict_slots;
+use crate::project_notes::pane::paint::column;
+use crate::project_notes::pane::save::{Done, RETRY_AFTER, SAVE_AFTER, save_job};
+use crate::project_notes::pane::{NotePane, finish_closes, take_close_reports};
 use crate::project_notes::store::{self, Folder, Identity};
 use crate::project_notes::{Author, Note};
 
