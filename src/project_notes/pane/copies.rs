@@ -1,5 +1,6 @@
-//! Copies kept on this machine of text that couldn't be written where it belongs, in
-//! `unsaved-notes` in nex's state folder.
+//! Copies kept on this machine of text that couldn't be written where it belongs, or might not
+//! be (a note on a host being closed, a note about to be deleted), in `unsaved-notes` in nex's
+//! state folder.
 
 use std::io;
 use std::path::{Path, PathBuf};

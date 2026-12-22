@@ -36,7 +36,7 @@
 //! - `notice`: the notice row.
 //! - `close`: a closing pane's last write.
 //! - `delete`: letting go of a note being deleted.
-//! - `copies`: copies kept on this machine of text that couldn't be written.
+//! - `copies`: copies kept on this machine of text that couldn't be written, or might not be.
 //!
 //! Start with [`NotePane`] here, then `load` and `save`: a note's text comes in through one
 //! and goes out through the other.
