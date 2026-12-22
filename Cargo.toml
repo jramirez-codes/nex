@@ -27,7 +27,7 @@ memmap2 = "0.9"
 # Recording the microphone to share with an ssh host (see src/remote/audio.rs). Cross-platform
 # itself (CoreAudio, ALSA, WASAPI); on Linux it needs libasound2-dev to build.
 cpal = "0.18.2"
-# The saved window layout (see src/session.rs) and the Wayland drag-and-drop relay.
+# The saved window layout (see src/session/) and the Wayland drag-and-drop relay.
 serde_json = { workspace = true }
 # gzipping nex-host on its way to a host (see src/remote/host/install.rs).
 flate2 = "1"

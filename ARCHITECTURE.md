@@ -96,7 +96,11 @@ src/
 │                         helpers), then a folder per subject: agents/, explorer/, input/,
 │                         notes/, window/
 ├── terminal/         one terminal per pane
-│   ├── mod.rs            PTY + VT state, title and cwd
+│   ├── mod.rs            the `Terminal`: VT state, writing, scrolling, resizing, cached shapes
+│   ├── spawn.rs          starting one: a local shell, or a session on a host
+│   ├── events.rs         what the PTY thread reports, handled on the UI thread
+│   ├── process.rs        what runs in it and in which folder, here or over ssh
+│   ├── title.rs          the pane's title
 │   ├── input.rs          keyboard & mouse → xterm escape sequences
 │   ├── osc7.rs           PTY wrapper that picks up OSC 7 (the shell's working directory)
 │   ├── remote.rs         a pane whose shell is a nex-host session on a host nex connects
@@ -114,7 +118,10 @@ src/
 │   │                     specs; rects go into the pane's mesh
 │   └── fonts.rs          font setup + embedded Nerd Font
 ├── file_explorer/    the explorer pane
-│   ├── mod.rs            state, navigation, selection
+│   ├── mod.rs            the pane's state, and an `Entry` of its listing
+│   ├── listing.rs        reading the folder in the background, and again when it changes
+│   ├── navigation.rs     opening folders, Up, Back and Forward
+│   ├── selection.rs      the cursor and marked items, opening one, hidden files, list or grid
 │   ├── fs/               listing, copying, moving, path quoting; file clipboard and jobs;
 │   │                     remote.rs: the same on an ssh host, as shell scripts run there;
 │   │                     backend.rs: FsBackend (on a remote::Machine), which picks between
@@ -129,7 +136,9 @@ src/
 │   │                     dialog)
 │   └── tests/            the folder fixture, unit tests and egui-driven UI tests
 ├── git_diff/         the Changes pane (Ctrl+G): read-only git diff viewer
-│   ├── mod.rs            state, background loading, keys
+│   ├── mod.rs            the pane's state, and what it asks the app for
+│   ├── loading.rs        reading the status and diffs in the background
+│   ├── selection.rs      the selected file, filters and sections, and the keys
 │   ├── git/              running git and reading what it prints: mod.rs (`run`), status.rs,
 │   │                     diff.rs, emphasis.rs (word-level highlights), remote.rs (on an ssh host),
 │   │                     backend.rs (GitBackend: on a remote::Machine, which picks between them)
@@ -221,8 +230,9 @@ nex-android/          the Android app: nex's library as NativeActivity's shared 
 nex-ios/              the iPhone app: nex's library as a static library, linked and signed by
                       a small Xcode project (see nex-ios/README.md)
 nex-host/             the helper on ssh hosts (see nex-host/README.md); nex itself links only
-                      its protocol and the agent CLIs (`proto`, `clis`, `subagents`, `transcript`,
-                      `paths`), built without the `daemon` feature
+                      its library, built without the `daemon` feature: the protocol and the
+                      agent CLIs (`proto`, `clis`, `subagents`, `transcript`), project notes
+                      (`notes`) and small helpers (`paths`, `util`, `sys`)
 ```
 
 Outside the Rust code:
@@ -276,6 +286,8 @@ Outside the Rust code:
   a `PaneRequest` variant if it asks for things while painting (handled in
   `App::drain_pending`). Then follow the compiler through every `match` on `Pane` and
   `PaneKind` (drawing, labels, keys, zoom, background refresh, Escape, the session).
+  Add it to `PaneKind::ALL` (`pane.rs`) too: neither the compiler nor a test notices when it's
+  missing, but a saved session then can't bring the pane back.
   Open it with `App::add_pane` (`app/workspace/`), the one way a pane comes in, and read
   it back from a session in `App::restore_pane` (`session/mod.rs`, `app/restore/rebuild.rs`).
   The Changes pane (`git_diff/`) is a compact example.
@@ -292,7 +304,10 @@ Outside the Rust code:
 - **A nex-host command:** a `Command` variant, its parsing and its help in
   `nex-host/src/commands/command_line.rs`, what it does in a module beside it, and its arm in
   `run` (`nex-host/src/main.rs`). If the daemon has to answer it, add a `Request` variant
-  (`nex-host/src/proto/request.rs`), handled by `answer` in `nex-host/src/daemon/serve/`; a
+  (`nex-host/src/proto/request.rs`), handled by `answer` in `nex-host/src/daemon/serve/`. Then
+  raise `PROTOCOL` and say why in its doc (`nex-host/src/proto/mod.rs`), and pin the request: its
+  value in `nex-host/src/proto/tests/pinned.rs`, its line in a `protocol-<n>.jsonl` for the new
+  version in `nex-host/src/proto/fixtures/`. No test fails when the version stays the same. A
   daemon from before the request answers `bad request`, so the command has to cope with that.
 - **A config option:** a field on `Config` with its default (`config/schema.rs`) and its key in
   `Config::apply` (`config/load.rs`), then document it in `config.example` and the README.

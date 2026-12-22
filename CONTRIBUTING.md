@@ -38,6 +38,11 @@ if you add one, also run `cargo test --doc`. On a pull request, CI skips what th
 affect: nothing Rust runs for docs/site-only changes, and nex-host's tests and static build run
 only when `nex-host/` (or `Cargo.toml`/`Cargo.lock`) changed. Pushes to main run everything.
 
+`scripts/check-layout.sh` runs in the Rust build job, so on a pull request only when `src/`,
+`nex-host/`, `egui-glass/` or the build's own files changed. Run it by hand when you add or grow
+a file anywhere else (`nex-android/`, `nex-ios/`, `site/`, `tools/`, `bench/`, `packaging/`,
+`scripts/`, `install.sh`): otherwise it first fails on main, after the merge.
+
 ## Code conventions
 
 - **Module docs.** Every module root opens with a `//!` comment: what it is for, then how its

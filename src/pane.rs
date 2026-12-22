@@ -6,8 +6,8 @@
 
 pub type PaneId = u64;
 
-/// What a pane in the split tree shows. The app keeps each kind's state in its own map
-/// (see `App::pane_kind`); sessions save it per leaf.
+/// What a pane in the split tree shows. The app keeps every pane's state in one store,
+/// `Panes` (see `App::pane_kind`); sessions save the kind per leaf.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneKind {
     Terminal,
