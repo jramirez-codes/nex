@@ -226,19 +226,7 @@ impl App {
     pub(in crate::app) fn keyboard_button(&mut self, ctx: &egui::Context) {
         let target = self.keyboard_target(ctx);
         self.follow_system_keyboard(target);
-        let focus = self.focused_pane();
-        if focus != self.chrome.keyboard_button.last_focus {
-            self.chrome.keyboard_button.last_focus = focus;
-            self.chrome.keyboard_button.ctrl_armed = false;
-            self.chrome.keyboard_button.talk = None;
-        }
-        // A press from before a reading opened or closed isn't the other one's tap.
-        let reading = target == Some(Target::Reading);
-        let kb = &mut self.chrome.keyboard_button;
-        if std::mem::replace(&mut kb.reading, reading) != reading {
-            kb.press = None;
-            kb.pending_tap = None;
-        }
+        let reading = self.forget_stale_button_state(target);
         // It waits for the connect handoff to finish, then fades in as usual.
         let shown = target.is_some() && self.anim.handoff.is_none();
         let fade = if animations(ctx) {
@@ -267,6 +255,42 @@ impl App {
         }
         let now = ctx.input(|i| i.time);
 
+        self.button_pointer_events(ctx, rect, now, target);
+        if self.chrome.keyboard_button.press.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            self.cancel_button_press(now);
+        }
+        if target == Target::Terminal {
+            self.hold_to_talk(ctx, now);
+        }
+        self.repeat_arrow(ctx, now, target);
+        self.settle_pending_tap(ctx, now, target);
+        self.paint_keyboard_button(ctx, rect, fade, target, now);
+    }
+
+    /// Drops what the button was in the middle of when what it acts on changed: Ctrl armed or
+    /// talking when the focus moved to another pane, and a press or a tap from before a
+    /// reading opened or closed. Returns whether the button is over a reading.
+    fn forget_stale_button_state(&mut self, target: Option<Target>) -> bool {
+        let focus = self.focused_pane();
+        if focus != self.chrome.keyboard_button.last_focus {
+            self.chrome.keyboard_button.last_focus = focus;
+            self.chrome.keyboard_button.ctrl_armed = false;
+            self.chrome.keyboard_button.talk = None;
+        }
+        // A press from before a reading opened or closed isn't the other one's tap.
+        let reading = target == Some(Target::Reading);
+        let kb = &mut self.chrome.keyboard_button;
+        if std::mem::replace(&mut kb.reading, reading) != reading {
+            kb.press = None;
+            kb.pending_tap = None;
+        }
+        reading
+    }
+
+    /// This frame's pointer events, in order: a press on the button (in `rect`) starts one,
+    /// moves steer the joystick, a release ends the press, and a touch the system took
+    /// cancels it.
+    fn button_pointer_events(&mut self, ctx: &egui::Context, rect: Rect, now: f64, target: Target) {
         let events = ctx.input(crate::app::input::pointer_events);
         for event in events {
             match event {
@@ -292,14 +316,11 @@ impl App {
                 _ => {}
             }
         }
-        if self.chrome.keyboard_button.press.is_some() && !ctx.input(|i| i.pointer.any_down()) {
-            self.cancel_button_press(now);
-        }
-        if target == Target::Terminal {
-            self.hold_to_talk(ctx, now);
-        }
-        self.repeat_arrow(ctx, now, target);
-        // A tap with no second one after it: it was a tap.
+    }
+
+    /// A tap with no second one after it: it was a tap, and shows or hides the keyboard.
+    /// Until that is known, asks for a frame when it will be.
+    fn settle_pending_tap(&mut self, ctx: &egui::Context, now: f64, target: Target) {
         if let Some(at) = self.chrome.keyboard_button.pending_tap {
             if tap_due(Some(at), now) {
                 self.chrome.keyboard_button.pending_tap = None;
@@ -309,7 +330,6 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(DOUBLE_TAP - (now - at)));
             }
         }
-        self.paint_keyboard_button(ctx, rect, fade, target, now);
     }
 
     /// A press held still turns to talking; while talking, spaces go to the terminal.
