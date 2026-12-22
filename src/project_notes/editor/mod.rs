@@ -11,7 +11,7 @@
 //! line out as a galley, painting them, and answering where a char is and what a click
 //! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
 //! Copy button: hover, click, the "Copied" moment), `touch` (selecting by finger or mouse, and
-//! when the edit menu is asked for), and this file (the
+//! when the edit menu is asked for), `reading` (the Reading aid), and this file (the
 //! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
 //! (saving, which keys reach it) is `project_notes::pane`.
 //!

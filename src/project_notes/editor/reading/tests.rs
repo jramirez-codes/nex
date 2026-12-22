@@ -1,1 +1,248 @@
 //! The player: its clock, keys, pointer, scrolling and marks.
+
+use egui::{Event, Key, Modifiers, MouseWheelUnit, Pos2, Vec2};
+
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::reading::ReadCommand;
+use crate::project_notes::editor::tests::{CTRL, Rig};
+
+const NONE: Modifiers = Modifiers::NONE;
+
+/// `text` shown, all of it selected and a reading of it started.
+fn started(text: &str) -> (Rig, Editor) {
+    let mut rig = Rig::new();
+    let mut e = Editor::new(text);
+    e.select_all();
+    rig.frame(&mut e, vec![]);
+    assert!(e.start_reading());
+    rig.frame(&mut e, vec![]);
+    (rig, e)
+}
+
+/// The word lit up now.
+fn lit(e: &Editor) -> String {
+    let r = e.reading.as_ref().expect("a reading");
+    let w = &r.script.words[r.current];
+    e.lines[w.line].chars().skip(w.cols.start).take(w.cols.len()).collect()
+}
+
+/// The middle of the char at `col` of `line`, on screen.
+fn spot(e: &Editor, line: usize, col: usize) -> Pos2 {
+    let (_, lay) = e.view.as_ref().unwrap();
+    let r = lay.caret_rect(line, col);
+    Pos2::new(lay.left + r.min.x + 3.0, r.center().y - e.scroll.pos)
+}
+
+fn key(e: &mut Editor, k: Key) {
+    assert_eq!(e.reading_key(k, NONE), Some(true), "{k:?}");
+}
+
+#[test]
+fn the_words_that_matter_light_up_in_turn_and_play_starts_over_at_the_end() {
+    let (mut rig, mut e) = started("The cat sat. It never ran.");
+    let mut seen = vec![lit(&e)];
+    for _ in 0..100 {
+        rig.frame(&mut e, vec![]);
+        if seen.last() != Some(&lit(&e)) {
+            seen.push(lit(&e));
+        }
+    }
+    assert_eq!(seen, ["cat", "sat.", "never", "ran."]);
+    assert!(!e.reading().unwrap().playing, "it stops at the end, still open");
+    key(&mut e, Key::Space);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((lit(&e).as_str(), e.reading().unwrap().playing), ("cat", true));
+}
+
+#[test]
+fn a_reading_takes_about_as_long_as_its_speed_says() {
+    // 50 words of one length at 250 a minute: 12 seconds.
+    let (mut rig, mut e) = started(&"planet ".repeat(50));
+    let mut frames = 1;
+    while e.reading().unwrap().playing {
+        rig.frame(&mut e, vec![]);
+        frames += 1;
+        assert!(frames < 400, "it never ends");
+    }
+    let secs = f64::from(frames) * 0.05;
+    assert!((11.8..12.4).contains(&secs), "{secs} s");
+}
+
+#[test]
+fn paused_it_stays_on_its_word() {
+    let (mut rig, mut e) = started("One horse gallops home");
+    key(&mut e, Key::Space);
+    let word = lit(&e);
+    for _ in 0..60 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(lit(&e), word);
+}
+
+#[test]
+fn left_and_right_go_by_sentence() {
+    let (_rig, mut e) = started("Red fox. Blue whale swims north today. Green frog.");
+    key(&mut e, Key::Space);
+    key(&mut e, Key::ArrowRight);
+    assert_eq!(lit(&e), "Blue");
+    key(&mut e, Key::ArrowRight);
+    key(&mut e, Key::ArrowRight);
+    assert_eq!(lit(&e), "Green", "there is none after the last");
+    key(&mut e, Key::ArrowLeft);
+    assert_eq!(lit(&e), "Blue", "at a sentence's start: the one before");
+    // Further in, back to its own start.
+    e.reading.as_mut().unwrap().jump(6);
+    assert_eq!(lit(&e), "today.");
+    key(&mut e, Key::ArrowLeft);
+    assert_eq!(lit(&e), "Blue");
+    key(&mut e, Key::ArrowLeft);
+    key(&mut e, Key::ArrowLeft);
+    assert_eq!(lit(&e), "Red");
+}
+
+#[test]
+fn up_and_down_change_the_speed_within_its_range() {
+    let (_rig, mut e) = started("One horse");
+    assert_eq!(e.reading().unwrap().wpm, 250);
+    key(&mut e, Key::ArrowUp);
+    assert_eq!(e.reading().unwrap().wpm, 300);
+    for _ in 0..20 {
+        key(&mut e, Key::ArrowUp);
+    }
+    assert_eq!(e.reading().unwrap().wpm, 700);
+    for _ in 0..20 {
+        key(&mut e, Key::ArrowDown);
+    }
+    assert_eq!(e.reading().unwrap().wpm, 150);
+}
+
+#[test]
+fn no_key_edits_the_note_and_escape_stops() {
+    let text = "Some horse\n- [ ] gallops";
+    let (mut rig, mut e) = started(text);
+    for k in [Key::Enter, Key::Backspace, Key::Delete, Key::Tab, Key::Home, Key::Space, Key::ArrowUp] {
+        key(&mut e, k);
+    }
+    for k in [Key::Z, Key::Y, Key::A] {
+        assert_eq!(e.reading_key(k, CTRL), Some(true), "{k:?}");
+    }
+    assert_eq!(e.reading_key(Key::T, CTRL), Some(false), "the app's own shortcuts still run");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), text);
+    assert!(!e.take_changed());
+    key(&mut e, Key::Escape);
+    assert_eq!(e.reading(), None);
+    assert!(!e.has_selection(), "typing now would replace what was read");
+    assert_eq!(e.reading_key(Key::Space, NONE), None);
+}
+
+/// Where each line is and what it shows.
+fn drawn(e: &Editor) -> Vec<(f32, f32, String)> {
+    let (_, lay) = e.view.as_ref().unwrap();
+    lay.lines.iter().map(|v| (v.top, v.x, v.galley.as_ref().map(|g| g.text().to_owned()).unwrap_or_default())).collect()
+}
+
+#[test]
+fn the_text_stays_where_it_was() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("# The plan\n\nSome **bold** words, and more.\n- [ ] a task\n```\ncode\n```\nlast words");
+    e.select_all();
+    rig.frame(&mut e, vec![]);
+    let before = drawn(&e);
+    assert!(e.start_reading());
+    for _ in 0..60 {
+        rig.frame(&mut e, vec![]);
+        assert_eq!(drawn(&e), before);
+    }
+}
+
+#[test]
+fn the_current_word_and_the_next_are_marked_where_they_are() {
+    let (mut rig, mut e) = started("The cat never sat");
+    key(&mut e, Key::Space);
+    rig.frame(&mut e, vec![]);
+    let marked = |line: usize, col: usize| {
+        let at = spot(&e, line, col);
+        rig.rects.iter().any(|r| r.contains(at) && r.width() < 80.0)
+    };
+    assert!(marked(0, 4), "cat");
+    assert!(marked(0, 8), "never, the next one");
+    assert!(!marked(0, 0) && !marked(0, 14), "nothing else is");
+}
+
+#[test]
+fn the_view_follows_but_not_right_after_the_user_scrolled() {
+    let text: Vec<String> = (0..120).map(|n| format!("Horse{n} gallops.")).collect();
+    let (mut rig, mut e) = started(&text.join("\n"));
+    let on_screen = |e: &Editor| {
+        let r = e.reading.as_ref().unwrap();
+        let (_, lay) = e.view.as_ref().unwrap();
+        let y = lay.caret_rect(r.script.words[r.current].line, 0).center().y - e.scroll.pos;
+        (0.0..600.0).contains(&y)
+    };
+    assert_eq!(e.scroll.pos, 0.0);
+    e.reading.as_mut().unwrap().jump(120);
+    for _ in 0..30 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert!(e.scroll.pos > 0.0 && on_screen(&e), "it scrolled to the word");
+
+    // The user scrolls back up: it stays there for 3 seconds, then follows again.
+    let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: Vec2::new(0.0, 5000.0), modifiers: NONE };
+    rig.frame(&mut e, vec![Event::PointerMoved(Pos2::new(400.0, 300.0)), wheel]);
+    for _ in 0..40 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert!(!on_screen(&e), "it took the view back at once");
+    for _ in 0..60 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert!(on_screen(&e), "it never followed again");
+}
+
+#[test]
+fn the_end_of_a_note_scrolls_clear_of_the_bar() {
+    let text: Vec<String> = (0..60).map(|n| format!("Horse{n} gallops.")).collect();
+    let (mut rig, mut e) = started(&text.join("\n"));
+    key(&mut e, Key::Space);
+    let last = e.reading.as_ref().unwrap().script.words.len() - 1;
+    e.reading.as_mut().unwrap().jump(last);
+    for _ in 0..30 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert!(spot(&e, 59, 0).y < 600.0 - 80.0, "{:?}", spot(&e, 59, 0));
+}
+
+#[test]
+fn a_click_goes_on_from_a_word_and_ticks_and_selects_nothing() {
+    let (mut rig, mut e) = started("- [ ] first job\nsome horse gallops");
+    key(&mut e, Key::Space);
+    let selected = e.selection();
+    let p = spot(&e, 1, 12);
+    rig.click(&mut e, p);
+    assert_eq!(lit(&e), "gallops");
+    let p = spot(&e, 0, 3) - Vec2::new(4.0, 0.0);
+    rig.click(&mut e, p);
+    rig.click(&mut e, Pos2::new(500.0, 500.0));
+    assert_eq!(e.text(), "- [ ] first job\nsome horse gallops");
+    assert_eq!((lit(&e).as_str(), e.selection()), ("gallops", selected));
+}
+
+#[test]
+fn it_ends_when_the_text_changes_on_disk() {
+    let (mut rig, mut e) = started("One horse gallops");
+    e.set_text("One");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.reading(), None);
+}
+
+#[test]
+fn there_must_be_something_to_read() {
+    let mut e = Editor::new("```\nlet x = 1;\n```");
+    assert!(!e.start_reading(), "nothing is selected");
+    e.select_all();
+    assert!(!e.start_reading(), "only code is");
+    assert_eq!(e.reading(), None);
+    e.reading_command(ReadCommand::PlayPause);
+    assert_eq!(e.reading(), None);
+}
