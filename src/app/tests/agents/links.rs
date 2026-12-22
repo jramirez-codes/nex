@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use egui::Vec2;
 
-use super::TestApp;
+use crate::app::tests::TestApp;
 use crate::config::Config;
 use crate::remote::SshTarget;
 use crate::remote::host::{HostError, Snapshot, State};
@@ -523,14 +523,6 @@ fn a_cold_start_link_to_another_host_than_the_saved_one_fills_the_form() {
     assert_eq!(h.app.connect.form(), ("nex-test.invalid", "jr", "22", true), "the saved host's own login goes on");
 }
 
-/// Clear terminal `id` and print `text` on its first line, as the program in it would.
-fn print(h: &mut TestApp, id: crate::pane::PaneId, text: &str) {
-    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
-    let t = h.app.panes.terminal(id).unwrap();
-    let mut parser: Processor<StdSyncHandler> = Processor::new();
-    parser.advance(&mut *t.term.lock(), format!("\x1b[2J\x1b[H{text}").as_bytes());
-}
-
 /// `n` frames with Ctrl held and the pointer at `pos`.
 fn hover(h: &mut TestApp, pos: egui::Pos2, n: usize) {
     for _ in 0..n {
@@ -550,7 +542,7 @@ fn hovering_the_same_cell_looks_the_link_up_once() {
     let mut h = TestApp::new(cfg, Vec2::new(1400.0, 800.0));
     h.frames(5);
     let (id, rect) = h.terminal();
-    print(&mut h, id, "see https://example.com/x");
+    h.print_on_clear_screen(id, "see https://example.com/x");
     h.frames(3);
     let m = h.app.pane_metrics(id);
     let at = |col: f32| egui::Pos2::new(rect.left() + (col + 0.5) * m.width, rect.top() + 0.5 * m.height);

@@ -4,23 +4,15 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, Pos2, TouchPhase, Vec2};
 
-use nex_host::notes::{self, Author};
-use nex_host::util::now_ms;
+use nex_host::notes;
 
 use crate::app::Action;
 use crate::app::input::keymap;
 use crate::app::input::press::DOUBLE_TAP;
-use crate::app::tests::{STEP, TempDir, TestApp, btn};
-use crate::app::workspace::panes::PaneRequest;
-use crate::config::Config;
+use crate::app::tests::{PHONE, STEP, TempDir, TestApp, btn, quiet_shell};
 use crate::pane::{Axis, PaneId};
 use crate::platform::ShortcutStyle;
-use crate::project_notes::Folder;
-use crate::session::PaneKind;
 use crate::ui::edit_menu::{MenuItem, MenuStyle};
-
-/// The window: a phone's.
-const PHONE: Vec2 = Vec2::new(400.0, 800.0);
 
 /// A desktop's window.
 const DESKTOP: Vec2 = Vec2::new(1400.0, 800.0);
@@ -28,46 +20,28 @@ const DESKTOP: Vec2 = Vec2::new(1400.0, 800.0);
 /// About four sentences on lines of their own.
 const NOTE: &str = "One short sentence here.\nThen another one follows it.\nA third sentence is on this line.\nAnd the last one ends it.\n";
 
-/// One frame with `events`; whether it asked for the on-screen keyboard (IME output).
-fn frame(s: &mut TestApp, events: Vec<Event>) -> bool {
-    s.frame(events).platform_output.ime.is_some()
-}
-
 /// Frames with nothing happening for `secs`; whether any asked for the keyboard.
 fn wait(s: &mut TestApp, secs: f64) -> bool {
     let mut ime = false;
     for _ in 0..(secs / STEP).ceil() as usize {
-        ime |= frame(s, vec![]);
+        ime |= s.frame_wants_keyboard(vec![]);
     }
     ime
 }
 
 /// A tap on `pos`; whether either frame asked for the keyboard.
 fn tap(s: &mut TestApp, pos: Pos2) -> bool {
-    let down = frame(s, vec![Event::PointerMoved(pos), btn(pos, true)]);
-    frame(s, vec![btn(pos, false), Event::PointerGone]) || down
+    let down = s.frame_wants_keyboard(vec![Event::PointerMoved(pos), btn(pos, true)]);
+    s.frame_wants_keyboard(vec![btn(pos, false), Event::PointerGone]) || down
 }
 
 /// A window of size `screen` with a focused note pane holding [`NOTE`], and its folder.
 fn note_window(screen: Vec2, soft_keyboard: bool) -> (TestApp, TempDir, PaneId) {
-    let mut s = TestApp::new(Config { command: Some("sleep 3600".into()), ..Config::default() }, screen);
+    let mut s = TestApp::new(quiet_shell(), screen);
     s.app.chrome.soft_keyboard = soft_keyboard;
     s.app.bindings = keymap::bindings_for(ShortcutStyle::Ctrl);
-    s.frames(1);
-    let shell = s.app.focused_pane().unwrap();
-    s.app.split_agents(&s.ctx, shell, Axis::Horizontal);
-    let agents = s.app.panes.ids(PaneKind::Agents).next().unwrap();
-    let dir = TempDir::new("reading-notes");
-    let file = notes::create(dir.path(), "Plan", NOTE, &Author::You, now_ms()).map(|n| n.file).expect("a note");
-    let request = crate::agents::Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file };
-    s.app.pane_requests.push((agents, PaneRequest::Agents(request)));
-    s.frames(2);
-    let id = s.app.panes.ids(PaneKind::Note).next().expect("a note pane");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while s.app.panes.note(id).unwrap().text().is_empty() && Instant::now() < deadline {
-        s.frames(1);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let agents = s.split_agents_beside_shell();
+    let (dir, id) = s.open_new_note(agents, "reading-notes", NOTE);
     s.frames(30);
     assert_eq!(s.app.focused_pane(), Some(id));
     (s, dir, id)
@@ -117,7 +91,7 @@ fn press(s: &mut TestApp, k: Key, modifiers: Modifiers) {
 #[test]
 fn a_tap_on_the_button_pauses_and_plays_with_the_keyboard_down() {
     let (mut s, _dir, id, c) = phone();
-    assert!(frame(&mut s, vec![]), "the keyboard is up before");
+    assert!(s.frame_wants_keyboard(vec![]), "the keyboard is up before");
     let before = text(&s, id);
     start(&mut s, id);
     assert_eq!(playing(&s, id), Some(true));
@@ -140,17 +114,17 @@ fn the_keyboard_comes_back_as_it_was() {
     s.app.key_to_pane(Key::Escape, Modifiers::NONE);
     assert_eq!(playing(&s, id), None);
     wait(&mut s, 0.1);
-    assert!(frame(&mut s, vec![]), "up again");
+    assert!(s.frame_wants_keyboard(vec![]), "up again");
     tap(&mut s, c);
     wait(&mut s, DOUBLE_TAP + 0.05);
-    assert!(!frame(&mut s, vec![]), "a tap puts it away");
+    assert!(!s.frame_wants_keyboard(vec![]), "a tap puts it away");
 
     // Down before the reading: down after it.
     start(&mut s, id);
     tap(&mut s, c);
     s.app.key_to_pane(Key::Escape, Modifiers::NONE);
     wait(&mut s, 0.1);
-    assert!(!frame(&mut s, vec![]));
+    assert!(!s.frame_wants_keyboard(vec![]));
     assert!(s.app.chrome.keyboard_button.hidden);
 }
 
@@ -165,9 +139,9 @@ fn a_double_tap_or_a_hold_arms_and_types_nothing() {
     assert!(!s.app.chrome.keyboard_button.ctrl_armed);
     assert_eq!(playing(&s, id), Some(true), "paused and played again");
 
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
     wait(&mut s, 1.0);
-    frame(&mut s, vec![btn(c, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(c, false), Event::PointerGone]);
     wait(&mut s, 0.5);
     assert_eq!(text(&s, id), before);
 }
@@ -178,10 +152,10 @@ fn dragging_up_and_down_changes_the_speed() {
     start(&mut s, id);
     assert_eq!(wpm(&s, id), 250);
     let flick = |s: &mut TestApp, by: f32| {
-        frame(s, vec![Event::PointerMoved(c), btn(c, true)]);
+        s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
         let to = c + Vec2::new(0.0, by);
-        frame(s, vec![Event::PointerMoved(to)]);
-        frame(s, vec![btn(to, false), Event::PointerGone]);
+        s.frame_wants_keyboard(vec![Event::PointerMoved(to)]);
+        s.frame_wants_keyboard(vec![btn(to, false), Event::PointerGone]);
         wait(s, 0.5);
     };
     flick(&mut s, -30.0);
@@ -200,11 +174,11 @@ fn a_full_circle_does_not_close_the_reading() {
     let (mut s, _dir, id, c) = phone();
     start(&mut s, id);
     let at = |turn: f32| c + Vec2::angled(std::f32::consts::TAU * turn) * 30.0;
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
     for i in 0..=72 {
-        frame(&mut s, vec![Event::PointerMoved(at(i as f32 / 36.0))]);
+        s.frame_wants_keyboard(vec![Event::PointerMoved(at(i as f32 / 36.0))]);
     }
-    frame(&mut s, vec![btn(at(0.0), false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(at(0.0), false), Event::PointerGone]);
     wait(&mut s, 0.5);
     assert!(playing(&s, id).is_some());
 }
@@ -213,10 +187,10 @@ fn a_full_circle_does_not_close_the_reading() {
 fn a_press_held_as_the_reading_closes_does_nothing() {
     let (mut s, _dir, id, c) = phone();
     start(&mut s, id);
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
     s.app.key_to_pane(Key::Escape, Modifiers::NONE);
-    frame(&mut s, vec![]);
-    frame(&mut s, vec![btn(c, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![]);
+    s.frame_wants_keyboard(vec![btn(c, false), Event::PointerGone]);
     wait(&mut s, DOUBLE_TAP + 0.1);
     assert_eq!(playing(&s, id), None);
     assert!(!s.app.chrome.keyboard_button.hidden, "not a tap on the keyboard button");

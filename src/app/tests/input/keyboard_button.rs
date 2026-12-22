@@ -11,23 +11,15 @@ use crate::app::input::keymap;
 use crate::app::input::press::DOUBLE_TAP;
 #[cfg(unix)]
 use crate::app::tests::TempDir;
-use crate::app::tests::{STEP, TestApp, btn};
+use crate::app::tests::{PHONE, STEP, TestApp, btn};
 use crate::pane::PaneKind;
 use crate::platform::ShortcutStyle;
-
-/// The window: a phone's.
-const PHONE: Vec2 = Vec2::new(400.0, 800.0);
-
-/// One frame with `events`; whether it asked for the on-screen keyboard (IME output).
-fn frame(s: &mut TestApp, events: Vec<Event>) -> bool {
-    s.frame(events).platform_output.ime.is_some()
-}
 
 /// Frames with nothing happening for `secs`; whether the last asked for the keyboard.
 fn wait(s: &mut TestApp, secs: f64) -> bool {
     let mut ime = false;
     for _ in 0..(secs / STEP).ceil() as usize {
-        ime = frame(s, vec![]);
+        ime = s.frame_wants_keyboard(vec![]);
     }
     ime
 }
@@ -63,14 +55,14 @@ fn phone() -> TestApp {
     // The first frame opens the terminal. These run before the tests' clock starts at 0, so
     // time only goes forward.
     s.t = -100.0;
-    frame(&mut s, vec![]);
+    s.frame_wants_keyboard(vec![]);
     #[cfg(unix)]
     {
         let start = std::time::Instant::now();
         while !ready.exists() {
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "the stand-in shell didn't start");
             std::thread::sleep(std::time::Duration::from_millis(5));
-            frame(&mut s, vec![]);
+            s.frame_wants_keyboard(vec![]);
         }
         // It's `sleep` now: the script and its folder aren't needed.
         drop(dir);
@@ -92,14 +84,14 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
 #[test]
 fn a_tap_toggles_the_keyboard() {
     let mut s = phone();
-    frame(&mut s, vec![]);
-    assert!(frame(&mut s, vec![]), "a focused terminal asks for the keyboard");
+    s.frame_wants_keyboard(vec![]);
+    assert!(s.frame_wants_keyboard(vec![]), "a focused terminal asks for the keyboard");
     let rect = s.app.chrome.keyboard_button.rect.expect("the button is there with the keyboard up");
     assert!(s.app.frame.content_area.contains_rect(rect));
 
     // A tap waits a moment (it could be the first of a double-tap), then puts it away.
     s.click(rect.center());
-    assert!(frame(&mut s, vec![]), "not yet");
+    assert!(s.frame_wants_keyboard(vec![]), "not yet");
     assert!(!wait(&mut s, DOUBLE_TAP), "put away");
     assert!(s.app.chrome.keyboard_button.hidden);
     assert!(s.app.chrome.keyboard_button.rect.is_some(), "the button stays to bring it back");
@@ -120,10 +112,10 @@ fn dragging_the_button_sends_arrows_that_repeat_while_held() {
     sent(&mut s.app);
     let c = s.app.chrome.keyboard_button.rect.unwrap().center();
 
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
-    frame(&mut s, vec![Event::PointerMoved(c + Vec2::new(5.0, 0.0))]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c + Vec2::new(5.0, 0.0))]);
     assert!(sent(&mut s.app).is_empty(), "inside the dead zone: nothing yet");
-    frame(&mut s, vec![Event::PointerMoved(c + Vec2::new(30.0, 4.0))]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c + Vec2::new(30.0, 4.0))]);
     assert!(sent(&mut s.app).is_empty(), "held back until the finger settles");
     wait(&mut s, SETTLE);
     assert_eq!(sent(&mut s.app), b"\x1b[C", "right, once settled");
@@ -134,14 +126,14 @@ fn dragging_the_button_sends_arrows_that_repeat_while_held() {
     assert!(count(&held, b"\x1b[C") >= 4, "repeats while held: {held:?}");
 
     // Swung round to up: up, once it settles there (and right stops).
-    frame(&mut s, vec![Event::PointerMoved(c + Vec2::new(0.0, -40.0))]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c + Vec2::new(0.0, -40.0))]);
     assert!(sent(&mut s.app).is_empty());
     wait(&mut s, SETTLE);
     assert_eq!(sent(&mut s.app), b"\x1b[A");
 
     // Let go: no more arrows, and it wasn't a tap (the keyboard stays up).
     let up = c + Vec2::new(0.0, -40.0);
-    frame(&mut s, vec![btn(up, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(up, false), Event::PointerGone]);
     assert!(wait(&mut s, 0.5), "still up");
     assert!(sent(&mut s.app).is_empty());
     assert!(!s.app.chrome.keyboard_button.hidden);
@@ -155,10 +147,10 @@ fn spinning_the_joystick_round_sends_esc_once_a_turn() {
     let c = s.app.chrome.keyboard_button.rect.unwrap().center();
     let at = |turn: f32| c + Vec2::angled(std::f32::consts::TAU * turn) * 30.0;
 
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
     // Round once, from pointing right through down (clockwise on screen).
     for i in 0..=36 {
-        frame(&mut s, vec![Event::PointerMoved(at(i as f32 / 36.0))]);
+        s.frame_wants_keyboard(vec![Event::PointerMoved(at(i as f32 / 36.0))]);
     }
     let once = sent(&mut s.app);
     assert_eq!(once, b"\x1b", "one Esc and no arrows at all: {once:?}");
@@ -169,12 +161,12 @@ fn spinning_the_joystick_round_sends_esc_once_a_turn() {
 
     // Round again the other way.
     for i in (0..36).rev() {
-        frame(&mut s, vec![Event::PointerMoved(at(i as f32 / 36.0))]);
+        s.frame_wants_keyboard(vec![Event::PointerMoved(at(i as f32 / 36.0))]);
     }
     assert_eq!(sent(&mut s.app), b"\x1b", "one Esc, no arrows");
 
     let end = at(0.0);
-    frame(&mut s, vec![btn(end, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(end, false), Event::PointerGone]);
     assert!(wait(&mut s, 0.5), "not a tap: the keyboard stays up");
     assert!(sent(&mut s.app).is_empty());
 }
@@ -188,19 +180,19 @@ fn a_quick_flick_sends_one_arrow() {
 
     // Out to the left and up again before it settles: one arrow, as it lifts.
     let left = c + Vec2::new(-30.0, 2.0);
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
-    frame(&mut s, vec![Event::PointerMoved(left)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(left)]);
     assert!(sent(&mut s.app).is_empty());
-    frame(&mut s, vec![btn(left, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(left, false), Event::PointerGone]);
     assert_eq!(sent(&mut s.app), b"\x1b[D");
     assert!(wait(&mut s, 0.5), "not a tap: the keyboard stays up");
     assert!(sent(&mut s.app).is_empty(), "and no more");
 
     // Held until it settled: its arrow went then, and lifting adds none.
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
-    frame(&mut s, vec![Event::PointerMoved(left)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(left)]);
     wait(&mut s, SETTLE);
-    frame(&mut s, vec![btn(left, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(left, false), Event::PointerGone]);
     assert_eq!(sent(&mut s.app), b"\x1b[D");
 }
 
@@ -218,14 +210,14 @@ fn a_double_tap_arms_ctrl_for_the_next_key() {
 
     // A keyboard that sends key events: the key and its text make one ^C.
     let key = Event::Key { key: Key::C, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    frame(&mut s, vec![key, Event::Text("c".into())]);
+    s.frame_wants_keyboard(vec![key, Event::Text("c".into())]);
     assert_eq!(sent(&mut s.app), [0x03]);
     assert!(!s.app.chrome.keyboard_button.ctrl_armed, "used up");
 
     // A keyboard that only sends text: the first character takes Ctrl, the rest are typed.
     s.click(c);
     s.click(c);
-    frame(&mut s, vec![Event::Text("ax".into())]);
+    s.frame_wants_keyboard(vec![Event::Text("ax".into())]);
     assert_eq!(sent(&mut s.app), b"\x01x");
 
     // A second double-tap disarms it.
@@ -250,7 +242,7 @@ fn armed_ctrl_runs_ctrl_shortcuts_like_a_held_ctrl() {
     s.click(c);
     s.click(c);
     let key = Event::Key { key: Key::E, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    frame(&mut s, vec![key, Event::Text("e".into())]);
+    s.frame_wants_keyboard(vec![key, Event::Text("e".into())]);
     wait(&mut s, 0.1);
     assert!(!s.app.chrome.keyboard_button.ctrl_armed, "used up");
     assert_eq!(s.app.panes.ids(PaneKind::Explorer).count(), 1, "Ctrl+E opened the file explorer");
@@ -263,7 +255,7 @@ fn armed_ctrl_runs_ctrl_shortcuts_like_a_held_ctrl() {
     sent(&mut s.app);
     s.click(c);
     s.click(c);
-    frame(&mut s, vec![Event::Text("g".into())]);
+    s.frame_wants_keyboard(vec![Event::Text("g".into())]);
     wait(&mut s, 0.1);
     assert!(!s.app.chrome.keyboard_button.ctrl_armed, "used up");
     assert_eq!(s.app.panes.ids(PaneKind::Diff).count(), 1, "Ctrl+G opened the Changes pane");
@@ -274,11 +266,11 @@ fn armed_ctrl_runs_ctrl_shortcuts_like_a_held_ctrl() {
 /// and whether all of them did.
 fn double_tap(s: &mut TestApp, pos: Pos2) -> (bool, bool) {
     let frames = [
-        frame(s, vec![Event::PointerMoved(pos), btn(pos, true)]),
-        frame(s, vec![btn(pos, false), Event::PointerGone]),
-        frame(s, vec![]),
-        frame(s, vec![Event::PointerMoved(pos), btn(pos, true)]),
-        frame(s, vec![btn(pos, false), Event::PointerGone]),
+        s.frame_wants_keyboard(vec![Event::PointerMoved(pos), btn(pos, true)]),
+        s.frame_wants_keyboard(vec![btn(pos, false), Event::PointerGone]),
+        s.frame_wants_keyboard(vec![]),
+        s.frame_wants_keyboard(vec![Event::PointerMoved(pos), btn(pos, true)]),
+        s.frame_wants_keyboard(vec![btn(pos, false), Event::PointerGone]),
     ];
     (frames.contains(&true), !frames.contains(&false))
 }
@@ -297,10 +289,10 @@ fn a_double_tap_with_the_keyboard_down_leaves_it_down() {
 
     // Armed with the keyboard down, Ctrl goes with the joystick's arrow.
     sent(&mut s.app);
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
-    frame(&mut s, vec![Event::PointerMoved(c + Vec2::new(-40.0, 0.0))]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c + Vec2::new(-40.0, 0.0))]);
     wait(&mut s, SETTLE + 0.05);
-    frame(&mut s, vec![btn(c, false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(c, false), Event::PointerGone]);
     assert_eq!(sent(&mut s.app), b"\x1b[1;5D", "Ctrl+Left");
     assert!(!s.app.chrome.keyboard_button.ctrl_armed, "used up");
     assert!(!wait(&mut s, 0.3), "the keyboard is still down");
@@ -319,7 +311,7 @@ fn a_double_tap_with_the_keyboard_down_leaves_it_down() {
     assert!(tap_and_settle(&mut s, c), "a tap brings it up");
     assert!(s.app.chrome.keyboard_button.ctrl_armed);
     sent(&mut s.app);
-    frame(&mut s, vec![Event::Text("c".into())]);
+    s.frame_wants_keyboard(vec![Event::Text("c".into())]);
     assert_eq!(sent(&mut s.app), [0x03]);
 }
 
@@ -353,8 +345,8 @@ fn the_agents_tab_has_the_button_too() {
 fn no_button_without_an_on_screen_keyboard() {
     let mut s = TestApp::new(crate::config::Config::default(), PHONE);
     s.app.chrome.keyboard_button.hidden = true;
-    frame(&mut s, vec![]);
-    frame(&mut s, vec![]);
+    s.frame_wants_keyboard(vec![]);
+    s.frame_wants_keyboard(vec![]);
     assert!(s.app.chrome.keyboard_button.rect.is_none());
 }
 
@@ -430,10 +422,10 @@ fn a_tap_on_the_button_over_an_agents_card_is_the_buttons_not_the_cards() {
     assert!(agents.highlighted().is_some(), "no card was jumped to");
     // Nor is it by a drag (the joystick) or a hold.
     let c = rect.center();
-    frame(&mut s, vec![Event::PointerMoved(c), btn(c, true)]);
-    frame(&mut s, vec![Event::PointerMoved(c + Vec2::new(-30.0, 0.0))]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c), btn(c, true)]);
+    s.frame_wants_keyboard(vec![Event::PointerMoved(c + Vec2::new(-30.0, 0.0))]);
     wait(&mut s, 0.3);
-    frame(&mut s, vec![btn(c + Vec2::new(-30.0, 0.0), false), Event::PointerGone]);
+    s.frame_wants_keyboard(vec![btn(c + Vec2::new(-30.0, 0.0), false), Event::PointerGone]);
     wait(&mut s, 0.1);
     assert!(s.app.panes.agents(id).unwrap().highlighted().is_some(), "no card was jumped to");
 

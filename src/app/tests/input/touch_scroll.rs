@@ -2,7 +2,6 @@
 //! press selects, a tap focuses, and with Ctrl
 //! armed on the keyboard button a tap on a link opens it. Replayed through egui as egui-winit sends touches.
 
-use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use egui::{Pos2, Rect, TouchPhase, Vec2};
 
 use crate::app::tests::{DESKTOP, SETTLE, TempDir, TestApp};
@@ -10,30 +9,16 @@ use crate::config::Config;
 use crate::pane::{PaneId, PaneKind};
 
 impl TestApp {
-    /// The shown terminal and its content rect.
-    pub(super) fn terminal(&self) -> (PaneId, Rect) {
-        *self.app.frame.term_rects.first().expect("no terminal shown")
-    }
     /// Fill terminal `id` with numbered lines, leaving plenty of scrollback.
     fn fill(&mut self, id: PaneId) {
         let text: String = (0..400).map(|n| format!("line {n}\r\n")).collect();
-        let t = &self.app.panes.terminal(id).unwrap();
-        let mut term = t.term.lock();
-        let mut parser: Processor<StdSyncHandler> = Processor::new();
-        parser.advance(&mut *term, text.as_bytes());
+        self.print(id, &text);
     }
     fn offset(&self, id: PaneId) -> usize {
         self.app.panes.terminal(id).unwrap().term.lock().grid().display_offset()
     }
     fn selected(&self, id: PaneId) -> bool {
         self.app.panes.terminal(id).unwrap().term.lock().selection.is_some()
-    }
-    /// Clear terminal `id` and write `text` from its top left.
-    fn show(&mut self, id: PaneId, text: &str) {
-        let t = &self.app.panes.terminal(id).unwrap();
-        let mut term = t.term.lock();
-        let mut parser: Processor<StdSyncHandler> = Processor::new();
-        parser.advance(&mut *term, format!("\x1b[2J\x1b[H{text}").as_bytes());
     }
     /// Record the links nex opens instead of starting the browser.
     fn record_links(&mut self) {
@@ -116,7 +101,7 @@ fn tap_on_a_link_with_ctrl_armed_opens_it() {
     let (id, r) = s.terminal();
     // The same link on every line, so a shell prompt landing on one doesn't matter.
     let lines: String = (0..12).map(|_| "https://example.com/some/long/path/to/open\r\n").collect();
-    s.show(id, &lines);
+    s.print_on_clear_screen(id, &lines);
     let p = Pos2::new(r.left() + 40.0, r.top() + r.height() * 0.2);
 
     // Without Ctrl a tap only focuses, as a click does on desktop.
@@ -137,7 +122,7 @@ fn ctrl_tap_beside_a_link_or_swipe_over_one_opens_nothing() {
     s.record_links();
     let (id, r) = s.terminal();
     let lines: String = (0..12).map(|_| "https://example.com/x\r\n").collect();
-    s.show(id, &lines);
+    s.print_on_clear_screen(id, &lines);
     s.app.chrome.keyboard_button.ctrl_armed = true;
     // Far right of the line, past the link's end: Ctrl stays armed for a key.
     s.tap(Pos2::new(r.right() - 20.0, r.top() + r.height() * 0.2));
@@ -354,7 +339,7 @@ fn a_tap_on_a_fling_that_has_slowed_opens_the_folder() {
     let dir = s.open_long_files();
     let shown = s.files_dir();
     s.fling_files();
-    s.frames((CRAWL_AFTER / super::STEP) as usize);
+    s.frames((CRAWL_AFTER / crate::app::tests::STEP) as usize);
     assert_eq!(s.files_dir(), shown);
     s.tap(s.other_pane_body().center());
     s.frames(SETTLE);
