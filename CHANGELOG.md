@@ -51,6 +51,10 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- In a pane showing an agent (local or over ssh), a mouse drag or double or triple click
+  selects text and shows the edit menu without holding Shift, though the agent takes the
+  mouse; a plain click still reaches it.
+
 - A pipeline's icon is now a 3x3 grid of rounded blocks instead of three steps. While the
   pipeline runs, a bright block travels the grid in a snake (along the top row, back along
   the middle, along the bottom) with a fading trail, one lap about every 2.7 seconds. At rest

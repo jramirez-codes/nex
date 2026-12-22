@@ -6,15 +6,21 @@
 //! Lifting the finger after a long press shows the edit menu (`edit_menu.rs`: Copy, Paste,
 //! Select All, Open, Search), as text fields on a touch screen do; a mouse gets a smaller one
 //! after a drag or a double or triple click, and on a right click over the selection.
+//!
+//! An agent's pane is selected in by a mouse though the agent takes the mouse: a drag or a
+//! double or triple click selects here (and a right click on that selection opens the menu),
+//! and only a plain click reaches the program, on release. Other programs that take the mouse
+//! get it all; Shift selects in them.
 
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::term::TermMode;
 use egui::{CursorIcon, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
 
 use crate::pane::PaneId;
 use crate::render;
+use crate::terminal::Terminal;
 use crate::terminal::input::{self, MouseAction, MouseButton};
 use crate::terminal::search::{HoverKey, Link};
 use crate::ui::edit_menu::MenuStyle;
@@ -27,6 +33,41 @@ use crate::app::input::swipe::TOUCH_SLOP;
 /// Clicks closer together than this (in time and distance) count as a double/triple click.
 const MULTI_CLICK_TIME: Duration = Duration::from_millis(400);
 const MULTI_CLICK_DISTANCE: f32 = 6.0;
+/// How far a held click must move to be a drag: a click that slips over a cell's edge is
+/// still the program's.
+const DRAG_SLOP: f32 = 4.0;
+
+/// A press in an agent's pane, which nex selects with though the program takes the mouse:
+/// what to click with, should nothing be selected by the time it is let go.
+struct HeldClick {
+    pos: Pos2,
+    /// The cell pressed (column, line).
+    cell: (usize, usize),
+    modifiers: Modifiers,
+}
+
+/// What the `count`th click in a row selects by.
+fn selection_type(count: u8, alt: bool) -> SelectionType {
+    match count {
+        1 if alt => SelectionType::Block,
+        1 => SelectionType::Simple,
+        2 => SelectionType::Semantic,
+        _ => SelectionType::Lines,
+    }
+}
+
+/// Start `held`'s selection in `t` again if it is gone: the terminal drops one when a line
+/// under it is erased, as a working agent does to its status line again and again.
+fn restore_selection(t: &Terminal, held: &HeldClick, count: u8, rect: Rect, m: render::CellMetrics) {
+    let (point, side, ..) = render::point_at(held.pos, rect, m, t);
+    t.term.lock().selection.get_or_insert_with(|| Selection::new(selection_type(count, held.modifiers.alt), point, side));
+}
+
+/// The cells selected in `t`, if any.
+fn selected(t: &Terminal) -> Option<SelectionRange> {
+    let term = t.term.lock();
+    term.selection.as_ref()?.to_range(&term)
+}
 
 /// A finger down on a terminal.
 struct TouchPress {
@@ -67,6 +108,8 @@ pub(in crate::app) struct MouseState {
     capture: Option<(PaneId, Rect)>,
     /// Button held while reporting to the program, or `None` if we're selecting text.
     reporting: Option<MouseButton>,
+    /// The press being held back from an agent that takes the mouse.
+    held_click: Option<HeldClick>,
     last_cell: (usize, usize),
     moved: bool,
     last_click: Option<(Instant, Pos2, u8)>,
@@ -149,6 +192,8 @@ impl App {
     fn cancel_press(&mut self) {
         self.input.mouse.touch = None;
         self.input.mouse.fling = None;
+        // Nothing was reported for a held click, so there is nothing to release.
+        self.input.mouse.held_click = None;
         let Some((id, _)) = self.input.mouse.capture.take() else { return };
         let Some(t) = self.panes.terminal_mut(id) else { return };
         if let Some(btn) = self.input.mouse.reporting.take() {
@@ -168,6 +213,8 @@ impl App {
     }
 
     /// A button press: open a Ctrl+clicked (Cmd+clicked on macOS) link, report it to the program, or start a selection.
+    /// In an agent's pane, a left press starts a selection (and a right press on one opens the
+    /// menu) though the program takes the mouse.
     fn on_press(&mut self, ctx: &egui::Context, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
         self.input.mouse.note_finger = None;
         // Any press stops a fling, as a finger on a scrolling list does.
@@ -205,10 +252,12 @@ impl App {
         }
         self.pending.push(Action::FocusPane(id));
         let m = self.pane_metrics(id);
+        let agent = self.shows_agent(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let mode = *t.term.lock().mode();
         let (point, side, col, line) = render::point_at(pos, rect, m, t);
         self.input.mouse.capture = Some((id, rect));
+        self.input.mouse.held_click = None;
         self.input.mouse.last_cell = (col, line);
         self.input.mouse.moved = false;
 
@@ -218,24 +267,26 @@ impl App {
             PointerButton::Secondary => MouseButton::Right,
             _ => return,
         };
+        let on_selection = btn == MouseButton::Right && selected(t).is_some_and(|r| r.contains(point));
         if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift {
-            self.input.mouse.reporting = Some(btn);
-            if let Some(b) = input::encode_mouse(MouseAction::Press, btn, col, line, modifiers, mode) {
-                t.write(b);
+            // An agent's pane: nex keeps a left press, to select with, and a right one on its
+            // own selection, if the menu that opens is on.
+            if agent && btn == MouseButton::Left {
+                self.input.mouse.held_click = Some(HeldClick { pos, cell: (col, line), modifiers });
+            } else if !(agent && on_selection && self.cfg.selection_menu) {
+                self.input.mouse.reporting = Some(btn);
+                if let Some(b) = input::encode_mouse(MouseAction::Press, btn, col, line, modifiers, mode) {
+                    t.write(b);
+                }
+                return;
             }
-            return;
         }
         self.input.mouse.reporting = None;
         if btn != MouseButton::Left {
             self.input.mouse.capture = None;
             // A right click on the selection offers the edit menu, and leaves the selection.
-            if btn == MouseButton::Right {
-                let term = t.term.lock();
-                let on_selection = term.selection.as_ref().and_then(|s| s.to_range(&term)).is_some_and(|r| r.contains(point));
-                drop(term);
-                if on_selection {
-                    self.open_edit_menu(id, MenuStyle::Mouse);
-                }
+            if on_selection {
+                self.open_edit_menu(id, MenuStyle::Mouse);
             }
             return;
         }
@@ -248,13 +299,7 @@ impl App {
         };
         self.input.mouse.last_click = Some((now, pos, count));
         self.input.mouse.click_count = count;
-        let ty = match count {
-            1 if modifiers.alt => SelectionType::Block,
-            1 => SelectionType::Simple,
-            2 => SelectionType::Semantic,
-            _ => SelectionType::Lines,
-        };
-        t.term.lock().selection = Some(Selection::new(ty, point, side));
+        t.term.lock().selection = Some(Selection::new(selection_type(count, modifiers.alt), point, side));
     }
 
     /// Pointer motion: extend the selection or report a drag while a button is held, or report
@@ -270,10 +315,16 @@ impl App {
         }
         // Plain motion reporting (no button held), e.g. for hover effects in TUIs.
         let Some((id, rect)) = self.terminal_at(pos) else { return };
+        // Not while the edit menu is open over the pane, nor over an agent with something
+        // selected: a program that redraws on hover would clear the selection before it is used.
+        if self.input.edit_menu.as_ref().is_some_and(|m| m.pane == id && !m.closing) {
+            return;
+        }
         let m = self.pane_metrics(id);
+        let agent = self.shows_agent(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let mode = *t.term.lock().mode();
-        if !mode.contains(TermMode::MOUSE_MOTION) {
+        if !mode.contains(TermMode::MOUSE_MOTION) || (agent && selected(t).is_some()) {
             return;
         }
         let (_, _, col, line) = render::point_at(pos, rect, m, t);
@@ -288,6 +339,10 @@ impl App {
 
     /// Motion with a button held in pane `id`.
     fn on_drag(&mut self, ctx: &egui::Context, id: PaneId, rect: Rect, pos: Pos2) {
+        let mouse = &self.input.mouse;
+        if !mouse.moved && mouse.held_click.as_ref().is_some_and(|c| c.pos.distance(pos) < DRAG_SLOP) {
+            return;
+        }
         let m = self.pane_metrics(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let (point, side, col, line) = render::point_at(pos, rect, m, t);
@@ -314,6 +369,9 @@ impl App {
         } else if pos.y > rect.bottom() {
             t.scroll(-1);
         }
+        if let Some(held) = &self.input.mouse.held_click {
+            restore_selection(t, held, self.input.mouse.click_count, rect, m);
+        }
         if let Some(sel) = t.term.lock().selection.as_mut() {
             sel.update(point, side);
         }
@@ -338,6 +396,7 @@ impl App {
             return;
         }
         let Some((id, rect)) = self.input.mouse.capture.take() else { return };
+        let held_click = self.input.mouse.held_click.take();
         let m = self.pane_metrics(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let mut mouse_menu = false;
@@ -348,12 +407,42 @@ impl App {
                 t.write(b);
             }
         } else if button == PointerButton::Primary {
-            if self.input.mouse.click_count == 1 && !self.input.mouse.moved {
+            let (point, side, col, line) = render::point_at(pos, rect, m, t);
+            let moved = self.input.mouse.moved;
+            if let Some(held) = held_click.as_ref().filter(|_| moved) {
+                // A redraw since the last move may have dropped the selection.
+                restore_selection(t, held, self.input.mouse.click_count, rect, m);
+                if let Some(sel) = t.term.lock().selection.as_mut() {
+                    sel.update(point, side);
+                }
+            }
+            let text = t.selection_text().filter(|s| !s.is_empty());
+            // One held back is a click if let go where it was pressed, with nothing selected on
+            // the way. A longer drag never is, whatever became of its selection.
+            let click = match &held_click {
+                Some(held) => (held.pos.distance(pos) < DRAG_SLOP || held.cell == (col, line)) && (!moved || text.is_none()),
+                None => !moved,
+            };
+            if self.input.mouse.click_count == 1 && click {
                 // A plain click (no drag) clears the selection.
                 t.term.lock().selection = None;
+                // One held back from an agent is clicked now, if it still takes the mouse.
+                let mode = *t.term.lock().mode();
+                if let Some(HeldClick { cell: (col, line), modifiers, .. }) = held_click
+                    && mode.intersects(TermMode::MOUSE_MODE)
+                {
+                    for action in [MouseAction::Press, MouseAction::Release] {
+                        if let Some(b) = input::encode_mouse(action, MouseButton::Left, col, line, modifiers, mode) {
+                            t.write(b);
+                        }
+                    }
+                }
             } else {
-                // A drag, or a double or triple click, left a selection.
-                let text = t.selection_text().filter(|s| !s.is_empty());
+                // A drag, or a double or triple click, left a selection. One of an agent's blank
+                // cells is dropped: it would only hold back the hover reports.
+                if held_click.is_some() && text.is_none() {
+                    t.term.lock().selection = None;
+                }
                 mouse_menu = text.is_some();
                 if self.cfg.copy_on_select
                     && let Some(text) = text

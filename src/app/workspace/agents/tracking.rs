@@ -17,6 +17,7 @@ use crate::remote::SshTarget;
 use crate::ui::icons;
 
 use crate::app::App;
+use crate::app::ssh::hosts::direct_target;
 
 /// Every agent running in a pane or on a watched host, what it's doing, and who hears about
 /// it. Kept by `App` as `agents`.
@@ -139,6 +140,11 @@ impl App {
         self.agents.local_reads.take_answer();
         // Nothing to show or notify: unless a `nex://` link is looking for an agent.
         if !self.panes.has(PaneKind::Agents) && !self.shows_agents_label() && !self.cfg.system_notifications && self.launch.link.is_none() {
+            // The host the window is connected to is still watched: its list says which panes
+            // show an agent (see `shows_agent`).
+            if let Some(host) = &self.connect.host {
+                self.ssh.remote_hosts.sync(&HashSet::new(), Some(host), self.cfg.ssh_agents);
+            }
             return Vec::new();
         }
         let now = Instant::now();
@@ -273,6 +279,19 @@ impl App {
     pub(in crate::app) fn is_agent_pane(&self, id: PaneId) -> bool {
         let Some(t) = self.panes.terminal(id) else { return false };
         t.foreground_job().is_some_and(|(_, argv)| AgentKind::detect(&t.process, argv).is_some()) || t.remote_agent().is_some()
+    }
+
+    /// Whether terminal pane `id` shows an agent, wherever it runs: [`is_agent_pane`](Self::is_agent_pane),
+    /// or a pane on the host the window is connected to whose session the host lists as an agent.
+    /// Asks the host's list itself: the tracker stands still while nothing shows the agents.
+    pub(in crate::app) fn shows_agent(&self, id: PaneId) -> bool {
+        let Some(remote) = self.panes.terminal(id).and_then(|t| t.remote.as_ref()) else { return self.is_agent_pane(id) };
+        let Some(session) = remote.session.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+        let runs_agent = |s: &nex_host::proto::Session| AgentKind::from_name(s.agent_kind()).is_some() && Status::from_host(s.status).is_some();
+        self.ssh
+            .remote_hosts
+            .with_snapshot_of(&direct_target(&remote.host), |snap| snap.sessions.iter().any(|s| s.id == session && runs_agent(s)))
+            .unwrap_or(false)
     }
 
     /// The cards of the sub-agents `lead` is running (see `nex_host::subagents`), each with
