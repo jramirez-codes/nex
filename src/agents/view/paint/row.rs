@@ -6,7 +6,9 @@ use crate::agents::view::paint::{
     badge::avatar, card::highlight, card::member_rect, lines::Piece, lines::line, lines::push_meta, lines::text_lines, step_bar::pipeline_ys,
 };
 
-use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
+use std::sync::Arc;
+
+use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::agents::model::elapsed;
 use crate::agents::view::layout::{self, Metrics, Placed};
@@ -17,11 +19,14 @@ use crate::ui::theme::white_alpha;
 use crate::ui::{icons, paint};
 
 /// The Viewing pill's height, and its icon's size.
-pub(super) const PILL_H: f32 = 20.0;
-pub(super) const PILL_ICON: f32 = 13.0;
+const PILL_H: f32 = 20.0;
+const PILL_ICON: f32 = 13.0;
 
 /// Less than this left for a top row's name, the pill keeps only its icon.
-pub(super) const NAME_ROOM_MIN: f32 = 90.0;
+const NAME_ROOM_MIN: f32 = 90.0;
+
+/// What a chevron or a note's ⋮ takes from the row's right.
+pub(super) const RIGHT_ICON_ROOM: f32 = 22.0;
 
 /// What the Viewing pill says: `Viewing` with an eye, or `Pinned` with a pin when the pane
 /// showing it is pinned.
@@ -29,16 +34,26 @@ pub(in crate::agents::view) fn pill_word(pinned: bool) -> &'static str {
     if pinned { "Pinned" } else { "Viewing" }
 }
 
-/// The Viewing pill ending at `right`, centred on `y`, `look.seen` of the way in; only its
-/// icon when with its word it would leave the name less than [`NAME_ROOM_MIN`] from
-/// `name_x`. Returns where the name must stop.
-fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) -> f32 {
-    let word = pill_word(look.pinned);
-    let ink = viewing_ink(look);
-    let galley = p.layout_no_wrap(word.into(), paint::bold(11.0), ink);
-    let full = 8.0 + PILL_ICON + 5.0 + galley.size().x + 9.0;
+/// The Viewing pill's word laid out in `ink`.
+pub(super) fn pill_galley(p: &Painter, pinned: bool, ink: Color32) -> Arc<Galley> {
+    p.layout_no_wrap(pill_word(pinned).into(), paint::bold(11.0), ink)
+}
+
+/// Whether the Viewing pill ending at `right`, its word `word_w` wide, keeps only its icon
+/// (with its word it would leave the name less than [`NAME_ROOM_MIN`] from `name_x`), and how
+/// wide it is.
+pub(super) fn pill_fit(word_w: f32, right: f32, name_x: f32) -> (bool, f32) {
+    let full = 8.0 + PILL_ICON + 5.0 + word_w + 9.0;
     let compact = right - full - 8.0 - name_x < NAME_ROOM_MIN;
-    let w = if compact { PILL_H + 4.0 } else { full };
+    (compact, if compact { PILL_H + 4.0 } else { full })
+}
+
+/// The Viewing pill ending at `right`, centred on `y`, `look.seen` of the way in; only its
+/// icon when the name, from `name_x`, needs the room ([`pill_fit`]). Returns where the name must stop.
+fn viewing_pill(p: &Painter, right: f32, y: f32, look: &RowLook, name_x: f32) -> f32 {
+    let ink = viewing_ink(look);
+    let galley = pill_galley(p, look.pinned, ink);
+    let (compact, w) = pill_fit(galley.size().x, right, name_x);
     let r = Rect::from_min_size(Pos2::new(right - w, y - PILL_H / 2.0), Vec2::new(w, PILL_H));
     if look.seen <= 0.01 {
         return right;
@@ -67,7 +82,7 @@ fn viewing_ink(look: &RowLook) -> Color32 {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::agents::view) struct RowLook {
     /// It's the selected row: a member's rounded highlight (accent-tinted while `focused`);
-    /// a top row's is its card's ([`CardLook`]).
+    /// a top row's is its card's ([`CardLook`](crate::agents::view::paint::card::CardLook)).
     pub(in crate::agents::view) selected: bool,
     pub(in crate::agents::view) focused: bool,
     /// Under the pointer, 0 to 1: a member's fainter highlight.
@@ -135,7 +150,7 @@ pub(in crate::agents::view) fn row(f: &Frame, p: &Painter, placed: &Placed, row:
         let at = Pos2::new(right - 6.0, placed.avatar.center().y);
         chevron(p, at, open, c.text_dim);
         hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
-        right -= 22.0;
+        right -= RIGHT_ICON_ROOM;
     }
     // A top agent row with nothing for line 2 is shorter ([`layout::row_height`]): its
     // name, then its meta line.
@@ -189,13 +204,13 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
         let at = Pos2::new(right - 6.0, a.center().y);
         chevron(p, at, open, c.text_dim);
         hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
-        right -= 22.0;
+        right -= RIGHT_ICON_ROOM;
     }
     if row.kind == RowKind::Note {
         let at = Pos2::new(right - 6.0, a.center().y);
         icons::icon_more_vertical(p, Rect::from_center_size(at, Vec2::splat(9.0)), c.text_dim);
         hits.more = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
-        right -= 22.0;
+        right -= RIGHT_ICON_ROOM;
     }
     // No age: the name runs to the chevron's or ⋮'s room, or the row's right edge.
     let name_end = right;

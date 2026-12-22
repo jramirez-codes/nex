@@ -1,17 +1,22 @@
-//! The leaf painters of the Agents pane, each drawing one thing where `layout` put it. The
-//! view's root decides what goes where and in what order; these only paint. Start with
-//! `row`, then follow what it calls.
+//! The leaf painters of the Agents pane, and what they are worked out from. The view's root
+//! decides what goes where and in what order. Start with `row`, then follow what it calls.
+//!
+//! These paint, each one thing where `layout` put it:
 //!
 //! - `badge`: a row's avatar and status badge.
 //! - `card`: a team's glass card, the glass on what's highlighted, a member's highlight.
 //! - `colors`: the status colors, and the section headers.
-//! - `connectors`: the tree connectors, as they move, and drawing them.
 //! - `lines`: a row's lines of text.
 //! - `notices`: the host notices and the empty state.
 //! - `row`: a whole row, its Viewing pill and its chevron.
 //! - `step_bar`: a pipeline's step bar.
-//! - `text`: the words a row shows.
-//! - `titles`: the long titles that run on into line 2.
+//!
+//! These support them:
+//!
+//! - `connectors`: works out where the tree connectors go as their rows move; its
+//!   `connector_marks` then draws them.
+//! - `text`: the words a row shows, as strings.
+//! - `titles`: measures which titles run on into line 2, and keeps the answer between frames.
 
 mod badge;
 mod card;

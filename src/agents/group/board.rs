@@ -1,5 +1,5 @@
-//! The teams as the Agents pane lists them ([`board`]) and as the tracker reads them
-//! ([`groups`]): who is under whom, and the order of it all.
+//! The teams as the Agents pane lists them ([`board()`]): who is under whom, and the order of
+//! it all. `groups`, built only for the tests, gives every team in one list instead.
 
 use super::*;
 
@@ -153,8 +153,8 @@ fn team(children: &HashMap<AgentKey, Vec<&Arc<Agent>>>, lead: &Arc<Agent>, place
 
 /// `agents` (as the tracker sorted them) as teams, a pipeline too under the agent that
 /// started it: each agent under the one that started it, when that one is listed too, and
-/// teams sorted by their most urgent member. The tracker's view of which team needs you;
-/// the pane lists [`board`].
+/// teams sorted by their most urgent member. Only the tests use it, to check how teams are
+/// made; the pane lists [`board()`].
 #[cfg(test)]
 pub fn groups(agents: &[Arc<Agent>]) -> Vec<Arc<Group>> {
     let keys: HashSet<AgentKey> = agents.iter().map(|a| a.pane).collect();

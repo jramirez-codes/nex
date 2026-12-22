@@ -1,4 +1,4 @@
-//! What's on screen ([`Viewing`](crate::agents::model::Viewing)) as the list shows it: a
+//! What's on screen ([`Viewing`]) as the list shows it: a
 //! row's `Tab N` is in the accent color while its agent is on screen (the painter asks
 //! [`Viewing::of`](crate::agents::model::Viewing::of)), and a closed team opens when one of
 //! its members comes into view, so its row is there to see ([`teams_to_open`]). There's no

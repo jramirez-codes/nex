@@ -3,11 +3,11 @@
 //! each helper's own helpers under it; a pipeline is a team of its stages. Everything else
 //! (an agent nobody started, whose helpers are gone) is a team of one.
 //!
-//! [`board`] sorts the teams for the pane: Pipelines first, newest run first, never moving
+//! [`board()`] sorts the teams for the pane: Pipelines first, newest run first, never moving
 //! between sections: each run started from a shell as the lead of its own team, and each
 //! agent that started runs as the lead of a team holding them (agent, run, its stages, what
 //! they started), listed there only, not again by its status. The other teams are in
-//! sections by status after it ([`SECTIONS`]), Idle last. A team's status is its most urgent member's,
+//! sections by status after it (`SECTIONS` in `board`), Idle last. A team's status is its most urgent member's,
 //! so a helper that needs you brings its whole team up to Needs You. Inside a team, helpers
 //! are ordered like the sections are (the ones that need you, then done, working and idle,
 //! each in the order they started, a helper's own helpers under it, sorted among
@@ -19,7 +19,8 @@
 //!
 //! This file holds a team ([`Group`]) and its open card's tree; start here, then:
 //!
-//! - `board`: the teams as the pane lists them ([`board`]) and as the tracker reads them.
+//! - `board`: the teams as the pane lists them ([`board()`]), and, for the tests only, all of
+//!   them in one list (`groups`).
 //! - `steps`: a pipeline's steps.
 
 use std::collections::{HashMap, HashSet};

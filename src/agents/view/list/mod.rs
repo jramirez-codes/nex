@@ -5,7 +5,8 @@
 //! Start at [`AgentsPane::paint_list`].
 //!
 //! - `row_clicks`: what takes clicks inside a row: the chevron, a note's ⋮ menu, the
-//!   worktree's hover and the card's "New note" menu.
+//!   worktree's hover and the card's "New note" menu; and what deleting a note asks for,
+//!   from its menu or the Delete key.
 
 mod row_clicks;
 
@@ -24,6 +25,9 @@ use crate::agents::view::state::motion_state::{Drawn, Motion};
 use crate::agents::view::state::reveal::Held;
 use crate::agents::view::{Frame, LaidOut};
 use crate::ui::glide::Lerp;
+
+/// How long a card's or a row's hover takes to fade in or out (seconds).
+const HOVER_TIME: f32 = 0.12;
 
 /// What the list's painters share in a frame.
 struct List<'a> {
@@ -66,7 +70,7 @@ impl List<'_> {
     fn card_hover(&self, key: AgentKey, r: Rect) -> f32 {
         let (f, h) = (self.f, &self.h);
         let on = f.ui.rect_contains_pointer(r.intersect(h.clip));
-        f.ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { 0.12 } else { 0.0 })
+        f.ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { HOVER_TIME } else { 0.0 })
     }
 }
 
@@ -335,7 +339,7 @@ impl AgentsPane {
         let look = RowLook {
             selected: glide_key == Some(key),
             focused: f.focused,
-            hover: f.ui.ctx().animate_bool_with_time(f.id(("hover", key)), pointer.hovered, if f.animate { 0.12 } else { 0.0 }),
+            hover: f.ui.ctx().animate_bool_with_time(f.id(("hover", key)), pointer.hovered, if f.animate { HOVER_TIME } else { 0.0 }),
             seen,
             primary,
             pinned,

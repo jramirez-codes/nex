@@ -2,7 +2,6 @@
 //! worked out again only when the rows, the width or what's on screen changes, or when an age
 //! label it measured would read differently.
 
-use crate::agents::view::paint::{row::NAME_ROOM_MIN, row::PILL_H, row::PILL_ICON, row::pill_word};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,6 +10,7 @@ use egui::{Color32, Painter};
 
 use crate::agents::model::{AgentKey, Viewing, elapsed, elapsed_changes_in};
 use crate::agents::view::layout::Metrics;
+use crate::agents::view::paint::row::{RIGHT_ICON_ROOM, pill_fit, pill_galley};
 use crate::agents::view::rows::{Row, RowKind, Rows};
 use crate::agents::view::ui_font;
 use crate::ui::paint;
@@ -57,7 +57,7 @@ pub(in crate::agents::view) fn may_run_on(r: &Row) -> bool {
 
 /// The top agent rows of `rows` with nothing for line 2 whose title is too long for line 1
 /// at `width` (so it runs on into line 2 and the row is that much taller): its line 1 as
-/// [`row`] lays it out, beside its age, its chevron if it's a team's and its Viewing pill if
+/// [`row()`](crate::agents::view::paint::row::row()) lays it out, beside its age, its chevron if it's a team's and its Viewing pill if
 /// it's on screen.
 pub(in crate::agents::view) fn long_titles(p: &Painter, rows: &Rows, width: f32, viewing: &Viewing, now: Instant) -> HashSet<AgentKey> {
     let m = Metrics::for_width(width);
@@ -68,14 +68,13 @@ pub(in crate::agents::view) fn long_titles(p: &Painter, rows: &Rows, width: f32,
         .filter(|r| {
             let mut right = width - m.side - m.pad;
             if rows.teams[r.team].opens() {
-                right -= 22.0;
+                right -= RIGHT_ICON_ROOM;
             }
             let age = p.layout_no_wrap(elapsed(now.saturating_duration_since(r.agent.since)), ui_font(m.font3), Color32::WHITE);
             let mut name_end = right - age.size().x - 8.0;
             if viewing.of(&r.agent).is_some() {
-                let word = p.layout_no_wrap(pill_word(viewing.pinned(&r.agent)).into(), paint::bold(11.0), Color32::WHITE);
-                let full = 8.0 + PILL_ICON + 5.0 + word.size().x + 9.0;
-                let w = if name_end - full - 8.0 - text_x < NAME_ROOM_MIN { PILL_H + 4.0 } else { full };
+                let word = pill_galley(p, viewing.pinned(&r.agent), Color32::WHITE);
+                let (_, w) = pill_fit(word.size().x, name_end, text_x);
                 name_end -= w + 8.0;
             }
             p.layout_no_wrap(r.name.clone(), paint::bold(m.font1), Color32::WHITE).size().x > name_end - text_x

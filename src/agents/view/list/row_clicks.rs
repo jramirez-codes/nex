@@ -1,5 +1,6 @@
 //! What takes clicks and hovers inside a row, over its own click: the chevron, a note's ⋮
-//! menu, the worktree's full path on hover, and the card's "New note" menu.
+//! menu, the worktree's full path on hover, and the card's "New note" menu. Also what deleting
+//! a note asks for ([`AgentsPane::delete_note_request`]), which the Delete key uses too.
 
 use egui::{Rect, Response, Sense};
 
