@@ -38,6 +38,8 @@ mod zoom_tests;
 
 pub use touch::take_gesture_claim;
 
+use std::ops::Range;
+
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
 use crate::project_notes::editor::fold::Folds;
@@ -374,9 +376,11 @@ impl Editor {
     fn enter(&mut self) {
         self.checkpoint();
         self.delete_selection();
+        let from = self.caret.line;
         self.caret = model::enter(&mut self.lines, self.caret);
         self.typing = false;
         self.edited();
+        self.show_lines(from..self.caret.line);
     }
 
     /// Tab and Shift+Tab: indent or outdent a list line, else spaces.
@@ -387,6 +391,8 @@ impl Editor {
         if !outdent && !list {
             return self.insert_text(&" ".repeat(4));
         }
+        // With everything selected, the caret's line can be folded away.
+        self.show_lines(line..line + 1);
         self.checkpoint();
         self.typing = false;
         let removed = if outdent {
@@ -421,6 +427,20 @@ impl Editor {
         if self.folds.hidden(&self.lines, kinds)[a.line..=b.line].iter().all(|h| *h) {
             self.folds.show(&self.lines, kinds, a.line);
             self.folds.show(&self.lines, kinds, b.line);
+        }
+    }
+
+    /// Open what hides any of `lines`: they were just put in, or are about to change.
+    fn show_lines(&mut self, lines: Range<usize>) {
+        if self.folds.is_empty() {
+            return;
+        }
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, self.edits);
+        loop {
+            let hidden = self.folds.hidden(&self.lines, &kinds);
+            let Some(line) = lines.clone().find(|l| hidden[*l]) else { break };
+            self.folds.show(&self.lines, &kinds, line);
         }
     }
 
@@ -595,9 +615,11 @@ impl Editor {
         }
         self.checkpoint();
         self.delete_selection();
+        let from = self.caret.line;
         self.caret = model::insert(&mut self.lines, self.caret, text);
         self.typing = false;
         self.edited();
+        self.show_lines(from..self.caret.line);
     }
 
     /// The selected text, if anything is selected.

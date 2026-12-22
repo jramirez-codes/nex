@@ -107,7 +107,8 @@ impl Folds {
     }
 
     /// Follow the text to `edits`: a fold stays with its line as lines come and go above it, and
-    /// goes when its line was deleted or has nothing to fold any more.
+    /// goes when its line was deleted or has nothing to fold any more. A line that only became code
+    /// (a fence was typed above it, and not closed yet) keeps its fold for when it no longer is.
     pub fn sync(&mut self, lines: &[String], kinds: &[LineKind], edits: u64) {
         if self.at.is_empty() || edits == self.edits {
             return;
@@ -120,15 +121,17 @@ impl Folds {
             .at
             .iter()
             .filter_map(|&f| {
-                if f < p {
-                    Some(f)
+                let (now, same) = if f < p {
+                    (f, true)
                 } else if f >= old_len - s {
-                    Some(f + new_len - old_len)
+                    (f + new_len - old_len, true)
+                } else if old_len == new_len || (f == p && f < new_len - s) {
+                    (f, false)
                 } else {
-                    (old_len == new_len || (f == p && f < new_len - s)).then_some(f)
-                }
+                    return None;
+                };
+                (foldable(lines, kinds, now) || same && kinds[now] == LineKind::Code).then_some(now)
             })
-            .filter(|&f| foldable(lines, kinds, f))
             .collect();
         if at != self.at {
             self.at = at;

@@ -287,3 +287,68 @@ fn keys_after_an_edit_in_the_same_frame_know_the_folds() {
     rig.frame(&mut e, vec![]);
     assert!(lay(&e).lines[1].hidden);
 }
+
+#[test]
+fn tab_with_everything_selected_opens_the_fold_it_edits_in() {
+    for (text, mods, after) in [("# A\n- x", NONE, "# A\n  - x"), ("# A\n- y\n  - x", Modifiers::SHIFT, "# A\n- y\n- x")] {
+        let (mut rig, mut e) = open(text, 0, 3);
+        click_arrow(&mut rig, &mut e, 0);
+        e.select_all();
+        rig.frame(&mut e, vec![]);
+        assert_eq!(shown(&e), [0]);
+        e.key(Key::Tab, mods);
+        rig.frame(&mut e, vec![]);
+        assert_eq!(e.text(), after);
+        assert_eq!(shown(&e).len(), text.lines().count(), "the edited line is in sight");
+    }
+}
+
+#[test]
+fn folds_come_back_when_a_code_block_above_them_is_closed() {
+    let (mut rig, mut e) = open("# A\n\n# B\nb\n# C\n- c\n  - d", 1, 0);
+    click_arrow(&mut rig, &mut e, 2);
+    click_arrow(&mut rig, &mut e, 5);
+    assert_eq!(shown(&e), [0, 1, 2, 4, 5]);
+    e.insert_text("```");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(shown(&e).len(), 7, "code folds nothing");
+    assert!((0..7).all(|l| lay(&e).fold_arrow(l).is_none() || l == 0));
+    e.key(Key::Enter, NONE);
+    rig.frame(&mut e, vec![]);
+    e.insert_text("```");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(shown(&e), [0, 1, 2, 3, 5, 6], "folded again, a line lower");
+}
+
+#[test]
+fn a_line_put_in_at_the_end_of_a_folded_section_is_in_sight() {
+    let start = |rig: &mut Rig| {
+        let mut e = Editor::new("# A\na\n# B\nb");
+        rig.frame(&mut e, vec![]);
+        click_arrow(rig, &mut e, 0);
+        e.set_caret(2, 0);
+        rig.frame(&mut e, vec![]);
+        assert_eq!(shown(&e), [0, 2, 3]);
+        e
+    };
+    let mut rig = Rig::new();
+    let mut e = start(&mut rig);
+    e.key(Key::Enter, NONE);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(shown(&e), [0, 1, 2, 3, 4]);
+    let mut e = start(&mut rig);
+    e.paste("new\n");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "# A\na\nnew\n# B\nb");
+    assert_eq!(shown(&e), [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn ending_a_list_after_a_folded_item_leaves_it_folded() {
+    let (mut rig, mut e) = open("- a\n  - b\n- ", 2, 2);
+    click_arrow(&mut rig, &mut e, 0);
+    e.key(Key::Enter, NONE);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "- a\n  - b\n");
+    assert_eq!(shown(&e), [0, 2]);
+}
