@@ -87,7 +87,8 @@ pub(super) enum Action {
 }
 
 impl App {
-    /// Carry out `action`. Pane 0 stands for the focused pane.
+    /// Carry out `action`. In `ClosePane`, `ToggleMic` and `ToggleSticky`, pane 0 stands for the
+    /// focused pane.
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let focused = self.focused_pane();
         let or_focused = |id: PaneId| if id == 0 { focused } else { Some(id) };
@@ -312,7 +313,7 @@ impl App {
     }
 
     fn scroll_focused(&mut self, action: Action) {
-        let Some(t) = self.focused_pane().and_then(|id| self.panes.terminal_mut(id)) else { return };
+        let Some(t) = self.focused_terminal() else { return };
         t.scroll_to(match action {
             Action::ScrollPageUp => Scroll::PageUp,
             Action::ScrollPageDown => Scroll::PageDown,

@@ -6,7 +6,6 @@
 //! agents, and hosts where the shim was declined, are saved next to the session file
 //! (`agent-hosts.json`), so detached agents are back in the Agents pane after restarting nex,
 //! before any pane connects to their host again.
-
 //!
 //! Start here, at [`Hosts`], which watches them. Children: `prompts` (asking the user),
 //! `notes` (the notice for a host that isn't working), `saved` (`agent-hosts.json`) and
@@ -225,7 +224,7 @@ impl Hosts {
         save(&self.remembered, &self.declined);
     }
 
-    /// Run `job` on a worker thread; its result comes back through [`App::poll_agent_jobs`].
+    /// Run `job` on a worker thread; its result comes back through [`App::poll_agent_jobs`](crate::app::App::poll_agent_jobs).
     fn spawn(&mut self, name: &str, job: impl FnOnce() -> Done + Send + 'static) {
         self.jobs.push(name, Repaint(self.ctx.clone()), (), job);
     }

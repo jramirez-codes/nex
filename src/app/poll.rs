@@ -85,7 +85,7 @@ thread_local! {
 /// window asks for no repaints, and the frame is what notices the new modification time and
 /// reloads. A detached thread that does nothing else; it holds only the context.
 /// `changed` is set before the wake, so the frame it brings runs the poll at once (see
-/// `App::update`) rather than taking it for a frame with nothing to do.
+/// `App::run_background`) rather than taking it for a frame with nothing to do.
 fn watch_config(ctx: egui::Context, mut seen: Option<SystemTime>, changed: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("nex-config-watch".into()).spawn(move || {
         loop {
