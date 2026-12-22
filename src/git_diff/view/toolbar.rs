@@ -4,8 +4,8 @@ use egui::{FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::git_diff::view::{BRANCH_GLYPH, Frame, SIDE, refresh_icon};
 use crate::git_diff::{Filter, GitDiff};
-use crate::ui::file_icons::paint_glyph;
-use crate::ui::paint;
+use crate::ui::icons::file_icons::paint_glyph;
+use crate::ui::surfaces::paint;
 use crate::ui::theme::{HAIRLINE, HOVER, white_alpha};
 use crate::ui::widgets::{HoverShape, IconButton, Segmented};
 

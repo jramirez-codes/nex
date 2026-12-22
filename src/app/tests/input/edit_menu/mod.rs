@@ -13,7 +13,7 @@ use egui::{Event, Key, Modifiers, OutputCommand, Pos2, Rect, TouchPhase, Vec2};
 
 use crate::app::tests::{MENU_FADE_IN, TempDir, TestApp, quiet_shell};
 use crate::pane::PaneId;
-use crate::ui::edit_menu::MenuItem;
+use crate::ui::overlays::edit_menu::MenuItem;
 
 /// Frames for a held finger to become a long press.
 pub(super) const HOLD: usize = 35;

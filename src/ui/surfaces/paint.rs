@@ -9,8 +9,8 @@ use egui::epaint::Shadow;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use egui_glass::Material;
 
-use crate::ui::backdrop::Backdrop;
-use crate::ui::glass;
+use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::surfaces::glass;
 
 pub const UI_BOLD: &str = "ui-bold";
 
@@ -19,7 +19,7 @@ pub fn bold(size: f32) -> FontId {
 }
 
 /// Only the top corners rounded (for glass highlights on the upper half of a shape).
-pub(super) fn top_radius(r: u8) -> CornerRadius {
+pub(in crate::ui) fn top_radius(r: u8) -> CornerRadius {
     CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
 }
 
@@ -44,7 +44,7 @@ pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
 }
 
 /// The glass of a pane over the wallpaper: [`glass::pane`], under the name its callers use.
-pub use crate::ui::glass::pane as pane_material;
+pub use crate::ui::surfaces::glass::pane as pane_material;
 
 /// [`tab_track`]'s fill. Over the wallpaper, the tint a focused pane gets (see
 /// [`pane_material`]), so the track reads as the panes' color, sharp wallpaper or blurred; on

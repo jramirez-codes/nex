@@ -32,7 +32,7 @@ use crate::agents::view::state::notes::Swipe;
 use crate::agents::view::state::pulse::Pulse;
 use crate::agents::view::state::reveal::Reveal;
 use crate::project_notes::Library;
-use crate::ui::notice::{Notice, NoticeKey, Notices};
+use crate::ui::overlays::notice::{Notice, NoticeKey, Notices};
 
 /// What the view keeps between frames.
 pub(in crate::agents) struct ViewState {

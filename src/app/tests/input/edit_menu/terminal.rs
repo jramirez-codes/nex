@@ -9,7 +9,7 @@ use crate::app::tests::input::edit_menu::copies;
 use crate::app::tests::{DESKTOP, MENU_FADE_IN, TestApp, quiet_shell};
 use crate::config::Config;
 use crate::pane::PaneId;
-use crate::ui::edit_menu::{GAP, MenuItem};
+use crate::ui::overlays::edit_menu::{GAP, MenuItem};
 
 impl TestApp {
     /// Clear terminal `id` and fill every row with `line`.
@@ -32,7 +32,7 @@ fn a_touch_selection_shows_the_menu() {
     assert!(s.has_selection(id), "the long press didn't select");
     let items = s.menu().expect("no menu after a touch selection");
     assert_eq!(items.first(), Some(&MenuItem::Copy), "{items:?}");
-    assert!(items.len() <= crate::ui::edit_menu::MAX_ITEMS);
+    assert!(items.len() <= crate::ui::overlays::edit_menu::MAX_ITEMS);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Reading a pane header's title that's too long to fit: while a finger is held on the
 //! header (or the secondary mouse button, on desktop), the title scrolls sideways,
-//! marquee-style (the timing the Agents pane's held cards use, `ui::glide::marquee`): a
+//! marquee-style (the timing the Agents pane's held cards use, `ui::motion::glide::marquee`): a
 //! blink's pause, along to its end, a pause there, and back, for as long as the hold lasts.
 //! Letting go snaps it back to the usual faded-out start. A title that fits doesn't move;
 //! with animations off a held title shows its end.
@@ -10,7 +10,7 @@
 //! be held at a time, so there is one hold, not one per pane.
 
 use crate::pane::PaneId;
-use crate::ui::glide::marquee;
+use crate::ui::motion::glide::marquee;
 
 /// The header being held, if one is.
 #[derive(Default)]

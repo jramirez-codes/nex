@@ -12,7 +12,7 @@ use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::view::{Hit, Layout};
-use crate::ui::edit_menu::MenuStyle;
+use crate::ui::overlays::edit_menu::MenuStyle;
 
 /// How near the pane's top or bottom edge a held finger starts scrolling (points).
 const EDGE: f32 = 36.0;

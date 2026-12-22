@@ -57,7 +57,7 @@ define_class!(
             match crate::link::link_in_launch(true, url.as_deref(), false) {
                 Ok(link) => {
                     eprintln!("nex: links: opening {link}");
-                    super::super::desktop::queue_link(link.to_owned());
+                    crate::platform::stubs::desktop::queue_link(link.to_owned());
                 }
                 Err(why) => eprintln!("nex: links: no link: {why}"),
             }

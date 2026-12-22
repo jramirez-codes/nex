@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::agents::{Request, Target};
-use crate::ui::glide::set_animations;
+use crate::ui::motion::glide::set_animations;
 
 mod cards;
 mod connectors;
@@ -103,7 +103,7 @@ pub(super) fn frame_wide_with(
     agents: &Agents,
     time: &mut f64,
     width: f32,
-    notes: &[crate::ui::notice::Notice],
+    notes: &[crate::ui::overlays::notice::Notice],
 ) -> Vec<egui::epaint::ClippedShape> {
     *time += 0.05;
     let theme = Theme::from_config(&crate::config::Config::default());

@@ -50,7 +50,7 @@ pub enum NoteAction {
     /// The back chevron was tapped.
     Back,
     /// Selecting ended: show the edit menu over the selection, in this style.
-    Menu(crate::ui::edit_menu::MenuStyle),
+    Menu(crate::ui::overlays::edit_menu::MenuStyle),
 }
 
 impl NotePane {
@@ -73,7 +73,7 @@ impl NotePane {
         let body =
             if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
         let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
-        let animate = crate::ui::glide::animations(ui.ctx());
+        let animate = crate::ui::motion::glide::animations(ui.ctx());
         let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
         if let Some(state) = self.editor.reading()

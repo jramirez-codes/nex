@@ -2,10 +2,10 @@
 
 use egui::{Align2, Color32, DragAndDrop, FontId, Id, LayerId, Order, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::ui::file_icons::{self, LINK_MARK};
+use crate::ui::icons::file_icons::{self, LINK_MARK};
 use crate::ui::theme::ACCENT;
 use crate::ui::theme::Theme;
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 use crate::config::View;
 use crate::file_explorer::Entry;
@@ -96,7 +96,7 @@ pub fn drag_image(ctx: &egui::Context, c: &Theme, drag: &ExplorerDrag) -> Option
     let min = (bounds.min.to_vec2() * zoom).floor() - Vec2::splat(1.0);
     let max = (bounds.max.to_vec2() * zoom).ceil() + Vec2::splat(1.0);
     let size = [((max.x - min.x) * scale) as usize, ((max.y - min.y) * scale) as usize];
-    let pixels = crate::ui::raster::render(ctx, shapes, (min / zoom).to_pos2(), zoom * scale, size);
+    let pixels = crate::ui::surfaces::raster::render(ctx, shapes, (min / zoom).to_pos2(), zoom * scale, size);
     Some(crate::platform::DragImage { pixels, size, scale: scale as i32, hotspot: [-min.x as i32, -min.y as i32] })
 }
 
@@ -279,7 +279,7 @@ mod tests {
 
     use crate::file_explorer::Entry;
     use crate::file_explorer::fs::ops::human_size;
-    use crate::ui::file_icons::file_glyph;
+    use crate::ui::icons::file_icons::file_glyph;
 
     fn entry(name: &str, is_dir: bool, size: Option<u64>, executable: bool) -> Entry {
         Entry::new(name.to_string(), PathBuf::from("/tmp").join(name), is_dir, size, false, executable)

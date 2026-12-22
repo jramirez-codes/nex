@@ -13,7 +13,7 @@ use crate::app::input::press::LONG_PRESS;
 use crate::app::workspace::tab_set::Shown;
 
 /// A finger moving further than this (in points) is a swipe, not a tap or a long press.
-pub(in crate::app) const TOUCH_SLOP: f32 = crate::ui::touch_pan::SLOP;
+pub(in crate::app) const TOUCH_SLOP: f32 = crate::ui::motion::touch_pan::SLOP;
 /// A sideways swipe this long switches tabs; a quick flick needs only [`FLICK_DISTANCE`].
 const SWIPE_DISTANCE: f32 = 80.0;
 const FLICK_DISTANCE: f32 = 30.0;

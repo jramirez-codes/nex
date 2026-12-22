@@ -22,12 +22,12 @@ impl Dnd {
     pub fn note_paste_key() {}
 
     /// Hand an explorer drag that left the window to the OS; `false` if it wasn't taken.
-    pub fn start_drag(&mut self, _paths: &[PathBuf], _at: Pos2, _image: Option<super::DragImage>) -> bool {
+    pub fn start_drag(&mut self, _paths: &[PathBuf], _at: Pos2, _image: Option<crate::platform::DragImage>) -> bool {
         false
     }
 
     /// `platform::clipboard_files` reads the clipboard here.
-    pub fn clipboard_files(&self) -> Option<super::ClipboardFiles> {
+    pub fn clipboard_files(&self) -> Option<crate::platform::ClipboardFiles> {
         None
     }
 

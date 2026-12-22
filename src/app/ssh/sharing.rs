@@ -6,7 +6,7 @@
 use egui::Id;
 
 use crate::remote;
-use crate::ui::alert::{Alert, AlertChoice, AlertIcon};
+use crate::ui::overlays::alert::{Alert, AlertChoice, AlertIcon};
 use crate::ui::theme::Theme;
 
 use crate::app::App;

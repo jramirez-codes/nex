@@ -16,18 +16,18 @@ mod log;
 
 use std::sync::Mutex;
 
-pub use super::fontdb::{find_font, nerd_mono_families};
-pub use super::no_dnd::Dnd;
-pub use super::no_watch::{DirWatch, on_dir_change};
-pub use super::phone::{
-    LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
-    file_manager_service, foreground_job, listen_for_links, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start,
-    set_window_title, shell_env, trim_heap, tune_allocator,
-};
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
     private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
 };
+pub use crate::platform::stubs::no_dnd::Dnd;
+pub use crate::platform::stubs::no_watch::{DirWatch, on_dir_change};
+pub use crate::platform::stubs::phone::{
+    LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
+    file_manager_service, foreground_job, listen_for_links, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start,
+    set_window_title, shell_env, trim_heap, tune_allocator,
+};
+pub use crate::platform::text::fontdb::{find_font, nerd_mono_families};
 pub use browser::open_uri;
 pub use clipboard::{clipboard_has_image, clipboard_image, clipboard_text, mirror_copies};
 pub use downloads::{DOWNLOADS_NAME, downloads_dir};

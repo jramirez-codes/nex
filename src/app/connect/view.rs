@@ -11,12 +11,12 @@ use crate::app::connect::{Connect, DrawnCard};
 use crate::app::header_height;
 use crate::app::workspace::draw::{PANE_RADIUS, TitleStyle, header_glyph_rect, header_title};
 use crate::config::Config;
-use crate::ui::alert::{self, BLUE};
-use crate::ui::backdrop::Backdrop;
-use crate::ui::callout::{Callout, callout};
-use crate::ui::paint::{self, bold};
+use crate::ui::overlays::alert::{self, BLUE};
+use crate::ui::overlays::callout::{Callout, callout};
+use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::surfaces::paint::{self, bold};
 use crate::ui::theme::{ERROR, HAIRLINE, Theme};
-use crate::ui::{dog, glide};
+use crate::ui::{mascot::dog, motion::glide};
 
 /// The card's width at most, and the room kept either side of it on a narrow screen.
 const COLUMN: f32 = 380.0;

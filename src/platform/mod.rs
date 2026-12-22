@@ -104,42 +104,20 @@ use std::time::SystemTime;
 #[cfg(unix)]
 mod unix;
 
-#[cfg(not(target_os = "linux"))]
-mod fontdb;
-#[cfg(not(target_os = "linux"))]
-mod no_dnd;
-#[cfg(not(target_os = "linux"))]
-mod no_watch;
+mod event_loop;
+mod files;
+mod stubs;
+mod text;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod downloads;
-
+pub use event_loop::winit_app::{WinitApp, vsync};
+pub use files::bundled::bundled_nex_host;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-mod phone;
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod desktop;
-
-mod winit_app;
-pub use winit_app::{WinitApp, vsync};
-
-mod bundled;
-pub use bundled::bundled_nex_host;
-
-mod pasted_image;
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub use pasted_image::{MAX_IMAGE_BYTES, image_file_name};
-pub use pasted_image::{PastedImage, save_image};
-
-#[cfg(any(target_os = "android", test))]
-mod autospace;
+pub use files::pasted_image::{MAX_IMAGE_BYTES, image_file_name};
+pub use files::pasted_image::{PastedImage, save_image};
 #[cfg(target_os = "android")]
-pub use autospace::AutoSpace;
-
-#[cfg(any(target_os = "ios", test))]
-mod text_edit;
+pub use text::autospace::AutoSpace;
 #[cfg(target_os = "ios")]
-pub use text_edit::edit_between;
+pub use text::text_edit::edit_between;
 
 #[cfg(target_os = "linux")]
 mod linux;

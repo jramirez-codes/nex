@@ -5,7 +5,7 @@ use egui::{Pos2, Rect, Ui, Vec2};
 
 use crate::app::App;
 use crate::app::workspace::tabs::tab_set::Shown;
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 
 use super::{MAX_TAB_WIDTH, MIN_TAB_WIDTH, TAB_HEIGHT, TRACK_PAD};
 

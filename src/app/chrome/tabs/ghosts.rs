@@ -6,7 +6,7 @@ use egui::{FontId, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2};
 use crate::app::App;
 use crate::app::animation::tab_close::GLYPH;
 use crate::ui::theme::Theme;
-use crate::ui::{glide, icons, paint};
+use crate::ui::{icons, motion::glide, surfaces::paint};
 
 use super::{TAB_END_PAD, TAB_HOVER, TAB_ROUNDING, TAB_SEPARATOR, TITLE_FADE, TITLE_SIZE};
 

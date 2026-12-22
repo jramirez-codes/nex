@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 
 use fontdb::{Database, Query, Source, Stretch, Style};
 
-use super::backend::{FONT_DIRS, MONOSPACE, SANS_SERIF};
-use super::{Family, FontFace, Weight};
+use crate::platform::backend::{FONT_DIRS, MONOSPACE, SANS_SERIF};
+use crate::platform::{Family, FontFace, Weight};
 
 /// Scanned once; a few dozen milliseconds on a typical system.
 fn db() -> &'static Database {

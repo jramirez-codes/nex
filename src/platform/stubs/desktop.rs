@@ -2,7 +2,7 @@
 //! haptics, microphone permission prompt or system bars, a physical keyboard and a full-size
 //! screen, and egui does the clipboard's text itself.
 
-pub use super::downloads::{DOWNLOADS_NAME, downloads_dir};
+pub use crate::platform::files::downloads::{DOWNLOADS_NAME, downloads_dir};
 
 /// Panes run shells on this machine.
 pub const LOCAL_SHELLS: bool = true;
@@ -22,12 +22,12 @@ pub fn content_rect_px() -> Option<[f32; 4]> {
 }
 
 /// Only the phones have an on-screen keyboard that types outside of key events.
-pub fn typed_text() -> Vec<super::Typed> {
+pub fn typed_text() -> Vec<crate::platform::Typed> {
     Vec::new()
 }
 
 /// Desktops have no haptics to play.
-pub fn haptic(_kind: super::Haptic) {}
+pub fn haptic(_kind: crate::platform::Haptic) {}
 
 pub fn sync_soft_keyboard(_ctx: &egui::Context) {}
 
@@ -50,7 +50,7 @@ pub fn opened_links(ctx: &egui::Context) -> Vec<String> {
 pub fn listen_for_links() {}
 
 /// Queue `link` for [`opened_links`] and wake a frame to read it. Any thread.
-pub(super) fn queue_link(link: String) {
+pub(in crate::platform) fn queue_link(link: String) {
     if let Ok(mut queue) = OPENED.lock() {
         queue.push(link);
     }
@@ -142,18 +142,18 @@ pub fn mic_allowed() -> bool {
 pub fn ask_mic() {}
 
 /// Opening the mic is all it takes here.
-pub fn prepare_mic() -> Result<(), super::MicRefused> {
+pub fn prepare_mic() -> Result<(), crate::platform::MicRefused> {
     Ok(())
 }
 
 /// Only Android reads images off the clipboard this way (desktops read them with
-/// [`ClipboardFiles`](super::ClipboardFiles)).
+/// [`ClipboardFiles`](crate::platform::ClipboardFiles)).
 pub fn clipboard_has_image() -> bool {
     false
 }
 
 /// See [`clipboard_has_image`].
-pub fn clipboard_image() -> Result<Option<super::PastedImage>, String> {
+pub fn clipboard_image() -> Result<Option<crate::platform::PastedImage>, String> {
     Ok(None)
 }
 

@@ -14,7 +14,7 @@ pub(super) fn drawn_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String,
                     .job
                     .sections
                     .first()
-                    .is_some_and(|s| s.format.font_id.family == egui::FontFamily::Name(crate::ui::paint::UI_BOLD.into()));
+                    .is_some_and(|s| s.format.font_id.family == egui::FontFamily::Name(crate::ui::surfaces::paint::UI_BOLD.into()));
                 out.push((t.galley.text().to_string(), t.galley.elided, bold));
             }
             _ => {}

@@ -2,7 +2,7 @@
 //! stops. One set of numbers for every fling (lists, terminals, the title-bar tabs), so they
 //! all feel the same.
 
-use crate::ui::glide;
+use crate::ui::motion::glide;
 
 /// A fling starts above this speed and stops below [`FLING_STOP`] (points a second).
 pub const FLING_START: f32 = 300.0;

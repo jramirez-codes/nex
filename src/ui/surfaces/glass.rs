@@ -7,7 +7,7 @@
 use egui::Color32;
 use egui_glass::Material;
 
-use crate::ui::backdrop::Backdrop;
+use crate::ui::surfaces::backdrop::Backdrop;
 
 /// The tint [`pill`] gets over a sharp wallpaper.
 pub const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
@@ -110,7 +110,7 @@ mod tests {
             let ctx = egui::Context::default();
             backdrop.set(&ctx);
             assert_eq!(notice(&ctx), pill(backdrop));
-            assert_eq!(crate::ui::notice::material(&ctx), pill(backdrop));
+            assert_eq!(crate::ui::overlays::notice::material(&ctx), pill(backdrop));
         }
     }
 

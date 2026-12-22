@@ -6,7 +6,7 @@ use egui::{FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::git_diff::git::diff::Hunk;
 use crate::git_diff::view::{HUNK_CAPTION_H, HUNK_RADIUS, mono, opaque};
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 use crate::ui::theme::{Theme, white_alpha};
 
 /// The share bar's corner radius.

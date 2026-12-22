@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use egui::{Color32, Id, Key, RichText, Sense, Vec2};
 
 use crate::pane::PaneId;
-use crate::ui::sheet;
+use crate::ui::overlays::sheet;
 use crate::ui::theme::Theme;
 use crate::uri::tilde;
 

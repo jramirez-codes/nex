@@ -11,7 +11,7 @@ use crate::pane::PaneId;
 use crate::render;
 use crate::terminal::Terminal;
 use crate::terminal::input::{self, MouseAction, MouseButton};
-use crate::ui::edit_menu::MenuStyle;
+use crate::ui::overlays::edit_menu::MenuStyle;
 
 use crate::app::App;
 use crate::app::actions::Action;

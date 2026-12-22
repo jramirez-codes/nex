@@ -14,9 +14,9 @@ use crate::agents::model::elapsed;
 use crate::agents::view::layout::{self, Metrics, Placed};
 use crate::agents::view::rows::{Badge, Row, RowKind};
 use crate::agents::view::{Frame, ui_font};
-use crate::ui::glide::Lerp;
+use crate::ui::motion::glide::Lerp;
 use crate::ui::theme::white_alpha;
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 /// The Viewing pill's height, and its icon's size.
 const PILL_H: f32 = 20.0;

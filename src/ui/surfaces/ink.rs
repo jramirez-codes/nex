@@ -7,7 +7,7 @@
 use egui::epaint::{Mesh, Tessellator, Vertex};
 use egui::{Color32, Pos2, Rect, Shape};
 
-use crate::ui::glide::smoothstep;
+use crate::ui::motion::glide::smoothstep;
 
 /// Length of a bleed, in seconds.
 pub const INK_ANIM: f64 = 0.5;

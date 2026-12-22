@@ -14,8 +14,8 @@ use std::ops::Range;
 
 use egui::{Id, Painter, Rect, Ui};
 
-use crate::ui::glide;
-use crate::ui::touch_pan::TouchPan;
+use crate::ui::motion::glide;
+use crate::ui::motion::touch_pan::TouchPan;
 use crate::ui::widgets::{ScrollSpan, overlay_scrollbar};
 
 /// One scrolled view's position. Keep it between frames.

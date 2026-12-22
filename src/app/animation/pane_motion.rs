@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use egui::{Pos2, Rect, Shape};
 
 use crate::pane::{Axis, PaneId};
-use crate::ui::glide::{self, Glide, ease_out};
+use crate::ui::motion::glide::{self, Glide, ease_out};
 
 /// Length of a split / close transition, in seconds.
 const PANE_ANIM: f64 = 0.18;

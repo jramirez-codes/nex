@@ -9,7 +9,7 @@ use egui::{Color32, Id, Pos2, Stroke};
 use crate::agents::model::{AgentKey, Status};
 use crate::app::App;
 use crate::pane::PaneId;
-use crate::ui::glide;
+use crate::ui::motion::glide;
 use crate::ui::theme::Theme;
 
 /// One thing asking for the user in a tab: a pane that rang (or sent a notification), or an

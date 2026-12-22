@@ -7,11 +7,11 @@ use egui::{Painter, Sense, Vec2};
 use crate::agents::AgentsPane;
 use crate::agents::view::Frame;
 use crate::agents::view::paint::{NotesLaid, paint_notes};
-use crate::ui::notice;
-use crate::ui::notice::NoticeKey;
+use crate::ui::overlays::notice;
+use crate::ui::overlays::notice::NoticeKey;
 
 /// How far a drag on a notice goes before its direction decides whether it's a swipe
-/// (sideways) or the list's scroll (up or down), as [`crate::ui::touch_pan::TouchPan`] does.
+/// (sideways) or the list's scroll (up or down), as [`crate::ui::motion::touch_pan::TouchPan`] does.
 pub(in crate::agents::view) const SWIPE_SLOP: f32 = 8.0;
 
 /// A drag that started on a notice.

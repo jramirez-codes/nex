@@ -18,9 +18,9 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use egui_glass::Material;
 
-use super::glide::{Lerp, ease_out};
-use super::paint::bold;
-use super::theme::{Theme, white_alpha};
+use crate::ui::motion::glide::{Lerp, ease_out};
+use crate::ui::surfaces::paint::bold;
+use crate::ui::theme::{Theme, white_alpha};
 
 /// How long a notice takes to fade in, or out (seconds).
 pub const FADE: f64 = 0.28;
@@ -64,9 +64,9 @@ pub struct Look {
     pub close_hover: f32,
 }
 
-/// The glass a notice is drawn on: the toasts' ([`crate::ui::glass::notice`]).
+/// The glass a notice is drawn on: the toasts' ([`crate::ui::surfaces::glass::notice`]).
 pub fn material(ctx: &egui::Context) -> Material {
-    crate::ui::glass::notice(ctx)
+    crate::ui::surfaces::glass::notice(ctx)
 }
 
 /// Where the close (×) of a notice at `r` is: its hit target (the drawn mark is smaller,

@@ -15,7 +15,7 @@ use egui::{Align2, Color32, DragAndDrop, FontId, Id, Painter, PointerButton, Pos
 
 use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
-use crate::ui::file_icons::paint_glyph;
+use crate::ui::icons::file_icons::paint_glyph;
 use crate::ui::theme::{ERROR, Theme};
 use crate::ui::widgets::scrollbar_held;
 

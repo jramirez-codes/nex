@@ -333,7 +333,7 @@ fn a_top_row_on_screen_says_viewing_or_pinned() {
 #[test]
 fn a_cards_border_is_never_the_accent_and_the_glass_is_tinted_by_strength() {
     use crate::agents::view::paint::{GLASS_FAINT, GLASS_FULL, GLASS_PRESSED, glass_fill};
-    use crate::ui::glass::agents_highlight;
+    use crate::ui::surfaces::glass::agents_highlight;
     let plain = card_border(&CardLook::default());
     let hovered = card_border(&CardLook { hover: 1.0 });
     assert!(hovered.0.a() > plain.0.a());
@@ -369,7 +369,7 @@ fn avatars_are_rounded_square_tiles_with_the_badge_on_a_corner() {
         let mut found = Vec::new();
         shapes.iter().for_each(|s| rects(s, &mut found));
         let tile = found.iter().find(|(r, _)| *r == at.avatar).unwrap_or_else(|| panic!("{kind:?}: no tile at {:?}", at.avatar));
-        assert_eq!(tile.1, crate::ui::tile::tile_radius(at.avatar), "{kind:?}: a rounded square's corners");
+        assert_eq!(tile.1, crate::ui::icons::tile::tile_radius(at.avatar), "{kind:?}: a rounded square's corners");
         assert!((tile.1 as f32) < size / 2.0 - 1.0, "{kind:?}: not a circle");
         let badge = crate::agents::view::paint::badge_at(at.avatar);
         assert!(badge.x < at.avatar.left() + 6.0 && badge.y < at.avatar.top() + 6.0, "{kind:?}: on its top-left corner: {badge:?}");

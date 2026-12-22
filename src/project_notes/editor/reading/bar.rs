@@ -3,9 +3,9 @@
 use egui::{Color32, CursorIcon, FontId, Id, Painter, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::project_notes::editor::reading::{RATES, ReadCommand, ReadingState};
-use crate::ui::edit_menu::{HEIGHT, MOUSE_HEIGHT};
 use crate::ui::icons::{icon_close, icon_pause, icon_play};
-use crate::ui::paint::{bold, glass_pill};
+use crate::ui::overlays::edit_menu::{HEIGHT, MOUSE_HEIGHT};
+use crate::ui::surfaces::paint::{bold, glass_pill};
 use crate::ui::theme::white_alpha;
 
 const RADIUS: u8 = 12;
@@ -159,7 +159,7 @@ mod tests {
     fn plain_ctx() -> egui::Context {
         let mut defs = egui::FontDefinitions::default();
         let prop = defs.families[&egui::FontFamily::Proportional].clone();
-        for family in [crate::ui::paint::UI_BOLD, "icons"] {
+        for family in [crate::ui::surfaces::paint::UI_BOLD, "icons"] {
             defs.families.insert(egui::FontFamily::Name(family.into()), prop.clone());
         }
         let ctx = egui::Context::default();

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::{ProcInfo, ShortcutStyle};
+use crate::platform::{ProcInfo, ShortcutStyle};
 
 /// No shells on the phone: panes are ssh sessions to a host.
 pub const LOCAL_SHELLS: bool = false;
@@ -60,7 +60,7 @@ pub fn process_start(_pid: u32) -> Option<String> {
 }
 
 /// Files and images on the clipboard aren't read here.
-pub fn clipboard_files() -> Option<super::ClipboardFiles> {
+pub fn clipboard_files() -> Option<crate::platform::ClipboardFiles> {
     None
 }
 
@@ -79,11 +79,11 @@ pub fn file_manager_service(_window_args: &[String]) -> Result<(), String> {
 pub fn notify(_title: &str, _body: &str) {}
 
 /// Files live on the ssh host, so there are no local apps to open them with.
-pub fn apps_for(_path: &Path) -> Vec<super::AppChoice> {
+pub fn apps_for(_path: &Path) -> Vec<crate::platform::AppChoice> {
     Vec::new()
 }
 
-pub fn open_with(_app: &super::AppChoice, _path: &Path) {}
+pub fn open_with(_app: &crate::platform::AppChoice, _path: &Path) {}
 
 pub fn mime_type(_path: &Path) -> Option<String> {
     None

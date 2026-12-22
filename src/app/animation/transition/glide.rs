@@ -13,7 +13,7 @@ use egui::epaint::{ClippedShape, Tessellator};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::{Color32, Painter, Rect, Shape, Vec2};
 
-use crate::ui::glide::{ease_out, smoothstep};
+use crate::ui::motion::glide::{ease_out, smoothstep};
 
 use super::{Switch, Transition};
 

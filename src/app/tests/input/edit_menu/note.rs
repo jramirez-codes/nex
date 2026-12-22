@@ -7,7 +7,7 @@ use egui::{Event, Key, Modifiers, Pos2, TouchPhase, Vec2};
 use crate::app::input::edit_menu::note_menu_items;
 use crate::app::tests::input::edit_menu::{HOLD, copies, note_window};
 use crate::app::tests::{MENU_FADE_IN, TestApp};
-use crate::ui::edit_menu::MenuItem;
+use crate::ui::overlays::edit_menu::MenuItem;
 
 impl TestApp {
     /// Tap `item` in the open menu (the buttons' widths follow their labels), with a finger or

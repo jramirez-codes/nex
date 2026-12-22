@@ -49,8 +49,8 @@ use crate::project_notes::editor::undo::Snap;
 use crate::project_notes::editor::view::copy_button::CopyState;
 use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
-use crate::ui::edit_menu::MenuStyle;
-use crate::ui::scroll::ScrollView;
+use crate::ui::motion::scroll::ScrollView;
+use crate::ui::overlays::edit_menu::MenuStyle;
 use crate::ui::theme::Theme;
 
 /// What [`Editor::show`] needs besides where.

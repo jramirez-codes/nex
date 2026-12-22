@@ -12,9 +12,9 @@ use std::time::Duration;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Galley, Id, LayerId, Order, Pos2, Rect, Vec2};
 
-use super::glide::{animations, ease_out};
-use super::paint::{bold, glass_pill};
-use super::theme::Theme;
+use crate::ui::motion::glide::{animations, ease_out};
+use crate::ui::surfaces::paint::{bold, glass_pill};
+use crate::ui::theme::Theme;
 
 /// How long a toast is on screen, including its fades (seconds).
 const TOAST_TIME: f64 = 1.5;
@@ -223,7 +223,7 @@ mod tests {
         let (d, painted) = delay_at(&ctx, &toast, 100.5);
         assert!(painted && near(d, TOAST_TIME - FADE_TIME - 0.5), "{d:?}");
         // Animations off: asleep until it expires, then gone.
-        super::super::glide::set_animations(&ctx, false);
+        crate::ui::motion::glide::set_animations(&ctx, false);
         let (d, painted) = delay_at(&ctx, &toast, 100.5);
         assert!(painted && near(d, TOAST_TIME - 0.5), "{d:?}");
         assert!(!delay_at(&ctx, &toast, 100.0 + TOAST_TIME).1);

@@ -23,7 +23,7 @@ use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 use crate::project_notes::editor::reading::words::{Script, Word};
 use crate::project_notes::editor::view::{Hit, Layout};
-use crate::ui::scroll::ScrollView;
+use crate::ui::motion::scroll::ScrollView;
 use crate::ui::theme::Theme;
 
 pub use speed::RATES;

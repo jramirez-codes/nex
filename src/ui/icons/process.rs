@@ -13,7 +13,7 @@ pub const NOTE_PROCESS: &str = "note";
 pub const PIPELINE_PROCESS: &str = "pipeline";
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(in crate::ui) enum Kind {
     Shell,
     Node,
     Folder,
@@ -24,7 +24,7 @@ pub(super) enum Kind {
     Other,
 }
 
-pub(super) fn kind(process: &str) -> Kind {
+pub(in crate::ui) fn kind(process: &str) -> Kind {
     match process {
         "bash" | "zsh" | "fish" | "sh" | "dash" | "nu" | "ksh" | "tcsh" | "elvish" | "xonsh" | "" => Kind::Shell,
         "node" | "nodejs" | "npm" | "npx" | "pnpm" | "yarn" | "deno" => Kind::Node,
@@ -49,7 +49,7 @@ pub fn title_mark<'a>(process: &str, title: &'a str) -> (Option<&'a str>, &'a st
 }
 
 /// The process' initial, for tiles without a glyph of their own.
-pub(super) fn initial(process: &str) -> String {
+pub(in crate::ui) fn initial(process: &str) -> String {
     process.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
 }
 

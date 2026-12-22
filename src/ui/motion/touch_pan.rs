@@ -7,7 +7,7 @@
 
 use egui::{Pos2, Rect, Ui};
 
-use crate::ui::Fling;
+use crate::ui::motion::fling::Fling;
 
 /// A finger moving further than this (in points) is a swipe, not a tap or a long press.
 pub const SLOP: f32 = 10.0;
@@ -250,7 +250,7 @@ mod tests {
             s.frame(vec![]);
             match s.pan.phase {
                 Phase::Flinging(f) if f.speed() < FLING_VISIBLE => {
-                    assert!(f.speed() >= crate::ui::fling::FLING_STOP);
+                    assert!(f.speed() >= crate::ui::motion::fling::FLING_STOP);
                     break;
                 }
                 Phase::Flinging(_) => {}

@@ -16,7 +16,7 @@ use egui::{FontData, FontDefinitions, FontFamily};
 use crate::config::Config;
 use crate::platform::{self, Family, FontFace, Weight};
 use crate::render::{FONT_BOLD, FONT_BOLD_ITALIC, FONT_ICONS, FONT_ITALIC, FONT_REGULAR};
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 
 /// Font files are memory-mapped, not read. egui uses borrowed font bytes as they are but
 /// clones owned ones, so reading a file kept it in memory twice; a mapping costs nothing up
@@ -242,7 +242,7 @@ fn apply(ctx: &egui::Context, found: Lookup) {
 
     ctx.set_fonts(defs);
     // Icons are sized from glyph widths measured in the old fonts.
-    crate::ui::file_icons::fonts_changed(ctx);
+    crate::ui::icons::file_icons::fonts_changed(ctx);
 }
 
 #[cfg(test)]

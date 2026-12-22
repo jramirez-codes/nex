@@ -11,7 +11,7 @@ use crate::app::ssh::sharing::SharingPrompt;
 use crate::config::AgentShim;
 use crate::remote::host::{self, Reach};
 use crate::remote::{self, SshTarget};
-use crate::ui::alert::{Alert, AlertChoice, AlertIcon};
+use crate::ui::overlays::alert::{Alert, AlertChoice, AlertIcon};
 use crate::ui::theme::Theme;
 
 /// An alert about agents on a host.

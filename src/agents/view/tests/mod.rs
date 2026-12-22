@@ -83,7 +83,7 @@ fn frame_with(
     time: &mut f64,
     events: Vec<egui::Event>,
     viewing: &Viewing,
-    notes: &[crate::ui::notice::Notice],
+    notes: &[crate::ui::overlays::notice::Notice],
 ) {
     frame_library(ctx, pane, agents, time, events, viewing, notes, &Library::new(), None);
 }
@@ -97,7 +97,7 @@ fn frame_library(
     time: &mut f64,
     events: Vec<egui::Event>,
     viewing: &Viewing,
-    notes: &[crate::ui::notice::Notice],
+    notes: &[crate::ui::overlays::notice::Notice],
     library: &Library,
     open: Option<(&crate::project_notes::Folder, &str)>,
 ) {
@@ -168,6 +168,6 @@ fn touch(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut
 fn reveal_ctx() -> egui::Context {
     let ctx = egui::Context::default();
     crate::render::fonts::install(&ctx, &crate::config::Config::default());
-    crate::ui::glide::set_animations(&ctx, true);
+    crate::ui::motion::glide::set_animations(&ctx, true);
     ctx
 }

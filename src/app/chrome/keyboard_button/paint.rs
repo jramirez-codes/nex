@@ -8,8 +8,8 @@ use egui_glass::{Material, fallback};
 use crate::app::App;
 use crate::app::chrome::keyboard_button::gesture::{SPRING_TIME, unit};
 use crate::app::chrome::keyboard_button::{KeyboardButton, SIZE, Target};
-use crate::ui::glide::{Lerp, animations, ease_out};
 use crate::ui::icons::{icon_control, icon_keyboard, icon_keyboard_hide, icon_mic, icon_pause, icon_play};
+use crate::ui::motion::glide::{Lerp, animations, ease_out};
 use crate::ui::theme::Theme;
 
 /// The joystick's track, as wide as the button opens to.
@@ -195,7 +195,7 @@ struct Glass {
     shadow: f32,
 }
 
-/// A round glass shape, like [`glass_pill`](crate::ui::paint::glass_pill) for a circle, faded
+/// A round glass shape, like [`glass_pill`](crate::ui::surfaces::paint::glass_pill) for a circle, faded
 /// by `alpha`: Liquid Glass tinted with `g.tint` (with `g.rim` drawn on it unless it is the
 /// plain rim), or without it the flat [`fallback::circle`].
 fn glass(p: &Painter, c: Pos2, radius: f32, g: Glass, alpha: f32) {

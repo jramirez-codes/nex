@@ -8,7 +8,7 @@ use egui::{Color32, CursorIcon, Id, Painter, PointerButton, Pos2, Rect, Response
 use crate::pane::Axis;
 use crate::ui::theme::{ERROR, HOVER, Theme};
 use crate::ui::widgets::{HoverShape, IconButton, IconFn, pressed_in};
-use crate::ui::{glide, icons, paint};
+use crate::ui::{icons, motion::glide, surfaces::paint};
 
 use crate::app::App;
 use crate::app::actions::Action;
@@ -268,12 +268,12 @@ impl App {
             None
         };
         // A long title scrolls sideways while the header is held, to be read whole: a finger
-        // held still (`ui::hold`; once held, the header doesn't drag the pane, above), or the
+        // held still (`ui::motion::hold`; once held, the header doesn't drag the pane, above), or the
         // secondary button held on desktop. One that fits ignores the hold.
         let now = ui.input(|i| i.time);
         let overflow = || header_title_width(painter, text, title_color, font) - (right - title_left(header));
         let secondary = handle.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_down(PointerButton::Secondary));
-        if (crate::ui::hold::held_still(handle) || handle.long_touched() || secondary) && !scroll.held(id) && overflow() > 0.5 {
+        if (crate::ui::motion::hold::held_still(handle) || handle.long_touched() || secondary) && !scroll.held(id) && overflow() > 0.5 {
             scroll.hold(id, now);
         }
         if !ui.input(|i| i.pointer.any_down()) {

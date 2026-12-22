@@ -6,7 +6,7 @@ use egui::{FontId, Id, PointerButton, Pos2, Rect, Sense, Ui, Vec2, ViewportComma
 
 use crate::ui::theme::{HOVER, Theme};
 use crate::ui::widgets::{HoverShape, IconButton};
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 use crate::app::App;
 use crate::app::actions::Action;

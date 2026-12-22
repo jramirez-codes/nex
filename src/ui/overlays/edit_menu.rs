@@ -7,9 +7,9 @@
 
 use egui::{Align2, Color32, Id, Order, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
-use crate::ui::glide::Glide;
 use crate::ui::icons::{EditGlyph, icon_edit};
-use crate::ui::paint::{bold, glass_pill};
+use crate::ui::motion::glide::Glide;
+use crate::ui::surfaces::paint::{bold, glass_pill};
 use crate::ui::theme::white_alpha;
 
 /// The buttons' height: a touch target.
@@ -356,8 +356,8 @@ mod tests {
     fn plain_ctx() -> egui::Context {
         let mut defs = egui::FontDefinitions::default();
         let prop = defs.families[&egui::FontFamily::Proportional].clone();
-        defs.families.insert(egui::FontFamily::Name(crate::ui::paint::UI_BOLD.into()), prop);
-        let font = include_bytes!("../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+        defs.families.insert(egui::FontFamily::Name(crate::ui::surfaces::paint::UI_BOLD.into()), prop);
+        let font = include_bytes!("../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
         defs.font_data.insert("nerd".into(), std::sync::Arc::new(egui::FontData::from_static(font)));
         defs.families.insert(egui::FontFamily::Name(crate::render::FONT_ICONS.into()), vec!["nerd".into()]);
         let ctx = egui::Context::default();

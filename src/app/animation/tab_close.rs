@@ -8,7 +8,7 @@
 
 use egui::{Rect, Vec2};
 
-use crate::ui::glide::{Lerp, ease_in_out, ease_out};
+use crate::ui::motion::glide::{Lerp, ease_in_out, ease_out};
 
 /// The active tab's pill folds into the square around the ×, in seconds.
 const FOLD: f64 = 0.14;

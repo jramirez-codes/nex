@@ -7,7 +7,7 @@ use egui::{Painter, Pos2, Rect, Vec2};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::rows::{Badge, Row, StepGroup};
 use crate::agents::view::{Frame, ui_font};
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 use crate::ui::theme::white_alpha;
 
 /// Where a pipeline card's two lines' centres are from its top (its step bar under them).

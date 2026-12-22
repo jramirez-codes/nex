@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn a_host_notice_fades_out_once_the_host_is_back() {
-    use crate::ui::notice::{FADE, Notice, Tone};
+    use crate::ui::overlays::notice::{FADE, Notice, Tone};
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None)]);
     let mut pane = AgentsPane::new();
@@ -29,13 +29,25 @@ fn a_host_notice_fades_out_once_the_host_is_back() {
 }
 
 /// A notice for the host `key`.
-fn note(key: &str, title: &str, detail: &str) -> crate::ui::notice::Notice {
-    crate::ui::notice::Notice { key: key.into(), title: title.into(), detail: detail.into(), tone: crate::ui::notice::Tone::Warning }
+fn note(key: &str, title: &str, detail: &str) -> crate::ui::overlays::notice::Notice {
+    crate::ui::overlays::notice::Notice {
+        key: key.into(),
+        title: title.into(),
+        detail: detail.into(),
+        tone: crate::ui::overlays::notice::Tone::Warning,
+    }
 }
 
 /// Press, move through `path` and release with the pointer, a frame each, then a frame at
 /// rest, showing `notes`.
-fn pointer_path(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, notes: &[crate::ui::notice::Notice], path: &[Pos2]) {
+fn pointer_path(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    notes: &[crate::ui::overlays::notice::Notice],
+    path: &[Pos2],
+) {
     let none = Viewing::default();
     let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
     let (first, last) = (path[0], *path.last().unwrap());
@@ -113,7 +125,7 @@ fn flat_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
 
 #[test]
 fn the_close_dismisses_a_notice_and_the_list_glides_up() {
-    use crate::ui::notice::FADE;
+    use crate::ui::overlays::notice::FADE;
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None)]);
     let (mut pane, mut time, none) = (AgentsPane::new(), 0.0, Viewing::default());

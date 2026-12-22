@@ -24,10 +24,10 @@ use egui::{Color32, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2
 use crate::app::connect::DrawnCard;
 use crate::app::workspace::draw::{PANE_RADIUS, TitleStyle, header_label, header_title};
 use crate::app::{App, header_height};
-use crate::ui::backdrop::Backdrop;
-use crate::ui::glide::{Lerp, ease_in, ease_in_out, ease_out};
+use crate::ui::motion::glide::{Lerp, ease_in, ease_in_out, ease_out};
+use crate::ui::surfaces::backdrop::Backdrop;
 use crate::ui::theme::{HAIRLINE, Theme};
-use crate::ui::{dog, paint};
+use crate::ui::{mascot::dog, surfaces::paint};
 
 /// The connect card's body fading out and drifting up (ease-in).
 const BODY: (f32, f32) = (0.0, 0.18);
@@ -270,7 +270,7 @@ impl App {
         }
         h.painted = h.painted.saturating_add(1);
         let elapsed = h.elapsed(now);
-        if elapsed >= END || !crate::ui::glide::animations(ctx) {
+        if elapsed >= END || !crate::ui::motion::glide::animations(ctx) {
             self.chrome.strip.dog_wake = Some(h.dog_wake());
             self.anim.handoff = None;
             ctx.request_repaint();

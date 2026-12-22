@@ -8,9 +8,9 @@ use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, CursorIcon, FontId, Id, Key, Layout, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use super::paint::bold;
-use super::sheet;
-use super::theme::{Theme, lighten, white_alpha};
+use crate::ui::overlays::sheet;
+use crate::ui::surfaces::paint::bold;
+use crate::ui::theme::{Theme, lighten, white_alpha};
 
 const WIDTH: f32 = 300.0;
 const RADIUS: u8 = 16;
@@ -224,7 +224,7 @@ pub fn icon_tile(p: &Painter, r: Rect, icon: AlertIcon) {
     p.rect_filled(r, radius, color);
     // Lighter upper half for a little depth.
     let upper = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
-    p.rect_filled(upper, super::paint::top_radius(radius), white_alpha(22));
+    p.rect_filled(upper, crate::ui::surfaces::paint::top_radius(radius), white_alpha(22));
     p.rect_stroke(r, radius, Stroke::new(1.0_f32, white_alpha(40)), StrokeKind::Inside);
 
     let s = r.width() / 52.0;

@@ -7,7 +7,7 @@ use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::input::touch;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::view::Hit;
-use crate::ui::hold::pressed_and_held;
+use crate::ui::motion::hold::pressed_and_held;
 
 /// What the held mouse button is doing.
 #[derive(Clone, Copy, PartialEq)]

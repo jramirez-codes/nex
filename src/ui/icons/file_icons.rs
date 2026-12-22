@@ -185,7 +185,7 @@ pub fn paint_glyph_ink(p: &Painter, family: FontFamily, center: Pos2, side: f32,
 /// layout's own bitmap: at small sizes the font's baseline is rounded to a pixel, which moves
 /// the ink by up to a pixel from where the measurement would put it. The layout is the one
 /// painting needs anyway (and egui keeps it from frame to frame), so this costs nothing more.
-pub(super) fn ink_placement(ctx: &Context, family: FontFamily, center: Pos2, side: f32, ch: char) -> (Arc<Galley>, Pos2) {
+pub(in crate::ui) fn ink_placement(ctx: &Context, family: FontFamily, center: Pos2, side: f32, ch: char) -> (Arc<Galley>, Pos2) {
     let ppp = ctx.pixels_per_point();
     let snap = |v: f32| (v * ppp).round() / ppp;
     let ink = ink_ratio(ctx, &family, ch);
@@ -209,7 +209,7 @@ const INK_PROBE_SIZE: f32 = 8.0 * PROBE_SIZE;
 
 /// The ink rect of `ch` in `family`, as a share of the font size: laid out once and
 /// remembered until the fonts change ([`fonts_changed`]).
-pub(super) fn ink_ratio(ctx: &Context, family: &FontFamily, ch: char) -> Rect {
+pub(in crate::ui) fn ink_ratio(ctx: &Context, family: &FontFamily, ch: char) -> Rect {
     let known = ctx.data_mut(|d| d.get_temp_mut_or_default::<InkRatios>(Id::NULL).0.get(family).and_then(|of| of.get(&ch)).copied());
     if let Some(ink) = known {
         return ink;
@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn nerd_ctx() -> egui::Context {
-        let font = include_bytes!("../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+        let font = include_bytes!("../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert("nerd".into(), std::sync::Arc::new(egui::FontData::from_static(font)));
         defs.families.insert(grid_family(), vec!["nerd".into()]);
@@ -291,7 +291,7 @@ mod tests {
     /// Every glyph above must exist in the embedded font, or it would draw as a box.
     #[test]
     fn glyphs_are_in_the_embedded_font() {
-        let font = include_bytes!("../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+        let font = include_bytes!("../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
         let mut defs = egui::FontDefinitions::empty();
         defs.font_data.insert("nerd".into(), std::sync::Arc::new(egui::FontData::from_static(font)));
         defs.families.insert(FontFamily::Monospace, vec!["nerd".into()]);
@@ -299,7 +299,7 @@ mod tests {
         ctx.set_fonts(defs);
         let _ = ctx.run(Default::default(), |_| {});
         // Every glyph in this file, and the codicons the window chrome draws.
-        let codicons = include_str!("icons.rs").lines().filter(|l| l.starts_with("const COD_")).collect::<Vec<_>>();
+        let codicons = include_str!("mod.rs").lines().filter(|l| l.starts_with("const COD_")).collect::<Vec<_>>();
         assert!(codicons.len() >= 9, "only {} codicons found", codicons.len());
         let src = format!("{}\n{}", include_str!("file_icons.rs"), codicons.join("\n"));
         let mut checked = 0;

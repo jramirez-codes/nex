@@ -261,7 +261,7 @@ fn a_change_read_in_the_frame_a_poll_is_due_keeps_it_armed() {
 #[test]
 fn the_clear_color_changes_with_translucency_only() {
     use crate::app::clear_color_changed;
-    use crate::ui::backdrop::Backdrop;
+    use crate::ui::surfaces::backdrop::Backdrop;
     let solid = Backdrop::default();
     let clear = Backdrop { translucent: true, ..solid };
     assert!(clear_color_changed(solid, clear));

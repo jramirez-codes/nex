@@ -22,7 +22,7 @@ pub fn show<R>(
     backdrop: Option<Color32>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> ModalResponse<R> {
-    let mat = crate::ui::glass::sheet(frame.fill);
+    let mat = crate::ui::surfaces::glass::sheet(frame.fill);
     let mut modal = egui::Modal::new(id).frame(egui::Frame::NONE);
     if let Some(color) = backdrop {
         modal = modal.backdrop_color(color);

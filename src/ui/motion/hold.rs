@@ -3,7 +3,7 @@
 //! own `long_touched` waits out its whole click time (0.8 s) first, which with the scroll's
 //! opening pause felt slow; this takes a hold as soon as it can't be a tap.
 //!
-//! [`marquee`]: crate::ui::glide::marquee
+//! [`marquee`]: crate::ui::motion::glide::marquee
 
 use egui::Response;
 

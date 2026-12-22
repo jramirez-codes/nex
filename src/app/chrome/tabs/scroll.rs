@@ -1,6 +1,6 @@
 //! The title-bar tabs' sideways scroll on phones: [`TabScroll`].
 
-use crate::ui::{Fling, glide};
+use crate::ui::motion::{fling::Fling, glide};
 
 /// How fast the scroll eases to the tab being brought into view, per second.
 const REVEAL_RATE: f32 = 14.0;
@@ -16,7 +16,7 @@ pub(in crate::app) struct TabScroll {
     /// The finger's speed while it swipes, in points a second (positive scrolls toward later
     /// tabs): what the fling starts at.
     velocity: f32,
-    /// Scrolling on after a swipe (`ui::Fling`, as every list does).
+    /// Scrolling on after a swipe (`ui::motion::fling::Fling`, as every list does).
     fling: Option<Fling>,
     /// Easing toward this offset to bring the active tab into view.
     target: Option<f32>,

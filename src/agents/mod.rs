@@ -46,8 +46,8 @@ use egui::{Key, Modifiers, Rect};
 
 use crate::agents::model::AgentKey;
 use crate::pane::PaneId;
+use crate::ui::motion::scroll::ScrollView;
 use crate::ui::nav::NavKey;
-use crate::ui::scroll::ScrollView;
 
 /// What the pane asks the app for (it can't move focus itself).
 #[derive(Clone, Debug, PartialEq, Eq)]

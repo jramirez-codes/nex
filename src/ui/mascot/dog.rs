@@ -6,7 +6,7 @@
 use egui::epaint::{Mesh, PathShape, PathStroke};
 use egui::{Color32, Painter, Pos2, Rect, Shape, Vec2};
 
-use crate::ui::glide::Lerp;
+use crate::ui::motion::glide::Lerp;
 
 /// Length of the wake-up intro, in seconds (the SVG's longest animation).
 pub const INTRO: f32 = 3.6;

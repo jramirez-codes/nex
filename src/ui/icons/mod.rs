@@ -1,6 +1,10 @@
 //! Small vector icons: the codicons in pane headers and window chrome, and the outline view's
-//! tree connectors. App tiles live in [tile](crate::ui::tile), process kinds in
-//! [process](crate::ui::process); both are re-exported here.
+//! tree connectors. App tiles live in [tile](crate::ui::icons::tile), process kinds in
+//! [process](crate::ui::icons::process); both are re-exported here.
+
+pub mod file_icons;
+pub mod process;
+pub mod tile;
 
 use std::sync::OnceLock;
 
@@ -9,10 +13,10 @@ use egui::{Color32, FontFamily, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, 
 use crate::pane::Axis;
 use crate::render::FONT_ICONS;
 
-use super::file_icons::paint_glyph_ink;
+use crate::ui::icons::file_icons::paint_glyph_ink;
 
-pub use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, EXPLORER_PROCESS, NOTE_PROCESS, PIPELINE_PROCESS, title_mark};
-pub use crate::ui::tile::{SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_tile, check, header_glyph, icon_stack, pipeline_phase, sparkle};
+pub use crate::ui::icons::process::{AGENTS_PROCESS, DIFF_PROCESS, EXPLORER_PROCESS, NOTE_PROCESS, PIPELINE_PROCESS, title_mark};
+pub use crate::ui::icons::tile::{SIDEBAR_STACK_STEP, STACK_DEPTH, STACK_STEP, app_tile, check, header_glyph, icon_stack, pipeline_phase, sparkle};
 
 /// Codicons (VS Code's icon set), from the embedded Nerd Font so the window chrome looks the
 /// same whatever font the grid uses, on desktop and Android alike.
@@ -582,7 +586,7 @@ mod tests {
 
     /// A context whose icon font is the embedded one, at `ppp` pixels per point.
     fn icons_ctx(ppp: f32) -> egui::Context {
-        let font = include_bytes!("../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+        let font = include_bytes!("../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert("nerd".into(), std::sync::Arc::new(egui::FontData::from_static(font)));
         defs.families.insert(icons_family(), vec!["nerd".into()]);
@@ -597,7 +601,7 @@ mod tests {
     /// same ink center: in the desktop's and mobile mode's rects, at 1x and 2x.
     #[test]
     fn header_icons_share_one_height_and_center() {
-        use crate::ui::file_icons::{ink_placement, ink_ratio};
+        use crate::ui::icons::file_icons::{ink_placement, ink_ratio};
         let header = [COD_CLOSE, COD_SCREEN_FULL, COD_SCREEN_NORMAL, COD_SPLIT_VERTICAL, COD_SPLIT_HORIZONTAL, COD_MIC, COD_MIC_FILLED, COD_PINNED];
         for ppp in [1.0, 2.0] {
             let ctx = icons_ctx(ppp);
@@ -637,7 +641,7 @@ mod tests {
     /// wide, not the flat dash it was.
     #[test]
     fn cut_is_scissors_the_embedded_font_has() {
-        use crate::ui::file_icons::ink_ratio;
+        use crate::ui::icons::file_icons::ink_ratio;
         let ch = EditGlyph::Cut.char();
         assert_eq!(ch, '\u{f0190}');
         let ctx = icons_ctx(1.0);

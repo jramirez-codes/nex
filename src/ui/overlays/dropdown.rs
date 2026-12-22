@@ -4,8 +4,8 @@
 
 use eframe::egui::{self, Align2, Color32, Id, Painter, Popup, Rect, Response, Sense, Stroke, StrokeKind, Vec2};
 
-use crate::ui::edit_menu::{HEIGHT, MOUSE_HEIGHT};
-use crate::ui::paint::{bold, glass_pill};
+use crate::ui::overlays::edit_menu::{HEIGHT, MOUSE_HEIGHT};
+use crate::ui::surfaces::paint::{bold, glass_pill};
 use crate::ui::theme::{ERROR, white_alpha};
 
 /// The font size for a finger, and for a mouse.
@@ -100,7 +100,7 @@ mod tests {
     fn plain_ctx() -> egui::Context {
         let mut defs = egui::FontDefinitions::default();
         let prop = defs.families[&egui::FontFamily::Proportional].clone();
-        defs.families.insert(egui::FontFamily::Name(crate::ui::paint::UI_BOLD.into()), prop);
+        defs.families.insert(egui::FontFamily::Name(crate::ui::surfaces::paint::UI_BOLD.into()), prop);
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
         let _ = ctx.run(Default::default(), |_| {});

@@ -17,7 +17,7 @@ use crate::remote::host::{Snapshot, State};
 use crate::remote::ssh::Server;
 use crate::remote::ssh::host::RemoteHost;
 use crate::terminal::RemotePane;
-use crate::ui::edit_menu::MenuItem;
+use crate::ui::overlays::edit_menu::MenuItem;
 
 /// A window whose terminal is full of words, with mouse tracking on (as Claude Code turns it
 /// on) and `argv` in its foreground; the terminal, its rect, and a point on its first word.

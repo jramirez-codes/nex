@@ -23,7 +23,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::WindowId;
 
-use super::Dnd;
+use crate::platform::Dnd;
 
 pub struct WinitApp<'a> {
     eframe: EframeWinitApplication<'a>,
@@ -181,7 +181,7 @@ impl ApplicationHandler<UserEvent> for WinitApp<'_> {
                 if key.state == ElementState::Pressed && is_paste(self.mods, &key.logical_key, key.physical_key) =>
             {
                 Dnd::note_paste_key();
-                super::paste_key_pressed(self.mods.shift_key());
+                crate::platform::paste_key_pressed(self.mods.shift_key());
             }
             WindowEvent::RedrawRequested => {
                 let input = std::mem::take(&mut self.input);

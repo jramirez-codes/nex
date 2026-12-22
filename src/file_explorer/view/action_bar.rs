@@ -13,9 +13,9 @@ use crate::file_explorer::view::Frame;
 use crate::file_explorer::view::items::sizes;
 use crate::file_explorer::{FileExplorer, StatusLine};
 use crate::pane::PaneId;
-use crate::ui::file_icons::paint_glyph;
+use crate::ui::icons::file_icons::paint_glyph;
 use crate::ui::theme::{ACCENT, ERROR, HAIRLINE, Theme, white_alpha};
-use crate::ui::{paint, sheet};
+use crate::ui::{overlays::sheet, surfaces::paint};
 
 /// How long a finished operation's message stays in the action bar.
 pub(in crate::file_explorer) const STATUS_TIME: Duration = Duration::from_secs(4);

@@ -71,8 +71,8 @@ use crate::agents::view::paint::{empty_state, notes_layout};
 use crate::agents::view::rows::{RowKind, Rows};
 use crate::agents::view::state::{pulse, viewing};
 use crate::agents::{AgentsPane, Target};
-use crate::ui::glide::animations;
-use crate::ui::notice::Notice;
+use crate::ui::motion::glide::animations;
+use crate::ui::overlays::notice::Notice;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
 

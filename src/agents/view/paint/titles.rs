@@ -13,7 +13,7 @@ use crate::agents::view::layout::Metrics;
 use crate::agents::view::paint::row::{RIGHT_ICON_ROOM, pill_fit, pill_galley};
 use crate::agents::view::rows::{Row, RowKind, Rows};
 use crate::agents::view::ui_font;
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 
 /// The long titles as last worked out, and what they were worked out from.
 #[derive(Default)]

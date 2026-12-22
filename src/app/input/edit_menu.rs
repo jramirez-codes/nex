@@ -1,4 +1,4 @@
-//! The floating edit menu over a terminal's or a note's selection (`ui::edit_menu` draws it): it opens when
+//! The floating edit menu over a terminal's or a note's selection (`ui::overlays::edit_menu` draws it): it opens when
 //! a finger lifts after selecting, or (smaller) when a mouse drag or double or triple click
 //! ends, or on a right click over the selection; it offers Copy, Paste, Select All, Open and
 //! Search as they apply, follows the selection while it scrolls, hides while a finger is down
@@ -19,7 +19,7 @@ use crate::app::workspace::panes::Pane;
 use crate::pane::{Axis, PaneId};
 use crate::remote::machine::{Location, Machine};
 use crate::terminal::search::Search;
-use crate::ui::edit_menu::{MAX_ITEMS, MenuItem, MenuOutcome, MenuSpec, MenuStyle, edit_menu_styled};
+use crate::ui::overlays::edit_menu::{MAX_ITEMS, MenuItem, MenuOutcome, MenuSpec, MenuStyle, edit_menu_styled};
 use crate::uri::{OpenTarget, is_web_url, open_target};
 
 /// The edit menu over pane `pane`'s selection.

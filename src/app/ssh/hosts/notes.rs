@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::remote::host::{HostError, Snapshot, State};
 use crate::remote::{self, RemoteError, SshTarget};
-use crate::ui::notice::{Notice, Tone};
+use crate::ui::overlays::notice::{Notice, Tone};
 
 impl App {
     /// A notice per watched host that isn't working, for the top of the Agents pane.

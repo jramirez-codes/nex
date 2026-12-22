@@ -4,9 +4,9 @@
 use egui::{Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::file_explorer;
-use crate::ui::backdrop::Backdrop;
+use crate::ui::overlays::toast;
+use crate::ui::surfaces::backdrop::Backdrop;
 use crate::ui::theme::Theme;
-use crate::ui::toast;
 use crate::ui::widgets::is_maximized;
 
 use crate::app::workspace::header::HeaderMetrics;
@@ -53,7 +53,7 @@ impl App {
             for _ in 0..tabs {
                 self.new_tab(ctx, None, None);
             }
-            if crate::ui::glide::animations(ctx)
+            if crate::ui::motion::glide::animations(ctx)
                 && let Some(drawn) = self.connect.last_card()
             {
                 let start = ctx.input(|i| i.time);

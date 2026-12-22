@@ -5,7 +5,7 @@
 use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::ui::glide::Glide;
+use crate::ui::motion::glide::Glide;
 use crate::ui::theme::{ACCENT, HOVER, SEGMENT_ON, SEGMENT_TRACK, Theme, white_alpha};
 
 /// Draws an icon into a rect in a color (the shape of every `icons::icon_*` function).

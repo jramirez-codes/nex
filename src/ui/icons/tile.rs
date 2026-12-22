@@ -4,13 +4,13 @@
 use egui::epaint::{PathShape, Shadow};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
-use crate::ui::file_icons::paint_glyph;
-use crate::ui::glide::smoothstep;
-use crate::ui::icons::{icon_file, icon_folder};
-use crate::ui::paint::{bold, top_radius};
+use crate::ui::icons::file_icons::paint_glyph;
 #[cfg(doc)]
-use crate::ui::process::title_mark;
-use crate::ui::process::{AGENTS_PROCESS, DIFF_PROCESS, Kind, NOTE_PROCESS, PIPELINE_PROCESS, initial, kind};
+use crate::ui::icons::process::title_mark;
+use crate::ui::icons::process::{AGENTS_PROCESS, DIFF_PROCESS, Kind, NOTE_PROCESS, PIPELINE_PROCESS, initial, kind};
+use crate::ui::icons::{icon_file, icon_folder};
+use crate::ui::motion::glide::smoothstep;
+use crate::ui::surfaces::paint::{bold, top_radius};
 
 /// The Git logo (Devicons' "git"), for Changes panes.
 const GIT_LOGO: char = '\u{e702}';

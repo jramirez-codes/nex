@@ -24,7 +24,7 @@ use crate::agents::view::rows::{NoteItem, NoteRow, Row, RowKind};
 use crate::agents::view::state::motion_state::{Drawn, Motion};
 use crate::agents::view::state::reveal::Held;
 use crate::agents::view::{Frame, LaidOut};
-use crate::ui::glide::Lerp;
+use crate::ui::motion::glide::Lerp;
 
 /// How long a card's or a row's hover takes to fade in or out (seconds).
 const HOVER_TIME: f32 = 0.12;
