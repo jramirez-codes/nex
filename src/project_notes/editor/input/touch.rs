@@ -8,9 +8,10 @@
 
 use egui::{Pos2, Rect, Ui, Vec2};
 
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::view::{Hit, Layout};
-use crate::project_notes::editor::{Drag, Editor};
 use crate::ui::edit_menu::MenuStyle;
 
 /// How near the pane's top or bottom edge a held finger starts scrolling (points).
@@ -26,7 +27,7 @@ const HOLD_SLOP: f32 = 8.0;
 pub(super) const DRAG_SLOP: f32 = 3.0;
 /// Presses this close in time (seconds) and place (points) are one run of clicks.
 const CLICK_GAP: f64 = 0.6;
-pub(super) const CLICK_REACH: f32 = 6.0;
+pub(in crate::project_notes::editor) const CLICK_REACH: f32 = 6.0;
 
 /// The first press of a run of clicks: when the last of the run was, where, the edit count
 /// then, and the text the first one was on.
@@ -111,7 +112,7 @@ impl Editor {
     }
 
     /// Remember where the selection is on screen: the frame's painted `origin` of the column.
-    pub(super) fn note_selection_rect(&mut self, rect: Rect, origin: Pos2, shown: bool) {
+    pub(in crate::project_notes::editor) fn note_selection_rect(&mut self, rect: Rect, origin: Pos2, shown: bool) {
         let rects = match (self.selection(), self.layout()) {
             (Some((a, b)), Some(lay)) if shown => lay.selection_rects(a, b),
             _ => Vec::new(),

@@ -2,10 +2,11 @@
 //! the caret, or the top of the view) stays on screen where it was, and a pinch selects and
 //! scrolls nothing.
 
-use egui::{Event, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
+use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 
-use super::tests::Rig;
-use super::*;
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model::Pos;
+use crate::project_notes::editor::tests::Rig;
 
 /// A note of short lines, `n` of them, so it scrolls.
 fn lines(n: usize) -> Editor {
