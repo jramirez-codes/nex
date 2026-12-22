@@ -1,6 +1,11 @@
 //! Window chrome: the title bar and tab strip, the sidebar, and window-level edges and drops.
 //! Here, the chrome's state `App` keeps between frames ([`Chrome`]), and what the title bar and
 //! the sidebar both show: the Files / Agents tab's name.
+//!
+//! The children: `titlebar` (the desktop title bar) and `sidebar` (the phone's) lay the chrome
+//! out, both drawing the tabs with `tabs/` (start there) and the Files / Agents label with
+//! `workspace_label`; `window` is the window's edges, resizing and file drops;
+//! `keyboard_button/` is the floating on-screen-keyboard button.
 
 pub(super) mod keyboard_button;
 pub(super) mod sidebar;
@@ -22,7 +27,7 @@ use crate::ui::toast::Toast;
 /// What the window draws around the panes, kept across frames: the tab strip, the keyboard
 /// button, toasts, and the window title. Kept by `App` as `chrome`.
 pub(in crate::app) struct Chrome {
-    /// Where the tabs were drawn and how they are animating (see `chrome/tabs.rs`).
+    /// Where the tabs were drawn and how they are animating (see `chrome/tabs/`).
     pub(in crate::app) strip: TabStrip,
     /// The floating button that shows or hides the on-screen keyboard.
     pub(in crate::app) keyboard_button: KeyboardButton,
