@@ -2,9 +2,9 @@
 
 use serde_json::json;
 
-use super::notes::{host_note, reason};
-use super::saved::{from_json, to_json};
 use super::*;
+use crate::app::ssh::hosts::notes::{host_note, reason};
+use crate::app::ssh::hosts::saved::{from_json, to_json};
 use crate::ui::notice::Tone;
 
 #[test]
