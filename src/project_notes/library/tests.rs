@@ -1,6 +1,8 @@
 //! Tests of the notes library.
 
+use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::*;
 
