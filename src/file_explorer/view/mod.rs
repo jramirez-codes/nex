@@ -187,7 +187,8 @@ impl FileExplorer {
     /// moving. Returns the folder that would receive a drop now, for highlighting.
     fn handle_drop(&mut self, f: &Frame, list: Rect, bar_drop: Option<PathBuf>) -> Option<PathBuf> {
         let (Some(drag), Some(p)) = (&f.drag, f.input.pos) else { return None };
-        // The floating action bar isn't part of the list: dropping on it does nothing.
+        // The floating action bar isn't part of the list: files dragged inside nex and dropped
+        // on it stay put. (Those from another app land in this folder: see `drop_external`.)
         let over_list = list.contains(p) && !bar_covers(self.bar_rect, p);
         // Files from another machine can't land here.
         if drag.origin != self.origin() {

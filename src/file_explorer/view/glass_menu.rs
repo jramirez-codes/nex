@@ -54,7 +54,7 @@ pub(super) fn column(ui: &mut Ui, rows: &[Row], touch: bool, c: &Theme) -> Optio
     any_column(ui, rows, touch, false, c)
 }
 
-/// [`column`], or the submenu's (`sub`).
+/// [`column()`], or the submenu's (`sub`).
 fn any_column(ui: &mut Ui, rows: &[Row], touch: bool, sub: bool, c: &Theme) -> Option<Command> {
     let font = bold(if touch { FONT } else { MOUSE_FONT });
     let height = row_height(touch, ui.ctx().content_rect().height(), rows.len());

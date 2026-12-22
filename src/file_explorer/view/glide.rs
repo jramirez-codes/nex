@@ -145,12 +145,14 @@ impl SelectionGlass {
         self.glass.is_some_and(|g| now - g.glide_start < GLIDE || now - g.fade_start < FADE)
     }
 
-    /// How much the glass at `now` still leaves the selected item unmarked: 1 when it has just
-    /// set off for it (or begun to fade in on it), 0 once it's there, or with nothing selected.
+    /// How much the glass at `now` still leaves the selected item unmarked: 1 while it hasn't
+    /// reached it (or has just begun to fade in on it), 0 once it covers it at full strength, or
+    /// with nothing selected.
     pub(in crate::file_explorer) fn missing(&self, now: f64) -> f32 {
         let (Some(g), Last::One(_)) = (&self.glass, &self.last) else { return 0.0 };
-        let away = 1.0 - ease_out(progress(now, g.glide_start, GLIDE));
-        away.max(1.0 - self.strength(now))
+        let over = g.place(now).intersect(g.to);
+        let covered = if over.is_positive() { over.area() / g.to.area() } else { 0.0 };
+        (1.0 - covered).max(1.0 - self.strength(now))
     }
 
     /// How strong the glass is at `now`: on its way to full on an item, else to nothing.
@@ -220,6 +222,35 @@ mod tests {
             // A key repeat leaves the item marked by its tint, not by the glass.
             assert!(g.missing(now) > 0.99);
             assert!(g.missing(now + 0.032) > 0.5);
+        }
+    }
+
+    /// The selected item was deleted and the next one took its place, or it was renamed.
+    #[test]
+    fn another_item_in_the_same_place_is_never_unmarked() {
+        let mut g = resting();
+        for k in 0..12 {
+            let now = 1.0 + 0.025 * k as f64;
+            assert_eq!(one(&mut g, "b", 0, now), (row(0), 1.0));
+            assert_eq!(g.missing(now), 0.0, "at {now}");
+        }
+    }
+
+    #[test]
+    fn a_far_item_is_unmarked_until_the_glass_reaches_it() {
+        for far in [20, 500] {
+            let mut g = resting();
+            let mut on_the_way = 0;
+            for k in 0..=250 {
+                let now = 1.0 + 0.001 * k as f64;
+                let r = one(&mut g, "b", far, now).0;
+                if !r.intersects(row(far)) {
+                    on_the_way += 1;
+                    assert_eq!(g.missing(now), 1.0, "at {now}, the glass at {r:?}");
+                }
+            }
+            assert!(on_the_way > 100, "{on_the_way}");
+            assert_eq!(g.missing(1.0 + GLIDE + 0.001), 0.0);
         }
     }
 

@@ -44,7 +44,8 @@ pub(in crate::file_explorer) const BAR_MAX_WIDTH: f32 = 640.0;
 const BAR_RADIUS: f32 = 12.0;
 
 /// Whether the action bar at `bar`, or the gap between it and the pane's bottom, covers the
-/// listing at `pos`: nothing there reacts to the pointer.
+/// listing at `pos`: presses, and drops of files dragged inside nex, don't reach the listing
+/// there. (Files dropped there from another app go into the current folder.)
 pub(in crate::file_explorer) fn bar_covers(bar: Option<Rect>, pos: Pos2) -> bool {
     bar.is_some_and(|r| r.with_max_y(f32::INFINITY).contains(pos))
 }

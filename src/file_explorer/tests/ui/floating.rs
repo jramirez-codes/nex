@@ -166,12 +166,14 @@ fn dropping_on_the_bar_moves_nothing() {
     assert!(under.is_dir, "a folder is under the bar");
     let dragged = h.b.entries[0].path.clone();
     let from = h.row(0);
+    // Copying, so that dropping into this very folder would do something too: `copy_drag` reads
+    // Ctrl on Linux and Alt on macOS.
+    let copy = Modifiers { ctrl: true, alt: true, ..Modifiers::COMMAND };
     // On the bar, and in the gap under it.
     for at in [bare_bar(bar), below_bar(bar)] {
         h.b.marked = [dragged.clone()].into();
         h.frame(vec![]);
-        // Copying, so that dropping into this very folder would do something too.
-        h.mods = Modifiers::COMMAND;
+        h.mods = copy;
         drag_to(&mut h, from, at);
         let payload = egui::DragAndDrop::payload::<ExplorerDrag>(&h.ctx).expect("a drag under way");
         assert_eq!(payload.paths, [dragged.clone()]);
@@ -183,7 +185,7 @@ fn dropping_on_the_bar_moves_nothing() {
     }
     // The same drop above the bar does copy.
     h.b.marked = [dragged.clone()].into();
-    h.mods = Modifiers::COMMAND;
+    h.mods = copy;
     let above = Pos2::new(bar.left() + 120.0, bar.top() - 20.0);
     drag_to(&mut h, from, above);
     release(&mut h, above);
