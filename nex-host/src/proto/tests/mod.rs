@@ -460,14 +460,14 @@ fn protocol_5_lines_are_pinned() {
             *response = Response::ok().with_text("nex-host 0.20.0 (protocol 5)");
         }
     }
-    let fixtures = fixtures(include_str!("fixtures/protocol-5.jsonl"));
+    let fixtures = fixtures(include_str!("../fixtures/protocol-5.jsonl"));
     pinned(&fixtures, &requests, &responses);
 }
 
 #[test]
 fn protocol_6_lines_are_pinned() {
     assert_eq!(PROTOCOL, 6);
-    let fixtures = fixtures(include_str!("fixtures/protocol-6.jsonl"));
+    let fixtures = fixtures(include_str!("../fixtures/protocol-6.jsonl"));
     pinned(&fixtures, &requests(), &responses());
 }
 
@@ -503,7 +503,7 @@ fn protocol_4_lines_still_parse() {
             *response = Response::ok().with_text("nex-host 0.19.0 (protocol 4)");
         }
     }
-    let fixtures = fixtures(include_str!("fixtures/protocol-4.jsonl"));
+    let fixtures = fixtures(include_str!("../fixtures/protocol-4.jsonl"));
     for (name, line) in &fixtures {
         if name.starts_with("request ") {
             let parsed: Request = serde_json::from_str(line).unwrap();
@@ -533,7 +533,7 @@ fn protocol_3_lines_still_parse() {
             *response = Response::ok().with_text("nex-host 0.16.0 (protocol 3)");
         }
     }
-    let fixtures = fixtures(include_str!("fixtures/protocol-3.jsonl"));
+    let fixtures = fixtures(include_str!("../fixtures/protocol-3.jsonl"));
     for (name, line) in &fixtures {
         if name.starts_with("request ") {
             let parsed: Request = serde_json::from_str(line).unwrap();
@@ -603,7 +603,7 @@ fn builders_match_hand_built_responses() {
 #[test]
 fn recv_without_max_still_parses_and_unknown_fields_are_ignored() {
     // Protocol 3's full line has no `max`.
-    let old = fixtures(include_str!("fixtures/protocol-3.jsonl"));
+    let old = fixtures(include_str!("../fixtures/protocol-3.jsonl"));
     let line = &old.iter().find(|(n, _)| n == "request recv full").unwrap().1;
     assert!(matches!(serde_json::from_str::<Request>(line).unwrap(), Request::Recv { max: None, .. }));
     // An old daemon ignores `max` the same way: serde skips fields it doesn't know.
