@@ -768,6 +768,8 @@ impl Editor {
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
         self.settle_folds(&kinds);
+        // A note being read is all rendered: there is no caret in it.
+        let focused = focused && self.reading.is_none();
         let mut reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
         // Text stays still under a pointer that selects: what syntax shows changes on release.
         if matches!(self.drag, Drag::Text | Drag::Held)

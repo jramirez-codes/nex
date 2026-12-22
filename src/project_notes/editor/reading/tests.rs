@@ -3,6 +3,7 @@
 use egui::{Event, Key, Modifiers, MouseWheelUnit, Pos2, Vec2};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model::Pos;
 use crate::project_notes::editor::reading::ReadCommand;
 use crate::project_notes::editor::tests::{CTRL, Rig};
 
@@ -136,23 +137,102 @@ fn no_key_edits_the_note_and_escape_stops() {
     assert_eq!(e.reading_key(Key::Space, NONE), None);
 }
 
+/// What each line shows besides its text: whether it is raw, and its marker in the margin.
+fn syntax(e: &Editor) -> Vec<(bool, Option<String>)> {
+    let (_, lay) = e.view.as_ref().unwrap();
+    lay.lines.iter().map(|v| (v.raw, v.lead.as_ref().map(|g| g.text().to_owned()))).collect()
+}
+
+/// Where each line's text starts, and how tall the line is.
+fn places(e: &Editor) -> Vec<(f32, f32, f32)> {
+    let (_, lay) = e.view.as_ref().unwrap();
+    lay.lines.iter().map(|v| (v.x, v.top, v.height)).collect()
+}
+
 /// Where each line is and what it shows.
 fn drawn(e: &Editor) -> Vec<(f32, f32, String)> {
     let (_, lay) = e.view.as_ref().unwrap();
     lay.lines.iter().map(|v| (v.top, v.x, v.galley.as_ref().map(|g| g.text().to_owned()).unwrap_or_default())).collect()
 }
 
-#[test]
-fn the_text_stays_where_it_was() {
+/// A line of every kind that has syntax to show.
+const MARKED: &str = "# The plan\n\nSome **bold** words, a [link](https://example.com) and `code`.\n- a bullet item\n    - one inside it\n- [ ] a task to do\n- [x] a task that is done\n1. a numbered item\n> a quote\n\n---\n\n```rust\nlet code = 1;\n```\n## Last heading\nThe **last words** here.";
+
+/// A pane used by finger at a phone's width, and a desktop's.
+const PANES: [(f32, bool); 2] = [(360.0, true), (800.0, false)];
+
+fn pane((width, touch): (f32, bool)) -> Rig {
     let mut rig = Rig::new();
-    let mut e = Editor::new("# The plan\n\nSome **bold** words, and more.\n- [ ] a task\n```\ncode\n```\nlast words");
-    e.select_all();
+    (rig.width, rig.touch) = (width, touch);
+    rig
+}
+
+/// Read `from..to` of [`MARKED`] to its end in `pane`: all the while every line is as it is with
+/// no caret in the note, and no line moves, from before the reading to after it.
+fn reads_rendered(size: (f32, bool), from: Pos, to: Pos) {
+    let mut rig = pane(size);
+    rig.focused = false;
+    let mut plain = Editor::new(MARKED);
+    rig.frame(&mut plain, vec![]);
+    let rendered = (drawn(&plain), syntax(&plain));
+
+    let mut rig = pane(size);
+    let mut e = Editor::new(MARKED);
+    (e.anchor, e.caret) = (Some(from), to);
     rig.frame(&mut e, vec![]);
-    let before = drawn(&e);
+    assert_ne!((drawn(&e), syntax(&e)), rendered, "selected, it shows syntax");
+    let before = places(&e);
+
     assert!(e.start_reading());
-    for _ in 0..60 {
+    let (mut lines, mut frames) = (vec![], 0);
+    while frames == 0 || e.reading().unwrap().playing {
         rig.frame(&mut e, vec![]);
-        assert_eq!(drawn(&e), before);
+        let line = {
+            let r = e.reading.as_ref().unwrap();
+            r.script.words[r.current].line
+        };
+        assert_eq!((drawn(&e), syntax(&e)), rendered, "reading line {line} at {size:?}");
+        assert_eq!(places(&e), before, "reading line {line} at {size:?}");
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+        frames += 1;
+        assert!(frames < 2000, "it never ended");
+    }
+    assert!(lines.len() > 3, "it went over the lines: {lines:?}");
+
+    // Going back over it, and closing it: only the caret's line shows its syntax again.
+    key(&mut e, Key::ArrowLeft);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((drawn(&e), syntax(&e)), rendered);
+    key(&mut e, Key::Escape);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(places(&e), before, "closed at {size:?}");
+    for (n, (now, plain)) in syntax(&e).iter().zip(&rendered.1).enumerate() {
+        assert!(n == e.caret.line || now == plain, "line {n}: {now:?}");
+    }
+}
+
+#[test]
+fn the_whole_note_stays_rendered_and_still_while_it_is_read() {
+    for size in PANES {
+        reads_rendered(size, Pos::new(0, 0), Pos::new(16, 24));
+    }
+}
+
+#[test]
+fn a_heading_a_bullet_and_a_task_stay_rendered_and_still() {
+    for size in PANES {
+        // From inside the heading to inside the task, and the other way around.
+        reads_rendered(size, Pos::new(0, 3), Pos::new(5, 12));
+        reads_rendered(size, Pos::new(5, 12), Pos::new(0, 3));
+    }
+}
+
+#[test]
+fn bold_text_the_selection_ends_in_stays_rendered() {
+    for size in PANES {
+        reads_rendered(size, Pos::new(3, 0), Pos::new(16, 10));
     }
 }
 

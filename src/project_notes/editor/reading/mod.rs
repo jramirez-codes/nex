@@ -1,7 +1,7 @@
 //! The Reading aid: the words that matter in the selected text light up one after another, in
 //! place, and guide the eye through it. Silent, and it changes nothing in the note: while it
-//! runs the editor takes no edit, and the selection stays (undrawn) so the text is laid out
-//! as it was.
+//! runs the editor takes no edit, and the note is laid out as with no caret in it, so all its
+//! markdown is rendered (the selection stays, undrawn, until the reading is over).
 //!
 //! `words` (the selection as words and sentences: which are filler, which markdown is
 //! skipped, how long each is held), `speed` (the reading speeds and the remembered one),
@@ -262,6 +262,7 @@ impl Editor {
         if self.reading.as_ref().is_some_and(|r| r.edits != self.edits) {
             // The text changed under it (on disk).
             self.end_reading();
+            ui.ctx().request_repaint();
         }
         let (Some(r), Some((_, lay))) = (self.reading.as_mut(), &self.view) else { return 0.0 };
         let now = ui.input(|i| i.time);
