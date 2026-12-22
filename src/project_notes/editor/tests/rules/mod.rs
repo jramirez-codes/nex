@@ -1,0 +1,75 @@
+//! Rules that hold whatever is done to a note, checked over random edits, keys, clicks and touches:
+//!
+//! 1. every line that was in sight and still exists is still in sight;
+//! 2. only a click on an arrow or dots, or putting the caret or changed text inside a fold, changes
+//!    what is folded;
+//! 3. what was typed is drawn;
+//! 4. a release never acts on a line other than the one pressed.
+//!
+//! The same seeds run each time. `NOTE_RULE_SEEDS=2000` runs more of them, and
+//! `NOTE_RULE_SEED=17` only that one, printing its steps.
+//!
+//! `random` makes the notes and the places clicked, `run` and `gesture` do things to a note, and
+//! `checks` has the rules, checked after each. Start with `run`.
+
+mod checks;
+mod gesture;
+mod random;
+mod run;
+
+use crate::project_notes::editor::tests::rules::checks::State;
+use crate::project_notes::editor::tests::rules::run::Run;
+
+/// How many seeds a test run tries, and how many things each does to its note.
+const SEEDS: u64 = 160;
+const STEPS: usize = 24;
+
+fn run(seed: u64) {
+    // (Shown only when the seed fails.)
+    let mut run = Run::new(seed);
+    eprintln!(
+        "seed {seed}: {} wide, zoom {}, touch {}, folded {:?}\n{}",
+        run.rig.width,
+        run.rig.zoom,
+        run.rig.touch,
+        State::of(&run.e).hidden,
+        run.e.text()
+    );
+    for _ in 0..STEPS {
+        run.step();
+    }
+}
+
+/// A quarter of the seeds, so the quarters run beside each other.
+fn quarter(q: u64) {
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    if let Some(seed) = number("NOTE_RULE_SEED") {
+        if seed % 4 == q {
+            run(seed);
+        }
+        return;
+    }
+    for seed in (0..number("NOTE_RULE_SEEDS").unwrap_or(SEEDS)).filter(|s| s % 4 == q) {
+        run(seed);
+    }
+}
+
+#[test]
+fn the_rules_hold_1() {
+    quarter(0);
+}
+
+#[test]
+fn the_rules_hold_2() {
+    quarter(1);
+}
+
+#[test]
+fn the_rules_hold_3() {
+    quarter(2);
+}
+
+#[test]
+fn the_rules_hold_4() {
+    quarter(3);
+}

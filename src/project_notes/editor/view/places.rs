@@ -1,0 +1,247 @@
+//! Where things are in a [`Layout`]: the char at a point, the caret's bar, a selection's rects, the
+//! fold arrows and Copy buttons, and how the caret moves by visual rows. All in the column's own
+//! coordinates.
+
+use egui::text::CCursor;
+use egui::{Galley, Pos2, Rect, Vec2};
+
+use crate::project_notes::editor::model::{LineKind, Pos};
+use crate::project_notes::editor::view::layout::Layout;
+use crate::project_notes::editor::view::line::LineView;
+use crate::project_notes::editor::view::sizes::*;
+
+/// What a point is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    /// A task's checkbox (the line).
+    Box(usize),
+    /// The fold arrow of a line.
+    Fold(usize),
+    /// The dots after a folded line.
+    Dots(usize),
+    Text(Pos),
+}
+
+/// The rows of a galley: each one's first char, its char count and its centre y.
+fn rows(g: &Galley) -> Vec<(usize, usize, f32)> {
+    let mut start = 0;
+    g.rows
+        .iter()
+        .map(|r| {
+            let row = (start, r.glyphs.len(), r.rect().center().y);
+            start += r.char_count_including_newline();
+            row
+        })
+        .collect()
+}
+
+/// Which row holds char `idx`: a char at a wrap belongs to the row it starts.
+fn row_of(rows: &[(usize, usize, f32)], idx: usize) -> usize {
+    rows.iter().rposition(|(start, _, _)| *start <= idx).unwrap_or(0)
+}
+
+impl Layout {
+    /// The nearest line that takes room, to a point at `y`.
+    fn line_near(&self, y: f32) -> Option<usize> {
+        let dist = |v: &LineView| if y < v.top { v.top - y } else { (y - (v.top + v.height)).max(0.0) };
+        let mut best: Option<(usize, f32)> = None;
+        for (i, v) in self.lines.iter().enumerate().filter(|(_, v)| !v.hidden) {
+            let d = dist(v);
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// The column in `line` at the point `pos` (column coordinates).
+    pub fn col_at(&self, line: usize, pos: Vec2) -> usize {
+        let v = &self.lines[line];
+        // Left of the text on the first row is in the shown marker.
+        if let (Some(g), Some(left)) = (&v.lead, v.lead_left())
+            && pos.x < v.x
+            && pos.y < v.top + v.pitch
+        {
+            return g.cursor_from_pos(Vec2::new(pos.x - left, g.size().y / 2.0)).index.min(v.marker);
+        }
+        match &v.galley {
+            Some(g) => v.idx_to_col(g.cursor_from_pos(pos - Vec2::new(v.x, v.top)).index),
+            None => v.marker.min(v.len),
+        }
+    }
+
+    /// The fold arrow of `line`, in column coordinates: left of a heading's text or of a list
+    /// item's marker. `None` when there is nothing to fold, or the marker the caret is in leaves
+    /// no room.
+    pub fn fold_arrow(&self, line: usize) -> Option<Rect> {
+        let v = self.lines.get(line).filter(|v| v.fold.is_some() && !v.hidden)?;
+        let z = v.zoom;
+        let (base, gap) = match v.kind {
+            LineKind::Heading(_) => (0.0, ARROW_GAP * z),
+            _ => (v.step * v.level as f32, 0.0),
+        };
+        // Zoomed in, the margin (which doesn't grow) can be too small for it: it shrinks to fit.
+        let fit = ((self.left + base - EDGE) / (ARROW * z + gap)).clamp(0.0, 1.0);
+        let side = ARROW * z * fit;
+        let mut right = base - gap * fit;
+        if let Some(lead) = v.lead_left().filter(|_| !v.lead_yields) {
+            right = right.min(lead - ARROW_GAP * z);
+            if self.left + right - side < 0.0 {
+                return None;
+            }
+        }
+        Some(Rect::from_min_size(Pos2::new(right - side, v.top + (v.pitch - side) / 2.0), Vec2::splat(side)))
+    }
+
+    /// The `…` after the text of a folded `line`, in column coordinates.
+    pub fn fold_dots(&self, line: usize) -> Option<Rect> {
+        let v = self.lines.get(line).filter(|v| !v.hidden)?;
+        let size = v.dots.as_ref()?.size();
+        let end = self.caret_rect(line, v.len).min;
+        // After a full row, nearer the text, to stay in the pane.
+        let x = (end.x + DOTS_GAP * v.zoom).min(self.width + self.left - EDGE - size.x);
+        Some(Rect::from_min_size(Pos2::new(x, end.y + (v.pitch - size.y) / 2.0), size))
+    }
+
+    /// What `pos` (column coordinates) is on.
+    pub fn hit(&self, pos: Vec2) -> Option<Hit> {
+        let at = pos.to_pos2();
+        for (i, v) in self.lines.iter().enumerate() {
+            if v.checkbox().is_some_and(|r| r.expand(BOX_SLOP).contains(at)) {
+                return Some(Hit::Box(i));
+            }
+        }
+        for (i, v) in self.lines.iter().enumerate().filter(|(_, v)| v.fold.is_some()) {
+            let arrow = self.fold_arrow(i).is_some_and(|r| {
+                // Not over the text, which is near when the arrow has shrunk to fit.
+                let (left, right) = (r.left() - ARROW_SLOP.0 * v.zoom, (r.right() + ARROW_SLOP.1 * v.zoom).min(v.x));
+                Rect::from_min_max(Pos2::new(left, v.top), Pos2::new(right, v.top + v.pitch)).contains(at)
+            });
+            if arrow {
+                return Some(Hit::Fold(i));
+            }
+            if self.fold_dots(i).is_some_and(|r| r.expand(DOTS_SLOP * v.zoom).contains(at)) {
+                return Some(Hit::Dots(i));
+            }
+        }
+        let line = self.line_near(pos.y)?;
+        Some(Hit::Text(Pos::new(line, self.col_at(line, pos))))
+    }
+
+    /// Code block `block`'s Copy button, in column coordinates: inset from the block's top-right
+    /// corner.
+    pub fn copy_button(&self, block: usize) -> Rect {
+        let b = self.blocks[block];
+        let (side, inset) = (COPY_SIZE * self.zoom, COPY_INSET * self.zoom);
+        Rect::from_min_size(Pos2::new(b.right() - inset - side, b.top() + inset), Vec2::splat(side))
+    }
+
+    /// Whether `r` (column coordinates) is over a row of text in code block `block`.
+    pub(super) fn covers_text(&self, block: usize, r: Rect) -> bool {
+        let span = self.blocks[block].y_range();
+        self.lines
+            .iter()
+            .filter(|v| !v.hidden && span.contains(v.top))
+            .any(|v| v.galley.as_ref().is_some_and(|g| g.rows.iter().any(|row| row.rect().translate(Vec2::new(v.x, v.top)).intersects(r))))
+    }
+
+    /// The caret's bar at `col` of `line`.
+    pub fn caret_rect(&self, line: usize, col: usize) -> Rect {
+        let v = &self.lines[line.min(self.lines.len() - 1)];
+        if col < v.marker
+            && let Some(x) = v.lead_x(col)
+        {
+            return Rect::from_min_max(Pos2::new(x, v.top), Pos2::new(x, v.top + v.pitch));
+        }
+        match &v.galley {
+            Some(g) => {
+                let r = g.pos_from_cursor(CCursor { index: v.col_to_idx(col), prefer_next_row: true });
+                // At least the line's pitch tall, whatever the galley's own metrics say (an empty
+                // row has the font's, not the line's).
+                let (top, h) = (v.top + r.min.y, r.height().max(v.pitch));
+                Rect::from_min_max(Pos2::new(v.x + r.min.x, top), Pos2::new(v.x + r.min.x, top + h))
+            }
+            None => Rect::from_min_max(Pos2::new(v.x, v.top), Pos2::new(v.x, v.top + v.height)),
+        }
+    }
+
+    /// Where a char at the start of the first row of `line` and one on its last row are,
+    /// in y: for entering a line from above or below.
+    fn edge_y(&self, line: usize, last: bool) -> f32 {
+        let v = &self.lines[line];
+        match &v.galley {
+            Some(g) => {
+                let r = rows(g);
+                v.top + r.get(if last { r.len().saturating_sub(1) } else { 0 }).map_or(v.pitch / 2.0, |r| r.2)
+            }
+            None => v.top + v.pitch / 2.0,
+        }
+    }
+
+    /// The char `dir` rows (-1 up, 1 down) from `from`, as near `x` as it gets.
+    pub fn vertical(&self, from: Pos, dir: i32, x: f32) -> Option<Pos> {
+        let v = self.lines.get(from.line)?;
+        if let Some(g) = &v.galley {
+            let r = rows(g);
+            let now = row_of(&r, v.col_to_idx(from.col));
+            let to = now as i64 + i64::from(dir);
+            if let Some(row) = usize::try_from(to).ok().and_then(|t| r.get(t)) {
+                let at = Vec2::new(x, v.top + row.2);
+                return Some(Pos::new(from.line, self.col_at(from.line, at)));
+            }
+        }
+        let next = if dir < 0 {
+            (0..from.line).rev().find(|i| !self.lines[*i].hidden)?
+        } else {
+            (from.line + 1..self.lines.len()).find(|i| !self.lines[*i].hidden)?
+        };
+        let at = Vec2::new(x, self.edge_y(next, dir < 0));
+        Some(Pos::new(next, self.col_at(next, at)))
+    }
+
+    /// The char nearest `x` (column coordinates) at content height `y`.
+    pub fn at(&self, x: f32, y: f32) -> Option<Pos> {
+        let line = self.line_near(y)?;
+        Some(Pos::new(line, self.col_at(line, Vec2::new(x, y))))
+    }
+
+    /// The first and last col of the row holding `col`; the last is before a wrap's space.
+    pub fn row_bounds(&self, line: usize, col: usize) -> Option<(usize, usize)> {
+        let v = self.lines.get(line)?;
+        let g = v.galley.as_ref()?;
+        let r = rows(g);
+        let row = row_of(&r, v.col_to_idx(col));
+        let (start, n, _) = r[row];
+        let end = if row + 1 < r.len() { start + n.saturating_sub(1) } else { start + n };
+        let first = if row == 0 { 0 } else { v.idx_to_col(start) };
+        let last = if row + 1 == r.len() { v.len } else { v.idx_to_col(end) };
+        Some((first, last))
+    }
+
+    /// The rects that highlight the text from `a` to `b` (`a` first), a stub at a line's end
+    /// where the selection goes on to the next.
+    pub fn selection_rects(&self, a: Pos, b: Pos) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for line in a.line..=b.line.min(self.lines.len().saturating_sub(1)) {
+            let v = &self.lines[line];
+            if v.hidden {
+                continue;
+            }
+            let from = if line == a.line { a.col } else { 0 };
+            let (to, goes_on) = if line == b.line { (b.col, false) } else { (v.len, true) };
+            let off = Vec2::new(v.x, v.top);
+            let marked = to.min(v.marker);
+            if from < marked
+                && let (Some(x0), Some(x1)) = (v.lead_x(from), v.lead_x(marked))
+            {
+                out.push(Rect::from_min_max(Pos2::new(x0, v.top), Pos2::new(x1, v.top + v.pitch)));
+            }
+            out.extend(v.idx_rects(v.col_to_idx(from), v.col_to_idx(to)).into_iter().map(|r| r.translate(off)));
+            if goes_on {
+                let end = self.caret_rect(line, v.len);
+                out.push(Rect::from_min_max(end.min, Pos2::new(end.min.x + LINE_END_STUB, end.max.y)));
+            }
+        }
+        out
+    }
+}

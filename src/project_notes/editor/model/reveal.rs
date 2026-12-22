@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::project_notes::editor::inline::{self, Span};
+use crate::project_notes::editor::model::inline::{self, Span};
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 
 /// The raw syntax shown in one layout.
