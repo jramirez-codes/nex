@@ -4,14 +4,17 @@
 use alacritty_terminal::grid::Scroll;
 use egui::ViewportCommand;
 
+use crate::agents;
 use crate::app::workspace::layout;
+use crate::file_explorer;
+use crate::git_diff;
 use crate::pane::{Axis, Direction, PaneId};
 use crate::terminal::search::Search;
 
 use crate::app::App;
 use crate::app::input::zoom::EXPLORER_ZOOM_STEP;
 use crate::app::ssh::follow::Place;
-use crate::app::workspace::panes::{Pane, Zoom};
+use crate::app::workspace::panes::{Pane, PaneRequest, Zoom};
 use crate::app::workspace::tab_set::Shown;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -319,5 +322,45 @@ impl App {
             (None, Some(id)) => Some(Search::new(id)),
             (None, None) => None,
         };
+    }
+
+    /// Carry out what the user asked for this frame: the pending actions, then what panes asked
+    /// for while painting.
+    pub(in crate::app) fn drain_pending(&mut self, ctx: &egui::Context) {
+        if !self.pending.is_empty() || !self.pane_requests.is_empty() {
+            // Including ones pushed since the frame began (a config reload from the poll).
+            self.mark_session_dirty();
+        }
+        for action in std::mem::take(&mut self.pending) {
+            self.apply(ctx, action);
+            // A tab of a restore still under way, just shown: open it before anything else
+            // goes to it or it is drawn.
+            self.open_shown_pending_panes(ctx);
+        }
+        for (pane, request) in std::mem::take(&mut self.pane_requests) {
+            match request {
+                PaneRequest::Explorer(file_explorer::Request::OpenTerminal(dir)) => self.open_terminal_in(ctx, pane, dir),
+                PaneRequest::Diff(git_diff::Request::Reveal(path)) => self.reveal_from_diff(ctx, pane, &path),
+                PaneRequest::Explorer(file_explorer::Request::NeedsLogin(host)) | PaneRequest::Diff(git_diff::Request::NeedsLogin(host)) => {
+                    self.remote_pane_login_failed(ctx, &host)
+                }
+                PaneRequest::Agents(agents::Request::Focus(target)) => {
+                    // A jump that moved nothing (no pane for it, nothing opened) is over.
+                    let before = (self.focused_pane(), self.tabs.len());
+                    self.focus_agent(ctx, target);
+                    if (self.focused_pane(), self.tabs.len()) == before
+                        && let Some(a) = self.panes.get_mut(pane).and_then(Pane::agents_mut)
+                    {
+                        a.jump_missed();
+                    }
+                }
+                PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
+                PaneRequest::Agents(agents::Request::OpenNote { folder, file }) => self.open_note(ctx, pane, folder, file),
+                PaneRequest::Agents(agents::Request::NewNote { folder }) => self.new_note(ctx, pane, folder),
+                PaneRequest::Agents(agents::Request::DeleteNote { folder, file, title, identity }) => {
+                    self.confirm_delete_note(folder, file, title, identity)
+                }
+            }
+        }
     }
 }
