@@ -14,7 +14,7 @@ use crate::ui::theme::white_alpha;
 
 /// The buttons' height: a touch target.
 pub const HEIGHT: f32 = 44.0;
-/// The most buttons a terminal's menu offers (a note's menu has five).
+/// The most buttons a terminal's menu offers (a note's menu has six).
 pub const MAX_ITEMS: usize = 4;
 /// How long the menu takes to fade in or out (seconds).
 pub const FADE: f64 = 0.2;
@@ -31,6 +31,8 @@ pub enum MenuItem {
     SelectLine,
     Open,
     Search,
+    /// The Reading aid (a note's menu).
+    Read,
 }
 
 impl MenuItem {
@@ -44,6 +46,7 @@ impl MenuItem {
             MenuItem::SelectLine => EditGlyph::SelectLine,
             MenuItem::Open => EditGlyph::Open,
             MenuItem::Search => EditGlyph::Search,
+            MenuItem::Read => EditGlyph::Read,
         }
     }
 
@@ -57,6 +60,7 @@ impl MenuItem {
             MenuItem::SelectLine => "Select Line",
             MenuItem::Open => "Open",
             MenuItem::Search => "Search",
+            MenuItem::Read => "Read",
         }
     }
 }
@@ -431,9 +435,9 @@ mod tests {
     }
 
     #[test]
-    fn it_draws_all_five_of_a_notes_buttons() {
+    fn it_draws_all_six_of_a_notes_buttons() {
         use MenuItem::*;
-        let items = [Cut, Copy, Paste, SelectLine, SelectAll];
+        let items = [Cut, Copy, Paste, Read, SelectLine, SelectAll];
         let out = render_all(&plain_ctx(), Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 800.0)), &items);
         let drawn = texts(&out.shapes);
         for item in items {

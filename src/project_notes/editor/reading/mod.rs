@@ -1,0 +1,308 @@
+//! The Reading aid: the words that matter in the selected text light up one after another, in
+//! place, and guide the eye through it. Silent, and it changes nothing in the note: while it
+//! runs the editor takes no edit, and the selection stays (undrawn) so the text is laid out
+//! as it was.
+//!
+//! `words` (the selection as words and sentences: which are filler, which markdown is
+//! skipped, how long each is held), `speed` (the reading speeds and the remembered one),
+//! `bar` (the floating glass control bar). This file is the player: the clock, the keys, the
+//! scrolling that follows, and painting the marks.
+
+pub mod bar;
+mod speed;
+mod words;
+
+#[cfg(test)]
+mod tests;
+
+use egui::epaint::TextShape;
+use egui::{Color32, CursorIcon, Key, Modifiers, Painter, Pos2, Rect, Ui, Vec2};
+
+use crate::project_notes::editor::model::{self, Pos};
+use crate::project_notes::editor::reading::words::Script;
+use crate::project_notes::editor::view::Hit;
+use crate::project_notes::editor::{Drag, Editor};
+use crate::ui::scroll::ScrollView;
+use crate::ui::theme::Theme;
+
+pub use speed::RATES;
+
+/// How long after the user scrolled the view stays where they put it (seconds).
+const LEAVE_SCROLL: f64 = 3.0;
+/// The current word is left where it is while it's inside this part of the view: this far
+/// below the top (points), and above this share of the height.
+const CALM_TOP: f32 = 40.0;
+const CALM_BOTTOM: f32 = 0.65;
+/// Room to scroll below the text while reading, so its end comes clear of the bar.
+const ROOM: f32 = 80.0;
+/// A word's mark: its corner radius and how far it reaches past the letters at the sides.
+const MARK_RADIUS: f32 = 4.0;
+const MARK_PAD: f32 = 2.0;
+/// The next word's tint, as a share of the accent.
+const NEXT_ALPHA: f32 = 0.28;
+
+/// What the keys, the bar and the phone's round button ask of the reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadCommand {
+    PlayPause,
+    /// The start of this sentence, or of the one before when already near it.
+    Previous,
+    /// The start of the next sentence.
+    Next,
+    Faster,
+    Slower,
+    /// Close it.
+    Stop,
+}
+
+/// What a control shows of the reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadingState {
+    pub playing: bool,
+    /// Words per minute, one of [`RATES`].
+    pub wpm: u32,
+}
+
+/// A reading under way.
+pub struct Reading {
+    script: Script,
+    /// The word lit up now.
+    current: usize,
+    playing: bool,
+    /// It ran to the end: Play starts over.
+    finished: bool,
+    wpm: u32,
+    /// When the next word comes; `None` until a frame says what time it is.
+    due: Option<f64>,
+    /// The text's edit count it was made for.
+    edits: u64,
+    /// The current word changed: bring it into view.
+    look: bool,
+    /// Where the scroll was left, to notice the user moving it, and when they last did.
+    scroll: Option<f32>,
+    scrolled_at: f64,
+}
+
+impl Reading {
+    fn command(&mut self, cmd: ReadCommand) {
+        match cmd {
+            ReadCommand::PlayPause => {
+                if !self.playing && self.finished {
+                    self.current = self.script.key_from(0).unwrap_or(0);
+                    self.finished = false;
+                }
+                self.playing = !self.playing;
+                self.look = self.playing;
+            }
+            ReadCommand::Next => {
+                let sentence = self.script.words[self.current].sentence;
+                if let Some(next) = self.script.sentences.get(sentence + 1) {
+                    self.jump(next.start);
+                }
+            }
+            ReadCommand::Previous => {
+                let sentence = self.script.words[self.current].sentence;
+                let start = self.script.sentences[sentence].start;
+                let near = self.current <= self.script.key_from(start).unwrap_or(start) + 2;
+                self.jump(self.script.sentences[if near { sentence.saturating_sub(1) } else { sentence }].start);
+            }
+            ReadCommand::Faster => self.set_speed(speed::faster(self.wpm)),
+            ReadCommand::Slower => self.set_speed(speed::slower(self.wpm)),
+            ReadCommand::Stop => {}
+        }
+        self.due = None;
+    }
+
+    fn set_speed(&mut self, wpm: u32) {
+        if wpm != self.wpm {
+            self.wpm = wpm;
+            speed::remember(wpm);
+        }
+    }
+
+    /// Light up the first word that matters from word `from` on.
+    fn jump(&mut self, from: usize) {
+        self.current = self.script.key_from(from).unwrap_or(from);
+        self.finished = false;
+        self.look = true;
+    }
+
+    /// Move on when the current word's time is up; how long until the next one is due.
+    fn tick(&mut self, now: f64) -> Option<f64> {
+        if !self.playing {
+            return None;
+        }
+        let due = *self.due.get_or_insert(now + self.script.hold(self.current, self.wpm));
+        if now < due {
+            return Some(due - now);
+        }
+        let Some(next) = self.script.key_from(self.current + 1) else {
+            (self.playing, self.finished, self.due) = (false, true, None);
+            return None;
+        };
+        self.current = next;
+        self.look = true;
+        // On time, the frame's lateness isn't added up; after a gap (the tab was hidden) it
+        // goes on from here.
+        let from = if now - due < 0.1 { due } else { now };
+        let due = from + self.script.hold(next, self.wpm);
+        self.due = Some(due);
+        Some((due - now).max(0.0))
+    }
+}
+
+impl Editor {
+    /// Start reading the selection. False when it has no word to read (nothing selected,
+    /// only code).
+    pub fn start_reading(&mut self) -> bool {
+        let Some((from, to)) = self.selection() else { return false };
+        let kinds = model::classify(&self.lines);
+        let hidden = |line: usize| self.fresh().is_some_and(|l| l.lines.get(line).is_some_and(|v| v.hidden));
+        let Some(script) = Script::of(&self.lines, &kinds, from, to, hidden) else { return false };
+        let current = script.key_from(0).unwrap_or(0);
+        self.drag = Drag::None;
+        self.reveal_caret = false;
+        self.reading = Some(Reading {
+            script,
+            current,
+            playing: true,
+            finished: false,
+            wpm: speed::remembered(),
+            due: None,
+            edits: self.edits,
+            look: true,
+            scroll: None,
+            scrolled_at: f64::NEG_INFINITY,
+        });
+        true
+    }
+
+    /// The reading under way, if any.
+    pub fn reading(&self) -> Option<ReadingState> {
+        self.reading.as_ref().map(|r| ReadingState { playing: r.playing, wpm: r.wpm })
+    }
+
+    /// Do `cmd` in the reading under way (nothing without one).
+    pub fn reading_command(&mut self, cmd: ReadCommand) {
+        let Some(r) = self.reading.as_mut() else { return };
+        if cmd == ReadCommand::Stop {
+            self.reading = None;
+            // Typing right after must not replace what was read.
+            self.clear_selection();
+        } else {
+            r.command(cmd);
+        }
+    }
+
+    /// A key while reading: whether it was used. `None` when nothing is being read. The
+    /// editor's own keys are swallowed, so none of them edits the note.
+    pub fn reading_key(&mut self, key: Key, modifiers: Modifiers) -> Option<bool> {
+        self.reading.as_ref()?;
+        let cmd = match key {
+            _ if modifiers.any() => None,
+            Key::Space => Some(ReadCommand::PlayPause),
+            Key::ArrowLeft => Some(ReadCommand::Previous),
+            Key::ArrowRight => Some(ReadCommand::Next),
+            Key::ArrowUp => Some(ReadCommand::Faster),
+            Key::ArrowDown => Some(ReadCommand::Slower),
+            Key::Escape => Some(ReadCommand::Stop),
+            _ => None,
+        };
+        if let Some(cmd) = cmd {
+            self.reading_command(cmd);
+            return Some(true);
+        }
+        Some(Editor::wants(key, modifiers))
+    }
+
+    /// While reading, the pointer selects and ticks nothing: a click on a word of the
+    /// reading goes on from there. Whether a reading took the pointer.
+    pub(super) fn reading_mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
+        let Some(r) = &self.reading else { return false };
+        self.drag = Drag::None;
+        let Some((_, lay)) = &self.view else { return true };
+        let origin = Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
+        let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
+        let word = pointer.map(|p| p - origin).and_then(|at| {
+            let Some(Hit::Text(pos)) = lay.hit(at) else { return None };
+            r.script.words.iter().position(|w| w.line == pos.line && lay.selection_rects(w.start(), w.end()).iter().any(|r| r.contains(at.to_pos2())))
+        });
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(if word.is_some() { CursorIcon::PointingHand } else { CursorIcon::Default });
+        }
+        if let (Some(word), Some(r)) = (word.filter(|_| resp.clicked()), self.reading.as_mut()) {
+            r.jump(word);
+            r.due = None;
+        }
+        true
+    }
+
+    /// This frame of the reading: move on when it's time and scroll to follow, unless the
+    /// user has just scrolled. Returns the room to scroll below the text.
+    pub(super) fn follow_reading(&mut self, ui: &Ui, rect: Rect) -> f32 {
+        if self.reading.as_ref().is_some_and(|r| r.edits != self.edits) {
+            // The text changed under it (on disk).
+            self.reading = None;
+        }
+        let (Some(r), Some((_, lay))) = (self.reading.as_mut(), &self.view) else { return 0.0 };
+        let now = ui.input(|i| i.time);
+        let max = ScrollView::max_offset(lay.height + ROOM, rect.height());
+        if r.scroll.is_some_and(|at| (at.min(max) - self.scroll.target).abs() > 0.5) {
+            r.scrolled_at = now;
+        }
+        if let Some(wait) = r.tick(now) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
+        if std::mem::take(&mut r.look) && now - r.scrolled_at > LEAVE_SCROLL {
+            let word = &r.script.words[r.current];
+            let at = lay.caret_rect(word.line, word.cols.start);
+            let view = self.scroll.target;
+            if at.top() < view + CALM_TOP || at.bottom() > view + rect.height() * CALM_BOTTOM {
+                self.scroll.ease_to((at.center().y - rect.height() / 2.0).clamp(0.0, max));
+            }
+        }
+        r.scroll = Some(self.scroll.target);
+        ROOM
+    }
+
+    /// The current word's mark and the next one's tint, to go under the text.
+    pub(super) fn paint_reading_marks(&self, p: &Painter, origin: Pos2, t: &Theme) {
+        let (Some(r), Some((_, lay))) = (&self.reading, &self.view) else { return };
+        let next = r.script.key_from(r.current + 1).map(|w| (w, t.accent.gamma_multiply(NEXT_ALPHA)));
+        for (word, fill) in std::iter::once((r.current, t.accent)).chain(next) {
+            let w = &r.script.words[word];
+            for rect in lay.selection_rects(w.start(), w.end()) {
+                let rect = rect.translate(origin.to_vec2()).expand2(Vec2::new(MARK_PAD, -1.0) * lay.zoom);
+                p.rect_filled(rect, MARK_RADIUS * lay.zoom, fill);
+            }
+        }
+    }
+
+    /// The current word again, over the text, in a colour that reads on its mark.
+    pub(super) fn paint_reading_word(&self, p: &Painter, origin: Pos2, t: &Theme) {
+        let (Some(r), Some((_, lay))) = (&self.reading, &self.view) else { return };
+        let w = &r.script.words[r.current];
+        let Some((v, galley)) = lay.lines.get(w.line).and_then(|v| v.galley.as_ref().map(|g| (v, g))) else { return };
+        let color = ink_on(t.accent);
+        for rect in lay.selection_rects(w.start(), w.end()) {
+            let text = TextShape::new(origin + Vec2::new(v.x, v.top), galley.clone(), color).with_override_text_color(color);
+            p.with_clip_rect(rect.translate(origin.to_vec2()).intersect(p.clip_rect())).add(text);
+        }
+    }
+}
+
+/// Near black or white, whichever reads better on `fill`.
+fn ink_on(fill: Color32) -> Color32 {
+    let light = 0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
+    if light > 128.0 { Color32::from_rgb(20, 16, 14) } else { Color32::WHITE }
+}
+
+impl words::Word {
+    fn start(&self) -> Pos {
+        Pos::new(self.line, self.cols.start)
+    }
+
+    fn end(&self) -> Pos {
+        Pos::new(self.line, self.cols.end)
+    }
+}

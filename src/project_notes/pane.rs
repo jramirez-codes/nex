@@ -42,7 +42,7 @@ use nex_host::util::now_ms;
 use crate::jobs::Job;
 use crate::pane::PaneId;
 use crate::project_notes::Note;
-use crate::project_notes::editor::{Editor, EditorArgs};
+use crate::project_notes::editor::{Editor, EditorArgs, reading};
 use crate::project_notes::store::{self, Folder, Identity};
 use crate::ui::icons;
 use crate::ui::theme::Theme;
@@ -135,6 +135,8 @@ pub struct NotePaint<'a> {
     pub back: bool,
     /// How big the text is drawn: 1.0 is the normal size (the pane's own zoom).
     pub zoom: f32,
+    /// The phone's round button plays and pauses a reading here, so its bar doesn't.
+    pub round_play: bool,
 }
 
 /// What painting a note pane asked for.
@@ -729,8 +731,22 @@ impl NotePane {
         }
     }
 
-    /// A key for the editor; whether it used it. Escape is not used.
+    /// Start the Reading aid on the selection; false when it has nothing to read.
+    pub fn start_reading(&mut self) -> bool {
+        self.editor.start_reading()
+    }
+
+    /// The reading under way, if any. The note takes no typing meanwhile.
+    pub fn reading(&self) -> Option<reading::ReadingState> {
+        self.editor.reading()
+    }
+
+    /// A key for the editor, or for the reading under way; whether it used it. Escape is used
+    /// only by a reading.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if let Some(used) = self.editor.reading_key(key, modifiers) {
+            return used;
+        }
         if key == Key::Escape {
             return false;
         }
@@ -753,6 +769,9 @@ impl NotePane {
             self.early.push(Early::Text(text.to_string()));
             return;
         }
+        if self.reading().is_some() {
+            return;
+        }
         self.editor.insert_text(text);
         self.note_changes();
     }
@@ -761,6 +780,9 @@ impl NotePane {
     pub fn paste(&mut self, text: &str) {
         if !self.loaded {
             self.early.push(Early::Paste(text.to_string()));
+            return;
+        }
+        if self.reading().is_some() {
             return;
         }
         self.editor.paste(text);
@@ -774,6 +796,9 @@ impl NotePane {
 
     /// The selected text, taken out.
     pub fn cut(&mut self) -> Option<String> {
+        if self.reading().is_some() {
+            return None;
+        }
         let text = self.editor.cut();
         self.note_changes();
         text
@@ -822,7 +847,7 @@ impl NotePane {
         if !self.loaded && self.error.is_none() {
             return None;
         }
-        let NotePaint { pane, focused, theme, back, zoom } = args;
+        let NotePaint { pane, focused, theme, back, zoom, round_play } = args;
         let (left, right) = column(rect);
         let row = Rect::from_min_max(Pos2::new(left, rect.top() + NOTICE_TOP), Pos2::new(right, rect.top() + NOTICE_TOP + NOTICE_HEIGHT));
         if !self.loaded {
@@ -836,6 +861,12 @@ impl NotePane {
         let animate = crate::ui::glide::animations(ui.ctx());
         let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
+        if let Some(state) = self.editor.reading()
+            && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, !round_play)
+        {
+            self.editor.reading_command(cmd);
+            ui.ctx().request_repaint();
+        }
         if out.blinks {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }

@@ -398,8 +398,8 @@ fn asks_to_paste(out: &egui::FullOutput) -> bool {
 #[test]
 fn the_note_menu_offers_what_applies() {
     use MenuItem::*;
-    assert_eq!(note_menu_items(true, true), [Cut, Copy, Paste, SelectLine, SelectAll]);
-    assert_eq!(note_menu_items(true, false), [Cut, Copy, SelectLine, SelectAll]);
+    assert_eq!(note_menu_items(true, true), [Cut, Copy, Paste, Read, SelectLine, SelectAll]);
+    assert_eq!(note_menu_items(true, false), [Cut, Copy, Read, SelectLine, SelectAll]);
     assert_eq!(note_menu_items(false, true), [Paste, SelectAll]);
     assert_eq!(note_menu_items(false, false), [SelectAll]);
 }
@@ -634,7 +634,7 @@ fn a_double_tap_opens_the_fingers_menu() {
 }
 
 #[test]
-fn a_mouse_menus_fifth_button_selects_all() {
+fn a_mouse_menus_last_button_selects_all() {
     let (mut s, _dir, id) = note_window();
     let p = s.on_alpha(id);
     s.click(p);

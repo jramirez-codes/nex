@@ -30,6 +30,7 @@ mod keyboard_button;
 mod links;
 mod note_panes;
 mod project_notes;
+mod reading;
 mod session;
 mod sticky;
 mod tab_scroll;
