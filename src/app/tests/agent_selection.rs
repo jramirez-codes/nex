@@ -179,6 +179,59 @@ fn a_press_that_selects_nothing_reaches_the_agent() {
     }
 }
 
+/// `bytes` printed by the program in terminal `id`.
+fn print(s: &TestApp, id: PaneId, bytes: &str) {
+    let mut parser: Processor<StdSyncHandler> = Processor::new();
+    parser.advance(&mut *s.app.panes.terminal(id).unwrap().term.lock(), bytes.as_bytes());
+}
+
+/// A long drag is never a click, though it selects nothing: over blank cells, or over text
+/// the agent erases on the way.
+#[test]
+fn a_long_drag_that_selects_nothing_sends_nothing() {
+    for erased in [false, true] {
+        let (mut s, id, _, p) = ssh_agent(quiet());
+        // The words end well before the blank cells.
+        let from = if erased { p } else { p + Vec2::new(400.0, 0.0) };
+        let to = from + Vec2::new(120.0, 0.0);
+        hover(&mut s, id, from);
+        s.frame(vec![btn(from, true)]);
+        s.frame(vec![Event::PointerMoved(to)]);
+        if erased {
+            print(&s, id, "\x1b[2J");
+        }
+        s.frame(vec![btn(to, false)]);
+        s.frames(FADE_IN);
+        assert_eq!(sent(&s, id), "", "erased {erased}");
+        assert!(s.app.panes.terminal(id).unwrap().term.lock().selection.is_none(), "erased {erased}");
+        assert_eq!(first_item(&s), None, "erased {erased}");
+    }
+}
+
+/// A working agent erases and redraws its status line all the time, which drops a selection
+/// over it: a drag across it still selects, whether it redraws between moves or at the end.
+#[test]
+fn a_drag_across_a_line_the_agent_redraws_selects() {
+    let (mut s, id, r, p) = ssh_agent(quiet());
+    let height = s.app.pane_metrics(id).height;
+    // The row under the pressed one, counted from 1.
+    let status = ((p.y - r.top()) / height) as usize + 2;
+    let redraw = format!("\x1b[{status};1H\x1b[2Kworking");
+    hover(&mut s, id, p);
+    s.frame(vec![btn(p, true)]);
+    for rows in [1.0, 2.0, 3.0] {
+        s.frame(vec![Event::PointerMoved(p + Vec2::new(0.0, rows * height))]);
+        print(&s, id, &redraw);
+        assert_eq!(selection(&s, id), None, "the redraw didn't drop the selection");
+    }
+    s.frame(vec![btn(p + Vec2::new(0.0, 3.0 * height), false)]);
+    s.frames(FADE_IN);
+    let text = selection(&s, id).expect("nothing selected");
+    assert!(text.contains("world from a terminal\nworking\nhello world from a terminal\n"), "{text:?}");
+    assert_eq!(first_item(&s), Some(MenuItem::Copy), "no menu after the drag");
+    assert_eq!(sent(&s, id), "");
+}
+
 /// With the menu off there is nothing for a right click on the selection to open.
 #[test]
 fn a_right_click_reaches_the_agent_when_the_menu_is_off() {

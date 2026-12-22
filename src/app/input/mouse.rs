@@ -46,6 +46,23 @@ struct HeldClick {
     modifiers: Modifiers,
 }
 
+/// What the `count`th click in a row selects by.
+fn selection_type(count: u8, alt: bool) -> SelectionType {
+    match count {
+        1 if alt => SelectionType::Block,
+        1 => SelectionType::Simple,
+        2 => SelectionType::Semantic,
+        _ => SelectionType::Lines,
+    }
+}
+
+/// Start `held`'s selection in `t` again if it is gone: the terminal drops one when a line
+/// under it is erased, as a working agent does to its status line again and again.
+fn restore_selection(t: &Terminal, held: &HeldClick, count: u8, rect: Rect, m: render::CellMetrics) {
+    let (point, side, ..) = render::point_at(held.pos, rect, m, t);
+    t.term.lock().selection.get_or_insert_with(|| Selection::new(selection_type(count, held.modifiers.alt), point, side));
+}
+
 /// The cells selected in `t`, if any.
 fn selected(t: &Terminal) -> Option<SelectionRange> {
     let term = t.term.lock();
@@ -282,13 +299,7 @@ impl App {
         };
         self.input.mouse.last_click = Some((now, pos, count));
         self.input.mouse.click_count = count;
-        let ty = match count {
-            1 if modifiers.alt => SelectionType::Block,
-            1 => SelectionType::Simple,
-            2 => SelectionType::Semantic,
-            _ => SelectionType::Lines,
-        };
-        t.term.lock().selection = Some(Selection::new(ty, point, side));
+        t.term.lock().selection = Some(Selection::new(selection_type(count, modifiers.alt), point, side));
     }
 
     /// Pointer motion: extend the selection or report a drag while a button is held, or report
@@ -358,6 +369,9 @@ impl App {
         } else if pos.y > rect.bottom() {
             t.scroll(-1);
         }
+        if let Some(held) = &self.input.mouse.held_click {
+            restore_selection(t, held, self.input.mouse.click_count, rect, m);
+        }
         if let Some(sel) = t.term.lock().selection.as_mut() {
             sel.update(point, side);
         }
@@ -393,10 +407,23 @@ impl App {
                 t.write(b);
             }
         } else if button == PointerButton::Primary {
+            let (point, side, col, line) = render::point_at(pos, rect, m, t);
+            let moved = self.input.mouse.moved;
+            if let Some(held) = held_click.as_ref().filter(|_| moved) {
+                // A redraw since the last move may have dropped the selection.
+                restore_selection(t, held, self.input.mouse.click_count, rect, m);
+                if let Some(sel) = t.term.lock().selection.as_mut() {
+                    sel.update(point, side);
+                }
+            }
             let text = t.selection_text().filter(|s| !s.is_empty());
-            // A drag that selected nothing is a click too, when one is held back.
-            let empty_drag = held_click.is_some() && text.is_none();
-            if self.input.mouse.click_count == 1 && (!self.input.mouse.moved || empty_drag) {
+            // One held back is a click if let go where it was pressed, with nothing selected on
+            // the way. A longer drag never is, whatever became of its selection.
+            let click = match &held_click {
+                Some(held) => (held.pos.distance(pos) < DRAG_SLOP || held.cell == (col, line)) && (!moved || text.is_none()),
+                None => !moved,
+            };
+            if self.input.mouse.click_count == 1 && click {
                 // A plain click (no drag) clears the selection.
                 t.term.lock().selection = None;
                 // One held back from an agent is clicked now, if it still takes the mouse.
@@ -411,7 +438,11 @@ impl App {
                     }
                 }
             } else {
-                // A drag, or a double or triple click, left a selection.
+                // A drag, or a double or triple click, left a selection. One of an agent's blank
+                // cells is dropped: it would only hold back the hover reports.
+                if held_click.is_some() && text.is_none() {
+                    t.term.lock().selection = None;
+                }
                 mouse_menu = text.is_some();
                 if self.cfg.copy_on_select
                     && let Some(text) = text
