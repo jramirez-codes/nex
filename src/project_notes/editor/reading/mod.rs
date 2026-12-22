@@ -18,9 +18,9 @@ mod tests;
 use egui::epaint::TextShape;
 use egui::{Color32, CursorIcon, Key, Modifiers, Painter, Pos2, Rect, Ui, Vec2};
 
-use crate::project_notes::editor::model::{self, Pos};
-use crate::project_notes::editor::reading::words::Script;
-use crate::project_notes::editor::view::Hit;
+use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::project_notes::editor::reading::words::{Script, Word};
+use crate::project_notes::editor::view::{Hit, Layout};
 use crate::project_notes::editor::{Drag, Editor};
 use crate::ui::scroll::ScrollView;
 use crate::ui::theme::Theme;
@@ -38,6 +38,8 @@ const ROOM: f32 = 80.0;
 /// A word's mark: its corner radius and how far it reaches past the letters at the sides.
 const MARK_RADIUS: f32 = 4.0;
 const MARK_PAD: f32 = 2.0;
+/// How far a heading's mark reaches past its row, above and below.
+const HEADING_PAD: f32 = 4.0;
 /// The next word's tint, as a share of the accent.
 const NEXT_ALPHA: f32 = 0.28;
 
@@ -270,9 +272,7 @@ impl Editor {
         let (Some(r), Some((_, lay))) = (&self.reading, &self.view) else { return };
         let next = r.script.key_from(r.current + 1).map(|w| (w, t.accent.gamma_multiply(NEXT_ALPHA)));
         for (word, fill) in std::iter::once((r.current, t.accent)).chain(next) {
-            let w = &r.script.words[word];
-            for rect in lay.selection_rects(w.start(), w.end()) {
-                let rect = rect.translate(origin.to_vec2()).expand2(Vec2::new(MARK_PAD, -1.0) * lay.zoom);
+            for rect in marks(lay, &r.script.words[word], origin) {
                 p.rect_filled(rect, MARK_RADIUS * lay.zoom, fill);
             }
         }
@@ -284,11 +284,19 @@ impl Editor {
         let w = &r.script.words[r.current];
         let Some((v, galley)) = lay.lines.get(w.line).and_then(|v| v.galley.as_ref().map(|g| (v, g))) else { return };
         let color = ink_on(t.accent);
-        for rect in lay.selection_rects(w.start(), w.end()) {
+        for rect in marks(lay, w, origin) {
             let text = TextShape::new(origin + Vec2::new(v.x, v.top), galley.clone(), color).with_override_text_color(color);
-            p.with_clip_rect(rect.translate(origin.to_vec2()).intersect(p.clip_rect())).add(text);
+            p.with_clip_rect(rect.intersect(p.clip_rect())).add(text);
         }
     }
+}
+
+/// Where word `w` is marked on screen, a rect for each row it is on.
+fn marks(lay: &Layout, w: &Word, origin: Pos2) -> Vec<Rect> {
+    // A heading's rows are tighter than its letters: the tail of a `p` reaches out of them.
+    let heading = lay.lines.get(w.line).is_some_and(|v| matches!(v.kind, LineKind::Heading(_)));
+    let grow = Vec2::new(MARK_PAD, if heading { HEADING_PAD } else { -1.0 }) * lay.zoom;
+    lay.selection_rects(w.start(), w.end()).into_iter().map(|r| r.translate(origin.to_vec2()).expand2(grow)).collect()
 }
 
 /// Near black or white, whichever reads better on `fill`.
@@ -297,7 +305,7 @@ fn ink_on(fill: Color32) -> Color32 {
     if light > 128.0 { Color32::from_rgb(20, 16, 14) } else { Color32::WHITE }
 }
 
-impl words::Word {
+impl Word {
     fn start(&self) -> Pos {
         Pos::new(self.line, self.cols.start)
     }
