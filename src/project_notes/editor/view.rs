@@ -303,7 +303,7 @@ fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32, 
             if s.code {
                 out.codes.push(marker + s.src.start..marker + s.src.end);
             }
-            out.job.append(&s.text, 0.0, span_format(s));
+            out.job.append(&slice(marker + s.src.start, marker + s.src.end), 0.0, span_format(s));
             at = s.src.end;
         }
         let end = chars.len() - marker;
@@ -314,10 +314,10 @@ fn build(kind: LineKind, text: &str, raw: bool, l: &Look, t: &Theme, wrap: f32, 
         let mut at = 0;
         for s in &spans {
             if s.code {
-                out.codes.push(at..at + s.src.len());
+                out.codes.push(at..at + s.shown_len());
             }
             out.job.append(&s.text, 0.0, span_format(s));
-            at += s.src.len();
+            at += s.shown_len();
         }
     }
     out.spans = if raw { Vec::new() } else { spans };

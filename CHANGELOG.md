@@ -37,7 +37,8 @@ All notable changes to nex are documented here. The format follows
   tasks that strike through when ticked, quotes, rules, inline code and code blocks), only the
   caret's line shows its markdown, and an empty line is as tall as a line of text, so typing
   on it moves nothing. A code block with a language is syntax-coloured by the Changes pane's
-  highlighter.
+  highlighter. `->` outside code is drawn as an arrow (→), and stays `->` in the file and on
+  the caret's line.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
 - Delete a note from the Agents pane: right-click (or long-press) its row and pick **Delete**,
