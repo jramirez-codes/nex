@@ -2,9 +2,16 @@
 //! the next one as the selection moves (from row to row, or tile to tile). It is kept by the
 //! item's path, in the listing's own coordinates (unscrolled), so it scrolls with its item.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::Rect;
+
+use crate::ui::glide::{Lerp, ease_in_out};
+
+/// How long a glide from one item to another takes, in seconds.
+const GLIDE: f64 = 0.25;
+/// How long the glass takes to fade in or out, in seconds.
+const FADE: f64 = 0.18;
 
 /// What is selected this frame, for the gliding glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,22 +24,242 @@ pub(in crate::file_explorer) enum Selected<'a> {
     Many,
 }
 
+/// What was selected last time.
+#[derive(Default)]
+enum Last {
+    /// Nothing is remembered (the first time, another folder, or several were selected): the
+    /// next item gets its glass at once.
+    #[default]
+    Fresh,
+    /// Nothing was selected: the next item's glass fades in.
+    Nothing,
+    One(PathBuf),
+}
+
+/// The glass while it shows.
+#[derive(Clone, Copy)]
+struct Glass {
+    /// Where it was when it set off, and when; minus infinity when it isn't gliding.
+    from: Rect,
+    glide_start: f64,
+    /// Where it was drawn last.
+    drawn: Rect,
+    /// How strong it was when it began to fade in or out, and when; minus infinity when it
+    /// isn't fading.
+    from_strength: f32,
+    fade_start: f64,
+}
+
+impl Glass {
+    /// Simply there on `r`, at full strength.
+    fn at(r: Rect) -> Self {
+        Self { from: r, glide_start: f64::NEG_INFINITY, drawn: r, from_strength: 1.0, fade_start: f64::NEG_INFINITY }
+    }
+}
+
+/// How far along something that began at `start` and takes `duration` is, 0 to 1.
+fn progress(now: f64, start: f64, duration: f64) -> f32 {
+    ((now - start) / duration).clamp(0.0, 1.0) as f32
+}
+
 /// The gliding glass's state.
 #[derive(Default)]
-pub(in crate::file_explorer) struct SelectionGlass {}
+pub(in crate::file_explorer) struct SelectionGlass {
+    folder: PathBuf,
+    last: Last,
+    glass: Option<Glass>,
+}
 
 impl SelectionGlass {
     /// Catch up with what's selected in `folder` at `now`. Returns where the glass is (in the
     /// listing, unscrolled) and how strong (0 to 1), if it shows.
-    pub(in crate::file_explorer) fn update(&mut self, _folder: &Path, selected: Selected, _now: f64, _animate: bool) -> Option<(Rect, f32)> {
+    pub(in crate::file_explorer) fn update(&mut self, folder: &Path, selected: Selected, now: f64, animate: bool) -> Option<(Rect, f32)> {
+        if self.folder != folder {
+            *self = Self { folder: folder.to_owned(), ..Self::default() };
+        }
         match selected {
-            Selected::One(_, r) => Some((r, 1.0)),
-            Selected::Nothing | Selected::Many => None,
+            Selected::Many => {
+                self.last = Last::Fresh;
+                self.glass = None;
+                None
+            }
+            Selected::One(path, r) => {
+                let strength = self.strength(now);
+                let mut g = self.glass.unwrap_or_else(|| Glass::at(r));
+                match &self.last {
+                    Last::One(last) if last == path => {}
+                    Last::One(_) => {
+                        (g.from, g.glide_start) = (g.drawn, now);
+                        self.last = Last::One(path.to_owned());
+                    }
+                    Last::Nothing => {
+                        g = Glass { from_strength: strength, fade_start: now, ..Glass::at(r) };
+                        self.last = Last::One(path.to_owned());
+                    }
+                    Last::Fresh => {
+                        g = Glass::at(r);
+                        self.last = Last::One(path.to_owned());
+                    }
+                }
+                if !animate {
+                    (g.glide_start, g.fade_start) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                }
+                let t = progress(now, g.glide_start, GLIDE);
+                g.drawn = if t < 1.0 { Rect::lerp(g.from, r, ease_in_out(t)) } else { r };
+                self.glass = Some(g);
+                Some((g.drawn, self.strength(now)))
+            }
+            Selected::Nothing => {
+                if matches!(self.last, Last::One(_)) {
+                    let strength = self.strength(now);
+                    if let Some(g) = &mut self.glass {
+                        (g.from_strength, g.fade_start, g.glide_start) = (strength, now, f64::NEG_INFINITY);
+                    }
+                }
+                self.last = Last::Nothing;
+                if let Some(g) = &mut self.glass
+                    && !animate
+                {
+                    g.fade_start = f64::NEG_INFINITY;
+                }
+                let strength = self.strength(now);
+                if strength <= 0.0 {
+                    self.glass = None;
+                }
+                self.glass.map(|g| (g.drawn, strength))
+            }
         }
     }
 
     /// Whether it is still gliding or fading at `now` (so another frame must be drawn).
-    pub(in crate::file_explorer) fn moving(&self, _now: f64) -> bool {
-        false
+    pub(in crate::file_explorer) fn moving(&self, now: f64) -> bool {
+        self.glass.is_some_and(|g| now - g.glide_start < GLIDE || now - g.fade_start < FADE)
+    }
+
+    /// How strong the glass is at `now`: on its way to full on an item, else to nothing.
+    fn strength(&self, now: f64) -> f32 {
+        let to = if matches!(self.last, Last::One(_)) { 1.0 } else { 0.0 };
+        self.glass.map_or(0.0, |g| f32::lerp(g.from_strength, to, progress(now, g.fade_start, FADE)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Pos2, Vec2};
+
+    use super::*;
+
+    fn row(i: usize) -> Rect {
+        Rect::from_min_size(Pos2::new(0.0, 24.0 * i as f32), Vec2::new(200.0, 22.0))
+    }
+
+    fn folder() -> &'static Path {
+        Path::new("folder")
+    }
+
+    fn one(g: &mut SelectionGlass, name: &str, i: usize, now: f64) -> (Rect, f32) {
+        g.update(folder(), Selected::One(Path::new(name), row(i)), now, true).expect("glass on the selected item")
+    }
+
+    fn nothing(g: &mut SelectionGlass, now: f64) -> Option<(Rect, f32)> {
+        g.update(folder(), Selected::Nothing, now, true)
+    }
+
+    /// Glass resting on row 0 (item "a").
+    fn resting() -> SelectionGlass {
+        let mut g = SelectionGlass::default();
+        one(&mut g, "a", 0, 0.0);
+        g
+    }
+
+    #[test]
+    fn the_first_selection_is_there_at_once() {
+        let mut g = SelectionGlass::default();
+        assert_eq!(one(&mut g, "a", 2, 1.0), (row(2), 1.0));
+        assert!(!g.moving(1.0));
+    }
+
+    #[test]
+    fn a_move_glides_and_lands_exactly() {
+        let mut g = resting();
+        assert_eq!(one(&mut g, "b", 4, 1.0).0, row(0));
+        let (mid, strength) = one(&mut g, "b", 4, 1.0 + GLIDE / 2.0);
+        assert!((mid.top() - row(2).top()).abs() < 0.01, "{mid:?}");
+        assert_eq!(strength, 1.0);
+        assert!(g.moving(1.0 + GLIDE / 2.0));
+        assert_eq!(one(&mut g, "b", 4, 1.0 + GLIDE + 0.001).0, row(4));
+    }
+
+    #[test]
+    fn a_second_move_starts_where_the_glass_is() {
+        let mut g = resting();
+        let mut last = row(0);
+        for k in 0..=50 {
+            let now = 1.0 + 0.01 * f64::from(k);
+            let (name, i) = if k < 12 { ("b", 4) } else { ("c", 1) };
+            let r = one(&mut g, name, i, now).0;
+            assert!((r.top() - last.top()).abs() < 12.0, "jumped at {k}: {last:?} to {r:?}");
+            last = r;
+        }
+        assert_eq!(last, row(1));
+    }
+
+    #[test]
+    fn a_new_rect_for_the_same_item_is_followed_at_once() {
+        let mut g = resting();
+        assert_eq!(one(&mut g, "a", 5, 1.0), (row(5), 1.0));
+        assert!(!g.moving(1.0));
+    }
+
+    #[test]
+    fn nothing_fades_it_out_where_it_was() {
+        let mut g = resting();
+        assert_eq!(nothing(&mut g, 1.0), Some((row(0), 1.0)));
+        let (r, strength) = nothing(&mut g, 1.0 + FADE / 2.0).unwrap();
+        assert_eq!(r, row(0));
+        assert!((strength - 0.5).abs() < 0.01, "{strength}");
+        assert!(g.moving(1.0 + FADE / 2.0));
+        assert_eq!(nothing(&mut g, 1.0 + FADE + 0.001), None);
+        assert!(!g.moving(1.0 + FADE + 0.001));
+    }
+
+    #[test]
+    fn a_selection_after_nothing_fades_in_on_its_item() {
+        let mut g = resting();
+        nothing(&mut g, 1.0);
+        let (_, left) = nothing(&mut g, 1.0 + FADE / 2.0).unwrap();
+        let (r, strength) = one(&mut g, "b", 3, 1.0 + FADE / 2.0);
+        assert_eq!(r, row(3));
+        assert!((strength - left).abs() < 0.001, "{strength} from {left}");
+        assert!(g.moving(1.0 + FADE / 2.0));
+        assert_eq!(one(&mut g, "b", 3, 1.0 + FADE * 2.0), (row(3), 1.0));
+        assert!(!g.moving(1.0 + FADE * 2.0));
+    }
+
+    #[test]
+    fn many_drops_it_and_the_next_one_is_at_full_strength() {
+        let mut g = resting();
+        assert_eq!(g.update(folder(), Selected::Many, 1.0, true), None);
+        assert!(!g.moving(1.0));
+        assert_eq!(one(&mut g, "b", 3, 1.05), (row(3), 1.0));
+    }
+
+    #[test]
+    fn another_folder_does_not_glide_or_fade() {
+        let mut g = resting();
+        let other = Path::new("other");
+        assert_eq!(g.update(other, Selected::One(Path::new("b"), row(3)), 1.0, true), Some((row(3), 1.0)));
+        assert!(!g.moving(1.0));
+        assert_eq!(nothing(&mut g, 2.0), None);
+    }
+
+    #[test]
+    fn without_animations_every_change_is_immediate() {
+        let mut g = resting();
+        let b = Selected::One(Path::new("b"), row(3));
+        assert_eq!(g.update(folder(), b, 1.0, false), Some((row(3), 1.0)));
+        assert_eq!(g.update(folder(), Selected::Nothing, 1.0, false), None);
+        assert_eq!(g.update(folder(), b, 1.0, false), Some((row(3), 1.0)));
+        assert!(!g.moving(1.0));
     }
 }

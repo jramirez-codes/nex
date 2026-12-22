@@ -3,13 +3,15 @@
 
 use std::path::PathBuf;
 
-use egui::{Align2, FontId, Rect, Vec2};
+use egui::{Align2, FontId, Painter, Rect, Vec2};
 
 use crate::config::View;
 use crate::file_explorer::FileExplorer;
 use crate::file_explorer::fs::transfer::Clip;
-use crate::file_explorer::view::Frame;
-use crate::file_explorer::view::items::{ItemState, Layout, name_rect, paint_row, paint_tile};
+use crate::file_explorer::view::glide::Selected;
+use crate::file_explorer::view::items::{ItemState, Layout, background_rect, item_background, name_rect, paint_row, paint_tile};
+use crate::file_explorer::view::{Frame, glass};
+use crate::ui::glide::animations;
 use crate::ui::theme::ERROR;
 
 impl FileExplorer {
@@ -39,26 +41,40 @@ impl FileExplorer {
         let in_home = self.home().is_some_and(|h| h == self.dir);
         let renaming = self.rename.as_ref().map(|r| r.path.clone());
         let mut rename_at = None;
-        for i in (first_row * layout.cols)..((last_row * layout.cols).min(len)) {
-            let r = layout.item_rect(i, self.scroll.pos);
-            let e = &self.entries[i];
-            let hide_name = renaming.as_ref() == Some(&e.path);
-            if hide_name {
-                rename_at = Some(r);
-            }
-            let state = ItemState {
-                marked: self.marked.contains(&e.path),
-                cursor: self.marked.is_empty() && !self.selecting && !self.touch && i == self.selected,
-                hovered: hover == Some(i),
-                drop: drop_target == Some(&e.path),
-                dimmed: cut_paths.contains(&e.path),
-                selecting: self.selecting,
-                in_home,
-                hide_name,
-            };
+        self.paint_selection(f, layout, &clip_p);
+        let several = self.marked.len() > 1;
+        let visible: Vec<(usize, Rect, ItemState)> = ((first_row * layout.cols)..((last_row * layout.cols).min(len)))
+            .map(|i| {
+                let r = layout.item_rect(i, self.scroll.pos);
+                let e = &self.entries[i];
+                let hide_name = renaming.as_ref() == Some(&e.path);
+                if hide_name {
+                    rename_at = Some(r);
+                }
+                let marked = self.marked.contains(&e.path);
+                let state = ItemState {
+                    marked,
+                    glass: several && marked,
+                    cursor: self.marked.is_empty() && !self.selecting && !self.touch && i == self.selected,
+                    hovered: hover == Some(i),
+                    drop: drop_target == Some(&e.path),
+                    dimmed: cut_paths.contains(&e.path),
+                    selecting: self.selecting,
+                    in_home,
+                    hide_name,
+                };
+                (i, r, state)
+            })
+            .collect();
+        // Every background goes first, so glass is under all the names and icons.
+        for (_, r, state) in &visible {
+            item_background(&clip_p, background_rect(self.view, *r, &f.s), state, c.accent);
+        }
+        for (i, r, state) in &visible {
+            let e = &self.entries[*i];
             match self.view {
-                View::List => paint_row(&clip_p, r, e, &state, c, &f.s),
-                View::Grid => paint_tile(&clip_p, r, e, &state, c, &f.s),
+                View::List => paint_row(&clip_p, *r, e, state, c, &f.s),
+                View::Grid => paint_tile(&clip_p, *r, e, state, c, &f.s),
             }
         }
         self.rename_rect = None;
@@ -67,6 +83,27 @@ impl FileExplorer {
             let font = FontId::proportional(f.s.font - if self.view == View::Grid { 1.0 } else { 0.0 });
             rename.field.paint(&clip_p, field, font, c);
             self.rename_rect = Some(field);
+        }
+    }
+
+    /// The glass gliding to the one selected item.
+    fn paint_selection(&mut self, f: &Frame, layout: &Layout, p: &Painter) {
+        let origin = layout.list.min.to_vec2();
+        let at = |i| background_rect(self.view, layout.item_rect(i, 0.0), &f.s).translate(-origin);
+        let one = |i: usize| self.entries.get(i).map_or(Selected::Nothing, |e| Selected::One(&e.path, at(i)));
+        let selected = match self.marked.len() {
+            0 if !self.selecting && !self.touch => one(self.selected),
+            0 => Selected::Nothing,
+            1 => self.entries.iter().position(|e| self.marked.contains(&e.path)).map_or(Selected::Nothing, one),
+            _ => Selected::Many,
+        };
+        let ctx = f.ui.ctx();
+        let now = f.ui.input(|i| i.time);
+        if let Some((r, strength)) = self.selection_glass.update(&self.dir, selected, now, animations(ctx)) {
+            glass::highlight(p, r.translate(origin - Vec2::new(0.0, self.scroll.pos)), 8.0, f.c.accent, strength);
+        }
+        if self.selection_glass.moving(now) {
+            ctx.request_repaint();
         }
     }
 }
