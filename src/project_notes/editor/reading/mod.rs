@@ -169,8 +169,9 @@ impl Editor {
     pub fn start_reading(&mut self) -> bool {
         let Some((from, to)) = self.selection() else { return false };
         let kinds = model::classify(&self.lines);
-        let hidden = |line: usize| self.fresh().is_some_and(|l| l.lines.get(line).is_some_and(|v| v.hidden));
-        let Some(script) = Script::of(&self.lines, &kinds, from, to, hidden) else { return false };
+        // What is folded away stays folded, and isn't read.
+        let folded = self.hidden_lines();
+        let Some(script) = Script::of(&self.lines, &kinds, from, to, |line| folded[line]) else { return false };
         let current = script.key_from(0).unwrap_or(0);
         self.drag = Drag::None;
         self.reveal_caret = false;
@@ -232,11 +233,11 @@ impl Editor {
         Some(Editor::wants(key, modifiers))
     }
 
-    /// While reading, the pointer selects and ticks nothing: a click on a word of the
+    /// While reading, the pointer selects, ticks and folds nothing: a click on a word of the
     /// reading goes on from there. Whether a reading took the pointer.
     pub(super) fn reading_mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
         let Some(r) = &self.reading else { return false };
-        self.drag = Drag::None;
+        (self.drag, self.hover_line, self.pressed, self.fold_click) = (Drag::None, None, None, None);
         let Some((_, lay)) = &self.view else { return true };
         let origin = Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());

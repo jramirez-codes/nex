@@ -962,7 +962,7 @@ impl Editor {
         let selection = if editing { self.selection() } else { None };
         let caret = editing.then_some(self.caret);
         self.paint_reading_marks(&p, origin, t);
-        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch });
+        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() });
         self.paint_reading_word(&p, origin, t);
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);

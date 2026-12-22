@@ -263,6 +263,55 @@ fn it_ends_when_the_text_changes_on_disk() {
 }
 
 #[test]
+fn folded_text_is_skipped_and_stays_folded() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("# Horses\nThey gallop.\n# Cats\nThey sleep.\n# Dogs\nThey bark.");
+    rig.frame(&mut e, vec![]);
+    e.toggle_fold(2);
+    e.select_all();
+    rig.frame(&mut e, vec![]);
+    let before = drawn(&e);
+    assert!(e.start_reading());
+    let mut read = vec![];
+    for _ in 0..400 {
+        rig.frame(&mut e, vec![]);
+        if read.last() != Some(&lit(&e)) {
+            read.push(lit(&e));
+        }
+    }
+    assert_eq!(read, ["Horses", "gallop.", "Cats", "Dogs", "bark."]);
+    assert_eq!(drawn(&e), before);
+    assert!(e.folds.is_folded(2));
+}
+
+#[test]
+fn a_fold_arrow_does_nothing_until_the_reading_is_closed() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("# Horses\nThey gallop.\n# Cats\nThey sleep.");
+    rig.frame(&mut e, vec![]);
+    let arrow = |e: &Editor| {
+        let (_, lay) = e.view.as_ref().unwrap();
+        lay.fold_arrow(0).unwrap().center() + Vec2::new(lay.left, -e.scroll.pos)
+    };
+    let at = arrow(&e);
+    rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.hover_line, Some(0));
+    e.select_all();
+    assert!(e.start_reading());
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.hover_line, None, "the arrow doesn't show");
+    let at = arrow(&e);
+    rig.click(&mut e, at);
+    assert!(!e.folds.is_folded(0));
+    key(&mut e, Key::Escape);
+    rig.frame(&mut e, vec![]);
+    let at = arrow(&e);
+    rig.click(&mut e, at);
+    assert!(e.folds.is_folded(0));
+}
+
+#[test]
 fn there_must_be_something_to_read() {
     let mut e = Editor::new("```\nlet x = 1;\n```");
     assert!(!e.start_reading(), "nothing is selected");

@@ -56,7 +56,8 @@ All notable changes to nex are documented here. The format follows
   remembered) and close; Space plays and pauses, Left and Right go to the previous and next
   sentence, Up and Down change the speed, Escape stops, a click on a word goes on from there,
   and nothing edits the note meanwhile. On a phone the round keyboard button plays and pauses,
-  and dragging it does what the arrow keys do, until the reading is closed.
+  and dragging it does what the arrow keys do, until the reading is closed. Folded text is
+  skipped and stays folded.
 - Delete a note from the Agents pane: click the ⋮ on its row (or right-click the row) and pick
   **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
   an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an
