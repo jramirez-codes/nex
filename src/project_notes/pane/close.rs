@@ -1,0 +1,277 @@
+//! What a closing note pane still has to write: at once, or on a `nex-note-close` thread that
+//! the app waits for when it quits.
+
+use crate::project_notes::pane::copies::{copies_dir, new_title, write_copy};
+use crate::project_notes::pane::save::{Done, as_edited};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use nex_host::notes::Saved;
+
+use crate::project_notes::pane::NotePane;
+use crate::project_notes::store::{self, Folder};
+
+/// The longest a closing pane waits for a save that's running.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// How much longer a closed pane's last write waits for a slow save, off the UI thread.
+pub(super) const CLOSE_WAIT_MORE: Duration = Duration::from_secs(60);
+
+/// How often the wait for close threads looks at them again.
+const CLOSE_POLL: Duration = Duration::from_millis(20);
+/// What closes that couldn't write their text said, for the app to show.
+static CLOSE_REPORTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The threads that finish closing panes (`nex-note-close`), for the app to wait for on quit.
+pub(super) static CLOSES: Mutex<Vec<(Folder, JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+/// What closing panes said since the last call: each a line for a toast.
+pub fn take_close_reports() -> Vec<String> {
+    std::mem::take(&mut *CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Wait until every close thread has finished, or `limit` has passed: for the app's quit,
+/// after it dropped its note panes.
+pub fn finish_closes(limit: Duration) {
+    let end = Instant::now() + limit;
+    loop {
+        let (done, left) = {
+            let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
+            let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *closes).into_iter().partition(|(_, h)| h.is_finished());
+            *closes = rest;
+            (done, closes.len())
+        };
+        for (_, handle) in done {
+            let _ = handle.join();
+        }
+        if left == 0 || Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(CLOSE_POLL);
+    }
+}
+
+/// Wait until no closed pane is still writing into `folder`, or `limit` has passed (`false`):
+/// for a delete there, which such a write would undo by making the note again. Off the UI
+/// thread.
+pub fn wait_closes(folder: &Folder, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        let writing = CLOSES.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(f, h)| f == folder && !h.is_finished());
+        if !writing || Instant::now() >= end {
+            return !writing;
+        }
+        std::thread::sleep(CLOSE_POLL);
+    }
+}
+
+/// Run `work` on a `nex-note-close` thread that [`finish_closes`] waits for.
+pub(super) fn spawn_close(folder: Folder, work: impl FnOnce() + Send + 'static) {
+    let Ok(handle) = std::thread::Builder::new().name("nex-note-close".into()).spawn(work) else { return };
+    let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
+    closes.retain(|(_, h)| !h.is_finished());
+    closes.push((folder, handle));
+}
+
+/// What a closing note pane still has to write, once its running save (if any) is done.
+pub(super) struct Close {
+    pub(super) dir: Folder,
+    pub(super) file: String,
+    pub(super) saved_text: String,
+    pub(super) saving_text: String,
+    /// The editor's text.
+    pub(super) text: String,
+    pub(super) conflict: bool,
+    /// A copy of `text` already kept on this machine (see [`Close::copy_first`]): removed once
+    /// the text is written where it belongs, else the copy the report names.
+    pub(super) copy: Option<PathBuf>,
+    /// The key of the make that writes `text` as a note of its own, the same on every try.
+    pub(super) make_key: String,
+}
+
+impl Close {
+    /// Write what's unsaved, given how the running save ended (`None`: none ran, or its end
+    /// never came). Ours goes over the file's text only where that is still what was read;
+    /// else into a new note, a copy, so nothing typed is lost.
+    pub(super) fn write(self, done: Option<io::Result<Done>>) {
+        self.write_in(done, copies_dir().as_deref());
+    }
+
+    /// For a note on another machine, before its last write goes to a thread: keep the text
+    /// on this machine first (in `copies`), when it has anything unsaved, so quitting while the
+    /// host doesn't answer (that thread is waited for only so long) loses nothing. The copy is
+    /// removed once the text is written on the host. A small local write.
+    pub(super) fn copy_first(&mut self, copies: Option<&Path>) {
+        if self.dir.is_local() || self.text == as_edited(&self.saved_text) {
+            return;
+        }
+        self.copy = copies.and_then(|dir| write_copy(dir, &self.text).ok());
+    }
+
+    /// The text is where it belongs: the copy kept first isn't needed.
+    fn drop_copy(&mut self) {
+        if let Some(path) = self.copy.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// [`write`](Self::write), with the folder where a copy goes when nothing else can take
+    /// the text.
+    pub(super) fn write_in(mut self, done: Option<io::Result<Done>>, copies: Option<&Path>) {
+        match done {
+            Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
+                self.file = note.file;
+                self.saved_text = disk;
+            }
+            Some(Ok(Done::Moved { text, note })) => {
+                self.file = note.file;
+                self.conflict |= as_edited(&text) != self.saving_text;
+                self.saved_text = text;
+            }
+            Some(Ok(Done::Changed { text, .. })) => {
+                self.conflict |= as_edited(&text) != self.saving_text;
+                self.saved_text = text;
+            }
+            _ => {}
+        }
+        if self.text == as_edited(&self.saved_text) {
+            self.drop_copy();
+            return;
+        }
+        if !self.conflict && !self.file.is_empty() {
+            match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
+                Ok(Saved::Written(_)) => {
+                    self.drop_copy();
+                    return;
+                }
+                Ok(Saved::Changed { .. }) => self.conflict = true,
+                // The write may have happened all the same (a host whose answer was lost or
+                // late): look before making a second note of the same text.
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotConnected | io::ErrorKind::TimedOut) => match store::read(&self.dir, &self.file) {
+                    Ok((text, _)) if as_edited(&text) == self.text => {
+                        self.drop_copy();
+                        return;
+                    }
+                    // Untouched: the write never landed. Once more over it, not a copy beside it.
+                    Ok((text, _)) if text == self.saved_text => match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
+                        Ok(Saved::Written(_)) => {
+                            self.drop_copy();
+                            return;
+                        }
+                        Ok(Saved::Changed { .. }) => self.conflict = true,
+                        Err(_) => {
+                            self.keep_copy(copies);
+                            return;
+                        }
+                    },
+                    Ok(_) => self.conflict = true,
+                    Err(_) => {
+                        self.keep_copy(copies);
+                        return;
+                    }
+                },
+                // Gone, or refused as it is: the text becomes a note of its own.
+                Err(_) => {}
+            }
+        }
+        match store::remake(&self.dir, &copy_body(&self.text, self.conflict), &self.make_key) {
+            Ok(_) => self.drop_copy(),
+            Err(_) => self.keep_copy(copies),
+        }
+    }
+
+    /// The text couldn't be written to its folder: keep it in a file of its own in `copies`
+    /// and say so (see [`take_close_reports`]).
+    fn keep_copy(&self, copies: Option<&Path>) {
+        let title = new_title(&self.text);
+        let label = self.dir.label();
+        let kept = match &self.copy {
+            Some(path) => Ok(path.clone()),
+            None => copies.ok_or_else(|| io::Error::other("no folder for copies")).and_then(|dir| write_copy(dir, &self.text)),
+        };
+        let report = match kept {
+            Ok(path) => format!("Couldn't save \u{201c}{title}\u{201d} to {label}: a copy is in {}", path.display()),
+            Err(e) => format!("Couldn't save \u{201c}{title}\u{201d} to {label}: {e}"),
+        };
+        CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner).push(report);
+    }
+}
+
+impl NotePane {
+    /// What a pane that never loaded still has to write: [`early_text`](Self::early_text),
+    /// as a note of its own.
+    pub(super) fn early_close(&mut self) -> Option<Close> {
+        let text = self.early_text();
+        self.early.clear();
+        text.map(|text| Close {
+            dir: self.folder.clone(),
+            file: String::new(),
+            saved_text: String::new(),
+            saving_text: String::new(),
+            text,
+            conflict: true,
+            copy: None,
+            make_key: store::make_key(),
+        })
+    }
+}
+
+impl Drop for NotePane {
+    /// Closing a pane with unsaved changes writes them now: a small local write, and the
+    /// only one a frame waits for. A save still running is waited for (2 s) so the text goes
+    /// to the file name that save gave the note. A note on another machine never writes on
+    /// the frame (that is a round trip): its close goes to a thread of its own, which waits for
+    /// a running save and then writes. Whatever can't be written over the file (it
+    /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
+    /// Text typed into a pane whose note never loaded is written the same way (as a copy,
+    /// on a thread of its own, local or not). A note on another machine with anything unsaved
+    /// is first kept on this machine (`unsaved-notes` in nex's state folder; a small local
+    /// write), and that copy is removed once the host has the text: quitting while the host
+    /// doesn't answer loses nothing.
+    fn drop(&mut self) {
+        if !self.loaded {
+            if let Some(mut close) = self.early_close() {
+                close.copy_first(copies_dir().as_deref());
+                spawn_close(self.folder.clone(), move || close.write(None));
+            }
+            return;
+        }
+        self.note_changes();
+        let mut close = Close {
+            dir: self.folder.clone(),
+            file: std::mem::take(&mut self.file),
+            saved_text: std::mem::take(&mut self.saved_text),
+            saving_text: std::mem::take(&mut self.saving_text),
+            text: self.editor.text(),
+            conflict: self.conflict.take().is_some(),
+            copy: None,
+            make_key: store::make_key(),
+        };
+        let remote = !self.folder.is_local();
+        close.copy_first(copies_dir().as_deref());
+        if !remote && !self.save.running() {
+            close.write(None);
+            return;
+        }
+        if !remote && let Some(done) = self.save.wait(CLOSE_WAIT) {
+            close.write(Some(done));
+            return;
+        }
+        // The save is slow (a locked folder, a slow disk): the last write waits for it on a
+        // thread of its own rather than racing it with the file and base it began with.
+        let mut save = std::mem::take(&mut self.save);
+        spawn_close(self.folder.clone(), move || {
+            // (Nothing to wait for when no save runs.)
+            let done = save.wait(CLOSE_WAIT_MORE);
+            close.write(done);
+        });
+    }
+}
+
+/// `text` as the body of a new note: itself, or under a heading saying it's a copy.
+fn copy_body(text: &str, copy: bool) -> String {
+    if copy { format!("# {} (your copy)\n\n{text}", new_title(text)) } else { text.to_string() }
+}

@@ -1,9 +1,19 @@
 //! Tests of the notes pane.
 
 use std::path::PathBuf;
+use std::time::Duration;
+
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use nex_host::notes::{self, Saved};
+use nex_host::util::now_ms;
 
 use super::*;
 use crate::project_notes::Author;
+use crate::project_notes::pane::close::{CLOSES, Close, spawn_close};
+use crate::project_notes::pane::copies::write_copy;
+use crate::project_notes::pane::notice::conflict_slots;
+use crate::project_notes::pane::paint::column;
+use crate::project_notes::pane::save::{RETRY_AFTER, SAVE_AFTER, save_job};
 
 #[test]
 fn a_narrow_conflict_row_keeps_both_choices_whole() {
