@@ -37,11 +37,24 @@ pub struct Clip {
 }
 
 /// Shared, so reading it (every frame of every explorer pane) copies no paths.
-pub(in crate::file_explorer) static CLIPBOARD: Mutex<Option<Arc<Clip>>> = Mutex::new(None);
+type Clipboard = Mutex<Option<Arc<Clip>>>;
+
+#[cfg(not(test))]
+fn with_clipboard<R>(f: impl FnOnce(&Clipboard) -> R) -> R {
+    static CLIPBOARD: Clipboard = Mutex::new(None);
+    f(&CLIPBOARD)
+}
+
+/// Each test (a thread) has its own, so those running beside it can't change it.
+#[cfg(test)]
+fn with_clipboard<R>(f: impl FnOnce(&Clipboard) -> R) -> R {
+    thread_local!(static CLIPBOARD: Clipboard = const { Mutex::new(None) });
+    CLIPBOARD.with(f)
+}
 
 /// What's on the file clipboard. Cheap: a shared handle, not a copy of its paths.
 pub fn clipboard() -> Option<Arc<Clip>> {
-    CLIPBOARD.lock().map(|c| c.clone()).unwrap_or(None)
+    with_clipboard(|c| c.lock().map(|c| c.clone()).unwrap_or(None))
 }
 
 /// A copy of the clipboard to change and put back with [`set_clipboard`].
@@ -50,9 +63,11 @@ pub(in crate::file_explorer) fn clipboard_owned() -> Option<Clip> {
 }
 
 pub(in crate::file_explorer) fn set_clipboard(clip: Option<Clip>) {
-    if let Ok(mut c) = CLIPBOARD.lock() {
-        *c = clip.map(Arc::new);
-    }
+    with_clipboard(|c| {
+        if let Ok(mut c) = c.lock() {
+            *c = clip.map(Arc::new);
+        }
+    });
 }
 
 /// Bumped by [`files_changed`]: something changed and nobody said where, so every explorer re-reads.
@@ -277,7 +292,7 @@ impl FileExplorer {
     /// The folder entry under `pos`, unless it's one of the files being dragged.
     pub(in crate::file_explorer) fn folder_at(&self, pos: Pos2, dragged: &[PathBuf]) -> Option<PathBuf> {
         let layout = self.layout?;
-        let i = layout.item_at(pos, self.scroll.pos, self.entries.len())?;
+        let i = self.item_under(&layout, pos)?;
         let e = &self.entries[i];
         (e.is_dir && !dragged.contains(&e.path)).then(|| e.path.clone())
     }

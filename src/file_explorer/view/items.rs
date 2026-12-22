@@ -1,15 +1,15 @@
 //! Laying out and painting listing items (rows or tiles) and their icons, and the drag ghost.
 
-use egui::{Align2, Color32, DragAndDrop, FontId, Id, LayerId, Order, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, DragAndDrop, FontId, Id, LayerId, Order, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::ui::file_icons::{self, LINK_MARK};
-use crate::ui::theme::ACCENT;
 use crate::ui::theme::Theme;
 use crate::ui::{icons, paint};
 
 use crate::config::View;
 use crate::file_explorer::Entry;
 use crate::file_explorer::input::{ExplorerDrag, Ghost};
+use crate::file_explorer::view::glass;
 
 /// Sizes of the explorer's parts; touch screens get larger hit targets.
 pub(in crate::file_explorer) struct Sizes {
@@ -126,8 +126,11 @@ fn paint_ghost(p: &Painter, origin: Pos2, g: &Ghost, c: &Theme, copy: bool) {
     }
 }
 
+#[derive(Default)]
 pub(in crate::file_explorer) struct ItemState {
     pub(in crate::file_explorer) marked: bool,
+    /// One of several marked: it has still glass of its own.
+    pub(in crate::file_explorer) glass: bool,
     pub(in crate::file_explorer) cursor: bool,
     pub(in crate::file_explorer) hovered: bool,
     pub(in crate::file_explorer) drop: bool,
@@ -191,16 +194,23 @@ pub(in crate::file_explorer) fn name_rect(view: View, item: Rect, s: &Sizes, sel
     }
 }
 
-pub(in crate::file_explorer) fn item_background(p: &Painter, r: Rect, st: &ItemState) {
+/// The part of an item's row or tile that its background covers.
+pub(in crate::file_explorer) fn background_rect(view: View, item: Rect, s: &Sizes) -> Rect {
+    match view {
+        View::List => item.shrink2(Vec2::new(0.0, 1.0)),
+        View::Grid => item.shrink(4.0 * s.scale),
+    }
+}
+
+/// An item's own background, under its name and icon. The one selected item has none here:
+/// the gliding glass marks it (see `glide.rs`).
+pub(in crate::file_explorer::view) fn item_background(p: &Painter, r: Rect, st: &ItemState, accent: Color32, look: glass::Look) {
     if st.drop {
-        p.rect_filled(r, 8, ACCENT.gamma_multiply(0.22));
-        p.rect_stroke(r, 8, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
-    } else if st.marked {
-        p.rect_filled(r, 8, ACCENT.gamma_multiply(0.25));
-    } else if st.cursor {
-        p.rect_filled(r, 8, Color32::from_white_alpha(26));
-    } else if st.hovered {
-        p.rect_filled(r, 8, Color32::from_white_alpha(10));
+        glass::drop_target(p, r, glass::ITEM_RADIUS, accent);
+    } else if st.glass {
+        glass::still_highlight(p, r, accent, look);
+    } else if st.hovered && !st.marked && !st.cursor {
+        p.rect_filled(r, glass::ITEM_RADIUS, Color32::from_white_alpha(10));
     }
 }
 
@@ -222,7 +232,6 @@ pub(in crate::file_explorer) fn tile_icon_rect(cell: Rect, s: &Sizes, is_dir: bo
 
 pub(in crate::file_explorer) fn paint_row(p: &Painter, row: Rect, e: &Entry, st: &ItemState, c: &Theme, s: &Sizes) {
     let k = s.scale;
-    item_background(p, row.shrink2(Vec2::new(0.0, 1.0)), st);
     if st.selecting {
         let r = Rect::from_center_size(Pos2::new(row.left() + 16.0 * k, row.center().y), Vec2::splat(16.0 * k));
         icons::icon_check(p, r, if st.marked { c.accent } else { c.text_dim }, st.marked);
@@ -252,7 +261,6 @@ pub(in crate::file_explorer) fn paint_row(p: &Painter, row: Rect, e: &Entry, st:
 pub(in crate::file_explorer) fn paint_tile(p: &Painter, cell: Rect, e: &Entry, st: &ItemState, c: &Theme, s: &Sizes) {
     let k = s.scale;
     let tile = cell.shrink(4.0 * k);
-    item_background(p, tile, st);
     let fade = if st.dimmed { 0.45 } else { 1.0 };
     paint_icon(p, tile_icon_rect(cell, s, e.is_dir), e, fade, c, true, st.in_home);
     if st.selecting {

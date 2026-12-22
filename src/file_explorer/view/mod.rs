@@ -1,17 +1,24 @@
 //! Drawing an explorer pane. `path_bar.rs` draws the top bar (Back / Forward / Up,
-//! breadcrumbs or the location field, the view controls); this file the listing with its
-//! scrolling, drops, type-to-find pill and context menu; `action_bar.rs` the bottom bar with
-//! job progress and the delete confirmation; `properties.rs` the Properties dialog; and
-//! `items.rs` the rows, tiles and drag ghost.
+//! breadcrumbs or the location field, the view controls); this file handles the listing's
+//! scrolling and drops, and draws the type-to-find pill; `listing.rs` draws what's in the
+//! listing (its rows, tiles and the drag ghost are in `items.rs`), on the selection's glass
+//! (`glide.rs` moves it; `glass.rs` has all the pane's glass); `menu.rs` is the right-click
+//! menu (`glass_menu.rs` draws its rows); `action_bar.rs` the bottom bar with job progress and
+//! the delete confirmation; and `properties.rs` the Properties dialog.
 
-mod action_bar;
+pub(super) mod action_bar;
+mod glass;
+mod glass_menu;
+pub(super) mod glide;
 pub(super) mod items;
+pub(super) mod listing;
+mod menu;
 mod path_bar;
 pub(super) mod properties;
 
 use std::path::PathBuf;
 
-use egui::{Align2, Color32, DragAndDrop, FontId, Id, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{DragAndDrop, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
@@ -23,7 +30,8 @@ use crate::config::View;
 use crate::file_explorer::FileExplorer;
 use crate::file_explorer::fs::transfer::{Clip, Op, clipboard};
 use crate::file_explorer::input::{Command, ExplorerDrag, PointerInput};
-use crate::file_explorer::view::items::{ItemState, Layout, Sizes, name_rect, paint_row, paint_tile, sizes};
+use crate::file_explorer::view::action_bar::bar_covers;
+use crate::file_explorer::view::items::{Layout, Sizes, sizes};
 
 /// The magnifier drawn in the type-to-find pill.
 const FIND_GLYPH: char = '\u{f0349}';
@@ -80,10 +88,16 @@ impl FileExplorer {
 
         let (bar, bar_drop) = self.path_bar(&mut f, rect);
         let clip = clipboard();
-        let list_bottom = self.action_bar_area(&mut f, rect, clip.as_deref());
-        let list = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), Pos2::new(rect.right(), list_bottom));
+        let actions = self.action_bar_area(&mut f, rect, clip.as_deref());
+        // The listing runs under the floating action bar; `inset` is how much of its bottom
+        // the bar takes, so that the last rows can scroll clear of it.
+        let inset = actions.as_ref().map_or(0.0, |a| rect.bottom() - a.rect.top() + 4.0);
+        let list = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), rect.max);
         if list.is_positive() {
-            self.listing(&mut f, list, bar_drop, clip.as_deref());
+            self.listing(&mut f, list, inset, bar_drop, clip.as_deref());
+        }
+        if let Some(actions) = actions {
+            self.action_bar(&mut f, &actions, clip.as_deref());
         }
         let commands = std::mem::take(&mut f.commands);
         self.apply(&ctx, commands);
@@ -92,8 +106,8 @@ impl FileExplorer {
     }
 
     /// The listing: pointer gestures, scrolling, drops, items and the right-click menu.
-    fn listing(&mut self, f: &mut Frame, list: Rect, bar_drop: Option<PathBuf>, clip: Option<&Clip>) {
-        let layout = self.update_layout(&f.s, list);
+    fn listing(&mut self, f: &mut Frame, list: Rect, inset: f32, bar_drop: Option<PathBuf>, clip: Option<&Clip>) {
+        let layout = self.update_layout(&f.s, list, inset);
         self.apply_zoom_anchor(&layout);
         let resp = f.ui.interact(list, Id::new(("files-list", f.pane)), Sense::click_and_drag());
         // The scrollbar's thumb lies over the items: while the mouse holds it, the press isn't
@@ -105,7 +119,7 @@ impl FileExplorer {
             self.track_press(f.ui.ctx(), &f.input, &layout, list, f.ui.layer_id());
         }
         if resp.secondary_clicked() {
-            let item = f.input.pos.and_then(|p| layout.item_at(p, self.scroll.pos, self.entries.len()));
+            let item = f.input.pos.and_then(|p| self.item_under(&layout, p));
             self.right_click_select(item);
             // Look up "Open With" apps while the menu opens (this machine's apps open only
             // this machine's files).
@@ -118,7 +132,7 @@ impl FileExplorer {
                 self.load_open_with(f.ui.ctx(), one);
             }
         }
-        self.update_scroll(f.ui, &layout, list);
+        self.update_scroll(f.ui, &layout, list, inset);
 
         // Files dragged in from other applications land where `drop_external` puts them: the
         // folder under the pointer, else this one.
@@ -131,14 +145,16 @@ impl FileExplorer {
         }
 
         self.paint_items(f, &layout, list, drop_target.as_ref(), clip);
+        // The scrollbar ends above the action bar, which would hide its thumb at the end.
+        let track = list.with_max_y(list.bottom() - inset);
         let content_h = layout.rows(self.entries.len()) as f32 * layout.item.y;
-        self.scroll.scrollbar(f.ui, f.painter, list, scrollbar_id(f.pane), content_h);
-        self.find_pill(f, list);
-        self.context_menu(&resp, clip.is_some(), &mut f.commands);
+        self.scroll.scrollbar(f.ui, f.painter, track, scrollbar_id(f.pane), content_h);
+        self.find_pill(f, list, inset);
+        self.context_menu(&resp, clip.is_some(), f.c, &mut f.commands);
     }
 
     /// Lay items out for `list`, remembering the layout for hit tests and keyboard paging.
-    fn update_layout(&mut self, s: &Sizes, list: Rect) -> Layout {
+    fn update_layout(&mut self, s: &Sizes, list: Rect, inset: f32) -> Layout {
         let layout = match self.view {
             View::List => Layout { list, cols: 1, item: Vec2::new(list.width(), s.row) },
             View::Grid => {
@@ -148,22 +164,22 @@ impl FileExplorer {
         };
         self.layout = Some(layout);
         self.cols = layout.cols;
-        self.page_items = ((list.height() / layout.item.y).floor() as usize).max(1) * layout.cols;
+        self.page_items = (((list.height() - inset) / layout.item.y).floor() as usize).max(1) * layout.cols;
         layout
     }
 
     /// This frame's scrolling (see `ScrollView::update`), keeping the keyboard cursor in view
-    /// after it moves.
-    fn update_scroll(&mut self, ui: &Ui, layout: &Layout, list: Rect) {
+    /// after it moves. The bottom `inset` of `list` is under the action bar.
+    fn update_scroll(&mut self, ui: &Ui, layout: &Layout, list: Rect, inset: f32) {
         let len = self.entries.len();
         let reveal = (std::mem::take(&mut self.reveal) && len > 0).then(|| {
             let top = (self.selected / layout.cols) as f32 * layout.item.y;
-            top..top + layout.item.y
+            top..top + layout.item.y + inset
         });
         if self.pan_blocked(ui.ctx()) {
             self.scroll.pan.ignore();
         }
-        self.scroll.update(ui, list, layout.rows(len) as f32 * layout.item.y, reveal);
+        self.scroll.update(ui, list, layout.rows(len) as f32 * layout.item.y + inset, reveal);
     }
 
     /// Files dragged out of an explorer can drop onto a folder, onto the listing (this
@@ -171,9 +187,12 @@ impl FileExplorer {
     /// moving. Returns the folder that would receive a drop now, for highlighting.
     fn handle_drop(&mut self, f: &Frame, list: Rect, bar_drop: Option<PathBuf>) -> Option<PathBuf> {
         let (Some(drag), Some(p)) = (&f.drag, f.input.pos) else { return None };
+        // The floating action bar isn't part of the list: files dragged inside nex and dropped
+        // on it stay put. (Those from another app land in this folder: see `drop_external`.)
+        let over_list = list.contains(p) && !bar_covers(self.bar_rect, p);
         // Files from another machine can't land here.
         if drag.origin != self.origin() {
-            if f.input.released && list.contains(p) {
+            if f.input.released && over_list {
                 let origin = drag.origin.clone();
                 self.accepts_from(&origin);
             }
@@ -181,7 +200,7 @@ impl FileExplorer {
         }
         let target = if bar_drop.is_some() {
             bar_drop
-        } else if list.contains(p) {
+        } else if over_list {
             Some(self.folder_at(p, &drag.paths).unwrap_or_else(|| self.dir.clone()))
         } else {
             None
@@ -202,68 +221,9 @@ impl FileExplorer {
         Some(target)
     }
 
-    /// The visible rows (or tiles), the rename field, and an error or "Empty folder" message.
-    fn paint_items(&mut self, f: &Frame, layout: &Layout, list: Rect, drop_target: Option<&PathBuf>, clip: Option<&Clip>) {
-        let (painter, c) = (f.painter, f.c);
-        let len = self.entries.len();
-        let message = FontId::proportional(12.5);
-        if let Some(err) = &self.error {
-            painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, err, message, ERROR);
-        } else if len == 0 {
-            if let Some(wait) = self.loading_text_in() {
-                // A quick read shouldn't flash "Loading…": say nothing until it is due.
-                f.ui.ctx().request_repaint_after(wait);
-            } else {
-                let text = if self.loading() { "Loading…" } else { "Empty folder" };
-                painter.text(list.center_top() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, text, message, c.text_dim);
-            }
-        }
-
-        let clip_p = painter.with_clip_rect(list);
-        let hover = f
-            .input
-            .pos
-            .filter(|_| !self.touch && f.drag.is_none() && f.ui.rect_contains_pointer(list))
-            .and_then(|p| layout.item_at(p, self.scroll.pos, len));
-        let first_row = (self.scroll.pos / layout.item.y).floor() as usize;
-        let last_row = ((self.scroll.pos + list.height()) / layout.item.y).ceil() as usize;
-        let cut_paths: &[PathBuf] = clip.filter(|c| c.cut).map(|c| c.paths.as_slice()).unwrap_or(&[]);
-        let in_home = self.home().is_some_and(|h| h == self.dir);
-        let renaming = self.rename.as_ref().map(|r| r.path.clone());
-        let mut rename_at = None;
-        for i in (first_row * layout.cols)..((last_row * layout.cols).min(len)) {
-            let r = layout.item_rect(i, self.scroll.pos);
-            let e = &self.entries[i];
-            let hide_name = renaming.as_ref() == Some(&e.path);
-            if hide_name {
-                rename_at = Some(r);
-            }
-            let state = ItemState {
-                marked: self.marked.contains(&e.path),
-                cursor: self.marked.is_empty() && !self.selecting && !self.touch && i == self.selected,
-                hovered: hover == Some(i),
-                drop: drop_target == Some(&e.path),
-                dimmed: cut_paths.contains(&e.path),
-                selecting: self.selecting,
-                in_home,
-                hide_name,
-            };
-            match self.view {
-                View::List => paint_row(&clip_p, r, e, &state, c, &f.s),
-                View::Grid => paint_tile(&clip_p, r, e, &state, c, &f.s),
-            }
-        }
-        self.rename_rect = None;
-        if let (Some(item), Some(rename)) = (rename_at, self.rename.as_mut()) {
-            let field = name_rect(self.view, item, &f.s, self.selecting);
-            let font = FontId::proportional(f.s.font - if self.view == View::Grid { 1.0 } else { 0.0 });
-            rename.field.paint(&clip_p, field, font, c);
-            self.rename_rect = Some(field);
-        }
-    }
-
-    /// While typing to find a name: a small pill with the query in the listing's corner.
-    fn find_pill(&self, f: &Frame, list: Rect) {
+    /// While typing to find a name: a small glass pill with the query in the listing's corner,
+    /// above the `inset` the action bar takes.
+    fn find_pill(&self, f: &Frame, list: Rect, inset: f32) {
         let Some(find) = &self.find else { return };
         let (painter, c, k) = (f.painter, f.c, f.s.scale);
         let font = FontId::proportional(f.s.font - 0.5);
@@ -271,115 +231,21 @@ impl FileExplorer {
         let galley = painter.layout_no_wrap(find.query.clone(), font, col);
         let h = f.s.row.max(26.0 * k);
         let w = (galley.size().x + h + 14.0 * k).min(list.width() - 16.0);
-        let r = Rect::from_min_size(Pos2::new(list.right() - w - 10.0, list.bottom() - h - 10.0), Vec2::new(w, h));
-        painter.rect_filled(r.translate(Vec2::new(0.0, 2.0)), h / 2.0, Color32::from_black_alpha(60));
-        painter.rect_filled(r, h / 2.0, c.card.gamma_multiply(2.0).to_opaque());
-        painter.rect_stroke(
-            r,
-            h / 2.0,
-            Stroke::new(1.0_f32, if find.missed { ERROR.gamma_multiply(0.6) } else { f.c.accent.gamma_multiply(0.7) }),
-            StrokeKind::Inside,
-        );
+        let r = Rect::from_min_size(Pos2::new(list.right() - w - 10.0, list.bottom() - inset - h - 10.0), Vec2::new(w, h));
+        glass::floating(painter, r, h / 2.0, c);
+        if find.missed {
+            painter.rect_stroke(r, h / 2.0, Stroke::new(1.0_f32, ERROR.gamma_multiply(0.6)), StrokeKind::Inside);
+        }
         paint_glyph(painter, Pos2::new(r.left() + h * 0.55, r.center().y), h * 0.5, FIND_GLYPH, c.text_dim);
         let left = r.left() + h;
         painter.with_clip_rect(r.shrink(4.0)).galley(Pos2::new(left, r.center().y - galley.size().y / 2.0), galley, col);
     }
 
-    /// The right-click menu: what can be done with the clicked items, or (on empty space)
-    /// in this folder.
-    fn context_menu(&mut self, resp: &Response, has_clip: bool, commands: &mut Vec<Command>) {
-        let on_item = self.menu_on_item || !self.marked.is_empty();
-        let targets = if on_item { self.targets() } else { Vec::new() };
-        let index = |p: &PathBuf| self.entries.iter().position(|e| &e.path == p);
-        let single = match targets.as_slice() {
-            [one] => index(one).map(|i| (i, self.entries[i].is_dir, one.clone())),
-            _ => None,
-        };
-        let folder = single.as_ref().filter(|(_, dir, _)| *dir).map(|(i, _, _)| *i);
-        let download = single.as_ref().map(|(i, _, _)| *i).filter(|&i| self.can_download(i));
-        self.poll_open_with();
-        let file_apps = single
-            .as_ref()
-            .filter(|(_, dir, _)| !dir)
-            .and_then(|(_, _, path)| self.open_with.as_ref().filter(|o| &o.path == path))
-            .map(|o| o.apps.clone());
-        let (view, hidden, n) = (self.view, self.show_hidden, targets.len());
-        let mut picked = None;
-        resp.context_menu(|ui| {
-            ui.set_min_width(200.0);
-            let item = |ui: &mut Ui, label: RichText, cmd: Command, picked: &mut Option<Command>| {
-                if ui.button(label).clicked() {
-                    *picked = Some(cmd);
-                    ui.close();
-                }
-            };
-            if n > 0 {
-                if let Some((i, _, _)) = single {
-                    item(ui, "Open".into(), Command::Open(i), &mut picked);
-                }
-                if let Some(apps) = &file_apps {
-                    ui.menu_button("Open With", |ui| {
-                        ui.set_min_width(180.0);
-                        match apps.as_ref() {
-                            None => {
-                                ui.weak("Looking for apps…");
-                            }
-                            Some(list) if list.is_empty() => {
-                                ui.weak("No apps found");
-                            }
-                            Some(list) => {
-                                for (k, app) in list.iter().enumerate() {
-                                    let label = if app.default {
-                                        RichText::new(format!("{}  (default)", app.name)).strong()
-                                    } else {
-                                        app.name.as_str().into()
-                                    };
-                                    item(ui, label, Command::OpenWith(k), &mut picked);
-                                }
-                            }
-                        }
-                    });
-                }
-                if folder.is_some() {
-                    item(ui, "Open Terminal Here".into(), Command::OpenTerminal(folder), &mut picked);
-                }
-                if let Some(i) = download {
-                    item(ui, "Download".into(), Command::Download(i), &mut picked);
-                }
-                ui.separator();
-                item(ui, "Copy".into(), Command::Copy, &mut picked);
-                item(ui, "Cut".into(), Command::Cut, &mut picked);
-                if let (true, Some(f)) = (has_clip, folder) {
-                    item(ui, "Paste into folder".into(), Command::PasteInto(f), &mut picked);
-                }
-                ui.separator();
-                if single.is_some() {
-                    item(ui, "Rename…".into(), Command::Rename, &mut picked);
-                }
-                item(ui, (if n > 1 { "Copy paths" } else { "Copy path" }).into(), Command::CopyPath, &mut picked);
-                if single.is_some() {
-                    item(ui, "Properties…".into(), Command::Properties(false), &mut picked);
-                }
-                ui.separator();
-                item(ui, RichText::new("Delete…").color(ERROR), Command::Delete, &mut picked);
-                return;
-            }
-            if has_clip {
-                item(ui, "Paste here".into(), Command::Paste, &mut picked);
-                ui.separator();
-            }
-            item(ui, "Create Folder…".into(), Command::NewFolder, &mut picked);
-            item(ui, "Create Empty File…".into(), Command::NewFile, &mut picked);
-            item(ui, "Open Terminal Here".into(), Command::OpenTerminal(None), &mut picked);
-            ui.separator();
-            item(ui, "Select…".into(), Command::SelectMode, &mut picked);
-            item(ui, "Select all".into(), Command::SelectAll, &mut picked);
-            ui.separator();
-            item(ui, (if view == View::List { "Grid view" } else { "List view" }).into(), Command::ToggleView, &mut picked);
-            item(ui, (if hidden { "Hide hidden files" } else { "Show hidden files" }).into(), Command::ToggleHidden, &mut picked);
-            ui.separator();
-            item(ui, "Folder Properties…".into(), Command::Properties(true), &mut picked);
-        });
-        commands.extend(picked);
+    /// The item under `pos`, unless the floating action bar covers it there.
+    pub(super) fn item_under(&self, layout: &Layout, pos: Pos2) -> Option<usize> {
+        if bar_covers(self.bar_rect, pos) {
+            return None;
+        }
+        layout.item_at(pos, self.scroll.pos, self.entries.len())
     }
 }

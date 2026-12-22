@@ -4,18 +4,25 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{Color32, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
 use crate::file_explorer::fs::ops::count;
 use crate::file_explorer::fs::transfer::{Clip, JobSummary};
 use crate::file_explorer::input::Command;
-use crate::file_explorer::view::Frame;
 use crate::file_explorer::view::items::sizes;
+use crate::file_explorer::view::{Frame, glass};
 use crate::file_explorer::{FileExplorer, StatusLine};
 use crate::pane::PaneId;
 use crate::ui::file_icons::paint_glyph;
-use crate::ui::theme::{ACCENT, ERROR, HAIRLINE, Theme, white_alpha};
+use crate::ui::theme::{ACCENT, ERROR, Theme, white_alpha};
 use crate::ui::{paint, sheet};
+
+/// What the action bar draws this frame, decided before the listing handles input.
+pub(super) struct ActionBar {
+    pub(super) rect: Rect,
+    status: Option<StatusLine>,
+    jobs: Option<JobSummary>,
+}
 
 /// How long a finished operation's message stays in the action bar.
 pub(in crate::file_explorer) const STATUS_TIME: Duration = Duration::from_secs(4);
@@ -29,6 +36,27 @@ const GLYPH_PASTE: char = '\u{f0192}';
 const GLYPH_MOVE: char = '\u{f0252}';
 const GLYPH_CLOSE: char = '\u{f0156}';
 const GLYPH_DONE: char = '\u{f012c}';
+
+/// The gap between the bar and the pane's edges, the bar's greatest width and its corner
+/// radius, at zoom 1.
+pub(in crate::file_explorer) const BAR_MARGIN: f32 = 6.0;
+pub(in crate::file_explorer) const BAR_MAX_WIDTH: f32 = 640.0;
+const BAR_RADIUS: f32 = 12.0;
+
+/// Whether the action bar at `bar`, or the gap between it and the pane's bottom, covers the
+/// listing at `pos`: presses, and drops of files dragged inside nex, don't reach the listing
+/// there. (Files dropped there from another app go into the current folder.)
+pub(in crate::file_explorer) fn bar_covers(bar: Option<Rect>, pos: Pos2) -> bool {
+    bar.is_some_and(|r| r.with_max_y(f32::INFINITY).contains(pos))
+}
+
+/// Where the progress line goes in the bar `ab`: between its rounded corners, in the strip
+/// under the buttons.
+fn progress_track(ab: Rect, scale: f32) -> Rect {
+    let bottom = ab.bottom() - scale;
+    let inset = BAR_RADIUS * scale;
+    Rect::from_min_max(Pos2::new(ab.left() + inset, bottom - 2.5 * scale), Pos2::new(ab.right() - inset, bottom))
+}
 
 /// How an action-bar button looks.
 #[derive(Clone, Copy)]
@@ -108,33 +136,40 @@ impl FileExplorer {
         }
     }
 
-    /// The bottom action bar, shown while selecting, while something is on the file clipboard
-    /// or while an operation runs or reports. Returns where the listing must end.
-    pub(super) fn action_bar_area(&mut self, f: &mut Frame, rect: Rect, clip: Option<&Clip>) -> f32 {
+    /// Whether the floating action bar shows, and where: it does while selecting, while
+    /// something is on the file clipboard or while an operation runs or reports. Sets
+    /// `bar_rect` and returns what `action_bar` draws, after the listing.
+    pub(super) fn action_bar_area(&mut self, f: &mut Frame, rect: Rect, clip: Option<&Clip>) -> Option<ActionBar> {
         let jobs = self.job_summary();
         let status = self.status.as_ref().filter(|s| s.at.elapsed() < STATUS_TIME).cloned();
         let show = self.selecting || !self.marked.is_empty() || clip.is_some() || status.is_some() || jobs.is_some();
         if jobs.is_none() {
             self.shown_progress = 0.0;
         }
-        if !show {
-            return rect.bottom();
-        }
-        let ab = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - f.s.action_bar), rect.max);
-        self.action_bar(f, ab, clip, status.as_ref(), jobs.as_ref());
+        self.bar_rect = show.then(|| {
+            let margin = BAR_MARGIN * f.s.scale;
+            let w = (rect.width() - 2.0 * margin).min(BAR_MAX_WIDTH * f.s.scale);
+            let top = rect.bottom() - margin - f.s.action_bar;
+            Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, top), Vec2::new(w, f.s.action_bar))
+        });
+        let ab = self.bar_rect?;
         if let (Some(StatusLine { at, .. }), None) = (&status, &jobs) {
             f.ui.ctx().request_repaint_after(STATUS_TIME.saturating_sub(at.elapsed()));
         }
-        ab.top() - 2.0
+        Some(ActionBar { rect: ab, status, jobs })
     }
 
-    /// The bottom bar: a status line (or a running job's progress) plus selection, clipboard
-    /// and Cancel buttons. The buttons are icons (named by their tooltips and accessibility
-    /// labels), laid out from the right; in a narrow pane they shrink to fit rather than
-    /// dropping off, and the status line gives up its room first.
-    fn action_bar(&mut self, f: &mut Frame, ab: Rect, clip: Option<&Clip>, status: Option<&StatusLine>, jobs: Option<&JobSummary>) {
+    /// The floating bar, a glass pill over the listing: a status line (or a running job's
+    /// progress) plus selection, clipboard and Cancel buttons. The buttons are icons (named by
+    /// their tooltips and accessibility labels), laid out from the right; in a narrow pane they
+    /// shrink to fit rather than dropping off, and the status line gives up its room first.
+    pub(super) fn action_bar(&mut self, f: &mut Frame, bar: &ActionBar, clip: Option<&Clip>) {
         let (ui, painter, c, s) = (f.ui, f.painter, f.c, &f.s);
-        painter.line_segment([ab.left_top(), ab.right_top()], Stroke::new(1.0_f32, HAIRLINE));
+        let (ab, status, jobs) = (bar.rect, bar.status.as_ref(), bar.jobs.as_ref());
+        // Clicks and right-clicks on the bar, or in the gap below it, don't reach the listing.
+        let covered = ab.with_max_y(ab.bottom() + BAR_MARGIN * s.scale);
+        ui.interact(covered, Id::new(("files-action-bar", f.pane)), Sense::click_and_drag());
+        glass::floating(painter, ab, BAR_RADIUS * s.scale, c);
         if let Some(jobs) = jobs {
             self.progress_bar(ui, painter, ab, jobs.fraction, s.scale);
         }
@@ -220,7 +255,8 @@ impl FileExplorer {
         paint::faded_text(painter, Pos2::new(left, ab.center().y), &text, font, col, room, 18.0);
     }
 
-    /// A thin accent bar along the action bar's top edge, easing toward `fraction`.
+    /// A thin accent bar inside the action bar, just above its bottom edge, easing toward
+    /// `fraction`.
     fn progress_bar(&mut self, ui: &Ui, painter: &Painter, ab: Rect, fraction: f32, scale: f32) {
         if fraction < self.shown_progress {
             // A new job started from zero: don't animate backwards.
@@ -232,12 +268,11 @@ impl FileExplorer {
         if (fraction - self.shown_progress).abs() > 0.002 {
             ui.ctx().request_repaint();
         }
-        let h = 3.0 * scale;
-        let track = Rect::from_min_max(Pos2::new(ab.left(), ab.top() - h / 2.0), Pos2::new(ab.right(), ab.top() + h / 2.0));
+        let track = progress_track(ab, scale);
+        let h = track.height();
         painter.rect_filled(track, h / 2.0, white_alpha(14));
         let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * self.shown_progress, h));
         if fill.width() > 0.5 {
-            painter.rect_filled(fill.expand2(Vec2::new(0.0, 2.0 * scale)), h, ACCENT.gamma_multiply(0.18));
             painter.rect_filled(fill, h / 2.0, ACCENT);
         }
     }
@@ -259,5 +294,16 @@ mod tests {
         assert_eq!(fit_buttons(80.0, 4, 26.0, 2.0), (20.0, 0.0));
         assert_eq!(fit_buttons(-5.0, 3, 26.0, 2.0), (0.0, 0.0));
         assert_eq!(fit_buttons(50.0, 0, 26.0, 2.0), (26.0, 2.0));
+    }
+
+    #[test]
+    fn the_progress_line_is_clear_of_the_buttons() {
+        for (touch, zoom) in [(false, 1.0), (true, 1.0), (false, 0.6), (false, 2.0)] {
+            let s = sizes(touch, zoom);
+            let ab = Rect::from_min_size(Pos2::new(6.0, 500.0), Vec2::new(400.0, s.action_bar));
+            let track = progress_track(ab, s.scale);
+            let buttons_end = ab.center().y + s.button / 2.0;
+            assert!(ab.contains_rect(track) && track.top() >= buttons_end, "{track:?} under {buttons_end}");
+        }
     }
 }
