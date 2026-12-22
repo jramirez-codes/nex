@@ -48,6 +48,7 @@ use loading::DiffResult;
 use loading::take_colors;
 
 /// What the pane asks the app for (it can't open panes itself).
+#[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     /// Show this file in a Files pane split off this one (on the pane's host, if it's on one).
     Reveal(PathBuf),
@@ -56,7 +57,7 @@ pub enum Request {
 }
 
 /// Which changes the list shows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
     All,
     Unstaged,
@@ -64,14 +65,14 @@ pub enum Filter {
 }
 
 /// Which column the keyboard drives.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
     List,
     Diff,
 }
 
 /// A file in the list: its path, and whether it's the staged or the work-tree side.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sel {
     pub path: String,
     pub staged: bool,

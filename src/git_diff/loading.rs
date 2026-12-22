@@ -15,6 +15,7 @@ use crate::jobs::Sender;
 pub(super) type DiffResult = (Sel, DiffMsg);
 
 /// A diff job's messages: the diff first, then its syntax colors a chunk at a time.
+#[derive(Debug)]
 pub(super) enum DiffMsg {
     /// The diff, and its [`content_hash`] (taken before any colors, off the UI thread).
     Diff(Result<FileDiff, String>, u64),
