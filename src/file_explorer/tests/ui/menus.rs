@@ -206,3 +206,51 @@ fn action_bar_fits_a_narrow_pane() {
     assert!(h.b.confirm_delete.is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Whether the last frame drew `text`.
+fn drawn(h: &Harness, text: &str) -> bool {
+    h.shapes.iter().any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == text))
+}
+
+#[test]
+fn a_long_press_opens_a_finger_sized_menu_and_escape_closes_it() {
+    let dir = fixture("ui-long-press");
+    let mut h = Harness::new(dir.clone());
+    let at = h.row(3);
+    touch(&mut h, TouchPhase::Start, at);
+    for _ in 0..25 {
+        h.frame(vec![]);
+    }
+    for label in ["Open", "Copy", "Delete…"] {
+        let r = h.find(label).unwrap_or_else(|| panic!("no “{label}” in the menu"));
+        assert_eq!(r.height(), crate::ui::edit_menu::HEIGHT, "{label}: {r:?}");
+        assert!(r.width() >= 200.0, "{label}: {r:?}");
+    }
+    assert!(drawn(&h, "Delete…"));
+    touch(&mut h, TouchPhase::End, at);
+    h.frame(vec![]);
+    assert!(drawn(&h, "Delete…"), "lifting the finger leaves the menu open");
+
+    let escape = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.frame(vec![escape]);
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert!(!drawn(&h, "Delete…"), "the menu is still up");
+    assert!(h.b.confirm_delete.is_none() && h.b.properties.is_none() && h.b.status.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_menu_stays_on_screen_near_the_bottom_right_corner() {
+    let dir = fixture("ui-menu-corner");
+    let mut h = Harness::new(dir.clone());
+    h.click_at(Pos2::new(790.0, 590.0), PointerButton::Secondary);
+    h.frame(vec![]);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    for label in ["Create Folder…", "Select all", "Show hidden files", "Folder Properties…"] {
+        let r = h.find(label).unwrap_or_else(|| panic!("no “{label}” in the menu"));
+        assert!(screen.contains_rect(r), "{label}: {r:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
