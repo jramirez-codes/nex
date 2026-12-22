@@ -6,6 +6,10 @@
 //! A finished sub-agent is reported for [`DONE_FOR_MS`] after it ends; one whose transcript
 //! hasn't changed in [`STALE_MS`] is taken to be gone. Files are re-read only when they
 //! change ([`cached`]), so a poll is a directory listing and a few stats.
+//!
+//! `transcript` shows one: its transcript as terminal text, followed live (its tab in nex).
+
+pub mod transcript;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

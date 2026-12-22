@@ -79,7 +79,7 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         Request::Version => Response::ok().with_text(own_version()),
         Request::Launch { mut argv, kind, name, cwd, cols, rows, env, parent } => {
             let id = new_id(state);
-            if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), false) {
+            if let Err(e) = crate::agent_setup::symdex::wire(&mut argv, env.as_deref(), false) {
                 crate::daemon::log(&format!("adding symdex for {id}: {e}"));
             }
             let spec = Spec {

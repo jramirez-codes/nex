@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use nex_host::clis::{self, AgentCli, Manual};
 
-use crate::shim::{with_marked, without_marked};
+use crate::agent_setup::shim::{with_marked, without_marked};
 use crate::util::home;
 
 /// The manual. Short on purpose: it's read into an agent's context.

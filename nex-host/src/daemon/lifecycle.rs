@@ -200,7 +200,7 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
     let role = role.or_else(|| Some(name.clone()));
     // symdex's tools, when it's installed; allowed without asking when nex-host chose
     // the command line.
-    if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), defaulted) {
+    if let Err(e) = crate::agent_setup::symdex::wire(&mut argv, env.as_deref(), defaulted) {
         log(&format!("adding symdex for {name}: {e}"));
     }
     let spec = Spec {

@@ -9,7 +9,7 @@
 //!     lock           held by the running daemon
 //!     daemon.log     what the daemon had to say (errors only)
 //!     mail/          agents' mailboxes, and long messages in full
-//!     symdex-<hash>.mcp.json  Claude Code's MCP config for symdex, one per binary (`context.rs`)
+//!     symdex-<hash>.mcp.json  Claude Code's MCP config for symdex, one per binary (`agent_setup/symdex.rs`)
 //!   worktrees/       git worktrees made by `spawn --worktree`
 //! ```
 
