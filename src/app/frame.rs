@@ -1,19 +1,31 @@
 //! The frame loop: what eframe calls, and the order one frame runs in. The steps it calls
 //! live in the file for their concern.
 
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use egui::{Pos2, Rect};
 
+use crate::pane::PaneId;
 use crate::ui::backdrop::Backdrop;
 
 use crate::app::connect;
-use crate::app::poll::PROCESS_POLL_INTERVAL;
+use crate::app::workspace::tab_set::Shown;
 use crate::app::{App, TITLEBAR_HEIGHT};
 
 /// Widest font atlas egui may make. Its default is the GPU's limit, 16384 px.
 const MAX_ATLAS_SIDE: usize = 4096;
+
+/// What a frame started from, to tell what it changed.
+struct FrameStart {
+    /// There was input, or a request left from the last frame.
+    asked: bool,
+    layout: LayoutFingerprint,
+    /// Every terminal's output so far (`App::output_generation`).
+    output: u64,
+}
+
+/// See [`App::layout_fingerprint`].
+type LayoutFingerprint = (usize, bool, PaneId, usize, Option<Shown>);
 
 impl eframe::App for App {
     // The one sanctioned OS check outside platform/: eframe's `on_exit` has a different signature per renderer.
@@ -70,12 +82,7 @@ impl eframe::App for App {
     /// One frame: read PTY output, handle keys, draw, handle the mouse, then apply whatever
     /// the user asked for along the way.
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        // eframe paints between one update and the next: the second one starting means the
-        // first frame is on screen.
-        if crate::startup_trace::seen("first frame laid out") {
-            crate::startup_trace::mark_first("first frame painted");
-        }
-        crate::startup_trace::mark_first("first update");
+        trace_first_frame();
         self.update_backdrop(ctx, frame);
         if std::mem::take(&mut self.timers.config_warnings_due) {
             self.show_config_warnings(ctx);
@@ -83,23 +90,8 @@ impl eframe::App for App {
         self.update_metrics(ctx);
         self.update_content_area(ctx);
         if !self.launch.started && !self.connect.active {
-            // The first shell is spawned on the first frame, once the window size is known.
-            self.launch.started = true;
-            let restored = self.session.restore_at_start.take().is_some_and(|s| self.restore_session(ctx, s));
-            crate::startup_trace::mark("session restored");
-            if !restored {
-                let cwd = std::env::current_dir().ok();
-                self.new_tab(ctx, cwd, None);
-            }
-            if self.launch.open_explorer {
-                // Opened as a file manager: the Files tab, at the first shell's folder.
-                self.toggle_explorer(ctx);
-                if let Some(item) = self.launch.select_at_start.take() {
-                    self.select_in_explorer(&item);
-                }
-            }
+            self.open_first_panes(ctx);
         }
-
         self.session_frame(ctx);
 
         // `nex://` links, before the connect screen: one may name the host to connect to.
@@ -115,14 +107,78 @@ impl eframe::App for App {
             }
         }
 
+        let start = self.frame_start(ctx);
+        self.take_results(ctx);
+        if self.close_if_empty(ctx) {
+            return;
+        }
+        self.timers.frame_active = start.asked || self.output_generation() != start.output;
+        self.run_background(ctx);
+
+        release_widget_focus(ctx);
+        self.handle_keyboard(ctx);
+        self.drain_pending(ctx);
+        self.follow_focus();
+        if self.close_if_empty(ctx) {
+            return;
+        }
+        self.remember_terminal_focus();
+        if start.asked || self.layout_fingerprint() != start.layout {
+            self.mark_session_dirty();
+        }
+
+        self.draw_frame(ctx);
+        self.handle_pointer(ctx);
+        crate::platform::mirror_copies(ctx);
+        crate::platform::sync_soft_keyboard(ctx);
+        if !self.pending.is_empty() {
+            self.drain_pending(ctx);
+            ctx.request_repaint();
+        }
+        self.note_place();
+        if self.layout_fingerprint() != start.layout {
+            self.mark_session_dirty();
+        }
+        self.update_os_titlebar(ctx, frame);
+    }
+}
+
+/// The steps of a frame, in the order `update` runs them.
+impl App {
+    /// The first shell is spawned on the first frame, once the window size is known: the last
+    /// session's panes, or one new shell.
+    fn open_first_panes(&mut self, ctx: &egui::Context) {
+        self.launch.started = true;
+        let restored = self.session.restore_at_start.take().is_some_and(|s| self.restore_session(ctx, s));
+        crate::startup_trace::mark("session restored");
+        if !restored {
+            let cwd = std::env::current_dir().ok();
+            self.new_tab(ctx, cwd, None);
+        }
+        if self.launch.open_explorer {
+            // Opened as a file manager: the Files tab, at the first shell's folder.
+            self.toggle_explorer(ctx);
+            if let Some(item) = self.launch.select_at_start.take() {
+                self.select_in_explorer(&item);
+            }
+        }
+    }
+
+    /// Notes where this frame starts from, and that the user is at the window if they are.
+    fn frame_start(&mut self, ctx: &egui::Context) -> FrameStart {
         let had_input = ctx.input(|i| !i.events.is_empty());
         let had_requests = !self.pending.is_empty() || !self.pane_requests.is_empty();
-        let layout_before = self.layout_fingerprint();
-        let output_before = self.output_generation();
+        let start = FrameStart { asked: had_input || had_requests, layout: self.layout_fingerprint(), output: self.output_generation() };
         if ctx.input(|i| i.events.iter().any(is_user_input)) {
             self.session.last_user_input = Some(Instant::now());
             self.session.session_suspended = false;
         }
+        start
+    }
+
+    /// Take in what came back since the last frame: terminal output, uploads, the shared
+    /// microphone, jobs on ssh hosts.
+    fn take_results(&mut self, ctx: &egui::Context) {
         self.poll_ptys(ctx);
         self.poll_uploads(ctx);
         self.poll_mics(ctx);
@@ -131,40 +187,17 @@ impl eframe::App for App {
         if let Some(n) = self.chrome.notice.take() {
             self.toast(ctx, n);
         }
-        if self.close_if_empty(ctx) {
-            return;
-        }
-        let active = had_input || had_requests || self.output_generation() != output_before;
-        self.timers.frame_active = active;
-        if self.timers.config_changed.swap(false, Ordering::Relaxed) {
-            // The config file changed: poll now, which notices it and reloads.
-            self.timers.last_proc_poll = Instant::now().checked_sub(PROCESS_POLL_INTERVAL * 2).unwrap_or(self.timers.last_proc_poll);
-        }
-        if let Some(after) = self.poll_background(ctx) {
-            ctx.request_repaint_after(after);
-        }
-        self.poll_project_notes(ctx);
-        self.trim_heap_when_due();
+    }
 
-        // We draw everything ourselves; never let egui give keyboard focus to a widget
-        // (otherwise Tab/Space could "click" pane buttons).
-        ctx.memory_mut(|mem| {
-            if let Some(id) = mem.focused() {
-                mem.surrender_focus(id);
-            }
-        });
+    /// What a pane or tab coming or going, or another tab showing, changes: the session is
+    /// marked dirty when it differs. Cheap to build every frame.
+    fn layout_fingerprint(&self) -> LayoutFingerprint {
+        let panes = self.tabs.all().map(|t| t.root.len()).sum();
+        (self.tabs.len(), self.tabs.home().is_some(), self.next_id, panes, self.tabs.shown())
+    }
 
-        self.handle_keyboard(ctx);
-        self.drain_pending(ctx);
-        self.follow_focus();
-        if self.close_if_empty(ctx) {
-            return;
-        }
-        self.remember_terminal_focus();
-        if had_input || had_requests || self.layout_fingerprint() != layout_before {
-            self.mark_session_dirty();
-        }
-
+    /// Draw the workspace, and the handoff from the connect screen over it.
+    fn draw_frame(&mut self, ctx: &egui::Context) {
         // Whatever this frame showed is complete before it is drawn.
         self.open_shown_pending_panes(ctx);
         self.clear_seen_attention(ctx);
@@ -173,7 +206,10 @@ impl eframe::App for App {
         crate::startup_trace::mark_first("first frame laid out");
         self.frame.glyphs.end_frame(ctx);
         self.paint_handoff(ctx);
+    }
 
+    /// The mouse and fingers, once this frame's panes are where they are drawn.
+    fn handle_pointer(&mut self, ctx: &egui::Context) {
         self.handle_pinch(ctx);
         self.keyboard_button(ctx);
         self.handle_tab_swipe(ctx);
@@ -181,16 +217,10 @@ impl eframe::App for App {
         if self.chrome.soft_keyboard {
             self.ask_for_keyboard(ctx);
         }
-        crate::platform::mirror_copies(ctx);
-        crate::platform::sync_soft_keyboard(ctx);
-        if !self.pending.is_empty() {
-            self.drain_pending(ctx);
-            ctx.request_repaint();
-        }
-        self.note_place();
-        if self.layout_fingerprint() != layout_before {
-            self.mark_session_dirty();
-        }
+    }
+
+    /// The OS's own title bar: its title, and its buttons where it draws them over nex's.
+    fn update_os_titlebar(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let buttons_height =
             (self.cfg.window_decorations && crate::platform::WINDOW.overlays_titlebar()).then(|| TITLEBAR_HEIGHT * ctx.zoom_factor());
         self.sync_window_title(ctx, frame, buttons_height);
@@ -198,6 +228,25 @@ impl eframe::App for App {
             crate::platform::align_window_buttons(frame, height);
         }
     }
+}
+
+/// Marks the first frames in the startup trace. eframe paints between one update and the next:
+/// the second one starting means the first frame is on screen.
+fn trace_first_frame() {
+    if crate::startup_trace::seen("first frame laid out") {
+        crate::startup_trace::mark_first("first frame painted");
+    }
+    crate::startup_trace::mark_first("first update");
+}
+
+/// We draw everything ourselves; never let egui give keyboard focus to a widget (otherwise
+/// Tab/Space could "click" pane buttons).
+fn release_widget_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|mem| {
+        if let Some(id) = mem.focused() {
+            mem.surrender_focus(id);
+        }
+    });
 }
 
 /// A key press, click, touch or typed text: the user is at the window.

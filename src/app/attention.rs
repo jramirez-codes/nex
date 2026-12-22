@@ -22,7 +22,7 @@ impl App {
         // An agent finished or wants input while nex is in the background: flag it in the
         // dock/taskbar, as a bell does.
         if self.agents.tracker.take_alerted() && !window_focused {
-            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            flag_in_taskbar(ctx);
         }
         self.send_agent_notifications(window_focused, seen);
     }
@@ -47,4 +47,9 @@ impl App {
             crate::platform::notify(&note.title, &note.body);
         }
     }
+}
+
+/// Flag the window in the dock/taskbar: something in it wants the user while they are elsewhere.
+pub(in crate::app) fn flag_in_taskbar(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
 }

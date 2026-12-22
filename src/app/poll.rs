@@ -5,8 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use egui::ViewportCommand;
-
 use crate::config;
 use crate::jobs::Job;
 use crate::pane::PaneId;
@@ -15,13 +13,15 @@ use crate::terminal::Terminal;
 
 use crate::app::App;
 use crate::app::actions::Action;
+use crate::app::attention::flag_in_taskbar;
 use crate::app::workspace::panes::Pane;
 
 /// How often process names, working directories and file listings are refreshed.
 pub(in crate::app) const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(750);
 /// How often the terminals in tabs that aren't shown have their process info refreshed.
 pub(in crate::app) const HIDDEN_POLL_INTERVAL: Duration = Duration::from_secs(3);
-
+/// How soon to look again at a terminal whose command is still to be typed in.
+const PENDING_COMMAND_INTERVAL: Duration = Duration::from_millis(100);
 /// How long after startup or a font change freed memory is handed back to the OS.
 pub(in crate::app) const TRIM_HEAP_DELAY: Duration = Duration::from_millis(500);
 
@@ -55,6 +55,26 @@ pub(in crate::app) struct Timers {
     pub(in crate::app) config_warnings_due: bool,
 }
 
+impl Timers {
+    /// The timers of a window starting now; the config file is watched from here on.
+    pub(in crate::app) fn new(ctx: &egui::Context) -> Self {
+        let config_changed = Arc::new(AtomicBool::new(false));
+        let config_mtime = config::modified();
+        watch_config(ctx.clone(), config_mtime, config_changed.clone());
+        Self {
+            last_proc_poll: Instant::now(),
+            poll_armed: true,
+            frame_active: false,
+            config_changed,
+            hidden_polled: Instant::now(),
+            proc_reads: Job::new(),
+            trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
+            config_mtime,
+            config_warnings_due: true,
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// How many times this thread read process info: the UI thread must stay at 0.
@@ -66,7 +86,7 @@ thread_local! {
 /// reloads. A detached thread that does nothing else; it holds only the context.
 /// `changed` is set before the wake, so the frame it brings runs the poll at once (see
 /// `App::update`) rather than taking it for a frame with nothing to do.
-pub(in crate::app) fn watch_config(ctx: egui::Context, mut seen: Option<SystemTime>, changed: Arc<AtomicBool>) {
+fn watch_config(ctx: egui::Context, mut seen: Option<SystemTime>, changed: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("nex-config-watch".into()).spawn(move || {
         loop {
             std::thread::sleep(PROCESS_POLL_INTERVAL);
@@ -153,12 +173,12 @@ impl App {
             }
             if t.has_pending_command() {
                 // Hidden panes may not repaint on output: keep checking until it's typed.
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                ctx.request_repaint_after(PENDING_COMMAND_INTERVAL);
             }
         }
         // A program wants input while nex is in the background: flag it in the dock/taskbar.
         if alerted && !ctx.input(|i| i.focused) {
-            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            flag_in_taskbar(ctx);
         }
         for id in &exited {
             if self.exit_by_user(*id) {
@@ -176,7 +196,7 @@ impl App {
     /// Once startup (or a font change) is over, give the memory it freed back to the OS: on a
     /// thread that waits until `trim_heap_at` (the trim is safe from any thread), so an idle
     /// window isn't woken for it.
-    pub(in crate::app) fn trim_heap_when_due(&mut self) {
+    fn trim_heap_when_due(&mut self) {
         let Some(at) = self.timers.trim_heap_at.take() else { return };
         let trim = move || {
             std::thread::sleep(at.saturating_duration_since(Instant::now()));
@@ -190,6 +210,20 @@ impl App {
     /// Total PTY wakeups seen by every terminal: changes when output arrived.
     pub(in crate::app) fn output_generation(&self) -> u64 {
         self.panes.terminals().map(|(_, t)| t.generation).sum()
+    }
+
+    /// The background's turn in a frame: the poll when it is due, the project notes, and the
+    /// heap trim.
+    pub(in crate::app) fn run_background(&mut self, ctx: &egui::Context) {
+        if self.timers.config_changed.swap(false, Ordering::Relaxed) {
+            // The config file changed: poll now, which notices it and reloads.
+            self.timers.last_proc_poll = Instant::now().checked_sub(PROCESS_POLL_INTERVAL * 2).unwrap_or(self.timers.last_proc_poll);
+        }
+        if let Some(after) = self.poll_background(ctx) {
+            ctx.request_repaint_after(after);
+        }
+        self.poll_project_notes(ctx);
+        self.trim_heap_when_due();
     }
 
     /// Every so often: refresh process names / cwds, re-read stale file listings, and reload
@@ -208,26 +242,7 @@ impl App {
     pub(in crate::app) fn poll_background(&mut self, ctx: &egui::Context) -> Option<Duration> {
         // A process read that came in and changed something: it keeps the poll armed, also
         // through a poll that comes due in this same frame.
-        let mut read_changed = false;
-        if let Some(read) = self.timers.proc_reads.poll() {
-            let mut any = false;
-            for (id, pid, stamp, info) in read {
-                let Some(t) = self.panes.terminal_mut(id) else { continue };
-                if t.pid() != Some(pid) || t.process_stamp() != stamp {
-                    continue;
-                }
-                let state = |t: &Terminal| (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
-                let before = state(t);
-                t.apply_process_info(info);
-                any |= before != state(t);
-            }
-            if any {
-                self.mark_session_dirty();
-                self.timers.poll_armed = true;
-                ctx.request_repaint();
-            }
-            read_changed = any;
-        }
+        let read_changed = self.apply_process_reads(ctx);
         let active = std::mem::take(&mut self.timers.frame_active);
         if let Some(left) = poll_wait(self.timers.last_proc_poll.elapsed()) {
             let answered = self.agents.local_reads.take_answer();
@@ -249,6 +264,55 @@ impl App {
             changed = true;
         }
         let shown = self.cur_tab().map(|t| t.root.panes()).unwrap_or_default();
+        let shells_skipped = self.read_shells(ctx, &shown);
+        // Only Files and Changes panes on screen keep asking.
+        let mut listing_shown = false;
+        for id in shown {
+            listing_shown |= self.panes.get_mut(id).is_some_and(Pane::refresh_if_stale);
+        }
+        self.track_agents();
+        self.watch_project_notes(ctx);
+        let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
+        let agent_pane = ids.into_iter().any(|id| self.is_agent_pane(id));
+        // An agent's resume id can change (a new conversation) with nothing else changing:
+        // while one runs, every poll's autosave looks (the reads happen on its thread).
+        if changed || agent_pane {
+            self.mark_session_dirty();
+        }
+        self.autosave_session();
+        // A change the autosave couldn't take yet (one was still being written) waits for the
+        // next poll.
+        let unsaved = self.session.dirty && self.keeps_session();
+        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, shells_skipped);
+        self.timers.poll_armed.then_some(PROCESS_POLL_INTERVAL)
+    }
+
+    /// Hand a finished process read to its terminals. Returns whether any of them shows
+    /// something new.
+    fn apply_process_reads(&mut self, ctx: &egui::Context) -> bool {
+        let Some(read) = self.timers.proc_reads.poll() else { return false };
+        let mut any = false;
+        for (id, pid, stamp, info) in read {
+            let Some(t) = self.panes.terminal_mut(id) else { continue };
+            if t.pid() != Some(pid) || t.process_stamp() != stamp {
+                continue;
+            }
+            let state = |t: &Terminal| (t.title().to_string(), t.process.clone(), t.cwd.clone(), t.running_command(|_, _| None));
+            let before = state(t);
+            t.apply_process_info(info);
+            any |= before != state(t);
+        }
+        if any {
+            self.mark_session_dirty();
+            self.timers.poll_armed = true;
+            ctx.request_repaint();
+        }
+        any
+    }
+
+    /// Start reading what the `shown` terminals run, and the hidden ones when they are due.
+    /// Returns whether any terminal was left for a later poll.
+    fn read_shells(&mut self, ctx: &egui::Context, shown: &[PaneId]) -> bool {
         let hidden_due = self.timers.hidden_polled.elapsed() >= HIDDEN_POLL_INTERVAL;
         let mut hidden_skipped = false;
         let mut shells = Vec::new();
@@ -272,26 +336,7 @@ impl App {
         if hidden_due && !read_waits {
             self.timers.hidden_polled = Instant::now();
         }
-        // Only Files and Changes panes on screen keep asking.
-        let mut listing_shown = false;
-        for id in shown {
-            listing_shown |= self.panes.get_mut(id).is_some_and(Pane::refresh_if_stale);
-        }
-        self.track_agents();
-        self.watch_project_notes(ctx);
-        let ids: Vec<PaneId> = self.panes.terminals().map(|(id, _)| id).collect();
-        let agent_pane = ids.into_iter().any(|id| self.is_agent_pane(id));
-        // An agent's resume id can change (a new conversation) with nothing else changing:
-        // while one runs, every poll's autosave looks (the reads happen on its thread).
-        if changed || agent_pane {
-            self.mark_session_dirty();
-        }
-        self.autosave_session();
-        // A change the autosave couldn't take yet (one was still being written) waits for the
-        // next poll.
-        let unsaved = self.session.dirty && self.keeps_session();
-        self.timers.poll_armed = stays_armed(changed || unsaved, listing_shown, agent_pane, hidden_skipped || read_waits);
-        self.timers.poll_armed.then_some(PROCESS_POLL_INTERVAL)
+        hidden_skipped || read_waits
     }
 }
 

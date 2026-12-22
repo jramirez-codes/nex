@@ -1,22 +1,19 @@
 //! The [`App`] struct (everything one window holds) and how a window starts out.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 
-use crate::config::{self, Config};
+use crate::config::Config;
 use crate::file_explorer;
-use crate::jobs::Job;
 use crate::pane::PaneId;
 use crate::terminal::Terminal;
 
 use crate::app::actions::Action;
 use crate::app::input::keymap::{Binding, keybindings};
-use crate::app::poll::{TRIM_HEAP_DELAY, Timers, watch_config};
+use crate::app::poll::Timers;
 use crate::app::workspace::panes::{PaneRequest, Panes};
 use crate::app::{animation, chrome, connect, input, launch, reload, restore, ssh, workspace};
 
+/// One window: its panes and tabs, and everything that acts on them.
 pub struct App {
     pub(in crate::app) cfg: Config,
     /// Every pane (terminal, file explorer, Changes, Agents), in one id space and split tree
@@ -37,6 +34,7 @@ pub struct App {
     pub(in crate::app) chrome: chrome::Chrome,
     /// What the command line and connect screen hand to the first panes (see `launch.rs`).
     pub(in crate::app) launch: launch::LaunchState,
+    /// When the background polls are next due (see `poll.rs`).
     pub(in crate::app) timers: Timers,
     /// Where this frame put things and what it measured them with (see `workspace/draw.rs`).
     pub(in crate::app) frame: workspace::draw::FrameLayout,
@@ -64,10 +62,10 @@ pub struct App {
     /// The local agents' folders' project notes, for the Agents pane (see
     /// `workspace/notes.rs`).
     pub(in crate::app) project_notes: crate::project_notes::Library,
-    /// Restoring the last session and keeping the session file (see `restore.rs`).
+    /// Restoring the last session and keeping the session file (see `restore/`).
     pub(in crate::app) session: restore::SessionState,
     /// The host every pane works on, where this window is a thin client (Android,
-    /// `--remote`), and the connect screen shown until a pane is open (see `connect.rs`).
+    /// `--remote`), and the connect screen shown until a pane is open (see `connect/`).
     pub(in crate::app) connect: connect::Connect,
     /// The folder on the host the next pane opened there starts in, when it isn't the
     /// focused pane's (a Files pane's "Open Terminal Here").
@@ -75,6 +73,8 @@ pub struct App {
 }
 
 impl App {
+    /// A window that has drawn nothing yet: its first panes open on the first frame, once its
+    /// size is known (`App::open_first_panes`).
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         cfg: Config,
@@ -92,20 +92,7 @@ impl App {
         crate::startup_trace::mark("glass installed");
         reload::apply_to_ctx(ctx, &cfg, None);
         crate::startup_trace::mark("fonts installed");
-        // A watched folder changed (a file moved away by another window, `mv` in a terminal):
-        // the explorers showing it re-read their listing on the next frame (every explorer,
-        // when the watcher can't tell which folder it was).
-        let repaint = ctx.clone();
-        crate::platform::on_dir_change(move |dirs| {
-            match dirs {
-                Some(dirs) => file_explorer::files_changed_in(dirs),
-                None => file_explorer::files_changed(),
-            }
-            repaint.request_repaint();
-        });
-
-        let config_changed = Arc::new(AtomicBool::new(false));
-        watch_config(ctx.clone(), config::modified(), config_changed.clone());
+        reread_changed_folders(ctx);
 
         let hostname = crate::platform::hostname();
 
@@ -125,17 +112,7 @@ impl App {
             input: input::InputState::default(),
             chrome: chrome::Chrome::default(),
             launch,
-            timers: Timers {
-                last_proc_poll: Instant::now(),
-                poll_armed: true,
-                frame_active: false,
-                config_changed,
-                hidden_polled: Instant::now(),
-                proc_reads: Job::new(),
-                trim_heap_at: Some(Instant::now() + TRIM_HEAP_DELAY),
-                config_mtime: config::modified(),
-                config_warnings_due: true,
-            },
+            timers: Timers::new(ctx),
             frame: Default::default(),
             anim: Default::default(),
             agents: workspace::agents::tracking::AgentsState::new(ctx.clone()),
@@ -153,4 +130,18 @@ impl App {
             next_remote_cwd: None,
         }
     }
+}
+
+/// A watched folder changed (a file moved away by another window, `mv` in a terminal): the
+/// explorers showing it re-read their listing on the next frame (every explorer, when the
+/// watcher can't tell which folder it was).
+fn reread_changed_folders(ctx: &egui::Context) {
+    let repaint = ctx.clone();
+    crate::platform::on_dir_change(move |dirs| {
+        match dirs {
+            Some(dirs) => file_explorer::files_changed_in(dirs),
+            None => file_explorer::files_changed(),
+        }
+        repaint.request_repaint();
+    });
 }

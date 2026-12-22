@@ -5,10 +5,7 @@ use std::time::{Duration, Instant};
 
 use egui::ViewportCommand;
 
-use crate::pane::PaneId;
-
 use crate::app::App;
-use crate::app::workspace;
 
 /// A new shell opened in place of an ended last tab (`App::replace_ended_tab`) that ends
 /// within this long isn't replaced again.
@@ -55,12 +52,5 @@ impl App {
             self.connect.say(format!("The shell on {} ended right away. Connect to try again.", host.server.host));
         }
         true
-    }
-
-    /// What `mark_session_dirty` watches for a pane or tab coming or going, or another tab
-    /// showing: cheap to build every frame.
-    pub(in crate::app) fn layout_fingerprint(&self) -> (usize, bool, PaneId, usize, Option<workspace::tab_set::Shown>) {
-        let panes = self.tabs.all().map(|t| t.root.len()).sum();
-        (self.tabs.len(), self.tabs.home().is_some(), self.next_id, panes, self.tabs.shown())
     }
 }

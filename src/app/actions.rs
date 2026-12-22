@@ -17,6 +17,9 @@ use crate::app::ssh::follow::Place;
 use crate::app::workspace::panes::{Pane, PaneRequest, Zoom};
 use crate::app::workspace::tab_set::Shown;
 
+/// How much of a split one resize shortcut moves its divider by.
+const RESIZE_STEP: f32 = 0.05;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
     NewTab,
@@ -84,20 +87,18 @@ pub(super) enum Action {
 }
 
 impl App {
+    /// Carry out `action`. Pane 0 stands for the focused pane.
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let focused = self.focused_pane();
+        let or_focused = |id: PaneId| if id == 0 { focused } else { Some(id) };
         match action {
             Action::NewTab => self.open_from(ctx, focused, Place::Tab),
             Action::NewWindow => self.new_window(),
-            Action::ClosePane(0) => {
-                if let Some(id) = focused {
+            Action::ClosePane(id) => {
+                if let Some(id) = or_focused(id) {
                     self.user_closing();
                     self.close_pane(ctx, id)
                 }
-            }
-            Action::ClosePane(id) => {
-                self.user_closing();
-                self.close_pane(ctx, id)
             }
             Action::CloseTab(i) => {
                 self.user_closing();
@@ -117,16 +118,10 @@ impl App {
             }
             Action::ResizeSplit(dir) => {
                 if let (Some(id), Some(tab)) = (focused, self.cur_tab_mut()) {
-                    tab.root.resize(id, dir, 0.05);
+                    tab.root.resize(id, dir, RESIZE_STEP);
                 }
             }
-            Action::Swap(dir) => {
-                if let Some(id) = focused
-                    && let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir)
-                {
-                    self.swap_panes(ctx, id, next);
-                }
-            }
+            Action::Swap(dir) => self.swap_direction(ctx, dir),
             Action::SwapPanes(a, b) => self.swap_panes(ctx, a, b),
             Action::MovePane(pane, target, dir) => self.move_pane(ctx, pane, target, dir),
             Action::PaneToTab(pane, uid) => self.pane_to_tab(ctx, pane, uid),
@@ -134,23 +129,13 @@ impl App {
             Action::CancelPaneDrag => self.cancel_pane_drag(ctx),
             Action::ToggleZoom => self.toggle_zoom(ctx, None),
             Action::ToggleZoomPane(id) => self.toggle_zoom(ctx, Some(id)),
-            Action::Equalize => {
-                if let Some(tab) = self.cur_tab_mut() {
-                    tab.root.equalize();
-                    tab.motion.kick_reflow(ctx);
-                }
-            }
+            Action::Equalize => self.equalize_splits(ctx),
             Action::NextTab => self.cycle_tab(true),
             Action::PrevTab => self.cycle_tab(false),
             Action::SwipeTab(forward) => self.swipe_tab(forward),
             Action::GotoTab(i) => self.goto_tab(i),
             Action::GoBack => self.go_back(),
-            Action::Copy => {
-                if let Some(text) = focused.and_then(|id| self.panes.terminal(id)).and_then(|t| t.selection_text()) {
-                    self.clipboard_toast(ctx, "Copied", &text);
-                    ctx.copy_text(text);
-                }
-            }
+            Action::Copy => self.copy_selection(ctx),
             Action::FontBigger | Action::FontSmaller | Action::FontReset => self.change_font(ctx, action),
             Action::ReloadConfig => self.reload_config(ctx),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -159,18 +144,16 @@ impl App {
             Action::ToggleGitDiff => self.toggle_git_diff(ctx),
             Action::ToggleAgents => self.toggle_agents(ctx),
             Action::ToggleAgentsTab => self.toggle_agents_tab(),
-            Action::ToggleMic(0) => {
-                if let Some(id) = focused {
+            Action::ToggleMic(id) => {
+                if let Some(id) = or_focused(id) {
                     self.toggle_mic(ctx, id)
                 }
             }
-            Action::ToggleMic(id) => self.toggle_mic(ctx, id),
-            Action::ToggleSticky(0) => {
-                if let Some(id) = focused {
+            Action::ToggleSticky(id) => {
+                if let Some(id) = or_focused(id) {
                     self.toggle_sticky(ctx, id)
                 }
             }
-            Action::ToggleSticky(id) => self.toggle_sticky(ctx, id),
             Action::ExploreHere => {
                 if let Some(id) = focused {
                     self.split_explorer(ctx, id, Axis::Horizontal)
@@ -181,12 +164,39 @@ impl App {
                 self.close_explorer()
             }
             Action::ToggleSearch => self.toggle_search(),
-            Action::ClearScreen => {
-                // Ask the shell to redraw on a clean screen: clear + form feed (Ctrl+L).
-                if let Some(t) = focused.and_then(|id| self.panes.terminal_mut(id)) {
-                    t.input(b"\x0c".to_vec());
-                }
-            }
+            Action::ClearScreen => self.clear_screen(),
+        }
+    }
+
+    /// Swap the focused pane with its neighbor in direction `dir`.
+    fn swap_direction(&mut self, ctx: &egui::Context, dir: Direction) {
+        if let Some(id) = self.focused_pane()
+            && let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir)
+        {
+            self.swap_panes(ctx, id, next);
+        }
+    }
+
+    /// Give every pane of the tab an equal share.
+    fn equalize_splits(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.cur_tab_mut() {
+            tab.root.equalize();
+            tab.motion.kick_reflow(ctx);
+        }
+    }
+
+    /// Copy what is selected in the focused terminal.
+    fn copy_selection(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.focused_terminal().and_then(|t| t.selection_text()) {
+            self.clipboard_toast(ctx, "Copied", &text);
+            ctx.copy_text(text);
+        }
+    }
+
+    /// Ask the shell to redraw on a clean screen: clear + form feed (Ctrl+L).
+    fn clear_screen(&mut self) {
+        if let Some(t) = self.focused_terminal() {
+            t.input(b"\x0c".to_vec());
         }
     }
 
