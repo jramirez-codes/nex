@@ -51,8 +51,8 @@ pub enum MessageKind {
     Note,
     /// A kind a newer nex-host added that this one doesn't know, so a newer daemon can't
     /// break an older `nex-host recv` or pipeline. Never sent: the daemon answers a `send`
-    /// or `recv` with it as a bad request (`daemon/serve.rs`), and a pipeline doesn't pass
-    /// such a message on (`pipeline/run.rs`, `repost`).
+    /// or `recv` with it as a bad request (`daemon/serve/`), and a pipeline doesn't pass
+    /// such a message on (`pipeline/run/inbox.rs`, `repost`).
     #[serde(other)]
     Unknown,
 }

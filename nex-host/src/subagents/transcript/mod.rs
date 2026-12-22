@@ -23,7 +23,9 @@
 mod follow;
 mod printer;
 
-pub use follow::{Follower, follow, hold, quiet_stdin};
+#[cfg(unix)]
+pub use follow::quiet_stdin;
+pub use follow::{Follower, follow, hold};
 pub use printer::{ARG_CHARS, Printer, cut, key_arg, text_of};
 
 use std::io::{self, Write};

@@ -47,21 +47,21 @@
 //! - A message kind or verdict this version doesn't know reads as `Unknown` (`message.rs`,
 //!   [`MessageKind`] and [`Verdict`]). `Unknown` is never sent: the daemon answers a `send`
 //!   or `recv` carrying one with `bad request: unknown …`, as daemons did before it existed
-//!   (`daemon/serve.rs`), and a pipeline drops such a message rather than repost it
-//!   (`pipeline/run.rs`).
+//!   (`daemon/serve/`), and a pipeline drops such a message rather than repost it
+//!   (`pipeline/run/`).
 //! - A daemon that can't read a request answers `bad request: …` ([`BAD_REQUEST`],
-//!   `daemon/serve.rs`). A client that gets it for `version` takes the daemon for an older
+//!   `daemon/serve/`). A client that gets it for `version` takes the daemon for an older
 //!   one (`client::Daemon::judge`, through [`Failure::BadRequest`]).
 //! - A daemon handing over to a newer one answers `launch` and `spawn` with [`RESTARTING`]
-//!   (`daemon/serve.rs`, `daemon/state.rs`), and the client tries once more
+//!   (`daemon/serve/`, `daemon/state.rs`), and the client tries once more
 //!   (`client::retrying`).
-//! - A `recv` that finds nothing in time answers [`TIMED_OUT`] (`daemon/serve.rs`).
+//! - A `recv` that finds nothing in time answers [`TIMED_OUT`] (`daemon/serve/`).
 //! - The note requests (`note_list`, `note_read`, `note_make`, `note_save`; protocol 5) are
 //!   answered `bad request` by an older daemon, and nex then shows no notes for that host
-//!   (`daemon/serve.rs`).
+//!   (`daemon/serve/`).
 //! - A `recv` is answered with more than one message only when it asks with `max`; an older
 //!   daemon ignores `max` and answers with one, which the client takes as a batch of one
-//!   (`client::recv_all`, `daemon/serve.rs`).
+//!   (`client::recv_all`, `daemon/serve/`).
 //! - Error texts never change, as older peers match on them: [`Failure::of`] reads them
 //!   (by their start; [`RESTARTING`] anywhere in the text), for [`Response::failure`], and
 //!   [`Response::into_result`] turns them into [`std::io::ErrorKind`]s.

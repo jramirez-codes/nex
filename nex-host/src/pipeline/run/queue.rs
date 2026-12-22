@@ -35,7 +35,6 @@ pub(super) fn run_each(
     enter: &Receiver<()>,
 ) -> io::Result<i32> {
     let p = ctx.p;
-    let me = ctx.me.clone();
     let mut q = each::Queue::new(&each.name, p.stage_timeout());
     let now = Instant::now();
     // The run's own task came from whoever started it (nobody gives a pipeline its task,
@@ -46,7 +45,7 @@ pub(super) fn run_each(
     }
     let alive_fn: &dyn Fn(&str) -> bool = &alive;
     let mut said_idle = false;
-    let inbox = Inbox::start(me.clone());
+    let inbox = Inbox::start(ctx.me.clone());
     loop {
         ctx.title.set(q.title());
         if enter.try_recv().is_ok() {
