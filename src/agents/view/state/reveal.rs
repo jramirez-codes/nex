@@ -9,6 +9,7 @@
 //! from `ui::glide`); the painters
 //! (`paint`) draw each line [`offset`] along.
 
+use crate::agents::AgentsPane;
 use crate::agents::model::AgentKey;
 
 /// What's held: a row, by its agent's key (a team's top row, or one of its members).
@@ -50,3 +51,33 @@ impl Reveal {
 /// How far along to draw a line `overflow` points too long for its room, `held` seconds into
 /// a hold: the marquee timing pane headers' titles share (see [`marquee`](crate::ui::glide::marquee)).
 pub(in crate::agents::view) use crate::ui::glide::marquee as offset;
+
+impl AgentsPane {
+    /// A press and hold (or right click) on `hit`, what's `held`, starts its reveal. Returns
+    /// how long it has been held at `now`, while it is. `hovered`: the pointer is on it.
+    pub(in crate::agents::view) fn hold(&mut self, hit: Option<&egui::Response>, hovered: bool, held: Held, now: f64) -> Option<f64> {
+        if let Some(h) = hit {
+            // A finger's or the mouse's hold starts once: `pressed_and_held` lasts many frames,
+            // and egui's own long press (which it also counts as a right click) comes later.
+            // Either lasts until it lets go. A right click starts over.
+            if crate::ui::hold::pressed_and_held(h) || h.long_touched() {
+                if self.view.reveal.is_none_or(|r| r.held != held || !r.touch) {
+                    self.view.reveal = Some(Reveal::new(held, now, true));
+                }
+            } else if h.secondary_clicked() {
+                self.view.reveal = Some(Reveal::new(held, now, false));
+            }
+        }
+        let r = self.view.reveal.as_mut().filter(|r| r.held == held)?;
+        // A finger holds it wherever it goes; a right click's lasts while the pointer's on it.
+        r.drawn |= r.touch || hovered;
+        Some(now - r.since)
+    }
+
+    /// How far along the lines of what's `held` were drawn (see [`Reveal::shifted`]).
+    pub(in crate::agents::view) fn shifted(&mut self, held: Held, shifted: f32) {
+        if let Some(r) = self.view.reveal.as_mut().filter(|r| r.held == held) {
+            r.shifted = shifted;
+        }
+    }
+}
