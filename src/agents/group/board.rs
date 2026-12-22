@@ -5,7 +5,7 @@ use super::*;
 
 /// The pane's sections, in order after Pipelines: standalone agents by status, Idle (and
 /// the sleeping agents in it) last. An empty one is left out.
-pub const SECTIONS: [Status; 4] = [Status::NeedsYou, Status::Working, Status::Done, Status::Idle];
+const SECTIONS: [Status; 4] = [Status::NeedsYou, Status::Working, Status::Done, Status::Idle];
 
 /// Where a pipeline came from: the agent that started it (`nex-host pipe` run by an agent,
 /// most are), or a shell (nothing listed started it).

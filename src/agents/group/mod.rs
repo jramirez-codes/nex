@@ -30,9 +30,6 @@ use super::model::{Agent, AgentKey, AgentKind, Status};
 mod board;
 mod steps;
 
-// The order the board's sections are in: part of its interface, though only it reads it.
-#[allow(unused_imports)]
-pub use board::SECTIONS;
 #[cfg(test)]
 pub use board::groups;
 pub use board::{Board, Origin, board};
