@@ -275,6 +275,12 @@ impl App {
         t.foreground_job().is_some_and(|(_, argv)| AgentKind::detect(&t.process, argv).is_some()) || t.remote_agent().is_some()
     }
 
+    /// Whether terminal pane `id` shows an agent, wherever it runs: [`is_agent_pane`](Self::is_agent_pane),
+    /// or a pane on the host the window is connected to whose session the host lists as an agent.
+    pub(in crate::app) fn shows_agent(&self, id: PaneId) -> bool {
+        self.is_agent_pane(id) || self.agents.tracker.agents().iter().any(|a| a.shown_pane() == Some(id))
+    }
+
     /// The cards of the sub-agents `lead` is running (see `nex_host::subagents`), each with
     /// the tab following it, if one is open.
     fn sub_probes(&self, lead: &Probe, subs: &[nex_host::proto::SubAgent]) -> Vec<Probe> {

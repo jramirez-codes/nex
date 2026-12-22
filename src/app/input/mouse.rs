@@ -6,6 +6,11 @@
 //! Lifting the finger after a long press shows the edit menu (`edit_menu.rs`: Copy, Paste,
 //! Select All, Open, Search), as text fields on a touch screen do; a mouse gets a smaller one
 //! after a drag or a double or triple click, and on a right click over the selection.
+//!
+//! An agent's pane is selected in by a mouse though the agent takes the mouse: a drag or a
+//! double or triple click selects here (as does a right click on that selection), and only a
+//! plain click reaches the program, on release. Other programs that take the mouse get it all;
+//! Shift selects in them.
 
 use std::time::{Duration, Instant};
 
@@ -67,6 +72,9 @@ pub(in crate::app) struct MouseState {
     capture: Option<(PaneId, Rect)>,
     /// Button held while reporting to the program, or `None` if we're selecting text.
     reporting: Option<MouseButton>,
+    /// A press nex is selecting with though the program takes the mouse (an agent's pane): the
+    /// cell and modifiers to click with, should it end as a plain click.
+    held_click: Option<(usize, usize, Modifiers)>,
     last_cell: (usize, usize),
     moved: bool,
     last_click: Option<(Instant, Pos2, u8)>,
@@ -149,6 +157,8 @@ impl App {
     fn cancel_press(&mut self) {
         self.input.mouse.touch = None;
         self.input.mouse.fling = None;
+        // Nothing was reported for a held click, so there is nothing to release.
+        self.input.mouse.held_click = None;
         let Some((id, _)) = self.input.mouse.capture.take() else { return };
         let Some(t) = self.panes.terminal_mut(id) else { return };
         if let Some(btn) = self.input.mouse.reporting.take() {
@@ -168,6 +178,8 @@ impl App {
     }
 
     /// A button press: open a Ctrl+clicked (Cmd+clicked on macOS) link, report it to the program, or start a selection.
+    /// In an agent's pane, a left press starts a selection (and a right press on one opens the
+    /// menu) though the program takes the mouse.
     fn on_press(&mut self, ctx: &egui::Context, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
         self.input.mouse.note_finger = None;
         // Any press stops a fling, as a finger on a scrolling list does.
@@ -205,10 +217,12 @@ impl App {
         }
         self.pending.push(Action::FocusPane(id));
         let m = self.pane_metrics(id);
+        let agent = self.shows_agent(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let mode = *t.term.lock().mode();
         let (point, side, col, line) = render::point_at(pos, rect, m, t);
         self.input.mouse.capture = Some((id, rect));
+        self.input.mouse.held_click = None;
         self.input.mouse.last_cell = (col, line);
         self.input.mouse.moved = false;
 
@@ -218,24 +232,29 @@ impl App {
             PointerButton::Secondary => MouseButton::Right,
             _ => return,
         };
+        let on_selection = btn == MouseButton::Right && {
+            let term = t.term.lock();
+            term.selection.as_ref().and_then(|s| s.to_range(&term)).is_some_and(|r| r.contains(point))
+        };
         if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift {
-            self.input.mouse.reporting = Some(btn);
-            if let Some(b) = input::encode_mouse(MouseAction::Press, btn, col, line, modifiers, mode) {
-                t.write(b);
+            // An agent's pane: nex keeps a left press, to select with, and a right one on its
+            // own selection.
+            if agent && btn == MouseButton::Left {
+                self.input.mouse.held_click = Some((col, line, modifiers));
+            } else if !(agent && on_selection) {
+                self.input.mouse.reporting = Some(btn);
+                if let Some(b) = input::encode_mouse(MouseAction::Press, btn, col, line, modifiers, mode) {
+                    t.write(b);
+                }
+                return;
             }
-            return;
         }
         self.input.mouse.reporting = None;
         if btn != MouseButton::Left {
             self.input.mouse.capture = None;
             // A right click on the selection offers the edit menu, and leaves the selection.
-            if btn == MouseButton::Right {
-                let term = t.term.lock();
-                let on_selection = term.selection.as_ref().and_then(|s| s.to_range(&term)).is_some_and(|r| r.contains(point));
-                drop(term);
-                if on_selection {
-                    self.open_edit_menu(id, MenuStyle::Mouse);
-                }
+            if on_selection {
+                self.open_edit_menu(id, MenuStyle::Mouse);
             }
             return;
         }
@@ -270,6 +289,11 @@ impl App {
         }
         // Plain motion reporting (no button held), e.g. for hover effects in TUIs.
         let Some((id, rect)) = self.terminal_at(pos) else { return };
+        // Not while the edit menu is open over the pane: a program that redraws on hover would
+        // clear the selection as the pointer goes to the menu.
+        if self.input.edit_menu.as_ref().is_some_and(|m| m.pane == id && !m.closing) {
+            return;
+        }
         let m = self.pane_metrics(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let mode = *t.term.lock().mode();
@@ -338,6 +362,7 @@ impl App {
             return;
         }
         let Some((id, rect)) = self.input.mouse.capture.take() else { return };
+        let held_click = self.input.mouse.held_click.take();
         let m = self.pane_metrics(id);
         let Some(t) = self.panes.terminal_mut(id) else { return };
         let mut mouse_menu = false;
@@ -351,6 +376,17 @@ impl App {
             if self.input.mouse.click_count == 1 && !self.input.mouse.moved {
                 // A plain click (no drag) clears the selection.
                 t.term.lock().selection = None;
+                // One held back from an agent is clicked now, if it still takes the mouse.
+                let mode = *t.term.lock().mode();
+                if let Some((col, line, mods)) = held_click
+                    && mode.intersects(TermMode::MOUSE_MODE)
+                {
+                    for action in [MouseAction::Press, MouseAction::Release] {
+                        if let Some(b) = input::encode_mouse(action, MouseButton::Left, col, line, mods, mode) {
+                            t.write(b);
+                        }
+                    }
+                }
             } else {
                 // A drag, or a double or triple click, left a selection.
                 let text = t.selection_text().filter(|s| !s.is_empty());

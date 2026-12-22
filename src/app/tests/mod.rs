@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::pane::PaneId;
 use crate::session::Session;
 
+mod agent_selection;
 mod agents;
 mod attention;
 mod back;

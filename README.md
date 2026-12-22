@@ -730,7 +730,8 @@ characters as usual (it isn't sent as Alt/Meta).
 Mouse actions (use Cmd instead of Ctrl on macOS):
 
 - Double-click selects a word, triple-click a line, and Alt+drag a block.
-- Hold Shift to select text inside apps that capture the mouse.
+- Hold Shift to select text inside apps that capture the mouse. Panes showing an agent need no
+  Shift: a drag or a double or triple click selects, and a plain click still reaches the agent.
 - Ctrl+click opens a link.
 - Middle-click closes a tab, and dragging a tab reorders it.
 - Drag the gap between two panes to resize them.
