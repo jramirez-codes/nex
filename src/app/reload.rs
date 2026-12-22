@@ -9,6 +9,7 @@ use crate::render::fonts;
 use crate::ui::glide;
 
 use crate::app::App;
+use crate::app::poll::TRIM_HEAP_DELAY;
 
 /// Set what `cfg` decides on the egui context: the fonts (only when `old`, the config before a
 /// reload, had another family; always at launch, `old` being `None`), animations and Liquid
@@ -32,7 +33,7 @@ impl App {
         let cfg = &self.cfg;
 
         if apply_to_ctx(ctx, cfg, Some(&old)) {
-            self.timers.trim_heap_at = Some(std::time::Instant::now() + crate::app::TRIM_HEAP_DELAY);
+            self.timers.trim_heap_at = Some(std::time::Instant::now() + TRIM_HEAP_DELAY);
         }
         // Per-pane zoom is kept unless the default size itself changed.
         if cfg.font_size != old.font_size {

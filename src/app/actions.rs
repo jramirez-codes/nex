@@ -4,15 +4,21 @@
 use alacritty_terminal::grid::Scroll;
 use egui::ViewportCommand;
 
+use crate::agents;
 use crate::app::workspace::layout;
+use crate::file_explorer;
+use crate::git_diff;
 use crate::pane::{Axis, Direction, PaneId};
 use crate::terminal::search::Search;
 
 use crate::app::App;
 use crate::app::input::zoom::EXPLORER_ZOOM_STEP;
 use crate::app::ssh::follow::Place;
-use crate::app::workspace::panes::{Pane, Zoom};
+use crate::app::workspace::panes::{Pane, PaneRequest, Zoom};
 use crate::app::workspace::tab_set::Shown;
+
+/// How much of a split one resize shortcut moves its divider by.
+const RESIZE_STEP: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
@@ -81,20 +87,19 @@ pub(super) enum Action {
 }
 
 impl App {
+    /// Carry out `action`. In `ClosePane`, `ToggleMic` and `ToggleSticky`, pane 0 stands for the
+    /// focused pane.
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let focused = self.focused_pane();
+        let or_focused = |id: PaneId| if id == 0 { focused } else { Some(id) };
         match action {
             Action::NewTab => self.open_from(ctx, focused, Place::Tab),
             Action::NewWindow => self.new_window(),
-            Action::ClosePane(0) => {
-                if let Some(id) = focused {
+            Action::ClosePane(id) => {
+                if let Some(id) = or_focused(id) {
                     self.user_closing();
                     self.close_pane(ctx, id)
                 }
-            }
-            Action::ClosePane(id) => {
-                self.user_closing();
-                self.close_pane(ctx, id)
             }
             Action::CloseTab(i) => {
                 self.user_closing();
@@ -114,16 +119,10 @@ impl App {
             }
             Action::ResizeSplit(dir) => {
                 if let (Some(id), Some(tab)) = (focused, self.cur_tab_mut()) {
-                    tab.root.resize(id, dir, 0.05);
+                    tab.root.resize(id, dir, RESIZE_STEP);
                 }
             }
-            Action::Swap(dir) => {
-                if let Some(id) = focused
-                    && let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir)
-                {
-                    self.swap_panes(ctx, id, next);
-                }
-            }
+            Action::Swap(dir) => self.swap_direction(ctx, dir),
             Action::SwapPanes(a, b) => self.swap_panes(ctx, a, b),
             Action::MovePane(pane, target, dir) => self.move_pane(ctx, pane, target, dir),
             Action::PaneToTab(pane, uid) => self.pane_to_tab(ctx, pane, uid),
@@ -131,23 +130,13 @@ impl App {
             Action::CancelPaneDrag => self.cancel_pane_drag(ctx),
             Action::ToggleZoom => self.toggle_zoom(ctx, None),
             Action::ToggleZoomPane(id) => self.toggle_zoom(ctx, Some(id)),
-            Action::Equalize => {
-                if let Some(tab) = self.cur_tab_mut() {
-                    tab.root.equalize();
-                    tab.motion.kick_reflow(ctx);
-                }
-            }
+            Action::Equalize => self.equalize_splits(ctx),
             Action::NextTab => self.cycle_tab(true),
             Action::PrevTab => self.cycle_tab(false),
             Action::SwipeTab(forward) => self.swipe_tab(forward),
             Action::GotoTab(i) => self.goto_tab(i),
             Action::GoBack => self.go_back(),
-            Action::Copy => {
-                if let Some(text) = focused.and_then(|id| self.panes.terminal(id)).and_then(|t| t.selection_text()) {
-                    self.clipboard_toast(ctx, "Copied", &text);
-                    ctx.copy_text(text);
-                }
-            }
+            Action::Copy => self.copy_selection(ctx),
             Action::FontBigger | Action::FontSmaller | Action::FontReset => self.change_font(ctx, action),
             Action::ReloadConfig => self.reload_config(ctx),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -156,18 +145,16 @@ impl App {
             Action::ToggleGitDiff => self.toggle_git_diff(ctx),
             Action::ToggleAgents => self.toggle_agents(ctx),
             Action::ToggleAgentsTab => self.toggle_agents_tab(),
-            Action::ToggleMic(0) => {
-                if let Some(id) = focused {
+            Action::ToggleMic(id) => {
+                if let Some(id) = or_focused(id) {
                     self.toggle_mic(ctx, id)
                 }
             }
-            Action::ToggleMic(id) => self.toggle_mic(ctx, id),
-            Action::ToggleSticky(0) => {
-                if let Some(id) = focused {
+            Action::ToggleSticky(id) => {
+                if let Some(id) = or_focused(id) {
                     self.toggle_sticky(ctx, id)
                 }
             }
-            Action::ToggleSticky(id) => self.toggle_sticky(ctx, id),
             Action::ExploreHere => {
                 if let Some(id) = focused {
                     self.split_explorer(ctx, id, Axis::Horizontal)
@@ -178,12 +165,39 @@ impl App {
                 self.close_explorer()
             }
             Action::ToggleSearch => self.toggle_search(),
-            Action::ClearScreen => {
-                // Ask the shell to redraw on a clean screen: clear + form feed (Ctrl+L).
-                if let Some(t) = focused.and_then(|id| self.panes.terminal_mut(id)) {
-                    t.input(b"\x0c".to_vec());
-                }
-            }
+            Action::ClearScreen => self.clear_screen(),
+        }
+    }
+
+    /// Swap the focused pane with its neighbor in direction `dir`.
+    fn swap_direction(&mut self, ctx: &egui::Context, dir: Direction) {
+        if let Some(id) = self.focused_pane()
+            && let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir)
+        {
+            self.swap_panes(ctx, id, next);
+        }
+    }
+
+    /// Give every pane of the tab an equal share.
+    fn equalize_splits(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.cur_tab_mut() {
+            tab.root.equalize();
+            tab.motion.kick_reflow(ctx);
+        }
+    }
+
+    /// Copy what is selected in the focused terminal.
+    fn copy_selection(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.focused_terminal().and_then(|t| t.selection_text()) {
+            self.clipboard_toast(ctx, "Copied", &text);
+            ctx.copy_text(text);
+        }
+    }
+
+    /// Ask the shell to redraw on a clean screen: clear + form feed (Ctrl+L).
+    fn clear_screen(&mut self) {
+        if let Some(t) = self.focused_terminal() {
+            t.input(b"\x0c".to_vec());
         }
     }
 
@@ -299,7 +313,7 @@ impl App {
     }
 
     fn scroll_focused(&mut self, action: Action) {
-        let Some(t) = self.focused_pane().and_then(|id| self.panes.terminal_mut(id)) else { return };
+        let Some(t) = self.focused_terminal() else { return };
         t.scroll_to(match action {
             Action::ScrollPageUp => Scroll::PageUp,
             Action::ScrollPageDown => Scroll::PageDown,
@@ -319,5 +333,45 @@ impl App {
             (None, Some(id)) => Some(Search::new(id)),
             (None, None) => None,
         };
+    }
+
+    /// Carry out what the user asked for this frame: the pending actions, then what panes asked
+    /// for while painting.
+    pub(in crate::app) fn drain_pending(&mut self, ctx: &egui::Context) {
+        if !self.pending.is_empty() || !self.pane_requests.is_empty() {
+            // Including ones pushed since the frame began (a config reload from the poll).
+            self.mark_session_dirty();
+        }
+        for action in std::mem::take(&mut self.pending) {
+            self.apply(ctx, action);
+            // A tab of a restore still under way, just shown: open it before anything else
+            // goes to it or it is drawn.
+            self.open_shown_pending_panes(ctx);
+        }
+        for (pane, request) in std::mem::take(&mut self.pane_requests) {
+            match request {
+                PaneRequest::Explorer(file_explorer::Request::OpenTerminal(dir)) => self.open_terminal_in(ctx, pane, dir),
+                PaneRequest::Diff(git_diff::Request::Reveal(path)) => self.reveal_from_diff(ctx, pane, &path),
+                PaneRequest::Explorer(file_explorer::Request::NeedsLogin(host)) | PaneRequest::Diff(git_diff::Request::NeedsLogin(host)) => {
+                    self.remote_pane_login_failed(ctx, &host)
+                }
+                PaneRequest::Agents(agents::Request::Focus(target)) => {
+                    // A jump that moved nothing (no pane for it, nothing opened) is over.
+                    let before = (self.focused_pane(), self.tabs.len());
+                    self.focus_agent(ctx, target);
+                    if (self.focused_pane(), self.tabs.len()) == before
+                        && let Some(a) = self.panes.get_mut(pane).and_then(Pane::agents_mut)
+                    {
+                        a.jump_missed();
+                    }
+                }
+                PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
+                PaneRequest::Agents(agents::Request::OpenNote { folder, file }) => self.open_note(ctx, pane, folder, file),
+                PaneRequest::Agents(agents::Request::NewNote { folder }) => self.new_note(ctx, pane, folder),
+                PaneRequest::Agents(agents::Request::DeleteNote { folder, file, title, identity }) => {
+                    self.confirm_delete_note(folder, file, title, identity)
+                }
+            }
+        }
     }
 }
