@@ -4,6 +4,8 @@
 //!
 //! The modules are listed in `lib.rs`; they only build on Linux and macOS.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 #[cfg(unix)]
 mod agent_setup;
 #[cfg(unix)]

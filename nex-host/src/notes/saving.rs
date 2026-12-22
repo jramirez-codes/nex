@@ -24,7 +24,7 @@ fn base_stem(file: &str) -> String {
 }
 
 /// Write `text` as note `file`'s text, edited by `by` at `now`. When its title's slug is no
-/// longer the file's, the file is renamed to the new slug (made unique as in [`create`];
+/// longer the file's, the file is renamed to the new slug (made unique as in [`create`](super::create);
 /// never over another note). Returns the note, under its file name now.
 pub fn save(dir: &Path, file: &str, text: &str, by: &Author, now: u64) -> io::Result<Note> {
     match save_checked(dir, file, None, text, by, now)? {

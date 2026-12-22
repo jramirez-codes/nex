@@ -10,7 +10,7 @@
 //! same for every CLI.
 //!
 //! [`Renderer`] turns one line of the file into what to print (skipping anything it doesn't
-//! know or can't parse); [`follow`] reads the file as it grows. `nex-host subagent` runs it
+//! know or can't parse); [`follow()`] reads the file as it grows. `nex-host subagent` runs it
 //! for an agent on an ssh host, a hidden `nex --follow-subagent` for one in a local pane.
 //!
 //! ```text

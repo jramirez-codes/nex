@@ -27,9 +27,9 @@
 //!   message.rs  what agents send each other: [`Message`], [`MessageKind`], [`Payload`], [`Verdict`],
 //!               and the text it arrives as: [`render`], [`clip`], [`paste`]
 //!   frame.rs    the frames an attached client sends: [`frame`], [`resize_frame`]
-//!   tests.rs
-//!   fixtures/   every line, byte for byte: protocol-5.jsonl (now), protocol-4.jsonl and
-//!               protocol-3.jsonl
+//!   tests/      by message family; today's lines are pinned in tests/pinned.rs
+//!   fixtures/   every line, byte for byte: protocol-6.jsonl (now), and protocol-5.jsonl,
+//!               protocol-4.jsonl and protocol-3.jsonl
 //! ```
 //!
 //! # Compatibility
@@ -69,7 +69,7 @@
 //!   (`client::mark_older`), and since protocol 4 sends a blank line whenever
 //!   [`KEEPALIVE_MS`] go by with nothing else to send (`client::watch`).
 //! - The files in `fixtures/` pin every line, and a test fails when one changes
-//!   (`tests.rs`). Changing a fixture means changing the wire: bump [`PROTOCOL`] only when
+//!   (`tests/pinned.rs`). Changing a fixture means changing the wire: bump [`PROTOCOL`] only when
 //!   the other side would be confused.
 
 mod frame;

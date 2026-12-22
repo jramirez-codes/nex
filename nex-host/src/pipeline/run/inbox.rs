@@ -96,7 +96,7 @@ impl Drop for Inbox {
 /// sender, as it was (whole body, its `reply_to`). A pipeline's mail isn't typed in, so it
 /// waits there for the next `recv`. One of a kind this version doesn't know is dropped
 /// (see [`repostable`]); a verdict it doesn't know goes back as failed, as the run would
-/// have taken it (see [`outcome`]): sent on as `unknown`, no daemon would take it.
+/// have taken it (see [`outcome`](super::outcome)): sent on as `unknown`, no daemon would take it.
 fn repost(me: Option<&str>, m: Message) {
     if !repostable(&m) {
         return;

@@ -1,4 +1,5 @@
-//! What the rest of nex-host stands on, and which knows nothing about it. The library
+//! What the rest of nex-host stands on, and which knows nothing about it (except `testing.rs`,
+//! which makes `proto` messages for the tests). The library
 //! re-exports each file at its root (`nex_host::paths`, `nex_host::util`, …), and that's how
 //! they're used.
 //!

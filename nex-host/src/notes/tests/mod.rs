@@ -18,7 +18,10 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::index::{load_index, lock, store_index};
+use super::index::load_index;
+#[cfg(unix)]
+use super::index::{lock, store_index};
+#[cfg(unix)]
 use super::listing::SLACK_MS;
 use super::*;
 use crate::testing::tmp;
