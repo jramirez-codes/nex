@@ -18,6 +18,7 @@ use egui::{DragAndDrop, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use crate::config::View;
 use crate::file_explorer::fs::transfer::set_clipboard;
 use crate::file_explorer::input::line_edit::EditKey;
+use crate::file_explorer::view::action_bar::bar_covers;
 use crate::file_explorer::view::items::{self, Layout};
 use crate::file_explorer::{Entry, FileExplorer, Request};
 use crate::remote::machine::MachineKey;
@@ -191,8 +192,7 @@ impl FileExplorer {
         // isn't a press on the item underneath; and while a menu is open, a press elsewhere
         // only closes it.
         let bar = self.bar_rect;
-        let on_listing =
-            |p: Pos2| list.contains(p) && !bar.is_some_and(|r| r.contains(p)) && ctx.layer_id_at(p) == Some(layer) && !egui::Popup::is_any_open(ctx);
+        let on_listing = |p: Pos2| list.contains(p) && !bar_covers(bar, p) && ctx.layer_id_at(p) == Some(layer) && !egui::Popup::is_any_open(ctx);
         if input.pressed && input.pos.is_some_and(on_listing) {
             let p = input.pos.unwrap_or_default();
             // Pressing in the listing closes the location field, and anywhere but the rename

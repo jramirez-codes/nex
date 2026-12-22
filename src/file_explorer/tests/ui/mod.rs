@@ -21,6 +21,14 @@ use crate::file_explorer::FileExplorer;
 use crate::file_explorer::tests::fixture;
 use crate::ui::theme::Theme;
 
+/// An accent that isn't the default one, to see that the config's is used.
+const OTHER_ACCENT: egui::Color32 = egui::Color32::from_rgb(200, 90, 20);
+
+/// The fill of a drop target's glass where glass can't draw, as here (there is no GL).
+fn drop_fill(accent: egui::Color32) -> egui::Color32 {
+    accent.gamma_multiply(0.25 * 1.15)
+}
+
 /// Add `s`, or the shapes in it, to `out` in paint order.
 fn flatten(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
     match s {
@@ -39,6 +47,8 @@ pub(in crate::file_explorer) struct Harness {
     seen: std::collections::HashMap<u64, (String, Rect, u64)>,
     /// What the last frame drew, in paint order (nested shapes flattened).
     pub(in crate::file_explorer) shapes: Vec<egui::Shape>,
+    /// How soon the last frame asked for the next one (zero: at once).
+    repaint: std::time::Duration,
     time: f64,
     pass: u64,
     /// Modifier keys held down.
@@ -59,14 +69,20 @@ impl Harness {
         crate::render::fonts::install(&ctx, &crate::config::Config::default());
         let theme = Theme::from_config(&crate::config::Config::default());
         let (nodes, seen, shapes) = (Vec::new(), Default::default(), Vec::new());
-        let mut h = Self { ctx, b, theme, nodes, seen, shapes, time: 0.0, pass: 0, mods: Modifiers::NONE, width };
+        let repaint = std::time::Duration::MAX;
+        let mut h = Self { ctx, b, theme, nodes, seen, shapes, repaint, time: 0.0, pass: 0, mods: Modifiers::NONE, width };
         h.frame(vec![]);
         h.frame(vec![]);
         h
     }
 
     pub(in crate::file_explorer) fn frame(&mut self, events: Vec<Event>) {
-        self.time += 0.05;
+        self.frame_after(0.05, events);
+    }
+
+    /// A frame `dt` seconds after the last one.
+    fn frame_after(&mut self, dt: f64, events: Vec<Event>) {
+        self.time += dt;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 600.0))),
             time: Some(self.time),
@@ -82,6 +98,7 @@ impl Harness {
             });
         });
         self.pass += 1;
+        self.repaint = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
         self.shapes.clear();
         out.shapes.iter().for_each(|s| flatten(&s.shape, &mut self.shapes));
         if let Some(update) = out.platform_output.accesskit_update {

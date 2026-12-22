@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, TouchPhase};
 
-use super::{Harness, layout_of, long_folder, settle, swipe, touch};
+use super::{Harness, OTHER_ACCENT, drop_fill, layout_of, long_folder, settle, swipe, touch};
 use crate::file_explorer::FileExplorer;
+use crate::file_explorer::input::ExplorerDrag;
 use crate::file_explorer::tests::fixture;
+use crate::file_explorer::view::action_bar::{BAR_MARGIN, BAR_MAX_WIDTH};
 
 /// Mark item `i`, which brings up the action bar, and return the bar's rect.
 fn mark(h: &mut Harness, i: usize) -> Rect {
@@ -41,15 +43,26 @@ fn text_shape(h: &Harness, s: &str) -> (usize, Rect) {
     found.unwrap_or_else(|| panic!("no text “{s}”"))
 }
 
-/// Drag from `from` to `to` with the mouse, and drop there.
-fn drag(h: &mut Harness, from: Pos2, to: Pos2) {
-    let button = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+/// In the gap between the bar and the pane's bottom.
+fn below_bar(bar: Rect) -> Pos2 {
+    Pos2::new(bar.left() + 120.0, bar.bottom() + BAR_MARGIN / 2.0)
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+/// Drag from `from` to `to` with the mouse, and hold there.
+fn drag_to(h: &mut Harness, from: Pos2, to: Pos2) {
     h.frame(vec![Event::PointerMoved(from)]);
-    h.frame(vec![button(true, from)]);
+    h.frame(vec![button(from, true)]);
     for k in 1..=10 {
         h.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))]);
     }
-    h.frame(vec![button(false, to)]);
+}
+
+fn release(h: &mut Harness, at: Pos2) {
+    h.frame(vec![button(at, false)]);
 }
 
 #[test]
@@ -62,11 +75,11 @@ fn the_bar_floats_over_a_listing_that_keeps_its_rect() {
         let bar = mark(&mut h, 0);
         assert_eq!(layout_of(&h).0, list);
         assert!(list.contains_rect(bar), "{bar:?} in {list:?}");
-        assert!((list.bottom() - bar.bottom() - 6.0).abs() < 0.5);
-        if width < 640.0 {
-            assert!((bar.left() - list.left() - 6.0).abs() < 0.5 && (list.right() - bar.right() - 6.0).abs() < 0.5);
+        assert!((list.bottom() - bar.bottom() - BAR_MARGIN).abs() < 0.5);
+        if width < BAR_MAX_WIDTH {
+            assert!((bar.left() - list.left() - BAR_MARGIN).abs() < 0.5 && (list.right() - bar.right() - BAR_MARGIN).abs() < 0.5);
         } else {
-            assert!((bar.width() - 640.0).abs() < 0.5 && (bar.center().x - list.center().x).abs() < 0.5, "{bar:?}");
+            assert!((bar.width() - BAR_MAX_WIDTH).abs() < 0.5 && (bar.center().x - list.center().x).abs() < 0.5, "{bar:?}");
         }
         h.b.toggle_mark(0);
         h.frame(vec![]);
@@ -121,11 +134,13 @@ fn the_bar_keeps_clicks_and_swipes_from_the_listing() {
     let at = bare_bar(bar);
     assert!(row_at(&h, at.y) < h.b.entries.len(), "a row is under the bar");
     let before = (h.b.selected, h.b.marked.clone());
-    h.click_at(at, PointerButton::Primary);
-    assert_eq!((h.b.selected, h.b.marked.clone()), before);
-    h.click_at(at, PointerButton::Secondary);
-    assert_eq!((h.b.selected, h.b.marked.clone()), before);
-    assert!(!egui::Popup::is_any_open(&h.ctx));
+    for at in [at, below_bar(bar)] {
+        h.click_at(at, PointerButton::Primary);
+        assert_eq!((h.b.selected, h.b.marked.clone()), before, "a click at {at:?}");
+        h.click_at(at, PointerButton::Secondary);
+        assert_eq!((h.b.selected, h.b.marked.clone()), before, "a right-click at {at:?}");
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+    }
 
     swipe(&mut h, at, at - egui::vec2(0.0, 250.0), 8);
     settle(&mut h);
@@ -146,19 +161,52 @@ fn dropping_on_the_bar_moves_nothing() {
         std::fs::create_dir(dir.join(format!("dir{i:02}"))).unwrap();
     }
     let mut h = Harness::new(dir.clone());
-    // Dragging a marked item keeps the marks, and so the bar.
     let bar = mark(&mut h, 0);
-    let at = bare_bar(bar);
-    let under = &h.b.entries[row_at(&h, at.y)];
+    let under = &h.b.entries[row_at(&h, bar.center().y)];
     assert!(under.is_dir, "a folder is under the bar");
-    let (under, dragged) = (under.path.clone(), h.b.entries[0].path.clone());
+    let dragged = h.b.entries[0].path.clone();
     let from = h.row(0);
-    drag(&mut h, from, at);
-    for _ in 0..20 {
+    // On the bar, and in the gap under it.
+    for at in [bare_bar(bar), below_bar(bar)] {
+        h.b.marked = [dragged.clone()].into();
+        h.frame(vec![]);
+        // Copying, so that dropping into this very folder would do something too.
+        h.mods = Modifiers::COMMAND;
+        drag_to(&mut h, from, at);
+        let payload = egui::DragAndDrop::payload::<ExplorerDrag>(&h.ctx).expect("a drag under way");
+        assert_eq!(payload.paths, [dragged.clone()]);
+        release(&mut h, at);
+        assert!(h.b.job_summary().is_none() && h.b.status.is_none(), "dropped at {at:?}");
+        h.mods = Modifiers::NONE;
+        h.frame(vec![]);
+        assert!(h.b.job_summary().is_none() && h.b.status.is_none(), "dropped at {at:?}");
+    }
+    // The same drop above the bar does copy.
+    h.b.marked = [dragged.clone()].into();
+    h.mods = Modifiers::COMMAND;
+    let above = Pos2::new(bar.left() + 120.0, bar.top() - 20.0);
+    drag_to(&mut h, from, above);
+    release(&mut h, above);
+    assert!(h.b.job_summary().is_some() || h.b.status.is_some());
+    for _ in 0..200 {
+        if h.b.job_summary().is_none() {
+            break;
+        }
         h.frame(vec![]);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(dragged.exists() && !under.join(dragged.file_name().unwrap()).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_wheel_over_the_bar_scrolls_the_listing() {
+    let (dir, mut h) = long_folder("float-wheel");
+    let at = bare_bar(mark(&mut h, 0));
+    let delta = egui::vec2(0.0, -120.0);
+    let modifiers = Modifiers::NONE;
+    h.frame(vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers }]);
+    settle(&mut h);
+    assert!(h.b.scroll.pos > 0.0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -192,19 +240,17 @@ fn a_crumb_dragged_over_gets_an_accent_rim() {
     let mut h = Harness::with(FileExplorer::new(dir.join("beta")), 1200.0);
     let parent = dir.file_name().unwrap().to_string_lossy().into_owned();
     let over = text_shape(&h, &parent).1.center();
-    let accent = h.theme.accent;
-    let rim = |h: &Harness| {
-        h.shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.stroke.width == 1.5 && r.stroke.color == accent && r.rect.contains(over)))
-    };
-    assert!(!rim(&h));
-    let from = h.row(0);
-    let button = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    h.frame(vec![Event::PointerMoved(from)]);
-    h.frame(vec![button(true, from)]);
-    for k in 1..=10 {
-        h.frame(vec![Event::PointerMoved(from + (over - from) * (k as f32 / 10.0))]);
-    }
+    h.theme.accent = OTHER_ACCENT;
     h.frame(vec![]);
-    assert!(rim(&h));
+    let any = |h: &Harness, look: &dyn Fn(&egui::epaint::RectShape) -> bool| {
+        h.shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.rect.contains(over) && look(r)))
+    };
+    let rim = |h: &Harness| any(h, &|r| r.stroke.width == 1.5 && r.stroke.color == OTHER_ACCENT);
+    let fill = |h: &Harness| any(h, &|r| r.fill == drop_fill(OTHER_ACCENT));
+    assert!(!rim(&h) && !fill(&h));
+    let from = h.row(0);
+    drag_to(&mut h, from, over);
+    h.frame(vec![]);
+    assert!(rim(&h) && fill(&h));
     std::fs::remove_dir_all(dir).unwrap();
 }

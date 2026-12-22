@@ -37,6 +37,26 @@ const GLYPH_MOVE: char = '\u{f0252}';
 const GLYPH_CLOSE: char = '\u{f0156}';
 const GLYPH_DONE: char = '\u{f012c}';
 
+/// The gap between the bar and the pane's edges, the bar's greatest width and its corner
+/// radius, at zoom 1.
+pub(in crate::file_explorer) const BAR_MARGIN: f32 = 6.0;
+pub(in crate::file_explorer) const BAR_MAX_WIDTH: f32 = 640.0;
+const BAR_RADIUS: f32 = 12.0;
+
+/// Whether the action bar at `bar`, or the gap between it and the pane's bottom, covers the
+/// listing at `pos`: nothing there reacts to the pointer.
+pub(in crate::file_explorer) fn bar_covers(bar: Option<Rect>, pos: Pos2) -> bool {
+    bar.is_some_and(|r| r.with_max_y(f32::INFINITY).contains(pos))
+}
+
+/// Where the progress line goes in the bar `ab`: between its rounded corners, in the strip
+/// under the buttons.
+fn progress_track(ab: Rect, scale: f32) -> Rect {
+    let bottom = ab.bottom() - scale;
+    let inset = BAR_RADIUS * scale;
+    Rect::from_min_max(Pos2::new(ab.left() + inset, bottom - 2.5 * scale), Pos2::new(ab.right() - inset, bottom))
+}
+
 /// How an action-bar button looks.
 #[derive(Clone, Copy)]
 enum Style {
@@ -126,8 +146,8 @@ impl FileExplorer {
             self.shown_progress = 0.0;
         }
         self.bar_rect = show.then(|| {
-            let margin = 6.0 * f.s.scale;
-            let w = (rect.width() - 2.0 * margin).min(640.0 * f.s.scale);
+            let margin = BAR_MARGIN * f.s.scale;
+            let w = (rect.width() - 2.0 * margin).min(BAR_MAX_WIDTH * f.s.scale);
             let top = rect.bottom() - margin - f.s.action_bar;
             Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, top), Vec2::new(w, f.s.action_bar))
         });
@@ -145,9 +165,10 @@ impl FileExplorer {
     pub(super) fn action_bar(&mut self, f: &mut Frame, bar: &ActionBar, clip: Option<&Clip>) {
         let (ui, painter, c, s) = (f.ui, f.painter, f.c, &f.s);
         let (ab, status, jobs) = (bar.rect, bar.status.as_ref(), bar.jobs.as_ref());
-        // Clicks and right-clicks on the bar don't reach the listing under it.
-        ui.interact(ab, Id::new(("files-action-bar", f.pane)), Sense::click_and_drag());
-        glass::floating(painter, ab, 12.0 * s.scale, c);
+        // Clicks and right-clicks on the bar, or in the gap below it, don't reach the listing.
+        let covered = ab.with_max_y(ab.bottom() + BAR_MARGIN * s.scale);
+        ui.interact(covered, Id::new(("files-action-bar", f.pane)), Sense::click_and_drag());
+        glass::floating(painter, ab, BAR_RADIUS * s.scale, c);
         if let Some(jobs) = jobs {
             self.progress_bar(ui, painter, ab, jobs.fraction, s.scale);
         }
@@ -246,13 +267,11 @@ impl FileExplorer {
         if (fraction - self.shown_progress).abs() > 0.002 {
             ui.ctx().request_repaint();
         }
-        let h = 3.0 * scale;
-        let (inset, bottom) = (12.0 * scale, ab.bottom() - 3.0 * scale);
-        let track = Rect::from_min_max(Pos2::new(ab.left() + inset, bottom - h), Pos2::new(ab.right() - inset, bottom));
+        let track = progress_track(ab, scale);
+        let h = track.height();
         painter.rect_filled(track, h / 2.0, white_alpha(14));
         let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * self.shown_progress, h));
         if fill.width() > 0.5 {
-            painter.rect_filled(fill.expand2(Vec2::new(0.0, 2.0 * scale)), h, ACCENT.gamma_multiply(0.18));
             painter.rect_filled(fill, h / 2.0, ACCENT);
         }
     }
@@ -274,5 +293,16 @@ mod tests {
         assert_eq!(fit_buttons(80.0, 4, 26.0, 2.0), (20.0, 0.0));
         assert_eq!(fit_buttons(-5.0, 3, 26.0, 2.0), (0.0, 0.0));
         assert_eq!(fit_buttons(50.0, 0, 26.0, 2.0), (26.0, 2.0));
+    }
+
+    #[test]
+    fn the_progress_line_is_clear_of_the_buttons() {
+        for (touch, zoom) in [(false, 1.0), (true, 1.0), (false, 0.6), (false, 2.0)] {
+            let s = sizes(touch, zoom);
+            let ab = Rect::from_min_size(Pos2::new(6.0, 500.0), Vec2::new(400.0, s.action_bar));
+            let track = progress_track(ab, s.scale);
+            let buttons_end = ab.center().y + s.button / 2.0;
+            assert!(ab.contains_rect(track) && track.top() >= buttons_end, "{track:?} under {buttons_end}");
+        }
     }
 }

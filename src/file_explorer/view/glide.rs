@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use egui::Rect;
 
-use crate::ui::glide::{Lerp, ease_in_out};
+use crate::ui::glide::{Lerp, ease_out};
 
-/// How long a glide from one item to another takes, in seconds.
+/// How long a glide from one item to another takes, in seconds. It is eased out (fast at
+/// first), so the glass keeps up when a held arrow key starts a new glide every few frames.
 const GLIDE: f64 = 0.25;
 /// How long the glass takes to fade in or out, in seconds.
 const FADE: f64 = 0.18;
@@ -42,8 +43,8 @@ struct Glass {
     /// Where it was when it set off, and when; minus infinity when it isn't gliding.
     from: Rect,
     glide_start: f64,
-    /// Where it was drawn last.
-    drawn: Rect,
+    /// Where it is going, or rests.
+    to: Rect,
     /// How strong it was when it began to fade in or out, and when; minus infinity when it
     /// isn't fading.
     from_strength: f32,
@@ -53,7 +54,13 @@ struct Glass {
 impl Glass {
     /// Simply there on `r`, at full strength.
     fn at(r: Rect) -> Self {
-        Self { from: r, glide_start: f64::NEG_INFINITY, drawn: r, from_strength: 1.0, fade_start: f64::NEG_INFINITY }
+        Self { from: r, glide_start: f64::NEG_INFINITY, to: r, from_strength: 1.0, fade_start: f64::NEG_INFINITY }
+    }
+
+    /// Where it is at `now`.
+    fn place(&self, now: f64) -> Rect {
+        let t = progress(now, self.glide_start, GLIDE);
+        if t < 1.0 { Rect::lerp(self.from, self.to, ease_out(t)) } else { self.to }
     }
 }
 
@@ -89,7 +96,9 @@ impl SelectionGlass {
                 match &self.last {
                     Last::One(last) if last == path => {}
                     Last::One(_) => {
-                        (g.from, g.glide_start) = (g.drawn, now);
+                        // From where it has got to by now, not where the last frame drew it:
+                        // with a move in every frame it would never leave.
+                        (g.from, g.glide_start) = (g.place(now), now);
                         self.last = Last::One(path.to_owned());
                     }
                     Last::Nothing => {
@@ -104,16 +113,16 @@ impl SelectionGlass {
                 if !animate {
                     (g.glide_start, g.fade_start) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
                 }
-                let t = progress(now, g.glide_start, GLIDE);
-                g.drawn = if t < 1.0 { Rect::lerp(g.from, r, ease_in_out(t)) } else { r };
+                g.to = r;
                 self.glass = Some(g);
-                Some((g.drawn, self.strength(now)))
+                Some((g.place(now), self.strength(now)))
             }
             Selected::Nothing => {
                 if matches!(self.last, Last::One(_)) {
                     let strength = self.strength(now);
                     if let Some(g) = &mut self.glass {
-                        (g.from_strength, g.fade_start, g.glide_start) = (strength, now, f64::NEG_INFINITY);
+                        // It fades out where it is.
+                        *g = Glass { from_strength: strength, fade_start: now, ..Glass::at(g.place(now)) };
                     }
                 }
                 self.last = Last::Nothing;
@@ -126,7 +135,7 @@ impl SelectionGlass {
                 if strength <= 0.0 {
                     self.glass = None;
                 }
-                self.glass.map(|g| (g.drawn, strength))
+                self.glass.map(|g| (g.to, strength))
             }
         }
     }
@@ -134,6 +143,14 @@ impl SelectionGlass {
     /// Whether it is still gliding or fading at `now` (so another frame must be drawn).
     pub(in crate::file_explorer) fn moving(&self, now: f64) -> bool {
         self.glass.is_some_and(|g| now - g.glide_start < GLIDE || now - g.fade_start < FADE)
+    }
+
+    /// How much the glass at `now` still leaves the selected item unmarked: 1 when it has just
+    /// set off for it (or begun to fade in on it), 0 once it's there, or with nothing selected.
+    pub(in crate::file_explorer) fn missing(&self, now: f64) -> f32 {
+        let (Some(g), Last::One(_)) = (&self.glass, &self.last) else { return 0.0 };
+        let away = 1.0 - ease_out(progress(now, g.glide_start, GLIDE));
+        away.max(1.0 - self.strength(now))
     }
 
     /// How strong the glass is at `now`: on its way to full on an item, else to nothing.
@@ -184,10 +201,26 @@ mod tests {
         let mut g = resting();
         assert_eq!(one(&mut g, "b", 4, 1.0).0, row(0));
         let (mid, strength) = one(&mut g, "b", 4, 1.0 + GLIDE / 2.0);
-        assert!((mid.top() - row(2).top()).abs() < 0.01, "{mid:?}");
+        // Eased out: most of the way there by half time.
+        assert!(mid.top() > row(3).top() && mid.top() < row(4).top(), "{mid:?}");
         assert_eq!(strength, 1.0);
         assert!(g.moving(1.0 + GLIDE / 2.0));
         assert_eq!(one(&mut g, "b", 4, 1.0 + GLIDE + 0.001).0, row(4));
+        assert_eq!(g.missing(1.0 + GLIDE + 0.001), 0.0);
+    }
+
+    #[test]
+    fn the_glass_keeps_up_with_a_held_arrow_key() {
+        let mut g = resting();
+        for i in 1..=60 {
+            let now = 1.0 + 0.033 * i as f64;
+            let r = one(&mut g, &format!("item {i}"), i, now).0;
+            let behind = (row(i).top() - r.top()) / 24.0;
+            assert!((0.0..=6.0).contains(&behind), "{behind} rows behind after {i} moves");
+            // A key repeat leaves the item marked by its tint, not by the glass.
+            assert!(g.missing(now) > 0.99);
+            assert!(g.missing(now + 0.032) > 0.5);
+        }
     }
 
     #[test]

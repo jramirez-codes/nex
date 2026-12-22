@@ -6,12 +6,12 @@
 //! menu (`glass_menu.rs` draws its rows); `action_bar.rs` the bottom bar with job progress and
 //! the delete confirmation; and `properties.rs` the Properties dialog.
 
-mod action_bar;
+pub(super) mod action_bar;
 mod glass;
 mod glass_menu;
 pub(super) mod glide;
 pub(super) mod items;
-mod listing;
+pub(super) mod listing;
 mod menu;
 mod path_bar;
 pub(super) mod properties;
@@ -30,6 +30,7 @@ use crate::config::View;
 use crate::file_explorer::FileExplorer;
 use crate::file_explorer::fs::transfer::{Clip, Op, clipboard};
 use crate::file_explorer::input::{Command, ExplorerDrag, PointerInput};
+use crate::file_explorer::view::action_bar::bar_covers;
 use crate::file_explorer::view::items::{Layout, Sizes, sizes};
 
 /// The magnifier drawn in the type-to-find pill.
@@ -187,7 +188,7 @@ impl FileExplorer {
     fn handle_drop(&mut self, f: &Frame, list: Rect, bar_drop: Option<PathBuf>) -> Option<PathBuf> {
         let (Some(drag), Some(p)) = (&f.drag, f.input.pos) else { return None };
         // The floating action bar isn't part of the list: dropping on it does nothing.
-        let over_list = list.contains(p) && !self.bar_rect.is_some_and(|r| r.contains(p));
+        let over_list = list.contains(p) && !bar_covers(self.bar_rect, p);
         // Files from another machine can't land here.
         if drag.origin != self.origin() {
             if f.input.released && over_list {
@@ -241,7 +242,7 @@ impl FileExplorer {
 
     /// The item under `pos`, unless the floating action bar covers it there.
     pub(super) fn item_under(&self, layout: &Layout, pos: Pos2) -> Option<usize> {
-        if self.bar_rect.is_some_and(|r| r.contains(pos)) {
+        if bar_covers(self.bar_rect, pos) {
             return None;
         }
         layout.item_at(pos, self.scroll.pos, self.entries.len())

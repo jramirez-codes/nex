@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Align2, FontId, Painter, Rect, Vec2};
+use egui::{Align2, Color32, FontId, Painter, Rect, Vec2};
 
 use crate::config::View;
 use crate::file_explorer::FileExplorer;
@@ -13,6 +13,9 @@ use crate::file_explorer::view::items::{ItemState, Layout, background_rect, item
 use crate::file_explorer::view::{Frame, glass};
 use crate::ui::glide::animations;
 use crate::ui::theme::ERROR;
+
+/// The white's alpha of the soft tint that marks the selected item until its glass is there.
+pub(in crate::file_explorer) const CURSOR_TINT: u8 = 26;
 
 impl FileExplorer {
     /// The visible rows (or tiles), the rename field, and an error or "Empty folder" message.
@@ -41,7 +44,7 @@ impl FileExplorer {
         let in_home = self.home().is_some_and(|h| h == self.dir);
         let renaming = self.rename.as_ref().map(|r| r.path.clone());
         let mut rename_at = None;
-        self.paint_selection(f, layout, &clip_p);
+        self.paint_selection(f, layout, &clip_p, drop_target);
         let several = self.marked.len() > 1;
         let visible: Vec<(usize, Rect, ItemState)> = ((first_row * layout.cols)..((last_row * layout.cols).min(len)))
             .map(|i| {
@@ -67,8 +70,9 @@ impl FileExplorer {
             })
             .collect();
         // Every background goes first, so glass is under all the names and icons.
+        let look = glass::still_look(visible.iter().map(|(_, _, state)| state));
         for (_, r, state) in &visible {
-            item_background(&clip_p, background_rect(self.view, *r, &f.s), state, c.accent);
+            item_background(&clip_p, background_rect(self.view, *r, &f.s), state, c.accent, look);
         }
         for (i, r, state) in &visible {
             let e = &self.entries[*i];
@@ -86,8 +90,9 @@ impl FileExplorer {
         }
     }
 
-    /// The glass gliding to the one selected item.
-    fn paint_selection(&mut self, f: &Frame, layout: &Layout, p: &Painter) {
+    /// The glass gliding to the one selected item, and the soft tint that marks the item until
+    /// the glass is there.
+    fn paint_selection(&mut self, f: &Frame, layout: &Layout, p: &Painter, drop_target: Option<&PathBuf>) {
         let origin = layout.list.min.to_vec2();
         let at = |i| background_rect(self.view, layout.item_rect(i, 0.0), &f.s).translate(-origin);
         let one = |i: usize| self.entries.get(i).map_or(Selected::Nothing, |e| Selected::One(&e.path, at(i)));
@@ -99,11 +104,24 @@ impl FileExplorer {
         };
         let ctx = f.ui.ctx();
         let now = f.ui.input(|i| i.time);
-        if let Some((r, strength)) = self.selection_glass.update(&self.dir, selected, now, animations(ctx)) {
-            glass::highlight(p, r.translate(origin - Vec2::new(0.0, self.scroll.pos)), 8.0, f.c.accent, strength);
-        }
+        let glass = self.selection_glass.update(&self.dir, selected, now, animations(ctx));
         if self.selection_glass.moving(now) {
             ctx.request_repaint();
+        }
+        let on_screen = |r: Rect| r.translate(origin - Vec2::new(0.0, self.scroll.pos));
+        if let Selected::One(path, r) = selected {
+            // The glass of a drop takes the place of the selection's.
+            if drop_target.is_some_and(|d| d == path) {
+                return;
+            }
+            // Holding an arrow key moves the selection faster than the glass follows.
+            let tint = Color32::from_white_alpha(CURSOR_TINT).gamma_multiply(self.selection_glass.missing(now));
+            if tint != Color32::TRANSPARENT {
+                p.rect_filled(on_screen(r), glass::ITEM_RADIUS, tint);
+            }
+        }
+        if let Some((r, strength)) = glass {
+            glass::highlight(p, on_screen(r), glass::ITEM_RADIUS, f.c.accent, strength);
         }
     }
 }

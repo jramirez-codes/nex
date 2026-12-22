@@ -14,6 +14,9 @@ use crate::ui::theme::{HAIRLINE, white_alpha};
 use crate::ui::widgets::{IconButton, Segmented};
 use crate::ui::{icons, paint};
 
+/// The corner radius of what lights up behind a button or a breadcrumb.
+const RADIUS: f32 = 6.0;
+
 /// A path-bar button.
 struct NavButton {
     /// Salts its widget id.
@@ -92,7 +95,7 @@ impl FileExplorer {
             let drop_here = cmd == Command::Up && enabled && hovering(r);
             if drop_here {
                 bar_drop.clone_from(&parent);
-                glass::drop_target(painter, r, 6.0, f.c.accent);
+                glass::drop_target(painter, r, RADIUS, f.c.accent);
             }
             if IconButton::new(r, Id::new((id, pane)), c.text_dim, c.text_bright)
                 .icon_rect(icon_rect(r))
@@ -182,10 +185,10 @@ impl FileExplorer {
             let resp = ui.interact(r, Id::new(("files-crumb", pane, i)), Sense::click());
             let dropping = !current && f.drag.is_some() && f.input.pos.is_some_and(|p| r.contains(p));
             if dropping {
-                glass::drop_target(painter, r, 6.0, f.c.accent);
+                glass::drop_target(painter, r, RADIUS, f.c.accent);
                 drop_target = Some(path.clone());
             } else if resp.hovered() && !current {
-                painter.rect_filled(r, 6, white_alpha(16));
+                painter.rect_filled(r, RADIUS, white_alpha(16));
             } else if current {
                 paint::glass_pill(painter, r, (r.height() / 2.0).round() as u8);
             }

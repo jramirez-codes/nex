@@ -126,6 +126,7 @@ fn paint_ghost(p: &Painter, origin: Pos2, g: &Ghost, c: &Theme, copy: bool) {
     }
 }
 
+#[derive(Default)]
 pub(in crate::file_explorer) struct ItemState {
     pub(in crate::file_explorer) marked: bool,
     /// One of several marked: it has still glass of its own.
@@ -203,13 +204,13 @@ pub(in crate::file_explorer) fn background_rect(view: View, item: Rect, s: &Size
 
 /// An item's own background, under its name and icon. The one selected item has none here:
 /// the gliding glass marks it (see `glide.rs`).
-pub(in crate::file_explorer) fn item_background(p: &Painter, r: Rect, st: &ItemState, accent: Color32) {
+pub(in crate::file_explorer::view) fn item_background(p: &Painter, r: Rect, st: &ItemState, accent: Color32, look: glass::Look) {
     if st.drop {
-        glass::drop_target(p, r, 8.0, accent);
+        glass::drop_target(p, r, glass::ITEM_RADIUS, accent);
     } else if st.glass {
-        glass::highlight(p, r, 8.0, accent, 1.0);
+        glass::still_highlight(p, r, accent, look);
     } else if st.hovered && !st.marked && !st.cursor {
-        p.rect_filled(r, 8, Color32::from_white_alpha(10));
+        p.rect_filled(r, glass::ITEM_RADIUS, Color32::from_white_alpha(10));
     }
 }
 

@@ -23,6 +23,9 @@ const ICON_GAP: f32 = 8.0;
 const MIN_WIDTH: f32 = 200.0;
 const SUB_MIN_WIDTH: f32 = 180.0;
 const RADIUS: u8 = 12;
+/// What a menu leaves free of the screen's height, and the least a row shrinks to for that.
+const SCREEN_MARGIN: f32 = 16.0;
+const MIN_ROW: f32 = 18.0;
 /// The submenu row's arrow, and what screen readers (and tests) see after its label.
 const ARROW: &str = "›";
 const SPOKEN_ARROW: &str = "⏵";
@@ -42,16 +45,17 @@ pub(super) fn style(style: &mut Style) {
 /// a mouse, less if the menu wouldn't fit otherwise (a phone on its side).
 pub(super) fn row_height(touch: bool, screen: f32, n: usize) -> f32 {
     let usual = if touch { HEIGHT } else { MOUSE_HEIGHT };
-    usual.min((screen - 16.0) / n.max(1) as f32).max(18.0)
+    usual.min((screen - SCREEN_MARGIN) / n.max(1) as f32).max(MIN_ROW)
 }
 
 /// The menu's column of `rows`. Returns the command of the row picked this frame, here or in
 /// the submenu.
 pub(super) fn column(ui: &mut Ui, rows: &[Row], touch: bool, c: &Theme) -> Option<Command> {
-    sized_column(ui, rows, touch, MIN_WIDTH, c)
+    any_column(ui, rows, touch, false, c)
 }
 
-fn sized_column(ui: &mut Ui, rows: &[Row], touch: bool, min_width: f32, c: &Theme) -> Option<Command> {
+/// [`column`], or the submenu's (`sub`).
+fn any_column(ui: &mut Ui, rows: &[Row], touch: bool, sub: bool, c: &Theme) -> Option<Command> {
     let font = bold(if touch { FONT } else { MOUSE_FONT });
     let height = row_height(touch, ui.ctx().content_rect().height(), rows.len());
     let text_width = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
@@ -64,11 +68,13 @@ fn sized_column(ui: &mut Ui, rows: &[Row], touch: bool, min_width: f32, c: &Them
             };
             PAD_X * 2.0 + ICON + ICON_GAP + text_width(ui, &row.label) + arrow
         })
-        .fold(min_width, f32::max);
+        .fold(if sub { SUB_MIN_WIDTH } else { MIN_WIDTH }, f32::max);
     let (r, _) = ui.allocate_exact_size(Vec2::new(width, height * rows.len() as f32), Sense::hover());
     // The ui's own painter: it carries the popup's fade-in.
     let p = ui.painter().clone();
-    glass::floating(&p, r, f32::from(RADIUS), c);
+    // On a phone the submenu lies over its menu, whose labels mustn't show through.
+    let surface = if sub { glass::floating_solid } else { glass::floating };
+    surface(&p, r, f32::from(RADIUS), c);
     let mut picked = None;
     for (i, row) in rows.iter().enumerate() {
         let cell = Rect::from_min_size(r.min + Vec2::new(0.0, height * i as f32), Vec2::new(width, height));
@@ -79,7 +85,7 @@ fn sized_column(ui: &mut Ui, rows: &[Row], touch: bool, min_width: f32, c: &Them
             resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             if resp.is_pointer_button_down_on() {
                 p.rect_filled(cell.shrink(3.0), 9.0, white_alpha(30));
-            } else if resp.hovered() {
+            } else if resp.hovered() || resp.has_focus() {
                 p.rect_filled(cell.shrink(3.0), 9.0, white_alpha(18));
             }
         }
@@ -111,7 +117,7 @@ fn sized_column(ui: &mut Ui, rows: &[Row], touch: bool, min_width: f32, c: &Them
             }
             Action::Submenu(sub) => {
                 p.text(egui::pos2(cell.right() - PAD_X, cell.center().y), Align2::RIGHT_CENTER, ARROW, font.clone(), ink);
-                let inner = SubMenu::new().show(ui, &resp, |ui| sized_column(ui, sub, touch, SUB_MIN_WIDTH, c));
+                let inner = SubMenu::new().show(ui, &resp, |ui| any_column(ui, sub, touch, true, c));
                 picked = picked.or(inner.and_then(|inner| inner.inner));
             }
             Action::Dimmed => {}
