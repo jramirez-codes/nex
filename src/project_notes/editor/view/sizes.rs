@@ -1,11 +1,12 @@
 //! Every size, weight and opacity the lines are drawn with, those of Obsidian's live preview. In
-//! points at zoom 1, unless it says otherwise.
+//! points at zoom 1, multiplied by the zoom where they are used, unless it says "at any zoom".
 
 /// The column's widest, in points.
 pub(super) const MAX_COL: f32 = 700.0;
-/// The column's narrowest: a pane too small for it cuts it off.
+/// The column's narrowest: a pane too small for it cuts it off. The same at any zoom.
 pub(super) const MIN_COL: f32 = 40.0;
-/// Space either side of the column, and in a pane narrower than [`NARROW`].
+/// Space either side of the column, and in a pane narrower than [`NARROW`]. All three are the
+/// same at any zoom.
 pub(super) const SIDE: f32 = 32.0;
 pub(super) const SIDE_NARROW: f32 = 24.0;
 pub(super) const NARROW: f32 = 420.0;
@@ -13,8 +14,6 @@ pub(super) const NARROW: f32 = 420.0;
 pub(super) const TOP_PAD: f32 = 8.0;
 /// Space below the last line, so it can scroll clear of the pane's edge (at zoom 1).
 pub(super) const BOTTOM_PAD: f32 = 48.0;
-
-// Every size below is in points at zoom 1; `layout` multiplies each by the zoom.
 
 /// The body's font size.
 pub(super) const BODY_FONT: f32 = 16.0;
@@ -57,7 +56,7 @@ pub(super) const BOX: f32 = 16.0;
 pub(super) const BOX_RADIUS: f32 = 4.0;
 /// An unchecked box's outline.
 pub(super) const BOX_STROKE: f32 = 1.0;
-/// How far around a checkbox a click still takes it.
+/// How far around a checkbox a click still takes it, at any zoom.
 pub(super) const BOX_SLOP: f32 = 3.0;
 /// Space left of a task's box, past its level's edge, and between the box and the text.
 pub(super) const TASK_PAD: f32 = 13.6;
@@ -78,11 +77,11 @@ pub(super) const DOTS_SLOP: f32 = 3.0;
 pub(super) const EDGE: f32 = 2.0;
 /// The room kept between a shown marker and the pane's edge.
 pub(super) const LEAD_MARGIN: f32 = 4.0;
-/// A struck-through line's (a checked task, `~~x~~`) stroke.
+/// A struck-through line's (a checked task, `~~x~~`) stroke, at any zoom.
 pub(super) const STRIKE: f32 = 1.0;
 /// Inline code and code blocks' font, as a multiple of the surrounding font.
 pub(super) const CODE_SCALE: f32 = 0.875;
-/// The least width a line's text is wrapped at, however deep its indent.
+/// The least width a line's text is wrapped at, however deep its indent, at any zoom.
 pub(super) const MIN_WRAP: f32 = 20.0;
 /// Inline code's corner radius.
 pub(super) const INLINE_CODE_RADIUS: f32 = 4.0;
@@ -118,9 +117,9 @@ pub(super) const RULE_WIDTH: f32 = 1.0;
 pub(super) const RULE_ALPHA: f32 = 0.5;
 /// The check mark's stroke.
 pub(super) const CHECK_STROKE: f32 = 1.6;
-/// Half the width of the caret's bar.
+/// Half the width of the caret's bar, at any zoom.
 pub(super) const CARET_HALF: f32 = 0.75;
-/// How far a selection that goes on to the next line reaches past the text.
+/// How far a selection that goes on to the next line reaches past the text, at any zoom.
 pub(super) const LINE_END_STUB: f32 = 5.0;
 
 /// The weight a heading of level `n` (1 to 6) is drawn in.

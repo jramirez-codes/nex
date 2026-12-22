@@ -30,7 +30,7 @@ pub enum Drag {
 pub struct FoldClick {
     at: Pos2,
     line: usize,
-    /// Where the line was on screen, the pane, the zoom, and the edit count and [`Folds::rev`]
+    /// Where the line was on screen, the pane, the zoom, and the edit count and `Folds::rev`
     /// after it: any change ends it.
     top: f32,
     pane: Rect,
