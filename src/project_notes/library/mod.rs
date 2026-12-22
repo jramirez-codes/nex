@@ -49,7 +49,7 @@ pub struct Library {
     /// started before it may not have seen that save, and is dropped for that folder.
     put_at: HashMap<Folder, Instant>,
     /// The hosts whose nex-host is too old for notes, and when that was found out: their
-    /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`] has passed.
+    /// folders have no notes, and aren't listed again until [`OLD_HOST_RECHECK`](listing::OLD_HOST_RECHECK) has passed.
     old_hosts: HashMap<Host, Instant>,
     /// The deletes under way, each with the folder and file it deletes.
     deleting: Jobs<(String, io::Result<()>), Deleting>,
