@@ -125,6 +125,17 @@ const ICON_GAP: f32 = 6.0;
 const FONT: f32 = 14.0;
 /// How far the menu rises while it fades in.
 const RISE: f32 = 4.0;
+/// How long it takes to glide to a new place (seconds).
+const GLIDE: f64 = 0.15;
+/// How faded in it must be for a click elsewhere to dismiss it.
+const DISMISSIBLE: f32 = 0.5;
+/// How far the hairline between two buttons stops short of the top and bottom.
+const DIVIDER_INSET: f32 = 12.0;
+/// How opaque the white is over a hovered and a pressed button, and in the outline and hairlines.
+const HOVER_ALPHA: u8 = 18;
+const PRESSED_ALPHA: u8 = 30;
+const OUTLINE_ALPHA: u8 = 24;
+const DIVIDER_ALPHA: u8 = 40;
 
 /// Where a menu of `size` goes for a selection shown at `target`: centred on it sideways,
 /// `GAP` above it, or `GAP` below when there's no room above, inside `bounds` (`GAP` from its
@@ -208,90 +219,105 @@ pub struct MenuSpec<'a> {
     pub style: MenuStyle,
 }
 
-/// Show the menu `id` as `spec` says. Draws on the foreground layer, over everything.
-pub fn edit_menu_styled(ctx: &egui::Context, id: Id, spec: &MenuSpec<'_>) -> MenuShown {
-    let MenuSpec { target, bounds, avoid, items, visible, style } = *spec;
-    let m = style.metrics();
-    let mut st: State = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
+impl State {
+    fn new(ctx: &egui::Context) -> Self {
         let mut alpha = Glide::new(FADE);
         alpha.snap(ctx, 0.0);
-        State { alpha, x: Glide::new(0.15), y: Glide::new(0.15), rect: None, items: Vec::new(), widths: Vec::new(), icons_only: false }
-    });
-    let hidden = MenuShown { outcome: MenuOutcome::Open, rect: None, alpha: 0.0 };
+        State { alpha, x: Glide::new(GLIDE), y: Glide::new(GLIDE), rect: None, items: Vec::new(), widths: Vec::new(), icons_only: false }
+    }
+
+    /// Lay out `spec`'s items and glide to where they go; straight there when it was `hidden`.
+    fn glide_to(&mut self, ctx: &egui::Context, spec: &MenuSpec<'_>, m: &Metrics, hidden: bool) {
+        self.items = spec.items.to_vec();
+        (self.widths, self.icons_only) = layout(ctx, &self.items, spec.bounds, m);
+        let size = Vec2::new(self.widths.iter().sum::<f32>().max(m.height), m.height);
+        let to = place(size, spec.target, spec.bounds, spec.avoid);
+        if self.rect.is_none() || hidden {
+            self.x.snap(ctx, to.left());
+            self.y.snap(ctx, to.top());
+        }
+        let min = Pos2::new(self.x.value(ctx, to.left()), self.y.value(ctx, to.top()));
+        self.rect = Some(Rect::from_min_size(min, size));
+    }
+}
+
+/// Show the menu `id` as `spec` says. Draws on the foreground layer, over everything.
+pub fn edit_menu_styled(ctx: &egui::Context, id: Id, spec: &MenuSpec<'_>) -> MenuShown {
+    let visible = spec.visible;
+    let m = spec.style.metrics();
+    let mut st: State = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| State::new(ctx));
 
     let was = st.alpha.value(ctx, st.alpha.to);
     if visible {
-        st.items = items.to_vec();
-        let (widths, icons_only) = layout(ctx, &st.items, bounds, &m);
-        st.icons_only = icons_only;
-        st.widths = widths.clone();
-        let size = Vec2::new(widths.iter().sum::<f32>().max(m.height), m.height);
-        let to = place(size, target, bounds, avoid);
-        if st.rect.is_none() || (was <= 0.0 && st.alpha.to <= 0.0) {
-            st.x.snap(ctx, to.left());
-            st.y.snap(ctx, to.top());
-        }
-        let min = Pos2::new(st.x.value(ctx, to.left()), st.y.value(ctx, to.top()));
-        st.rect = Some(Rect::from_min_size(min, size));
+        let hidden = was <= 0.0 && st.alpha.to <= 0.0;
+        st.glide_to(ctx, spec, &m, hidden);
     }
     let alpha = st.alpha.value(ctx, if visible { 1.0 } else { 0.0 });
     let Some(placed) = st.rect.filter(|_| alpha > 0.0 && !st.items.is_empty()) else {
         ctx.data_mut(|d| d.insert_temp(id, st));
-        return MenuShown { alpha, ..hidden };
+        return MenuShown { outcome: MenuOutcome::Open, rect: None, alpha };
     };
 
-    let widths = st.widths.clone();
-    let size = placed.size();
     let drawn = placed.translate(Vec2::new(0.0, RISE * (1.0 - alpha)));
-    let radius = (m.height / 2.0) as u8;
-    let font = bold(m.font);
-    let icons_only = st.icons_only;
-    let list = st.items.clone();
-    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(drawn.min).interactable(visible).show(ctx, |ui| {
-        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-        let mut p = ui.painter().clone();
-        p.multiply_opacity(alpha);
-        glass_pill(&p, r, radius);
-        let mut tapped = None;
-        let mut x = r.left();
-        for (i, (item, w)) in list.iter().zip(&widths).enumerate() {
-            let cell = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(*w, r.height()));
-            let resp = ui.interact(cell, id.with(i), Sense::click());
-            if resp.is_pointer_button_down_on() {
-                p.rect_filled(cell, radius, white_alpha(30));
-            } else if resp.hovered() {
-                p.rect_filled(cell, radius, white_alpha(18));
-            }
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, item.label()));
-            if i > 0 {
-                p.vline(cell.left(), cell.y_range().shrink(12.0), Stroke::new(1.0_f32, white_alpha(40)));
-            }
-            let white = Color32::WHITE;
-            if icons_only {
-                paint_icon(&p, *item, Rect::from_center_size(cell.center(), Vec2::splat(m.icon)), white);
-            } else {
-                let icon = Rect::from_min_size(Pos2::new(cell.left() + m.pad_x, cell.center().y - m.icon / 2.0), Vec2::splat(m.icon));
-                paint_icon(&p, *item, icon, white);
-                p.text(Pos2::new(icon.right() + m.gap, cell.center().y), Align2::LEFT_CENTER, item.label(), font.clone(), white);
-            }
-            if resp.clicked() {
-                tapped = Some(*item);
-            }
-            x += w;
-        }
-        p.rect_stroke(r, radius, Stroke::new(1.0_f32, white_alpha(24)), StrokeKind::Inside);
-        tapped
-    });
+    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(drawn.min).interactable(visible);
+    let tapped = area.show(ctx, |ui| draw_buttons(ui, id, &st, &m, placed.size(), alpha)).inner;
     ctx.data_mut(|d| d.insert_temp(id, st));
 
-    let outcome = if let Some(item) = area.inner.filter(|_| visible) {
-        MenuOutcome::Tapped(item)
-    } else if visible && alpha > 0.5 && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| !drawn.contains(pos))) {
-        MenuOutcome::Dismissed
-    } else {
-        MenuOutcome::Open
-    };
+    let outcome = if visible { outcome(ctx, tapped, drawn, alpha) } else { MenuOutcome::Open };
     MenuShown { outcome, rect: visible.then_some(drawn), alpha }
+}
+
+/// Draw the capsule and its buttons, `alpha` faded in; the button tapped this frame.
+fn draw_buttons(ui: &mut egui::Ui, id: Id, st: &State, m: &Metrics, size: Vec2, alpha: f32) -> Option<MenuItem> {
+    let radius = (m.height / 2.0) as u8;
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(alpha);
+    glass_pill(&p, r, radius);
+    let mut tapped = None;
+    let mut x = r.left();
+    for (i, (&item, &w)) in st.items.iter().zip(&st.widths).enumerate() {
+        let cell = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(w, r.height()));
+        let resp = ui.interact(cell, id.with(i), Sense::click());
+        if resp.is_pointer_button_down_on() {
+            p.rect_filled(cell, radius, white_alpha(PRESSED_ALPHA));
+        } else if resp.hovered() {
+            p.rect_filled(cell, radius, white_alpha(HOVER_ALPHA));
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, item.label()));
+        if i > 0 {
+            p.vline(cell.left(), cell.y_range().shrink(DIVIDER_INSET), Stroke::new(1.0_f32, white_alpha(DIVIDER_ALPHA)));
+        }
+        paint_face(&p, item, cell, m, st.icons_only);
+        if resp.clicked() {
+            tapped = Some(item);
+        }
+        x += w;
+    }
+    p.rect_stroke(r, radius, Stroke::new(1.0_f32, white_alpha(OUTLINE_ALPHA)), StrokeKind::Inside);
+    tapped
+}
+
+/// A button's icon and label in `cell`, or its icon alone in the middle.
+fn paint_face(p: &Painter, item: MenuItem, cell: Rect, m: &Metrics, icon_only: bool) {
+    let white = Color32::WHITE;
+    if icon_only {
+        paint_icon(p, item, Rect::from_center_size(cell.center(), Vec2::splat(m.icon)), white);
+    } else {
+        let icon = Rect::from_min_size(Pos2::new(cell.left() + m.pad_x, cell.center().y - m.icon / 2.0), Vec2::splat(m.icon));
+        paint_icon(p, item, icon, white);
+        p.text(Pos2::new(icon.right() + m.gap, cell.center().y), Align2::LEFT_CENTER, item.label(), bold(m.font), white);
+    }
+}
+
+/// What became of a visible menu at `drawn`: a button tapped, a click elsewhere, or neither.
+fn outcome(ctx: &egui::Context, tapped: Option<MenuItem>, drawn: Rect, alpha: f32) -> MenuOutcome {
+    let clicked_elsewhere = || ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| !drawn.contains(pos)));
+    match tapped {
+        Some(item) => MenuOutcome::Tapped(item),
+        None if alpha > DISMISSIBLE && clicked_elsewhere() => MenuOutcome::Dismissed,
+        None => MenuOutcome::Open,
+    }
 }
 
 fn paint_icon(p: &Painter, item: MenuItem, r: Rect, c: Color32) {
@@ -301,6 +327,7 @@ fn paint_icon(p: &Painter, item: MenuItem, r: Rect, c: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::overlays::test_support::{plain_ctx, press};
 
     const BOUNDS: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(400.0, 800.0) };
     const ITEMS: [MenuItem; 2] = [MenuItem::Copy, MenuItem::Paste];
@@ -350,24 +377,6 @@ mod tests {
         let tall = Rect::from_min_size(Pos2::new(300.0, 0.0), Vec2::new(100.0, 800.0));
         let r = place(SIZE, target, BOUNDS, Some(tall));
         assert!(!r.intersects(tall) && inside(r, BOUNDS), "{r:?}");
-    }
-
-    /// A plain context (no glass), with the bold UI family bound to the default fonts.
-    fn plain_ctx() -> egui::Context {
-        let mut defs = egui::FontDefinitions::default();
-        let prop = defs.families[&egui::FontFamily::Proportional].clone();
-        defs.families.insert(egui::FontFamily::Name(crate::ui::surfaces::paint::UI_BOLD.into()), prop);
-        let font = include_bytes!("../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
-        defs.font_data.insert("nerd".into(), std::sync::Arc::new(egui::FontData::from_static(font)));
-        defs.families.insert(egui::FontFamily::Name(crate::render::FONT_ICONS.into()), vec!["nerd".into()]);
-        let ctx = egui::Context::default();
-        ctx.set_fonts(defs);
-        let _ = ctx.run(Default::default(), |_| {});
-        ctx
-    }
-
-    fn press(pos: Pos2, pressed: bool) -> egui::Event {
-        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
     }
 
     /// One frame at `time` with `events`, showing `items` over a selection mid-pane.

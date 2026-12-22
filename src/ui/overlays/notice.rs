@@ -289,6 +289,7 @@ mod tests {
     use egui::{LayerId, Painter, Pos2, Rect, Vec2};
 
     use super::{BADGE, FADE, Look, Notice, Notices, Style, Tone, close_rect, layout, material, paint, surface};
+    use crate::ui::overlays::test_support::nex_fonts_ctx;
     use crate::ui::theme::{Theme, white_alpha};
 
     fn note(key: &str, title: &str) -> Notice {
@@ -422,13 +423,6 @@ mod tests {
         Style { radius: 14.0, pad: Vec2::new(14.0, 10.0), title: 13.0, detail: 12.0 }
     }
 
-    fn ctx() -> egui::Context {
-        let ctx = egui::Context::default();
-        crate::render::fonts::install(&ctx, &crate::config::Config::default());
-        let _ = ctx.run(Default::default(), |_| {});
-        ctx
-    }
-
     fn theme() -> Theme {
         Theme::from_config(&crate::config::Config::default())
     }
@@ -459,7 +453,7 @@ mod tests {
 
     #[test]
     fn the_glass_surface_is_the_toasts_material() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let style = style();
         let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 60.0));
         let glass = shapes(&ctx, |p| surface(p, r, &style, true));
@@ -476,7 +470,7 @@ mod tests {
 
     #[test]
     fn the_close_sits_inside_the_card_at_every_width() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let theme = theme();
         let style = style();
         let long = Notice {
@@ -504,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_swiped_notice_moves_and_fades() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let theme = theme();
         let style = style();
         let n = note("a", "Not connected");

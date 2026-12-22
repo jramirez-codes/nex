@@ -80,6 +80,7 @@ pub fn callout(ctx: &egui::Context, id: Id, anchor: Pos2, screen: Rect, words: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::overlays::test_support::press;
 
     const SCREEN: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(400.0, 800.0) };
 
@@ -89,10 +90,6 @@ mod tests {
         let mut out = None;
         let _ = ctx.run(input, |ctx| out = Some(callout(ctx, Id::new("test"), anchor, SCREEN, &["Copy", "Paste"])));
         out.expect("ran")
-    }
-
-    fn press(pos: Pos2, pressed: bool) -> egui::Event {
-        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
     }
 
     #[test]

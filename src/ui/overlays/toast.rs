@@ -130,14 +130,7 @@ mod tests {
     use egui::{Color32, Pos2, Rect, Vec2};
 
     use super::{FADE_TIME, MARGIN, SIDE_MARGIN, TOAST_TIME, Toast, describe, layout};
-
-    /// A context with nex's fonts, after one pass so they are loaded.
-    fn ctx() -> egui::Context {
-        let ctx = egui::Context::default();
-        crate::render::fonts::install(&ctx, &crate::config::Config::default());
-        let _ = ctx.run(Default::default(), |_| {});
-        ctx
-    }
+    use crate::ui::overlays::test_support::nex_fonts_ctx;
 
     /// A terminal `cols` cells wide at a phone's cell width (about 8 points).
     fn phone(cols: f32) -> Rect {
@@ -152,7 +145,7 @@ mod tests {
 
     #[test]
     fn short_toast_is_one_line_centered_above_the_bottom() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
         let (galley, rect) = layout(&ctx, "Copied 42 characters", area, Color32::WHITE);
         let (unwrapped, _) = layout(&ctx, "Copied 42 characters", Rect::from_min_size(Pos2::ZERO, Vec2::splat(1e5)), Color32::WHITE);
@@ -164,7 +157,7 @@ mod tests {
 
     #[test]
     fn long_toast_wraps_to_fit_narrow_screens() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         for cols in [30.0, 35.0, 40.0, 45.0] {
             let area = phone(cols);
             let (galley, rect) = layout(&ctx, LONG, area, Color32::WHITE);
@@ -176,7 +169,7 @@ mod tests {
 
     #[test]
     fn unbroken_text_wraps_too() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let area = phone(30.0);
         let (galley, rect) = layout(&ctx, &"x".repeat(120), area, Color32::WHITE);
         assert!(galley.rows.len() > 1);
@@ -185,7 +178,7 @@ mod tests {
 
     #[test]
     fn height_is_capped_and_overflow_ends_in_an_ellipsis() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let area = phone(30.0);
         let (galley, rect) = layout(&ctx, &LONG.repeat(10), area, Color32::WHITE);
         assert_eq!(galley.rows.len(), super::MAX_LINES);
@@ -213,7 +206,7 @@ mod tests {
 
     #[test]
     fn a_shown_toast_sleeps_until_it_fades_out() {
-        let ctx = ctx();
+        let ctx = nex_fonts_ctx();
         let toast = Toast { text: "Copied 5 characters".into(), shown_at: 100.0, time: TOAST_TIME };
         let near = |d: std::time::Duration, secs: f64| (d.as_secs_f64() - secs).abs() < 0.03; // egui shaves off about a frame
         // Fading in and out: a frame right away.

@@ -51,7 +51,7 @@ import java.io.InputStream;
 public final class NexInput extends View {
     private static NexInput view;
 
-    /** The largest image read; the same as `MAX_IMAGE_BYTES` in `src/platform/pasted_image.rs`. */
+    /** The largest image read; the same as `MAX_IMAGE_BYTES` in `src/platform/files/pasted_image.rs`. */
     static final int MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 
     /** Take back `delete` characters, then type `text` (typing, glide, a suggestion);

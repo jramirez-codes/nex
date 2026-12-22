@@ -1,5 +1,5 @@
 //! The right-click menu's rows on glass, drawn like the dropdown on note rows
-//! (`ui/dropdown.rs`), and the "Open With" submenu that opens beside its row.
+//! (`ui/overlays/dropdown.rs`), and the "Open With" submenu that opens beside its row.
 
 use egui::containers::menu::{SubMenu, menu_style};
 use egui::{Align2, Color32, CursorIcon, Margin, Rect, Sense, Stroke, StrokeKind, Style, Ui, Vec2, WidgetInfo, WidgetType};

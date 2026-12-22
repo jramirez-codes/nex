@@ -82,6 +82,7 @@ fn rows(ui: &mut egui::Ui, id: Id, items: &[DropdownItem<'_>]) -> Option<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::overlays::test_support::{plain_ctx, press};
     use eframe::egui::{Pos2, pos2};
 
     const SCREEN: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(400.0, 800.0) };
@@ -95,21 +96,6 @@ mod tests {
 
     const ITEMS: [DropdownItem<'static>; 2] =
         [DropdownItem { label: "Rename", icon: mark, danger: false }, DropdownItem { label: "Delete", icon: mark, danger: true }];
-
-    /// A plain context (no glass), with the bold UI family bound to the default fonts.
-    fn plain_ctx() -> egui::Context {
-        let mut defs = egui::FontDefinitions::default();
-        let prop = defs.families[&egui::FontFamily::Proportional].clone();
-        defs.families.insert(egui::FontFamily::Name(crate::ui::surfaces::paint::UI_BOLD.into()), prop);
-        let ctx = egui::Context::default();
-        ctx.set_fonts(defs);
-        let _ = ctx.run(Default::default(), |_| {});
-        ctx
-    }
-
-    fn press(pos: Pos2, pressed: bool) -> egui::Event {
-        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
-    }
 
     /// One frame at `time` with `events`: what was picked, and the frame's output.
     fn frame(ctx: &egui::Context, time: &mut f64, events: Vec<egui::Event>) -> (Option<usize>, egui::FullOutput) {
