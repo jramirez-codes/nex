@@ -16,6 +16,17 @@ pub struct Span {
     pub strike: bool,
     /// Where `text` is in the source, in chars.
     pub src: Range<usize>,
+    /// `->`, shown as one `→`: `text` is shorter than `src`.
+    pub arrow: bool,
+}
+
+const ARROW: [char; 2] = ['-', '>'];
+
+impl Span {
+    /// The chars it shows.
+    pub fn shown_len(&self) -> usize {
+        if self.arrow { 1 } else { self.src.len() }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -41,13 +52,41 @@ fn push(out: &mut Vec<Span>, chars: &[char], src: Range<usize>, s: Style) {
     }
     if let Some(last) = out.last_mut() {
         let same = (last.bold, last.italic, last.code, last.link, last.strike) == (s.bold, s.italic, s.code, s.link, s.strike);
-        if same && last.src.end == src.start {
+        if same && !last.arrow && last.src.end == src.start {
             last.text.extend(&chars[src.clone()]);
             last.src.end = src.end;
             return;
         }
     }
-    out.push(Span { text: chars[src.clone()].iter().collect(), bold: s.bold, italic: s.italic, code: s.code, link: s.link, strike: s.strike, src });
+    out.push(Span {
+        text: chars[src.clone()].iter().collect(),
+        bold: s.bold,
+        italic: s.italic,
+        code: s.code,
+        link: s.link,
+        strike: s.strike,
+        src,
+        arrow: false,
+    });
+}
+
+/// Pushes `src`, with each arrow in it as its own span. A `->` after `-` or `<` (`-->`, `<->`)
+/// stays as typed.
+fn push_text(out: &mut Vec<Span>, chars: &[char], src: Range<usize>, s: Style) {
+    let mut run = src.start;
+    let mut from = src.start;
+    while let Some(j) = find(chars, from, src.end, &ARROW) {
+        from = j + 2;
+        if j > 0 && matches!(chars[j - 1], '-' | '<') {
+            continue;
+        }
+        push(out, chars, run..j, s);
+        out.push(Span {
+            text: "→".into(), bold: s.bold, italic: s.italic, code: s.code, link: s.link, strike: s.strike, src: j..j + 2, arrow: true
+        });
+        run = j + 2;
+    }
+    push(out, chars, run..src.end, s);
 }
 
 fn alnum(chars: &[char], i: usize) -> bool {
@@ -79,16 +118,18 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
             i += 1;
             continue;
         };
-        push(out, chars, run..i, style);
-        if inner.code || plain {
+        push_text(out, chars, run..i, style);
+        if inner.code {
             push(out, chars, content, inner);
+        } else if plain {
+            push_text(out, chars, content, inner);
         } else {
             parse(chars, content.start, content.end, inner, out);
         }
         i = end;
         run = end;
     }
-    push(out, chars, run..hi, style);
+    push_text(out, chars, run..hi, style);
 }
 
 /// `[text](url)` at `i`: the text's range and where the link ends.
@@ -153,7 +194,7 @@ fn emphasis(chars: &[char], i: usize, hi: usize, style: Style) -> Option<(Range<
 /// The shown text's length in chars.
 #[cfg(test)]
 pub fn shown_len(spans: &[Span]) -> usize {
-    spans.iter().map(|s| s.src.len()).sum()
+    spans.iter().map(|s| s.shown_len()).sum()
 }
 
 /// The source column of the shown char at `shown` (a char index in the rendered text; the
@@ -161,16 +202,16 @@ pub fn shown_len(spans: &[Span]) -> usize {
 pub fn source_col(spans: &[Span], shown: usize) -> usize {
     let mut at = 0;
     for s in spans {
-        if shown < at + s.src.len() {
+        if shown < at + s.shown_len() {
             return s.src.start + (shown - at);
         }
-        at += s.src.len();
+        at += s.shown_len();
     }
     spans.last().map_or(0, |s| s.src.end)
 }
 
 /// The shown char index of source column `col`: a column inside hidden syntax goes to the
-/// next shown char.
+/// next shown char, as does one between an arrow's `-` and `>`.
 pub fn shown_col(spans: &[Span], col: usize) -> usize {
     let mut at = 0;
     for s in spans {
@@ -178,9 +219,9 @@ pub fn shown_col(spans: &[Span], col: usize) -> usize {
             return at;
         }
         if col < s.src.end {
-            return at + (col - s.src.start);
+            return at + (col - s.src.start).min(s.shown_len());
         }
-        at += s.src.len();
+        at += s.shown_len();
     }
     at
 }
@@ -239,5 +280,38 @@ mod tests {
         assert!(spans("").is_empty());
         assert_eq!(source_col(&[], 3), 0);
         assert_eq!(shown_len(&spans("a **b**")), 3);
+    }
+
+    #[test]
+    fn arrows() {
+        let s = spans("a -> b");
+        assert_eq!(s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["a ", "→", " b"]);
+        assert!(s[1].arrow);
+        assert_eq!(s[1].src, 2..4);
+        assert_eq!(shown_len(&s), 5);
+        assert_eq!((0..=5).map(|n| source_col(&s, n)).collect::<Vec<_>>(), [0, 1, 2, 4, 5, 6]);
+        assert_eq!((0..=6).map(|n| shown_col(&s, n)).collect::<Vec<_>>(), [0, 1, 2, 3, 3, 4, 5]);
+    }
+
+    #[test]
+    fn arrows_next_to_each_other_and_in_styles() {
+        let s = spans("->->");
+        assert_eq!(s.iter().map(|s| (s.arrow, s.src.clone())).collect::<Vec<_>>(), [(true, 0..2), (true, 2..4)]);
+        assert!(spans("**a->b**").iter().any(|s| s.arrow && s.bold));
+        assert!(spans("~~->~~").iter().any(|s| s.arrow && s.strike));
+        let s = spans("[a->b](u->v)");
+        assert_eq!(s.iter().map(|s| (s.text.as_str(), s.link)).collect::<Vec<_>>(), [("a", true), ("→", true), ("b", true)]);
+    }
+
+    #[test]
+    fn what_is_not_an_arrow() {
+        let s = spans("`a->b`");
+        assert_eq!(flat(&s), [("a->b", false, false, true, false)]);
+        assert!(!s[0].arrow);
+        for t in ["-->", "<->", "- >", "=>", "-", ">"] {
+            let s = spans(t);
+            assert_eq!(flat(&s), [(t, false, false, false, false)], "{t:?}");
+            assert!(!s[0].arrow, "{t:?}");
+        }
     }
 }

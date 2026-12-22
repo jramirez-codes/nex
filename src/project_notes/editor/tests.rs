@@ -835,3 +835,49 @@ fn inline_code_sits_on_the_bodys_baseline() {
         }
     }
 }
+
+#[test]
+fn an_arrow_shows_as_typed_on_the_caret_line_only() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "go -> on\nplain", 1);
+    assert!(shown.iter().any(|t| t.contains('→')), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("->")), "{shown:?}");
+    e.set_caret(0, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t.contains("->")), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains('→')), "{shown:?}");
+    assert_eq!(e.text(), "go -> on\nplain");
+}
+
+#[test]
+fn a_click_and_a_selection_map_across_an_arrow() {
+    let mut rig = Rig::new();
+    let (e, _) = laid_out(&mut rig, "go -> on\nplain", 1);
+    let lay = layout_of(&e);
+    assert!(!lay.lines[0].raw, "the line is rendered");
+    for col in [0, 3, 5, 6, 8] {
+        let at = Vec2::new(lay.caret_rect(0, col).min.x + 0.5, lay.lines[0].top + 2.0);
+        assert_eq!(lay.col_at(0, at), col);
+    }
+    let (from, to) = (lay.caret_rect(0, 3).min.x, lay.caret_rect(0, 5).min.x);
+    assert!(to > from, "{to} vs {from}");
+    let rects = lay.selection_rects(Pos::new(0, 3), Pos::new(0, 5));
+    assert_eq!(rects.len(), 1);
+    assert!((rects[0].width() - (to - from)).abs() < 0.5, "{} vs {}", rects[0].width(), to - from);
+}
+
+#[test]
+fn code_keeps_its_arrows() {
+    let mut rig = Rig::new();
+    let (_, shown) = laid_out(&mut rig, "`a->b`\n\n```\nx->y\n```\n\nplain", 6);
+    assert!(!shown.iter().any(|t| t.contains('→')), "{shown:?}");
+}
+
+#[test]
+fn the_fonts_have_the_arrow() {
+    let mut rig = Rig::new();
+    rig.frame(&mut Editor::new(""), vec![]);
+    for font in [egui::FontId::proportional(16.0), crate::ui::paint::bold(16.0)] {
+        assert!(rig.ctx.fonts_mut(|f| f.has_glyph(&font, '→')), "{font:?}");
+    }
+}
