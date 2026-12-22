@@ -883,7 +883,8 @@ On macOS, use Cmd where this table says Ctrl.
   folder, Rename, Copy path, Properties and Delete, plus Download for a file on an ssh host. Right-click empty space for Paste here,
   Create Folder, Create Empty File, Open Terminal Here, the view options and the folder's
   Properties.
-- Copies, moves and deletes run in the background: a progress bar along the action bar shows
+- Copies, moves and deletes run in the background: a progress bar in the action bar (a glass pill
+  floating over the listing) shows
   how much is done, with the time left and a Cancel button. A cancelled copy leaves no
   half-copied file behind.
 - Drag files onto a folder to move them (hold Ctrl, or Option on macOS, to copy), or onto a

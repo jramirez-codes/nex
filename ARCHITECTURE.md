@@ -80,8 +80,11 @@ src/
 │   │                     backend.rs: FsBackend (on a remote::Machine), which picks between
 │   │                     them; error.rs: FsError, why one failed
 │   ├── input/            clicks, touch gestures, drags, keys; renaming, location bar, zoom
-│   ├── view/             mod.rs (the listing), path_bar.rs (Back / Forward / Up, breadcrumbs),
-│   │                     items.rs (rows and tiles), action_bar.rs (status, progress, delete
+│   ├── view/             mod.rs (scrolling, drops), listing.rs (what's in the listing),
+│   │                     items.rs (rows and tiles), glass.rs (the pane's glass), glide.rs (the
+│   │                     selection's glass gliding), path_bar.rs (Back / Forward / Up,
+│   │                     breadcrumbs), menu.rs (what the right-click menu offers),
+│   │                     glass_menu.rs (drawing it), action_bar.rs (status, progress, delete
 │   │                     dialog), properties.rs (the Properties dialog)
 │   └── tests/            the folder fixture, unit tests and egui-driven UI tests
 ├── git_diff/         the Changes pane (Ctrl+G): read-only git diff viewer
