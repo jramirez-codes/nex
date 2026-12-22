@@ -32,7 +32,7 @@ struct Copied {
 
 /// What the Copy buttons remember between frames.
 #[derive(Default)]
-pub(super) struct CopyState {
+pub(in crate::project_notes::editor) struct CopyState {
     /// The pane is used by finger.
     touch: bool,
     /// The block the pointer is over.
@@ -49,7 +49,7 @@ pub(super) struct CopyState {
 
 impl CopyState {
     /// This frame's pointer events are a button's.
-    pub(super) fn swallows(&self) -> bool {
+    pub(in crate::project_notes::editor) fn swallows(&self) -> bool {
         self.swallow
     }
 }
@@ -73,14 +73,14 @@ impl Editor {
 
     /// Whether block `block`'s button is shown: while the pointer is over the block, always
     /// on a touch screen, and while it says "Copied".
-    pub(super) fn copy_shown(&self, block: usize, now: f64) -> bool {
+    pub(in crate::project_notes::editor) fn copy_shown(&self, block: usize, now: f64) -> bool {
         let Some(code) = self.layout().and_then(|l| l.block_code.get(block)) else { return false };
         !code.is_empty() && (self.copy.touch || self.copy.hover == Some(block) || self.copied_now(block, code, now))
     }
 
     /// The pointer and the buttons for this frame (`resp` is the editor's), before the mouse: which block is hovered,
     /// whether a press landed on a button, and the copy when it is released on it.
-    pub(super) fn copy_buttons(&mut self, ui: &Ui, rect: Rect, touch: bool, resp: &Response) {
+    pub(in crate::project_notes::editor) fn copy_buttons(&mut self, ui: &Ui, rect: Rect, touch: bool, resp: &Response) {
         let Some(lay) = self.layout() else { return };
         let origin = Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let (pointer, hovering, pressed, released, now) = ui.input(|i| {
@@ -137,7 +137,7 @@ impl Editor {
     }
 
     /// Paint the buttons that are shown, over the text; `origin` is the column's top-left.
-    pub(super) fn paint_copy_buttons(&self, p: &Painter, origin: Pos2, t: &Theme) {
+    pub(in crate::project_notes::editor) fn paint_copy_buttons(&self, p: &Painter, origin: Pos2, t: &Theme) {
         let Some(lay) = self.layout() else { return };
         let now = p.ctx().input(|i| i.time);
         for (i, code) in lay.block_code.iter().enumerate() {

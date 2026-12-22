@@ -12,10 +12,11 @@
 use egui::text::CCursor;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchPhase, Vec2};
 
-use super::model::{self, LineKind, Pos};
-use super::tests::Rig;
-use super::view::Hit;
-use super::{Editor, fold};
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model::fold;
+use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::project_notes::editor::tests::Rig;
+use crate::project_notes::editor::view::Hit;
 
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };

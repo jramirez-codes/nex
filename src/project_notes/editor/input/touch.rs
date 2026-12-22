@@ -23,10 +23,10 @@ const MAX_DT: f32 = 0.1;
 /// mouse before it selects (points). Taking a word, or placing the caret, shows the line's
 /// syntax and shifts its text under a pointer that hasn't moved.
 const HOLD_SLOP: f32 = 8.0;
-pub(super) const DRAG_SLOP: f32 = 3.0;
+pub(in crate::project_notes::editor) const DRAG_SLOP: f32 = 3.0;
 /// Presses this close in time (seconds) and place (points) are one run of clicks.
 const CLICK_GAP: f64 = 0.6;
-pub(super) const CLICK_REACH: f32 = 6.0;
+pub(in crate::project_notes::editor) const CLICK_REACH: f32 = 6.0;
 
 /// The first press of a run of clicks: when the last of the run was, where, the edit count
 /// then, and the text the first one was on.
@@ -111,7 +111,7 @@ impl Editor {
     }
 
     /// Remember where the selection is on screen: the frame's painted `origin` of the column.
-    pub(super) fn note_selection_rect(&mut self, rect: Rect, origin: Pos2, shown: bool) {
+    pub(in crate::project_notes::editor) fn note_selection_rect(&mut self, rect: Rect, origin: Pos2, shown: bool) {
         let rects = match (self.selection(), self.layout()) {
             (Some((a, b)), Some(lay)) if shown => lay.selection_rects(a, b),
             _ => Vec::new(),
@@ -134,21 +134,21 @@ impl Editor {
     }
 
     /// While a finger that selected is down (its lift included), the touch is the selection's.
-    pub(super) fn claim_gesture(&self, ctx: &egui::Context) {
+    pub(in crate::project_notes::editor) fn claim_gesture(&self, ctx: &egui::Context) {
         if self.drag == Drag::Held {
             ctx.data_mut(|d| d.insert_temp(claim_id(), true));
         }
     }
 
     /// The pointer went down (or a finger was held) at `pointer`: what moves are measured from.
-    pub(super) fn pressed_at(&mut self, pointer: Option<Pos2>) {
+    pub(in crate::project_notes::editor) fn pressed_at(&mut self, pointer: Option<Pos2>) {
         self.touch.origin = pointer;
         self.touch.moved = false;
     }
 
     /// A press on `hit` at `time`: the first of a run of clicks keeps its text position, since
     /// placing the caret shows the line's syntax and the later ones land on shifted text.
-    pub(super) fn click_from(&mut self, time: f64, pointer: Option<Pos2>, hit: Option<Hit>) {
+    pub(in crate::project_notes::editor) fn click_from(&mut self, time: f64, pointer: Option<Pos2>, hit: Option<Hit>) {
         let edits = self.edits;
         if let Some(run) = &mut self.touch.first
             // (A ticked box is an edit of the run's own.)
@@ -167,7 +167,7 @@ impl Editor {
     }
 
     /// The text a double or triple click on `hit` is meant for: what its first press was on.
-    pub(super) fn click_pos(&self, hit: Option<Hit>) -> Option<Pos> {
+    pub(in crate::project_notes::editor) fn click_pos(&self, hit: Option<Hit>) -> Option<Pos> {
         match hit {
             Some(Hit::Text(pos)) => self.touch.first.as_ref().filter(|f| f.edits == self.edits || f.pos.is_none()).map_or(Some(pos), |f| f.pos),
             _ => None,
@@ -176,7 +176,7 @@ impl Editor {
 
     /// Whether the pointer, now at `pointer`, has been more than `slop` from where it was
     /// pressed, at any time since.
-    pub(super) fn moved_past(&mut self, pointer: Option<Pos2>, slop: f32) -> bool {
+    pub(in crate::project_notes::editor) fn moved_past(&mut self, pointer: Option<Pos2>, slop: f32) -> bool {
         if let (Some(from), Some(to)) = (self.touch.origin, pointer) {
             self.touch.moved |= from.distance(to) > slop;
         }
@@ -187,7 +187,7 @@ impl Editor {
     /// word under it. On a blank line, or past the last line, select nothing and put the caret
     /// there (the end of that line, or of the note), so that a Paste goes in where pressed;
     /// the menu still opens on lift.
-    pub(super) fn hold_start(&mut self, hit: Option<Hit>, at: Option<Vec2>, pointer: Option<Pos2>) {
+    pub(in crate::project_notes::editor) fn hold_start(&mut self, hit: Option<Hit>, at: Option<Vec2>, pointer: Option<Pos2>) {
         self.pressed_at(pointer);
         self.touch.word = None;
         self.touch.point = None;
@@ -207,7 +207,7 @@ impl Editor {
 
     /// The held finger is at `at` (column coordinates; `pointer` on screen): once it has moved,
     /// extend the selection by words from the one it took, and scroll when it is near an edge.
-    pub(super) fn hold_drag(&mut self, ui: &Ui, rect: Rect, at: Option<Vec2>, pointer: Option<Pos2>) {
+    pub(in crate::project_notes::editor) fn hold_drag(&mut self, ui: &Ui, rect: Rect, at: Option<Vec2>, pointer: Option<Pos2>) {
         if !self.moved_past(pointer, HOLD_SLOP) {
             return;
         }
@@ -235,13 +235,13 @@ impl Editor {
     }
 
     /// A mouse drag moved the caret.
-    pub(super) fn mark_dragged(&mut self) {
+    pub(in crate::project_notes::editor) fn mark_dragged(&mut self) {
         self.touch.dragged = true;
     }
 
     /// The button or finger is up: a finger that had selected asks for its menu, and so does
     /// a mouse drag that moved.
-    pub(super) fn lifted(&mut self) {
+    pub(in crate::project_notes::editor) fn lifted(&mut self) {
         match self.drag {
             Drag::Held => self.ask_menu(MenuStyle::Touch),
             Drag::Text if self.touch.dragged && self.has_selection() => self.ask_menu(MenuStyle::Mouse),
@@ -253,7 +253,7 @@ impl Editor {
 
     /// Double and triple clicks and right clicks: the menu after a word (or a line, for a
     /// triple click) was selected, or over a selection that was right-clicked.
-    pub(super) fn clicks(&mut self, resp: &egui::Response, hit: Option<Hit>, touching: bool) {
+    pub(in crate::project_notes::editor) fn clicks(&mut self, resp: &egui::Response, hit: Option<Hit>, touching: bool) {
         // The edit menu floats over the text: a click on its buttons is not the editor's.
         if !resp.hovered() {
             return;

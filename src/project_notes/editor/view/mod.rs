@@ -5,6 +5,9 @@
 //! The layout also answers where a char is, which char is at a point, and how the caret moves
 //! by visual rows.
 
+pub mod copy_button;
+pub mod highlight;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -12,11 +15,11 @@ use egui::epaint::{StrokeKind, TextShape};
 use egui::text::{CCursor, LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2};
 
-use crate::project_notes::editor::fold::{self, Folds};
-use crate::project_notes::editor::highlight::{Highlights, LineColors};
-use crate::project_notes::editor::inline::{self, Span};
+use crate::project_notes::editor::model::fold::{self, Folds};
+use crate::project_notes::editor::model::inline::{self, Span};
+use crate::project_notes::editor::model::reveal::Reveal;
 use crate::project_notes::editor::model::{self, LineKind, Pos};
-use crate::project_notes::editor::reveal::Reveal;
+use crate::project_notes::editor::view::highlight::{Highlights, LineColors};
 use crate::ui::icons;
 use crate::ui::paint::bold;
 use crate::ui::theme::Theme;

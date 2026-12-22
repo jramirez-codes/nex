@@ -20,35 +20,25 @@
 //! view) by scrolling after the new layout, and while two fingers are down the mouse and
 //! the finger scroll do nothing.
 
-mod copy_button;
-mod fold;
-mod highlight;
-mod inline;
+mod input;
 mod model;
 pub mod reading;
-mod reveal;
-mod touch;
-mod view;
-
-#[cfg(test)]
-mod fold_tests;
-#[cfg(test)]
-mod rule_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod zoom_tests;
+mod view;
 
-pub use touch::take_gesture_claim;
+pub use input::touch::take_gesture_claim;
 
 use std::ops::Range;
 
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
-use crate::project_notes::editor::fold::Folds;
-use crate::project_notes::editor::highlight::Highlights;
+use crate::project_notes::editor::input::touch;
+use crate::project_notes::editor::model::fold::{self, Folds};
+use crate::project_notes::editor::model::reveal::Reveal;
 use crate::project_notes::editor::model::{LineKind, Pos};
-use crate::project_notes::editor::reveal::Reveal;
+use crate::project_notes::editor::view::copy_button;
+use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::{Arrows, Hit, Layout, LayoutKey};
 use crate::ui::edit_menu::MenuStyle;
 use crate::ui::scroll::ScrollView;

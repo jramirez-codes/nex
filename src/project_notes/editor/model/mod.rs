@@ -2,6 +2,10 @@
 //! lines are shown raw, and the edits that don't need a screen (Enter's list continuation,
 //! ticking a task, inserting and deleting text). Nothing here draws.
 
+pub mod fold;
+pub mod inline;
+pub mod reveal;
+
 use std::ops::Range;
 
 /// A place in the document: a line, and a column counted in chars (not bytes).

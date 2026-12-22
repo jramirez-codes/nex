@@ -1,9 +1,13 @@
 //! The editor's keys and edits, and a few frames through a real egui context.
 
+mod folding;
+mod rules;
+mod zoom;
+
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
-use super::view::{Hit, Layout};
 use super::*;
+use crate::project_notes::editor::view::{Hit, Layout};
 
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
@@ -703,9 +707,9 @@ fn headings_are_sized_like_obsidians() {
 
 #[test]
 fn heading_weights_are_700_then_600() {
-    assert_eq!(super::view::heading_weight(1), 700);
+    assert_eq!(crate::project_notes::editor::view::heading_weight(1), 700);
     for n in 2..=6 {
-        assert_eq!(super::view::heading_weight(n), 600);
+        assert_eq!(crate::project_notes::editor::view::heading_weight(n), 600);
     }
 }
 
@@ -1001,7 +1005,7 @@ fn selected_text_takes_the_selection_foreground() {
     let lay = layout_of(&e);
     let [(c, clip)] = rig.tinted[..] else { panic!("one recoloured run: {:?}", rig.tinted) };
     assert_eq!(c, color);
-    let selected = lay.selection_rects(super::model::Pos::new(0, 0), super::model::Pos::new(0, 5))[0];
+    let selected = lay.selection_rects(crate::project_notes::editor::model::Pos::new(0, 0), crate::project_notes::editor::model::Pos::new(0, 5))[0];
     assert!((clip.width() - selected.width()).abs() < 1.0, "only the selected chars: {clip:?} {selected:?}");
 }
 

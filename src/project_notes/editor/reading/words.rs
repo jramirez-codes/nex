@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use crate::project_notes::editor::inline::spans;
+use crate::project_notes::editor::model::inline::spans;
 use crate::project_notes::editor::model::{LineKind, Pos, marker_len};
 
 /// Words passed over. Negatives (not, no, never, without, nor, don't, can't…) are left out on
