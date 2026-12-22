@@ -1,12 +1,13 @@
 //! The live-preview markdown editor, in the style of Obsidian: one centred column where
-//! markdown renders as you type, and only the block holding the caret shows its raw syntax
-//! (a heading's `#`, a list's marker, `**`, a code fence); every other line is drawn as
-//! rendered, with its markers hidden. Without the keyboard (the pane isn't focused) every
-//! line renders. It paints itself with egui's painter: no `TextEdit`.
+//! markdown renders as you type, and raw syntax shows only where the caret touches it (a
+//! heading's `#` on its line, a list's marker with the caret in it, the `**` of the bold text
+//! it is in, a code block's fences), without moving the text of the line. Without the keyboard
+//! (the pane isn't focused) everything renders. Headings and list items fold. It paints itself with egui's painter: no `TextEdit`.
 //!
 //! `model` (the document as lines, what kind each is, Enter's list continuation, ticking a
 //! task, the text edits: nothing here draws), `inline` (`code`, bold, italic and links as
-//! styled spans, and the map from shown chars back to source columns), `view` (laying each
+//! styled spans, and the map from shown chars back to source columns), `reveal` (what raw
+//! syntax shows), `fold` (what folds, and what is folded), `view` (laying each
 //! line out as a galley, painting them, and answering where a char is and what a click
 //! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
 //! Copy button: hover, click, the "Copied" moment), `touch` (selecting by finger or mouse, and
@@ -20,12 +21,18 @@
 //! the finger scroll do nothing.
 
 mod copy_button;
+mod fold;
 mod highlight;
 mod inline;
 mod model;
+mod reveal;
 mod touch;
 mod view;
 
+#[cfg(test)]
+mod fold_tests;
+#[cfg(test)]
+mod rule_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -33,11 +40,15 @@ mod zoom_tests;
 
 pub use touch::take_gesture_claim;
 
+use std::ops::Range;
+
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
+use crate::project_notes::editor::fold::Folds;
 use crate::project_notes::editor::highlight::Highlights;
 use crate::project_notes::editor::model::{LineKind, Pos};
-use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
+use crate::project_notes::editor::reveal::Reveal;
+use crate::project_notes::editor::view::{Arrows, Hit, Layout, LayoutKey};
 use crate::ui::edit_menu::MenuStyle;
 use crate::ui::scroll::ScrollView;
 use crate::ui::theme::Theme;
@@ -75,6 +86,7 @@ const UNDO_DEPTH: usize = 200;
 #[derive(Clone)]
 struct Snap {
     lines: Vec<String>,
+    ids: Vec<u64>,
     caret: Pos,
     anchor: Option<Pos>,
 }
@@ -85,7 +97,7 @@ enum Drag {
     None,
     /// It pressed text: moving selects.
     Text,
-    /// It pressed a checkbox: releasing ticks it.
+    /// It pressed a checkbox or a fold arrow: releasing ticks or folds.
     Box,
     /// A finger is down: a tap places the caret, a long press selects a word, and moving
     /// scrolls (the scroll view's, not ours).
@@ -97,6 +109,10 @@ enum Drag {
 /// A live-preview editor over one markdown text (see the module docs).
 pub struct Editor {
     lines: Vec<String>,
+    /// Each line's own number, which it keeps through edits (its folds go by it), and the last
+    /// one given.
+    ids: Vec<u64>,
+    last_id: u64,
     caret: Pos,
     /// The other end of the selection, when something is selected.
     anchor: Option<Pos>,
@@ -122,12 +138,41 @@ pub struct Editor {
     copy: copy_button::CopyState,
     /// Selecting by touch or mouse (see `touch`).
     touch: touch::Touch,
+    /// The folded headings and list items.
+    folds: Folds,
+    /// The line under the pointer: its fold arrow shows.
+    hover_line: Option<usize>,
+    /// What the held button or finger pressed, and the edit count then: a click acts on that,
+    /// wherever it is by the release (the press can focus the pane, which shows the caret's syntax
+    /// and moves things), unless the text changed since.
+    pressed: Option<(Hit, u64)>,
+    /// The last click that folded or unfolded.
+    fold_click: Option<FoldClick>,
+}
+
+/// A click on a fold arrow. Clicked again in the same place, it is the same arrow's, though a
+/// marker that came to show there has moved it.
+#[derive(Clone, Copy)]
+struct FoldClick {
+    at: egui::Pos2,
+    line: usize,
+    /// Where the line was on screen, the pane, the zoom, and the edit count and [`Folds::rev`]
+    /// after it: any change ends it.
+    top: f32,
+    pane: Rect,
+    zoom: f32,
+    edits: u64,
+    folds: u64,
 }
 
 impl Editor {
     pub fn new(text: &str) -> Editor {
+        let lines = model::lines_of(text);
+        let last_id = lines.len() as u64;
         Editor {
-            lines: model::lines_of(text),
+            lines,
+            ids: (1..=last_id).collect(),
+            last_id,
             caret: Pos::default(),
             anchor: None,
             pref_x: None,
@@ -144,6 +189,10 @@ impl Editor {
             highlights: Highlights::default(),
             copy: copy_button::CopyState::default(),
             touch: touch::Touch::default(),
+            folds: Folds::default(),
+            hover_line: None,
+            pressed: None,
+            fold_click: None,
         }
     }
 
@@ -161,7 +210,9 @@ impl Editor {
     /// Replace the text (it changed on disk): the caret stays on its line and column, as far
     /// as the new text has them. Doesn't count as a change ([`take_changed`](Self::take_changed)).
     pub fn set_text(&mut self, text: &str) {
-        self.lines = model::lines_of(text);
+        let lines = model::lines_of(text);
+        self.ids = fold::carry_ids(&self.lines, &self.ids, &lines, &mut self.last_id);
+        self.lines = lines;
         self.caret = model::clamp(&self.lines, self.caret);
         self.anchor = self.anchor.map(|a| model::clamp(&self.lines, a)).filter(|a| *a != self.caret);
         self.undo.clear();
@@ -235,7 +286,7 @@ impl Editor {
     // ---- editing
 
     fn snapshot(&self) -> Snap {
-        Snap { lines: self.lines.clone(), caret: self.caret, anchor: self.anchor }
+        Snap { lines: self.lines.clone(), ids: self.ids.clone(), caret: self.caret, anchor: self.anchor }
     }
 
     fn push_undo(&mut self, snap: Snap) {
@@ -255,12 +306,14 @@ impl Editor {
     fn edited(&mut self) {
         self.changed = true;
         self.edits += 1;
+        debug_assert_eq!(self.lines.len(), self.ids.len());
         self.reveal_caret = true;
         self.pref_x = None;
     }
 
     fn restore(&mut self, s: Snap) {
         self.lines = s.lines;
+        self.ids = s.ids;
         self.caret = s.caret;
         self.anchor = s.anchor;
         self.typing = false;
@@ -286,7 +339,7 @@ impl Editor {
     /// Delete what is selected; whether anything was.
     fn delete_selection(&mut self) -> bool {
         let Some((a, b)) = self.selection() else { return false };
-        model::delete(&mut self.lines, a, b);
+        self.take_out(a, b);
         self.caret = a;
         self.anchor = None;
         true
@@ -296,10 +349,34 @@ impl Editor {
         model::classify(&self.lines)[line]
     }
 
+    /// Take `a..b` out of the text. What is left of its lines is the first one, or the last when
+    /// the first is gone from its start.
+    fn take_out(&mut self, a: Pos, b: Pos) {
+        let (a, b) = (model::clamp(&self.lines, a.min(b)), model::clamp(&self.lines, a.max(b)));
+        self.ids.drain(if a.col == 0 { a.line..b.line } else { a.line + 1..b.line + 1 });
+        model::delete(&mut self.lines, a, b);
+    }
+
+    /// Put `text` in at the caret, which goes after it.
+    fn put_in(&mut self, text: &str) {
+        let (at, before) = (self.caret, self.lines.len());
+        self.caret = model::insert(&mut self.lines, at, text);
+        self.number_new(at.line, before, at.col == 0);
+    }
+
+    /// Number the lines put in where `line` was split, when there were `before` lines: after it,
+    /// or before it when what it held went to the last of them.
+    fn number_new(&mut self, line: usize, before: usize, above: bool) {
+        let at = if above { line } else { line + 1 };
+        let new = self.last_id + 1..self.last_id + 1 + (self.lines.len() - before) as u64;
+        self.last_id = new.end - 1;
+        self.ids.splice(at..at, new);
+    }
+
     /// Delete `from..to` as one step, leaving the caret at `from`.
     fn delete_range(&mut self, from: Pos, to: Pos) {
         self.checkpoint();
-        model::delete(&mut self.lines, from, to);
+        self.take_out(from, to);
         self.caret = from;
         self.anchor = None;
         self.typing = false;
@@ -345,6 +422,12 @@ impl Editor {
         let to = if col < len {
             Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 })
         } else if line + 1 < self.lines.len() {
+            // It joins the next line, which a fold would hide.
+            let kinds = model::classify(&self.lines);
+            self.settle_folds(&kinds);
+            if self.folds.is_folded(line) {
+                self.folds.toggle(&self.lines, &kinds, &self.ids, self.edits, line);
+            }
             Pos::new(line + 1, 0)
         } else {
             return;
@@ -355,12 +438,20 @@ impl Editor {
     fn enter(&mut self) {
         self.checkpoint();
         self.delete_selection();
+        let from = self.caret.line;
+        let (before, col) = (self.lines.len(), self.caret.col);
+        // Before an item's text, it moves the item down.
+        let kind = self.kind_of_line(from);
+        let above = col == 0 || kind.is_list() && col <= model::marker_len(&self.lines[from], kind);
         self.caret = model::enter(&mut self.lines, self.caret);
+        self.number_new(from, before, above);
         self.typing = false;
         self.edited();
+        self.show_lines(from..self.caret.line);
     }
 
-    /// Tab and Shift+Tab: indent or outdent a list line, else spaces.
+    /// Tab and Shift+Tab: a list item goes one level in (nothing when no item above lets it) or out,
+    /// else spaces.
     fn tab(&mut self, outdent: bool) {
         let line = self.caret.line;
         let list = self.kind_of_line(line).is_list();
@@ -368,19 +459,39 @@ impl Editor {
         if !outdent && !list {
             return self.insert_text(&" ".repeat(4));
         }
+        let spaces = self.lines[line].chars().take_while(|c| *c == ' ').count();
+        let kinds = model::classify(&self.lines);
+        let by = match model::nesting(&self.lines, &kinds, line) {
+            // To the next level in or out, however many spaces the items above are nested by.
+            Some((indent, above)) => {
+                let level = |indent: usize| above.iter().filter(|a| **a < indent).count();
+                let now = level(indent);
+                if outdent {
+                    let out = (step..=spaces).step_by(step).find(|n| level(indent - n) < now);
+                    out.unwrap_or(if now > 0 { spaces } else { spaces.min(step) })
+                } else if now < above.len() {
+                    (step..).step_by(step).find(|n| level(indent + n) > now).unwrap_or(0)
+                } else {
+                    0
+                }
+            }
+            None => spaces.min(step),
+        };
+        if by == 0 {
+            return;
+        }
+        // With everything selected, the caret's line can be folded away.
+        self.show_lines(line..line + 1);
         self.checkpoint();
         self.typing = false;
-        let removed = if outdent {
-            let n = self.lines[line].chars().take_while(|c| *c == ' ').take(step).count();
-            self.lines[line].drain(..n);
-            n
+        if outdent {
+            self.lines[line].drain(..by);
         } else {
-            self.lines[line].insert_str(0, "  ");
-            0
-        };
+            self.lines[line].insert_str(0, &" ".repeat(by));
+        }
         let shift = |p: &mut Pos| {
             if p.line == line {
-                p.col = if outdent { p.col.saturating_sub(removed) } else { p.col + 2 };
+                p.col = if outdent { p.col.saturating_sub(by) } else { p.col + by };
             }
         };
         shift(&mut self.caret);
@@ -388,20 +499,93 @@ impl Editor {
             shift(a);
         }
         self.edited();
+        // Indented, it can have become part of what is folded above it.
+        self.show_lines(line..line + 1);
+    }
+
+    /// Bring the folds up to the text as it is now (an edit may have come since the last layout),
+    /// and open those that hide the caret, or a whole selection: typing would change text out of
+    /// sight. A selection that is partly in sight (everything, say) leaves them.
+    fn settle_folds(&mut self, kinds: &[LineKind]) {
+        if self.folds.is_empty() {
+            return;
+        }
+        self.folds.sync(&self.lines, kinds, &self.ids, self.edits);
+        let Some((a, b)) = self.selection() else { return self.folds.show(&self.lines, kinds, self.caret.line) };
+        if self.folds.hidden(&self.lines, kinds)[a.line..=b.line].iter().all(|h| *h) {
+            self.folds.show(&self.lines, kinds, a.line);
+            self.folds.show(&self.lines, kinds, b.line);
+        }
+    }
+
+    /// Open what hides any of `lines`: they were just put in, or are about to change.
+    fn show_lines(&mut self, lines: Range<usize>) {
+        if self.folds.is_empty() {
+            return;
+        }
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, &self.ids, self.edits);
+        loop {
+            let hidden = self.folds.hidden(&self.lines, &kinds);
+            let Some(line) = lines.clone().find(|l| hidden[*l]) else { break };
+            self.folds.show(&self.lines, &kinds, line);
+        }
+    }
+
+    /// Which lines the folds hide now.
+    fn hidden_lines(&mut self) -> Vec<bool> {
+        if self.folds.is_empty() {
+            return vec![false; self.lines.len()];
+        }
+        let kinds = model::classify(&self.lines);
+        self.settle_folds(&kinds);
+        self.folds.hidden(&self.lines, &kinds)
+    }
+
+    /// `pos`, or, folded away, the end of the line in sight before it.
+    fn in_sight(&mut self, pos: Pos) -> Pos {
+        if self.folds.is_empty() {
+            return pos;
+        }
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, &self.ids, self.edits);
+        let hidden = self.folds.hidden(&self.lines, &kinds);
+        if !hidden[pos.line] {
+            return pos;
+        }
+        let line = hidden[..pos.line].iter().rposition(|h| !h).unwrap_or(0);
+        Pos::new(line, model::line_len(&self.lines, line))
+    }
+
+    /// The line after `line` (or before it), past what is folded.
+    fn line_beside(&mut self, line: usize, after: bool) -> Option<usize> {
+        let hidden = self.hidden_lines();
+        let shown = |l: &usize| !hidden[*l];
+        if after { (line + 1..self.lines.len()).find(shown) } else { (0..line).rev().find(shown) }
+    }
+
+    /// Fold or unfold `line`. A caret in what folds goes to the end of `line`.
+    fn toggle_fold(&mut self, line: usize) {
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, &self.ids, self.edits);
+        self.folds.toggle(&self.lines, &kinds, &self.ids, self.edits, line);
+        let inside = |p: Pos| fold::fold_range(&self.lines, &kinds, line).is_some_and(|r| r.contains(&p.line));
+        if self.folds.is_folded(line) && (inside(self.caret) || self.anchor.is_some_and(inside)) {
+            self.move_to(Pos::new(line, model::line_len(&self.lines, line)), false);
+        }
     }
 
     fn horizontal(&mut self, right: bool, extend: bool, word: bool) {
         if !extend && let Some((a, b)) = self.selection() {
-            return self.move_to(if right { b } else { a }, false);
+            let to = self.in_sight(if right { b } else { a });
+            return self.move_to(to, false);
         }
         let Pos { line, col } = self.caret;
         let len = model::line_len(&self.lines, line);
         let to = match (right, col, len) {
-            (false, 0, _) if line > 0 => Pos::new(line - 1, model::line_len(&self.lines, line - 1)),
-            (false, 0, _) => self.caret,
+            (false, 0, _) => self.line_beside(line, false).map_or(self.caret, |l| Pos::new(l, model::line_len(&self.lines, l))),
             (false, _, _) => Pos::new(line, if word { model::word_left(&self.lines[line], col) } else { col - 1 }),
-            (true, c, l) if c >= l && line + 1 < self.lines.len() => Pos::new(line + 1, 0),
-            (true, c, l) if c >= l => self.caret,
+            (true, c, l) if c >= l => self.line_beside(line, true).map_or(self.caret, |l| Pos::new(l, 0)),
             (true, _, _) => Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 }),
         };
         self.move_to(to, extend);
@@ -409,8 +593,13 @@ impl Editor {
 
     /// Up or Down by a visual row (`rows` of them), or a page.
     fn vertical(&mut self, dir: i32, extend: bool, page: bool) {
-        let caret = self.caret;
+        // (With everything selected, the caret can be folded away.)
+        let caret = if extend { self.caret } else { self.in_sight(self.caret) };
         let mut x = self.pref_x;
+        let hidden = self.hidden_lines();
+        let last = hidden.iter().rposition(|h| !h).unwrap_or(0);
+        // Whether it goes below the last line in sight.
+        let mut past = false;
         let to = match self.fresh() {
             Some(l) => {
                 let here = l.caret_rect(caret.line, caret.col);
@@ -418,6 +607,7 @@ impl Editor {
                 x = Some(want);
                 if page {
                     let y = here.center().y + dir as f32 * (self.view_h - 40.0).max(40.0);
+                    past = l.lines.get(last).is_some_and(|v| y > v.top + v.height);
                     l.at(want, y)
                 } else {
                     l.vertical(caret, dir, want)
@@ -425,20 +615,36 @@ impl Editor {
             }
             None => {
                 let by = if page { 20 } else { 1 };
-                let line = (caret.line as i64 + i64::from(dir) * by).clamp(0, self.lines.len() as i64 - 1) as usize;
-                (line != caret.line).then(|| Pos::new(line, caret.col.min(model::line_len(&self.lines, line))))
+                let shown = |l: &usize| !hidden[*l];
+                let line = if dir < 0 {
+                    (0..caret.line).rev().filter(shown).take(by).last()
+                } else {
+                    (caret.line + 1..hidden.len()).filter(shown).take(by).last()
+                };
+                line.map(|line| Pos::new(line, caret.col.min(model::line_len(&self.lines, line))))
             }
         };
-        let to = to.unwrap_or(if dir < 0 { Pos::default() } else { self.end() });
+        // Nothing further that way (a page lands on the last row it has, maybe behind the caret):
+        // the note's start, or the end of what is in sight.
+        let to = to.filter(|to| if dir < 0 { *to < caret } else { *to > caret });
+        past |= to.is_none();
+        let to = to.unwrap_or_else(|| if dir < 0 { Pos::default() } else { Pos::new(last, model::line_len(&self.lines, last)) });
+        // A selection going on past that takes what is folded there too.
+        let to = if extend && dir > 0 && past && last + 1 < self.lines.len() { self.end() } else { to };
         self.move_to(to, extend);
         self.pref_x = x;
     }
 
     /// Home and End: the visual row's ends, or the document's.
     fn home_end(&mut self, end: bool, extend: bool, doc: bool) {
-        let Pos { line, col } = self.caret;
+        let Pos { line, col } = if extend { self.caret } else { self.in_sight(self.caret) };
         let to = if doc {
-            if end { self.end() } else { Pos::default() }
+            match end {
+                false => Pos::default(),
+                // A selection takes what is folded too, as selecting everything does.
+                true if extend => self.end(),
+                true => self.in_sight(self.end()),
+            }
         } else {
             let bounds = self.fresh().and_then(|l| l.row_bounds(line, col));
             let (first, last) = bounds.unwrap_or((0, model::line_len(&self.lines, line)));
@@ -511,10 +717,14 @@ impl Editor {
             self.checkpoint();
         }
         self.delete_selection();
-        self.caret = model::insert(&mut self.lines, self.caret, text);
+        let from = self.caret.line;
+        self.put_in(text);
         // A word stays open for more; a space after it closes the step.
         self.typing = one_line && !text.chars().all(char::is_whitespace);
         self.edited();
+        if !one_line {
+            self.show_lines(from..self.caret.line);
+        }
     }
 
     /// Pasted text, at the caret (over the selection); newlines make lines. They split
@@ -525,9 +735,11 @@ impl Editor {
         }
         self.checkpoint();
         self.delete_selection();
-        self.caret = model::insert(&mut self.lines, self.caret, text);
+        let from = self.caret.line;
+        self.put_in(text);
         self.typing = false;
         self.edited();
+        self.show_lines(from..self.caret.line);
     }
 
     /// The selected text, if anything is selected.
@@ -551,11 +763,18 @@ impl Editor {
     /// Lay out for this frame, unless last frame's layout still fits.
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
-        let selection = self.selection().map(|(a, b)| (a.line, b.line));
-        let raw = model::raw_lines(&kinds, self.caret.line, selection, focused);
+        self.settle_folds(&kinds);
+        let mut reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
+        // Text stays still under a pointer that selects: what syntax shows changes on release.
+        if matches!(self.drag, Drag::Text | Drag::Held)
+            && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits)
+        {
+            reveal.inline = last.reveal.inline.clone();
+        }
         let key = LayoutKey {
             edits: self.edits,
-            raw: (raw.start, raw.end),
+            reveal,
+            folds: self.folds.rev(),
             width: width.to_bits(),
             ppp: p.ctx().pixels_per_point().to_bits(),
             colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
@@ -566,7 +785,7 @@ impl Editor {
         if !arrived && self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let layout = view::layout(p, &self.lines, &kinds, raw, t, width, zoom, &mut self.highlights);
+        let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights);
         self.view = Some((key, layout));
     }
 
@@ -603,17 +822,31 @@ impl Editor {
         let pointer = resp.interact_pointer_pos().or(pointer);
         let at = pointer.map(|p| to_col(p, self.scroll.pos));
         let hit = at.and_then(|a| self.layout().and_then(|l| l.hit(a)));
+        // Where a line is on screen, and at what zoom.
+        let place = |line: usize| self.layout().and_then(|l| Some((rect.top() + l.lines.get(line)?.top - self.scroll.pos, l.zoom)));
+        self.fold_click = self.fold_click.filter(|c| {
+            (c.pane, c.edits, c.folds) == (rect, self.edits, self.folds.rev())
+                && place(c.line).is_some_and(|(top, zoom)| (top - c.top).abs() < 0.5 && zoom == c.zoom)
+                && pointer.is_none_or(|p| p.distance(c.at) <= touch::CLICK_REACH)
+        });
+        let hit = self.fold_click.filter(|_| pointer.is_some()).map(|c| Hit::Fold(c.line)).or(hit);
+        self.hover_line = hit.filter(|_| resp.hovered()).map(|h| match h {
+            Hit::Box(line) | Hit::Fold(line) | Hit::Dots(line) => line,
+            Hit::Text(pos) => pos.line,
+        });
         if resp.hovered() {
-            let icon = if matches!(hit, Some(Hit::Box(_))) { CursorIcon::PointingHand } else { CursorIcon::Text };
+            let icon = if matches!(hit, Some(Hit::Box(_) | Hit::Fold(_) | Hit::Dots(_))) { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
         let mut changed = false;
+        self.pressed = self.pressed.filter(|(_, edits)| *edits == self.edits);
         if pressed && resp.hovered() {
             self.pressed_at(pointer);
+            self.pressed = hit.map(|h| (h, self.edits));
             self.click_from(ui.input(|i| i.time), pointer, hit);
             match hit {
                 _ if touching => self.drag = Drag::Finger,
-                Some(Hit::Box(_)) => self.drag = Drag::Box,
+                Some(Hit::Box(_) | Hit::Fold(_) | Hit::Dots(_)) => self.drag = Drag::Box,
                 Some(Hit::Text(pos)) => {
                     self.drag = Drag::Text;
                     self.move_to(pos, shift);
@@ -639,20 +872,22 @@ impl Editor {
             self.scroll.pan.ignore();
             self.drag = Drag::Held;
         }
+        let on = self.pressed.map(|(h, _)| h);
         if resp.double_clicked()
+            && on.is_some()
             && let Some(pos) = self.click_pos(hit)
         {
             self.select_word(pos);
         } else if resp.clicked()
             && self.drag == Drag::Finger
-            && let Some(Hit::Text(pos)) = hit
+            && let Some(Hit::Text(pos)) = on
         {
             self.move_to(pos, false);
         }
         self.clicks(resp, hit, touching);
         if resp.clicked()
             && matches!(self.drag, Drag::Box | Drag::Finger)
-            && let Some(Hit::Box(line)) = hit
+            && let Some(Hit::Box(line)) = on
         {
             let before = self.snapshot();
             if model::toggle_task(&mut self.lines, line) {
@@ -663,10 +898,28 @@ impl Editor {
                 changed = true;
             }
         }
+        if resp.clicked()
+            && matches!(self.drag, Drag::Box | Drag::Finger)
+            && let Some(Hit::Fold(line) | Hit::Dots(line)) = on
+        {
+            let place = self.layout().and_then(|l| Some((rect.top() + l.lines.get(line)?.top - self.scroll.pos, l.zoom)));
+            self.toggle_fold(line);
+            let (edits, folds) = (self.edits, self.folds.rev());
+            self.fold_click = pointer.filter(|_| matches!(on, Some(Hit::Fold(_)))).zip(place).map(|(at, (top, zoom))| FoldClick {
+                at,
+                line,
+                top,
+                pane: rect,
+                zoom,
+                edits,
+                folds,
+            });
+        }
         self.claim_gesture(ui.ctx());
         if !down {
             self.lifted();
             self.drag = Drag::None;
+            self.pressed = None;
         }
         changed
     }
@@ -702,7 +955,7 @@ impl Editor {
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let selection = if args.focused { self.selection() } else { None };
         let caret = args.focused.then_some(self.caret);
-        view::paint(&p, lay, origin, t, selection, caret);
+        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch });
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
         self.note_selection_rect(rect, origin, args.focused);

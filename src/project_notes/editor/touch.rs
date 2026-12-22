@@ -26,7 +26,7 @@ const HOLD_SLOP: f32 = 8.0;
 pub(super) const DRAG_SLOP: f32 = 3.0;
 /// Presses this close in time (seconds) and place (points) are one run of clicks.
 const CLICK_GAP: f64 = 0.6;
-const CLICK_REACH: f32 = 6.0;
+pub(super) const CLICK_REACH: f32 = 6.0;
 
 /// The first press of a run of clicks: when the last of the run was, where, the edit count
 /// then, and the text the first one was on.
@@ -34,7 +34,8 @@ struct Press {
     time: f64,
     pointer: Pos2,
     edits: u64,
-    pos: Pos,
+    /// `None` when it was on an arrow, dots or a box: the run selects nothing.
+    pos: Option<Pos>,
 }
 
 /// Where the editor says that a finger is selecting in it (see [`take_gesture_claim`]).
@@ -75,8 +76,10 @@ impl Editor {
         self.selection().is_some()
     }
 
-    /// Select nothing (the caret stays).
+    /// Select nothing. The caret stays, or, folded away (everything was selected), goes to the end
+    /// of the line in sight before it.
     pub fn clear_selection(&mut self) {
+        self.caret = self.in_sight(self.caret);
         self.anchor = None;
         self.touch.point = None;
     }
@@ -91,6 +94,8 @@ impl Editor {
 
     /// Select the caret's line (without its newline); nothing on an empty one.
     pub fn select_line(&mut self) {
+        // (With everything selected, the caret can be folded away.)
+        self.caret = self.in_sight(self.caret);
         self.touch.point = None;
         let line = self.caret.line.min(self.lines.len() - 1);
         let len = model::line_len(&self.lines, line);
@@ -146,23 +151,25 @@ impl Editor {
     pub(super) fn click_from(&mut self, time: f64, pointer: Option<Pos2>, hit: Option<Hit>) {
         let edits = self.edits;
         if let Some(run) = &mut self.touch.first
-            && run.edits == edits
+            // (A ticked box is an edit of the run's own.)
+            && (run.edits == edits || run.pos.is_none())
             && time - run.time <= CLICK_GAP
             && pointer.is_some_and(|p| p.distance(run.pointer) <= CLICK_REACH)
         {
             run.time = time;
             return;
         }
-        self.touch.first = match (pointer, hit) {
-            (Some(pointer), Some(Hit::Text(pos))) => Some(Press { time, pointer, edits, pos }),
+        let pos = match hit {
+            Some(Hit::Text(pos)) => Some(pos),
             _ => None,
         };
+        self.touch.first = pointer.map(|pointer| Press { time, pointer, edits, pos });
     }
 
     /// The text a double or triple click on `hit` is meant for: what its first press was on.
     pub(super) fn click_pos(&self, hit: Option<Hit>) -> Option<Pos> {
         match hit {
-            Some(Hit::Text(pos)) => Some(self.touch.first.as_ref().filter(|f| f.edits == self.edits).map_or(pos, |f| f.pos)),
+            Some(Hit::Text(pos)) => self.touch.first.as_ref().filter(|f| f.edits == self.edits || f.pos.is_none()).map_or(Some(pos), |f| f.pos),
             _ => None,
         }
     }
@@ -191,7 +198,7 @@ impl Editor {
             self.touch.word = self.selection();
             return;
         }
-        self.caret = if below { self.end() } else { Pos::new(pos.line, model::line_len(&self.lines, pos.line)) };
+        self.caret = if below { self.in_sight(self.end()) } else { Pos::new(pos.line, model::line_len(&self.lines, pos.line)) };
         self.anchor = None;
         self.typing = false;
         self.pref_x = None;
@@ -204,7 +211,9 @@ impl Editor {
         if !self.moved_past(pointer, HOLD_SLOP) {
             return;
         }
-        if let (Some((first, last)), Some(at)) = (self.touch.word, at)
+        // (The word was taken from a text that can have been reloaded since.)
+        let word = self.touch.word.map(|(a, b)| (model::clamp(&self.lines, a), model::clamp(&self.lines, b)));
+        if let (Some((first, last)), Some(at)) = (word, at)
             && let Some(to) = self.layout().and_then(|l| l.at(at.x, at.y))
         {
             let word = model::word_at(&self.lines[to.line], to.col);
@@ -253,12 +262,13 @@ impl Editor {
         let finger = touching || matches!(self.drag, Drag::Finger | Drag::Held);
         let style = if finger { MenuStyle::Touch } else { MenuStyle::Mouse };
         if resp.triple_clicked()
+            && self.pressed.is_some()
             && let Some(pos) = self.click_pos(hit)
         {
             self.move_to(pos, false);
             self.select_line();
             self.ask_menu(style);
-        } else if resp.double_clicked() && self.has_selection() {
+        } else if resp.double_clicked() && self.has_selection() && self.click_pos(hit).is_some() {
             self.ask_menu(style);
         } else if resp.secondary_clicked()
             // egui also reports a long touch as one: the lift asks for that menu.
@@ -312,12 +322,13 @@ mod tests {
         rig.frame(e, vec![]);
     }
 
-    /// Lines whose syntax shows, and shifts the text, once the caret is on them; the line, the
-    /// column pressed and the word there.
-    const SHIFTING: [(&str, usize, usize, &str); 2] = [("top\none **bold** word", 1, 14, "word"), ("top\n# Plan", 1, 4, "Plan")];
+    /// Lines with syntax that shows once the caret is where it's pressed or near it; the line,
+    /// the column pressed and the word there.
+    const SHIFTING: [(&str, usize, usize, &str); 3] =
+        [("top\none **bold** word", 1, 14, "word"), ("top\none **bold** word", 1, 8, "bold"), ("top\n# Plan", 1, 4, "Plan")];
 
     #[test]
-    fn a_still_finger_takes_the_word_it_pressed_though_the_line_shifts() {
+    fn a_still_finger_takes_the_word_it_pressed_though_syntax_shows() {
         for (text, line, col, word) in SHIFTING {
             let (mut rig, mut e) = laid_out(text);
             let p = spot(&e, line, col);
@@ -329,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn a_still_mouse_button_selects_nothing_though_the_line_shifts() {
+    fn a_still_mouse_button_selects_nothing_though_syntax_shows() {
         for (text, line, col, _) in SHIFTING {
             let (mut rig, mut e) = laid_out(text);
             let p = spot(&e, line, col);
