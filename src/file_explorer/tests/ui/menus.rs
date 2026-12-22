@@ -1,0 +1,208 @@
+//! The right-click menu and the action bar: what their buttons do, and how they fit the pane.
+
+use super::*;
+
+#[test]
+fn a_new_phone_explorer_is_sized_for_its_pane_before_any_input() {
+    use crate::config::View;
+    use crate::file_explorer::view::items::sizes;
+    let dir = fixture("ui-first-size");
+    for view in [View::List, View::Grid] {
+        // As `App::explorer_at` makes it on a phone.
+        let mut b = FileExplorer::new(dir.clone());
+        b.view = view;
+        b.touch = true;
+        let mut h = Harness::with(b, 360.0);
+        let s = sizes(true, 1.0);
+        let (list, cols, item) = layout_of(&h);
+        // The listing fills the pane's width, under a touch-sized path bar.
+        assert_eq!((list.left(), list.right()), (0.0, 360.0), "{view:?}: {list:?}");
+        assert_eq!(list.top(), s.bar + 4.0, "{view:?}: {list:?}");
+        match view {
+            View::List => assert_eq!((cols, item), (1, Vec2::new(360.0, s.row))),
+            View::Grid => {
+                let cols_fit = (360.0 / s.tile.x).floor() as usize;
+                assert_eq!((cols, item), (cols_fit, Vec2::new(360.0 / cols_fit as f32, s.tile.y)), "{view:?}");
+            }
+        }
+        // A tap (on empty space below the items) changes nothing about the size.
+        let below = Pos2::new(180.0, list.bottom() - 10.0);
+        let touch = |phase, extra: Vec<Event>| {
+            let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos: below, force: None }];
+            ev.extend(extra);
+            ev
+        };
+        h.frame(touch(
+            TouchPhase::Start,
+            vec![
+                Event::PointerMoved(below),
+                Event::PointerButton { pos: below, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+        ));
+        h.frame(touch(
+            TouchPhase::End,
+            vec![Event::PointerButton { pos: below, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }, Event::PointerGone],
+        ));
+        h.frame(vec![]);
+        assert!(h.b.touch, "{view:?}: the tap came from a touch screen");
+        assert_eq!(layout_of(&h), (list, cols, item), "{view:?}: the tap resized the explorer");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn menu_delete_asks_first() {
+    let dir = fixture("ui-delete");
+    let mut h = Harness::new(dir.clone());
+    h.click_at(h.row(3), PointerButton::Secondary);
+    h.click_label("Delete…");
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert_eq!(h.b.confirm_delete.as_deref(), Some(&[dir.join("zeta.txt")][..]), "nodes: {:?}", h.nodes.iter().map(|n| &n.0).collect::<Vec<_>>());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn menu_properties_opens() {
+    let dir = fixture("ui-props");
+    let mut h = Harness::new(dir.clone());
+    h.click_at(h.row(3), PointerButton::Secondary);
+    h.click_label("Properties…");
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.b.properties.is_some(), "nodes: {:?}", h.nodes.iter().map(|n| &n.0).collect::<Vec<_>>());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn quick_clicks_in_the_menu() {
+    let dir = fixture("ui-quick");
+    let mut h = Harness::new(dir.clone());
+    h.quick_click_at(h.row(3), PointerButton::Secondary);
+    let r = h.find("Delete…").expect("menu open");
+    h.quick_click_at(r.center(), PointerButton::Primary);
+    h.frame(vec![]);
+    assert!(h.b.confirm_delete.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A folder with enough files that the menu opens over other rows, and `file03.txt`
+/// left-clicked (as people do) then right-clicked. Returns its path.
+fn menu_over_rows(h: &mut Harness, dir: &std::path::Path) -> PathBuf {
+    for i in 0..20 {
+        std::fs::write(dir.join(format!("file{i:02}.txt")), "x").unwrap();
+    }
+    h.b.refresh();
+    h.frame(vec![]);
+    let target = h.b.entries.iter().position(|e| e.name == "file03.txt").unwrap();
+    h.click_at(h.row(target), PointerButton::Primary);
+    h.click_at(h.row(target), PointerButton::Secondary);
+    dir.join("file03.txt")
+}
+
+#[test]
+fn menu_delete_over_other_rows_asks_first() {
+    let dir = fixture("ui-rows-delete");
+    let mut h = Harness::new(dir.clone());
+    let file = menu_over_rows(&mut h, &dir);
+    h.click_label("Delete…");
+    assert_eq!(h.b.confirm_delete.as_deref(), Some(&[file.clone()][..]));
+    // The dialog stays up, and nothing is deleted until it's confirmed.
+    for _ in 0..5 {
+        h.frame(vec![]);
+    }
+    assert!(h.find("Delete").is_some() && h.find("Cancel").is_some() && file.exists());
+    h.click_label("Delete");
+    for _ in 0..10 {
+        h.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!file.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn menu_properties_over_other_rows() {
+    let dir = fixture("ui-rows-props");
+    let mut h = Harness::new(dir.clone());
+    let file = menu_over_rows(&mut h, &dir);
+    h.click_label("Properties…");
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.find("Close").is_some(), "no dialog: {:?}", h.nodes.iter().map(|n| &n.0).collect::<Vec<_>>());
+    assert!(h.nodes.iter().any(|(l, _)| l.contains("file03.txt")) || h.b.properties.as_ref().is_some_and(|p| p.path() == file));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn menu_open_with_over_other_rows() {
+    let dir = fixture("ui-rows-openwith");
+    let mut h = Harness::new(dir.clone());
+    // A stand-in app (`true` ignores the file) so the test doesn't start a real one.
+    let app = crate::platform::AppChoice { name: "Stand-in".into(), command: "true".into(), default: true };
+    h.b.open_with = Some(crate::file_explorer::input::edit::OpenWith::known(dir.join("file03.txt"), vec![app]));
+    menu_over_rows(&mut h, &dir);
+    let r = h.find("Open With ⏵").expect("Open With in the menu");
+    h.frame(vec![Event::PointerMoved(r.center())]);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.click_label("Stand-in  (default)");
+    let status = h.b.status.as_ref().map(|s| s.text.clone());
+    assert_eq!(status.as_deref(), Some("Opening with Stand-in…"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn action_bar_delete_asks_first() {
+    let dir = fixture("ui-bar-delete");
+    let mut h = Harness::new(dir.clone());
+    // Ctrl+click marks an item, which brings up the action bar.
+    let at = h.row(3);
+    h.mods = Modifiers::COMMAND;
+    h.click_at(at, PointerButton::Primary);
+    h.mods = Modifiers::NONE;
+    h.frame(vec![]);
+    h.click_label("Delete");
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.b.confirm_delete.is_some() && h.find("Cancel").is_some());
+    assert!(dir.join("zeta.txt").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// In a narrow pane the action bar's icon buttons all stay inside it, side by side without
+/// overlapping, and still work.
+#[test]
+fn action_bar_fits_a_narrow_pane() {
+    let dir = fixture("ui-bar-narrow");
+    let mut h = Harness::new(dir.clone());
+    h.width = 150.0;
+    h.frame(vec![]);
+    // Select one item, then Ctrl+click it: just that one is marked, so Rename shows too.
+    let at = Pos2::new(60.0, h.row(3).y);
+    h.click_at(at, PointerButton::Primary);
+    h.mods = Modifiers::COMMAND;
+    h.click_at(at, PointerButton::Primary);
+    h.mods = Modifiers::NONE;
+    h.frame(vec![]);
+    let labels = ["Select all", "Copy", "Cut", "Rename", "Delete", "Done"];
+    let rects: Vec<Rect> = labels.iter().map(|l| h.find(l).unwrap_or_else(|| panic!("no “{l}” button"))).collect();
+    for (k, r) in rects.iter().enumerate() {
+        assert!(r.left() >= 0.0 && r.right() <= 150.0, "{} at {r:?}", labels[k]);
+        assert!(r.width() >= 16.0, "{} is {r:?}", labels[k]);
+        if k > 0 {
+            assert!(rects[k - 1].right() <= r.left(), "{} overlaps {}", labels[k - 1], labels[k]);
+        }
+    }
+    h.click_label("Delete");
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.b.confirm_delete.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
