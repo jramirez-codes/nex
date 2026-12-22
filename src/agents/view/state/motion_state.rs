@@ -1,6 +1,5 @@
 //! The motion state the Agents view keeps between frames: where every row, header and
-//! team's connectors is on its way to ([`Motion`]), and the selection's glass gliding from
-//! card to card ([`Glass`]).
+//! team's connectors is on its way to ([`Motion`]). The selection's glass is in `glass`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -8,35 +7,11 @@ use std::sync::Arc;
 use egui::Rect;
 
 use crate::agents::model::AgentKey;
-use crate::agents::motion::{self, Glide, Openness, Slot};
+use crate::agents::motion::{Glide, Openness, Slot};
 use crate::agents::view::LaidOut;
 use crate::agents::view::layout::{Layout, Placed};
 use crate::agents::view::paint::connectors::Connectors;
 use crate::agents::view::rows::{Row, RowKind, Rows, Section};
-use crate::ui::glide::ease_in_out;
-
-/// The selection's glass between frames. It's drawn on its card's rect as the card is
-/// drawn that frame (so it opens and closes with the card, on the same motion), blended from
-/// where it was when the selection moved there, over [`motion::MOVE`]: the glide is only
-/// between cards.
-pub(in crate::agents::view) struct Glass {
-    /// The row it's on.
-    pub(in crate::agents::view) key: AgentKey,
-    /// Where it was (in the list, unscrolled) and how round, when it set off for `key`.
-    pub(in crate::agents::view) from: (Rect, f32),
-    /// When it set off; minus infinity when it's simply there.
-    pub(in crate::agents::view) start: f64,
-    /// Where it was drawn last, and where it was heading.
-    pub(in crate::agents::view) drawn: (Rect, f32),
-    pub(in crate::agents::view) target: Rect,
-}
-
-impl Glass {
-    /// How far it is from `from` to its card, 0 to 1, eased.
-    pub(in crate::agents::view) fn t(&self, now: f64) -> f32 {
-        ease_in_out(((now - self.start) / motion::GLASS_GLIDE).clamp(0.0, 1.0) as f32)
-    }
-}
 
 /// What it takes to draw a row (also while it fades out after the list lost it): the rows
 /// and layout that last had it, and its place in the layout.

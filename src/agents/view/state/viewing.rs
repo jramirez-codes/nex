@@ -4,7 +4,9 @@
 //! its members comes into view, so its row is there to see ([`teams_to_open`]). There's no
 //! "Viewing" pill or ring any more.
 
+use crate::agents::AgentsPane;
 use crate::agents::model::{Agent, AgentKey, Seen, Viewing};
+use crate::agents::view::Frame;
 use crate::agents::view::rows::{Row, Rows};
 
 /// The teams to open now that `viewing` is on screen (it was `was`), by their top row's key:
@@ -31,4 +33,19 @@ pub(in crate::agents::view) fn seen_under(viewing: &Viewing, a: &Agent, parent: 
         return None;
     }
     viewing.of(a)
+}
+
+impl AgentsPane {
+    /// How the row of `key` (showing `agent`) is on screen, eased: how far in its Viewing
+    /// mark is (0 to 1), how far toward the focused pane's look, and whether the pane showing
+    /// it is pinned. A member's `parent` (the agent that started it) is marked instead when
+    /// one pane shows both. A team's card is marked as its top row is.
+    pub(in crate::agents::view) fn seen(f: &Frame, key: AgentKey, agent: &Agent, parent: Option<&Agent>) -> (f32, f32, bool) {
+        let seen = seen_under(f.viewing, agent, parent);
+        let time = if f.animate { 0.2 } else { 0.0 };
+        let ctx = f.ui.ctx();
+        let shown = ctx.animate_bool_with_time(f.id(("seen", key)), seen.is_some(), time);
+        let primary = ctx.animate_bool_with_time(f.id(("seen-primary", key)), seen == Some(Seen::Primary), time);
+        (shown, primary, f.viewing.pinned(agent))
+    }
 }
