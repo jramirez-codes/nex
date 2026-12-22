@@ -17,7 +17,7 @@ pub(super) mod properties;
 
 use std::path::PathBuf;
 
-use egui::{Color32, DragAndDrop, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{DragAndDrop, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::pane::PaneId;
 use crate::platform::SHORTCUTS;
@@ -86,10 +86,16 @@ impl FileExplorer {
 
         let (bar, bar_drop) = self.path_bar(&mut f, rect);
         let clip = clipboard();
-        let list_bottom = self.action_bar_area(&mut f, rect, clip.as_deref());
-        let list = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), Pos2::new(rect.right(), list_bottom));
+        let actions = self.action_bar_area(&mut f, rect, clip.as_deref());
+        // The listing runs under the floating action bar; `inset` is how much of its bottom
+        // the bar takes, so that the last rows can scroll clear of it.
+        let inset = actions.as_ref().map_or(0.0, |a| rect.bottom() - a.rect.top() + 4.0);
+        let list = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), rect.max);
         if list.is_positive() {
-            self.listing(&mut f, list, bar_drop, clip.as_deref());
+            self.listing(&mut f, list, inset, bar_drop, clip.as_deref());
+        }
+        if let Some(actions) = actions {
+            self.action_bar(&mut f, &actions, clip.as_deref());
         }
         let commands = std::mem::take(&mut f.commands);
         self.apply(&ctx, commands);
@@ -98,8 +104,8 @@ impl FileExplorer {
     }
 
     /// The listing: pointer gestures, scrolling, drops, items and the right-click menu.
-    fn listing(&mut self, f: &mut Frame, list: Rect, bar_drop: Option<PathBuf>, clip: Option<&Clip>) {
-        let layout = self.update_layout(&f.s, list);
+    fn listing(&mut self, f: &mut Frame, list: Rect, inset: f32, bar_drop: Option<PathBuf>, clip: Option<&Clip>) {
+        let layout = self.update_layout(&f.s, list, inset);
         self.apply_zoom_anchor(&layout);
         let resp = f.ui.interact(list, Id::new(("files-list", f.pane)), Sense::click_and_drag());
         // The scrollbar's thumb lies over the items: while the mouse holds it, the press isn't
@@ -124,7 +130,7 @@ impl FileExplorer {
                 self.load_open_with(f.ui.ctx(), one);
             }
         }
-        self.update_scroll(f.ui, &layout, list);
+        self.update_scroll(f.ui, &layout, list, inset);
 
         // Files dragged in from other applications land where `drop_external` puts them: the
         // folder under the pointer, else this one.
@@ -137,14 +143,14 @@ impl FileExplorer {
         }
 
         self.paint_items(f, &layout, list, drop_target.as_ref(), clip);
-        let content_h = layout.rows(self.entries.len()) as f32 * layout.item.y;
+        let content_h = layout.rows(self.entries.len()) as f32 * layout.item.y + inset;
         self.scroll.scrollbar(f.ui, f.painter, list, scrollbar_id(f.pane), content_h);
-        self.find_pill(f, list);
+        self.find_pill(f, list, inset);
         self.context_menu(&resp, clip.is_some(), f.c, &mut f.commands);
     }
 
     /// Lay items out for `list`, remembering the layout for hit tests and keyboard paging.
-    fn update_layout(&mut self, s: &Sizes, list: Rect) -> Layout {
+    fn update_layout(&mut self, s: &Sizes, list: Rect, inset: f32) -> Layout {
         let layout = match self.view {
             View::List => Layout { list, cols: 1, item: Vec2::new(list.width(), s.row) },
             View::Grid => {
@@ -154,22 +160,22 @@ impl FileExplorer {
         };
         self.layout = Some(layout);
         self.cols = layout.cols;
-        self.page_items = ((list.height() / layout.item.y).floor() as usize).max(1) * layout.cols;
+        self.page_items = (((list.height() - inset) / layout.item.y).floor() as usize).max(1) * layout.cols;
         layout
     }
 
     /// This frame's scrolling (see `ScrollView::update`), keeping the keyboard cursor in view
-    /// after it moves.
-    fn update_scroll(&mut self, ui: &Ui, layout: &Layout, list: Rect) {
+    /// after it moves. The bottom `inset` of `list` is under the action bar.
+    fn update_scroll(&mut self, ui: &Ui, layout: &Layout, list: Rect, inset: f32) {
         let len = self.entries.len();
         let reveal = (std::mem::take(&mut self.reveal) && len > 0).then(|| {
             let top = (self.selected / layout.cols) as f32 * layout.item.y;
-            top..top + layout.item.y
+            top..top + layout.item.y + inset
         });
         if self.pan_blocked(ui.ctx()) {
             self.scroll.pan.ignore();
         }
-        self.scroll.update(ui, list, layout.rows(len) as f32 * layout.item.y, reveal);
+        self.scroll.update(ui, list, layout.rows(len) as f32 * layout.item.y + inset, reveal);
     }
 
     /// Files dragged out of an explorer can drop onto a folder, onto the listing (this
@@ -177,9 +183,11 @@ impl FileExplorer {
     /// moving. Returns the folder that would receive a drop now, for highlighting.
     fn handle_drop(&mut self, f: &Frame, list: Rect, bar_drop: Option<PathBuf>) -> Option<PathBuf> {
         let (Some(drag), Some(p)) = (&f.drag, f.input.pos) else { return None };
+        // The floating action bar isn't part of the list: dropping on it does nothing.
+        let over_list = list.contains(p) && !self.bar_rect.is_some_and(|r| r.contains(p));
         // Files from another machine can't land here.
         if drag.origin != self.origin() {
-            if f.input.released && list.contains(p) {
+            if f.input.released && over_list {
                 let origin = drag.origin.clone();
                 self.accepts_from(&origin);
             }
@@ -187,7 +195,7 @@ impl FileExplorer {
         }
         let target = if bar_drop.is_some() {
             bar_drop
-        } else if list.contains(p) {
+        } else if over_list {
             Some(self.folder_at(p, &drag.paths).unwrap_or_else(|| self.dir.clone()))
         } else {
             None
@@ -208,8 +216,9 @@ impl FileExplorer {
         Some(target)
     }
 
-    /// While typing to find a name: a small pill with the query in the listing's corner.
-    fn find_pill(&self, f: &Frame, list: Rect) {
+    /// While typing to find a name: a small glass pill with the query in the listing's corner,
+    /// above the `inset` the action bar takes.
+    fn find_pill(&self, f: &Frame, list: Rect, inset: f32) {
         let Some(find) = &self.find else { return };
         let (painter, c, k) = (f.painter, f.c, f.s.scale);
         let font = FontId::proportional(f.s.font - 0.5);
@@ -217,15 +226,11 @@ impl FileExplorer {
         let galley = painter.layout_no_wrap(find.query.clone(), font, col);
         let h = f.s.row.max(26.0 * k);
         let w = (galley.size().x + h + 14.0 * k).min(list.width() - 16.0);
-        let r = Rect::from_min_size(Pos2::new(list.right() - w - 10.0, list.bottom() - h - 10.0), Vec2::new(w, h));
-        painter.rect_filled(r.translate(Vec2::new(0.0, 2.0)), h / 2.0, Color32::from_black_alpha(60));
-        painter.rect_filled(r, h / 2.0, c.card.gamma_multiply(2.0).to_opaque());
-        painter.rect_stroke(
-            r,
-            h / 2.0,
-            Stroke::new(1.0_f32, if find.missed { ERROR.gamma_multiply(0.6) } else { f.c.accent.gamma_multiply(0.7) }),
-            StrokeKind::Inside,
-        );
+        let r = Rect::from_min_size(Pos2::new(list.right() - w - 10.0, list.bottom() - inset - h - 10.0), Vec2::new(w, h));
+        glass::floating(painter, r, h / 2.0, c);
+        if find.missed {
+            painter.rect_stroke(r, h / 2.0, Stroke::new(1.0_f32, ERROR.gamma_multiply(0.6)), StrokeKind::Inside);
+        }
         paint_glyph(painter, Pos2::new(r.left() + h * 0.55, r.center().y), h * 0.5, FIND_GLYPH, c.text_dim);
         let left = r.left() + h;
         painter.with_clip_rect(r.shrink(4.0)).galley(Pos2::new(left, r.center().y - galley.size().y / 2.0), galley, col);
