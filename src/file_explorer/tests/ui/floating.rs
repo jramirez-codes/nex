@@ -94,6 +94,27 @@ fn the_last_row_scrolls_clear_of_the_bar() {
 }
 
 #[test]
+fn the_scrollbar_ends_above_the_bar() {
+    let (dir, mut h) = long_folder("float-scrollbar");
+    let bar = mark(&mut h, 0);
+    h.b.scroll.set(f32::MAX);
+    // The scrollbar shows while the pointer is over the listing.
+    let at = h.row(3);
+    h.frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..5 {
+        h.frame(vec![]);
+    }
+    let edge = layout_of(&h).0.right() - 3.0;
+    let thumb = h.shapes.iter().find_map(|s| match s {
+        Shape::Rect(r) if (r.rect.right() - edge).abs() < 0.1 && r.rect.width() < 10.0 => Some(r.rect),
+        _ => None,
+    });
+    let thumb = thumb.expect("the scrollbar's thumb");
+    assert!(thumb.bottom() <= bar.top() && thumb.bottom() > bar.top() - 12.0, "{thumb:?} by {bar:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_bar_keeps_clicks_and_swipes_from_the_listing() {
     let (dir, mut h) = long_folder("float-input");
     let bar = mark(&mut h, 0);

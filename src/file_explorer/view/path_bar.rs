@@ -92,15 +92,12 @@ impl FileExplorer {
             let drop_here = cmd == Command::Up && enabled && hovering(r);
             if drop_here {
                 bar_drop.clone_from(&parent);
-            }
-            if drop_here {
                 glass::drop_target(painter, r, 6.0, f.c.accent);
             }
             if IconButton::new(r, Id::new((id, pane)), c.text_dim, c.text_bright)
                 .icon_rect(icon_rect(r))
                 .tooltip(&tip)
                 .enabled(enabled)
-                .active(false)
                 .show(ui, painter, icon)
             {
                 f.commands.push(cmd);

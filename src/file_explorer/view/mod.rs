@@ -144,8 +144,10 @@ impl FileExplorer {
         }
 
         self.paint_items(f, &layout, list, drop_target.as_ref(), clip);
-        let content_h = layout.rows(self.entries.len()) as f32 * layout.item.y + inset;
-        self.scroll.scrollbar(f.ui, f.painter, list, scrollbar_id(f.pane), content_h);
+        // The scrollbar ends above the action bar, which would hide its thumb at the end.
+        let track = list.with_max_y(list.bottom() - inset);
+        let content_h = layout.rows(self.entries.len()) as f32 * layout.item.y;
+        self.scroll.scrollbar(f.ui, f.painter, track, scrollbar_id(f.pane), content_h);
         self.find_pill(f, list, inset);
         self.context_menu(&resp, clip.is_some(), f.c, &mut f.commands);
     }
