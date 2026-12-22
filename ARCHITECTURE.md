@@ -125,7 +125,8 @@ src/
 │                     for the panes that draw their own content: scroll.rs (ScrollView: wheel,
 │                     finger, fling, scrollbar), nav.rs (NavKey), sheet.rs (glass dialogs),
 │                     PaneFrame and Segmented in widgets.rs, fling.rs (`ui::Fling`);
-│                     edit_menu.rs (the glass edit menu over terminal text on a touch screen)
+│                     edit_menu.rs (the glass edit menu over terminal text on a touch screen),
+│                     dropdown.rs (a glass dropdown menu under a button)
 └── platform/         everything OS-specific, behind one API (see platform/mod.rs)
     ├── mod.rs            the shared types and the per-OS switch
     ├── unix.rs           POSIX pieces shared by Linux and macOS

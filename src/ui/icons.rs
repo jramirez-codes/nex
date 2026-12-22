@@ -31,6 +31,7 @@ const COD_SCREEN_NORMAL: char = '\u{eb4d}';
 const COD_SPLIT_HORIZONTAL: char = '\u{eb56}';
 /// Two panes stacked (a horizontal divider).
 const COD_SPLIT_VERTICAL: char = '\u{eb57}';
+const COD_TRASH: char = '\u{ea81}';
 
 /// The font the codicons come from. Made once: naming a family allocates, cloning one doesn't.
 fn icons_family() -> FontFamily {
@@ -157,6 +158,20 @@ pub fn icon_zoom(p: &Painter, r: Rect, c: Color32, zoomed: bool) {
 
 pub fn icon_plus(p: &Painter, r: Rect, c: Color32) {
     codicon(p, r, c, COD_ADD);
+}
+
+/// Three dots, one above the other (more options), as tall as the Agents pane's chevron in a 9-point `r`.
+pub fn icon_more_vertical(p: &Painter, r: Rect, c: Color32) {
+    let radius = r.height() * 0.125;
+    let step = r.height() / 2.0 - radius;
+    for k in [-1.0, 0.0, 1.0] {
+        p.circle_filled(r.center() + Vec2::new(0.0, step * k), radius, c);
+    }
+}
+
+/// A trash can (delete).
+pub fn icon_trash(p: &Painter, r: Rect, c: Color32) {
+    codicon(p, r, c, COD_TRASH);
 }
 
 /// A filled folder: a tab on the upper left and a body below it.
