@@ -1,24 +1,33 @@
 //! The list's drawing, in the order it paints: the section headers, each team's card with its
 //! own glass, the selection's glass gliding over them, the connectors, then the rows with
 //! their clicks. What the painters share in a frame is [`List`].
+//!
+//! Start at [`AgentsPane::paint_list`].
+//!
+//! - `row_clicks`: what takes clicks inside a row: the chevron, a note's ⋮ menu, the
+//!   worktree's hover and the card's "New note" menu; and what deleting a note asks for,
+//!   from its menu or the Delete key.
+
+mod row_clicks;
 
 use std::collections::HashMap;
 
-use egui::{Painter, Pos2, Rect, Sense, Vec2};
+use egui::{Painter, Pos2, Rect, Response, Vec2};
 
+use crate::agents::AgentsPane;
 use crate::agents::model::AgentKey;
-use crate::agents::motion;
-use crate::agents::view::connectors;
+use crate::agents::motion::{self, Item};
 use crate::agents::view::layout::{Metrics, Placed};
-use crate::agents::view::motion_state::Motion;
-use crate::agents::view::paint::{self, CardLook, RowLook, connector_marks, section_header};
-use crate::agents::view::reveal::Held;
-use crate::agents::view::rows::{NoteItem, NoteRow, RowKind};
+use crate::agents::view::paint::connectors;
+use crate::agents::view::paint::{self, CardLook, RowHits, RowLook, connector_marks, section_header};
+use crate::agents::view::rows::{NoteItem, NoteRow, Row, RowKind};
+use crate::agents::view::state::motion_state::{Drawn, Motion};
+use crate::agents::view::state::reveal::Held;
 use crate::agents::view::{Frame, LaidOut};
-use crate::agents::{AgentsPane, Request};
-use crate::ui::dropdown::{DropdownItem, dropdown, dropdown_id};
 use crate::ui::glide::Lerp;
-use crate::ui::icons;
+
+/// How long a card's or a row's hover takes to fade in or out (seconds).
+const HOVER_TIME: f32 = 0.12;
 
 /// What the list's painters share in a frame.
 struct List<'a> {
@@ -61,8 +70,30 @@ impl List<'_> {
     fn card_hover(&self, key: AgentKey, r: Rect) -> f32 {
         let (f, h) = (self.f, &self.h);
         let on = f.ui.rect_contains_pointer(r.intersect(h.clip));
-        f.ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { 0.12 } else { 0.0 })
+        f.ui.ctx().animate_bool_with_time(f.id(("card-hover", key)), on, if f.animate { HOVER_TIME } else { 0.0 })
     }
+}
+
+/// The glass under the note open in a note pane: fainter than the focused agent's.
+const OPEN_NOTE_GLASS: f32 = paint::GLASS_FULL * 0.7;
+
+/// A row being drawn: its key, what the motion has for it, and where that puts it on screen.
+struct Shown<'a> {
+    key: AgentKey,
+    item: &'a Item<AgentKey, Drawn>,
+    row: &'a Row,
+    placed: Placed,
+    /// How its agent is on screen (see [`AgentsPane::seen`]).
+    mark: (f32, f32, bool),
+}
+
+/// What the pointer does with a row's own rect this frame (nothing, for one that is going).
+#[derive(Default)]
+struct Pointer {
+    hovered: bool,
+    /// How long it has been held, while it is.
+    held: Option<f64>,
+    hit: Option<Response>,
 }
 
 impl AgentsPane {
@@ -216,15 +247,6 @@ impl AgentsPane {
         }
     }
 
-    /// What `Delete` on row `key` asks for when it is a note's: delete that note, the row's
-    /// name being its title. `None` for any other row.
-    pub(in crate::agents) fn delete_note_request(&self, key: AgentKey) -> Option<Request> {
-        let note = self.view.note_rows.get(&key)?;
-        let NoteItem::Note { file, identity, .. } = &note.item else { return None };
-        let title = self.view.rows.as_ref()?.rows.iter().find(|r| r.key() == key).map(|r| r.name.clone())?;
-        Some(Request::DeleteNote { folder: note.folder.clone(), file: file.clone(), title, identity: identity.clone() })
-    }
-
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.
     /// `holding`: a hold was under way when the frame began.
     fn paint_rows(
@@ -236,145 +258,117 @@ impl AgentsPane {
         holding: bool,
         open_note: Option<(&crate::project_notes::Folder, &str)>,
     ) {
-        let (f, h, ui, now, origin, body) = (l.f, &l.h, l.f.ui, l.now, l.origin, l.body);
-        // Members first, so a team's top row is over them as they slide under it.
         let mut pressed = None;
-        let mut order = std::mem::take(&mut self.view.order);
-        order.clear();
-        order.extend(motion.rows.iter().map(|(key, item)| (item.data.row().parent.is_none(), item.y(now), *key)));
-        order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let order = self.draw_order(l, motion);
         for &(_, _, key) in &order {
-            let Some(item) = motion.rows.get(&key) else { continue };
-            let (placed, row) = (item.data.placed(), item.data.row());
-            let shift = origin + Vec2::new(0.0, item.y(now) - placed.rect.top());
-            let rect = placed.rect.translate(shift);
-            if !rect.intersects(body) {
-                continue;
+            let Some(shown) = shown_row(l, motion, marks, key) else { continue };
+            let leaving = shown.item.leaving;
+            let pointer = if leaving { Pointer::default() } else { self.row_pointer(l, &shown, holding) };
+            if pointer.hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) {
+                pressed = Some(key);
             }
-            let placed = Placed {
-                row: placed.row,
-                rect,
-                level: placed.level,
-                avatar: placed.avatar.translate(shift),
-                text_x: placed.text_x + shift.x,
-                last: placed.last,
-            };
-            let leaving = item.leaving;
-            let mut hovered = false;
-            let mut held = None;
-            let mut hit = None;
+            let rp = self.paint_row_glass(l, &shown, glide_key, open_note);
+            let hits = self.paint_row_look(l, motion, &shown, &rp, glide_key, &pointer);
             if !leaving {
-                hit = h.interact(rect, ("row", key));
-                hovered = hit.as_ref().is_some_and(|h| h.hovered()) || ui.rect_contains_pointer(rect.intersect(h.clip));
-                held = self.hold(hit.as_ref(), hovered, Held::Row(key), now);
-                if hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) {
-                    pressed = Some(key);
-                }
-                if !holding && hit.as_ref().is_some_and(|h| h.clicked()) {
-                    self.activate(key);
-                    ui.ctx().request_repaint();
-                }
-            }
-            let (seen, primary, pinned) = marks.get(&key).copied().unwrap_or_default();
-            let mut rp = l.bp.clone();
-            rp.multiply_opacity(item.opacity(now));
-            // A member on screen: its own glass under it, as a card's.
-            let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
-            if row.parent.is_some() && strength > 0.01 {
-                let (at, radius) = paint::row_glass(rect, false, placed.last);
-                paint::glass(&rp, at, radius, strength, f.theme.accent);
-                self.view.drawn_glass.push((key, at, strength * item.opacity(now)));
-            }
-            // The note open in a note pane is marked as a member on screen is.
-            let is_open = matches!(&row.note, Some(NoteRow { folder, item: NoteItem::Note { file, .. }, .. })
-                if open_note.is_some_and(|(d, n)| d == folder && n == file));
-            if is_open {
-                let (at, radius) = paint::row_glass(rect, false, placed.last);
-                paint::glass(&rp, at, radius, paint::GLASS_FULL * 0.7, f.theme.accent);
-                self.view.drawn_glass.push((key, at, paint::GLASS_FULL * 0.7 * item.opacity(now)));
-            }
-            let look = RowLook {
-                selected: glide_key == Some(key),
-                focused: f.focused,
-                hover: ui.ctx().animate_bool_with_time(f.id(("hover", key)), hovered, if f.animate { 0.12 } else { 0.0 }),
-                seen,
-                primary,
-                pinned,
-                open: ((row.parent.is_none() && item.data.rows.teams[row.team].opens()) || row.kind == RowKind::NotesGroup)
-                    .then(|| motion.teams.get(now, &key)),
-                held,
-            };
-            let hits = paint::row(f, &rp, &placed, row, &item.data.layout.metrics, &look);
-            self.shifted(Held::Row(key), hits.shifted);
-            if leaving {
-                continue;
-            }
-            // Over the row's own click (the later one takes it).
-            if let Some(c) = hits.chevron
-                && let Some(resp) = h.interact(c, ("chevron", key))
-            {
-                if resp.clicked() {
-                    if row.note.is_some() {
-                        self.note_click(key);
-                    } else {
-                        self.selected = Some(key);
-                        self.toggle_team(key);
-                    }
-                    ui.ctx().request_repaint();
-                }
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            // A note's ⋮: its glass menu deletes the note. A mouse right-click on the row opens
-            // it too; a finger's long press (which egui also calls a right click) opens nothing.
-            if let Some(more) = hits.more
-                && let Some(button) = h.interact(more, ("more", key))
-            {
-                let finger = self.view.reveal.is_some_and(|r| r.touch);
-                let right_clicked =
-                    [hit.as_ref(), Some(&button)].into_iter().flatten().any(|r| r.secondary_clicked() && !r.long_touched()) && !finger;
-                if right_clicked {
-                    egui::Popup::open_id(ui.ctx(), dropdown_id(&button));
-                }
-                if button.clicked() || right_clicked {
-                    self.selected = Some(key);
-                    self.view.jumped = false;
-                    self.view.jumping = None;
-                    ui.ctx().request_repaint();
-                }
-                let delete = DropdownItem { label: "Delete", icon: icons::icon_trash, danger: true };
-                if dropdown(&button, &[delete]).is_some() {
-                    self.requests.extend(self.delete_note_request(key));
-                }
-                button.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            if let Some((r, path)) = hits.worktree {
-                let r = r.intersect(h.clip);
-                if r.is_positive() {
-                    ui.interact(r, f.id(("worktree", key)), Sense::hover()).on_hover_text(path);
-                }
-            }
-            if let Some(resp) = hit {
-                // Right-click on an agent's card: make a note in its folder. Only where the card
-                // has its Notes group, so never for a host that can't keep notes (an older
-                // nex-host) or hasn't been listed yet. Not a finger's long press, which is the
-                // hold that scrolls cut-off lines (and egui would take it for a right click too).
-                let finger = self.view.reveal.is_some_and(|r| r.touch);
-                if let Some(folder) = item.data.rows.new_note_folder(placed.row).filter(|_| !finger) {
-                    let card = item.data.rows.teams[row.team].key;
-                    resp.context_menu(|ui| {
-                        if ui.button("New note").clicked() {
-                            self.requests.push(Request::NewNote { folder: folder.clone() });
-                            // Open the card and its group, so the new note shows.
-                            self.expanded.insert(card);
-                            self.notes_open.insert(folder.clone(), true);
-                            ui.close();
-                        }
-                    });
-                }
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                self.row_clicks(l, &shown, hits, pointer.hit);
             }
         }
         self.view.order = order;
         self.view.pressed = pressed;
     }
+
+    /// The order the rows are drawn in: members first, so a team's top row is over them as
+    /// they slide under it. Reuses the room kept in the view state.
+    fn draw_order(&mut self, l: &List, motion: &Motion) -> Vec<(bool, f32, AgentKey)> {
+        let mut order = std::mem::take(&mut self.view.order);
+        order.clear();
+        order.extend(motion.rows.iter().map(|(key, item)| (item.data.row().parent.is_none(), item.y(l.now), *key)));
+        order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        order
+    }
+
+    /// The press, hold and click on the row itself.
+    fn row_pointer(&mut self, l: &List, shown: &Shown, holding: bool) -> Pointer {
+        let (h, ui, key, rect) = (&l.h, l.f.ui, shown.key, shown.placed.rect);
+        let hit = h.interact(rect, ("row", key));
+        let hovered = hit.as_ref().is_some_and(|h| h.hovered()) || ui.rect_contains_pointer(rect.intersect(h.clip));
+        let held = self.hold(hit.as_ref(), hovered, Held::Row(key), l.now);
+        if !holding && hit.as_ref().is_some_and(|h| h.clicked()) {
+            self.activate(key);
+            ui.ctx().request_repaint();
+        }
+        Pointer { hovered, held, hit }
+    }
+
+    /// The row's own glass, under it: a member on screen, and the note that is open. Returns
+    /// the painter the row is drawn with, as faded as the row is.
+    fn paint_row_glass(
+        &mut self,
+        l: &List,
+        shown: &Shown,
+        glide_key: Option<AgentKey>,
+        open_note: Option<(&crate::project_notes::Folder, &str)>,
+    ) -> Painter {
+        let (f, key, row, placed) = (l.f, shown.key, shown.row, &shown.placed);
+        let (seen, primary, _) = shown.mark;
+        let opacity = shown.item.opacity(l.now);
+        let mut rp = l.bp.clone();
+        rp.multiply_opacity(opacity);
+        // A member on screen: its own glass under it, as a card's.
+        let strength = seen * f32::lerp(paint::GLASS_FAINT, paint::GLASS_FULL, primary) * l.own(glide_key, key);
+        if row.parent.is_some() && strength > 0.01 {
+            let (at, radius) = paint::row_glass(placed.rect, false, placed.last);
+            paint::glass(&rp, at, radius, strength, f.theme.accent);
+            self.view.drawn_glass.push((key, at, strength * opacity));
+        }
+        // The note open in a note pane is marked as a member on screen is.
+        let is_open = matches!(&row.note, Some(NoteRow { folder, item: NoteItem::Note { file, .. }, .. })
+            if open_note.is_some_and(|(d, n)| d == folder && n == file));
+        if is_open {
+            let (at, radius) = paint::row_glass(placed.rect, false, placed.last);
+            paint::glass(&rp, at, radius, OPEN_NOTE_GLASS, f.theme.accent);
+            self.view.drawn_glass.push((key, at, OPEN_NOTE_GLASS * opacity));
+        }
+        rp
+    }
+
+    /// The row itself, as it looks this frame. Returns where it takes clicks of its own.
+    fn paint_row_look(&mut self, l: &List, motion: &Motion, shown: &Shown, rp: &Painter, glide_key: Option<AgentKey>, pointer: &Pointer) -> RowHits {
+        let (f, key, row, data) = (l.f, shown.key, shown.row, &shown.item.data);
+        let (seen, primary, pinned) = shown.mark;
+        let look = RowLook {
+            selected: glide_key == Some(key),
+            focused: f.focused,
+            hover: f.ui.ctx().animate_bool_with_time(f.id(("hover", key)), pointer.hovered, if f.animate { HOVER_TIME } else { 0.0 }),
+            seen,
+            primary,
+            pinned,
+            open: ((row.parent.is_none() && data.rows.teams[row.team].opens()) || row.kind == RowKind::NotesGroup)
+                .then(|| motion.teams.get(l.now, &key)),
+            held: pointer.held,
+        };
+        let hits = paint::row(f, rp, &shown.placed, row, &data.layout.metrics, &look);
+        self.shifted(Held::Row(key), hits.shifted);
+        hits
+    }
+}
+
+/// The row of `key` where the motion has it now, unless it's out of sight.
+fn shown_row<'a>(l: &List, motion: &'a Motion, marks: &Marks, key: AgentKey) -> Option<Shown<'a>> {
+    let item = motion.rows.get(&key)?;
+    let (placed, row) = (item.data.placed(), item.data.row());
+    let shift = l.origin + Vec2::new(0.0, item.y(l.now) - placed.rect.top());
+    let rect = placed.rect.translate(shift);
+    if !rect.intersects(l.body) {
+        return None;
+    }
+    let placed = Placed {
+        row: placed.row,
+        rect,
+        level: placed.level,
+        avatar: placed.avatar.translate(shift),
+        text_x: placed.text_x + shift.x,
+        last: placed.last,
+    };
+    Some(Shown { key, item, row, placed, mark: marks.get(&key).copied().unwrap_or_default() })
 }
