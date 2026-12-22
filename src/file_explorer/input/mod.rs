@@ -80,7 +80,7 @@ pub(super) struct Press {
 
 /// Things the right-click menu, the path bar or the action bar asked for (applied after
 /// drawing).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Command {
     Open(usize),
     /// The `k`th app of the right-clicked file's "Open With" list.

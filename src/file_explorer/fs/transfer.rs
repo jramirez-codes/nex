@@ -277,7 +277,7 @@ impl FileExplorer {
     /// The folder entry under `pos`, unless it's one of the files being dragged.
     pub(in crate::file_explorer) fn folder_at(&self, pos: Pos2, dragged: &[PathBuf]) -> Option<PathBuf> {
         let layout = self.layout?;
-        let i = layout.item_at(pos, self.scroll.pos, self.entries.len())?;
+        let i = self.item_under(&layout, pos)?;
         let e = &self.entries[i];
         (e.is_dir && !dragged.contains(&e.path)).then(|| e.path.clone())
     }
