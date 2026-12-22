@@ -13,9 +13,9 @@ use crate::file_explorer::view::items::sizes;
 use crate::file_explorer::view::{Frame, glass};
 use crate::file_explorer::{FileExplorer, StatusLine};
 use crate::pane::PaneId;
-use crate::ui::file_icons::paint_glyph;
+use crate::ui::icons::file_icons::paint_glyph;
 use crate::ui::theme::{ACCENT, ERROR, Theme, white_alpha};
-use crate::ui::{paint, sheet};
+use crate::ui::{overlays::sheet, surfaces::paint};
 
 /// What the action bar draws this frame, decided before the listing handles input.
 pub(super) struct ActionBar {

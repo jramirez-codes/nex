@@ -6,7 +6,7 @@ use egui::ViewportCommand;
 
 use crate::config::{self, Config};
 use crate::render::fonts;
-use crate::ui::glide;
+use crate::ui::motion::glide;
 
 use crate::app::App;
 use crate::app::poll::TRIM_HEAP_DELAY;

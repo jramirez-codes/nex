@@ -11,11 +11,11 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
 
 use crate::render::FONT_REGULAR;
-use crate::ui::file_icons::paint_glyph;
-use crate::ui::glide::Glide;
+use crate::ui::icons::file_icons::paint_glyph;
+use crate::ui::motion::glide::Glide;
 use crate::ui::theme::{HAIRLINE, Theme, white_alpha};
 use crate::ui::widgets::{PaneFrame, pressed_in};
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 use crate::git_diff::git::status::{Change, Status};
 use crate::git_diff::{Column, GitDiff};

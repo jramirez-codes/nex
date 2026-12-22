@@ -8,14 +8,14 @@ mod proc;
 
 use std::path::{Path, PathBuf};
 
-pub use super::desktop::{
+pub use crate::platform::stubs::desktop::{
     DOWNLOADS_NAME, LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text,
     content_rect_px, downloads_dir, feed_links, haptic, listen_for_links, mic_allowed, mirror_copies, opened_links, prepare_mic,
     soft_keyboard_visible, sync_soft_keyboard, typed_text,
 };
-pub use super::fontdb::{find_font, nerd_mono_families};
-pub use super::no_dnd::Dnd;
-pub use super::no_watch::{DirWatch, on_dir_change};
+pub use crate::platform::stubs::no_dnd::Dnd;
+pub use crate::platform::stubs::no_watch::{DirWatch, on_dir_change};
+pub use crate::platform::text::fontdb::{find_font, nerd_mono_families};
 pub use proc::{foreground_job, proc_info, process_start};
 
 use super::{ShortcutStyle, WindowDefaults};
@@ -82,7 +82,7 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// `$XDG_STATE_HOME/nex`, else `%USERPROFILE%\.local\state\nex` (as nex has always kept it).
 pub fn state_dir() -> Option<PathBuf> {
-    super::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
+    super::files::state_dir::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
 }
 
 /// Make `path` and any missing parents. Windows' default ACLs already keep a profile's

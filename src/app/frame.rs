@@ -6,7 +6,7 @@ use std::time::Instant;
 use egui::{Pos2, Rect};
 
 use crate::pane::PaneId;
-use crate::ui::backdrop::Backdrop;
+use crate::ui::surfaces::backdrop::Backdrop;
 
 use crate::app::connect;
 use crate::app::workspace::tab_set::Shown;

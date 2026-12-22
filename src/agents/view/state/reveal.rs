@@ -1,12 +1,12 @@
 //! Press and hold a row to read what's cut off: while the finger stays down, each of its
 //! lines too long for its room scrolls along, marquee-style, to its end and back again
-//! (pausing at each end), from a third of a second into the hold (`ui::hold`), and lifting
+//! (pausing at each end), from a third of a second into the hold (`ui::motion::hold`), and lifting
 //! the finger snaps it back to the faded, cut-off line. The hold never opens the agent, and the list doesn't scroll under it. A
 //! right click does the same on a desktop, until the next press or the pointer leaves.
 //! Lines that fit don't move. With animations off a held line shows its end, still.
 //!
 //! The state is here ([`Reveal`]) with the scrolling's timing ([`offset`], shared with pane headers' titles
-//! from `ui::glide`); the painters
+//! from `ui::motion::glide`); the painters
 //! (`paint`) draw each line [`offset`] along.
 
 use crate::agents::AgentsPane;
@@ -49,8 +49,8 @@ impl Reveal {
 }
 
 /// How far along to draw a line `overflow` points too long for its room, `held` seconds into
-/// a hold: the marquee timing pane headers' titles share (see [`marquee`](crate::ui::glide::marquee)).
-pub(in crate::agents::view) use crate::ui::glide::marquee as offset;
+/// a hold: the marquee timing pane headers' titles share (see [`marquee`](crate::ui::motion::glide::marquee)).
+pub(in crate::agents::view) use crate::ui::motion::glide::marquee as offset;
 
 impl AgentsPane {
     /// A press and hold (or right click) on `hit`, what's `held`, starts its reveal. Returns
@@ -60,7 +60,7 @@ impl AgentsPane {
             // A finger's or the mouse's hold starts once: `pressed_and_held` lasts many frames,
             // and egui's own long press (which it also counts as a right click) comes later.
             // Either lasts until it lets go. A right click starts over.
-            if crate::ui::hold::pressed_and_held(h) || h.long_touched() {
+            if crate::ui::motion::hold::pressed_and_held(h) || h.long_touched() {
                 if self.view.reveal.is_none_or(|r| r.held != held || !r.touch) {
                     self.view.reveal = Some(Reveal::new(held, now, true));
                 }

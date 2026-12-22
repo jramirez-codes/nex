@@ -12,7 +12,7 @@ use crate::file_explorer::view::{Frame, glass};
 use crate::platform::SHORTCUTS;
 use crate::ui::theme::{HAIRLINE, white_alpha};
 use crate::ui::widgets::{IconButton, Segmented};
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 /// The corner radius of what lights up behind a button or a breadcrumb.
 const RADIUS: f32 = 6.0;

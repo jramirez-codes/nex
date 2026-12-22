@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use crate::ui::glide::{Tween, ease_in_out, ease_out};
+use crate::ui::motion::glide::{Tween, ease_in_out, ease_out};
 
 /// A row or header moving to its new place.
 pub const MOVE: f64 = 0.3;

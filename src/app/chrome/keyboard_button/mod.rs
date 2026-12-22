@@ -53,7 +53,7 @@ use crate::app::input::press::{DOUBLE_TAP, FIRST_REPEAT, HOLD_TO_TALK};
 use crate::pane::{PaneId, SoftKeys};
 use crate::platform::{self, Haptic};
 use crate::project_notes::editor::reading::ReadingState;
-use crate::ui::glide::{animations, damped_spring};
+use crate::ui::motion::glide::{animations, damped_spring};
 
 pub(in crate::app) use crate::app::chrome::keyboard_button::gesture::SETTLE;
 

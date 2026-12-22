@@ -22,8 +22,8 @@ use crate::app::App;
 use crate::app::chrome::keyboard_button::KeyboardButton;
 use crate::app::chrome::tabs::AttentionSources;
 use crate::app::chrome::titlebar::{TabScroll, TabStrip};
-use crate::ui::glide::Glide;
-use crate::ui::toast::Toast;
+use crate::ui::motion::glide::Glide;
+use crate::ui::overlays::toast::Toast;
 
 /// What the window draws around the panes, kept across frames: the tab strip, the keyboard
 /// button, toasts, and the window title. Kept by `App` as `chrome`.

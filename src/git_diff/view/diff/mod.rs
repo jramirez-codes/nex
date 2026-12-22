@@ -25,10 +25,10 @@ use crate::git_diff::view::{
     FILE_HEADER_H, Frame, Glyph, HUNK_CAPTION_H, HUNK_GAP, HUNK_PAD_BOTTOM, SIDE, change_color, counts_text, message, mono, opaque,
 };
 use crate::git_diff::{Column, GitDiff, Sel};
-use crate::ui::file_icons::{file_glyph, paint_glyph};
+use crate::ui::icons::file_icons::{file_glyph, paint_glyph};
 use crate::ui::theme::{HAIRLINE, HOVER, Theme};
 use crate::ui::widgets::{HoverShape, IconButton};
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 use cards::{hunk_card, share_bar};
 use lines::{LinesCtx, hunk_lines};
 

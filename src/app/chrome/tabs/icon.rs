@@ -8,7 +8,7 @@ use egui::{Rect, Vec2};
 use crate::agents::model::{AgentKind, Status, tile_phase};
 use crate::app::App;
 use crate::pane::PaneId;
-use crate::ui::{glide, icons};
+use crate::ui::{icons, motion::glide};
 
 /// An app tile to draw: process, title mark, and animation phase (see [`icons::app_tile`]).
 pub(super) type Tile<'a> = (&'a str, Option<&'a str>, Option<f32>);

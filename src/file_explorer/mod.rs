@@ -60,9 +60,9 @@ use crate::config::View;
 use crate::jobs::{Job, Jobs};
 use crate::remote::exec::Transport;
 use crate::remote::machine::{Location, LoginLatch, Machine, MachineKey};
-use crate::ui::file_icons::file_glyph;
-use crate::ui::glide::Glide;
-use crate::ui::scroll::ScrollView;
+use crate::ui::icons::file_icons::file_glyph;
+use crate::ui::motion::glide::Glide;
+use crate::ui::motion::scroll::ScrollView;
 use crate::uri::tilde;
 
 use fs::backend::FsBackend;

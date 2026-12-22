@@ -4,7 +4,7 @@
 use egui::Color32;
 
 use crate::config::Config;
-use crate::ui::backdrop::Backdrop;
+use crate::ui::surfaces::backdrop::Backdrop;
 
 /// `Color32::from_white_alpha`, usable in constants.
 pub const fn white_alpha(a: u8) -> Color32 {

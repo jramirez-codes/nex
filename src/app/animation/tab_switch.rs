@@ -12,7 +12,7 @@ use egui::layers::ShapeIdx;
 use egui::{Pos2, Rect, Shape, Ui, Vec2};
 
 use crate::config::TabAnimation;
-use crate::ui::glide;
+use crate::ui::motion::glide;
 
 use crate::app::animation::transition::{self, Switch, Transition, tessellator};
 

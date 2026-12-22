@@ -9,8 +9,8 @@ use crate::agents::view::list::{List, Shown};
 use crate::agents::view::paint::RowHits;
 use crate::agents::view::rows::NoteItem;
 use crate::agents::{AgentsPane, Request};
-use crate::ui::dropdown::{DropdownItem, dropdown, dropdown_id};
 use crate::ui::icons;
+use crate::ui::overlays::dropdown::{DropdownItem, dropdown, dropdown_id};
 
 impl AgentsPane {
     /// What `Delete` on row `key` asks for when it is a note's: delete that note, the row's

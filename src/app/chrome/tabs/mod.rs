@@ -26,7 +26,7 @@ use egui::{Color32, Rect};
 use crate::agents::model::AgentKey;
 use crate::agents::notify;
 use crate::app::animation::tab_close::{TabDrawn, TabGhost};
-use crate::ui::glide::Glide;
+use crate::ui::motion::glide::Glide;
 use crate::ui::theme::white_alpha;
 
 pub(in crate::app::chrome) use attention::attention_phase;

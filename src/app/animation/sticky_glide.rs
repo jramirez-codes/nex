@@ -5,7 +5,7 @@
 
 use egui::Rect;
 
-use crate::ui::glide::{self, ease_out};
+use crate::ui::motion::glide::{self, ease_out};
 
 /// Length of the glide, in seconds (about as long as the tab transitions).
 const GLIDE: f64 = 0.22;

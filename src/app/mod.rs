@@ -44,7 +44,7 @@ use egui::Color32;
 
 use crate::ui::theme::white_alpha;
 
-/// The press and hold timings, for the touch controls outside `app` (the file explorer, `ui::hold`).
+/// The press and hold timings, for the touch controls outside `app` (the file explorer, `ui::motion::hold`).
 pub(crate) use input::press;
 pub use state::App;
 

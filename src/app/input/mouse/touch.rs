@@ -48,7 +48,7 @@ pub(super) struct TouchFling {
     id: PaneId,
     rect: Rect,
     pos: Pos2,
-    fling: crate::ui::Fling,
+    fling: crate::ui::motion::fling::Fling,
 }
 
 impl App {
@@ -141,7 +141,7 @@ impl App {
             }
             TouchGesture::Scrolling => {
                 let v = press.velocity.y;
-                if let Some(fling) = crate::ui::Fling::start(ctx, v) {
+                if let Some(fling) = crate::ui::motion::fling::Fling::start(ctx, v) {
                     self.input.mouse.fling = Some(TouchFling { id: press.id, rect: press.rect, pos, fling });
                 }
             }

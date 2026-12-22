@@ -1,11 +1,11 @@
 //! How long a press is held before it means something else: one value per gesture, shared by
 //! every touch control that has it (the terminal, the file explorer, the tab strip, pane
 //! headers, the keyboard button). All in seconds. `crate::app::press` re-exports this for
-//! the file explorer and `ui::hold`.
+//! the file explorer and `ui::motion::hold`.
 
 /// A finger held still this long arms what comes next without changing anything yet: a held
 /// tab then drags to reorder instead of swiping the strip (`chrome/tabs.rs`), and a held pane
-/// header or Agents card scrolls its long title to be read (`ui::hold`). Short, because the
+/// header or Agents card scrolls its long title to be read (`ui::motion::hold`). Short, because the
 /// finger is often about to move on and the user is waiting for it.
 pub(crate) const HOLD: f64 = 0.35;
 /// A finger held still this long on a terminal or a file listing starts selecting there. Longer

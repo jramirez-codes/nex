@@ -6,8 +6,8 @@
 use egui::{Color32, Painter, Rect, Stroke, StrokeKind};
 
 use crate::file_explorer::view::items::ItemState;
-use crate::ui::glass::agents_highlight;
-use crate::ui::paint::glass_pill;
+use crate::ui::surfaces::glass::agents_highlight;
+use crate::ui::surfaces::paint::glass_pill;
 use crate::ui::theme::Theme;
 
 /// The corner radius of a row's or tile's background.

@@ -6,9 +6,9 @@ use egui::{Color32, FontId, Id, PointerButton, Pos2, Rect, Sense, Stroke, Stroke
 use crate::agents::model::{AgentKind, Status};
 use crate::agents::notify;
 use crate::config::AgentsTab;
-use crate::ui::glide::Lerp;
+use crate::ui::motion::glide::Lerp;
 use crate::ui::theme::{HOVER, Theme};
-use crate::ui::{dog, glide, paint};
+use crate::ui::{mascot::dog, motion::glide, surfaces::paint};
 
 use crate::app::App;
 use crate::app::actions::Action;

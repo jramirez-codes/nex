@@ -11,7 +11,7 @@ use crate::project_notes::editor::model::inline::{self, Span};
 use crate::project_notes::editor::model::{self, LineKind};
 use crate::project_notes::editor::view::highlight::LineColors;
 use crate::project_notes::editor::view::sizes::*;
-use crate::ui::paint::bold;
+use crate::ui::surfaces::paint::bold;
 use crate::ui::theme::Theme;
 
 /// How a line is drawn: sizes already scaled by the zoom.

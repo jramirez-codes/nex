@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egui::Rect;
 
-use crate::ui::glide::{Lerp, ease_out};
+use crate::ui::motion::glide::{Lerp, ease_out};
 
 /// How long a glide from one item to another takes, in seconds. It is eased out (fast at
 /// first), so the glass keeps up when a held arrow key starts a new glide every few frames.

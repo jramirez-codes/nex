@@ -38,7 +38,7 @@ use crate::jobs::Job;
 use crate::pane::PaneId;
 use crate::remote::exec::Transport;
 use crate::remote::machine::{Location, LoginLatch};
-use crate::ui::scroll::ScrollView;
+use crate::ui::motion::scroll::ScrollView;
 
 use crate::git_diff::git::backend::GitBackend;
 use crate::git_diff::git::diff::FileDiff;

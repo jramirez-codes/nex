@@ -4,7 +4,7 @@
 use egui::{Color32, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2, ViewportCommand};
 
 use crate::platform;
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{is_fullscreen, is_maximized};
 

@@ -12,7 +12,7 @@ use crate::app::workspace::panes::pane_drag::{DropTarget, SPRING_DELAY};
 use crate::pane::PaneId;
 use crate::ui::theme::{HOVER, HOVER_STRONG, Theme};
 use crate::ui::widgets::{HoverShape, IconButton};
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 use super::attention::{attention_phase, paint_attention};
 use super::icon::Tile;

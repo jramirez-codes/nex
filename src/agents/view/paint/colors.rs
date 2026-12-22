@@ -7,7 +7,7 @@ use crate::agents::model::Status;
 use crate::agents::view::layout::Metrics;
 use crate::agents::view::rows::{Badge, Section};
 use crate::ui::theme::Theme;
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 /// The status colors, from the mockup (Apple's dark-mode system colors).
 pub(in crate::agents::view) const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x0a);
@@ -47,7 +47,7 @@ pub(in crate::agents::view) fn section_header(p: &Painter, r: Rect, section: Sec
 pub(in crate::agents::view) fn section_glyph(section: Section) -> (icons::SectionGlyph, Color32) {
     use icons::SectionGlyph as G;
     match section {
-        Section::Pipelines => (G::Pipelines, crate::ui::tile::tile_color(icons::PIPELINE_PROCESS)),
+        Section::Pipelines => (G::Pipelines, crate::ui::icons::tile::tile_color(icons::PIPELINE_PROCESS)),
         Section::Status(Status::NeedsYou) => (G::NeedsYou, badge_color(Badge::NeedsYou)),
         Section::Status(Status::Working) => (G::Working, badge_color(Badge::Working)),
         Section::Status(Status::Done) => (G::Done, badge_color(Badge::Done)),

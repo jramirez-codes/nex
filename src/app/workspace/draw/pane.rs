@@ -9,8 +9,8 @@ use crate::app::actions::Action;
 use crate::app::workspace::draw::{PANE_RADIUS, PaneView};
 use crate::app::workspace::panes::PaneRequest;
 use crate::pane::PaneKind;
-use crate::ui::backdrop::Backdrop;
-use crate::ui::paint;
+use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::surfaces::paint;
 use crate::ui::theme::{Theme, darken};
 use crate::ui::widgets::pressed_in;
 

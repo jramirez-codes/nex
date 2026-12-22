@@ -151,7 +151,7 @@ fn code_keeps_its_arrows() {
 fn the_fonts_have_the_arrow() {
     let mut rig = Rig::new();
     rig.frame(&mut Editor::new(""), vec![]);
-    for font in [egui::FontId::proportional(16.0), crate::ui::paint::bold(16.0)] {
+    for font in [egui::FontId::proportional(16.0), crate::ui::surfaces::paint::bold(16.0)] {
         assert!(rig.ctx.fonts_mut(|f| f.has_glyph(&font, '→')), "{font:?}");
     }
 }

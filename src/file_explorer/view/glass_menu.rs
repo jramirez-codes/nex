@@ -1,5 +1,5 @@
 //! The right-click menu's rows on glass, drawn like the dropdown on note rows
-//! (`ui/dropdown.rs`), and the "Open With" submenu that opens beside its row.
+//! (`ui/overlays/dropdown.rs`), and the "Open With" submenu that opens beside its row.
 
 use egui::containers::menu::{SubMenu, menu_style};
 use egui::{Align2, Color32, CursorIcon, Margin, Rect, Sense, Stroke, StrokeKind, Style, Ui, Vec2, WidgetInfo, WidgetType};
@@ -7,9 +7,9 @@ use egui::{Align2, Color32, CursorIcon, Margin, Rect, Sense, Stroke, StrokeKind,
 use crate::file_explorer::input::Command;
 use crate::file_explorer::view::glass;
 use crate::file_explorer::view::menu::{Action, Row};
-use crate::ui::edit_menu::{HEIGHT, MOUSE_HEIGHT};
-use crate::ui::file_icons::paint_glyph;
-use crate::ui::paint::bold;
+use crate::ui::icons::file_icons::paint_glyph;
+use crate::ui::overlays::edit_menu::{HEIGHT, MOUSE_HEIGHT};
+use crate::ui::surfaces::paint::bold;
 use crate::ui::theme::{ERROR, Theme, white_alpha};
 
 /// The font size for a finger, and for a mouse.

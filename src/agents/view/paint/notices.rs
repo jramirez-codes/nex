@@ -7,9 +7,9 @@ use egui::{Align2, Painter, Pos2, Rect, Vec2};
 
 use crate::agents::view::layout::Metrics;
 use crate::agents::view::{Frame, SIDE, ui_font};
-use crate::ui::notice::{self, Notice};
+use crate::ui::overlays::notice::{self, Notice};
 use crate::ui::theme::white_alpha;
-use crate::ui::{icons, paint};
+use crate::ui::{icons, surfaces::paint};
 
 /// The host notices laid out for a frame: each with its rect (before any swipe) and
 /// presence, and how far down they push the list's content.

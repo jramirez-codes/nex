@@ -12,7 +12,7 @@ use crate::app::input::press::DOUBLE_TAP;
 use crate::app::tests::{PHONE, STEP, TempDir, TestApp, btn, quiet_shell};
 use crate::pane::{Axis, PaneId};
 use crate::platform::ShortcutStyle;
-use crate::ui::edit_menu::{MenuItem, MenuStyle};
+use crate::ui::overlays::edit_menu::{MenuItem, MenuStyle};
 
 /// A desktop's window.
 const DESKTOP: Vec2 = Vec2::new(1400.0, 800.0);

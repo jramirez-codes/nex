@@ -18,8 +18,8 @@ use crate::app::workspace::layout::Divider;
 use crate::app::workspace::panes::pane_drag::DragFrame;
 use crate::app::{App, PANE_GAP};
 use crate::pane::{Axis, PaneId};
-use crate::ui::backdrop::Backdrop;
-use crate::ui::paint;
+use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::surfaces::paint;
 use crate::ui::theme::Theme;
 
 /// Half the cursor's blink cycle: how long it stays shown, and then hidden.

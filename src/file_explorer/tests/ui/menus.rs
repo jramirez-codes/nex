@@ -315,7 +315,7 @@ fn a_long_press_opens_a_finger_sized_menu_and_escape_closes_it() {
     }
     for label in ["Open", "Copy", "Delete…"] {
         let r = h.find(label).unwrap_or_else(|| panic!("no “{label}” in the menu"));
-        assert_eq!(r.height(), crate::ui::edit_menu::HEIGHT, "{label}: {r:?}");
+        assert_eq!(r.height(), crate::ui::overlays::edit_menu::HEIGHT, "{label}: {r:?}");
         assert!(r.width() >= 200.0, "{label}: {r:?}");
     }
     assert!(drawn(&h, "Delete…"));

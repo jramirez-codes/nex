@@ -11,7 +11,7 @@ use crate::file_explorer::fs::transfer::Clip;
 use crate::file_explorer::view::glide::Selected;
 use crate::file_explorer::view::items::{ItemState, Layout, background_rect, item_background, name_rect, paint_row, paint_tile};
 use crate::file_explorer::view::{Frame, glass};
-use crate::ui::glide::animations;
+use crate::ui::motion::glide::animations;
 use crate::ui::theme::ERROR;
 
 /// The white's alpha of the soft tint that marks the selected item until its glass is there.

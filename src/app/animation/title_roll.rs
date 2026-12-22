@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use crate::pane::PaneId;
-use crate::ui::glide::ease_out;
+use crate::ui::motion::glide::ease_out;
 
 /// Length of a roll, in seconds.
 pub(in crate::app) const ROLL: f64 = 0.25;

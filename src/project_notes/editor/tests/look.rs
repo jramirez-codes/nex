@@ -20,7 +20,7 @@ fn headings_are_sized_like_obsidians() {
         let galley = v.galley.as_ref().expect("text");
         let font = &galley.job.sections[0].format.font_id;
         assert!((font.size - 16.0 * scale).abs() < 1e-3, "H{} font {}", k + 1, font.size);
-        assert_eq!(font.family, crate::ui::paint::bold(1.0).family, "H{} is in the bold face", k + 1);
+        assert_eq!(font.family, crate::ui::surfaces::paint::bold(1.0).family, "H{} is in the bold face", k + 1);
     }
     assert!((lay.lines[6].pitch - 24.0).abs() < 1e-3, "body line height");
 

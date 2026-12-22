@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::app::ssh::hosts::notes::{host_note, reason};
 use crate::app::ssh::hosts::saved::{from_json, to_json};
-use crate::ui::notice::Tone;
+use crate::ui::overlays::notice::Tone;
 
 #[test]
 fn a_not_connected_reason_drops_what_the_notice_says() {

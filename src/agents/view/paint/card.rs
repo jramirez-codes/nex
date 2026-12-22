@@ -6,7 +6,7 @@ use crate::agents::view::paint::row::RowLook;
 use egui::epaint::Shadow;
 use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::ui::glide::Lerp;
+use crate::ui::motion::glide::Lerp;
 use crate::ui::theme::white_alpha;
 
 /// A card's corners.
@@ -53,7 +53,7 @@ pub(in crate::agents::view) fn glass(p: &Painter, r: Rect, radius: f32, strength
         return;
     }
     if egui_glass::is_active(p.ctx()) {
-        egui_glass::paint(p, r, radius, &crate::ui::glass::agents_highlight(accent, strength));
+        egui_glass::paint(p, r, radius, &crate::ui::surfaces::glass::agents_highlight(accent, strength));
     } else {
         p.rect_filled(r, radius, glass_fill(accent, strength));
     }

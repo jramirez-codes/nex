@@ -8,7 +8,7 @@ use crate::agents::model::AgentKey;
 use crate::agents::motion;
 use crate::agents::view::paint;
 use crate::agents::view::state::motion_state::Motion;
-use crate::ui::glide::{Lerp, ease_in_out};
+use crate::ui::motion::glide::{Lerp, ease_in_out};
 
 /// A row jumped to its agent, while the selection's glass is held on it (see
 /// [`ViewState::jumping`](crate::agents::view::state::ViewState)).

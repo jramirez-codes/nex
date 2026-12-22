@@ -5,8 +5,8 @@ use egui::{Color32, Rect, Shape};
 
 use crate::app::tests::{DESKTOP, TestApp};
 use crate::config::{BackgroundStyle, Config};
-use crate::ui::backdrop::Backdrop;
-use crate::ui::paint::pane_material;
+use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::surfaces::paint::pane_material;
 use crate::ui::theme::{Theme, WALLPAPER_FILL};
 
 /// Every rect in `shape`, with its fill; meshes (pane glass) as their bounds and their most

@@ -11,7 +11,7 @@ use crate::agents::view::rows::{Badge, Meta, Row, RowKind};
 use crate::agents::view::state::reveal;
 use crate::agents::view::{Frame, ui_font};
 use crate::render::FONT_REGULAR;
-use crate::ui::paint;
+use crate::ui::surfaces::paint;
 
 /// The Nerd Font's git-branch icon, before a worktree's name (as the Changes pane's branch).
 const BRANCH_GLYPH: char = '\u{e725}';

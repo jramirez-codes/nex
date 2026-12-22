@@ -11,14 +11,14 @@ mod memory;
 mod proc;
 mod watch;
 
-pub use super::desktop::{
-    DOWNLOADS_NAME, LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text,
-    content_rect_px, downloads_dir, feed_links, haptic, listen_for_links, mic_allowed, mirror_copies, opened_links, prepare_mic,
-    soft_keyboard_visible, sync_soft_keyboard, typed_text,
-};
 pub use super::unix::{
     FileLock, config_dir, create_private_dir, file_mode, format_local_time, home_dir, hostname, is_executable, lock_file, owner_names,
     private_file_options, pty_options, pty_pid, shell_quote, state_dir, symlink,
+};
+pub use crate::platform::stubs::desktop::{
+    DOWNLOADS_NAME, LOCAL_SHELLS, SMALL_SCREEN, SOFT_KEYBOARD, SYSTEM_BACK, ask_mic, clipboard_has_image, clipboard_image, clipboard_text,
+    content_rect_px, downloads_dir, feed_links, haptic, listen_for_links, mic_allowed, mirror_copies, opened_links, prepare_mic,
+    soft_keyboard_visible, sync_soft_keyboard, typed_text,
 };
 pub use apps::{apps_for, mime_type, open_with};
 pub use clipboard::clipboard_files;

@@ -8,7 +8,7 @@ use crate::project_notes::editor::model::reveal::Reveal;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::view::{self, Arrows, Layout, LayoutKey};
 use crate::project_notes::editor::{Editor, EditorArgs, EditorOutput};
-use crate::ui::scroll::ScrollView;
+use crate::ui::motion::scroll::ScrollView;
 use crate::ui::theme::Theme;
 
 /// The space kept above and below the caret when it is scrolled into view.

@@ -1,5 +1,5 @@
 //! `tab-animation = ink`: the new tab soaks through the old one from a drop under its tab,
-//! like water bleeding through a sheet of paper (the math is in `ui::ink`).
+//! like water bleeding through a sheet of paper (the math is in `ui::surfaces::ink`).
 //!
 //! Only shapes the front is crossing are tessellated and shaded; the rest are drawn as they
 //! are (or not at all), which keeps a frame of the bleed cheap. Liquid Glass can't be
@@ -12,7 +12,7 @@ use egui::epaint::{ClippedShape, Mesh, Tessellator};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::{Painter, Rect, Shape};
 
-use crate::ui::ink::{self, Bleed, Cover};
+use crate::ui::surfaces::ink::{self, Bleed, Cover};
 
 use super::{Switch, Transition, tessellator};
 
@@ -157,7 +157,7 @@ fn parts(tess: &mut Tessellator, clip: Rect, shape: Shape) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::ink::INK_ANIM;
+    use crate::ui::surfaces::ink::INK_ANIM;
     use egui::{Color32, Pos2};
     use egui_glass::{Glass, Material, glass_in};
 

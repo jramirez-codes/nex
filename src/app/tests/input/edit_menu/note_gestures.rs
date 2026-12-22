@@ -7,7 +7,7 @@ use egui::{Event, Modifiers, Pos2, TouchPhase, Vec2};
 use crate::app::tests::input::edit_menu::{HOLD, note_window};
 use crate::app::tests::{MENU_FADE_IN, TestApp};
 use crate::pane::PaneId;
-use crate::ui::edit_menu::{HEIGHT, MenuItem};
+use crate::ui::overlays::edit_menu::{HEIGHT, MenuItem};
 
 impl TestApp {
     /// A click at `p` with `button` and `modifiers`, then let the menu settle.
