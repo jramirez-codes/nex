@@ -7,15 +7,9 @@ use std::time::{Duration, Instant};
 use crate::agents::model::{AgentKey, AgentKind, Probe, Source};
 use crate::app::actions::Action;
 use crate::app::chrome::tabs::{ATTENTION_CYCLES, ATTENTION_PULSE};
-use crate::app::tests::{DESKTOP, STEP, TestApp};
+use crate::app::tests::{DESKTOP, STEP, TestApp, no_blink, repaint_delay};
 use crate::app::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
-use crate::config::Config;
 use crate::pane::Axis;
-
-/// How long the frame asked to wait before the next one (`Duration::MAX`: for ever).
-fn repaint_delay(out: &egui::FullOutput) -> Duration {
-    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
-}
 
 /// All the shells' output so far.
 fn output(win: &TestApp) -> u64 {
@@ -100,14 +94,10 @@ fn quiet_frame(win: &mut TestApp, focused: bool) -> Duration {
     panic!("the shells never went quiet");
 }
 
-fn quiet_config() -> Config {
-    Config { cursor_blink: false, ..Default::default() }
-}
-
 /// Two tabs at rest in a window that is `focused` or not, the first (hidden, split in two) with
 /// an attention dot on its first pane.
 fn with_a_dot(focused: bool) -> TestApp {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 2);
     win.app.show_tab(0);
     win.act(Action::Split(Axis::Horizontal));
     win.app.show_tab(1);
@@ -197,7 +187,7 @@ fn more_attention_in_an_unfocused_window_stays_quiet() {
 #[test]
 fn reordering_tabs_does_not_pulse_a_settled_dot_again() {
     // Three tabs, the last showing, a settled dot on the middle one.
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 3);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 3);
     settle_shells(&mut win);
     poll_until_quiet(&mut win, true);
     let id = win.app.tabs[1].root.panes()[0];
@@ -267,7 +257,7 @@ fn generation(win: &TestApp, uid: u64) -> u64 {
 
 #[test]
 fn the_same_agent_needing_you_again_pulses_the_dot_again() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 2);
     settle_shells(&mut win);
     poll_until_quiet(&mut win, true);
     // Hold off the process poll, which would find no agents in these shells.

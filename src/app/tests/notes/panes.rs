@@ -7,83 +7,17 @@ use std::time::{Duration, Instant};
 
 use egui::Pos2;
 
-use super::{DESKTOP, SETTLE, TempDir, TestApp, btn};
 use crate::app::actions::Action;
+use crate::app::tests::{DESKTOP, SETTLE, TempDir, TestApp, btn};
 use crate::app::workspace::layout::Node;
 use crate::app::workspace::panes::Pane;
 use crate::config::Config;
-use crate::pane::{Axis, Direction, PaneKind};
+use crate::pane::{Axis, Direction, PaneId, PaneKind};
 use crate::project_notes::{Folder, pane::NotePane};
-
-type PaneId = u64;
-
-// --- Helpers copied from `drop.rs` (its methods are private to that module) ---
-
-fn card(s: &TestApp, id: PaneId) -> egui::Rect {
-    s.app.frame.card_rects.iter().find(|(p, _)| *p == id).expect("pane not shown").1
-}
-
-/// The middle of pane `id`'s header, away from its buttons.
-fn header(s: &TestApp, id: PaneId) -> Pos2 {
-    let r = card(s, id);
-    Pos2::new(r.left() + 60.0, r.top() + 12.0)
-}
-
-fn order(s: &TestApp) -> Vec<PaneId> {
-    s.app.cur_tab().unwrap().root.panes()
-}
-
-fn tab_at(s: &TestApp, uid: u64) -> Pos2 {
-    s.app.chrome.strip.tab_hits.iter().find(|(u, _)| *u == uid).expect("tab not drawn").1.center()
-}
-
-fn shown_uid(s: &TestApp) -> u64 {
-    s.app.cur_tab().unwrap().uid
-}
-
-fn panes_of(s: &TestApp, uid: u64) -> Vec<PaneId> {
-    s.app.tabs.iter().find(|t| t.uid == uid).expect("no such tab").root.panes()
-}
-
-/// Press the mouse at `from` (a header) and drag to `to`, still holding the button.
-fn grab(s: &mut TestApp, from: Pos2, to: Pos2) {
-    s.frame(vec![egui::Event::PointerMoved(from)]);
-    s.frame(vec![btn(from, true)]);
-    move_to(s, from, to);
-    assert!(s.app.input.pane_drag.is_some(), "header drag never started");
-}
-
-fn move_to(s: &mut TestApp, from: Pos2, to: Pos2) {
-    for k in 1..=20 {
-        s.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 20.0))]);
-    }
-}
-
-fn release(s: &mut TestApp, at: Pos2) {
-    s.frame(vec![btn(at, false)]);
-    s.frames(SETTLE);
-}
-
-fn mouse_drag(s: &mut TestApp, from: Pos2, to: Pos2) {
-    grab(s, from, to);
-    release(s, to);
-}
-
-fn hold(s: &mut TestApp, secs: f64) {
-    for _ in 0..(secs / 0.016).ceil() as usize {
-        s.frame(vec![]);
-    }
-}
-
-// --- Fixtures ---
 
 /// Frames until `id`'s text is read, so typing doesn't get overwritten by it.
 fn wait_for_text(h: &mut TestApp, id: PaneId) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while h.app.panes.note(id).unwrap().text().is_empty() && Instant::now() < deadline {
-        h.frames(1);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    h.wait_for_note_text(id);
     assert!(!h.app.panes.note(id).unwrap().text().is_empty(), "the note never loaded");
 }
 
@@ -125,10 +59,10 @@ struct Two {
 /// A note beside a terminal in the first tab (shown), and a second tab with one terminal.
 fn two_tabs() -> Two {
     let (mut h, dir, shell, note) = note_beside_a_terminal();
-    let first = shown_uid(&h);
+    let first = h.shown_uid();
     h.pass(|app, ctx| app.new_tab(ctx, None, None));
     h.frames(SETTLE);
-    let (second, lone) = (shown_uid(&h), order(&h)[0]);
+    let (second, lone) = (h.shown_uid(), h.order()[0]);
     h.app.show_tab(0);
     h.frames(SETTLE);
     Two { h, dir, shell, note, first, second, lone }
@@ -174,8 +108,8 @@ fn a_note_pane_moves_to_another_tab_by_action_keeping_its_editor() {
     let Two { mut h, dir, shell, note, first, second, lone } = two_tabs();
     type_before(&mut h, note);
     h.act(Action::PaneToTab(note, second));
-    assert_eq!(panes_of(&h, second), vec![lone, note]);
-    assert_eq!(panes_of(&h, first), vec![shell]);
+    assert_eq!(h.panes_of(second), vec![lone, note]);
+    assert_eq!(h.panes_of(first), vec![shell]);
     check_kept(&mut h, &dir, note);
 }
 
@@ -185,8 +119,8 @@ fn a_note_pane_moves_to_a_new_tab_keeping_its_editor() {
     type_before(&mut h, note);
     h.act(Action::PaneToNewTab(note));
     assert_eq!(h.app.tabs.len(), 3);
-    assert_eq!(panes_of(&h, first), vec![shell]);
-    assert_eq!(order(&h), vec![note]);
+    assert_eq!(h.panes_of(first), vec![shell]);
+    assert_eq!(h.order(), vec![note]);
     check_kept(&mut h, &dir, note);
 }
 
@@ -195,8 +129,8 @@ fn a_note_pane_moves_beside_a_pane_of_another_tab() {
     let Two { mut h, dir, shell, note, first, second, lone } = two_tabs();
     type_before(&mut h, note);
     h.act(Action::MovePane(note, lone, Direction::Down));
-    assert_eq!(panes_of(&h, first), vec![shell]);
-    assert_eq!(panes_of(&h, second), vec![lone, note]);
+    assert_eq!(h.panes_of(first), vec![shell]);
+    assert_eq!(h.panes_of(second), vec![lone, note]);
     let tab = h.app.tabs.iter().find(|t| t.uid == second).unwrap();
     let Node::Split { axis, .. } = &tab.root else { panic!("not split") };
     assert_eq!(*axis, Axis::Vertical);
@@ -209,11 +143,11 @@ fn a_note_pane_moves_beside_a_pane_of_another_tab() {
 fn dragging_a_note_header_onto_another_tab_moves_it() {
     let Two { mut h, dir, shell, note, first, second, lone } = two_tabs();
     type_before(&mut h, note);
-    let (from, to) = (header(&h, note), tab_at(&h, second));
-    mouse_drag(&mut h, from, to);
-    assert_eq!(shown_uid(&h), second);
-    assert_eq!(panes_of(&h, second), vec![lone, note]);
-    assert_eq!(panes_of(&h, first), vec![shell]);
+    let (from, to) = (h.header(note), h.tab_at(second));
+    h.mouse_drag(from, to);
+    assert_eq!(h.shown_uid(), second);
+    assert_eq!(h.panes_of(second), vec![lone, note]);
+    assert_eq!(h.panes_of(first), vec![shell]);
     assert_eq!(h.app.focused_pane(), Some(note));
     check_kept(&mut h, &dir, note);
 }
@@ -222,13 +156,13 @@ fn dragging_a_note_header_onto_another_tab_moves_it() {
 fn dragging_a_note_header_onto_an_edge_stacks_it() {
     let (mut h, dir, shell, note) = note_beside_a_terminal();
     type_before(&mut h, note);
-    let r = card(&h, shell);
-    let (from, to) = (header(&h, note), Pos2::new(r.center().x, r.bottom() - 15.0));
-    mouse_drag(&mut h, from, to);
-    assert_eq!(order(&h), vec![shell, note]);
+    let r = h.card(shell);
+    let (from, to) = (h.header(note), Pos2::new(r.center().x, r.bottom() - 15.0));
+    h.mouse_drag(from, to);
+    assert_eq!(h.order(), vec![shell, note]);
     let Some(Node::Split { axis, .. }) = h.app.cur_tab().map(|t| &t.root) else { panic!("not split") };
     assert_eq!(*axis, Axis::Vertical);
-    assert!(card(&h, note).top() > card(&h, shell).bottom());
+    assert!(h.card(note).top() > h.card(shell).bottom());
     check_kept(&mut h, &dir, note);
 }
 
@@ -236,10 +170,10 @@ fn dragging_a_note_header_onto_an_edge_stacks_it() {
 fn dragging_a_note_header_onto_the_middle_of_a_pane_swaps_them() {
     let (mut h, dir, shell, note) = note_beside_a_terminal();
     type_before(&mut h, note);
-    let (from, to) = (header(&h, note), card(&h, shell).center());
-    mouse_drag(&mut h, from, to);
-    assert_eq!(order(&h), vec![note, shell]);
-    assert!(card(&h, note).left() < card(&h, shell).left());
+    let (from, to) = (h.header(note), h.card(shell).center());
+    h.mouse_drag(from, to);
+    assert_eq!(h.order(), vec![note, shell]);
+    assert!(h.card(note).left() < h.card(shell).left());
     check_kept(&mut h, &dir, note);
 }
 
@@ -248,16 +182,16 @@ fn a_lone_note_pane_can_be_dragged_to_another_tab() {
     let Two { mut h, dir, shell, note, first, second, lone } = two_tabs();
     h.act(Action::PaneToNewTab(note));
     h.frames(SETTLE);
-    let alone = shown_uid(&h);
-    assert_eq!(order(&h), vec![note]);
+    let alone = h.shown_uid();
+    assert_eq!(h.order(), vec![note]);
     type_before(&mut h, note);
-    let (from, to) = (header(&h, note), tab_at(&h, second));
-    mouse_drag(&mut h, from, to);
+    let (from, to) = (h.header(note), h.tab_at(second));
+    h.mouse_drag(from, to);
     assert_eq!(h.app.tabs.len(), 2);
     assert!(h.app.tabs.iter().all(|t| t.uid != alone), "the note's old tab stayed open");
-    assert_eq!(shown_uid(&h), second);
-    assert_eq!(panes_of(&h, second), vec![lone, note]);
-    assert_eq!(panes_of(&h, first), vec![shell]);
+    assert_eq!(h.shown_uid(), second);
+    assert_eq!(h.panes_of(second), vec![lone, note]);
+    assert_eq!(h.panes_of(first), vec![shell]);
     check_kept(&mut h, &dir, note);
 }
 
@@ -265,21 +199,21 @@ fn a_lone_note_pane_can_be_dragged_to_another_tab() {
 fn holding_a_note_over_a_tab_opens_it_to_place_the_note() {
     let Two { mut h, dir, shell, note, first, second, lone } = two_tabs();
     type_before(&mut h, note);
-    let (from, tab) = (header(&h, note), tab_at(&h, second));
-    grab(&mut h, from, tab);
-    assert_eq!(shown_uid(&h), first, "opened before the delay");
-    hold(&mut h, crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
-    assert_eq!(shown_uid(&h), second);
+    let (from, tab) = (h.header(note), h.tab_at(second));
+    h.grab(from, tab);
+    assert_eq!(h.shown_uid(), first, "opened before the delay");
+    h.hold(crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
+    assert_eq!(h.shown_uid(), second);
     h.frames(SETTLE);
     // Onto the left edge of the lone pane there.
-    let r = card(&h, lone);
+    let r = h.card(lone);
     let to = Pos2::new(r.left() + 20.0, r.center().y);
-    move_to(&mut h, tab, to);
-    release(&mut h, to);
-    assert_eq!(shown_uid(&h), second);
-    assert_eq!(panes_of(&h, second), vec![note, lone]);
-    assert_eq!(panes_of(&h, first), vec![shell]);
-    assert!(card(&h, note).right() < card(&h, lone).left());
+    h.move_to(tab, to);
+    h.release(to);
+    assert_eq!(h.shown_uid(), second);
+    assert_eq!(h.panes_of(second), vec![note, lone]);
+    assert_eq!(h.panes_of(first), vec![shell]);
+    assert!(h.card(note).right() < h.card(lone).left());
     check_kept(&mut h, &dir, note);
 }
 
@@ -310,7 +244,7 @@ fn pair(note: bool) -> (TestApp, TempDir, PaneId, PaneId, u64, PaneId) {
     };
     h.pass(|app, ctx| app.new_tab(ctx, None, None));
     h.frames(SETTLE);
-    let (second, lone) = (shown_uid(&h), order(&h)[0]);
+    let (second, lone) = (h.shown_uid(), h.order()[0]);
     h.app.show_tab(0);
     h.frames(SETTLE);
     h.app.cur_tab_mut().unwrap().focused = p;
@@ -331,7 +265,7 @@ fn outcome(h: &TestApp, shell: PaneId, p: PaneId, lone: PaneId) -> String {
         .to_string()
     };
     let tabs: Vec<String> = h.app.tabs.iter().map(|t| format!("{}{}", shape(&t.root, &name), if t.zoomed { " zoomed" } else { "" })).collect();
-    let shown = h.app.tabs.iter().position(|t| t.uid == shown_uid(h));
+    let shown = h.app.tabs.iter().position(|t| t.uid == h.shown_uid());
     let focus = h.app.focused_pane().map(name);
     format!("tabs {tabs:?} shown {shown:?} focus {focus:?} sticky {}", h.app.is_sticky(p))
 }
@@ -377,7 +311,7 @@ fn closing_a_note_pane_writes_its_text_and_collapses_the_split() {
     let file = h.app.panes.note(note).unwrap().file().to_string();
     h.act(Action::ClosePane(note));
     h.frames(SETTLE);
-    assert_eq!(order(&h), vec![shell]);
+    assert_eq!(h.order(), vec![shell]);
     assert!(h.app.panes.note(note).is_none());
     // The write may finish on another thread.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -393,14 +327,14 @@ fn a_tab_with_a_note_reorders_in_the_strip() {
     let Two { mut h, dir, shell, note, first, second, lone } = two_tabs();
     type_before(&mut h, note);
     assert_eq!(h.app.tabs.iter().map(|t| t.uid).collect::<Vec<_>>(), vec![first, second]);
-    let (from, to) = (tab_at(&h, first), tab_at(&h, second));
+    let (from, to) = (h.tab_at(first), h.tab_at(second));
     h.frame(vec![egui::Event::PointerMoved(from)]);
     h.frame(vec![btn(from, true)]);
-    move_to(&mut h, from, to);
-    release(&mut h, to);
+    h.move_to(from, to);
+    h.release(to);
     assert_eq!(h.app.tabs.iter().map(|t| t.uid).collect::<Vec<_>>(), vec![second, first]);
-    assert_eq!(panes_of(&h, first), vec![shell, note]);
-    assert_eq!(panes_of(&h, second), vec![lone]);
+    assert_eq!(h.panes_of(first), vec![shell, note]);
+    assert_eq!(h.panes_of(second), vec![lone]);
     check_kept(&mut h, &dir, note);
 }
 
@@ -411,7 +345,7 @@ fn a_note_pane_comes_back_with_its_tab() {
     h.pass(|app, ctx| app.new_tab(ctx, None, None));
     h.frames(SETTLE);
     let dir = TempDir::new("note-panes-restore");
-    let beside = order(&h)[0];
+    let beside = h.order()[0];
     let note = add_note(&mut h, &dir, beside);
     let file = h.app.panes.note(note).unwrap().file().to_string();
     // Zoomed in two steps: the zoom comes back with it.

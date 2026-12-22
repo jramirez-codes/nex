@@ -1,9 +1,11 @@
-//! Tests that drive the whole `App` through egui frames. The helpers here are what they share:
-//! [`TestApp`], an `App` with no window and no saved session, the frames it runs and the
-//! input it's sent (taps, swipes, clicks, drags, actions), [`btn`], and [`TempDir`], a
-//! throwaway folder removed when the test ends.
-
-use std::path::{Path, PathBuf};
+//! What the whole-app tests share. Start here, with [`TestApp`]: an `App` with no window and
+//! no saved session, the frames it runs and the input it's sent (taps, swipes, clicks, drags,
+//! actions). The tests at the bottom check the harness itself.
+//!
+//! - `setup`: the set-up several areas need: a quiet shell, text printed in a terminal, an
+//!   Agents pane beside the shell, an open note.
+//! - `pane_drag`: where panes and tabs are drawn, and a pane's header dragged with the mouse.
+//! - `temp_dir`: [`TempDir`], a throwaway folder removed when the test ends.
 
 use egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
@@ -13,35 +15,21 @@ use crate::config::Config;
 use crate::pane::PaneId;
 use crate::session::Session;
 
-mod agent_selection;
-mod agents;
-mod attention;
-mod back;
-mod backdrop;
-mod drop;
-mod edit_menu;
-mod explorer_refresh;
-mod explorer_view;
-mod follow_focus;
-mod git_diff;
-mod gone_agent;
-mod idle;
-mod keyboard_button;
-mod links;
-mod note_panes;
-mod project_notes;
-mod reading;
-mod session;
-mod sticky;
-mod tab_scroll;
-mod title_hold;
-mod touch_scroll;
+mod pane_drag;
+mod setup;
+mod temp_dir;
+
+pub(in crate::app) use setup::{MENU_FADE_IN, no_blink, quiet_shell, repaint_delay};
+pub(in crate::app) use temp_dir::TempDir;
 
 /// Seconds between the frames [`TestApp::frame`] runs.
 pub(in crate::app) const STEP: f64 = 0.016;
 
 /// The window size most tests use: a desktop window.
 pub(in crate::app) const DESKTOP: Vec2 = Vec2::new(1200.0, 700.0);
+
+/// A phone held upright.
+pub(in crate::app) const PHONE: Vec2 = Vec2::new(400.0, 800.0);
 
 /// The frames most tests run to let the window settle.
 pub(in crate::app) const SETTLE: usize = 40;
@@ -254,52 +242,6 @@ impl TestApp {
     }
 }
 
-/// A new, empty folder in the system's temp folder, removed (with all in it) when dropped.
-pub(in crate::app) struct TempDir(PathBuf);
-
-impl TempDir {
-    /// `nex-<tag>-<process id>-<n>`, `n` counting up so tests running at once each get their own.
-    pub(in crate::app) fn new(tag: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("nex-{tag}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    pub(in crate::app) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for TempDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[test]
-fn a_temp_dir_is_new_and_empty_and_goes_when_dropped() {
-    let a = TempDir::new("harness");
-    let b = TempDir::new("harness");
-    assert_ne!(a.path(), b.path());
-    assert!(a.is_dir());
-    assert_eq!(std::fs::read_dir(&*a).unwrap().count(), 0);
-    std::fs::create_dir_all(a.join("inner")).unwrap();
-    std::fs::write(a.join("inner/file"), "x").unwrap();
-    let path = a.path().to_path_buf();
-    drop(a);
-    assert!(!path.exists());
-}
-
 #[test]
 fn frames_step_the_clock_and_keep_the_window_size() {
     let mut s = TestApp::new(Config::default(), Vec2::new(420.0, 800.0));
@@ -332,38 +274,4 @@ fn touch_and_tap_reach_the_app_as_egui_winit_sends_them() {
     s.mouse = Some(mouse);
     s.touch(0, TouchPhase::End, rect.center());
     assert_eq!(s.ctx.input(|i| i.pointer.latest_pos()), Some(mouse));
-}
-
-#[test]
-fn config_warnings_show_as_a_toast_at_launch() {
-    let mut s = TestApp::new(Config::default(), DESKTOP);
-    s.frames(1);
-    assert!(s.app.chrome.toast.is_none(), "a clean config shows nothing");
-    let cfg = Config::parse("copy-on-select = flase\n", "config");
-    assert_eq!(cfg.warnings, ["config:1: invalid copy-on-select `flase` (true, false or clipboard)"]);
-    let mut s = TestApp::new(cfg, DESKTOP);
-    // A slow start: the first frame comes 30 s after egui's clock started. The toast's own
-    // clock starts there, so it's still up near the end of its time on screen.
-    let mut input = s.input(Vec::new());
-    input.time = Some(30.0);
-    s.frame_with(input);
-    assert!(s.app.chrome.toast.is_some());
-    s.frames((4.5 / STEP) as usize);
-    assert!(s.app.chrome.toast.is_some(), "the toast's time starts at the first frame");
-    s.frames((1.0 / STEP) as usize);
-    assert!(s.app.chrome.toast.is_none(), "and it goes after its time");
-}
-
-#[test]
-fn config_warnings_show_on_the_connect_screen() {
-    // A thin client (Android, `--remote`) shows the connect screen, not the workspace, first.
-    let mut s = TestApp::new(Config::parse("glass = maybe\n", "config"), Vec2::new(420.0, 800.0));
-    s.app.connect.active = true;
-    s.frames(10);
-    assert!(s.app.tabs.is_empty(), "still on the connect screen");
-    assert!(s.app.chrome.toast.is_some(), "the warning is up");
-    // Painted there: it runs its course and goes, as on the workspace.
-    s.frames((6.0 / STEP) as usize);
-    assert!(s.app.tabs.is_empty());
-    assert!(s.app.chrome.toast.is_none(), "the toast was painted and expired");
 }

@@ -1,0 +1,20 @@
+//! What fingers, the mouse and the keys do to the window.
+//!
+//! - `touch_scroll`: swipes, flings, taps and long presses on panes. Start here.
+//! - `tab_scroll`: the tab strip under a finger: scroll, switch, reorder, close.
+//! - `title_hold`: holding a long pane title to scroll it.
+//! - `keyboard_button`: the round button that toggles the on-screen keyboard, sends arrows
+//!   and arms Ctrl.
+//! - `edit_menu/`: the floating edit menu over a selection, in a terminal and in a note.
+//! - `drop`: dragging files and pane headers onto panes, edges and tabs.
+//! - `sticky`: pinned panes, which join every tab.
+//! - `back`: the system Back key.
+
+mod back;
+mod drop;
+mod edit_menu;
+mod keyboard_button;
+mod sticky;
+mod tab_scroll;
+mod title_hold;
+mod touch_scroll;
