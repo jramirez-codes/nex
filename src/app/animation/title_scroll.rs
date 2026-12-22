@@ -6,7 +6,7 @@
 //! with animations off a held title shows its end.
 //!
 //! The state only says how far along the title is; the header paints it (see
-//! `workspace/draw.rs`), and asks for the next frame while a hold lasts. Only one header can
+//! `workspace/draw/`), and asks for the next frame while a hold lasts. Only one header can
 //! be held at a time, so there is one hold, not one per pane.
 
 use crate::pane::PaneId;

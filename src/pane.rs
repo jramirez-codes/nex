@@ -2,7 +2,7 @@
 //! needs no pane state: its saved name, whether it keeps the window open, what the on-screen
 //! keyboard types into it), and the axes and directions panes split and move along. The
 //! split tree itself is app/workspace/layout.rs; what a kind does with its state is
-//! `Pane`'s methods (app/workspace/panes.rs).
+//! `Pane`'s methods (app/workspace/panes/store.rs).
 
 pub type PaneId = u64;
 

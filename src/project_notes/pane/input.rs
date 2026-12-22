@@ -67,7 +67,7 @@ impl NotePane {
         self.note_changes();
     }
 
-    /// The selected text, if any.
+    /// The selected text, if any (for a copy, the edit menu's included).
     pub fn copy(&self) -> Option<String> {
         self.editor.copy()
     }
@@ -80,16 +80,6 @@ impl NotePane {
         let text = self.editor.cut();
         self.note_changes();
         text
-    }
-
-    /// The selected text, if any (for the edit menu's Copy).
-    pub fn selection_text(&self) -> Option<String> {
-        self.editor.copy()
-    }
-
-    /// Cut the selection out: the text taken, if anything was selected.
-    pub fn cut_selection(&mut self) -> Option<String> {
-        self.cut()
     }
 
     /// Whether something is selected.

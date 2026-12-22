@@ -10,7 +10,7 @@ use egui::{Event, PointerButton, Pos2, Vec2};
 use crate::app::App;
 use crate::app::actions::Action;
 use crate::app::input::press::LONG_PRESS;
-use crate::app::workspace::tab_set::Shown;
+use crate::app::workspace::tabs::tab_set::Shown;
 
 /// A finger moving further than this (in points) is a swipe, not a tap or a long press.
 pub(in crate::app) const TOUCH_SLOP: f32 = crate::ui::motion::touch_pan::SLOP;

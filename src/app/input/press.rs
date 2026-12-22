@@ -4,7 +4,7 @@
 //! the file explorer and `ui::motion::hold`.
 
 /// A finger held still this long arms what comes next without changing anything yet: a held
-/// tab then drags to reorder instead of swiping the strip (`chrome/tabs.rs`), and a held pane
+/// tab then drags to reorder instead of swiping the strip (`chrome/tabs/`), and a held pane
 /// header or Agents card scrolls its long title to be read (`ui::motion::hold`). Short, because the
 /// finger is often about to move on and the user is waiting for it.
 pub(crate) const HOLD: f64 = 0.35;

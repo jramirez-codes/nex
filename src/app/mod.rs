@@ -50,14 +50,6 @@ pub use state::App;
 
 use draw::header_height;
 
-// What `tests/` reaches in the files above.
-#[cfg(test)]
-use actions::Action;
-#[cfg(test)]
-use draw::clear_color_changed;
-#[cfg(test)]
-use poll::{HIDDEN_POLL_INTERVAL, PROC_READS_HERE, PROCESS_POLL_INTERVAL};
-
 const TITLEBAR_HEIGHT: f32 = 46.0;
 const PANE_GAP: f32 = 8.0;
 const WINDOW_RADIUS: u8 = 14;

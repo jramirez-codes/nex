@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::app::restore::saved::restore_dir;
 use crate::app::workspace::layout::Node;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::pane::PaneKind;
 use crate::session::{PaneNode, PaneState, Session, TabState};
 

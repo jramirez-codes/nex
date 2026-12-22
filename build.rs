@@ -1,11 +1,11 @@
 //! Only for the phone apps (Android, iOS): they have no folder of `nex-host` builds beside it to install on a
-//! host from (see `platform/bundled.rs`), so they are built into it. Each one comes from
+//! host from (see `platform/files/bundled.rs`), so they are built into it. Each one comes from
 //! `$NEX_HOST_DIR/nex-host-<triple>` or cargo's `target/<triple>/release/nex-host` (made by
 //! `cargo build -p nex-host --release --target <triple>`). A missing one bundles as an empty
 //! file, and nex then says it has no nex-host for that kind of host.
 //!
 //! `TRIPLES` is the one list of bundled targets. From it this also generates
-//! `OUT_DIR/bundled_nex_host.rs`, the triple-to-bytes `match` that `platform/bundled.rs` includes.
+//! `OUT_DIR/bundled_nex_host.rs`, the triple-to-bytes `match` that `platform/files/bundled.rs` includes.
 //!
 //! It also compiles the app's bit of Java (`src/platform/android/java/`) to a dex with the
 //! SDK's `javac` and `d8`, which nex loads at run time (see `platform/android/keyboard.rs`).

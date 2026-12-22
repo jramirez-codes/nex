@@ -17,13 +17,13 @@ use crate::app::{animation, chrome, connect, input, launch, reload, restore, ssh
 pub struct App {
     pub(in crate::app) cfg: Config,
     /// Every pane (terminal, file explorer, Changes, Agents), in one id space and split tree
-    /// (see `workspace/panes.rs`).
+    /// (see `workspace/panes/store.rs`).
     pub(in crate::app) panes: Panes,
     /// What panes asked for while painting, applied with the pending actions.
     pub(in crate::app) pane_requests: Vec<(PaneId, PaneRequest)>,
     /// The terminal tabs, the home tab (Files or Agents, saved in the session as `explorer`)
-    /// and which one is shown (see `workspace/tab_set.rs`).
-    pub(in crate::app) tabs: workspace::tab_set::TabSet,
+    /// and which one is shown (see `workspace/tabs/tab_set.rs`).
+    pub(in crate::app) tabs: workspace::tabs::tab_set::TabSet,
     pub(in crate::app) next_id: PaneId,
     /// Per-pane font size overrides (zoom is per pane); panes not listed use the config size.
     pub(in crate::app) pane_fonts: HashMap<PaneId, f32>,
@@ -36,7 +36,7 @@ pub struct App {
     pub(in crate::app) launch: launch::LaunchState,
     /// When the background polls are next due (see `poll.rs`).
     pub(in crate::app) timers: Timers,
-    /// Where this frame put things and what it measured them with (see `workspace/draw.rs`).
+    /// Where this frame put things and what it measured them with (see `workspace/draw/`).
     pub(in crate::app) frame: workspace::draw::FrameLayout,
     /// Motion across panes and tabs (see `animation/`).
     pub(in crate::app) anim: animation::Animations,
@@ -47,20 +47,20 @@ pub struct App {
     pub(in crate::app) backdrop_asked: Option<bool>,
     pub(in crate::app) hostname: String,
     pub(in crate::app) bindings: Vec<Binding>,
-    /// The tabs shown before this one, for Back (see `workspace/history.rs`).
-    pub(in crate::app) history: workspace::history::TabHistory,
+    /// The tabs shown before this one, for Back (see `workspace/tabs/history.rs`).
+    pub(in crate::app) history: workspace::tabs::history::TabHistory,
     /// The system Back key goes back a tab (`platform::SYSTEM_BACK`; tests turn it on).
     pub(in crate::app) system_back: bool,
     /// The sticky (pinned) panes, in the order they were pinned: each follows the user from
     /// tab to tab, a leaf in every tab's split tree (each tab keeps its own place and size
-    /// for it). See `workspace/sticky.rs`.
+    /// for it). See `workspace/panes/sticky.rs`.
     pub(in crate::app) sticky: Vec<PaneId>,
     /// Drag and drop with other windows, where the platform needs nex to do it (Wayland).
     pub(in crate::app) dnd: Option<crate::platform::Dnd>,
     /// Uploads, the shared mic, watched agents and their dialogs (see `ssh/`).
     pub(in crate::app) ssh: ssh::SshState,
     /// The local agents' folders' project notes, for the Agents pane (see
-    /// `workspace/notes.rs`).
+    /// `workspace/panes/notes.rs`).
     pub(in crate::app) project_notes: crate::project_notes::Library,
     /// Restoring the last session and keeping the session file (see `restore/`).
     pub(in crate::app) session: restore::SessionState,

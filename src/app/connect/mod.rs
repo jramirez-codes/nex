@@ -12,7 +12,7 @@
 //! opens a tab for each shell this device left open on the host, or a new shell.
 //!
 //! The screen is one card drawn as a focused terminal pane (the pane's card and header, from
-//! `workspace/draw.rs`), with the desktop alert's buttons and recessed panels in it. It is the
+//! `workspace/draw/`), with the desktop alert's buttons and recessed panels in it. It is the
 //! same egui on every phone: it places the card in `content_rect` (the safe area) and asks
 //! `crate::platform` only for the soft keyboard and the clipboard. The card's header shows
 //! the nex dog, which wakes up when the screen first shows; once connected, the card and the

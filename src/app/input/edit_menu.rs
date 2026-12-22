@@ -321,14 +321,14 @@ impl App {
     fn run_note_item(&mut self, ctx: &egui::Context, pane: PaneId, item: MenuItem) {
         match item {
             MenuItem::Cut => {
-                if let Some(text) = self.panes.note_mut(pane).and_then(|n| n.cut_selection()).filter(|s| !s.is_empty()) {
+                if let Some(text) = self.panes.note_mut(pane).and_then(|n| n.cut()).filter(|s| !s.is_empty()) {
                     self.clipboard_toast(ctx, "Cut", &text);
                     ctx.copy_text(text);
                 }
                 self.close_edit_menu(false);
             }
             MenuItem::Copy => {
-                if let Some(text) = self.panes.note(pane).and_then(|n| n.selection_text()).filter(|s| !s.is_empty()) {
+                if let Some(text) = self.panes.note(pane).and_then(|n| n.copy()).filter(|s| !s.is_empty()) {
                     self.clipboard_toast(ctx, "Copied", &text);
                     ctx.copy_text(text);
                 }

@@ -107,7 +107,7 @@ impl Terminal {
             ("TERM_PROGRAM".to_string(), "nex".to_string()),
             ("TERM_PROGRAM_VERSION".to_string(), env!("CARGO_PKG_VERSION").to_string()),
             // What ssh passes on (as LC_*, which most servers accept), so a program on the
-            // other end can tell it's in nex: nex-host's shim does (see nex-host/src/shim.rs).
+            // other end can tell it's in nex: nex-host's shim does (see nex-host/src/agent_setup/shim.rs).
             ("LC_TERMINAL".to_string(), "nex".to_string()),
             ("LC_TERMINAL_VERSION".to_string(), env!("CARGO_PKG_VERSION").to_string()),
         ]);

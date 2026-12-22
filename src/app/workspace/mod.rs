@@ -20,10 +20,5 @@ mod open;
 mod rearrange;
 mod spawn;
 
-// The paths the rest of the app knew these modules by before they were grouped into folders.
-pub(super) use crate::app::workspace::draw::header;
-pub(super) use crate::app::workspace::panes::pane_drag;
-pub(super) use crate::app::workspace::tabs::{history, tab, tab_set};
-
 /// Where a pane works (a folder, on this machine or an ssh host), as the panes say it.
 pub(in crate::app) use crate::remote::machine::Location;

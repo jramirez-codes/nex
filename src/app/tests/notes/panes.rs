@@ -202,7 +202,7 @@ fn holding_a_note_over_a_tab_opens_it_to_place_the_note() {
     let (from, tab) = (h.header(note), h.tab_at(second));
     h.grab(from, tab);
     assert_eq!(h.shown_uid(), first, "opened before the delay");
-    h.hold(crate::app::workspace::pane_drag::SPRING_DELAY + 0.1);
+    h.hold(crate::app::workspace::panes::pane_drag::SPRING_DELAY + 0.1);
     assert_eq!(h.shown_uid(), second);
     h.frames(SETTLE);
     // Onto the left edge of the lone pane there.

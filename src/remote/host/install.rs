@@ -86,7 +86,7 @@ pub struct HostInfo {
     pub uname: String,
     /// The installed `nex-host --version`, if it's installed.
     pub version: Option<String>,
-    /// Its shim is in the shell's config (see `nex-host/src/shim.rs`). `None` from a
+    /// Its shim is in the shell's config (see `nex-host/src/agent_setup/shim.rs`). `None` from a
     /// nex-host too old to say.
     pub shim: Option<bool>,
     /// The host has `gzip`, so the binary can travel compressed.
