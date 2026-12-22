@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::agents::model::Source;
+use crate::agents::model::{AgentKey, Source};
 use crate::app::App;
 use crate::app::ssh::hosts::direct_target;
 use crate::link::AgentLink;
@@ -19,6 +19,8 @@ use crate::remote::host::{HostError, State};
 /// How long (egui seconds) a link waits for its host to list its agents, or to send a list
 /// newer than the link, before giving up.
 const LINK_WAIT_SECS: f64 = 20.0;
+/// How soon a link that is still waiting for its host's agents looks again.
+const LINK_RECHECK: Duration = Duration::from_millis(250);
 
 /// A link still being opened: waiting for its host to connect, or for the host's agents to
 /// come in.
@@ -76,43 +78,68 @@ impl App {
         let PendingLink { link, asked_connect, login_seen, waiting_since, arrived } = pending;
         let now = ctx.input(|i| i.time);
 
-        // Find the host.
-        let target: SshTarget = if self.connect.active {
-            let Some(host) = self.connect.host.clone() else {
-                self.follow_login(ctx, &link, asked_connect, login_seen);
-                return;
-            };
-            // Connected, with no tabs: the shell ended at once and the connect screen is back
-            // (`App::replace_ended_tab`), waiting for a tap. Nothing to open the agent in.
-            if self.tabs.is_empty() {
-                return self.drop_link(ctx, format!("The shell on {} ended, so agent {} wasn't opened", host.server.host, link.agent));
-            }
-            if !self.connect.is_connected_to(&link.host) {
-                eprintln!("nex: links: {} also goes by: {}", host.server, host.names.join(" "));
-                return self.drop_link(ctx, format!("nex is connected to {}, not {}", host.server, link.host));
-            }
-            direct_target(&host)
-        } else {
-            // The host by the name the link gives it, else by another of its names (a short
-            // one for a full one).
-            let hosts: Vec<SshTarget> = {
-                let mut v = Vec::new();
-                self.ssh.remote_hosts.for_each_snapshot(|t, _| v.push(t.clone()));
-                v
-            };
-            let found = hosts.iter().find(|t| link.names_host([t.host(), t.destination.as_str()])).or_else(|| {
-                hosts.iter().find(|t| {
-                    let bare = link.host.rsplit('@').next().unwrap_or(&link.host);
-                    crate::link::same_machine(bare, [t.host()]) && (!link.host.contains('@') || link.names_host([t.destination.as_str()]))
-                })
-            });
-            match found {
-                Some(target) => target.clone(),
-                None => return self.drop_link(ctx, format!("No host {} in nex: open a pane on it first", link.host)),
-            }
-        };
+        let Some(target) = self.link_target(ctx, &link, asked_connect, login_seen) else { return };
+        let waiting_since = self.wait_in_agents_pane(waiting_since, now);
+        if let Some(pane) = self.linked_agent(&target, &link.agent) {
+            eprintln!("nex: links: showing agent {} on {}", link.agent, link.host);
+            self.launch.link = None;
+            return self.focus_agent(ctx, pane);
+        }
+        match self.why_no_agent(&target, &link, arrived, now - waiting_since > LINK_WAIT_SECS) {
+            Some(text) => self.drop_link(ctx, text),
+            // Waiting for the host's (newer) list: look again soon.
+            None => ctx.request_repaint_after(LINK_RECHECK),
+        }
+    }
 
-        // Show the Agents pane, once.
+    /// The host `link` names. `None` when there is nothing more to do this frame: a login was
+    /// followed (the thin client isn't connected yet), or the link was dropped.
+    fn link_target(&mut self, ctx: &egui::Context, link: &AgentLink, asked_connect: bool, login_seen: bool) -> Option<SshTarget> {
+        if !self.connect.active {
+            let found = self.watched_host_named(link);
+            if found.is_none() {
+                self.drop_link(ctx, format!("No host {} in nex: open a pane on it first", link.host));
+            }
+            return found;
+        }
+        let Some(host) = self.connect.host.clone() else {
+            self.follow_login(ctx, link, asked_connect, login_seen);
+            return None;
+        };
+        // Connected, with no tabs: the shell ended at once and the connect screen is back
+        // (`App::replace_ended_tab`), waiting for a tap. Nothing to open the agent in.
+        if self.tabs.is_empty() {
+            self.drop_link(ctx, format!("The shell on {} ended, so agent {} wasn't opened", host.server.host, link.agent));
+            return None;
+        }
+        if !self.connect.is_connected_to(&link.host) {
+            eprintln!("nex: links: {} also goes by: {}", host.server, host.names.join(" "));
+            self.drop_link(ctx, format!("nex is connected to {}, not {}", host.server, link.host));
+            return None;
+        }
+        Some(direct_target(&host))
+    }
+
+    /// The watched host by the name the link gives it, else by another of its names (a short
+    /// one for a full one).
+    fn watched_host_named(&self, link: &AgentLink) -> Option<SshTarget> {
+        let hosts: Vec<SshTarget> = {
+            let mut v = Vec::new();
+            self.ssh.remote_hosts.for_each_snapshot(|t, _| v.push(t.clone()));
+            v
+        };
+        let found = hosts.iter().find(|t| link.names_host([t.host(), t.destination.as_str()])).or_else(|| {
+            hosts.iter().find(|t| {
+                let bare = link.host.rsplit('@').next().unwrap_or(&link.host);
+                crate::link::same_machine(bare, [t.host()]) && (!link.host.contains('@') || link.names_host([t.destination.as_str()]))
+            })
+        });
+        found.cloned()
+    }
+
+    /// Show the Agents pane, once: the first time the link's host is found (`waiting_since` is
+    /// still `None`). Returns when the wait for the agent began.
+    fn wait_in_agents_pane(&mut self, waiting_since: Option<f64>, now: f64) -> f64 {
         if waiting_since.is_none() {
             if !self.tabs.home_shown() && !self.home_is_files() {
                 self.toggle_agents_tab();
@@ -121,32 +148,31 @@ impl App {
                 p.waiting_since = Some(now);
             }
         }
-        let waiting_since = waiting_since.unwrap_or(now);
+        waiting_since.unwrap_or(now)
+    }
 
-        // Find the agent.
+    /// The card of the agent with id `agent` on `target`, if the tracker has it.
+    fn linked_agent(&mut self, target: &SshTarget, agent: &str) -> Option<AgentKey> {
         self.track_agents();
-        let found = self.agents.tracker.agents().iter().find_map(|a| match &a.source {
-            Source::Remote { target: t, session, .. } if *t == target && session.eq_ignore_ascii_case(&link.agent) => Some(a.pane),
+        self.agents.tracker.agents().iter().find_map(|a| match &a.source {
+            Source::Remote { target: t, session, .. } if t == target && session.eq_ignore_ascii_case(agent) => Some(a.pane),
             _ => None,
-        });
-        if let Some(pane) = found {
-            eprintln!("nex: links: showing agent {} on {}", link.agent, link.host);
-            self.launch.link = None;
-            return self.focus_agent(ctx, pane);
-        }
+        })
+    }
 
-        // Not found: say why, or wait for the host's list. A live host's list only counts once
-        // it is newer than the link (the host sends one at least every 15 s).
+    /// Why the agent isn't there, as the text to drop the link with, or `None` to keep waiting
+    /// for the host's list. A live host's list only counts once it is newer than the link
+    /// (`arrived`; the host sends one at least every 15 s).
+    fn why_no_agent(&self, target: &SshTarget, link: &AgentLink, arrived: Instant, timed_out: bool) -> Option<String> {
         // The list is read once: whether it is newer than the link and whether it has the agent
         // come from the same one (a list newer than the one the tracker had may have it: the
         // tracker catches up next frame).
         let (state, updated, listed) = self
             .ssh
             .remote_hosts
-            .with_snapshot_of(&target, |s| (s.state.clone(), s.updated, s.sessions.iter().any(|x| x.id.eq_ignore_ascii_case(&link.agent))))
+            .with_snapshot_of(target, |s| (s.state.clone(), s.updated, s.sessions.iter().any(|x| x.id.eq_ignore_ascii_case(&link.agent))))
             .unwrap_or((State::Connecting, None, false));
-        let timed_out = now - waiting_since > LINK_WAIT_SECS;
-        let failure = match state {
+        match state {
             State::Live if timed_out || (!listed && updated.is_some_and(|u| u >= arrived)) => {
                 Some(format!("No agent {} on {}", link.agent, link.host))
             }
@@ -161,11 +187,6 @@ impl App {
             State::Failed(_) => None,
             State::Connecting if timed_out => Some(format!("{} didn't list its agents in time, so agent {} can't be shown", link.host, link.agent)),
             State::Connecting => None,
-        };
-        match failure {
-            Some(text) => self.drop_link(ctx, text),
-            // Waiting for the host's (newer) list: look again soon.
-            None => ctx.request_repaint_after(Duration::from_millis(250)),
         }
     }
 
