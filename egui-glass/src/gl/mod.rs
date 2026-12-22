@@ -189,13 +189,54 @@ impl Renderer {
         radius: f32,
         mat: &Material,
     ) {
-        if self.broken {
+        if !self.ready(painter) {
             return;
+        }
+        let ppp = info.pixels_per_point;
+        let screen = info.screen_size_px;
+        let Some(region) = geometry::capture_region(rect, mat, ppp, screen) else { return };
+        // The capture this glass reads, and the key under which glass after it may reuse it.
+        let (region, key) = match self.quality {
+            Quality::Mobile => planned.and_then(|(pass, planned)| self.shared_region(pass, planned, rect, ppp, screen)).unwrap_or((region, None)),
+            Quality::Desktop => (region, None),
+        };
+        let frame = self.evict_unused();
+        // Taken out so `pick_source` can borrow them next to `self`; put back below.
+        let Some(mut objects) = self.objects.take() else { return };
+        let gl_arc = self.gl.clone();
+        let gl = &*gl_arc;
+        let quality = self.quality;
+        let fbo = painter.intermediate_fbo();
+        let sizes = level_sizes(quality, region, objects.chain.len());
+        let job = CaptureJob { fbo, region, screen, ppp, sizes: &sizes, serial, run: key, frame };
+        match self.pick_source(&mut objects, &job) {
+            Ok(source) => {
+                let chain: &[Target] = match source {
+                    Source::Cache(i) => &self.cache.entries[i].chain,
+                    Source::Scratch => &objects.chain,
+                };
+                let shape = Shape { rect, radius, ppp, screen };
+                draw_glass(gl, &objects.programs, &GlassDraw { info, fbo, shape, mat, region, quality, sizes: &sizes, chain });
+            }
+            Err(err) => {
+                // Glass that can't capture would draw nothing every frame: give the fallback.
+                self.fail(&err);
+            }
+        }
+        restore(gl, fbo, screen);
+        self.objects = Some(objects);
+    }
+
+    /// Whether glass can draw now: moves to the painter's context if the old one was lost and
+    /// builds the GL objects on the first paint. False once broken.
+    fn ready(&mut self, painter: &egui_glow::Painter) -> bool {
+        if self.broken {
+            return false;
         }
         if !Arc::ptr_eq(painter.gl(), &self.gl) {
             self.rebuild(painter.gl());
             if self.broken {
-                return;
+                return false;
             }
         }
         if self.objects.is_none() {
@@ -206,18 +247,15 @@ impl Renderer {
                 }
                 Err(err) => {
                     self.fail(&err);
-                    return;
+                    return false;
                 }
             }
         }
-        let ppp = info.pixels_per_point;
-        let screen = info.screen_size_px;
-        let Some(region) = geometry::capture_region(rect, mat, ppp, screen) else { return };
-        // The capture this glass reads, and the key under which glass after it may reuse it.
-        let (region, key) = match self.quality {
-            Quality::Mobile => planned.and_then(|(pass, planned)| self.shared_region(pass, planned, rect, ppp, screen)).unwrap_or((region, None)),
-            Quality::Desktop => (region, None),
-        };
+        true
+    }
+
+    /// The tracker's frame; on a new frame, frees the chains of cache entries no longer used.
+    fn evict_unused(&mut self) -> u64 {
         let frame = self.tracker.lock().map_or(self.evicted, |t| t.frame());
         if frame != self.evicted {
             self.evicted = frame;
@@ -225,101 +263,76 @@ impl Renderer {
                 delete_chain(&self.gl, chain);
             }
         }
-        let Some(objects) = self.objects.as_mut() else { return };
+        frame
+    }
+
+    /// Where the chain this glass draws from comes from, capturing if nothing can be reused.
+    fn pick_source(&mut self, objects: &mut Objects, job: &CaptureJob<'_>) -> Result<Source, String> {
+        let CaptureJob { fbo, region, screen, ppp, sizes, serial, run: key, frame } = *job;
         let Objects { programs, chain: scratch } = objects;
         let gl_arc = self.gl.clone();
         let gl = &*gl_arc;
-        let quality = self.quality;
-        let fbo = painter.intermediate_fbo();
-        let size0 = match quality {
-            Quality::Mobile => geometry::level_size([region.w, region.h], 1),
-            Quality::Desktop => [region.w, region.h],
-        };
-        let sizes: Vec<[i32; 2]> =
-            (0..scratch.len()).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect();
-
-        // Where the chain this glass draws from comes from.
-        let source: Result<Source, String> = 'pick: {
-            if let Some(run) = key {
-                // A glass of the run already drew from a capture this frame.
-                if let Some(i) = self.cache.run_entry(run, frame) {
+        if let Some(run) = key {
+            // A glass of the run already drew from a capture this frame.
+            if let Some(i) = self.cache.run_entry(run, frame) {
+                self.stats.reuses += 1;
+                note_painted(&self.tracker, serial, self.cache.entries[i].version);
+                return Ok(Source::Cache(i));
+            }
+            if self.last_capture == key {
+                self.stats.reuses += 1;
+                note_painted(&self.tracker, serial, self.scratch_version);
+                return Ok(Source::Scratch);
+            }
+        }
+        // The 2 points are the blit's linear filter and the feathering.
+        let area = geometry::region_points(region, ppp, screen[1] as i32).expand(2.0);
+        let snapshot = self.tracker.lock().ok().and_then(|t| t.snapshot(serial, area));
+        if let Some(snapshot) = snapshot {
+            let ckey = Key { region, screen, ppp, levels: scratch.len() };
+            match self.cache.lookup(&ckey, &snapshot, frame) {
+                Lookup::Hit(i) => {
+                    let entry = &mut self.cache.entries[i];
+                    entry.used = frame;
+                    entry.run = key;
                     self.stats.reuses += 1;
-                    note_painted(&self.tracker, serial, self.cache.entries[i].version);
-                    break 'pick Ok(Source::Cache(i));
+                    note_painted(&self.tracker, serial, entry.version);
+                    return Ok(Source::Cache(i));
                 }
-                if self.last_capture == key {
-                    self.stats.reuses += 1;
-                    note_painted(&self.tracker, serial, self.scratch_version);
-                    break 'pick Ok(Source::Scratch);
+                Lookup::Stale(i) => {
+                    let result = capture_checked(gl, programs, &mut self.cache.entries[i].chain, fbo, region, sizes, &mut self.checked);
+                    if let Err(err) = result {
+                        delete_chain(gl, self.cache.entries.remove(i).chain);
+                        return Err(err);
+                    }
+                    let version = self.cache.next_version();
+                    let entry = &mut self.cache.entries[i];
+                    (entry.snapshot, entry.version, entry.used, entry.run) = (snapshot, version, frame, key);
+                    self.stats.captures += 1;
+                    note_painted(&self.tracker, serial, version);
+                    return Ok(Source::Cache(i));
                 }
-            }
-            // The 2 points are the blit's linear filter and the feathering.
-            let area = geometry::region_points(region, ppp, screen[1] as i32).expand(2.0);
-            let snapshot = self.tracker.lock().ok().and_then(|t| t.snapshot(serial, area));
-            if let Some(snapshot) = snapshot {
-                let ckey = Key { region, screen, ppp, levels: scratch.len() };
-                match self.cache.lookup(&ckey, &snapshot, frame) {
-                    Lookup::Hit(i) => {
-                        let entry = &mut self.cache.entries[i];
-                        entry.used = frame;
-                        entry.run = key;
-                        self.stats.reuses += 1;
-                        note_painted(&self.tracker, serial, entry.version);
-                        break 'pick Ok(Source::Cache(i));
+                Lookup::Miss => {
+                    let mut chain = (0..scratch.len()).map(|_| Target::new(gl)).collect::<Result<Vec<_>, _>>()?;
+                    if let Err(err) = capture_checked(gl, programs, &mut chain, fbo, region, sizes, &mut self.checked) {
+                        delete_chain(gl, chain);
+                        return Err(err);
                     }
-                    Lookup::Stale(i) => {
-                        let result = capture_checked(gl, programs, &mut self.cache.entries[i].chain, fbo, region, &sizes, &mut self.checked);
-                        if let Err(err) = result {
-                            delete_chain(gl, self.cache.entries.remove(i).chain);
-                            break 'pick Err(err);
-                        }
-                        let version = self.cache.next_version();
-                        let entry = &mut self.cache.entries[i];
-                        (entry.snapshot, entry.version, entry.used, entry.run) = (snapshot, version, frame, key);
-                        self.stats.captures += 1;
-                        note_painted(&self.tracker, serial, version);
-                        break 'pick Ok(Source::Cache(i));
-                    }
-                    Lookup::Miss => {
-                        let mut chain = match (0..scratch.len()).map(|_| Target::new(gl)).collect::<Result<Vec<_>, _>>() {
-                            Ok(chain) => chain,
-                            Err(err) => break 'pick Err(err),
-                        };
-                        if let Err(err) = capture_checked(gl, programs, &mut chain, fbo, region, &sizes, &mut self.checked) {
-                            delete_chain(gl, chain);
-                            break 'pick Err(err);
-                        }
-                        let version = self.cache.next_version();
-                        self.cache.entries.push(Entry { key: ckey, snapshot, chain, version, used: frame, run: key });
-                        self.stats.captures += 1;
-                        note_painted(&self.tracker, serial, version);
-                        break 'pick Ok(Source::Cache(self.cache.entries.len() - 1));
-                    }
-                    Lookup::Scratch => {}
+                    let version = self.cache.next_version();
+                    self.cache.entries.push(Entry { key: ckey, snapshot, chain, version, used: frame, run: key });
+                    self.stats.captures += 1;
+                    note_painted(&self.tracker, serial, version);
+                    return Ok(Source::Cache(self.cache.entries.len() - 1));
                 }
+                Lookup::Scratch => {}
             }
-            if let Err(err) = capture_checked(gl, programs, scratch, fbo, region, &sizes, &mut self.checked) {
-                break 'pick Err(err);
-            }
-            self.last_capture = key;
-            self.scratch_version = self.cache.next_version();
-            self.stats.captures += 1;
-            note_painted(&self.tracker, serial, self.scratch_version);
-            Ok(Source::Scratch)
-        };
-        let chain: &[Target] = match source {
-            Ok(Source::Cache(i)) => &self.cache.entries[i].chain,
-            Ok(Source::Scratch) => scratch,
-            Err(err) => {
-                // Glass that can't capture would draw nothing every frame: give the fallback.
-                self.fail(&err);
-                restore(gl, fbo, screen);
-                return;
-            }
-        };
-        let shape = Shape { rect, radius, ppp, screen };
-        draw_glass(gl, programs, &GlassDraw { info, fbo, shape, mat, region, quality, sizes: &sizes, chain });
-        restore(gl, fbo, screen);
+        }
+        capture_checked(gl, programs, scratch, fbo, region, sizes, &mut self.checked)?;
+        self.last_capture = key;
+        self.scratch_version = self.cache.next_version();
+        self.stats.captures += 1;
+        note_painted(&self.tracker, serial, self.scratch_version);
+        Ok(Source::Scratch)
     }
 
     /// Marks the renderer broken after `err` (logged once) and repaints with the fallback.
@@ -396,6 +409,30 @@ fn probe(gl: &glow::Context) -> Option<(Quality, &'static str, Result<(), String
 enum Source {
     Cache(usize),
     Scratch,
+}
+
+/// One capture a glass needs: what to copy, and for whom.
+struct CaptureJob<'a> {
+    fbo: Option<glow::Framebuffer>,
+    region: PxRect,
+    screen: [u32; 2],
+    ppp: f32,
+    /// The chain's level sizes for `region`.
+    sizes: &'a [[i32; 2]],
+    /// The glass's serial (see `restyle::Call::serial`).
+    serial: u64,
+    /// The Mobile run it belongs to (pass, first glass), if it shares a capture.
+    run: Option<(u64, usize)>,
+    frame: u64,
+}
+
+/// The size of each of `levels` chain levels for a capture of `region`: Mobile captures at half size.
+fn level_sizes(quality: Quality, region: PxRect, levels: usize) -> Vec<[i32; 2]> {
+    let size0 = match quality {
+        Quality::Mobile => geometry::level_size([region.w, region.h], 1),
+        Quality::Desktop => [region.w, region.h],
+    };
+    (0..levels).map(|level| if level == 0 { size0 } else { geometry::level_size(size0, level as u32) }).collect()
 }
 
 /// Tells the tracker glass `serial` drew from the capture `version`. A poisoned lock skips it.
