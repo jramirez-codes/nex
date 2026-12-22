@@ -68,6 +68,13 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- The Files pane has the Agents pane's Liquid Glass, in list and grid view. The selected item
+  is marked by a piece of accent-tinted glass that glides to the next one as the selection
+  moves; when several are marked, each has still glass. The right-click menu (a long press on
+  a touch screen) is a glass dropdown with icons, the action bar floats over the listing as a
+  glass pill with the list scrolling under it, the type-to-find pill and the path bar's
+  current folder are glass, and the folder a drag would drop into lights up with an accent rim.
+
 - In a pane showing an agent (local or over ssh), a mouse drag or double or triple click
   selects text and shows the edit menu without holding Shift, though the agent takes the
   mouse; a plain click still reaches it.

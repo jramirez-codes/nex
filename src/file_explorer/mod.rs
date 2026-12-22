@@ -73,6 +73,7 @@ use fs::transfer::{Done, Transfer, generation};
 use input::Press;
 use input::edit::{Find, OpenWith, Rename};
 use input::line_edit::LineEdit;
+use view::glide::SelectionGlass;
 use view::items::Layout;
 use view::properties::Properties;
 
@@ -265,6 +266,11 @@ pub struct FileExplorer {
     open_with: Option<OpenWith>,
     /// The last right-click landed on an item (not empty space).
     menu_on_item: bool,
+    /// The selection's glass, as it glides from item to item.
+    selection_glass: SelectionGlass,
+    /// Where the action bar floats over the listing, while it shows: a press or a drop there
+    /// isn't one on the items under it.
+    bar_rect: Option<Rect>,
     /// The progress bar's drawn length, easing toward the jobs' real progress.
     shown_progress: f32,
     /// Requests for the app, taken after each paint.
@@ -344,6 +350,8 @@ impl FileExplorer {
             pending_properties: None,
             open_with: None,
             menu_on_item: false,
+            selection_glass: SelectionGlass::default(),
+            bar_rect: None,
             shown_progress: 0.0,
             requests: Vec::new(),
             backend,

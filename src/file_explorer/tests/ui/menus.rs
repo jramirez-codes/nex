@@ -157,6 +157,98 @@ fn menu_open_with_over_other_rows() {
 }
 
 #[test]
+fn open_with_apps_of_the_same_name_are_separate_rows() {
+    let dir = fixture("ui-openwith-twins");
+    let mut h = Harness::new(dir.clone());
+    let app = |command: &str| crate::platform::AppChoice { name: "Stand-in".into(), command: command.into(), default: false };
+    h.b.open_with = Some(crate::file_explorer::input::edit::OpenWith::known(dir.join("file03.txt"), vec![app("true"), app("cp %f picked.txt")]));
+    menu_over_rows(&mut h, &dir);
+    let r = h.find("Open With ⏵").expect("Open With in the menu");
+    h.frame(vec![Event::PointerMoved(r.center())]);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let mut rows: Vec<Rect> = h.nodes.iter().filter(|(l, _)| l == "Stand-in").map(|(_, r)| *r).collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].bottom() <= rows[1].top(), "{rows:?}");
+    h.click_at(rows[1].center(), PointerButton::Primary);
+    let status = h.b.status.as_ref().map(|s| s.text.clone());
+    assert_eq!(status.as_deref(), Some("Opening with Stand-in…"));
+    h.frame(vec![]);
+    assert!(!drawn(&h, "Stand-in"), "the pick closes the menu");
+    // The second app copies the file. (Only Linux runs an app's command line.)
+    if cfg!(target_os = "linux") {
+        let picked = dir.join("picked.txt");
+        let ran = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            picked.exists()
+        });
+        assert!(ran, "the second app wasn't the one picked");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What the menu offers follows the pane: its clipboard, marks, view and hidden files.
+#[test]
+fn the_menu_follows_the_panes_state() {
+    use crate::config::View;
+    use crate::file_explorer::fs::transfer::{Clip, set_clipboard};
+    let dir = fixture("ui-menu-state");
+    let clip = || Some(Clip { paths: vec![dir.join("zeta.txt")], cut: false, origin: Default::default() });
+    // Which of `labels` the menu over `at` draws, in a pane set up by `set`.
+    let offers = |set: &dyn Fn(&mut FileExplorer), at: Pos2, labels: &[&str]| -> Vec<bool> {
+        let mut h = Harness::new(dir.clone());
+        set(&mut h.b);
+        h.frame(vec![]);
+        h.click_at(at, PointerButton::Secondary);
+        h.frame(vec![]);
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        labels.iter().map(|l| drawn(&h, l)).collect()
+    };
+    let empty = Pos2::new(400.0, 400.0);
+    let labels = ["Paste here", "Grid view", "List view", "Show hidden files", "Hide hidden files"];
+    assert_eq!(offers(&|_| {}, empty, &labels), [false, true, false, true, false]);
+    assert_eq!(offers(&|b| b.view = View::Grid, empty, &labels), [false, false, true, true, false]);
+    assert_eq!(offers(&|b| b.show_hidden = true, empty, &labels), [false, true, false, false, true]);
+    set_clipboard(clip());
+    assert_eq!(offers(&|_| {}, empty, &labels), [true, true, false, true, false]);
+    set_clipboard(None);
+
+    let first = Pos2::new(200.0, 46.0);
+    let labels = ["Open", "Copy path", "Copy paths", "Rename…", "Paste into folder"];
+    assert_eq!(offers(&|_| {}, first, &labels), [true, true, false, true, false]);
+    let mark_all = |b: &mut FileExplorer| b.marked = b.entries.iter().map(|e| e.path.clone()).collect();
+    assert_eq!(offers(&mark_all, first, &labels), [false, false, true, false, false]);
+    set_clipboard(clip());
+    assert_eq!(offers(&|_| {}, first, &labels), [true, true, false, true, true]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn tabbing_through_the_menu_lights_the_focused_row() {
+    let dir = fixture("ui-menu-focus");
+    let mut h = Harness::new(dir.clone());
+    h.click_at(Pos2::new(400.0, 400.0), PointerButton::Secondary);
+    h.frame(vec![Event::PointerGone]);
+    let lit = |h: &Harness| -> Vec<Rect> {
+        let fill = crate::ui::theme::white_alpha(18);
+        h.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = s { (r.fill == fill).then_some(r.rect) } else { None }).collect()
+    };
+    let row = h.find("Select all").expect("in the menu");
+    let on_row = |h: &Harness| lit(h).iter().any(|r| row.contains_rect(*r));
+    assert!(!on_row(&h));
+    let tab = Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let reached = (0..60).any(|_| {
+        h.frame(vec![tab.clone()]);
+        h.frame(vec![]);
+        on_row(&h)
+    });
+    assert!(reached, "Tab never lit “Select all”");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn action_bar_delete_asks_first() {
     let dir = fixture("ui-bar-delete");
     let mut h = Harness::new(dir.clone());
@@ -204,5 +296,53 @@ fn action_bar_fits_a_narrow_pane() {
         h.frame(vec![]);
     }
     assert!(h.b.confirm_delete.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Whether the last frame drew `text`.
+fn drawn(h: &Harness, text: &str) -> bool {
+    h.shapes.iter().any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == text))
+}
+
+#[test]
+fn a_long_press_opens_a_finger_sized_menu_and_escape_closes_it() {
+    let dir = fixture("ui-long-press");
+    let mut h = Harness::new(dir.clone());
+    let at = h.row(3);
+    touch(&mut h, TouchPhase::Start, at);
+    for _ in 0..25 {
+        h.frame(vec![]);
+    }
+    for label in ["Open", "Copy", "Delete…"] {
+        let r = h.find(label).unwrap_or_else(|| panic!("no “{label}” in the menu"));
+        assert_eq!(r.height(), crate::ui::overlays::edit_menu::HEIGHT, "{label}: {r:?}");
+        assert!(r.width() >= 200.0, "{label}: {r:?}");
+    }
+    assert!(drawn(&h, "Delete…"));
+    touch(&mut h, TouchPhase::End, at);
+    h.frame(vec![]);
+    assert!(drawn(&h, "Delete…"), "lifting the finger leaves the menu open");
+
+    let escape = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.frame(vec![escape]);
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert!(!drawn(&h, "Delete…"), "the menu is still up");
+    assert!(h.b.confirm_delete.is_none() && h.b.properties.is_none() && h.b.status.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_menu_stays_on_screen_near_the_bottom_right_corner() {
+    let dir = fixture("ui-menu-corner");
+    let mut h = Harness::new(dir.clone());
+    h.click_at(Pos2::new(790.0, 590.0), PointerButton::Secondary);
+    h.frame(vec![]);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    for label in ["Create Folder…", "Select all", "Show hidden files", "Folder Properties…"] {
+        let r = h.find(label).unwrap_or_else(|| panic!("no “{label}” in the menu"));
+        assert!(screen.contains_rect(r), "{label}: {r:?}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
