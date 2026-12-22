@@ -83,3 +83,9 @@ impl Target {
         Ok(true)
     }
 }
+
+pub(super) fn delete_chain(gl: &glow::Context, chain: Vec<Target>) {
+    for target in chain {
+        target.delete(gl);
+    }
+}
