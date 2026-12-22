@@ -9,7 +9,7 @@ use crate::ui::surfaces::backdrop::Backdrop;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::is_maximized;
 
-use crate::app::workspace::header::HeaderMetrics;
+use crate::app::workspace::draw::header::HeaderMetrics;
 use crate::app::{App, PANE_GAP, TITLEBAR_HEIGHT, WINDOW_BORDER, WINDOW_RADIUS};
 use crate::app::{animation, chrome};
 

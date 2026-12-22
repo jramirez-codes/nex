@@ -56,7 +56,7 @@ fn a_long_press_on_an_empty_notes_only_line_offers_select_all() {
     let p = s.on_alpha(id);
     let n = s.app.panes.note_mut(id).unwrap();
     n.select_all();
-    n.cut_selection();
+    n.cut();
     s.frames(3);
     let card = s.note_card(id);
     // The only line is where the title was, above the words the pane had.

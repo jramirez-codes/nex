@@ -149,7 +149,7 @@ fn opening_an_open_note_shows_its_tab_and_focuses_it() {
     h.frames(2);
     assert_eq!(h.app.cur_tab().unwrap().uid, note_tab);
     assert_ne!(h.app.focused_pane(), Some(id), "the new terminal has focus");
-    h.act(crate::app::Action::ToggleZoom);
+    h.act(crate::app::actions::Action::ToggleZoom);
     assert!(h.app.cur_tab().unwrap().zoomed);
     h.app.focus_pane(agents);
     assert_ne!(h.app.cur_tab().unwrap().uid, note_tab);
@@ -178,7 +178,7 @@ fn a_note_from_the_agents_tab_opens_in_a_tab_it_can_leave() {
     assert!(!h.app.tabs.home().unwrap().contains(id), "not the home tab");
     let other = h.app.tabs.iter().find(|t| !t.contains(id)).expect("another terminal tab").uid;
     let own = h.app.tabs.iter().find(|t| t.contains(id)).unwrap().uid;
-    h.act(crate::app::Action::PaneToTab(id, other));
+    h.act(crate::app::actions::Action::PaneToTab(id, other));
     assert!(h.app.tabs.iter().find(|t| t.uid == other).unwrap().contains(id));
     assert!(h.app.tabs.iter().all(|t| t.uid != own), "its own tab is gone");
 }
@@ -264,7 +264,7 @@ fn a_reused_name_opens_its_own_note_while_that_note_is_open() {
 #[test]
 fn a_reused_name_opens_its_own_note_after_that_note_was_closed() {
     let (mut h, dir, agents, plan, second) = a_new_note_after_a_renamed_one();
-    h.act(crate::app::Action::ClosePane(second));
+    h.act(crate::app::actions::Action::ClosePane(second));
     assert!(h.app.panes.note(second).is_none());
     assert!(notes::notes_dir(dir.path()).join("untitled.md").exists());
     h.app.focus_pane(agents);

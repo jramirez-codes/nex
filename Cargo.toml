@@ -21,7 +21,7 @@ workspace = true
 alacritty_terminal = { workspace = true, features = ["serde"] }
 # eframe itself is under the per-OS dependencies below: Android needs a different feature set.
 egui = "0.33.3"
-# nex runs eframe on its own event loop (see src/platform/winit_app.rs); same version as eframe's.
+# nex runs eframe on its own event loop (see src/platform/event_loop/winit_app.rs); same version as eframe's.
 winit = { workspace = true }
 memmap2 = "0.9"
 # Recording the microphone to share with an ssh host (see src/remote/audio.rs). Cross-platform
@@ -93,7 +93,7 @@ raw-window-handle = "0.6"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-# System font lookup where there is no fontconfig (see src/platform/fontdb.rs). `memmap` maps
+# System font lookup where there is no fontconfig (see src/platform/text/fontdb.rs). `memmap` maps
 # each font file while scanning; without it every system font is read into memory at startup.
 fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap"] }
 

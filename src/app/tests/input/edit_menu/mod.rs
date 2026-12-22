@@ -61,7 +61,7 @@ impl TestApp {
     }
 
     pub(super) fn note_selection(&self, id: PaneId) -> Option<String> {
-        self.app.panes.note(id).unwrap().selection_text()
+        self.app.panes.note(id).unwrap().copy()
     }
 
     /// A point on the word "alpha" of the note's first line (found by holding a finger at

@@ -15,7 +15,7 @@ use egui::{Event, Pos2};
 use crate::app::input::edit_menu::EditMenu;
 use crate::app::input::mouse::MouseState;
 use crate::app::input::swipe::TabSwipe;
-use crate::app::workspace::pane_drag::PaneDrag;
+use crate::app::workspace::panes::pane_drag::PaneDrag;
 use crate::pane::PaneId;
 use crate::terminal::search::{Link, LinkFinder, Search};
 

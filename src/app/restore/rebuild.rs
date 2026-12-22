@@ -9,8 +9,8 @@ use crate::app::restore::{Pending, PendingPane, PendingTab};
 use crate::app::workspace::Location;
 use crate::app::workspace::layout::Node;
 use crate::app::workspace::panes::Pane;
-use crate::app::workspace::tab::Tab;
-use crate::app::workspace::tab_set::TabSet;
+use crate::app::workspace::tabs::tab::Tab;
+use crate::app::workspace::tabs::tab_set::TabSet;
 use crate::pane::{PaneId, PaneKind};
 use crate::session::{PaneState, Session};
 

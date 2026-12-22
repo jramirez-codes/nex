@@ -79,7 +79,7 @@ pub fn shapes(rect: Rect, radius: f32, mat: &Material) -> Shape {
     }
 }
 
-/// Flat pane glass for [`panel`](crate::panel) with glass turned off: the shadow, `mat`'s
+/// Flat pane glass for [`panel`](crate::panel()) with glass turned off: the shadow, `mat`'s
 /// tint as the fill and a hairline rim, faded by `mat.opacity`.
 pub fn panel(rect: Rect, radius: f32, mat: &Material) -> Shape {
     let alpha = mat.opacity.clamp(0.0, 1.0);

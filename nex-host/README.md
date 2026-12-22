@@ -43,7 +43,7 @@ Agents pane ◄── nex-host watch ◄───────────── 
 - **watch:** streams every agent as JSON lines whenever something changes (and every 15 s
   regardless), with a blank line every 2 s that nothing else is sent: nex counts a watch
   that's quiet for 7 s as a lost connection. For Claude Code it includes the status from its own session file
-  (`~/.claude/sessions/<pid>.json`). The format is defined in [`src/proto.rs`](src/proto.rs),
+  (`~/.claude/sessions/<pid>.json`). The format is defined in [`src/proto/`](src/proto/),
   which nex shares.
 
 ## Sleeping
