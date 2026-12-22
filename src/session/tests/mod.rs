@@ -496,11 +496,11 @@ fn golden_sessions() -> Vec<(&'static str, Session)> {
 }
 
 const GOLDEN: [(&str, &str); 5] = [
-    ("a_single_terminal", include_str!("fixtures/a_single_terminal.json")),
-    ("b_nested_splits", include_str!("fixtures/b_nested_splits.json")),
-    ("c_explorer_diff_agents", include_str!("fixtures/c_explorer_diff_agents.json")),
-    ("d_sticky_leaves", include_str!("fixtures/d_sticky_leaves.json")),
-    ("e_commands_and_odd_paths", include_str!("fixtures/e_commands_and_odd_paths.json")),
+    ("a_single_terminal", include_str!("../fixtures/a_single_terminal.json")),
+    ("b_nested_splits", include_str!("../fixtures/b_nested_splits.json")),
+    ("c_explorer_diff_agents", include_str!("../fixtures/c_explorer_diff_agents.json")),
+    ("d_sticky_leaves", include_str!("../fixtures/d_sticky_leaves.json")),
+    ("e_commands_and_odd_paths", include_str!("../fixtures/e_commands_and_odd_paths.json")),
 ];
 
 #[test]
