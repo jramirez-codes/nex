@@ -2,10 +2,13 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
 
-use nex_host::proto::NoteFolder;
+use nex_host::proto::{NoteFolder, Response};
 
 use super::*;
+use crate::project_notes::store::ask::{STUCK, STUCK_FOR, checked, is_stuck, with_timeout};
+use crate::remote::SshTarget;
 
 fn note(file: &str) -> Note {
     Note { file: file.into(), title: file.into(), started_by: None, started_at: 1, edited_by: None, edited_at: 2, checked: 0, boxes: 0 }
