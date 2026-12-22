@@ -310,10 +310,10 @@ fn only_the_carets_block_is_raw() {
     let mut rig = Rig::new();
     let mut e = Editor::new(NOTE);
     let shown = rig.frame(&mut e, vec![]);
-    assert!(shown.iter().any(|t| t == "# Title"), "the caret's heading is raw: {shown:?}");
+    assert!(shown.iter().any(|t| t == "# ") && shown.iter().any(|t| t == "Title"), "the caret's heading shows its marker: {shown:?}");
     assert!(shown.iter().any(|t| t.contains("bold")));
     assert!(!shown.iter().any(|t| t.contains("**")), "the other lines render: {shown:?}");
-    e.set_caret(2, 0);
+    e.set_caret(2, 7);
     let shown = rig.frame(&mut e, vec![]);
     assert!(shown.iter().any(|t| t == "Some **bold** text"), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("# ")), "the heading renders again: {shown:?}");
@@ -350,7 +350,7 @@ fn a_click_ticks_a_box_and_leaves_the_caret() {
     assert_eq!(e.caret(), (0, 0));
     assert!(e.take_changed());
     let shown = rig.frame(&mut e, vec![]);
-    assert!(shown.iter().any(|t| t == "# Title"), "the same block is still raw: {shown:?}");
+    assert!(shown.iter().any(|t| t == "# "), "the same marker still shows: {shown:?}");
     e.key(Key::Z, CTRL);
     assert_eq!(e.text(), NOTE, "undone");
 }
@@ -510,14 +510,14 @@ fn a_click_in_a_rendered_code_line_lands_on_the_char() {
     let mut rig = Rig::new();
     let e = rendered_code(&mut rig);
     let lay = layout_of(&e);
-    assert!(lay.lines[0].hidden && !lay.lines[1].raw, "the block is rendered");
+    assert!(lay.lines[0].galley.is_none() && !lay.lines[1].raw, "the block is rendered");
     let (x, y) = (lay.caret_rect(1, 3).min.x + 0.5, lay.lines[1].top + 2.0);
     assert_eq!(lay.col_at(1, Vec2::new(x, y)), 3);
     assert_eq!(lay.hit(Vec2::new(x, y)), Some(Hit::Text(Pos::new(1, 3))));
     let past = lay.hit(Vec2::new(600.0, y));
     assert_eq!(past, Some(Hit::Text(Pos::new(1, 10))), "past the end is the end");
-    let on_fence = lay.hit(Vec2::new(x, lay.lines[0].top));
-    assert!(matches!(on_fence, Some(Hit::Text(p)) if p.line == 1), "a hidden fence goes to the code: {on_fence:?}");
+    let on_fence = lay.hit(Vec2::new(x, lay.lines[0].top + 2.0));
+    assert_eq!(on_fence, Some(Hit::Text(Pos::new(0, 0))), "a blank fence row is its own line");
 }
 
 #[test]
@@ -528,14 +528,20 @@ fn up_and_down_keep_their_x_through_a_code_block() {
     rig.frame(&mut e, vec![]);
     let x = layout_of(&e).caret_rect(3, 6).min.x;
     e.key(Key::ArrowUp, NONE);
+    assert_eq!(e.caret().0, 2, "onto the closing fence");
+    rig.frame(&mut e, vec![]);
+    e.key(Key::ArrowUp, NONE);
     let (line, col) = e.caret();
-    assert_eq!(line, 1, "past the hidden fence");
+    assert_eq!(line, 1);
     let at = layout_of(&e).caret_rect(1, col).min.x;
     assert!((at - x).abs() < 8.0, "x {x} became {at}");
     assert!(col > 0);
     rig.focused = false;
     rig.frame(&mut e, vec![]);
     rig.focused = true;
+    e.key(Key::ArrowDown, NONE);
+    assert_eq!(e.caret().0, 2);
+    rig.frame(&mut e, vec![]);
     e.key(Key::ArrowDown, NONE);
     let (line, col) = e.caret();
     assert_eq!(line, 3);
@@ -657,15 +663,26 @@ fn headings_are_sized_like_obsidians() {
     let mut rig = Rig::new();
     let (e, _) = laid_out(&mut rig, "# a\n## a\n### a\n#### a\n##### a\n###### a\nbody", 6);
     let lay = layout_of(&e);
-    for (k, scale) in [1.802_f32, 1.602, 1.424, 1.266, 1.125, 1.0].into_iter().enumerate() {
+    let sizes = [(1.618_f32, 1.2), (1.462, 1.2), (1.318, 1.3), (1.188, 1.4), (1.076, 1.5), (1.0, 1.5)];
+    for (k, (scale, line)) in sizes.into_iter().enumerate() {
         let v = &lay.lines[k];
-        assert!((v.pitch - 16.0 * scale * 1.2).abs() < 1e-3, "H{} line height {}", k + 1, v.pitch);
+        assert!((v.pitch - 16.0 * scale * line).abs() < 1e-3, "H{} line height {}", k + 1, v.pitch);
         let galley = v.galley.as_ref().expect("text");
         let font = &galley.job.sections[0].format.font_id;
         assert!((font.size - 16.0 * scale).abs() < 1e-3, "H{} font {}", k + 1, font.size);
         assert_eq!(font.family, crate::ui::paint::bold(1.0).family, "H{} is in the bold face", k + 1);
     }
     assert!((lay.lines[6].pitch - 24.0).abs() < 1e-3, "body line height");
+
+    // 16 points above a heading, but the first line's and one a blank line after another
+    // heading; nothing below one.
+    let (e, _) = laid_out(&mut rig, "# a\nbody\n## b\n\n### c\n\ntext\n\n# d", 1);
+    let lay = layout_of(&e);
+    let above = |n: usize| lay.lines[n].top - (lay.lines[n - 1].top + lay.lines[n - 1].height);
+    assert!((lay.lines[0].top - 8.0).abs() < 1e-3, "none on the first line");
+    for (n, want) in [(1, 0.0), (2, 16.0), (3, 0.0), (4, 0.0), (5, 0.0), (8, 16.0)] {
+        assert!((above(n) - want).abs() < 1e-3, "line {n}: {} above, not {want}", above(n));
+    }
 }
 
 #[test]
@@ -687,7 +704,7 @@ fn syntax_shows_on_the_caret_line_only() {
     assert!(!shown.iter().any(|t| t.contains('#')), "{shown:?}");
     e.set_caret(0, 0);
     let shown = rig.frame(&mut e, vec![]);
-    assert!(shown.iter().any(|t| t == "# H"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "# ") && shown.iter().any(|t| t == "H"), "{shown:?}");
 }
 
 #[test]
@@ -725,7 +742,7 @@ fn a_rule_is_drawn_and_raw_on_its_line() {
 
 #[test]
 fn zoom_scales_every_size() {
-    let note = "# Title\n\n- item\n  - nested\n> quote\n```\ncode\n```\nbody";
+    let note = "# Title\n\n- item\n  - nested\n> quote\n```\ncode\n```\nbody\n  - [ ] task";
     let mut rig = Rig::new();
     let (e1, _) = laid_out(&mut rig, note, 8);
     let h1 = layout_of(&e1).height;
@@ -734,6 +751,172 @@ fn zoom_scales_every_size() {
     let lay = layout_of(&e2);
     assert!((lay.lines[8].pitch / 1.5 - 32.0).abs() < 1e-3, "the body font is 32");
     assert!((lay.height / h1 - 2.0).abs() < 0.01, "{} vs {h1}", lay.height);
+    for (a, b) in layout_of(&e1).lines.iter().zip(&lay.lines) {
+        assert!((b.x - 2.0 * a.x).abs() < 1.5, "x {} vs {}", b.x, a.x);
+        assert!((b.top - 2.0 * a.top).abs() < 1.0, "top {} vs {}", b.top, a.top);
+        assert!((b.space - 2.0 * a.space).abs() < 1e-3);
+    }
+    let boxed = |e: &Editor| layout_of(e).lines[9].checkbox().expect("a box");
+    assert!((boxed(&e2).width() - 32.0).abs() < 1e-3);
+    assert!((boxed(&e2).left() - 2.0 * boxed(&e1).left()).abs() < 1e-3);
+}
+
+/// Each line's place: its top, height and text's x.
+fn places(e: &Editor) -> Vec<(f32, f32, f32)> {
+    layout_of(e).lines.iter().map(|v| (v.top, v.height, v.x)).collect()
+}
+
+/// The text of each line's galley, but code's.
+fn texts(e: &Editor) -> Vec<Option<String>> {
+    let lines = layout_of(e).lines.iter();
+    lines.map(|v| v.galley.as_ref().filter(|_| !v.kind.is_code_block()).map(|g| g.text().to_owned())).collect()
+}
+
+#[test]
+fn showing_syntax_never_moves_text() {
+    let note = "# One\n\n## Two\n- a\n  - b\n1. c\n- [ ] d\n  - [x] e\n> q\n```\ncode\n```\nplain **text**";
+    let mut rig = Rig::new();
+    rig.focused = false;
+    let (mut e, _) = laid_out(&mut rig, note, 0);
+    let (want_places, want_texts) = (places(&e), texts(&e));
+    let markers: Vec<usize> = layout_of(&e).lines.iter().map(|v| v.marker).collect();
+    rig.focused = true;
+    for (line, &marker) in markers.iter().enumerate() {
+        for col in [marker, 0] {
+            e.set_caret(line, col);
+            rig.frame(&mut e, vec![]);
+            assert_eq!(places(&e), want_places, "caret at {line}:{col}");
+            assert_eq!(texts(&e), want_texts, "caret at {line}:{col}");
+        }
+    }
+}
+
+#[test]
+fn inline_syntax_shows_only_with_the_caret_in_it() {
+    let mut rig = Rig::new();
+    rig.focused = false;
+    let (mut e, _) = laid_out(&mut rig, "some **bold** and more text", 0);
+    let carets = |e: &Editor| [0, 2, 20].map(|c| layout_of(e).caret_rect(0, c).min.x);
+    let (want_places, want_texts, want_carets) = (places(&e), texts(&e), carets(&e));
+    rig.focused = true;
+    for col in [0, 2, 20] {
+        e.set_caret(0, col);
+        rig.frame(&mut e, vec![]);
+        assert_eq!((places(&e), texts(&e), carets(&e)), (want_places.clone(), want_texts.clone(), want_carets), "col {col}");
+    }
+    e.set_caret(0, 9);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t == "some **bold** and more text"), "{shown:?}");
+}
+
+/// The width of `text` in the body font, trailing spaces included.
+fn body_width(rig: &Rig, text: &str) -> f32 {
+    let font = egui::FontId::proportional(16.0);
+    let galley = rig.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE));
+    galley.pos_from_cursor(egui::text::CCursor::new(text.chars().count())).min.x
+}
+
+#[test]
+fn list_text_boxes_and_guides_sit_at_their_levels() {
+    let mut rig = Rig::new();
+    // The same three levels of bullets, numbers and tasks, nested by 2 and by 4 spaces.
+    let nested = |pad: &str| {
+        let line = |level: usize, marker: &str| format!("{}{marker}x", pad.repeat(level));
+        let lines: Vec<String> = ["- ", "1. ", "- [ ] "].iter().flat_map(|m| (0..3).map(move |k| line(k, m))).collect();
+        format!("{}\nend", lines.join("\n"))
+    };
+    let mut drawn = Vec::new();
+    for pad in ["  ", "    "] {
+        let (e, _) = laid_out(&mut rig, &nested(pad), 9);
+        let lay = layout_of(&e);
+        for k in 0..3 {
+            let base = 36.0 * k as f32;
+            for (n, want) in [(k, 12.0 + body_width(&rig, "- ")), (3 + k, 12.0 + body_width(&rig, "1. ")), (6 + k, 33.6 + body_width(&rig, " "))] {
+                let v = &lay.lines[n];
+                assert!((v.x - base - want).abs() < 1e-3, "line {n}: x {}, not {}", v.x, base + want);
+                assert!((v.space - 1.2).abs() < 1e-3);
+                let (top, bottom) = (v.top - v.space, v.top + v.height + v.space);
+                let guides =
+                    rig.rects.iter().filter(|r| (r.width() - 1.0).abs() < 0.01 && (r.top() - top).abs() < 0.1 && (r.bottom() - bottom).abs() < 0.1);
+                let xs: Vec<f32> = guides.map(|r| r.center().x - lay.left).collect();
+                assert_eq!(xs.len(), k, "line {n}: {xs:?}");
+                for (j, x) in xs.iter().enumerate() {
+                    assert!((x - 36.0 * j as f32 - 13.6).abs() < 0.1, "line {n}: {xs:?}");
+                }
+            }
+            let boxed = lay.lines[6 + k].checkbox().expect("a box");
+            assert!((boxed.left() - base - 13.6).abs() < 1e-3 && (boxed.width() - 16.0).abs() < 1e-3, "{boxed:?}");
+        }
+        drawn.push(places(&e));
+    }
+    assert_eq!(drawn[0], drawn[1], "2 and 4 spaces draw the same");
+}
+
+#[test]
+fn a_heading_takes_its_size_as_it_is_typed() {
+    let sizes = [(1.618_f32, 1.2), (1.462, 1.2), (1.318, 1.3)];
+    for n in 1..=3 {
+        let mut rig = Rig::new();
+        let (mut e, _) = laid_out(&mut rig, "", 0);
+        for (k, key) in "#".repeat(n).chars().chain([' ']).enumerate() {
+            typed(&mut e, &key.to_string());
+            rig.frame(&mut e, vec![]);
+            let (scale, line) = sizes[k.min(n - 1)];
+            let want = 16.0 * scale * line;
+            let lay = layout_of(&e);
+            let (line, col) = e.caret();
+            assert!((lay.lines[0].pitch - want).abs() < 1e-3, "{n} #, key {k}: pitch {}", lay.lines[0].pitch);
+            let caret = lay.caret_rect(line, col).height();
+            assert!((caret - want).abs() < 0.5, "{n} #, key {k}: caret {caret}, not {want}");
+        }
+    }
+}
+
+#[test]
+fn the_caret_walks_a_shown_marker() {
+    for text in ["## Head", "- item", "  1. one", "- [ ] task", "> quote"] {
+        let mut rig = Rig::new();
+        let (e, _) = laid_out(&mut rig, text, 0);
+        let lay = layout_of(&e);
+        let v = &lay.lines[0];
+        assert!(v.lead.is_some() && v.checkbox().is_none(), "{text}");
+        let xs: Vec<f32> = (0..=v.marker).map(|c| lay.caret_rect(0, c).min.x).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{text}: {xs:?}");
+        assert!((xs[v.marker] - v.x).abs() < 1e-3, "{text}: the marker ends at the text");
+        for (col, x) in xs.iter().enumerate() {
+            let at = Vec2::new(x + 0.1, v.top + v.pitch / 2.0);
+            assert_eq!(lay.col_at(0, at), col, "{text}");
+        }
+        let rects = lay.selection_rects(Pos::new(0, 0), Pos::new(0, v.marker));
+        let width: f32 = rects.iter().map(|r| r.width()).sum();
+        assert!((width - (v.x - xs[0])).abs() < 0.5, "{text}: {rects:?}");
+    }
+}
+
+#[test]
+fn a_code_blocks_lines_stay_when_it_opens() {
+    let mut rig = Rig::new();
+    let (mut e, shown) = laid_out(&mut rig, "a\n```rust\nlet x = 1;\n```\nb", 0);
+    assert!(!shown.iter().any(|t| t.contains("```")), "{shown:?}");
+    let closed = places(&e);
+    let lay = layout_of(&e);
+    assert!(lay.lines[1].galley.is_none() && lay.lines[3].galley.is_none());
+    assert!((lay.lines[1].height - lay.lines[1].pitch).abs() < 1e-3 && !lay.lines[1].hidden);
+    e.set_caret(2, 0);
+    let shown = rig.frame(&mut e, vec![]);
+    assert!(shown.iter().any(|t| t == "```rust"), "{shown:?}");
+    assert_eq!(places(&e), closed);
+}
+
+#[test]
+fn a_wide_marker_is_scaled_into_the_pane() {
+    let mut rig = Rig::new();
+    rig.width = 300.0;
+    let (e, _) = laid_out(&mut rig, "###### a", 0);
+    let lay = layout_of(&e);
+    let start = lay.left + lay.caret_rect(0, 0).min.x;
+    assert!(start >= 0.0, "the marker starts at {start}");
+    assert!((lay.caret_rect(0, 7).min.x - lay.lines[0].x).abs() < 1e-3);
 }
 
 #[test]
@@ -772,18 +955,19 @@ fn a_new_palette_recolours_the_code() {
 }
 
 #[test]
-fn a_raw_list_line_has_no_indent_guides() {
+fn a_list_line_keeps_its_indent_guides_with_its_marker_shown() {
     let mut rig = Rig::new();
     let (mut e, _) = laid_out(&mut rig, "- a\n  - nested\nend", 2);
     let guide = |rig: &Rig, e: &Editor| {
         let lay = layout_of(e);
-        let (x, y) = (lay.left + 12.0, lay.lines[1].top + lay.lines[1].height / 2.0);
+        let (x, y) = (lay.left + 13.6, lay.lines[1].top + lay.lines[1].height / 2.0);
         rig.rects.iter().any(|r| r.width() < 1.2 && (r.center().x - x).abs() < 0.5 && (r.center().y - y).abs() < 0.5)
     };
-    assert!(guide(&rig, &e), "a rendered nested line has its guide");
-    e.set_caret(1, 4);
+    assert!(guide(&rig, &e), "a nested line has its guide");
+    e.set_caret(1, 1);
     rig.frame(&mut e, vec![]);
-    assert!(!guide(&rig, &e), "a raw one has none");
+    assert!(layout_of(&e).lines[1].lead.is_some());
+    assert!(guide(&rig, &e), "and keeps it while its marker shows");
 }
 
 #[test]
