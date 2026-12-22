@@ -8,11 +8,32 @@
 //! past the last child's elbow, and nothing above where the line leaves its parent. At rest
 //! the marks are the layout's slots exactly.
 
-use egui::Rect;
+use egui::{Color32, Painter, Rect, Vec2};
 
 use crate::agents::model::AgentKey;
 use crate::agents::view::layout::Layout;
 use crate::agents::view::rows::Rows;
+use crate::ui::icons;
+
+/// The connectors' color: plain on a card's glass as on its surface, at every level.
+pub(in crate::agents::view) const BRANCH_INK: Color32 = Color32::from_rgba_premultiplied(120, 120, 120, 120);
+
+/// Draws a team's connector `marks` (see `connectors::place`), shifted by `offset` (content
+/// to screen), each as opaque as its row, in [`BRANCH_INK`].
+pub(in crate::agents::view) fn connector_marks(p: &Painter, marks: &[Mark], offset: Vec2) {
+    for m in marks {
+        match *m {
+            Mark::Run { x, top, bottom, opacity } if opacity > 0.0 && bottom > top => {
+                icons::icon_branch_run(p, x + offset.x, top + offset.y, bottom + offset.y, BRANCH_INK.gamma_multiply(opacity));
+            }
+            Mark::Elbow { slot, last, top, bottom, opacity } if opacity > 0.0 => {
+                let ink = BRANCH_INK.gamma_multiply(opacity);
+                icons::icon_branch_part(p, slot.translate(offset), ink, last, top + offset.y, bottom + offset.y);
+            }
+            _ => {}
+        }
+    }
+}
 
 /// One connector slot of a layout and the row it moves with.
 #[derive(Clone, Copy, Debug, PartialEq)]
