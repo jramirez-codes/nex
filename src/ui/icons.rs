@@ -75,7 +75,7 @@ pub fn icon_section(p: &Painter, r: Rect, c: Color32, g: SectionGlyph) {
     codicon(p, r, c, g.char());
 }
 
-/// The edit menu's glyphs (codicons).
+/// The edit menu's glyphs: codicons, but for Cut's scissors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditGlyph {
     Cut,
@@ -90,7 +90,7 @@ pub enum EditGlyph {
 impl EditGlyph {
     pub fn char(self) -> char {
         match self {
-            EditGlyph::Cut => '\u{eb3b}',        // remove (the codicons have no scissors)
+            EditGlyph::Cut => '\u{f0190}',       // content-cut, scissors (Material Design's: the codicons have none)
             EditGlyph::Copy => '\u{ebcc}',       // copy
             EditGlyph::Paste => '\u{eac0}',      // clippy (a clipboard)
             EditGlyph::SelectAll => '\u{ebb1}',  // check-all
@@ -602,5 +602,19 @@ mod tests {
                 assert!(hi - lo <= 0.5, "in {side}px at {ppp}x, ink heights {heights:?}");
             }
         }
+    }
+
+    /// Cut's glyph is a pair of scissors the embedded font really has: about as tall as
+    /// wide, not the flat dash it was.
+    #[test]
+    fn cut_is_scissors_the_embedded_font_has() {
+        use crate::ui::file_icons::ink_ratio;
+        let ch = EditGlyph::Cut.char();
+        assert_eq!(ch, '\u{f0190}');
+        let ctx = icons_ctx(1.0);
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::new(16.0, icons_family()), ch)));
+        let ink = ink_ratio(&ctx, &icons_family(), ch);
+        let aspect = ink.height() / ink.width();
+        assert!((0.8..=1.25).contains(&aspect), "ink {ink:?}");
     }
 }
