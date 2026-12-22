@@ -1,22 +1,20 @@
-//! Tabs and panes: opening and closing them and finding the focused one (here), the pane
-//! store (`panes`: every pane as the kind it is), the split tree each tab arranges them in
-//! (`layout`), drawing them (`draw`, with each pane's header in `header`), their cell metrics, dragging panes around, and going back to the
-//! previous tab (`history`). `tab_set` keeps the window's tabs and which one is shown.
-//! `agents/` is split in two: which agents run where (`tracking.rs`), and opening Agents
-//! panes and jumping to an agent (`mod.rs`).
+//! Tabs and panes: opening and closing them and finding the focused one (here), then one
+//! folder per subject: `tabs/` (a tab, the strip of them, going back to the previous one),
+//! `panes/` (the pane store, dragging panes, the sticky pane, notes), `draw/` (painting the
+//! shown tab's panes, their headers and cell metrics) and `agents/` (which agents run where,
+//! and the Agents pane). `layout` is the split tree each tab arranges its panes in.
+//! Start with `tabs/tab.rs` and `panes/store.rs`, then `draw/`.
 
 pub(super) mod agents;
 pub(super) mod draw;
-pub(super) mod header;
-pub(super) mod history;
 pub(crate) mod layout;
-pub(super) mod metrics;
-pub(super) mod notes;
-pub(super) mod pane_drag;
 pub(super) mod panes;
-pub(super) mod sticky;
-pub(super) mod tab;
-pub(super) mod tab_set;
+pub(super) mod tabs;
+
+// The paths the rest of the app knew these modules by before they were grouped into folders.
+pub(super) use crate::app::workspace::draw::header;
+pub(super) use crate::app::workspace::panes::pane_drag;
+pub(super) use crate::app::workspace::tabs::{history, tab, tab_set};
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -38,7 +36,7 @@ use crate::ui::icons;
 
 use crate::app::animation::tab_close::{TabDrawn, TabGhost};
 use crate::app::ssh::follow::Place;
-use crate::app::workspace::metrics::cell_px;
+use crate::app::workspace::draw::metrics::cell_px;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tab::Tab;
 use crate::app::{App, PANE_GAP};

@@ -30,12 +30,15 @@ use crate::app::actions::Action;
 use crate::app::animation::handoff::FocusedCard;
 use crate::app::animation::pane_motion::Ghost;
 use crate::app::animation::tab_switch::Shown;
-use crate::app::workspace::metrics::{MetricsKey, cell_px};
-use crate::app::workspace::pane_drag::DragFrame;
+use crate::app::workspace::draw::metrics::{MetricsKey, cell_px};
 use crate::app::workspace::panes::PaneRequest;
+use crate::app::workspace::panes::pane_drag::DragFrame;
 use crate::app::{App, PANE_GAP};
 
-pub(in crate::app) use crate::app::workspace::header::{TitleStyle, header_glyph_rect, header_label, header_title};
+pub(in crate::app) mod header;
+pub(in crate::app) mod metrics;
+
+pub(in crate::app) use crate::app::workspace::draw::header::{TitleStyle, header_glyph_rect, header_label, header_title};
 
 pub(in crate::app) const PANE_RADIUS: u8 = 12;
 const BLINK_INTERVAL: Duration = Duration::from_millis(600);
