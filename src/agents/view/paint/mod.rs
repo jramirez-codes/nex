@@ -36,9 +36,7 @@ pub(in crate::agents::view) use colors::{badge_color, section_header};
 pub(in crate::agents::view) use connectors::BRANCH_INK;
 pub(in crate::agents::view) use connectors::connector_marks;
 pub(in crate::agents::view) use notices::{NotesLaid, empty_state, notes_layout, paint_notes};
-#[cfg(test)]
-pub(in crate::agents::view) use row::RowHits;
-pub(in crate::agents::view) use row::{RowLook, row};
+pub(in crate::agents::view) use row::{RowHits, RowLook, row};
 #[cfg(test)]
 pub(in crate::agents::view) use step_bar::{label_rooms, step_bar};
 #[cfg(test)]

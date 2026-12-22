@@ -164,7 +164,7 @@ pub(in crate::agents::view) struct LaidOut {
     pub(in crate::agents::view) rows: Arc<Rows>,
     pub(in crate::agents::view) width: f32,
     pub(in crate::agents::view) open: HashSet<AgentKey>,
-    /// The top rows whose title runs on into line 2 ([`paint::long_titles`]).
+    /// The top rows whose title runs on into line 2 (see [`Titles`]).
     pub(in crate::agents::view) long: HashSet<AgentKey>,
     pub(in crate::agents::view) layout: Arc<Layout>,
     /// Each open team's connectors ([`Layout::slots`] tied to their rows), by its top row's key.
