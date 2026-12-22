@@ -34,7 +34,8 @@ struct Press {
     time: f64,
     pointer: Pos2,
     edits: u64,
-    pos: Pos,
+    /// `None` when it was on an arrow, dots or a box: the run selects nothing.
+    pos: Option<Pos>,
 }
 
 /// Where the editor says that a finger is selecting in it (see [`take_gesture_claim`]).
@@ -150,23 +151,25 @@ impl Editor {
     pub(super) fn click_from(&mut self, time: f64, pointer: Option<Pos2>, hit: Option<Hit>) {
         let edits = self.edits;
         if let Some(run) = &mut self.touch.first
-            && run.edits == edits
+            // (A ticked box is an edit of the run's own.)
+            && (run.edits == edits || run.pos.is_none())
             && time - run.time <= CLICK_GAP
             && pointer.is_some_and(|p| p.distance(run.pointer) <= CLICK_REACH)
         {
             run.time = time;
             return;
         }
-        self.touch.first = match (pointer, hit) {
-            (Some(pointer), Some(Hit::Text(pos))) => Some(Press { time, pointer, edits, pos }),
+        let pos = match hit {
+            Some(Hit::Text(pos)) => Some(pos),
             _ => None,
         };
+        self.touch.first = pointer.map(|pointer| Press { time, pointer, edits, pos });
     }
 
     /// The text a double or triple click on `hit` is meant for: what its first press was on.
     pub(super) fn click_pos(&self, hit: Option<Hit>) -> Option<Pos> {
         match hit {
-            Some(Hit::Text(pos)) => Some(self.touch.first.as_ref().filter(|f| f.edits == self.edits).map_or(pos, |f| f.pos)),
+            Some(Hit::Text(pos)) => self.touch.first.as_ref().filter(|f| f.edits == self.edits || f.pos.is_none()).map_or(Some(pos), |f| f.pos),
             _ => None,
         }
     }
@@ -265,7 +268,7 @@ impl Editor {
             self.move_to(pos, false);
             self.select_line();
             self.ask_menu(style);
-        } else if resp.double_clicked() && self.has_selection() {
+        } else if resp.double_clicked() && self.has_selection() && self.click_pos(hit).is_some() {
             self.ask_menu(style);
         } else if resp.secondary_clicked()
             // egui also reports a long touch as one: the lift asks for that menu.

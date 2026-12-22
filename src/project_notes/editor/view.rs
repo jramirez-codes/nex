@@ -49,8 +49,11 @@ const HEADING_LINE: [f32; 6] = [1.2, 1.2, 1.3, 1.4, 1.5, 1.5];
 /// Space above a heading (but the note's first line, and one a blank line after another
 /// heading).
 const HEADING_ABOVE: f32 = 16.0;
-/// A list level's indent.
+/// A list level's indent, where there is room for it.
 const LEVEL: f32 = 36.0;
+/// What a list leaves for the text of its deepest item: this many of the body's font size, but no
+/// more than this share of the column.
+const TEXT_ROOM: (f32, f32) = (5.0, 0.4);
 /// A list line's padding before its marker.
 const LIST_PAD: f32 = 12.0;
 /// Space above and below each list line.
@@ -167,6 +170,8 @@ pub struct LineView {
     pub lead_yields: bool,
     /// How deep in its list the line is: 0 for the outermost, and for other lines.
     pub level: usize,
+    /// How far in each level is.
+    step: f32,
     /// Space above and below a list line.
     pub space: f32,
     /// `None`: nothing to fold; else whether it is folded.
@@ -270,10 +275,23 @@ fn end_x(g: &Galley) -> f32 {
     g.pos_from_cursor(CCursor::new(g.job.text.chars().count())).min.x
 }
 
+/// How far in each list level is: [`LEVEL`], or less when the note's deepest items, zoomed in or in a
+/// narrow pane, would have no room left for their text.
+fn level_step(p: &Painter, kinds: &[LineKind], levels: &[usize], width: f32, zoom: f32) -> f32 {
+    let room = (TEXT_ROOM.0 * BODY_FONT * zoom).min(TEXT_ROOM.1 * width);
+    let nested = levels.iter().zip(kinds).filter(|(level, _)| **level > 0);
+    nested.fold(LEVEL * zoom, |step, (level, kind)| {
+        // (Most lines need no measuring.)
+        if step * *level as f32 + (LIST_PAD + 2.0 * BODY_FONT) * zoom + room < width && !matches!(kind, LineKind::Ordered { .. }) {
+            return step;
+        }
+        step.min(((width - room - text_x(p, *kind, 0.0, zoom)) / *level as f32).max(0.0))
+    })
+}
+
 /// Where the text of a `kind` line `level` deep in its list starts, from the column's left.
 /// The same whether or not its marker shows.
-fn text_x(p: &Painter, kind: LineKind, level: usize, zoom: f32) -> f32 {
-    let base = LEVEL * zoom * level as f32;
+fn text_x(p: &Painter, kind: LineKind, base: f32, zoom: f32) -> f32 {
     let width = |s: &str| measure(p, FontId::proportional(BODY_FONT * zoom), s);
     match kind {
         LineKind::Bullet { .. } => base + LIST_PAD * zoom + width("- "),
@@ -459,6 +477,7 @@ pub fn layout(
     let left = ((pane_w - width) / 2.0).max(0.0);
     let folded_away = folds.hidden(lines, kinds);
     let levels = model::list_levels(lines, kinds);
+    let step = level_step(p, kinds, &levels, width, zoom);
     let mut views: Vec<LineView> = Vec::with_capacity(lines.len());
     let mut blocks = Vec::new();
     let mut block_code = Vec::new();
@@ -477,6 +496,7 @@ pub fn layout(
         lead: None,
         lead_yields: false,
         level: levels[n],
+        step,
         space: 0.0,
         fold: None,
         dots: None,
@@ -511,7 +531,7 @@ pub fn layout(
                     continue;
                 }
                 let l = look(kinds[n], t, zoom);
-                let mut v = LineView { raw: open, x: text_x(p, kinds[n], 0, zoom), height: l.lh, ..view(n, y) };
+                let mut v = LineView { raw: open, x: text_x(p, kinds[n], 0.0, zoom), height: l.lh, ..view(n, y) };
                 let line_colors = colors.as_ref().and_then(|c| code.binary_search(&n).ok().and_then(|k| c.get(k)));
                 // The block's first two rows clear the Copy button in its corner.
                 let room = if n - span.start < 2 && has_code { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + 4.0) * zoom } else { 0.0 };
@@ -534,7 +554,7 @@ pub fn layout(
         let kind = kinds[i];
         let l = look(kind, t, zoom);
         let heading = matches!(kind, LineKind::Heading(_));
-        let x = text_x(p, kind, levels[i], zoom);
+        let x = text_x(p, kind, step * levels[i] as f32, zoom);
         let shows = reveal.marker(i, kind);
         let raw = kind == LineKind::Rule && shows;
         let revealed = if raw { 0..lines[i].chars().count() } else { reveal.inline(i) };
@@ -630,7 +650,7 @@ impl LineView {
     pub fn checkbox(&self) -> Option<Rect> {
         (matches!(self.kind, LineKind::Task { .. }) && !self.hidden && self.lead.is_none()).then(|| {
             Rect::from_min_size(
-                Pos2::new((LEVEL * self.level as f32 + TASK_PAD) * self.zoom, self.top + (self.pitch - BOX * self.zoom) / 2.0),
+                Pos2::new(TASK_PAD * self.zoom + self.step * self.level as f32, self.top + (self.pitch - BOX * self.zoom) / 2.0),
                 Vec2::splat(BOX * self.zoom),
             )
         })
@@ -712,7 +732,7 @@ impl Layout {
         let z = v.zoom;
         let (base, gap) = match v.kind {
             LineKind::Heading(_) => (0.0, ARROW_GAP * z),
-            _ => (LEVEL * z * v.level as f32, 0.0),
+            _ => (v.step * v.level as f32, 0.0),
         };
         // Zoomed in, the margin (which doesn't grow) can be too small for it: it shrinks to fit.
         let fit = ((self.left + base - EDGE) / (ARROW * z + gap)).clamp(0.0, 1.0);
@@ -1012,7 +1032,7 @@ fn paint_guides(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
     let color = t.text.gamma_multiply(GUIDE_ALPHA);
     let y = origin.y + v.top - v.space..=origin.y + v.top + v.height + v.space;
     for k in 0..v.level {
-        let cx = origin.x + (LEVEL * k as f32 + GUIDE_X) * v.zoom;
+        let cx = origin.x + v.step * k as f32 + GUIDE_X * v.zoom;
         let half = GUIDE_WIDTH * v.zoom / 2.0;
         p.rect_filled(Rect::from_x_y_ranges(cx - half..=cx + half, y.clone()), 0.0, color);
     }
@@ -1023,7 +1043,7 @@ fn paint_guides(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
 fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) {
     let z = v.zoom;
     let cy = origin.y + v.top + v.pitch / 2.0;
-    let base = origin.x + LEVEL * z * v.level as f32;
+    let base = origin.x + v.step * v.level as f32;
     let body = || FontId::proportional(BODY_FONT * z);
     match v.kind {
         // The quote's bar stays beside a shown marker.

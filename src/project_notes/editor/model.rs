@@ -197,27 +197,40 @@ pub fn marker_len(line: &str, kind: LineKind) -> usize {
 /// going by the items above it that are indented less, so 2, 3 and 4 spaces all nest one level.
 pub fn list_levels(lines: &[String], kinds: &[LineKind]) -> Vec<usize> {
     let mut open: Vec<usize> = Vec::new();
-    lines
-        .iter()
-        .zip(kinds)
-        .map(|(line, kind)| match *kind {
-            LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } | LineKind::Task { indent, .. } => {
-                while open.last().is_some_and(|i| *i >= indent) {
-                    open.pop();
-                }
-                open.push(indent);
-                open.len() - 1
+    lines.iter().zip(kinds).map(|(line, kind)| nest(&mut open, line, *kind)).collect()
+}
+
+/// The indent of the list item in `line`, and those of the items above that it can be nested in.
+pub fn nesting(lines: &[String], kinds: &[LineKind], line: usize) -> Option<(usize, Vec<usize>)> {
+    let (LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } | LineKind::Task { indent, .. }) = *kinds.get(line)? else {
+        return None;
+    };
+    let mut open: Vec<usize> = Vec::new();
+    for (text, kind) in lines[..line].iter().zip(kinds) {
+        nest(&mut open, text, *kind);
+    }
+    Some((indent, open))
+}
+
+/// Go past a line, with the indents of the items `open` above it; the level it is at.
+fn nest(open: &mut Vec<usize>, line: &str, kind: LineKind) -> usize {
+    match kind {
+        LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } | LineKind::Task { indent, .. } => {
+            while open.last().is_some_and(|i| *i >= indent) {
+                open.pop();
             }
-            LineKind::Blank | LineKind::Code => 0,
-            // Text at the edge ends the list; indented text belongs to an item.
-            _ => {
-                if !line.starts_with([' ', '\t']) {
-                    open.clear();
-                }
-                0
+            open.push(indent);
+            open.len() - 1
+        }
+        LineKind::Blank | LineKind::Code => 0,
+        // Text at the edge ends the list; indented text belongs to an item.
+        _ => {
+            if !line.starts_with([' ', '\t']) {
+                open.clear();
             }
-        })
-        .collect()
+            0
+        }
+    }
 }
 
 /// The lines of the block holding `line`: a whole fenced code block (its fences and code) is

@@ -156,8 +156,11 @@ pub struct Editor {
 struct FoldClick {
     at: egui::Pos2,
     line: usize,
-    /// The scroll offset, edit count and [`Folds::rev`] after it: any change ends it.
-    scroll: f32,
+    /// Where the line was on screen, the pane, the zoom, and the edit count and [`Folds::rev`]
+    /// after it: any change ends it.
+    top: f32,
+    pane: Rect,
+    zoom: f32,
     edits: u64,
     folds: u64,
 }
@@ -447,7 +450,8 @@ impl Editor {
         self.show_lines(from..self.caret.line);
     }
 
-    /// Tab and Shift+Tab: indent or outdent a list line, else spaces.
+    /// Tab and Shift+Tab: a list item goes one level in (nothing when no item above lets it) or out,
+    /// else spaces.
     fn tab(&mut self, outdent: bool) {
         let line = self.caret.line;
         let list = self.kind_of_line(line).is_list();
@@ -455,21 +459,39 @@ impl Editor {
         if !outdent && !list {
             return self.insert_text(&" ".repeat(4));
         }
+        let spaces = self.lines[line].chars().take_while(|c| *c == ' ').count();
+        let kinds = model::classify(&self.lines);
+        let by = match model::nesting(&self.lines, &kinds, line) {
+            // To the next level in or out, however many spaces the items above are nested by.
+            Some((indent, above)) => {
+                let level = |indent: usize| above.iter().filter(|a| **a < indent).count();
+                let now = level(indent);
+                if outdent {
+                    let out = (step..=spaces).step_by(step).find(|n| level(indent - n) < now);
+                    out.unwrap_or(if now > 0 { spaces } else { spaces.min(step) })
+                } else if now < above.len() {
+                    (step..).step_by(step).find(|n| level(indent + n) > now).unwrap_or(0)
+                } else {
+                    0
+                }
+            }
+            None => spaces.min(step),
+        };
+        if by == 0 {
+            return;
+        }
         // With everything selected, the caret's line can be folded away.
         self.show_lines(line..line + 1);
         self.checkpoint();
         self.typing = false;
-        let removed = if outdent {
-            let n = self.lines[line].chars().take_while(|c| *c == ' ').take(step).count();
-            self.lines[line].drain(..n);
-            n
+        if outdent {
+            self.lines[line].drain(..by);
         } else {
-            self.lines[line].insert_str(0, "  ");
-            0
-        };
+            self.lines[line].insert_str(0, &" ".repeat(by));
+        }
         let shift = |p: &mut Pos| {
             if p.line == line {
-                p.col = if outdent { p.col.saturating_sub(removed) } else { p.col + 2 };
+                p.col = if outdent { p.col.saturating_sub(by) } else { p.col + by };
             }
         };
         shift(&mut self.caret);
@@ -575,6 +597,9 @@ impl Editor {
         let caret = if extend { self.caret } else { self.in_sight(self.caret) };
         let mut x = self.pref_x;
         let hidden = self.hidden_lines();
+        let last = hidden.iter().rposition(|h| !h).unwrap_or(0);
+        // Whether it goes below the last line in sight.
+        let mut past = false;
         let to = match self.fresh() {
             Some(l) => {
                 let here = l.caret_rect(caret.line, caret.col);
@@ -582,6 +607,7 @@ impl Editor {
                 x = Some(want);
                 if page {
                     let y = here.center().y + dir as f32 * (self.view_h - 40.0).max(40.0);
+                    past = l.lines.get(last).is_some_and(|v| y > v.top + v.height);
                     l.at(want, y)
                 } else {
                     l.vertical(caret, dir, want)
@@ -598,11 +624,13 @@ impl Editor {
                 line.map(|line| Pos::new(line, caret.col.min(model::line_len(&self.lines, line))))
             }
         };
-        let to = to.unwrap_or_else(|| {
-            // Past the last line in sight is its end: the note's own can be folded away.
-            let last = hidden.iter().rposition(|h| !h).unwrap_or(0);
-            if dir < 0 { Pos::default() } else { Pos::new(last, model::line_len(&self.lines, last)) }
-        });
+        // Nothing further that way (a page lands on the last row it has, maybe behind the caret):
+        // the note's start, or the end of what is in sight.
+        let to = to.filter(|to| if dir < 0 { *to < caret } else { *to > caret });
+        past |= to.is_none();
+        let to = to.unwrap_or_else(|| if dir < 0 { Pos::default() } else { Pos::new(last, model::line_len(&self.lines, last)) });
+        // A selection going on past that takes what is folded there too.
+        let to = if extend && dir > 0 && past && last + 1 < self.lines.len() { self.end() } else { to };
         self.move_to(to, extend);
         self.pref_x = x;
     }
@@ -794,8 +822,11 @@ impl Editor {
         let pointer = resp.interact_pointer_pos().or(pointer);
         let at = pointer.map(|p| to_col(p, self.scroll.pos));
         let hit = at.and_then(|a| self.layout().and_then(|l| l.hit(a)));
+        // Where a line is on screen, and at what zoom.
+        let place = |line: usize| self.layout().and_then(|l| Some((rect.top() + l.lines.get(line)?.top - self.scroll.pos, l.zoom)));
         self.fold_click = self.fold_click.filter(|c| {
-            (c.scroll, c.edits, c.folds) == (self.scroll.pos, self.edits, self.folds.rev())
+            (c.pane, c.edits, c.folds) == (rect, self.edits, self.folds.rev())
+                && place(c.line).is_some_and(|(top, zoom)| (top - c.top).abs() < 0.5 && zoom == c.zoom)
                 && pointer.is_none_or(|p| p.distance(c.at) <= touch::CLICK_REACH)
         });
         let hit = self.fold_click.filter(|_| pointer.is_some()).map(|c| Hit::Fold(c.line)).or(hit);
@@ -871,13 +902,17 @@ impl Editor {
             && matches!(self.drag, Drag::Box | Drag::Finger)
             && let Some(Hit::Fold(line) | Hit::Dots(line)) = on
         {
+            let place = self.layout().and_then(|l| Some((rect.top() + l.lines.get(line)?.top - self.scroll.pos, l.zoom)));
             self.toggle_fold(line);
-            self.fold_click = pointer.filter(|_| matches!(on, Some(Hit::Fold(_)))).map(|at| FoldClick {
+            let (edits, folds) = (self.edits, self.folds.rev());
+            self.fold_click = pointer.filter(|_| matches!(on, Some(Hit::Fold(_)))).zip(place).map(|(at, (top, zoom))| FoldClick {
                 at,
                 line,
-                scroll: self.scroll.pos,
-                edits: self.edits,
-                folds: self.folds.rev(),
+                top,
+                pane: rect,
+                zoom,
+                edits,
+                folds,
             });
         }
         self.claim_gesture(ui.ctx());

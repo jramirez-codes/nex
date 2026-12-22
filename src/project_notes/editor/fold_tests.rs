@@ -290,7 +290,7 @@ fn keys_after_an_edit_in_the_same_frame_know_the_folds() {
 
 #[test]
 fn tab_with_everything_selected_opens_the_fold_it_edits_in() {
-    for (text, mods, after) in [("# A\n- x", NONE, "# A\n  - x"), ("# A\n- y\n  - x", Modifiers::SHIFT, "# A\n- y\n- x")] {
+    for (text, mods, after) in [("# A\n- w\n- x", NONE, "# A\n- w\n  - x"), ("# A\n- y\n  - x", Modifiers::SHIFT, "# A\n- y\n- x")] {
         let (mut rig, mut e) = open(text, 0, 3);
         click_arrow(&mut rig, &mut e, 0);
         e.select_all();
@@ -608,4 +608,121 @@ fn a_key_after_selecting_all_starts_from_the_line_in_sight() {
         rig.frame(&mut e, vec![]);
         assert_eq!((e.caret(), shown(&e)), (caret, vec![0, 1]), "{key:?}");
     }
+}
+
+/// A click, or a tap.
+fn click_or_tap(rig: &mut Rig, e: &mut Editor, at: Pos2) {
+    if rig.touch {
+        rig.touch(e, TouchPhase::Start, at);
+        rig.touch(e, TouchPhase::End, at);
+        rig.frame(e, vec![]);
+    } else {
+        rig.click(e, at);
+    }
+}
+
+#[test]
+fn a_click_where_the_arrow_was_is_on_what_is_there_once_the_lines_moved() {
+    let sections = "# One\na\n# Two\nb\n# Three\nc";
+    let link = "see [l](http://example.com/a/long/address/that/wraps/in/a/narrow/pane) end\nmore text\n# A\na";
+    // The note, its folded line, and how the layout changes.
+    for (text, fold, change) in [(sections, 4, "zoom"), (sections, 4, "width"), (link, 2, "caret")] {
+        for finger in [false, true] {
+            let mut rig = Rig::new();
+            (rig.width, rig.touch) = (if change == "caret" { 360.0 } else { 800.0 }, finger);
+            let mut e = Editor::new(text);
+            e.set_caret(1, 0);
+            rig.frame(&mut e, vec![]);
+            rig.frame(&mut e, vec![]);
+            let at = on_screen(&e, lay(&e).fold_arrow(fold).expect("an arrow").center());
+            click_or_tap(&mut rig, &mut e, at);
+            let folded = shown(&e);
+            assert!(folded.len() < text.lines().count());
+            match change {
+                "zoom" => rig.zoom = 2.0,
+                "width" => rig.width = 700.0,
+                _ => e.set_caret(0, 6),
+            }
+            for _ in 0..30 {
+                rig.frame(&mut e, vec![]);
+            }
+            let under = lay(&e).at(at.x - lay(&e).left, at.y + e.scroll.pos).expect("a line").line;
+            click_or_tap(&mut rig, &mut e, at);
+            assert_eq!(shown(&e), folded, "{change}, finger {finger}");
+            assert_eq!(e.caret().0, under, "{change}, finger {finger}");
+        }
+    }
+}
+
+#[test]
+fn selecting_on_past_a_folded_end_keeps_what_is_folded() {
+    let text = "top\n# A\na\nb";
+    for key in [Key::ArrowDown, Key::PageDown, Key::ArrowRight, Key::End] {
+        for from_all in [true, false] {
+            let (mut rig, mut e) = open(text, 0, 0);
+            click_arrow(&mut rig, &mut e, 1);
+            if from_all {
+                e.select_all();
+                rig.frame(&mut e, vec![]);
+            } else {
+                for _ in 0..3 {
+                    e.key(Key::ArrowDown, Modifiers::SHIFT);
+                    rig.frame(&mut e, vec![]);
+                }
+            }
+            e.key(key, Modifiers::SHIFT);
+            rig.frame(&mut e, vec![]);
+            assert_eq!(e.copy().as_deref(), Some(text), "{key:?}, all selected {from_all}");
+            assert_eq!(shown(&e), [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn a_double_click_on_dots_an_arrow_or_a_box_selects_nothing_and_asks_for_no_menu() {
+    let twice = |rig: &mut Rig, e: &mut Editor, at: Pos2| {
+        click_or_tap(rig, e, at);
+        click_or_tap(rig, e, at);
+    };
+    for finger in [false, true] {
+        // The dots: the second click is where the text is by then.
+        let (mut rig, mut e) = open("# Project plan\nbody\nmore", 2, 0);
+        rig.touch = finger;
+        click_arrow(&mut rig, &mut e, 0);
+        for _ in 0..30 {
+            rig.frame(&mut e, vec![]);
+        }
+        let dots = on_screen(&e, lay(&e).fold_dots(0).expect("dots").center());
+        twice(&mut rig, &mut e, dots);
+        assert_eq!(shown(&e), [0, 1, 2]);
+        assert_eq!((e.copy(), rig.menus), (None, 0), "finger {finger}");
+
+        // An arrow and a box, with text selected elsewhere.
+        let (mut rig, mut e) = open("# A\nbody\n- [ ] task\n# B\nend", 4, 0);
+        rig.touch = finger;
+        (e.anchor, e.caret) = (Some(Pos::new(4, 0)), Pos::new(4, 3));
+        rig.frame(&mut e, vec![]);
+        let arrow = on_screen(&e, lay(&e).fold_arrow(0).expect("an arrow").center());
+        twice(&mut rig, &mut e, arrow);
+        for _ in 0..30 {
+            rig.frame(&mut e, vec![]);
+        }
+        let tick = on_screen(&e, lay(&e).lines[2].checkbox().expect("a box").center());
+        twice(&mut rig, &mut e, tick);
+        assert_eq!((e.copy().as_deref(), rig.menus), (Some("end"), 0), "finger {finger}");
+    }
+}
+
+#[test]
+fn a_fence_that_comes_and_goes_brings_back_only_the_fold_it_stopped() {
+    let (mut rig, mut e) = open("- a\n  - b\n    - c\n      - d\nend", 4, 0);
+    click_arrow(&mut rig, &mut e, 2);
+    click_arrow(&mut rig, &mut e, 0);
+    assert_eq!(shown(&e), [0, 4]);
+    e.set_text("- a\n  - b\n```\n    - c\n      - d\nend");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(shown(&e), [0, 2, 3, 4, 5]);
+    e.set_text("- a\n  - b\n    - c\n      - d\nend");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(shown(&e), [0, 1, 2, 4], "c was in sight and stays, d is folded under it again");
 }

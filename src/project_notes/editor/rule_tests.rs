@@ -25,6 +25,8 @@ const COMMAND_SHIFT: Modifiers = Modifiers { shift: true, ..COMMAND };
 
 const SEEDS: u64 = 160;
 const STEPS: usize = 24;
+const WIDTHS: [f32; 4] = [360.0, 360.0, 800.0, 1100.0];
+const ZOOMS: [f32; 5] = [1.0, 1.0, 1.5, 2.0, 3.0];
 
 struct Rng(u64);
 
@@ -42,7 +44,7 @@ impl Rng {
 }
 
 /// `@` becomes a number, so most lines are told apart by their text.
-const LINES: [&str; 24] = [
+const LINES: [&str; 28] = [
     "# H@",
     "# H@",
     "## H@",
@@ -54,6 +56,10 @@ const LINES: [&str; 24] = [
     "  - c@",
     "  - c@ `x`",
     "    - d@",
+    "      - e@",
+    "        - [ ] f@",
+    "          - g@",
+    "            1. h@",
     "- [ ] t@",
     "  - [x] t@",
     "1. n@",
@@ -157,6 +163,9 @@ fn check(e: &Editor, was: &State, allowed: Allowed) {
         }
     }
     let lay = e.layout().expect("laid out");
+    for (l, v) in lay.lines.iter().enumerate().filter(|(_, v)| !v.hidden) {
+        assert!(lay.width - v.x >= 0.25 * lay.width, "line {l} has no room: its text is from {} of {}", v.x, lay.width);
+    }
     for (l, v) in lay.lines.iter().enumerate().filter(|(_, v)| !v.hidden && v.fold.is_some()) {
         let hit = lay.hit(Vec2::new(v.x + 1.0, v.top + v.pitch / 2.0));
         assert!(!matches!(hit, Some(Hit::Fold(_))), "the arrow of line {l} is over its text");
@@ -180,7 +189,7 @@ fn check_drawn(rig: &Rig, e: &Editor, typed: char) {
             let left = *at + g.pos_from_cursor(CCursor { index: i, prefer_next_row: true }).min.to_vec2();
             let right = *at + g.pos_from_cursor(CCursor { index: i + 1, prefer_next_row: false }).min.to_vec2();
             let here = wrapped || (right.x - caret.left()).abs() < 1.5 && right.y < caret.bottom() && right.y > caret.top() - caret.height();
-            c == typed && here && left.x >= -0.5
+            c == typed && here && left.x >= -0.5 && right.x <= rig.width + 0.5
         })
     });
     assert!(drawn, "{typed:?} is not drawn at {caret:?}");
@@ -209,6 +218,11 @@ fn settle(rig: &mut Rig, e: &mut Editor) {
     }
 }
 
+/// Where `line` is on screen, the pane's width and the zoom.
+fn place(rig: &Rig, e: &Editor, line: usize) -> (f32, f32, f32) {
+    (e.layout().expect("laid out").lines[line].top - e.scroll.pos, rig.width, rig.zoom)
+}
+
 fn button(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
     Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }
 }
@@ -229,7 +243,7 @@ fn reloaded(r: &mut Rng, e: &Editor, n: &mut usize) -> String {
 
 /// Where a click goes: often on an arrow, dots, a box or a text's start; at times where the last was.
 fn aim(r: &mut Rng, rig: &Rig, e: &Editor, last: Option<Pos2>) -> Pos2 {
-    if let Some(at) = last.filter(|_| r.below(3) == 0) {
+    if let Some(at) = last.filter(|p| p.x < rig.width - 14.0 && r.below(3) == 0) {
         return at;
     }
     let lay = e.layout().expect("laid out");
@@ -262,7 +276,8 @@ struct Arrow {
     line: usize,
     edits: u64,
     folds: u64,
-    scroll: f32,
+    /// Where the line was on screen, in what pane, at what zoom.
+    place: (f32, f32, f32),
 }
 
 struct Run {
@@ -276,18 +291,25 @@ struct Run {
     /// pressed, though the note scrolled between.
     first: Option<(Pos2, usize)>,
     arrow: Option<Arrow>,
+    /// The next press is where the last one was.
+    again: bool,
 }
 
 impl Run {
     fn new(seed: u64) -> Run {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut rig = Rig::new();
-        rig.width = r.pick(&[360.0, 360.0, 800.0, 1100.0]);
-        rig.zoom = r.pick(&[1.0, 1.0, 1.5, 2.0, 3.0]);
+        rig.width = r.pick(&WIDTHS);
+        rig.zoom = r.pick(&ZOOMS);
         rig.touch = rig.width == 360.0 || r.below(3) == 0;
         rig.focused = r.below(3) > 0;
         let mut n = 0;
-        let lines: Vec<String> = (0..2 + r.below(12)).map(|_| line(&mut r, &mut n)).collect();
+        let mut lines: Vec<String> = (0..2 + r.below(12)).map(|_| line(&mut r, &mut n)).collect();
+        if r.below(3) == 0 {
+            // A list as deep as it goes.
+            let marker = r.pick(&["- ", "- [ ] ", "1. "]);
+            lines.extend((0..3 + r.below(5)).map(|k| format!("{}{marker}deep{k}", "  ".repeat(k))));
+        }
         let mut e = Editor::new(&lines.join("\n"));
         for l in 0..lines.len() {
             if r.below(3) > 0 {
@@ -295,7 +317,7 @@ impl Run {
             }
         }
         settle(&mut rig, &mut e);
-        Run { r, rig, e, n, last: None, first: None, arrow: None }
+        Run { r, rig, e, n, last: None, first: None, arrow: None, again: false }
     }
 
     /// One key; whether it can edit.
@@ -324,7 +346,12 @@ impl Run {
                 (self.r.pick(&MOVES), self.r.pick(&[NONE, NONE, SHIFT, ALT, COMMAND, COMMAND_SHIFT]))
             };
             self.say(&format!("{key:?} {mods:?}"));
+            let caret = self.e.caret;
             self.e.key(key, mods);
+            if mods.shift {
+                let on = matches!(key, Key::ArrowRight | Key::ArrowDown | Key::End | Key::PageDown);
+                assert!(if on { self.e.caret >= caret } else { self.e.caret <= caret }, "{key:?} took {caret:?} to {:?}", self.e.caret);
+            }
             return false;
         }
         let (key, mods) = self.r.pick(&EDITS);
@@ -345,9 +372,37 @@ impl Run {
         self.e.set_caret(l, col);
     }
 
+    /// Another zoom or pane width.
+    fn resize(&mut self, was: &State) {
+        if self.r.below(2) == 0 {
+            self.rig.zoom = self.r.pick(&ZOOMS);
+        } else {
+            self.rig.width = self.r.pick(&WIDTHS);
+        }
+        self.say(&format!("{} wide, zoom {}", self.rig.width, self.rig.zoom));
+        self.rig.frame(&mut self.e, vec![]);
+        check(&self.e, was, Allowed::None);
+    }
+
     fn step(&mut self) {
         let was = State::of(&self.e);
-        match self.r.below(20) {
+        // After a click on an arrow, often one in the same place once the lines have moved.
+        if self.arrow.is_some() && self.r.below(3) == 0 {
+            if self.r.below(3) > 0 {
+                self.resize(&was);
+            } else {
+                self.place();
+                self.say("the caret is put somewhere");
+                self.rig.frame(&mut self.e, vec![]);
+                check(&self.e, &was, Allowed::Edit);
+            }
+            settle(&mut self.rig, &mut self.e);
+            self.again = true;
+            let was = State::of(&self.e);
+            self.gesture(&was);
+            return settle(&mut self.rig, &mut self.e);
+        }
+        match self.r.below(22) {
             0..=4 => {
                 self.rig.focused = true;
                 let edits = self.key();
@@ -395,6 +450,7 @@ impl Run {
                 self.rig.frame(&mut self.e, vec![]);
                 check(&self.e, &was, Allowed::Edit);
             }
+            12 | 13 => self.resize(&was),
             _ => self.gesture(&was),
         }
         settle(&mut self.rig, &mut self.e);
@@ -433,18 +489,24 @@ impl Run {
     fn gesture(&mut self, was: &State) {
         let (finger, kind) = (self.rig.touch && self.r.below(4) > 0, self.r.below(8));
         let shift = !finger && self.r.below(8) == 0;
-        let at = aim(&mut self.r, &self.rig, &self.e, self.last);
+        let again = std::mem::take(&mut self.again);
+        let at = match self.last.filter(|p| again && p.x < self.rig.width - 14.0) {
+            Some(at) => at,
+            None => aim(&mut self.r, &self.rig, &self.e, self.last),
+        };
         let mods = if shift { SHIFT } else { NONE };
         if !finger {
             self.rig.frame(&mut self.e, vec![Event::PointerMoved(at)]);
         }
         let lay = self.e.layout().expect("laid out");
         let point = Vec2::new(at.x - lay.left, at.y + self.e.scroll.pos);
-        let (text, scroll) = (self.e.text(), self.e.scroll.pos);
-        let same = self
-            .arrow
-            .take()
-            .filter(|a| a.at.distance(at) <= 6.0 && a.edits == self.e.edits && a.folds == self.e.folds.rev() && a.scroll == self.e.scroll.pos);
+        let text = self.e.text();
+        let same = self.arrow.take().filter(|a| {
+            a.at.distance(at) <= 6.0 && a.edits == self.e.edits && a.folds == self.e.folds.rev() && {
+                let now = place(&self.rig, &self.e, a.line);
+                (now.0 - a.place.0).abs() < 0.5 && (now.1, now.2) == (a.place.1, a.place.2)
+            }
+        });
         let hit = same.as_ref().map(|a| Hit::Fold(a.line)).or(lay.hit(point));
         // The Copy button of a code block takes its own clicks.
         let copies = lay.block_code.iter().enumerate().any(|(b, c)| !c.is_empty() && lay.copy_button(b).expand(2.0).contains(point.to_pos2()));
@@ -455,6 +517,7 @@ impl Run {
         });
         let below = lay.lines.iter().all(|v| v.hidden || v.top + v.height < point.y);
         let last_shown = was.hidden.iter().rposition(|h| !h).unwrap_or(0);
+        let (selected, menus) = (self.e.selection(), self.rig.menus);
         self.say(&format!("press {hit:?} at {at:?}, kind {kind}, finger {finger}, shift {shift}"));
         if finger {
             self.rig.touch(&mut self.e, TouchPhase::Start, at);
@@ -496,6 +559,10 @@ impl Run {
             _ => {}
         }
         let caret = self.e.caret;
+        let at_press = match hit {
+            Some(Hit::Fold(l)) if reload.is_none() => place(&self.rig, &self.e, l),
+            _ => (0.0, 0.0, 0.0),
+        };
         if finger {
             self.rig.touch(&mut self.e, TouchPhase::End, to);
         } else {
@@ -512,6 +579,11 @@ impl Run {
             return check(&self.e, was, Allowed::Edit);
         }
         let click = to == at && !held && !copies;
+        if click && matches!(hit, Some(Hit::Box(_) | Hit::Fold(_) | Hit::Dots(_))) {
+            let now = self.e.selection();
+            assert!(now.is_none() || now == selected, "a click on no text selected {now:?}");
+            assert_eq!(self.rig.menus, menus, "a click on no text asked for the menu");
+        }
         match hit {
             Some(Hit::Box(l)) if click => {
                 let changed: Vec<usize> = (0..was.lines.len()).filter(|i| was.lines[*i] != self.e.lines[*i]).collect();
@@ -522,7 +594,7 @@ impl Run {
                 assert_eq!(self.e.text(), text);
                 check(&self.e, was, Allowed::Toggle(l));
                 if matches!(hit, Some(Hit::Fold(_))) {
-                    self.arrow = Some(Arrow { at, line: l, edits: self.e.edits, folds: self.e.folds.rev(), scroll });
+                    self.arrow = Some(Arrow { at, line: l, edits: self.e.edits, folds: self.e.folds.rev(), place: at_press });
                 }
             }
             _ => {
@@ -532,7 +604,7 @@ impl Run {
                     let line = self.e.caret.line;
                     assert!(line == p.line || first.is_some_and(|(_, l)| l == line), "line {} was pressed, the caret is in {line}", p.line);
                 }
-                if held && below && !copies {
+                if held && below && !copies && matches!(hit, Some(Hit::Text(_))) {
                     let end = Pos::new(last_shown, model::line_len(&self.e.lines, last_shown));
                     assert_eq!(self.e.caret, end, "a long press below the text");
                 }

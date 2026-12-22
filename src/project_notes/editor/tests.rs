@@ -190,6 +190,8 @@ pub(super) struct Rig {
     pub(super) theme: Theme,
     /// Something drawn over the editor (a menu, a dialog) that takes the pointer there.
     pub(super) cover: Option<Rect>,
+    /// How often the edit menu was asked for.
+    pub(super) menus: usize,
     /// The text the last frame painted, and where.
     pub(super) painted: Vec<(Pos2, std::sync::Arc<egui::Galley>)>,
     /// The rects the last frame painted.
@@ -214,6 +216,7 @@ impl Rig {
             touch: false,
             theme: Theme::from_config(&crate::config::Config::default()),
             cover: None,
+            menus: 0,
             painted: Vec::new(),
             rects: Vec::new(),
             tinted: Vec::new(),
@@ -231,7 +234,7 @@ impl Rig {
             ..Default::default()
         };
         let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
-        let mut changed = false;
+        let (mut changed, mut menus) = (false, 0);
         let (theme, cover) = (&self.theme, self.cover);
         let out = self.ctx.run(input, |ctx| {
             if let Some(r) = cover {
@@ -245,9 +248,11 @@ impl Rig {
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;
+                menus += usize::from(out.menu.is_some());
             });
         });
         self.edited |= changed;
+        self.menus += menus;
         let mut texts = Vec::new();
         self.rects.clear();
         self.painted = out
@@ -1159,4 +1164,66 @@ fn a_held_finger_selects_by_words_over_still_text() {
     rig.frame(&mut e, vec![]);
     assert_eq!(e.copy().as_deref(), Some("some **bold"));
     assert_eq!(shown(&e), "some **bold** word");
+}
+
+#[test]
+fn a_deep_list_item_keeps_room_for_its_text_at_any_zoom() {
+    for marker in ["- ", "1. ", "- [ ] "] {
+        for zoom in [1.0, 2.0, 3.0] {
+            let mut rig = Rig::new();
+            (rig.width, rig.zoom, rig.touch) = (360.0, zoom, true);
+            let deep: Vec<String> = (0..8).map(|k| format!("{}{marker}item", "  ".repeat(k))).collect();
+            let (mut e, _) = laid_out(&mut rig, &format!("{}\nend", deep.join("\n")), 8);
+            let lay = layout_of(&e);
+            for k in 0..8 {
+                let v = &lay.lines[k];
+                assert!(lay.width - v.x >= 0.25 * lay.width, "{marker:?} level {k}, zoom {zoom}: text from {} of {}", v.x, lay.width);
+                assert!(k == 0 || v.x > lay.lines[k - 1].x, "each level is further in");
+                if let Some(b) = v.checkbox() {
+                    assert!(b.right() < v.x && (k == 0 || b.left() > lay.lines[k - 1].checkbox().expect("a box").left()));
+                }
+            }
+            // What is typed in the deepest is painted in the pane.
+            e.set_caret(7, deep[7].len());
+            typed(&mut e, "Q");
+            rig.frame(&mut e, vec![]);
+            let caret = layout_of(&e).caret_rect(7, deep[7].len() + 1).left() + layout_of(&e).left;
+            assert!(caret < rig.width, "{marker:?} zoom {zoom}: the caret is at {caret}");
+        }
+    }
+}
+
+#[test]
+fn tab_nests_an_item_a_level_or_does_nothing() {
+    let run = |text: &str, line: usize, mods: Modifiers| {
+        let mut e = Editor::new(text);
+        e.set_caret(line, 0);
+        e.key(Key::Tab, mods);
+        (e.text(), e.take_changed())
+    };
+    for text in ["- a\n  - b", "- a", "- a\n    - b", "x\n- a\n\ny"] {
+        let last = text.lines().enumerate().filter(|(_, l)| l.contains("- ")).last().expect("an item").0;
+        assert_eq!(run(text, last, NONE), (text.to_owned(), false), "as deep as it can be");
+    }
+    assert_eq!(run("- a\n- b", 1, NONE), ("- a\n  - b".to_owned(), true));
+    // Beside an item nested by four, one press goes under it, and one comes out again.
+    assert_eq!(run("- a\n    - b\n  - c", 2, NONE).0, "- a\n    - b\n      - c");
+    assert_eq!(run("- a\n    - b", 1, SHIFT).0, "- a\n- b");
+    assert_eq!(run("- a\n    - b\n        - c", 2, SHIFT).0, "- a\n    - b\n    - c");
+    assert_eq!(run("- a", 0, SHIFT), ("- a".to_owned(), false));
+}
+
+#[test]
+fn a_page_up_or_down_never_goes_the_other_way() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "- one\n- two\n### Three **b**", 0);
+    let end = (2, 15);
+    for (from, key, to) in [((0, 0), Key::PageUp, (0, 0)), ((0, 1), Key::PageUp, (0, 0)), (end, Key::PageDown, end)] {
+        for mods in [NONE, SHIFT] {
+            e.set_caret(from.0, from.1);
+            rig.frame(&mut e, vec![]);
+            e.key(key, mods);
+            assert_eq!(e.caret(), to, "{key:?} {mods:?} from {from:?}");
+        }
+    }
 }

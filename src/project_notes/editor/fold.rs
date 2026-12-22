@@ -124,13 +124,16 @@ impl Folds {
         let was: HashMap<u64, usize> = self.ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         let same = |now: usize, old: usize| lines[now] == self.lines[old];
         let mut now = Folds { rev: self.rev, ..Folds::default() };
-        let mut waiting = false;
+        // What the folds that can't fold for now hid.
+        let mut waiting: Option<HashSet<usize>> = None;
         for (i, id) in ids.iter().enumerate() {
             let Some(&old) = was.get(id).filter(|old| self.at.contains(old)) else { continue };
             let folds = foldable(lines, kinds, i);
             if folds || same(i, old) && kinds[i] == LineKind::Code {
                 now.at.insert(i);
-                waiting |= !folds;
+                if !folds {
+                    waiting.get_or_insert_default().extend(fold_range(&self.lines, &self.kinds, old).into_iter().flatten());
+                }
             }
         }
         let was_hidden = self.hidden(&self.lines, &self.kinds);
@@ -142,9 +145,12 @@ impl Folds {
             let Some(&line) = in_sight.iter().find(|i| hidden[**i]) else { break };
             now.show(lines, kinds, line);
         }
-        if waiting {
+        if let Some(theirs) = waiting {
             let hidden = now.hidden(lines, kinds);
-            now.lent = (0..lines.len()).filter(|&i| !hidden[i] && covered(i) == Some(true)).map(|i| ids[i]).collect();
+            now.lent = (0..lines.len())
+                .filter(|&i| !hidden[i] && covered(i) == Some(true) && (self.lent.contains(&ids[i]) || theirs.contains(&was[&ids[i]])))
+                .map(|i| ids[i])
+                .collect();
         }
         self.lent = now.lent;
         if now.at != self.at {
