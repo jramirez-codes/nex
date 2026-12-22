@@ -160,6 +160,9 @@ pub struct LineView {
     pub galley: Option<Arc<Galley>>,
     /// The line's source marker, only while it is shown: it ends where the text starts.
     pub lead: Option<Arc<Galley>>,
+    /// The marker gives its place to the fold arrow while that shows: the margin has no room for
+    /// both, and the caret isn't in the marker.
+    pub lead_yields: bool,
     /// How deep in its list the line is: 0 for the outermost, and for other lines.
     pub level: usize,
     /// Space above and below a list line.
@@ -236,7 +239,7 @@ pub fn heading_weight(n: usize) -> u16 {
     HEADING_WEIGHT[n - 1]
 }
 
-/// The look of a `kind` line at `zoom`; `first` is the note's first line, `raw` shows its syntax.
+/// The look of a `kind` line at `zoom`.
 fn look(kind: LineKind, t: &Theme, zoom: f32) -> Look {
     let para = Look { size: BODY_FONT * zoom, weight: 400, mono: false, strike: false, color: t.text, lh: BODY_FONT * BODY_LINE * zoom };
     let code = BODY_FONT * CODE_SCALE * zoom;
@@ -467,6 +470,7 @@ pub fn layout(
         x: 0.0,
         galley: None,
         lead: None,
+        lead_yields: false,
         level: levels[n],
         space: 0.0,
         fold: None,
@@ -553,9 +557,13 @@ pub fn layout(
         }
         if (heading || kind.is_list()) && fold::foldable(lines, kinds, i) {
             v.fold = Some(folds.is_folded(i));
+            let caret_in_marker = reveal.first_marker && i == reveal.lines.start;
+            let room = v.lead_left().is_none_or(|x| left + x >= (ARROW_GAP + ARROW) * zoom);
+            v.lead_yields = heading && !room && !caret_in_marker;
         }
         if v.fold == Some(true) {
-            v.dots = Some(p.layout_no_wrap("…".to_owned(), font(&l, false, false), t.text_dim));
+            // In the text's row height, so they sit on its baseline.
+            v.dots = Some(p.layout_job(LayoutJob::single_section("…".to_owned(), format(&l, font(&l, false, false), t.text_dim, false))));
         }
         y += v.height + space;
         views.push(v);
@@ -686,7 +694,8 @@ impl Layout {
     }
 
     /// The fold arrow of `line`, in column coordinates: left of a heading's text or of a list
-    /// item's marker. `None` when there is nothing to fold, or a shown marker leaves no room.
+    /// item's marker. `None` when there is nothing to fold, or the marker the caret is in leaves
+    /// no room.
     pub fn fold_arrow(&self, line: usize) -> Option<Rect> {
         let v = self.lines.get(line).filter(|v| v.fold.is_some() && !v.hidden)?;
         let z = v.zoom;
@@ -695,7 +704,7 @@ impl Layout {
             LineKind::Heading(_) => -ARROW_GAP * z,
             _ => LEVEL * z * v.level as f32,
         };
-        if let Some(lead) = v.lead_left() {
+        if let Some(lead) = v.lead_left().filter(|_| !v.lead_yields) {
             right = right.min(lead - ARROW_GAP * z);
             if self.left + right - side < 0.0 {
                 return None;
@@ -890,16 +899,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
                 p.rect_filled(rect, INLINE_CODE_RADIUS * v.zoom, Color32::from_white_alpha(INLINE_CODE_ALPHA));
             }
         }
-        if let (Some(g), Some(left)) = (&v.lead, v.lead_left()) {
-            text(origin + Vec2::new(left, v.top + (v.pitch - g.size().y) / 2.0), g);
-        }
-        if let Some(g) = &v.galley {
-            text(text_at, g);
-        }
-        if !v.raw {
-            paint_marker(p, v, origin, t, lay.width);
-        }
-        if let Some(r) = lay.fold_arrow(i) {
+        let arrow = lay.fold_arrow(i).and_then(|r| {
             let folded = v.fold == Some(true);
             let color = if folded {
                 Some(t.accent)
@@ -908,9 +908,24 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             } else {
                 arrows.touch.then(|| t.text_dim.gamma_multiply(COPY_TOUCH_ALPHA))
             };
-            if let Some(color) = color {
-                paint_arrow(p, at(r), folded, color);
-            }
+            color.map(|c| (r, folded, c))
+        });
+        if let (Some(g), Some(left)) = (&v.lead, v.lead_left())
+            && !(v.lead_yields && arrow.is_some())
+        {
+            // On the text's baseline, also when its font was scaled down.
+            let own = g.job.sections[0].format.font_id.clone();
+            let drop = ascent(p, font(&look(v.kind, t, v.zoom), false, false)) - ascent(p, own);
+            text(origin + Vec2::new(left, v.top + drop), g);
+        }
+        if let Some(g) = &v.galley {
+            text(text_at, g);
+        }
+        if !v.raw {
+            paint_marker(p, v, origin, t, lay.width);
+        }
+        if let Some((r, folded, color)) = arrow {
+            paint_arrow(p, at(r), folded, color);
         }
         if let (Some(r), Some(g)) = (lay.fold_dots(i), &v.dots) {
             p.galley(at(r).min, g.clone(), t.text_dim);

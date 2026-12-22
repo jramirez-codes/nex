@@ -30,6 +30,8 @@ mod touch;
 mod view;
 
 #[cfg(test)]
+mod fold_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod zoom_tests;

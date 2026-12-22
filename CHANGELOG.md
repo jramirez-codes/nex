@@ -28,17 +28,24 @@ All notable changes to nex are documented here. The format follows
   it, even after the note was renamed), and its pane is like any other: drag it by its
   header to another tab or split, move, split, zoom, pin or close it, and it keeps its text,
   caret and unsaved edits. It has a live-preview markdown
-  editor in the style of Obsidian: markdown renders as you type, and only the line (or code
-  block) with the caret shows its raw syntax. Headings, bold, italic, inline code, links,
+  editor in the style of Obsidian: markdown renders as you type, and raw syntax shows only
+  where the caret is. Headings, bold, italic, inline code, links,
   lists, checkboxes (ticked with a click), quotes and code blocks; Enter continues a list and
   ends it on an empty item. It saves as you type, and note panes come back with the session.
   The page starts with the note's text (no header above it); its rendering matches Obsidian's
   live preview with the default theme (heading sizes and weights, bullets with indent guides,
-  tasks that strike through when ticked, quotes, rules, inline code and code blocks), only the
-  caret's line shows its markdown, and an empty line is as tall as a line of text, so typing
+  tasks that strike through when ticked, quotes, rules, inline code and code blocks), and an
+  empty line is as tall as a line of text, so typing
   on it moves nothing. A code block with a language is syntax-coloured by the Changes pane's
-  highlighter. `->` outside code is drawn as an arrow (→), and stays `->` in the file and on
-  the caret's line.
+  highlighter. `->` outside code is drawn as an arrow (→), stays `->` in the file, and shows as
+  typed with the caret beside it.
+- Notes draw lists, checkboxes and headings with the sizes and positions of Obsidian's live
+  preview, and the text stays put when the caret comes onto a line: a heading's `#` hangs in
+  the margin, a list's or task's marker shows only with the caret inside it, `**` and the like
+  only for the piece of text the caret is in, and a code block's fences always have their rows.
+  A heading takes its size from the first `#`. Headings and list items with something under
+  them fold: click the arrow that shows beside them on hover (always, on a phone), and again,
+  or the `…`, to open them.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
 - Delete a note from the Agents pane: click the ⋮ on its row (or right-click the row) and pick

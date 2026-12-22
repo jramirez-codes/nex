@@ -312,12 +312,13 @@ mod tests {
         rig.frame(e, vec![]);
     }
 
-    /// Lines whose syntax shows, and shifts the text, once the caret is on them; the line, the
-    /// column pressed and the word there.
-    const SHIFTING: [(&str, usize, usize, &str); 2] = [("top\none **bold** word", 1, 14, "word"), ("top\n# Plan", 1, 4, "Plan")];
+    /// Lines with syntax that shows once the caret is where it's pressed or near it; the line,
+    /// the column pressed and the word there.
+    const SHIFTING: [(&str, usize, usize, &str); 3] =
+        [("top\none **bold** word", 1, 14, "word"), ("top\none **bold** word", 1, 8, "bold"), ("top\n# Plan", 1, 4, "Plan")];
 
     #[test]
-    fn a_still_finger_takes_the_word_it_pressed_though_the_line_shifts() {
+    fn a_still_finger_takes_the_word_it_pressed_though_syntax_shows() {
         for (text, line, col, word) in SHIFTING {
             let (mut rig, mut e) = laid_out(text);
             let p = spot(&e, line, col);
@@ -329,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_still_mouse_button_selects_nothing_though_the_line_shifts() {
+    fn a_still_mouse_button_selects_nothing_though_syntax_shows() {
         for (text, line, col, _) in SHIFTING {
             let (mut rig, mut e) = laid_out(text);
             let p = spot(&e, line, col);
