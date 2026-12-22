@@ -33,8 +33,9 @@ const LEAVE_SCROLL: f64 = 3.0;
 /// below the top (points), and above this share of the height.
 const CALM_TOP: f32 = 40.0;
 const CALM_BOTTOM: f32 = 0.65;
-/// Room to scroll below the text while reading, so its end comes clear of the bar.
-const ROOM: f32 = 80.0;
+/// Room to scroll below the text while reading, so its end comes clear of the bar
+/// (also where the bar sits above the phone's round button).
+const ROOM: f32 = 120.0;
 /// A word's mark: its corner radius and how far it reaches past the letters at the sides.
 const MARK_RADIUS: f32 = 4.0;
 const MARK_PAD: f32 = 2.0;
@@ -65,6 +66,16 @@ pub struct ReadingState {
     pub wpm: u32,
 }
 
+/// Whether the view has to go to the current word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    No,
+    /// The reading moved on by itself: not right after the user scrolled.
+    Follow,
+    /// The user went there (a key, a click, Play): at once.
+    Go,
+}
+
 /// A reading under way.
 pub struct Reading {
     script: Script,
@@ -78,8 +89,7 @@ pub struct Reading {
     due: Option<f64>,
     /// The text's edit count it was made for.
     edits: u64,
-    /// The current word changed: bring it into view.
-    look: bool,
+    look: Look,
     /// Where the scroll was left, to notice the user moving it, and when they last did.
     scroll: Option<f32>,
     scrolled_at: f64,
@@ -94,7 +104,7 @@ impl Reading {
                     self.finished = false;
                 }
                 self.playing = !self.playing;
-                self.look = self.playing;
+                self.look = if self.playing { Look::Go } else { Look::No };
             }
             ReadCommand::Next => {
                 let sentence = self.script.words[self.current].sentence;
@@ -126,7 +136,7 @@ impl Reading {
     fn jump(&mut self, from: usize) {
         self.current = self.script.key_from(from).unwrap_or(from);
         self.finished = false;
-        self.look = true;
+        self.look = Look::Go;
     }
 
     /// Move on when the current word's time is up; how long until the next one is due.
@@ -143,7 +153,7 @@ impl Reading {
             return None;
         };
         self.current = next;
-        self.look = true;
+        self.look = Look::Follow;
         // On time, the frame's lateness isn't added up; after a gap (the tab was hidden) it
         // goes on from here.
         let from = if now - due < 0.1 { due } else { now };
@@ -172,7 +182,7 @@ impl Editor {
             wpm: speed::remembered(),
             due: None,
             edits: self.edits,
-            look: true,
+            look: Look::Go,
             scroll: None,
             scrolled_at: f64::NEG_INFINITY,
         });
@@ -188,12 +198,17 @@ impl Editor {
     pub fn reading_command(&mut self, cmd: ReadCommand) {
         let Some(r) = self.reading.as_mut() else { return };
         if cmd == ReadCommand::Stop {
-            self.reading = None;
-            // Typing right after must not replace what was read.
-            self.clear_selection();
+            self.end_reading();
         } else {
             r.command(cmd);
         }
+    }
+
+    /// The reading is over, whatever ended it. What was read is no longer selected: typing
+    /// right after (a Space meant as pause, too) must not replace it.
+    fn end_reading(&mut self) {
+        self.reading = None;
+        self.clear_selection();
     }
 
     /// A key while reading: whether it was used. `None` when nothing is being read. The
@@ -240,11 +255,12 @@ impl Editor {
     }
 
     /// This frame of the reading: move on when it's time and scroll to follow, unless the
-    /// user has just scrolled. Returns the room to scroll below the text.
+    /// user has just scrolled (where they go themselves is shown at once). Returns the room to
+    /// scroll below the text.
     pub(super) fn follow_reading(&mut self, ui: &Ui, rect: Rect) -> f32 {
         if self.reading.as_ref().is_some_and(|r| r.edits != self.edits) {
             // The text changed under it (on disk).
-            self.reading = None;
+            self.end_reading();
         }
         let (Some(r), Some((_, lay))) = (self.reading.as_mut(), &self.view) else { return 0.0 };
         let now = ui.input(|i| i.time);
@@ -255,7 +271,12 @@ impl Editor {
         if let Some(wait) = r.tick(now) {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
-        if std::mem::take(&mut r.look) && now - r.scrolled_at > LEAVE_SCROLL {
+        let look = std::mem::replace(&mut r.look, Look::No);
+        if look == Look::Go {
+            // They're done looking elsewhere: the words after this one are followed too.
+            r.scrolled_at = f64::NEG_INFINITY;
+        }
+        if look != Look::No && now - r.scrolled_at > LEAVE_SCROLL {
             let word = &r.script.words[r.current];
             let at = lay.caret_rect(word.line, word.cols.start);
             let view = self.scroll.target;

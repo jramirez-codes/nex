@@ -7,6 +7,7 @@ use egui::{Event, Key, Modifiers, Pos2, TouchPhase, Vec2};
 use nex_host::notes::{self, Author};
 use nex_host::util::now_ms;
 
+use crate::app::Action;
 use crate::app::input::keymap;
 use crate::app::input::press::DOUBLE_TAP;
 use crate::app::tests::{STEP, TempDir, TestApp, btn};
@@ -245,6 +246,65 @@ fn space_plays_and_pauses_and_nothing_types_while_reading() {
     assert_eq!(playing(&s, id), None);
     s.frame(vec![Event::Text("x".into())]);
     assert_ne!(text(&s, id), before);
+}
+
+#[test]
+fn holding_space_pauses_once() {
+    let (mut s, _dir, id) = note_window(DESKTOP, false);
+    let before = text(&s, id);
+    start(&mut s, id);
+    // egui marks a press of a key already down as a repeat.
+    for _ in 0..5 {
+        s.frame(vec![key(Key::Space, true, Modifiers::NONE), Event::Text(" ".into())]);
+        assert_eq!(playing(&s, id), Some(false));
+    }
+    s.frame(vec![key(Key::Space, false, Modifiers::NONE)]);
+    s.frame(vec![key(Key::Space, true, Modifiers::NONE), Event::Text(" ".into())]);
+    assert_eq!(playing(&s, id), Some(true));
+    assert_eq!(text(&s, id), before);
+}
+
+#[test]
+fn space_after_the_note_changed_on_disk_replaces_nothing() {
+    let (mut s, dir, id) = note_window(DESKTOP, false);
+    start(&mut s, id);
+    let path = notes::notes_dir(dir.path()).join(s.app.panes.note(id).unwrap().file());
+    let changed = format!("{NOTE}Someone else added this.\n");
+    std::fs::write(&path, &changed).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while playing(&s, id).is_some() && Instant::now() < deadline {
+        s.frames(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(playing(&s, id), None, "the change ended the reading");
+    assert_eq!(text(&s, id), changed);
+    s.frame(vec![key(Key::Space, true, Modifiers::NONE), Event::Text(" ".into())]);
+    s.frame(vec![key(Key::Space, false, Modifiers::NONE)]);
+    for line in changed.lines() {
+        assert!(text(&s, id).contains(line), "lost {line:?}: {:?}", text(&s, id));
+    }
+}
+
+#[test]
+fn close_is_clear_of_the_round_button_in_the_right_half() {
+    let (mut s, _dir, id, _) = phone();
+    s.app.pending.push(Action::SplitPane(id, Axis::Horizontal));
+    s.frames(2);
+    let new = s.app.focused_pane().unwrap();
+    s.app.pending.push(Action::SwapPanes(id, new));
+    s.frames(2);
+    s.app.focus_pane(id);
+    wait(&mut s, 1.0);
+    assert_eq!(s.app.focused_pane(), Some(id));
+    start(&mut s, id);
+    s.frames(2);
+    let card = s.app.frame.card_rects.iter().find(|(p, _)| *p == id).expect("the note is shown").1;
+    assert!(card.left() > PHONE.x * 0.4, "in the right half: {card:?}");
+    let button = s.app.chrome.keyboard_button.rect.unwrap();
+    let close = s.ctx.read_response(egui::Id::new(("note-reading", id)).with("close")).expect("Close").rect;
+    assert!(!close.intersects(button), "{close:?} {button:?}");
+    tap(&mut s, close.center());
+    assert_eq!(playing(&s, id), None);
 }
 
 /// The mouse's edit menu over the note.

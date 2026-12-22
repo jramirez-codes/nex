@@ -201,6 +201,31 @@ fn the_view_follows_but_not_right_after_the_user_scrolled() {
 }
 
 #[test]
+fn going_somewhere_right_after_scrolling_shows_it_at_once() {
+    let text: Vec<String> = (0..120).map(|n| format!("Horse{n} gallops.")).collect();
+    let (mut rig, mut e) = started(&text.join("\n"));
+    key(&mut e, Key::Space);
+    rig.frame(&mut e, vec![]);
+    for go in [Key::ArrowRight, Key::ArrowLeft, Key::Space] {
+        let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: Vec2::new(0.0, -5000.0), modifiers: NONE };
+        rig.frame(&mut e, vec![Event::PointerMoved(Pos2::new(400.0, 300.0)), wheel]);
+        for _ in 0..10 {
+            rig.frame(&mut e, vec![]);
+        }
+        assert!(e.scroll.pos > 500.0, "scrolled away");
+        key(&mut e, go);
+        for _ in 0..20 {
+            rig.frame(&mut e, vec![]);
+        }
+        let line = {
+            let r = e.reading.as_ref().unwrap();
+            r.script.words[r.current].line
+        };
+        assert!((0.0..600.0).contains(&spot(&e, line, 0).y), "{go:?}: {:?}", spot(&e, line, 0));
+    }
+}
+
+#[test]
 fn the_end_of_a_note_scrolls_clear_of_the_bar() {
     let text: Vec<String> = (0..60).map(|n| format!("Horse{n} gallops.")).collect();
     let (mut rig, mut e) = started(&text.join("\n"));
@@ -210,7 +235,7 @@ fn the_end_of_a_note_scrolls_clear_of_the_bar() {
     for _ in 0..30 {
         rig.frame(&mut e, vec![]);
     }
-    assert!(spot(&e, 59, 0).y < 600.0 - 80.0, "{:?}", spot(&e, 59, 0));
+    assert!(spot(&e, 59, 0).y < 600.0 - 120.0, "{:?}", spot(&e, 59, 0));
 }
 
 #[test]
@@ -231,9 +256,10 @@ fn a_click_goes_on_from_a_word_and_ticks_and_selects_nothing() {
 #[test]
 fn it_ends_when_the_text_changes_on_disk() {
     let (mut rig, mut e) = started("One horse gallops");
-    e.set_text("One");
+    e.set_text("One horse gallops home");
     rig.frame(&mut e, vec![]);
     assert_eq!(e.reading(), None);
+    assert_eq!(e.selection(), None, "typing would replace what was read");
 }
 
 #[test]

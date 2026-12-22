@@ -135,8 +135,9 @@ pub struct NotePaint<'a> {
     pub back: bool,
     /// How big the text is drawn: 1.0 is the normal size (the pane's own zoom).
     pub zoom: f32,
-    /// The phone's round button plays and pauses a reading here, so its bar doesn't.
-    pub round_play: bool,
+    /// Where the phone's round button is, when it plays and pauses a reading here: the
+    /// reading's bar leaves that to it and keeps clear of it.
+    pub round: Option<Rect>,
 }
 
 /// What painting a note pane asked for.
@@ -847,7 +848,7 @@ impl NotePane {
         if !self.loaded && self.error.is_none() {
             return None;
         }
-        let NotePaint { pane, focused, theme, back, zoom, round_play } = args;
+        let NotePaint { pane, focused, theme, back, zoom, round } = args;
         let (left, right) = column(rect);
         let row = Rect::from_min_max(Pos2::new(left, rect.top() + NOTICE_TOP), Pos2::new(right, rect.top() + NOTICE_TOP + NOTICE_HEIGHT));
         if !self.loaded {
@@ -862,7 +863,7 @@ impl NotePane {
         let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
         if let Some(state) = self.editor.reading()
-            && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, !round_play)
+            && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, round)
         {
             self.editor.reading_command(cmd);
             ui.ctx().request_repaint();

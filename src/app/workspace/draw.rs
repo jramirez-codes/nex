@@ -594,8 +594,8 @@ impl App {
             let back = app.cfg.sidebar();
             let zoom = app.render_font(id) / app.cfg.font_size;
             // Where the round keyboard button shows, it is the focused pane's (`keyboard_target`).
-            let round_play = app.chrome.soft_keyboard && focused;
-            let args = crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom, round_play };
+            let round = (app.chrome.soft_keyboard && focused).then(|| crate::app::chrome::keyboard_button::button_rect(app.frame.content_area));
+            let args = crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom, round };
             let action = app.panes.note_mut(id).and_then(|n| n.paint(ui, painter, content, args));
             match action {
                 Some(crate::project_notes::pane::NoteAction::Back) => app.pending.push(Action::GoBack),

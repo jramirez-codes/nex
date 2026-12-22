@@ -184,7 +184,7 @@ impl KeyboardButton {
 
 impl App {
     /// The reading in the focused pane, if it is a note being read.
-    fn focused_reading(&self) -> Option<ReadingState> {
+    pub(in crate::app) fn focused_reading(&self) -> Option<ReadingState> {
         self.panes.note(self.focused_pane()?)?.reading()
     }
 

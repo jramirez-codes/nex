@@ -50,6 +50,8 @@ impl App {
                     self.on_key(*key, *modifiers | Modifiers::CTRL);
                     shortcut_ran = true;
                 }
+                // Space held while reading: one play or pause, not one for each repeat.
+                Event::Key { key: Key::Space, pressed: true, repeat: true, .. } if self.focused_reading().is_some() => shortcut_ran = true,
                 Event::Key { key, pressed: true, modifiers, .. } => shortcut_ran = self.on_key(*key, *modifiers),
                 Event::Text(_) if shortcut_ran => shortcut_ran = false,
                 Event::Text(text) => {
