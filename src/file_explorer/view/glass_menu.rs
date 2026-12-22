@@ -74,7 +74,7 @@ fn sized_column(ui: &mut Ui, rows: &[Row], touch: bool, min_width: f32, c: &Them
         let cell = Rect::from_min_size(r.min + Vec2::new(0.0, height * i as f32), Vec2::new(width, height));
         let dimmed = matches!(row.action, Action::Dimmed);
         let sense = if dimmed { Sense::hover() } else { Sense::click() };
-        let mut resp = ui.interact(cell, ui.id().with(&row.label), sense);
+        let mut resp = ui.interact(cell, ui.id().with((i, &row.label)), sense);
         if !dimmed {
             resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             if resp.is_pointer_button_down_on() {

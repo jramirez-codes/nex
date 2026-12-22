@@ -157,6 +157,30 @@ fn menu_open_with_over_other_rows() {
 }
 
 #[test]
+fn open_with_apps_of_the_same_name_are_separate_rows() {
+    let dir = fixture("ui-openwith-twins");
+    let mut h = Harness::new(dir.clone());
+    let app = |command: &str| crate::platform::AppChoice { name: "Stand-in".into(), command: command.into(), default: false };
+    h.b.open_with = Some(crate::file_explorer::input::edit::OpenWith::known(dir.join("file03.txt"), vec![app("true"), app("false")]));
+    menu_over_rows(&mut h, &dir);
+    let r = h.find("Open With ⏵").expect("Open With in the menu");
+    h.frame(vec![Event::PointerMoved(r.center())]);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let mut rows: Vec<Rect> = h.nodes.iter().filter(|(l, _)| l == "Stand-in").map(|(_, r)| *r).collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].bottom() <= rows[1].top(), "{rows:?}");
+    h.click_at(rows[1].center(), PointerButton::Primary);
+    let status = h.b.status.as_ref().map(|s| s.text.clone());
+    assert_eq!(status.as_deref(), Some("Opening with Stand-in…"));
+    h.frame(vec![]);
+    assert!(!drawn(&h, "Stand-in"), "the pick closes the menu");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn action_bar_delete_asks_first() {
     let dir = fixture("ui-bar-delete");
     let mut h = Harness::new(dir.clone());
