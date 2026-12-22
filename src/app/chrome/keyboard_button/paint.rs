@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::app::chrome::keyboard_button::gesture::{SPRING_TIME, unit};
 use crate::app::chrome::keyboard_button::{SIZE, Target};
 use crate::ui::glide::{Lerp, animations, ease_out};
-use crate::ui::icons::{icon_control, icon_keyboard, icon_keyboard_hide, icon_mic};
+use crate::ui::icons::{icon_control, icon_keyboard, icon_keyboard_hide, icon_mic, icon_pause, icon_play};
 use crate::ui::theme::Theme;
 
 /// The joystick's track, as wide as the button opens to.
@@ -34,6 +34,7 @@ impl App {
         let talk = ease("talk", kb.talk.is_some(), 0.15);
         let track = ease_out(ease("track", kb.stick_active(), 0.18));
         let armed = ease("armed", kb.ctrl_armed, 0.2);
+        let reading = ease("reading", target == Target::Reading, 0.15);
         let up = ease("up", !kb.down(target), 0.15);
         // The button glides up and down with the keyboard rather than jumping.
         let cy = if anim { ctx.animate_value_with_time(Id::new(("keyboard-button", "y")), rect.center().y, 0.25) } else { rect.center().y };
@@ -88,15 +89,17 @@ impl App {
         }
 
         // The glyph: the keyboard (with a down chevron while it's up, to put it away), turning
-        // into ⌃ while Ctrl is armed; gone while the button is a joystick.
+        // into ⌃ while Ctrl is armed; play or pause over a reading; gone while the button is a
+        // joystick.
         let glyph_alpha = 1.0 - track;
         if glyph_alpha > 0.0 {
             let color = theme.text_bright.gamma_multiply(0.88 * glyph_alpha);
             let side = radius * 2.0 * 0.5;
             let kb_scale = 1.0 - 0.4 * armed;
             let kb_rect = Rect::from_center_size(c, Vec2::splat(side * kb_scale));
-            // The mic takes the place of the other glyphs while talking.
-            let rest = 1.0 - talk;
+            // The mic takes the place of the other glyphs while talking, play and pause while
+            // reading.
+            let rest = (1.0 - talk) * (1.0 - reading);
             if up < 1.0 {
                 icon_keyboard(&p, kb_rect, color.gamma_multiply((1.0 - up) * (1.0 - armed) * rest));
             }
@@ -109,7 +112,12 @@ impl App {
             }
             if talk > 0.0 {
                 let mic = Rect::from_center_size(c, Vec2::splat(side * (0.7 + 0.3 * talk)));
-                icon_mic(&p, mic, theme.text_bright.gamma_multiply(talk * glyph_alpha), true);
+                icon_mic(&p, mic, theme.text_bright.gamma_multiply(talk * glyph_alpha * (1.0 - reading)), true);
+            }
+            if reading > 0.0 {
+                // Play while it fades out, the reading being closed by then.
+                let icon = if self.focused_reading().is_some_and(|r| r.playing) { icon_pause } else { icon_play };
+                icon(&p, kb_rect, color.gamma_multiply(reading));
             }
         }
     }
