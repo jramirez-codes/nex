@@ -9,14 +9,16 @@ use std::sync::Arc;
 use crate::agents::group::{Board, Group, board};
 use crate::agents::model::{Agent, AgentKey, Agents};
 use crate::agents::view::paint::text;
-use crate::agents::view::rows::describe::*;
+use crate::agents::view::rows::describe::{
+    agent_meta, badge_of, distinct, header_counts, host_tilde, in_review, pipeline_badge, pipeline_meta, run_badge, stage_badge, step_bar, top_lines,
+};
 use crate::agents::view::rows::{Badge, Meta, NoteItem, NoteRow, Row, RowKind, Rows, Section, TeamSpan};
 use crate::project_notes::Library;
 use crate::project_notes::store::Identity;
 
 impl Rows {
     /// `agents` as rows, with each standalone agent's folder's notes from `notes` (see the
-    /// module docs).
+    /// docs of `rows`).
     pub(in crate::agents::view) fn new(agents: &Agents, notes: &Library) -> Rows {
         let board = board(agents);
 

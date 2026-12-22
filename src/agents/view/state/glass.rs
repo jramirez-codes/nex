@@ -11,7 +11,7 @@ use crate::agents::view::state::motion_state::Motion;
 use crate::ui::glide::{Lerp, ease_in_out};
 
 /// A row jumped to its agent, while the selection's glass is held on it (see
-/// [`ViewState::jumping`]).
+/// [`ViewState::jumping`](crate::agents::view::state::ViewState)).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::agents) struct Jump {
     /// The row jumped to.
