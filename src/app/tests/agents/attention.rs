@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use crate::agents::model::{AgentKey, AgentKind, Probe, Source};
 use crate::app::actions::Action;
 use crate::app::chrome::tabs::{ATTENTION_CYCLES, ATTENTION_PULSE};
+use crate::app::poll::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
 use crate::app::tests::{DESKTOP, STEP, TestApp, no_blink, repaint_delay};
-use crate::app::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
 use crate::pane::Axis;
 
 /// All the shells' output so far.

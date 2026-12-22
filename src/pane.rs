@@ -2,12 +2,12 @@
 //! needs no pane state: its saved name, whether it keeps the window open, what the on-screen
 //! keyboard types into it), and the axes and directions panes split and move along. The
 //! split tree itself is app/workspace/layout.rs; what a kind does with its state is
-//! `Pane`'s methods (app/workspace/panes.rs).
+//! `Pane`'s methods (app/workspace/panes/store.rs).
 
 pub type PaneId = u64;
 
-/// What a pane in the split tree shows. The app keeps each kind's state in its own map
-/// (see `App::pane_kind`); sessions save it per leaf.
+/// What a pane in the split tree shows. The app keeps every pane's state in one store,
+/// `Panes` (see `App::pane_kind`); sessions save the kind per leaf.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneKind {
     Terminal,

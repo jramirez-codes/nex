@@ -11,8 +11,8 @@
 //! - `fallback.rs`: the flat look.
 //! - `panel.rs`: the capture-free pane glass mesh.
 //! - `restyle.rs`: glass callbacks kept reachable, so moving, fading or replaying a shape
-//!   takes its glass along ([`restyle`], [`glass_in`]).
-//! - `backdrop.rs`: what was painted behind each glass, frame to frame, so an unchanged
+//!   takes its glass along ([`restyle()`], [`glass_in`]).
+//! - `backdrop/`: what was painted behind each glass, frame to frame, so an unchanged
 //!   backdrop's blurred capture is kept (feature `glow`).
 //! - `gl/`: the egui_glow renderer and its GLSL shaders (feature `glow`).
 
@@ -214,7 +214,7 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32, mat: &Material) {
     painter.add(panel_shape(painter.ctx(), rect, radius, mat));
 }
 
-/// The shape [`panel`] adds, for painting later or elsewhere.
+/// The shape [`panel()`] adds, for painting later or elsewhere.
 pub fn panel_shape(ctx: &Context, rect: Rect, radius: f32, mat: &Material) -> Shape {
     if !is_enabled(ctx) {
         return fallback::panel(rect, radius, mat);

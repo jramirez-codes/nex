@@ -50,8 +50,8 @@ pub fn sheet(fill: Color32) -> Material {
     Material::SHEET.tinted(fill.gamma_multiply(0.6))
 }
 
-/// The glass that marks an Agents pane card or row, `strength` strong (0 to 1.5; 1 is a
-/// highlight at rest): light glass tinted `accent`, a bright rim, what's behind it bent at its
+/// The glass that marks an Agents pane card or row, or an item in the Files pane, `strength`
+/// strong (0 to 1.5; 1 is a highlight at rest): light glass tinted `accent`, a bright rim, what's behind it bent at its
 /// edge. Strength 0 is a transparent tint; the opacity never goes past 1.
 pub fn agents_highlight(accent: Color32, strength: f32) -> Material {
     let s = strength.clamp(0.0, 1.5);

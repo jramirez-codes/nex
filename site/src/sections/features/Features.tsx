@@ -1,6 +1,6 @@
-import Points from '../components/Points'
-import Reveal from '../components/Reveal'
-import { DETAILS } from '../data/features'
+import Points from '../../components/Points'
+import Reveal from '../../components/Reveal'
+import { DETAILS } from '../../data/features'
 import './features.css'
 
 export default function Features() {

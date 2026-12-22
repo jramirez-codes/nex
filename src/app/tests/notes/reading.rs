@@ -6,7 +6,7 @@ use egui::{Event, Key, Modifiers, Pos2, TouchPhase, Vec2};
 
 use nex_host::notes;
 
-use crate::app::Action;
+use crate::app::actions::Action;
 use crate::app::input::keymap;
 use crate::app::input::press::DOUBLE_TAP;
 use crate::app::tests::{PHONE, STEP, TempDir, TestApp, btn, quiet_shell};

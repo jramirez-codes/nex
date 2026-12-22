@@ -98,7 +98,7 @@ impl Material {
         ..Material::REGULAR
     };
 
-    /// Pane glass, drawn by [`panel`](crate::panel) with no backdrop sampling: a dark tint
+    /// Pane glass, drawn by [`panel`](crate::panel()) with no backdrop sampling: a dark tint
     /// that keeps text readable, a faint body, a glossy top highlight gone by 30% of the
     /// height, a two-tone rim and a soft shadow. Over the OS's blur of the wallpaper.
     pub const PANEL: Material = Material {

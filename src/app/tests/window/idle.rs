@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use egui::{Event, Pos2};
 
 use crate::app::actions::Action;
+use crate::app::poll::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
 use crate::app::tests::{DESKTOP, TestApp, no_blink, repaint_delay};
-use crate::app::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
 use crate::pane::Axis;
 
 /// Frames, with a pause between them, until every shell has printed its prompt and nothing
@@ -126,7 +126,7 @@ fn no_snapshot_while_nothing_changes() {
 
 #[test]
 fn the_process_poll_reads_off_the_ui_thread() {
-    use crate::app::PROC_READS_HERE;
+    use crate::app::poll::PROC_READS_HERE;
     let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     let shown = win.app.cur_tab().unwrap().root.panes()[0];
@@ -260,7 +260,7 @@ fn a_change_read_in_the_frame_a_poll_is_due_keeps_it_armed() {
 
 #[test]
 fn the_clear_color_changes_with_translucency_only() {
-    use crate::app::clear_color_changed;
+    use crate::app::draw::clear_color_changed;
     use crate::ui::surfaces::backdrop::Backdrop;
     let solid = Backdrop::default();
     let clear = Backdrop { translucent: true, ..solid };

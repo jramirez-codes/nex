@@ -9,7 +9,7 @@ use crate::pane::PaneId;
 use crate::ui::surfaces::backdrop::Backdrop;
 
 use crate::app::connect;
-use crate::app::workspace::tab_set::Shown;
+use crate::app::workspace::tabs::tab_set::Shown;
 use crate::app::{App, TITLEBAR_HEIGHT};
 
 /// Widest font atlas egui may make. Its default is the GPU's limit, 16384 px.
@@ -47,7 +47,7 @@ impl eframe::App for App {
     }
 
     /// Files dragged in from another window, reported as winit does on X11, and the system
-    /// Back key (see `workspace/history.rs`).
+    /// Back key (see `workspace/tabs/history.rs`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.system_back(ctx, raw_input);
         // egui makes its font atlas as wide as the GPU allows (16384 px), most of it empty,

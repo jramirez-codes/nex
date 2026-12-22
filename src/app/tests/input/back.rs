@@ -1,4 +1,4 @@
-//! The phone's Back (`Key::BrowserBack`, see `workspace/history.rs`): it walks back through
+//! The phone's Back (`Key::BrowserBack`, see `workspace/tabs/history.rs`): it walks back through
 //! the tabs shown, the home (dog) tab among them, skipping closed ones, and closes what's
 //! open first, as Escape does.
 
@@ -6,7 +6,7 @@ use egui::{Event, Key, Modifiers};
 
 use crate::app::actions::Action;
 use crate::app::tests::{DESKTOP, TestApp};
-use crate::app::workspace::history::Place;
+use crate::app::workspace::tabs::history::Place;
 
 /// A window with `tabs` terminal tabs, opened one after another, the last one showing.
 fn back_app(tabs: usize) -> TestApp {

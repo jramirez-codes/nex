@@ -4,7 +4,7 @@
 //! "Fixing tests" becoming "Fixing lints" only rolls "tests" over to "lints". With
 //! animations off (`animations` in the config) the new title is simply there.
 //!
-//! The state only says what to draw where; the header paints it (see `workspace/draw.rs`),
+//! The state only says what to draw where; the header paints it (see `workspace/draw/`),
 //! and asks for the next frame only while a roll is under way.
 
 use std::collections::HashMap;

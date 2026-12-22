@@ -11,7 +11,7 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 /// connectors join into one line. Drawn on the device's pixel grid ([`branch_geometry`]).
 ///
 /// Its line is drawn only from `top` to `bottom` (a moving connector's piece, fitted to the
-/// pieces above and below it, see `agents::view::connectors`): the elbow and arm stay where
+/// pieces above and below it, see `agents::view::paint::connectors`): the elbow and arm stay where
 /// `r` puts them, and an L's line still stops where its curve starts. At rest `top` and
 /// `bottom` are `r`'s.
 pub fn icon_branch_part(p: &Painter, r: Rect, c: Color32, last: bool, top: f32, bottom: f32) {

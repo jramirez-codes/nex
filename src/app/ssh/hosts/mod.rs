@@ -1,5 +1,5 @@
 //! Agents on ssh hosts (see `remote::host`): which hosts are watched, remembering the ones
-//! with agents between runs, putting `nex-host`'s shim on them (see `nex-host/src/shim.rs`),
+//! with agents between runs, putting `nex-host`'s shim on them (see `nex-host/src/agent_setup/shim.rs`),
 //! offering connection sharing for hosts that want a password, and stopping an agent.
 //!
 //! A host is watched while a pane is connected to it, or while it has agents. Hosts with

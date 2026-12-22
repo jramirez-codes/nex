@@ -15,7 +15,7 @@ use crate::app::App;
 use crate::app::input::zoom::EXPLORER_ZOOM_STEP;
 use crate::app::ssh::follow::Place;
 use crate::app::workspace::panes::{Pane, PaneRequest, Zoom};
-use crate::app::workspace::tab_set::Shown;
+use crate::app::workspace::tabs::tab_set::Shown;
 
 /// How much of a split one resize shortcut moves its divider by.
 const RESIZE_STEP: f32 = 0.05;
@@ -52,7 +52,7 @@ pub(super) enum Action {
     /// A sideways swipe on a pane: the next tab (`true`) or the previous, without wrapping.
     SwipeTab(bool),
     GotoTab(usize),
-    /// Back to the tab shown before this one (the phone's Back; see `workspace/history.rs`).
+    /// Back to the tab shown before this one (the phone's Back; see `workspace/tabs/history.rs`).
     GoBack,
     Copy,
     FontBigger,

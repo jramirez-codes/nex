@@ -1,4 +1,4 @@
-/** The everyday shortcuts, per OS. Mirrors the Keybindings table in README.md (src/app/keymap.rs). */
+/** The everyday shortcuts, per OS. Mirrors the Keybindings table in README.md (src/app/input/keymap.rs). */
 export const SHORTCUTS: { action: string; linux: string; mac: string }[] = [
   { action: 'New tab', linux: 'Ctrl+Shift+T', mac: 'Cmd+T' },
   { action: 'Split right', linux: 'Ctrl+Shift+O', mac: 'Cmd+D' },

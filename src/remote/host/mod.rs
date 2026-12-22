@@ -124,7 +124,7 @@ fn answer_of(output: &[u8]) -> proto::Response {
     })
 }
 
-/// Put the shim in the host's shell config (see `nex-host/src/shim.rs`). Blocks.
+/// Put the shim in the host's shell config (see `nex-host/src/agent_setup/shim.rs`). Blocks.
 pub fn install_shim(target: &SshTarget) -> Result<(), HostError> {
     run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} shim install"), None).map(drop)
 }
