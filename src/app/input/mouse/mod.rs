@@ -28,12 +28,12 @@ use std::time::Instant;
 use egui::{CursorIcon, Event, Modifiers, Pos2, Rect};
 
 use crate::pane::PaneId;
-use crate::terminal::input::{self, MouseAction, MouseButton};
+use crate::terminal::input::{MouseAction, MouseButton};
 use alacritty_terminal::term::TermMode;
 
 use crate::app::App;
 use crate::app::actions::Action;
-use crate::app::input::mouse::click::HeldClick;
+use crate::app::input::mouse::click::{HeldClick, report_mouse};
 use crate::app::input::mouse::touch::{TouchFling, TouchPress};
 use crate::app::input::pointer_events;
 
@@ -137,9 +137,7 @@ impl App {
         if let Some(btn) = self.input.mouse.reporting.take() {
             let mode = *t.term.lock().mode();
             let (col, line) = self.input.mouse.last_cell;
-            if let Some(b) = input::encode_mouse(MouseAction::Release, btn, col, line, Modifiers::NONE, mode) {
-                t.write(b);
-            }
+            report_mouse(t, MouseAction::Release, btn, (col, line), Modifiers::NONE, mode);
         } else {
             t.term.lock().selection = None;
         }

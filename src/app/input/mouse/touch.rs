@@ -9,11 +9,14 @@ use egui::{Modifiers, Pos2, Rect, Vec2};
 
 use crate::pane::PaneId;
 use crate::render;
-use crate::terminal::input::{self, MouseAction, MouseButton};
 
 use crate::app::App;
+use crate::app::input::mouse::click::report_click;
 use crate::app::input::press::LONG_PRESS;
 use crate::app::input::swipe::TOUCH_SLOP;
+
+/// The longest frame time (seconds) a fling moves by, so that a stall doesn't make it jump.
+const MAX_FLING_STEP: f32 = 0.1;
 
 /// A finger down on a terminal.
 pub(super) struct TouchPress {
@@ -51,7 +54,7 @@ pub(super) struct TouchFling {
 impl App {
     /// Each frame: turn a held finger into a selection, and move a fling on.
     pub(super) fn tick_touch(&mut self, ctx: &egui::Context) {
-        let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(0.1)));
+        let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(MAX_FLING_STEP)));
         if let Some(press) = self.input.mouse.touch.as_mut()
             && press.gesture == TouchGesture::Pending
         {
@@ -131,11 +134,7 @@ impl App {
                 let mode = *t.term.lock().mode();
                 if mode.intersects(TermMode::MOUSE_MODE) {
                     let (_, _, col, line) = render::point_at(press.origin, press.rect, m, t);
-                    for action in [MouseAction::Press, MouseAction::Release] {
-                        if let Some(b) = input::encode_mouse(action, MouseButton::Left, col, line, Modifiers::NONE, mode) {
-                            t.write(b);
-                        }
-                    }
+                    report_click(t, (col, line), Modifiers::NONE, mode);
                 } else {
                     t.term.lock().selection = None;
                 }

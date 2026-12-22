@@ -5,9 +5,13 @@ use egui::{Modifiers, MouseWheelUnit, Pos2, Rect, Vec2};
 
 use crate::pane::PaneId;
 use crate::render;
-use crate::terminal::input::{self, MouseAction, MouseButton};
+use crate::terminal::input::{MouseAction, MouseButton};
 
 use crate::app::App;
+use crate::app::input::mouse::click::report_mouse;
+
+/// Lines scrolled for each step of a wheel that counts in lines.
+const LINES_PER_WHEEL_STEP: f32 = 3.0;
 
 impl App {
     /// Wheel scrolling: reported to mouse-aware programs, turned into arrow keys on the
@@ -18,7 +22,7 @@ impl App {
         let Some(t) = self.panes.terminal(id) else { return };
         let lines_f = match unit {
             MouseWheelUnit::Point => delta.y / m.height,
-            MouseWheelUnit::Line => delta.y * 3.0,
+            MouseWheelUnit::Line => delta.y * LINES_PER_WHEEL_STEP,
             MouseWheelUnit::Page => delta.y * t.size().lines as f32,
         };
         self.scroll_pane(id, rect, pos, lines_f, modifiers);
@@ -44,9 +48,7 @@ impl App {
             let (_, _, col, line) = render::point_at(pos, rect, m, t);
             let btn = if lines > 0 { MouseButton::WheelUp } else { MouseButton::WheelDown };
             for _ in 0..lines.unsigned_abs() {
-                if let Some(b) = input::encode_mouse(MouseAction::Press, btn, col, line, modifiers, mode) {
-                    t.write(b);
-                }
+                report_mouse(t, MouseAction::Press, btn, (col, line), modifiers, mode);
             }
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !modifiers.shift {
             let seq: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
