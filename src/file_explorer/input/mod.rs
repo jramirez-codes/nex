@@ -1,9 +1,13 @@
 //! Pointer and keyboard input: clicks, touch gestures (long press; scrolling with a finger is
 //! the listing's `ScrollView`, which `pan_blocked` holds back), dragging files, navigation
 //! keys, and the commands menus and buttons issue.
+//!
+//! Gestures and keys are here; `edit` has the text-field and dialog commands, `line_edit` the
+//! one-line field, `typing` where the keyboard goes, and `zoom` the zooming.
 
 pub(super) mod edit;
 pub(super) mod line_edit;
+mod typing;
 pub(super) mod zoom;
 
 use std::path::PathBuf;
