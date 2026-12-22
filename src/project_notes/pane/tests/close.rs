@@ -1,0 +1,164 @@
+//! Closing a pane: the last write, the copies kept on this machine, and the close threads.
+
+use super::*;
+
+#[test]
+fn closing_saves_unsaved_text() {
+    let ctx = egui::Context::default();
+    let dir = temp_dir("close");
+    let made = notes::create(&dir, "Plan", "", &Author::You, now_ms()).expect("the note is made");
+    let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file.clone());
+    wait(&ctx, &mut pane, |p| p.loaded);
+    pane.insert_text("written at the end");
+    drop(pane);
+    let text = notes::read(&dir, &made.file).expect("the file");
+    assert!(text.contains("written at the end"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_while_a_save_runs_saves_under_that_saves_file() {
+    let (ctx, dir, mut pane) = open_plan("close-saving");
+    pane.insert_text("first ");
+    std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+    pane.poll(&ctx);
+    assert!(pane.save.running() || !pane.unsaved(), "the save started");
+    pane.insert_text("and later ");
+    drop(pane);
+    let files = md_files(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let text = notes::read(&dir, &files[0]).expect("the file");
+    assert!(text.contains("first ") && text.contains("and later "), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crlf_note_opened_and_closed_is_not_written() {
+    let ctx = egui::Context::default();
+    let dir = temp_dir("crlf");
+    let made = notes::create(&dir, "Plan", "", &agent(), now_ms()).expect("the note is made");
+    let path = notes::notes_dir(&dir).join(&made.file);
+    std::fs::write(&path, "# Plan\r\n\r\n- [ ] one\r\n").expect("crlf text");
+    let before = std::fs::metadata(&path).and_then(|m| m.modified()).expect("mtime");
+    let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file.clone());
+    wait(&ctx, &mut pane, |p| p.loaded);
+    assert!(!pane.unsaved());
+    pane.start_save(&ctx);
+    assert!(!pane.save.running(), "nothing to save");
+    drop(pane);
+    assert_eq!(std::fs::read_to_string(&path).expect("the file"), "# Plan\r\n\r\n- [ ] one\r\n");
+    assert_eq!(std::fs::metadata(&path).and_then(|m| m.modified()).expect("mtime"), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_typed_into_a_pane_that_never_loaded_is_kept_on_close() {
+    let ctx = egui::Context::default();
+    let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+    pane.insert_text("lost? ");
+    let close = pane.early_close().expect("something to write");
+    assert_eq!(close.text, "lost? ");
+    assert!(close.conflict && close.file.is_empty());
+    // Keys alone are nothing to keep.
+    let mut other = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+    assert!(other.key(Key::Enter, Modifiers::NONE));
+    assert!(other.early_close().is_none());
+    drop(pane);
+}
+
+#[test]
+fn copies_of_one_title_never_share_a_file() {
+    let dir = temp_dir("same-title");
+    let paths: Vec<_> = (0..5).map(|_| write_copy(&dir, "# Plan\nwords\n").expect("a copy")).collect();
+    let mut unique = paths.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 5, "{paths:?}");
+    // Taking one away leaves the others.
+    std::fs::remove_file(&paths[0]).expect("removed");
+    assert!(paths[1..].iter().all(|p| p.exists()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_copy_kept_first_goes_once_the_text_is_written() {
+    let (folder, copies) = (temp_dir("copy-done"), temp_dir("copy-done-copies"));
+    let made = notes::create(&folder, "Plan", "", &Author::You, now_ms()).expect("the note is made");
+    let base = notes::read(&folder, &made.file).expect("the file");
+    let mut close = close_of(Folder::local(folder.clone()), &made.file, &base, &format!("{base}more\n"));
+    // A local note keeps no copy first: its write is quick and on the frame.
+    close.copy_first(Some(&copies));
+    assert!(close.copy.is_none());
+    // One that has a copy (as a remote one would) loses it once written.
+    close.copy = Some(write_copy(&copies, &close.text).expect("a copy"));
+    let copy = close.copy.clone().expect("a copy");
+    close.write_in(None, Some(&copies));
+    assert!(!copy.exists(), "the copy went");
+    assert!(notes::read(&folder, &made.file).expect("the file").ends_with("more\n"));
+    assert!(take_close_reports().is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&copies);
+}
+
+#[test]
+fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
+    let dir = temp_dir("copies");
+    let mut close = close_of(remote_folder(), "", "", "# Plan\nwords\n");
+    close.conflict = true;
+    // The copy is kept before the host is tried (quitting may not wait for it)...
+    close.copy_first(Some(&dir));
+    let listed = || std::fs::read_dir(&dir).expect("the copies folder").map(|e| e.expect("entry").path()).collect::<Vec<_>>();
+    assert_eq!(listed().len(), 1, "kept first");
+    // ...and stays, the only one, when the host can't take the text.
+    close.write_in(None, Some(&dir));
+    let files = listed();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("plan-") && n.ends_with(".md")));
+    assert_eq!(std::fs::read_to_string(&files[0]).expect("the copy"), "# Plan\nwords\n");
+    let reports = take_close_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains("\u{201c}Plan\u{201d}") && reports[0].contains(&files[0].display().to_string()), "{reports:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finish_closes_waits_for_the_threads_but_not_forever() {
+    spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(100)));
+    let start = Instant::now();
+    finish_closes(Duration::from_secs(2));
+    assert!(start.elapsed() >= Duration::from_millis(90) && start.elapsed() < Duration::from_secs(2));
+    assert!(CLOSES.lock().unwrap().is_empty());
+    spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_secs(5)));
+    let start = Instant::now();
+    finish_closes(Duration::from_millis(100));
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn closing_a_remote_note_doesnt_wait_on_the_frame() {
+    let ctx = egui::Context::default();
+    let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
+    pane.loaded_from(Ok(("# Plan\n".into(), None)));
+    pane.insert_text("typed ");
+    let start = Instant::now();
+    drop(pane);
+    assert!(start.elapsed() < Duration::from_millis(200), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_close_after_a_renaming_save_writes_to_the_new_name() {
+    let dir = temp_dir("close-chain");
+    let made = notes::create(&dir, "Plan", "", &Author::You, now_ms()).expect("the note is made");
+    let read = notes::read(&dir, &made.file).expect("the file");
+    // The running save renamed the note; the close's write comes after it.
+    let saving = "# Better plan\n".to_string();
+    let Saved::Written(renamed) = notes::save_over(&dir, &made.file, &read, &saving, &Author::You, now_ms()).expect("saved") else {
+        panic!("a conflict")
+    };
+    let mut close = close_of(Folder::local(dir.clone()), &made.file, &read, "# Better plan\nmore\n");
+    close.saving_text = saving.clone();
+    close.write(Some(Ok(Done::Written(renamed.clone(), saving))));
+    assert_eq!(md_files(&dir), [renamed.file.clone()], "no copy, no second note");
+    assert_eq!(notes::read(&dir, &renamed.file).expect("the file"), "# Better plan\nmore\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

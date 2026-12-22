@@ -1,0 +1,219 @@
+//! The save cycle: when a save is due, the job that writes it, and what its end leaves the
+//! pane with, a conflict with someone else's change included.
+
+use crate::project_notes::pane::load::moved;
+use std::io;
+use std::time::{Duration, Instant};
+
+use nex_host::notes::Saved;
+
+use crate::project_notes::Note;
+use crate::project_notes::editor::Editor;
+use crate::project_notes::pane::NotePane;
+use crate::project_notes::store::{self, Folder};
+
+/// How long after the last change the note is saved.
+pub(super) const SAVE_AFTER: Duration = Duration::from_millis(600);
+
+/// The wait before a failed save is tried again.
+pub(super) const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// What a save job did.
+pub(super) enum Done {
+    /// Written: the note, under its file name now, and the text the file holds (the store may
+    /// add a heading when a new title renames the file).
+    Written(Note, String),
+    /// Not written: the file holds `text` now, not what the save was based on.
+    Changed { text: String, note: Note },
+    /// The file was renamed outside nex: it is `note`, holding `text`. Not written.
+    Moved { text: String, note: Note },
+    /// The file was gone: the text is a new note, `note`.
+    Recreated(Note, String),
+}
+
+impl NotePane {
+    /// Take the jobs that finished and start the save once the last change is 600 ms old. A
+    /// finished save (or a new note's file, once made) returns `(old file, note)` for the
+    /// library, the file's name now being the note's.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<(String, Note)> {
+        let before = self.file.clone();
+        let put = self.poll_jobs(ctx);
+        if self.file != before && !before.is_empty() && !self.former.contains(&before) {
+            self.former.push(before);
+        }
+        put
+    }
+
+    /// [`poll`](Self::poll), before a new file name is remembered.
+    fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<(String, Note)> {
+        let mut put = None;
+        if let Some(result) = self.load.poll() {
+            put = self.loaded_from(result);
+        }
+        // A first read that couldn't be done is tried again.
+        if !self.loaded
+            && !self.load.running()
+            && let Some(at) = self.load_retry_at
+        {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.start_load();
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+        if let Some(result) = self.save.poll() {
+            put = self.saved(result);
+        }
+        if let Some((writes, found)) = self.reread.poll() {
+            // A read that began before a save may hold older text than the save wrote; and
+            // text typed since wins over the file's.
+            if writes == self.writes && self.loaded && !self.unsaved() {
+                put = put.or(self.read_again(found));
+            }
+        }
+        self.note_changes();
+        if self.loaded
+            && self.conflict.is_none()
+            && let Some(due) = self.due_at
+        {
+            let left = due.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            } else if !self.save.running() {
+                self.start_save(ctx);
+            }
+        }
+        put
+    }
+
+    /// A save finished.
+    pub(super) fn saved(&mut self, result: io::Result<Done>) -> Option<(String, Note)> {
+        let done = match result {
+            Ok(done) => done,
+            Err(e) => {
+                // Not again before a few seconds, then after the next change at the latest.
+                self.error = Some(e.to_string());
+                self.due_at = Some(Instant::now() + RETRY_AFTER);
+                return None;
+            }
+        };
+        self.error = None;
+        self.remake_key = store::make_key();
+        let saving = std::mem::take(&mut self.saving_text);
+        match done {
+            Done::Written(note, disk) => {
+                self.written(&saving, disk);
+                Some(self.follow(note))
+            }
+            Done::Recreated(note, disk) => {
+                self.recreated_at = Some(Instant::now());
+                self.written(&saving, disk);
+                Some(self.follow(note))
+            }
+            Done::Changed { text, note } => {
+                self.note = Some(note);
+                self.differs(text, &saving);
+                None
+            }
+            Done::Moved { text, note } => {
+                let put = self.follow(note);
+                self.differs(text, &saving);
+                Some(put)
+            }
+        }
+    }
+
+    /// The file holds `disk` after a save of `saving`: that is what the next save is based
+    /// on, and what the editor shows if nothing was typed meanwhile.
+    fn written(&mut self, saving: &str, disk: String) {
+        if disk != saving && self.editor.text() == saving {
+            self.editor.set_text(&disk);
+        }
+        self.saved_text = disk;
+    }
+
+    /// Now the note is `note`, under its file name: `(old file, note)` for the library.
+    fn follow(&mut self, note: Note) -> (String, Note) {
+        let old = std::mem::replace(&mut self.file, note.file.clone());
+        self.note = Some(note.clone());
+        (old, note)
+    }
+
+    /// The file holds `theirs`, and the save wrote `ours`: the same, or a conflict.
+    fn differs(&mut self, theirs: String, ours: &str) {
+        if as_edited(&theirs) == ours {
+            self.saved_text = theirs;
+        } else {
+            self.conflict = Some(theirs);
+            self.due_at = None;
+        }
+    }
+
+    /// Conflict: take the file's text over ours.
+    pub fn use_theirs(&mut self) {
+        if let Some(theirs) = self.conflict.take() {
+            self.editor.set_text(&theirs);
+            self.saved_text = theirs;
+            self.due_at = None;
+        }
+    }
+
+    /// Conflict: write ours over the file's text.
+    pub fn keep_mine(&mut self, ctx: &egui::Context) {
+        if let Some(theirs) = self.conflict.take() {
+            self.saved_text = theirs;
+            self.start_save(ctx);
+        }
+    }
+
+    pub(super) fn start_save(&mut self, ctx: &egui::Context) {
+        self.due_at = None;
+        let text = self.editor.text();
+        if text == as_edited(&self.saved_text) {
+            return;
+        }
+        self.writes += 1;
+        self.saving_text = text.clone();
+        let (dir, file, note, base, key) =
+            (self.folder.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone(), self.remake_key.clone());
+        let started = self.save.start("nex-note-save", ctx.clone(), move || save_job(&dir, &file, note.as_ref(), &base, &text, &key));
+        if !started {
+            self.due_at = Some(Instant::now() + SAVE_AFTER);
+        }
+    }
+
+    /// Note a change the editor made (typing, a key, a click on a checkbox).
+    pub(super) fn note_changes(&mut self) {
+        if self.editor.take_changed() {
+            self.due_at = Some(Instant::now() + SAVE_AFTER);
+        }
+    }
+}
+
+/// The save, off the frame: write `text` over `base` in `file`; when the file is gone, look
+/// for where it went, else make `text` a note again.
+pub(super) fn save_job(dir: &Folder, file: &str, note: Option<&Note>, base: &str, text: &str, key: &str) -> io::Result<Done> {
+    if !file.is_empty() {
+        match store::save_over(dir, file, base, text) {
+            // What it wrote, as written: a read now, outside the folder's lock, could take in
+            // an agent's write since and make it the next save's base, overwriting it unseen.
+            Ok(Saved::Written(note)) => return Ok(Done::Written(note, text.to_string())),
+            Ok(Saved::Changed { text, note }) => return Ok(Done::Changed { text, note }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some((text, note)) = moved(dir, note) {
+        return Ok(Done::Moved { text, note });
+    }
+    let (note, disk) = store::remake(dir, text, key)?;
+    Ok(Done::Recreated(note, disk))
+}
+
+/// `text` as the editor holds it once loaded, `\r\n` made `\n` (`Editor::as_loaded`):
+/// what the editor's text is compared with. The file's own text (CRLF and all) stays the
+/// base a save checks against, so opening and closing a CRLF note writes nothing.
+pub(super) fn as_edited(text: &str) -> String {
+    Editor::as_loaded(text)
+}
