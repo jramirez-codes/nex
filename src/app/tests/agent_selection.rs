@@ -2,16 +2,21 @@
 //! and shows the edit menu (as does a right click on the selection), and only a plain click
 //! reaches the program. A program that isn't an agent gets the mouse as before.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
 
-use crate::agents::model::{AgentKind, Probe, Source, Status, remote_key};
-use crate::app::tests::{DESKTOP, TestApp};
+use crate::app::ssh::hosts::direct_target;
+use crate::app::tests::{DESKTOP, SETTLE, TestApp, btn};
 use crate::config::Config;
 use crate::pane::PaneId;
 use crate::platform::ProcInfo;
+use crate::remote::host::{Snapshot, State};
+use crate::remote::ssh::Server;
+use crate::remote::ssh::host::RemoteHost;
+use crate::terminal::RemotePane;
 use crate::ui::edit_menu::MenuItem;
 
 /// Frames for the menu to fade in (its fade is 0.2s; a frame is 16ms).
@@ -131,17 +136,58 @@ fn a_right_click_on_nexs_selection_opens_the_menu_and_off_it_reaches_the_agent()
     assert_eq!(first_item(&s), None);
 }
 
+/// Hover reports would let an agent redraw over the selection: none while there is one,
+/// whether the menu is open, closed or turned off.
 #[test]
-fn hovering_with_the_menu_open_reports_no_motion() {
-    let (mut s, id, r, p) = ssh_agent(quiet());
-    drag(&mut s, id, p);
-    assert!(first_item(&s).is_some());
-    let away = Pos2::new(r.right() - 40.0, r.bottom() - 40.0);
-    assert_eq!(hover(&mut s, id, away), "");
+fn hovering_over_a_selection_reports_no_motion() {
+    for selection_menu in [true, false] {
+        let (mut s, id, r, p) = ssh_agent(Config { selection_menu, ..quiet() });
+        drag(&mut s, id, p);
+        assert_eq!(first_item(&s).is_some(), selection_menu);
+        let away = Pos2::new(r.right() - 40.0, r.bottom() - 40.0);
+        assert_eq!(hover(&mut s, id, away), "", "menu {selection_menu}");
 
-    s.app.close_edit_menu(false);
-    s.frames(FADE_IN);
-    assert!(hover(&mut s, id, p).starts_with("\x1b[<35;"), "motion isn't reported once the menu is gone");
+        s.app.close_edit_menu(false);
+        s.frames(FADE_IN);
+        assert!(selection(&s, id).is_some());
+        assert_eq!(hover(&mut s, id, p), "", "menu {selection_menu}, closed");
+
+        s.app.panes.terminal(id).unwrap().term.lock().selection = None;
+        assert!(hover(&mut s, id, away).starts_with("\x1b[<35;"), "motion isn't reported with nothing selected");
+    }
+}
+
+/// A click whose pointer slips over a cell's edge, or drags out and back, is still a click.
+#[test]
+fn a_press_that_selects_nothing_reaches_the_agent() {
+    for out in [0.5, 60.0] {
+        let (mut s, id, r, p) = ssh_agent(quiet());
+        // Just inside the right edge of the third cell.
+        let edge = Pos2::new(r.left() + 3.0 * s.app.pane_metrics(id).width - 0.25, p.y);
+        let motion = hover(&mut s, id, edge);
+        let cell = motion.strip_prefix("\x1b[<35;").and_then(|m| m.strip_suffix('M')).expect("no motion report");
+        let slipped = edge + Vec2::new(0.5, 0.0);
+        s.frame(vec![btn(edge, true)]);
+        s.frame(vec![Event::PointerMoved(edge + Vec2::new(out, 0.0))]);
+        let end = if out > 1.0 { edge } else { slipped };
+        s.frame(vec![Event::PointerMoved(end)]);
+        s.frame(vec![btn(end, false)]);
+        s.frames(FADE_IN);
+        assert_eq!(sent(&s, id), format!("\x1b[<0;{cell}M\x1b[<0;{cell}m"), "out {out}");
+        assert_eq!(selection(&s, id), None, "out {out}");
+        assert_eq!(first_item(&s), None, "out {out}");
+    }
+}
+
+/// With the menu off there is nothing for a right click on the selection to open.
+#[test]
+fn a_right_click_reaches_the_agent_when_the_menu_is_off() {
+    let (mut s, id, _, p) = ssh_agent(Config { selection_menu: false, ..quiet() });
+    drag(&mut s, id, p);
+    right_click(&mut s, p + Vec2::new(40.0, 0.0));
+    let sent = sent(&s, id);
+    assert!(sent.starts_with("\x1b[<2;") && sent.ends_with('m'), "{sent:?}");
+    assert_eq!(first_item(&s), None);
 }
 
 #[test]
@@ -157,33 +203,49 @@ fn a_program_that_is_not_an_agent_keeps_the_mouse() {
     assert_eq!(first_item(&s), None);
 }
 
+/// Session 3fa91c0e as a host lists it, of `kind` (an agent, or a shell).
+fn session(kind: &str) -> nex_host::proto::Session {
+    serde_json::from_value(serde_json::json!({
+        "id": "3fa91c0e", "kind": kind, "name": "fix", "cwd": "/home/me", "argv": [kind], "pid": 1, "started": 0,
+        "last_output": 0, "last_input": 0, "status": "idle"
+    }))
+    .unwrap()
+}
+
+/// A window connected to a host, its pane showing an agent there. With Files as the home tab
+/// nothing shows the agents, so the tracker stands still: the host's own list decides.
 #[test]
-fn a_thin_clients_agent_is_selected_in_too() {
-    let (mut s, id, _, p) = window(quiet(), &["sleep"]);
-    assert!(!s.app.shows_agent(id));
-    let now = Instant::now();
-    let target = crate::remote::SshTarget { opts: Vec::new(), destination: "nex-test.invalid".into() };
-    let listed = Probe {
-        pane: remote_key("nex-test.invalid", "3fa91c0e"),
-        tab: None,
-        kind: AgentKind::CLAUDE,
-        title: String::new(),
-        mark: None,
-        cwd: None,
-        session_name: None,
-        session_status: None,
-        attention: false,
-        last_output: now,
-        last_input: now,
-        source: Source::Remote { host: "nex-test.invalid".into(), target, session: "3fa91c0e".into(), pane: Some(id), asleep: false },
-        reported: Some(Status::Working),
-        team: Default::default(),
-    };
-    s.app.agents.tracker.update(vec![listed], now);
+fn a_connected_windows_agent_is_selected_in_with_files_as_home() {
+    let (mut s, id, _, p) = window(Config { system_notifications: false, ..quiet() }, &["sleep"]);
+    let ctx = s.ctx.clone();
+    s.app.toggle_explorer(&ctx);
+    s.frames(SETTLE);
+    s.app.toggle_explorer(&ctx);
+    s.frames(SETTLE);
+    assert!(s.app.home_is_files(), "Files isn't the home tab");
+    assert!(s.app.frame.term_rects.iter().any(|(t, _)| *t == id), "the terminal isn't showing");
+
+    let host = Arc::new(RemoteHost::offline(Server { host: "nex-test.invalid".into(), port: 22, user: "me".into() }));
+    let target = direct_target(&host);
+    s.app.connect.host = Some(host.clone());
+    let shown = Arc::new(Mutex::new(Some("3fa91c0e".to_string())));
+    s.app.panes.terminal_mut(id).unwrap().remote = Some(RemotePane { host, session: shown, keep: true, command: None });
+    s.app.track_agents();
+    assert!(s.app.ssh.remote_hosts.direct_host(&target).is_some(), "the host isn't watched");
+    assert!(!s.app.shows_agent(id), "nothing is known of the host yet");
+
+    let list = |kind| Snapshot { state: State::Live, sessions: vec![session(kind)], ..Default::default() };
+    let _ = s.app.ssh.remote_hosts.watch_fake(target.clone(), list("claude"));
+    s.app.track_agents();
+    assert!(s.app.agents.tracker.agents().is_empty(), "the tracker isn't standing still");
     assert!(s.app.shows_agent(id));
     drag(&mut s, id, p);
     assert_eq!(first_item(&s), Some(MenuItem::Copy), "no menu after the drag");
     assert_eq!(sent(&s, id), "");
+
+    // The agent has gone from the session: what runs there now has the mouse.
+    let _ = s.app.ssh.remote_hosts.watch_fake(target, list("shell"));
+    assert!(!s.app.shows_agent(id));
 }
 
 #[test]
