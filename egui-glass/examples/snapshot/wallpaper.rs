@@ -51,10 +51,12 @@ impl Rng {
 
 /// A dark base under many small bright shapes: the worst case for reading text over it.
 pub(crate) fn dark_busy(width: usize, height: usize) -> Image {
+    /// One shape is drawn for every this many pixels of the image.
+    const PIXELS_PER_SHAPE: usize = 1400;
     const COLORS: [[u8; 3]; 6] = [[255, 255, 255], [255, 80, 80], [90, 255, 130], [80, 190, 255], [255, 220, 60], [240, 100, 255]];
     let mut image = Image::filled(width, height, [14, 14, 20]);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    for _ in 0..width * height / 1400 {
+    for _ in 0..width * height / PIXELS_PER_SHAPE {
         let (x, y) = (rng.below(width) as i64, rng.below(height) as i64);
         let color = COLORS[rng.below(COLORS.len())];
         match rng.below(3) {

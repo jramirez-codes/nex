@@ -50,10 +50,10 @@ impl Target {
     }
 
     /// Makes the texture at least `size`. When it reallocates, it leaves the target's
-    /// framebuffer and texture bound and returns `Ok(true)`.
-    pub(super) fn ensure(&mut self, gl: &glow::Context, size: [i32; 2]) -> Result<bool, String> {
+    /// framebuffer and texture bound.
+    pub(super) fn ensure(&mut self, gl: &glow::Context, size: [i32; 2]) -> Result<(), String> {
         if size[0] <= self.size[0] && size[1] <= self.size[1] {
-            return Ok(false);
+            return Ok(());
         }
         let size = [size[0].max(self.size[0]), size[1].max(self.size[1])];
         // SAFETY: the texture and framebuffer belong to `gl`, the current context; no pixel
@@ -80,7 +80,7 @@ impl Target {
             }
         }
         self.size = size;
-        Ok(true)
+        Ok(())
     }
 }
 

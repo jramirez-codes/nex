@@ -24,6 +24,12 @@ pub(crate) const DEVICES: [Device; 2] = [
 ];
 
 impl Device {
+    /// Whether glass painted back to back shares one capture here (`Quality::Mobile`, which
+    /// OpenGL ES gets).
+    pub(crate) fn shares_captures(&self) -> bool {
+        matches!(self.api, Api::Es)
+    }
+
     fn pixels(&self) -> [u32; 2] {
         self.points.map(|v| (v * self.ppp).round() as u32)
     }

@@ -16,7 +16,8 @@
 //! glide) captures every glass every frame and reuses nothing (`moving`) and may differ from a
 //! fresh render by up to 2 per channel, as on main (the scratch chain's textures only grow; the number of differing
 //! bytes is printed), but once it holds still it draws exactly a fresh render's pixels with no
-//! captures (`glide`). It prints `ok` or `FAIL` per check and fails if any did.
+//! captures (`glide`). Two glasses painted back to back make one capture between them on the
+//! phone, sliding and held, and one each on the desktop (`runs`). It prints `ok` or `FAIL` per check and fails if any did.
 //! `--bench` times a repaint of each scene with unchanged glass (default 120 frames; median and
 //! 90th percentile in ms, and backdrop captures and reuses per frame).
 //!

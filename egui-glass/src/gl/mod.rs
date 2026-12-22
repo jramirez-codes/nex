@@ -421,7 +421,9 @@ struct CaptureJob<'a> {
     sizes: &'a [[i32; 2]],
     /// The glass's serial (see `restyle::Call::serial`).
     serial: u64,
-    /// The Mobile run it belongs to (pass, first glass), if it shares a capture.
+    /// The Mobile run it is in (pass, first glass): set for every planned Mobile glass still
+    /// where it was planned, a run of one included. `None` on Desktop, and for glass that
+    /// captures alone (restyled, or moved since it was planned).
     run: Option<(u64, usize)>,
     frame: u64,
 }

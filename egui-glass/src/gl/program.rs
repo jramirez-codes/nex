@@ -75,7 +75,7 @@ impl Programs {
 }
 
 /// A program of `vert` and `frag`, each prefixed with the `#version` line.
-pub(super) fn link(gl: &glow::Context, version: &str, vert: &str, frag: &str) -> Result<glow::Program, String> {
+fn link(gl: &glow::Context, version: &str, vert: &str, frag: &str) -> Result<glow::Program, String> {
     let vert = compile(gl, glow::VERTEX_SHADER, &format!("{version}{vert}"))?;
     let frag = match compile(gl, glow::FRAGMENT_SHADER, &format!("{version}{frag}")) {
         Ok(frag) => frag,

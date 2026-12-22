@@ -274,6 +274,25 @@ pub(crate) fn blink_scene(painter: &Painter, screen: Rect, t: f32) {
     window_scene(painter, screen, Look::Glass { blurred: true }, t >= 0.5);
 }
 
+/// The gap between the two cards of [`pair_scene`], in points: close enough to share one
+/// capture on `Quality::Mobile`.
+const PAIR_GAP: f32 = 8.0;
+
+/// Two glass cards [`PAIR_GAP`] apart, painted one right after the other with nothing between
+/// them, over opaque terminal text. `t` (0..1) slides the pair to the right. Only `--check`
+/// draws it.
+pub(crate) fn pair_scene(painter: &Painter, screen: Rect, t: f32) {
+    const SLIDE: f32 = 80.0;
+    let area = screen.shrink(10.0);
+    painter.rect_filled(area, 0.0, BG);
+    terminal(painter, area, "zsh");
+    let size = vec2(120.0, 72.0);
+    let first = Rect::from_min_size(area.min + vec2(24.0 + SLIDE * t, 60.0), size);
+    let second = first.translate(vec2(0.0, size.y + PAIR_GAP));
+    egui_glass::paint(painter, first, 14.0, &Material::REGULAR);
+    egui_glass::paint(painter, second, 14.0, &Material::REGULAR);
+}
+
 /// The time every PNG is drawn at.
 pub(crate) const FROZEN: f32 = 0.5;
 

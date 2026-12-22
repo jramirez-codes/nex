@@ -62,7 +62,7 @@ pub(super) fn flatten(shape: &Shape, clip: Rect, items: &mut Vec<Item>, glass: &
 
 /// What `shape` can touch: its bounds grown by 1 point for antialiasing, and for text the
 /// underline epaint draws along the bottom of each row.
-pub(super) fn reach(shape: &Shape) -> Rect {
+fn reach(shape: &Shape) -> Rect {
     let Shape::Text(t) = shape else {
         return shape.visual_bounding_rect().expand(1.0);
     };

@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::image::Image;
-use crate::scenes::{FROZEN, SCENES, blink_scene, glide_scene};
+use crate::scenes::{FROZEN, SCENES, blink_scene, glide_scene, pair_scene};
 use crate::session::{DEVICES, Device, Session, render};
 
 /// Collects the lines of `--check`.
@@ -192,6 +192,52 @@ fn check_moving(device: &Device) -> Result<String> {
     Ok(String::new())
 }
 
+/// Two glasses painted back to back (`pair_scene`), sliding and then held. Where captures are
+/// shared (the phone) the pair makes one capture between them: sliding, the second glass draws
+/// from the scratch chain the first captured into; held, from the first's cache entry. Elsewhere
+/// each captures for itself. Sliding paints may differ from a fresh render by up to
+/// [`SCRATCH_TOLERANCE`]; settled ones draw exactly its pixels, with no captures.
+fn check_runs(device: &Device) -> Result<String> {
+    /// The glasses of `pair_scene`.
+    const PAIR: u64 = 2;
+    let scene = pair_scene;
+    let times = glide_times();
+    let per_paint = if device.shares_captures() { 1 } else { PAIR };
+    let mut session = Session::new(device)?;
+    session.pass(|p, r| scene(p, r, times[0]));
+    session.paint(|p, r| scene(p, r, times[0]))?;
+    let mut problems = Vec::new();
+    let last = *times.last().expect("times");
+    // The sliding paints, then three held ones.
+    let paints: Vec<f32> = times.iter().skip(1).copied().chain([last; 3]).collect();
+    let sliding = times.len() - 1;
+    for (i, &t) in paints.iter().enumerate() {
+        let before = session.stats();
+        session.paint(|p, r| scene(p, r, t))?;
+        let after = session.stats();
+        let (captured, reused) = (after.captures - before.captures, after.reuses - before.reuses);
+        let (count, max) = difference(&session.read()?, &render(device, scene, t)?);
+        let what = format!("paint {} (t = {t})", i + 1);
+        if captured + reused != PAIR {
+            problems.push(format!("{what}: {captured} captures and {reused} reuses for {PAIR} glasses"));
+        }
+        if i <= sliding {
+            // Sliding, or the first held paint, which captures once more, into the cache.
+            ensure(max <= SCRATCH_TOLERANCE, || format!("{what}: {count} bytes differ by up to {max} from a fresh render"))?;
+            if captured != per_paint {
+                problems.push(format!("{what}: {captured} captures, not {per_paint}"));
+            }
+        } else {
+            ensure(count == 0, || format!("{what}: {count} bytes differ from a fresh render"))?;
+            if captured != 0 {
+                problems.push(format!("{what} (held) captured {captured} times"));
+            }
+        }
+    }
+    ensure(problems.is_empty(), || problems.join("; "))?;
+    Ok(String::new())
+}
+
 pub(crate) fn check() -> Result<bool> {
     let mut report = Report::default();
     for device in &DEVICES {
@@ -200,6 +246,7 @@ pub(crate) fn check() -> Result<bool> {
         report.check(device, "blink", check_blink(device));
         report.check(device, "glide", check_glide(device));
         report.check(device, "moving", check_moving(device));
+        report.check(device, "runs", check_runs(device));
     }
     Ok(report.failed == 0)
 }

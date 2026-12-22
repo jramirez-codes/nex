@@ -8,6 +8,10 @@ use crate::gl::draw::FULL_QUAD;
 use crate::gl::program::Programs;
 use crate::gl::targets::Target;
 
+/// The most GL errors left by earlier drawing that are cleared before the first capture is
+/// checked (a driver keeps one flag per kind of error, so a few reads empty them).
+const MAX_STALE_ERRORS: usize = 16;
+
 /// [`capture`], and on the first capture on a context (`checked` false) a check for GL errors.
 pub(super) fn capture_checked(
     gl: &glow::Context,
@@ -22,13 +26,13 @@ pub(super) fn capture_checked(
     if first {
         // Errors left by earlier drawing would be taken for the capture's.
         // SAFETY: only reads and clears the current context's error flags.
-        for _ in 0..16 {
+        for _ in 0..MAX_STALE_ERRORS {
             if unsafe { gl.get_error() } == glow::NO_ERROR {
                 break;
             }
         }
     }
-    let result = capture(gl, programs, chain, fbo, region, sizes).and_then(|_| {
+    let result = capture(gl, programs, chain, fbo, region, sizes).and_then(|()| {
         // The first blit on a context is where an unsupported framebuffer shows.
         // SAFETY: only reads the current context's error flag.
         let error = if first { unsafe { gl.get_error() } } else { glow::NO_ERROR };
@@ -39,7 +43,7 @@ pub(super) fn capture_checked(
 }
 
 /// Copies `region` of `fbo` into level 0 of `chain` and blurs it down the chain, whose levels
-/// are `sizes`. Returns whether a texture was reallocated.
+/// are `sizes`.
 fn capture(
     gl: &glow::Context,
     programs: &Programs,
@@ -47,15 +51,14 @@ fn capture(
     fbo: Option<glow::Framebuffer>,
     region: PxRect,
     sizes: &[[i32; 2]],
-) -> Result<bool, String> {
+) -> Result<(), String> {
     // SAFETY: egui_glow's context is current inside its paint callback.
     unsafe { gl.active_texture(glow::TEXTURE0) };
     // Before any binding below: reallocating rebinds the framebuffer and texture.
-    let mut reallocated = false;
     for (target, size) in chain.iter_mut().zip(sizes) {
-        reallocated |= target.ensure(gl, *size)?;
+        target.ensure(gl, *size)?;
     }
-    let (Some(first), Some(size0)) = (chain.first(), sizes.first()) else { return Ok(reallocated) };
+    let (Some(first), Some(size0)) = (chain.first(), sizes.first()) else { return Ok(()) };
     // SAFETY: the context is current and every object belongs to it. No level is sampled
     // while it's the one being drawn to.
     unsafe {
@@ -82,5 +85,5 @@ fn capture(
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
-    Ok(reallocated)
+    Ok(())
 }
