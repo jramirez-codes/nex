@@ -1,14 +1,14 @@
 //! Deleting a note: the delete waits for any write of it that is still under way.
 
 use super::*;
-use crate::project_notes::library::{Deleted, Library};
+use crate::project_notes::library::Library;
 
-/// Poll `library` until a delete has finished.
-fn wait_deleted(library: &mut Library) -> Deleted {
+/// Poll `library` until a delete has finished, and say how it went.
+fn wait_deleted(library: &mut Library) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(done) = library.poll_deleted().pop() {
-            return done;
+            return done.result;
         }
         assert!(Instant::now() < deadline, "never deleted");
         std::thread::sleep(Duration::from_millis(10));
@@ -31,8 +31,8 @@ fn a_delete_waits_for_a_closed_panes_last_write() {
     let which = Identity::of(&notes::list(&dir).expect("listed")[0]);
     let mut library = Library::new();
     library.delete(&ctx, folder, file, which, Vec::new(), Vec::new());
-    let done = wait_deleted(&mut library);
-    assert!(done.result.is_ok(), "{:?}", done.result);
+    let result = wait_deleted(&mut library);
+    assert!(result.is_ok(), "{result:?}");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(md_files(&dir), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
@@ -54,8 +54,8 @@ fn a_delete_waits_for_the_running_save() {
     let which = Identity::of(&notes::list(&dir).expect("listed")[0]);
     library.delete(&ctx, folder, file, which, vec![pane.doom()], Vec::new());
     drop(pane);
-    let done = wait_deleted(&mut library);
-    assert!(done.result.is_ok(), "{:?}", done.result);
+    let result = wait_deleted(&mut library);
+    assert!(result.is_ok(), "{result:?}");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(md_files(&dir), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
