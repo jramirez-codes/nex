@@ -40,10 +40,10 @@ All notable changes to nex are documented here. The format follows
   highlighter.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
-- Delete a note from the Agents pane: right-click (or long-press) its row and pick **Delete**,
-  or press Delete on it. After you confirm, its file goes, and an open pane of it closes
-  without writing it back. nex-host (protocol 6) deletes notes on an ssh host; an older one
-  says it can't.
+- Delete a note from the Agents pane: click the ⋮ on its row (or right-click the row) and pick
+  **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
+  an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an
+  ssh host; an older one says it can't.
 - `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
   `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
   folder they work in, recorded under their name.
