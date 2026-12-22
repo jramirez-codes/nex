@@ -3,11 +3,12 @@
 //! scrolling and drops, and draws the type-to-find pill; `listing.rs` draws what's in the
 //! listing (its rows, tiles and the drag ghost are in `items.rs`), on the selection's glass
 //! (`glide.rs` moves it; `glass.rs` has all the pane's glass); `menu.rs` is the right-click
-//! menu; `action_bar.rs` the bottom bar with job progress and the delete confirmation; and
-//! `properties.rs` the Properties dialog.
+//! menu (`glass_menu.rs` draws its rows); `action_bar.rs` the bottom bar with job progress and
+//! the delete confirmation; and `properties.rs` the Properties dialog.
 
 mod action_bar;
 mod glass;
+mod glass_menu;
 pub(super) mod glide;
 pub(super) mod items;
 mod listing;
