@@ -18,7 +18,7 @@
 //!   mod.rs     this file
 //!   spec.rs    the file's stages, their order, filling in tasks, where a run goes next
 //!   files.rs   finding pipeline files, and the run a new `pipe` joins
-//!   run.rs     running one: its stages' agents and their reports
+//!   run/       running one: its stages' agents and their reports
 //!   each.rs    an `each` stage's queue (bookkeeping only, no I/O)
 //!   tests.rs
 //! ```

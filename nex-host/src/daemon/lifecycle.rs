@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use nex_host::paths;
 use nex_host::proto::{self, MessageKind, Payload, USER, Verdict};
+use nex_host::sys::DEFAULT_TERMINAL_SIZE;
 
 use crate::daemon::agent::{self, Agent, Spec};
 use crate::daemon::mail::{Draft, letter, post};
@@ -200,7 +201,7 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
     let role = role.or_else(|| Some(name.clone()));
     // symdex's tools, when it's installed; allowed without asking when nex-host chose
     // the command line.
-    if let Err(e) = crate::context::wire(&mut argv, env.as_deref(), defaulted) {
+    if let Err(e) = crate::agent_setup::symdex::wire(&mut argv, env.as_deref(), defaulted) {
         log(&format!("adding symdex for {name}: {e}"));
     }
     let spec = Spec {
@@ -208,8 +209,8 @@ pub(super) fn spawn(state: &Arc<State>, hire: Hire) -> Result<String, String> {
         kind: Some(kind),
         name: Some(name),
         cwd: paths::expand_home(cwd.as_deref().unwrap_or("~")),
-        cols: 120,
-        rows: 40,
+        cols: DEFAULT_TERMINAL_SIZE.0,
+        rows: DEFAULT_TERMINAL_SIZE.1,
         env,
         parent,
         role,

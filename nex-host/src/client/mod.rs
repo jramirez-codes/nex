@@ -10,7 +10,10 @@
 //! `recv` takes one message; `recv_all` takes everything waiting in one round trip.
 //!
 //! It also holds `watch`, `connect` (`connect_stdio`) and `subagent`, the subcommands that
-//! are a connection to the daemon.
+//! are a connection to the daemon. `attach`, the one that takes over the terminal, is in
+//! `attach.rs`.
+
+pub mod attach;
 
 use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;

@@ -54,11 +54,11 @@ pub fn pipe(args: &[String]) -> io::Result<i32> {
                     return Ok(0);
                 }
                 eprintln!("Joined the {} run that's going ({}).", run.name, run.id);
-                return crate::attach::run(&run.id);
+                return client::attach::run(&run.id);
             }
             let exe = std::env::current_exe()?.to_string_lossy().into_owned();
             let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
-            let (cols, rows) = crate::unix::terminal_size().unwrap_or((120, 40));
+            let (cols, rows) = nex_host::sys::terminal_size(0).unwrap_or(nex_host::sys::DEFAULT_TERMINAL_SIZE);
             let r = client::request(
                 &Request::Launch {
                     argv: vec![exe, "pipe-run".into(), file.to_string_lossy().into_owned(), task],
@@ -78,7 +78,7 @@ pub fn pipe(args: &[String]) -> io::Result<i32> {
                 println!("{id}");
                 return Ok(0);
             }
-            crate::attach::run(&id)
+            client::attach::run(&id)
         }
         _ => Err(bad("usage: nex-host pipe NAME \"TASK\" [--bg]  |  nex-host pipe ls")),
     }

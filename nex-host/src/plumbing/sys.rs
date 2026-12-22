@@ -19,6 +19,9 @@ pub fn terminal_size(fd: RawFd) -> Option<(u16, u16)> {
     (r == 0 && ws.ws_col > 0 && ws.ws_row > 0).then_some((ws.ws_col, ws.ws_row))
 }
 
+/// The size, columns by rows, an agent's terminal gets when nobody says.
+pub const DEFAULT_TERMINAL_SIZE: (u16, u16) = (120, 40);
+
 /// Take an exclusive lock on `file` without waiting: `true` when it's now held (until the
 /// file is closed), `false` when someone else holds it.
 pub fn try_lock(file: &File) -> bool {
