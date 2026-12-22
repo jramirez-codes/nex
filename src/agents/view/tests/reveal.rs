@@ -2,13 +2,13 @@
 
 use super::frame::on_row;
 use super::*;
-use crate::agents::view::reveal::Held;
+use crate::agents::view::state::reveal::Held;
 
 /// A held line too long for its room scrolls to its end and back, pausing at each; one that
 /// fits never moves; with animations off a held line shows its end.
 #[test]
 fn a_held_line_scrolls_to_its_end_and_back_and_one_that_fits_stays_put() {
-    use crate::agents::view::reveal::offset;
+    use crate::agents::view::state::reveal::offset;
     for t in [0.0, 0.5, 1.0, 3.0, 10.0] {
         assert_eq!(offset(t, 0.0, true), 0.0, "fits, at {t}");
         assert_eq!(offset(t, -20.0, true), 0.0, "room to spare, at {t}");

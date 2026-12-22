@@ -4,8 +4,8 @@
 use super::*;
 
 use super::layout::{TOP, WIDE_W, member, one_team, open_all, pipeline_specs, unlinked};
-use crate::agents::view::connectors::{Connectors, Mark, Piece, place, team_connectors};
 use crate::agents::view::layout::{Layout, layout};
+use crate::agents::view::paint::connectors::{Connectors, Mark, Piece, place, team_connectors};
 use crate::agents::view::rows::Rows;
 
 const EPS: f32 = 1e-3;

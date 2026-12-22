@@ -49,21 +49,14 @@
 //! them at rest, and a notice is dismissed with its close (×) or a sideways swipe, the list
 //! gliding up as it fades.
 
-mod connectors;
 mod layout;
 mod list;
-mod motion_state;
-mod notes;
 mod paint;
-mod pulse;
-mod reveal;
 mod rows;
+mod state;
 pub(in crate::agents) use rows::{NoteItem, NoteRow};
 #[cfg(test)]
 mod tests;
-mod text;
-mod titles;
-mod viewing;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,15 +65,16 @@ use std::time::Instant;
 use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
 
 use crate::agents::model::{Agent, AgentKey, Agents, Viewing};
-use crate::agents::view::connectors::{Connectors, team_connectors};
 use crate::agents::view::layout::Layout;
-use crate::agents::view::motion_state::{Glass, Motion};
-use crate::agents::view::notes::Swipe;
+use crate::agents::view::paint::connectors::{Connectors, team_connectors};
+use crate::agents::view::paint::titles::Titles;
 use crate::agents::view::paint::{empty_state, notes_layout};
-use crate::agents::view::pulse::Pulse;
-use crate::agents::view::reveal::{Held, Reveal};
 use crate::agents::view::rows::{RowKind, Rows};
-use crate::agents::view::titles::Titles;
+use crate::agents::view::state::motion_state::{Glass, Motion};
+use crate::agents::view::state::notes::Swipe;
+use crate::agents::view::state::pulse::Pulse;
+use crate::agents::view::state::reveal::{Held, Reveal};
+use crate::agents::view::state::{pulse, viewing};
 use crate::agents::{AgentsPane, Target};
 use crate::project_notes::Library;
 use crate::ui::glide::{Lerp, animations};

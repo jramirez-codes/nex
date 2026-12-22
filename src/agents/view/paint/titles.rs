@@ -14,9 +14,9 @@ use crate::agents::view::rows::Rows;
 
 /// The long titles as last worked out, and what they were worked out from.
 #[derive(Default)]
-pub(super) struct Titles {
+pub(in crate::agents::view) struct Titles {
     /// How many times they were worked out (not taken from the cache), for tests.
-    pub(super) made: u64,
+    pub(in crate::agents::view) made: u64,
     /// The rows' generation, the width and the viewing they were worked out for.
     from: Option<(u64, f32, Viewing)>,
     /// When an age label they measured next reads differently; `None`: never.
@@ -27,7 +27,7 @@ pub(super) struct Titles {
 
 impl Titles {
     /// [`paint::long_titles`] of `rows` at `width` with `viewing` on screen, as of `now`.
-    pub(super) fn long(&mut self, p: &Painter, rows: &Arc<Rows>, width: f32, viewing: &Viewing, now: Instant) -> HashSet<AgentKey> {
+    pub(in crate::agents::view) fn long(&mut self, p: &Painter, rows: &Arc<Rows>, width: f32, viewing: &Viewing, now: Instant) -> HashSet<AgentKey> {
         let same = self.from.as_ref().is_some_and(|(g, w, v)| *g == rows.generation && *w == width && v == viewing);
         if same && self.until.is_none_or(|u| now < u) {
             return self.long.clone();

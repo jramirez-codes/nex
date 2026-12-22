@@ -6,6 +6,10 @@
 //! first, then painted over the list), the empty state, and the colors behind them. The view's root decides what goes where and in what
 //! order; these only paint.
 
+pub(in crate::agents::view) mod connectors;
+pub(in crate::agents::view) mod text;
+pub(in crate::agents::view) mod titles;
+
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -15,10 +19,10 @@ use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Str
 
 use crate::agents::model::Viewing;
 use crate::agents::model::{AgentKey, AgentKind, Status, elapsed, tile_phase};
-use crate::agents::view::connectors::Mark;
 use crate::agents::view::layout::{self, Metrics, Placed};
-use crate::agents::view::reveal;
+use crate::agents::view::paint::connectors::Mark;
 use crate::agents::view::rows::{Badge, Meta, Row, RowKind, Rows, Section, StepGroup};
+use crate::agents::view::state::reveal;
 use crate::agents::view::{Frame, SIDE, ui_font};
 use crate::render::FONT_REGULAR;
 use crate::ui::glide::Lerp;

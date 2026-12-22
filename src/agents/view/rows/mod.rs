@@ -14,9 +14,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::text;
 use crate::agents::group::{Board, Group, Origin, board, step_of};
 use crate::agents::model::{Agent, AgentKey, AgentKind, Agents, Source, Status};
+use crate::agents::view::paint::text;
 use crate::project_notes::store::{Host, Identity};
 use crate::project_notes::{Folder, Library};
 

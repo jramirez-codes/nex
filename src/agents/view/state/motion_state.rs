@@ -10,8 +10,8 @@ use egui::Rect;
 use crate::agents::model::AgentKey;
 use crate::agents::motion::{self, Glide, Openness, Slot};
 use crate::agents::view::LaidOut;
-use crate::agents::view::connectors::Connectors;
 use crate::agents::view::layout::{Layout, Placed};
+use crate::agents::view::paint::connectors::Connectors;
 use crate::agents::view::rows::{Row, RowKind, Rows, Section};
 use crate::ui::glide::ease_in_out;
 
@@ -19,61 +19,61 @@ use crate::ui::glide::ease_in_out;
 /// drawn that frame (so it opens and closes with the card, on the same motion), blended from
 /// where it was when the selection moved there, over [`motion::MOVE`]: the glide is only
 /// between cards.
-pub(super) struct Glass {
+pub(in crate::agents::view) struct Glass {
     /// The row it's on.
-    pub(super) key: AgentKey,
+    pub(in crate::agents::view) key: AgentKey,
     /// Where it was (in the list, unscrolled) and how round, when it set off for `key`.
-    pub(super) from: (Rect, f32),
+    pub(in crate::agents::view) from: (Rect, f32),
     /// When it set off; minus infinity when it's simply there.
-    pub(super) start: f64,
+    pub(in crate::agents::view) start: f64,
     /// Where it was drawn last, and where it was heading.
-    pub(super) drawn: (Rect, f32),
-    pub(super) target: Rect,
+    pub(in crate::agents::view) drawn: (Rect, f32),
+    pub(in crate::agents::view) target: Rect,
 }
 
 impl Glass {
     /// How far it is from `from` to its card, 0 to 1, eased.
-    pub(super) fn t(&self, now: f64) -> f32 {
+    pub(in crate::agents::view) fn t(&self, now: f64) -> f32 {
         ease_in_out(((now - self.start) / motion::GLASS_GLIDE).clamp(0.0, 1.0) as f32)
     }
 }
 
 /// What it takes to draw a row (also while it fades out after the list lost it): the rows
 /// and layout that last had it, and its place in the layout.
-pub(super) struct Drawn {
-    pub(super) rows: Arc<Rows>,
-    pub(super) layout: Arc<Layout>,
+pub(in crate::agents::view) struct Drawn {
+    pub(in crate::agents::view) rows: Arc<Rows>,
+    pub(in crate::agents::view) layout: Arc<Layout>,
     /// Its index in [`Layout::rows`].
-    pub(super) at: usize,
+    pub(in crate::agents::view) at: usize,
 }
 
 impl Drawn {
-    pub(super) fn placed(&self) -> &Placed {
+    pub(in crate::agents::view) fn placed(&self) -> &Placed {
         &self.layout.rows[self.at]
     }
 
-    pub(super) fn row(&self) -> &Row {
+    pub(in crate::agents::view) fn row(&self) -> &Row {
         &self.rows.rows[self.placed().row]
     }
 }
 
 /// Where everything that moves is.
 #[derive(Default)]
-pub(super) struct Motion {
-    pub(super) rows: Glide<AgentKey, Drawn>,
+pub(in crate::agents::view) struct Motion {
+    pub(in crate::agents::view) rows: Glide<AgentKey, Drawn>,
     /// Each section's header (its rect as laid out, for its x and size); in the narrow list
     /// the height is the whole section's, for its group.
-    pub(super) headers: Glide<Section, Rect>,
+    pub(in crate::agents::view) headers: Glide<Section, Rect>,
     /// Each open team's connectors, kept while a closed team's fade out. Where they're drawn
     /// isn't theirs: each piece goes with its row (see `connectors::place`).
-    pub(super) connectors: Glide<AgentKey, Arc<Connectors>>,
+    pub(in crate::agents::view) connectors: Glide<AgentKey, Arc<Connectors>>,
     /// How open each team is, for its chevron.
-    pub(super) teams: Openness<AgentKey>,
+    pub(in crate::agents::view) teams: Openness<AgentKey>,
 }
 
 impl Motion {
     /// Head for `laid`; `animate` false puts everything in place at once.
-    pub(super) fn update(&mut self, now: f64, animate: bool, laid: &LaidOut) {
+    pub(in crate::agents::view) fn update(&mut self, now: f64, animate: bool, laid: &LaidOut) {
         let (rows, layout) = (&laid.rows, &laid.layout);
         let top_of = |p: &Placed| rows.teams[rows.rows[p.row].team].key;
         let slots = layout
@@ -116,11 +116,11 @@ impl Motion {
         self.teams.keep(&teams);
     }
 
-    pub(super) fn busy(&self, now: f64) -> bool {
+    pub(in crate::agents::view) fn busy(&self, now: f64) -> bool {
         self.rows.busy(now) || self.headers.busy(now) || self.connectors.busy(now) || self.teams.busy(now)
     }
 
-    pub(super) fn forget_gone(&mut self, now: f64) {
+    pub(in crate::agents::view) fn forget_gone(&mut self, now: f64) {
         self.rows.forget_gone(now);
         self.headers.forget_gone(now);
         self.connectors.forget_gone(now);

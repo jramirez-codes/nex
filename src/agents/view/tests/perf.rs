@@ -5,9 +5,9 @@ use std::time::Duration;
 use super::frame::{context, with_status};
 use super::*;
 use crate::agents::view::paint;
-use crate::agents::view::pulse::{self, Pulse, STEP};
+use crate::agents::view::paint::titles::Titles;
 use crate::agents::view::rows::Rows;
-use crate::agents::view::titles::Titles;
+use crate::agents::view::state::pulse::{self, Pulse, STEP};
 use egui::Painter;
 
 /// Paints `pane` showing `agents` in an 800×600 window at `time`, with the window `focused` or

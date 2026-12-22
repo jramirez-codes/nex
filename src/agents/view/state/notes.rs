@@ -12,21 +12,21 @@ use crate::ui::notice::NoticeKey;
 
 /// How far a drag on a notice goes before its direction decides whether it's a swipe
 /// (sideways) or the list's scroll (up or down), as [`crate::ui::touch_pan::TouchPan`] does.
-pub(super) const SWIPE_SLOP: f32 = 8.0;
+pub(in crate::agents::view) const SWIPE_SLOP: f32 = 8.0;
 
 /// A drag that started on a notice.
-pub(super) struct Swipe {
+pub(in crate::agents::view) struct Swipe {
     /// The notice's key.
-    pub(super) key: NoticeKey,
+    pub(in crate::agents::view) key: NoticeKey,
     /// How far sideways the pointer has gone since the press (points).
-    pub(super) dx: f32,
+    pub(in crate::agents::view) dx: f32,
     /// Once past [`SWIPE_SLOP`]: sideways (a swipe) or not (left to the list).
-    pub(super) sideways: Option<bool>,
+    pub(in crate::agents::view) sideways: Option<bool>,
 }
 
 impl Swipe {
     /// The swipe moving the notice `key` sideways, if this is one.
-    pub(super) fn of(&self, key: &NoticeKey) -> Option<f32> {
+    pub(in crate::agents::view) fn of(&self, key: &NoticeKey) -> Option<f32> {
         (self.key == *key && self.sideways == Some(true)).then_some(self.dx)
     }
 }
@@ -34,7 +34,7 @@ impl Swipe {
 impl AgentsPane {
     /// The notices over the list: their clicks (registered after the rows', so they win),
     /// swipes and closes, then drawn over what the list drew, so their glass takes it in.
-    pub(super) fn float_notes(&mut self, f: &Frame, painter: &Painter, notes: &NotesLaid) {
+    pub(in crate::agents::view) fn float_notes(&mut self, f: &Frame, painter: &Painter, notes: &NotesLaid) {
         let ui = f.ui;
         let ctx = ui.ctx();
         let time = |t: f32| if f.animate { t } else { 0.0 };

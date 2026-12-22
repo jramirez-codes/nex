@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::agents::view::text::{capitalized, counts, folder, in_review, session_name, task, worktree};
+use crate::agents::view::paint::text::{capitalized, counts, folder, in_review, session_name, task, worktree};
 
 fn at(path: &str) -> Agent {
     Agent { cwd: Some(PathBuf::from(path)), ..agent(1, None) }

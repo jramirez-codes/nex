@@ -13,40 +13,40 @@ use crate::agents::model::AgentKey;
 
 /// What's held: a row, by its agent's key (a team's top row, or one of its members).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Held {
+pub(in crate::agents::view) enum Held {
     Row(AgentKey),
 }
 
 /// A press and hold under way (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Reveal {
-    pub(super) held: Held,
+pub(in crate::agents::view) struct Reveal {
+    pub(in crate::agents::view) held: Held,
     /// When it started.
-    pub(super) since: f64,
+    pub(in crate::agents::view) since: f64,
     /// Held by a finger (it lasts until it lifts), or a right click's (until the next press,
     /// or the pointer leaving it).
-    pub(super) touch: bool,
+    pub(in crate::agents::view) touch: bool,
     /// How far along its lines were drawn last frame (the most of them), in points: 0 while
     /// they all fit.
-    pub(super) shifted: f32,
+    pub(in crate::agents::view) shifted: f32,
     /// Whether what it holds was drawn this frame (and, a right click's, under the pointer):
     /// once it isn't, it's over.
-    pub(super) drawn: bool,
+    pub(in crate::agents::view) drawn: bool,
 }
 
 impl Reveal {
-    pub(super) fn new(held: Held, since: f64, touch: bool) -> Reveal {
+    pub(in crate::agents::view) fn new(held: Held, since: f64, touch: bool) -> Reveal {
         Reveal { held, since, touch, shifted: 0.0, drawn: false }
     }
 
     /// Whether it's over as a frame begins: a finger's once no button is `down` any more, a
     /// right click's at the next press (`pressed`). (Either is also over once what it holds
     /// isn't drawn, and a right click's once the pointer is off it: see `drawn`.)
-    pub(super) fn ended(&self, down: bool, pressed: bool) -> bool {
+    pub(in crate::agents::view) fn ended(&self, down: bool, pressed: bool) -> bool {
         if self.touch { !down } else { pressed }
     }
 }
 
 /// How far along to draw a line `overflow` points too long for its room, `held` seconds into
 /// a hold: the marquee timing pane headers' titles share (see [`marquee`](crate::ui::glide::marquee)).
-pub(super) use crate::ui::glide::marquee as offset;
+pub(in crate::agents::view) use crate::ui::glide::marquee as offset;

@@ -12,7 +12,7 @@ use crate::agents::view::rows::{Row, Rows};
 /// showing that member is the one showing the agent that started it (one look never marks
 /// two rows). Only a change opens a team, so one you close stays closed while you keep
 /// looking.
-pub(super) fn teams_to_open(viewing: &Viewing, was: &Viewing, rows: &Rows) -> Vec<AgentKey> {
+pub(in crate::agents::view) fn teams_to_open(viewing: &Viewing, was: &Viewing, rows: &Rows) -> Vec<AgentKey> {
     if viewing == was {
         return Vec::new();
     }
@@ -26,7 +26,7 @@ pub(super) fn teams_to_open(viewing: &Viewing, was: &Viewing, rows: &Rows) -> Ve
 /// How a member `a`, started by `parent` (when that's in its team), is on screen: as it is,
 /// unless the pane showing it is the one showing the agent that started it, which is marked
 /// instead, so one look never marks two rows.
-pub(super) fn seen_under(viewing: &Viewing, a: &Agent, parent: Option<&Agent>) -> Option<Seen> {
+pub(in crate::agents::view) fn seen_under(viewing: &Viewing, a: &Agent, parent: Option<&Agent>) -> Option<Seen> {
     if parent.is_some_and(|p| p.shown_pane() == a.shown_pane()) {
         return None;
     }

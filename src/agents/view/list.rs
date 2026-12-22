@@ -8,12 +8,12 @@ use egui::{Painter, Pos2, Rect, Sense, Vec2};
 
 use crate::agents::model::AgentKey;
 use crate::agents::motion;
-use crate::agents::view::connectors;
 use crate::agents::view::layout::{Metrics, Placed};
-use crate::agents::view::motion_state::Motion;
+use crate::agents::view::paint::connectors;
 use crate::agents::view::paint::{self, CardLook, RowLook, connector_marks, section_header};
-use crate::agents::view::reveal::Held;
 use crate::agents::view::rows::{NoteItem, NoteRow, RowKind};
+use crate::agents::view::state::motion_state::Motion;
+use crate::agents::view::state::reveal::Held;
 use crate::agents::view::{Frame, LaidOut};
 use crate::agents::{AgentsPane, Request};
 use crate::ui::dropdown::{DropdownItem, dropdown, dropdown_id};

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::view::rows::Rows;
-use crate::agents::view::viewing::teams_to_open;
+use crate::agents::view::state::viewing::teams_to_open;
 
 fn rows(agents: Vec<Agent>) -> Rows {
     Rows::new(&Agents::new(agents), &Library::new())
