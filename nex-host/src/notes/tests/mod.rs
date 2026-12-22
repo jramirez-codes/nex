@@ -1,0 +1,40 @@
+//! The tests that need a notes folder, and what they share.
+//!
+//! ```text
+//! making.rs    making notes, keyed makes, the folder's ignore file
+//! saving.rs    saving and renaming
+//! deleting.rs  deleting, and following a renamed note
+//! listing.rs   listing, reading and finding
+//! ```
+//!
+//! Start with `making.rs`.
+
+mod deleting;
+mod listing;
+mod making;
+mod saving;
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+
+use super::index::load_index;
+#[cfg(unix)]
+use super::index::{lock, store_index};
+#[cfg(unix)]
+use super::listing::SLACK_MS;
+use super::*;
+use crate::testing::tmp;
+use crate::util::now_ms;
+
+fn agent() -> Author {
+    Author::Agent { name: "builder".into(), cli: Some("claude".into()) }
+}
+
+fn leftovers(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(notes_dir(dir)).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect()
+}
+
+fn md_count(dir: &Path) -> usize {
+    std::fs::read_dir(notes_dir(dir)).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".md")).count()
+}

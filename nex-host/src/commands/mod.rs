@@ -1,7 +1,8 @@
-//! The commands agents use to work with each other (`skill.rs` is their manual).
+//! The commands agents use to work with each other (`agent_setup/skill.rs` is
+//! their manual).
 //!
 //! These are `ls`, `spawn`, `send`, `done`, `recv`, `read`, `pipe`, `worktree`, `note`; their
-//! synopsis is `HELP` in `main.rs` (`nex-host help`).
+//! synopsis is `HELP` in `command_line.rs` (`nex-host help`).
 //!
 //! A TEXT or TASK of `-` is read from stdin. Who's sending comes from `$NEX_AGENT_ID`,
 //! which nex-host sets in every agent it starts; without it, it's someone at a shell
@@ -10,6 +11,7 @@
 //! ```text
 //! commands/
 //!   mod.rs        this file: `spawn`, and what the commands share
+//!   command_line.rs  every nex-host subcommand, parsed (`main.rs` runs them), and its help
 //!   args.rs       the options and words a command was given
 //!   mail.rs       send, done, recv, read
 //!   note.rs       note: the folder's project notes
@@ -25,6 +27,7 @@ use nex_host::proto::Request;
 use crate::client;
 
 mod args;
+pub mod command_line;
 mod mail;
 mod note;
 mod pipe;

@@ -204,18 +204,7 @@ impl Agent {
     /// Start `spec` in a new pty, and a thread reading its output for as long as it runs.
     /// `on_end` runs on that thread once it has ended (going to sleep isn't ending).
     pub fn spawn(id: String, spec: Spec, on_end: impl Fn(&Arc<Agent>) + Send + Sync + 'static) -> io::Result<Arc<Agent>> {
-        // No command: the login shell itself.
-        let base = match spec.argv.first() {
-            Some(program) => program.rsplit('/').next().unwrap_or(program).to_string(),
-            None => proto::SHELL_KIND.to_string(),
-        };
-        let kind = spec.kind.clone().unwrap_or_else(|| detect_kind(&spec.argv).unwrap_or(&base).to_string());
-        let cwd = if spec.cwd.is_dir() { spec.cwd.clone() } else { PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())) };
-        let name = spec
-            .name
-            .clone()
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| kind.clone()));
+        let (kind, cwd, name) = start_of(&spec);
         let (cols, rows) = (spec.cols.max(2), spec.rows.max(1));
 
         let (master, child) = pty::spawn_in_pty(&spec.argv, spec.env.as_deref(), &cwd, cols, rows, pty::agent_env(&id, &name))?;
@@ -270,28 +259,7 @@ impl Agent {
             }),
         });
 
-        // Typing messages in: each one a paste, then Enter a moment later (straight after it,
-        // TUIs such as Codex take the Enter as part of the paste), then a pause so the next
-        // one is a turn of its own.
-        let weak = Arc::downgrade(&agent);
-        let typing = agent.typing.clone();
-        std::thread::Builder::new().name(format!("typer-{}", agent.id)).spawn(move || {
-            for text in typed {
-                let Some(agent) = weak.upgrade() else { break };
-                if agent.exited() {
-                    break;
-                }
-                let bracketed = agent.inner.locked().screen.term.mode().contains(term::TermMode::BRACKETED_PASTE);
-                let _ = (&*agent.pty()).write_all(&proto::paste(&text, bracketed));
-                drop(agent);
-                std::thread::sleep(Duration::from_millis(200));
-                let Some(agent) = weak.upgrade() else { break };
-                let _ = (&*agent.pty()).write_all(b"\r");
-                drop(agent);
-                std::thread::sleep(Duration::from_millis(300));
-                typing.fetch_sub(1, Ordering::Relaxed);
-            }
-        })?;
+        agent.start_typer(typed)?;
 
         agent.read_output(0)?;
         Ok(agent)
@@ -456,6 +424,23 @@ impl Agent {
             }
         });
     }
+}
+
+/// The kind, folder and name an agent started from `spec` gets.
+fn start_of(spec: &Spec) -> (String, PathBuf, String) {
+    // No command: the login shell itself.
+    let base = match spec.argv.first() {
+        Some(program) => program.rsplit('/').next().unwrap_or(program).to_string(),
+        None => proto::SHELL_KIND.to_string(),
+    };
+    let kind = spec.kind.clone().unwrap_or_else(|| detect_kind(&spec.argv).unwrap_or(&base).to_string());
+    let cwd = if spec.cwd.is_dir() { spec.cwd.clone() } else { PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())) };
+    let name = spec
+        .name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| kind.clone()));
+    (kind, cwd, name)
 }
 
 /// The agent CLI's kind (`claude`, `codex`), when `argv` runs one (directly or under node /
