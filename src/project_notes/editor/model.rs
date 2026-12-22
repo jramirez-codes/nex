@@ -21,7 +21,7 @@ impl Pos {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Blank,
-    /// `#`×n then a space; 7 or more `#` count as 6.
+    /// `#`×n then a space, or nothing yet; 7 or more `#` count as 6.
     Heading(u8),
     Paragraph,
     /// A horizontal rule: `---`, `***` or `___` (three or more of one char, spaces allowed).
@@ -156,7 +156,7 @@ fn kind_of(l: &str) -> LineKind {
         return LineKind::Rule;
     }
     let hashes = l.chars().take_while(|c| *c == '#').count();
-    if hashes > 0 && l.chars().nth(hashes) == Some(' ') {
+    if hashes > 0 && matches!(l.chars().nth(hashes), None | Some(' ')) {
         return LineKind::Heading(hashes.min(6) as u8);
     }
     if let Some(it) = item(l) {
@@ -176,7 +176,10 @@ fn kind_of(l: &str) -> LineKind {
 /// what rendering hides.
 pub fn marker_len(line: &str, kind: LineKind) -> usize {
     match kind {
-        LineKind::Heading(_) => line.chars().take_while(|c| *c == '#').count() + 1,
+        LineKind::Heading(_) => {
+            let hashes = line.chars().take_while(|c| *c == '#').count();
+            (hashes + 1).min(line.chars().count())
+        }
         LineKind::Bullet { .. } | LineKind::Ordered { .. } | LineKind::Task { .. } => item(line).map_or(0, |it| it.marker),
         LineKind::Quote => {
             if line.starts_with("> ") {
@@ -188,6 +191,33 @@ pub fn marker_len(line: &str, kind: LineKind) -> usize {
         LineKind::Rule => line.chars().count(),
         _ => 0,
     }
+}
+
+/// How deep each list line is nested (0 for a list's own level, and for lines of no list),
+/// going by the items above it that are indented less, so 2, 3 and 4 spaces all nest one level.
+pub fn list_levels(lines: &[String], kinds: &[LineKind]) -> Vec<usize> {
+    let mut open: Vec<usize> = Vec::new();
+    lines
+        .iter()
+        .zip(kinds)
+        .map(|(line, kind)| match *kind {
+            LineKind::Bullet { indent } | LineKind::Ordered { indent, .. } | LineKind::Task { indent, .. } => {
+                while open.last().is_some_and(|i| *i >= indent) {
+                    open.pop();
+                }
+                open.push(indent);
+                open.len() - 1
+            }
+            LineKind::Blank | LineKind::Code => 0,
+            // Text at the edge ends the list; indented text belongs to an item.
+            _ => {
+                if !line.starts_with([' ', '\t']) {
+                    open.clear();
+                }
+                0
+            }
+        })
+        .collect()
 }
 
 /// The lines of the block holding `line`: a whole fenced code block (its fences and code) is
@@ -430,7 +460,7 @@ mod tests {
         assert_eq!(k("---\n***\n___\n- - -\n--\n---x\n-*-"), [Rule, Rule, Rule, Rule, Paragraph, Paragraph, Paragraph]);
         assert_eq!(k("```\n---\n```"), [Fence, Code, Fence]);
         assert_eq!(k("#nospace"), [Paragraph]);
-        assert_eq!(k("#"), [Paragraph]);
+        assert_eq!(k("#\n##\n#x"), [Heading(1), Heading(2), Paragraph], "a heading before its space is typed");
         assert_eq!(k("- a\n* b\n+ c\n  - d"), [Bullet { indent: 0 }, Bullet { indent: 0 }, Bullet { indent: 0 }, Bullet { indent: 2 }]);
         assert_eq!(k("1. a\n12) b\n  3. c"), [Ordered { indent: 0, n: 1 }, Ordered { indent: 0, n: 12 }, Ordered { indent: 2, n: 3 }]);
         assert_eq!(
@@ -456,6 +486,7 @@ mod tests {
         let len = |t: &str| marker_len(t, kind_of(t));
         assert_eq!(len("## Title"), 3);
         assert_eq!(len("#### Title"), 5);
+        assert_eq!(len("##"), 2);
         assert_eq!(len("- a"), 2);
         assert_eq!(len("  * a"), 4);
         assert_eq!(len("1. a"), 3);
@@ -467,6 +498,19 @@ mod tests {
         assert_eq!(len(">q"), 1);
         assert_eq!(len("plain"), 0);
         assert_eq!(marker_len("```", LineKind::Fence), 0);
+    }
+
+    #[test]
+    fn nesting_goes_by_the_items_above() {
+        let levels = |t: &str| {
+            let lines = ls(t);
+            list_levels(&lines, &classify(&lines))
+        };
+        assert_eq!(levels("- a\n  - b\n    - c\n- d"), [0, 1, 2, 0]);
+        assert_eq!(levels("1. a\n   - b\n- c\n    - d\n        - e"), [0, 1, 0, 1, 2]);
+        assert_eq!(levels("- a\n   - b\n  - c"), [0, 1, 1]);
+        assert_eq!(levels("- a\n\n  - b\n  text\n  - c"), [0, 0, 1, 0, 1]);
+        assert_eq!(levels("- a\ntext\n  - b"), [0, 0, 0]);
     }
 
     #[test]

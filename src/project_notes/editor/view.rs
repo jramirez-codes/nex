@@ -10,9 +10,11 @@ use egui::epaint::{StrokeKind, TextShape};
 use egui::text::{CCursor, LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2};
 
+use crate::project_notes::editor::fold::Folds;
 use crate::project_notes::editor::highlight::{Highlights, LineColors};
 use crate::project_notes::editor::inline::{self, Span};
 use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::project_notes::editor::reveal::Reveal;
 use crate::ui::icons;
 use crate::ui::paint::bold;
 use crate::ui::theme::Theme;
@@ -104,10 +106,12 @@ const NUMBER_GAP: f32 = 6.0;
 const CHECK_STROKE: f32 = 1.6;
 
 /// What [`layout`] depends on besides the text: when it is equal, the last layout stands.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LayoutKey {
     pub edits: u64,
-    pub raw: (usize, usize),
+    pub reveal: Reveal,
+    /// What is folded ([`Folds::rev`]).
+    pub folds: u64,
     pub width: u32,
     pub ppp: u32,
     /// The theme's colours a layout bakes in: the text's, and the palette the code's
@@ -162,11 +166,22 @@ pub struct Layout {
     pub width: f32,
 }
 
+/// Which lines' fold arrows are drawn besides the folded ones', which always are.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Arrows {
+    /// The line under the pointer.
+    pub hover: Option<usize>,
+    /// Every line's, faintly: a touch screen has no hover.
+    pub touch: bool,
+}
+
 /// What a point is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     /// A task's checkbox (the line).
     Box(usize),
+    /// The fold arrow of a line, or the dots after it when it is folded.
+    Fold(usize),
     Text(Pos),
 }
 
@@ -361,12 +376,15 @@ pub fn layout(
     p: &Painter,
     lines: &[String],
     kinds: &[LineKind],
-    raw: Range<usize>,
+    reveal: &Reveal,
+    folds: &Folds,
     t: &Theme,
     pane_w: f32,
     zoom: f32,
     hl: &mut Highlights,
 ) -> Layout {
+    let raw = reveal.lines.clone();
+    let _ = folds;
     let side = if pane_w < NARROW { SIDE_NARROW } else { SIDE };
     let width = (pane_w - 2.0 * side).clamp(40.0, MAX_COL * zoom);
     let left = ((pane_w - width) / 2.0).max(0.0);
@@ -696,7 +714,8 @@ impl Layout {
 }
 
 /// Paint the layout: `origin` is where the column's top-left is on screen; `clip` the pane.
-pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Option<(Pos, Pos)>, caret: Option<Pos>) {
+pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Option<(Pos, Pos)>, caret: Option<Pos>, arrows: Arrows) {
+    let _ = arrows;
     let clip = p.clip_rect();
     let shown = |top: f32, h: f32| origin.y + top + h >= clip.top() - 2.0 && origin.y + top <= clip.bottom() + 2.0;
     let at = |r: Rect| r.translate(origin.to_vec2());

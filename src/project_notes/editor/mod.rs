@@ -1,12 +1,13 @@
 //! The live-preview markdown editor, in the style of Obsidian: one centred column where
-//! markdown renders as you type, and only the block holding the caret shows its raw syntax
-//! (a heading's `#`, a list's marker, `**`, a code fence); every other line is drawn as
-//! rendered, with its markers hidden. Without the keyboard (the pane isn't focused) every
-//! line renders. It paints itself with egui's painter: no `TextEdit`.
+//! markdown renders as you type, and raw syntax shows only where the caret touches it (a
+//! heading's `#` on its line, a list's marker with the caret in it, the `**` of the bold text
+//! it is in, a code block's fences), without moving the text of the line. Without the keyboard
+//! (the pane isn't focused) everything renders. Headings and list items fold. It paints itself with egui's painter: no `TextEdit`.
 //!
 //! `model` (the document as lines, what kind each is, Enter's list continuation, ticking a
 //! task, the text edits: nothing here draws), `inline` (`code`, bold, italic and links as
-//! styled spans, and the map from shown chars back to source columns), `view` (laying each
+//! styled spans, and the map from shown chars back to source columns), `reveal` (what raw
+//! syntax shows), `fold` (what folds, and what is folded), `view` (laying each
 //! line out as a galley, painting them, and answering where a char is and what a click
 //! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
 //! Copy button: hover, click, the "Copied" moment), `touch` (selecting by finger or mouse, and
@@ -20,9 +21,11 @@
 //! the finger scroll do nothing.
 
 mod copy_button;
+mod fold;
 mod highlight;
 mod inline;
 mod model;
+mod reveal;
 mod touch;
 mod view;
 
@@ -35,9 +38,11 @@ pub use touch::take_gesture_claim;
 
 use egui::{CursorIcon, Id, Key, Modifiers, Painter, PointerButton, Rect, Sense, Ui, Vec2};
 
+use crate::project_notes::editor::fold::Folds;
 use crate::project_notes::editor::highlight::Highlights;
 use crate::project_notes::editor::model::{LineKind, Pos};
-use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
+use crate::project_notes::editor::reveal::Reveal;
+use crate::project_notes::editor::view::{Arrows, Hit, Layout, LayoutKey};
 use crate::ui::edit_menu::MenuStyle;
 use crate::ui::scroll::ScrollView;
 use crate::ui::theme::Theme;
@@ -85,7 +90,7 @@ enum Drag {
     None,
     /// It pressed text: moving selects.
     Text,
-    /// It pressed a checkbox: releasing ticks it.
+    /// It pressed a checkbox or a fold arrow: releasing ticks or folds.
     Box,
     /// A finger is down: a tap places the caret, a long press selects a word, and moving
     /// scrolls (the scroll view's, not ours).
@@ -122,6 +127,10 @@ pub struct Editor {
     copy: copy_button::CopyState,
     /// Selecting by touch or mouse (see `touch`).
     touch: touch::Touch,
+    /// The folded headings and list items.
+    folds: Folds,
+    /// The line under the pointer: its fold arrow shows.
+    hover_line: Option<usize>,
 }
 
 impl Editor {
@@ -144,6 +153,8 @@ impl Editor {
             highlights: Highlights::default(),
             copy: copy_button::CopyState::default(),
             touch: touch::Touch::default(),
+            folds: Folds::default(),
+            hover_line: None,
         }
     }
 
@@ -345,6 +356,10 @@ impl Editor {
         let to = if col < len {
             Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 })
         } else if line + 1 < self.lines.len() {
+            // It joins the next line, which a fold would hide.
+            if self.folds.is_folded(line) {
+                self.folds.toggle(&self.lines, &model::classify(&self.lines), self.edits, line);
+            }
             Pos::new(line + 1, 0)
         } else {
             return;
@@ -390,6 +405,24 @@ impl Editor {
         self.edited();
     }
 
+    /// The line after `line` (or before it), past what is folded.
+    fn line_beside(&self, line: usize, after: bool) -> Option<usize> {
+        let hidden = if self.folds.is_empty() { Vec::new() } else { self.folds.hidden(&self.lines, &model::classify(&self.lines)) };
+        let shown = |l: &usize| !hidden.get(*l).copied().unwrap_or(false);
+        if after { (line + 1..self.lines.len()).find(shown) } else { (0..line).rev().find(shown) }
+    }
+
+    /// Fold or unfold `line`. A caret in what folds goes to the end of `line`.
+    fn toggle_fold(&mut self, line: usize) {
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, self.edits);
+        self.folds.toggle(&self.lines, &kinds, self.edits, line);
+        let inside = |p: Pos| fold::fold_range(&self.lines, &kinds, line).is_some_and(|r| r.contains(&p.line));
+        if self.folds.is_folded(line) && (inside(self.caret) || self.anchor.is_some_and(inside)) {
+            self.move_to(Pos::new(line, model::line_len(&self.lines, line)), false);
+        }
+    }
+
     fn horizontal(&mut self, right: bool, extend: bool, word: bool) {
         if !extend && let Some((a, b)) = self.selection() {
             return self.move_to(if right { b } else { a }, false);
@@ -397,11 +430,9 @@ impl Editor {
         let Pos { line, col } = self.caret;
         let len = model::line_len(&self.lines, line);
         let to = match (right, col, len) {
-            (false, 0, _) if line > 0 => Pos::new(line - 1, model::line_len(&self.lines, line - 1)),
-            (false, 0, _) => self.caret,
+            (false, 0, _) => self.line_beside(line, false).map_or(self.caret, |l| Pos::new(l, model::line_len(&self.lines, l))),
             (false, _, _) => Pos::new(line, if word { model::word_left(&self.lines[line], col) } else { col - 1 }),
-            (true, c, l) if c >= l && line + 1 < self.lines.len() => Pos::new(line + 1, 0),
-            (true, c, l) if c >= l => self.caret,
+            (true, c, l) if c >= l => self.line_beside(line, true).map_or(self.caret, |l| Pos::new(l, 0)),
             (true, _, _) => Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 }),
         };
         self.move_to(to, extend);
@@ -551,11 +582,16 @@ impl Editor {
     /// Lay out for this frame, unless last frame's layout still fits.
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
-        let selection = self.selection().map(|(a, b)| (a.line, b.line));
-        let raw = model::raw_lines(&kinds, self.caret.line, selection, focused);
+        self.folds.sync(&self.lines, &kinds, self.edits);
+        if self.selection().is_none() {
+            // The caret is never out of sight. (Selecting everything leaves the folds alone.)
+            self.folds.show(&self.lines, &kinds, self.caret.line);
+        }
+        let reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
         let key = LayoutKey {
             edits: self.edits,
-            raw: (raw.start, raw.end),
+            reveal,
+            folds: self.folds.rev(),
             width: width.to_bits(),
             ppp: p.ctx().pixels_per_point().to_bits(),
             colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
@@ -566,7 +602,7 @@ impl Editor {
         if !arrived && self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let layout = view::layout(p, &self.lines, &kinds, raw, t, width, zoom, &mut self.highlights);
+        let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights);
         self.view = Some((key, layout));
     }
 
@@ -603,8 +639,12 @@ impl Editor {
         let pointer = resp.interact_pointer_pos().or(pointer);
         let at = pointer.map(|p| to_col(p, self.scroll.pos));
         let hit = at.and_then(|a| self.layout().and_then(|l| l.hit(a)));
+        self.hover_line = hit.filter(|_| resp.hovered()).map(|h| match h {
+            Hit::Box(line) | Hit::Fold(line) => line,
+            Hit::Text(pos) => pos.line,
+        });
         if resp.hovered() {
-            let icon = if matches!(hit, Some(Hit::Box(_))) { CursorIcon::PointingHand } else { CursorIcon::Text };
+            let icon = if matches!(hit, Some(Hit::Box(_) | Hit::Fold(_))) { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
         let mut changed = false;
@@ -613,7 +653,7 @@ impl Editor {
             self.click_from(ui.input(|i| i.time), pointer, hit);
             match hit {
                 _ if touching => self.drag = Drag::Finger,
-                Some(Hit::Box(_)) => self.drag = Drag::Box,
+                Some(Hit::Box(_) | Hit::Fold(_)) => self.drag = Drag::Box,
                 Some(Hit::Text(pos)) => {
                     self.drag = Drag::Text;
                     self.move_to(pos, shift);
@@ -663,6 +703,12 @@ impl Editor {
                 changed = true;
             }
         }
+        if resp.clicked()
+            && matches!(self.drag, Drag::Box | Drag::Finger)
+            && let Some(Hit::Fold(line)) = hit
+        {
+            self.toggle_fold(line);
+        }
         self.claim_gesture(ui.ctx());
         if !down {
             self.lifted();
@@ -702,7 +748,7 @@ impl Editor {
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let selection = if args.focused { self.selection() } else { None };
         let caret = args.focused.then_some(self.caret);
-        view::paint(&p, lay, origin, t, selection, caret);
+        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch });
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
         self.note_selection_rect(rect, origin, args.focused);
