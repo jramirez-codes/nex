@@ -163,7 +163,7 @@ pub struct LineView {
     /// The line's source marker, only while it is shown: it ends where the text starts.
     pub lead: Option<Arc<Galley>>,
     /// The marker gives its place to the fold arrow while that shows: the margin has no room for
-    /// both, and the caret isn't in the marker.
+    /// both, the caret isn't in the marker, and there is text after it.
     pub lead_yields: bool,
     /// How deep in its list the line is: 0 for the outermost, and for other lines.
     pub level: usize,
@@ -219,8 +219,10 @@ pub struct Arrows {
 pub enum Hit {
     /// A task's checkbox (the line).
     Box(usize),
-    /// The fold arrow of a line, or the dots after it when it is folded.
+    /// The fold arrow of a line.
     Fold(usize),
+    /// The dots after a folded line.
+    Dots(usize),
     Text(Pos),
 }
 
@@ -562,7 +564,8 @@ pub fn layout(
             v.fold = Some(folds.is_folded(i));
             let caret_in_marker = reveal.first_marker && i == reveal.lines.start;
             let room = v.lead_left().is_none_or(|x| left + x >= (ARROW_GAP + ARROW) * zoom);
-            v.lead_yields = heading && !room && !caret_in_marker;
+            // A line that is only its marker has nothing else to show.
+            v.lead_yields = heading && !room && !caret_in_marker && v.marker < v.len;
         }
         if v.fold == Some(true) {
             // In the text's row height, so they sit on its baseline.
@@ -744,11 +747,15 @@ impl Layout {
         }
         for (i, v) in self.lines.iter().enumerate().filter(|(_, v)| v.fold.is_some()) {
             let arrow = self.fold_arrow(i).is_some_and(|r| {
-                let (left, right) = (r.left() - ARROW_SLOP.0 * v.zoom, r.right() + ARROW_SLOP.1 * v.zoom);
+                // Not over the text, which is near when the arrow has shrunk to fit.
+                let (left, right) = (r.left() - ARROW_SLOP.0 * v.zoom, (r.right() + ARROW_SLOP.1 * v.zoom).min(v.x));
                 Rect::from_min_max(Pos2::new(left, v.top), Pos2::new(right, v.top + v.pitch)).contains(at)
             });
-            if arrow || self.fold_dots(i).is_some_and(|r| r.expand(DOTS_SLOP * v.zoom).contains(at)) {
+            if arrow {
                 return Some(Hit::Fold(i));
+            }
+            if self.fold_dots(i).is_some_and(|r| r.expand(DOTS_SLOP * v.zoom).contains(at)) {
+                return Some(Hit::Dots(i));
             }
         }
         let line = self.line_near(pos.y)?;

@@ -2,7 +2,7 @@
 //! or higher, a list item what is indented under it. [`Folds`] keeps which lines are folded
 //! while the text changes around them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::project_notes::editor::model::{self, LineKind};
@@ -73,9 +73,15 @@ fn indent_of(line: &str) -> usize {
 pub struct Folds {
     /// The folded headings and items.
     at: BTreeSet<usize>,
-    /// The text `at` counts its lines in, kept while anything is folded, and its edit count.
+    /// The text `at` counts its lines in, with its lines' kinds and ids, kept while anything is
+    /// folded, and its edit count.
     lines: Vec<String>,
+    kinds: Vec<LineKind>,
+    ids: Vec<u64>,
     edits: u64,
+    /// The lines (by id) in sight only because the fold over them can't fold for now: its own
+    /// line is code until a fence above it is closed.
+    lent: HashSet<u64>,
     /// Counts the changes to what is folded, so a layout knows if it still fits.
     rev: u64,
 }
@@ -94,8 +100,8 @@ impl Folds {
     }
 
     /// Fold `line`, or unfold it; nothing when it has nothing to fold. `edits` is the text's
-    /// edit count (see [`sync`](Self::sync)).
-    pub fn toggle(&mut self, lines: &[String], kinds: &[LineKind], edits: u64, line: usize) {
+    /// edit count and `ids` its lines' (see [`sync`](Self::sync)).
+    pub fn toggle(&mut self, lines: &[String], kinds: &[LineKind], ids: &[u64], edits: u64, line: usize) {
         if !self.at.remove(&line) {
             if !foldable(lines, kinds, line) {
                 return;
@@ -103,41 +109,49 @@ impl Folds {
             self.at.insert(line);
         }
         self.changed();
-        self.keep(lines, edits);
+        self.keep(lines, kinds, ids, edits);
     }
 
-    /// Follow the text to `edits`: a fold stays with its line as lines come and go above it, and
-    /// goes when its line was deleted or has nothing to fold any more. A line that only became code
-    /// (a fence was typed above it, and not closed yet) keeps its fold for when it no longer is.
-    pub fn sync(&mut self, lines: &[String], kinds: &[LineKind], edits: u64) {
+    /// Follow the text to `edits`: a fold stays with its line (the one with its id) and goes when
+    /// that was deleted or has nothing to fold any more. A line that only became code (a fence was
+    /// typed above it, and not closed yet) keeps its fold for when it no longer is. A fold that
+    /// would now hide a line that was in sight opens instead.
+    pub fn sync(&mut self, lines: &[String], kinds: &[LineKind], ids: &[u64], edits: u64) {
+        debug_assert_eq!(lines.len(), ids.len());
         if self.at.is_empty() || edits == self.edits {
             return;
         }
-        let (old_len, new_len) = (self.lines.len(), lines.len());
-        // The lines the two texts share at the start and, apart from those, at the end.
-        let p = self.lines.iter().zip(lines).take_while(|(a, b)| a == b).count();
-        let s = self.lines[p..].iter().rev().zip(lines[p..].iter().rev()).take_while(|(a, b)| a == b).count();
-        let at: BTreeSet<usize> = self
-            .at
-            .iter()
-            .filter_map(|&f| {
-                let (now, same) = if f < p {
-                    (f, true)
-                } else if f >= old_len - s {
-                    (f + new_len - old_len, true)
-                } else if old_len == new_len || (f == p && f < new_len - s) {
-                    (f, false)
-                } else {
-                    return None;
-                };
-                (foldable(lines, kinds, now) || same && kinds[now] == LineKind::Code).then_some(now)
-            })
-            .collect();
-        if at != self.at {
-            self.at = at;
+        let was: HashMap<u64, usize> = self.ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let same = |now: usize, old: usize| lines[now] == self.lines[old];
+        let mut now = Folds { rev: self.rev, ..Folds::default() };
+        let mut waiting = false;
+        for (i, id) in ids.iter().enumerate() {
+            let Some(&old) = was.get(id).filter(|old| self.at.contains(old)) else { continue };
+            let folds = foldable(lines, kinds, i);
+            if folds || same(i, old) && kinds[i] == LineKind::Code {
+                now.at.insert(i);
+                waiting |= !folds;
+            }
+        }
+        let was_hidden = self.hidden(&self.lines, &self.kinds);
+        // Which lines a fold hid, or would have.
+        let covered = |i: usize| was.get(&ids[i]).map(|&old| was_hidden[old] || self.lent.contains(&ids[i]) && same(i, old));
+        let in_sight: Vec<usize> = (0..lines.len()).filter(|&i| covered(i) == Some(false)).collect();
+        while !now.at.is_empty() {
+            let hidden = now.hidden(lines, kinds);
+            let Some(&line) = in_sight.iter().find(|i| hidden[**i]) else { break };
+            now.show(lines, kinds, line);
+        }
+        if waiting {
+            let hidden = now.hidden(lines, kinds);
+            now.lent = (0..lines.len()).filter(|&i| !hidden[i] && covered(i) == Some(true)).map(|i| ids[i]).collect();
+        }
+        self.lent = now.lent;
+        if now.at != self.at {
+            self.at = now.at;
             self.changed();
         }
-        self.keep(lines, edits);
+        self.keep(lines, kinds, ids, edits);
     }
 
     /// Unfold whatever hides `line`.
@@ -150,7 +164,7 @@ impl Folds {
         if self.at.len() != before {
             self.changed();
             if self.at.is_empty() {
-                self.lines.clear();
+                self.forget();
             }
         }
     }
@@ -167,19 +181,91 @@ impl Folds {
         hidden
     }
 
+    fn forget(&mut self) {
+        self.lines.clear();
+        self.kinds.clear();
+        self.ids.clear();
+        self.lent.clear();
+    }
+
     fn changed(&mut self) {
         self.rev = self.rev.wrapping_add(1);
     }
 
     /// Remember the text the folds count their lines in; nothing while there are none.
-    fn keep(&mut self, lines: &[String], edits: u64) {
+    fn keep(&mut self, lines: &[String], kinds: &[LineKind], ids: &[u64], edits: u64) {
         if self.at.is_empty() {
-            self.lines.clear();
+            self.forget();
         } else {
             self.lines = lines.to_vec();
+            self.kinds = kinds.to_vec();
+            self.ids = ids.to_vec();
             self.edits = edits;
         }
     }
+}
+
+/// The ids of the lines of `new`, a text that replaced `old` as a whole (it changed on disk):
+/// a line both have keeps its id, and so does one changed in place. `next` gives new ones.
+pub fn carry_ids(old: &[String], ids: &[u64], new: &[String], next: &mut u64) -> Vec<u64> {
+    // The lines the two share at the start and, apart from those, at the end.
+    let p = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let s = old[p..].iter().rev().zip(new[p..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (olds, news) = (p..old.len() - s, p..new.len() - s);
+    let mut from: Vec<Option<usize>> = vec![None; new.len()];
+    let mut taken = vec![false; old.len()];
+    // Between those, the lines there is one of, wherever they went...
+    let count = |lines: &[String]| {
+        lines.iter().fold(HashMap::new(), |mut n: HashMap<String, usize>, l| {
+            *n.entry(l.clone()).or_default() += 1;
+            n
+        })
+    };
+    let (in_old, in_new) = (count(&old[olds.clone()]), count(&new[news.clone()]));
+    let at: HashMap<&str, usize> = olds.clone().map(|i| (old[i].as_str(), i)).collect();
+    for i in news.clone().filter(|i| in_new[&new[*i]] == 1 && in_old.get(&new[*i]) == Some(&1)) {
+        let o = at[new[i].as_str()];
+        (from[i], taken[o]) = (Some(o), true);
+    }
+    // ...then the ones beside those, down and up...
+    let beside = |from: &mut Vec<Option<usize>>, taken: &mut Vec<bool>, i: usize, o: Option<usize>| {
+        if let Some(o) = o.filter(|o| from[i].is_none() && olds.contains(o) && !taken[*o] && old[*o] == new[i]) {
+            (from[i], taken[o]) = (Some(o), true);
+        }
+    };
+    for i in news.clone() {
+        let o = if i == p { Some(p) } else { from[i - 1].map(|o| o + 1) };
+        beside(&mut from, &mut taken, i, o);
+    }
+    for i in news.clone().rev() {
+        let o = if i + 1 == news.end { olds.end.checked_sub(1) } else { from[i + 1].and_then(|o| o.checked_sub(1)) };
+        beside(&mut from, &mut taken, i, o);
+    }
+    // ...then any other with the same text.
+    let mut left: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for i in olds.clone().filter(|i| !taken[*i] && !old[*i].trim().is_empty()) {
+        left.entry(&old[i]).or_default().push_back(i);
+    }
+    for i in news.clone().filter(|i| from[*i].is_none()).collect::<Vec<_>>() {
+        if let Some(o) = left.get_mut(new[i].as_str()).and_then(VecDeque::pop_front) {
+            (from[i], taken[o]) = (Some(o), true);
+        }
+    }
+    if olds.len() == news.len() {
+        for i in news.clone().filter(|i| from[*i].is_none() && !taken[*i]).collect::<Vec<_>>() {
+            from[i] = Some(i);
+        }
+    }
+    let middle = from[news].iter().map(|f| {
+        f.map_or_else(
+            || {
+                *next += 1;
+                *next
+            },
+            |i| ids[i],
+        )
+    });
+    ids[..p].iter().copied().chain(middle).chain(ids[old.len() - s..].iter().copied()).collect()
 }
 
 #[cfg(test)]
@@ -193,6 +279,10 @@ mod tests {
         (lines, kinds)
     }
 
+    fn numbered(lines: &[String]) -> Vec<u64> {
+        (1..=lines.len() as u64).collect()
+    }
+
     fn range(text: &str, line: usize) -> Option<Range<usize>> {
         let (lines, kinds) = doc(text);
         fold_range(&lines, &kinds, line)
@@ -202,10 +292,12 @@ mod tests {
     fn synced(before: &str, at: usize, after: &str) -> Vec<usize> {
         let mut folds = Folds::default();
         let (lines, kinds) = doc(before);
-        folds.toggle(&lines, &kinds, 1, at);
+        let ids = numbered(&lines);
+        folds.toggle(&lines, &kinds, &ids, 1, at);
         assert!(folds.is_folded(at));
-        let (lines, kinds) = doc(after);
-        folds.sync(&lines, &kinds, 2);
+        let (new, kinds) = doc(after);
+        let ids = carry_ids(&lines, &ids, &new, &mut 100);
+        folds.sync(&new, &kinds, &ids, 2);
         folds.at.iter().copied().collect()
     }
 
@@ -289,14 +381,24 @@ mod tests {
     }
 
     #[test]
+    fn a_fold_follows_a_note_changed_in_several_places_on_disk() {
+        assert_eq!(synced("x\n# a\nb\ny", 1, "new\nx\n# a\nb\nz"), [2]);
+        assert_eq!(synced("x\n# a\nb\n# c\nd", 1, "# c\nd\nx2\n# a\nb"), [3], "moved");
+        // Of two lines alike, the one beside a line there is one of.
+        assert_eq!(synced("u\n---\n## a\n---\n# b\nx", 2, "u\n# n\n## a\n---\n# b"), [2]);
+        // What ended the section went: the lines after it stay in sight.
+        assert!(synced("x\n# a\nb\n# c\nd\ny", 1, "x\n# a\nb\nd\ny2").is_empty());
+    }
+
+    #[test]
     fn a_fold_comes_back_to_its_line_after_an_undo() {
         let (before, before_kinds) = doc("# a\nb");
         let (after, after_kinds) = doc("new\n# a\nb");
         let mut folds = Folds::default();
-        folds.toggle(&before, &before_kinds, 1, 0);
-        folds.sync(&after, &after_kinds, 2);
+        folds.toggle(&before, &before_kinds, &[1, 2], 1, 0);
+        folds.sync(&after, &after_kinds, &[3, 1, 2], 2);
         assert!(folds.is_folded(1));
-        folds.sync(&before, &before_kinds, 3);
+        folds.sync(&before, &before_kinds, &[1, 2], 3);
         assert!(folds.is_folded(0));
     }
 
@@ -305,7 +407,7 @@ mod tests {
         let (lines, kinds) = doc("# a\n## b\nc\n# d\ne");
         let mut folds = Folds::default();
         for line in [0, 1, 3] {
-            folds.toggle(&lines, &kinds, 1, line);
+            folds.toggle(&lines, &kinds, &numbered(&lines), 1, line);
         }
         assert_eq!(folds.hidden(&lines, &kinds), [false, true, true, false, true]);
         folds.show(&lines, &kinds, 2);
@@ -317,14 +419,14 @@ mod tests {
     fn the_revision_changes_only_when_the_folds_do() {
         let (lines, kinds) = doc("# a\nb");
         let mut folds = Folds::default();
-        folds.toggle(&lines, &kinds, 1, 1);
+        folds.toggle(&lines, &kinds, &[1, 2], 1, 1);
         assert_eq!(folds.rev(), 0);
-        folds.toggle(&lines, &kinds, 1, 0);
+        folds.toggle(&lines, &kinds, &[1, 2], 1, 0);
         assert_eq!(folds.rev(), 1);
         let (lines, kinds) = doc("# a\nbc");
-        folds.sync(&lines, &kinds, 2);
+        folds.sync(&lines, &kinds, &[1, 2], 2);
         assert_eq!(folds.rev(), 1);
-        folds.toggle(&lines, &kinds, 2, 0);
+        folds.toggle(&lines, &kinds, &[1, 2], 2, 0);
         assert_eq!(folds.rev(), 2);
         assert!(folds.is_empty());
     }

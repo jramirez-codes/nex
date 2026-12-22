@@ -78,11 +78,7 @@ impl Editor {
     /// Select nothing. The caret stays, or, folded away (everything was selected), goes to the end
     /// of the line in sight before it.
     pub fn clear_selection(&mut self) {
-        let hidden = self.hidden_lines();
-        if hidden[self.caret.line] {
-            let line = hidden[..self.caret.line].iter().rposition(|h| !h).unwrap_or(0);
-            self.caret = Pos::new(line, model::line_len(&self.lines, line));
-        }
+        self.caret = self.in_sight(self.caret);
         self.anchor = None;
         self.touch.point = None;
     }
@@ -97,6 +93,8 @@ impl Editor {
 
     /// Select the caret's line (without its newline); nothing on an empty one.
     pub fn select_line(&mut self) {
+        // (With everything selected, the caret can be folded away.)
+        self.caret = self.in_sight(self.caret);
         self.touch.point = None;
         let line = self.caret.line.min(self.lines.len() - 1);
         let len = model::line_len(&self.lines, line);
@@ -197,7 +195,7 @@ impl Editor {
             self.touch.word = self.selection();
             return;
         }
-        self.caret = if below { self.end() } else { Pos::new(pos.line, model::line_len(&self.lines, pos.line)) };
+        self.caret = if below { self.in_sight(self.end()) } else { Pos::new(pos.line, model::line_len(&self.lines, pos.line)) };
         self.anchor = None;
         self.typing = false;
         self.pref_x = None;
@@ -210,7 +208,9 @@ impl Editor {
         if !self.moved_past(pointer, HOLD_SLOP) {
             return;
         }
-        if let (Some((first, last)), Some(at)) = (self.touch.word, at)
+        // (The word was taken from a text that can have been reloaded since.)
+        let word = self.touch.word.map(|(a, b)| (model::clamp(&self.lines, a), model::clamp(&self.lines, b)));
+        if let (Some((first, last)), Some(at)) = (word, at)
             && let Some(to) = self.layout().and_then(|l| l.at(at.x, at.y))
         {
             let word = model::word_at(&self.lines[to.line], to.col);
@@ -259,6 +259,7 @@ impl Editor {
         let finger = touching || matches!(self.drag, Drag::Finger | Drag::Held);
         let style = if finger { MenuStyle::Touch } else { MenuStyle::Mouse };
         if resp.triple_clicked()
+            && self.pressed.is_some()
             && let Some(pos) = self.click_pos(hit)
         {
             self.move_to(pos, false);

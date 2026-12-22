@@ -446,3 +446,166 @@ fn typed_lines_and_an_indented_one_stay_in_sight() {
     assert_eq!(e.text(), "- a\n  - b\n  - c");
     assert_eq!(shown(&e), [0, 1, 2]);
 }
+
+#[test]
+fn a_typed_heading_marker_shows_on_a_phone() {
+    let (mut rig, mut e) = (Rig::new(), Editor::new("\npara"));
+    (rig.width, rig.touch) = (360.0, true);
+    rig.frame(&mut e, vec![]);
+    for typed in ["#", "##", "###", "### "] {
+        e.insert_text(&typed[typed.len() - 1..]);
+        rig.frame(&mut e, vec![]);
+        let texts = rig.frame(&mut e, vec![]);
+        assert!(texts.iter().any(|t| t == typed), "{typed:?} in {texts:?}");
+    }
+    e.set_caret(1, 0);
+    rig.frame(&mut e, vec![]);
+    let texts = rig.frame(&mut e, vec![]);
+    assert!(texts.iter().any(|t| t == "### "), "with the caret elsewhere too: {texts:?}");
+}
+
+#[test]
+fn a_click_is_dropped_when_the_note_is_reloaded_under_it() {
+    let press = |at, pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+    let (mut rig, mut e) = open("top\n- [ ] one\n- [ ] two", 0, 0);
+    let at = on_screen(&e, lay(&e).lines[2].checkbox().expect("a box").center());
+    rig.frame(&mut e, vec![Event::PointerMoved(at), press(at, true)]);
+    e.set_text("new\ntop\n- [ ] one\n- [ ] two");
+    rig.frame(&mut e, vec![press(at, false)]);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "new\ntop\n- [ ] one\n- [ ] two");
+    assert!(!e.take_changed());
+    let at = on_screen(&e, lay(&e).lines[3].checkbox().expect("a box").center());
+    rig.click(&mut e, at);
+    assert_eq!(e.text(), "new\ntop\n- [ ] one\n- [x] two", "the next click ticks");
+
+    let (mut rig, mut e) = open("x\n# A\na\n# B\nb", 0, 0);
+    let at = on_screen(&e, lay(&e).fold_arrow(3).expect("an arrow").center());
+    rig.frame(&mut e, vec![Event::PointerMoved(at), press(at, true)]);
+    e.set_text("n\nm\nx\n# A\na\n# B\nb");
+    rig.frame(&mut e, vec![press(at, false)]);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(shown(&e).len(), 7);
+}
+
+#[test]
+fn an_edit_hides_nothing_that_was_in_sight() {
+    let run = |text: &str, fold: usize, from: Option<(usize, usize)>, to: (usize, usize), key: Key, mods: Modifiers, after: &str| {
+        let (mut rig, mut e) = open(text, text.lines().count() - 1, 0);
+        click_arrow(&mut rig, &mut e, fold);
+        assert!(shown(&e).len() < text.lines().count());
+        e.set_caret(to.0, to.1);
+        e.anchor = from.map(|(l, c)| Pos::new(l, c));
+        rig.frame(&mut e, vec![]);
+        assert_eq!(lay(&e).lines[fold].fold, Some(true), "still folded");
+        e.key(key, mods);
+        rig.frame(&mut e, vec![]);
+        assert_eq!(e.text(), after);
+        assert_eq!(shown(&e).len(), after.lines().count(), "all of {after:?} is in sight");
+    };
+    run("- x\n  - p\n    - q\n  - r", 1, None, (1, 5), Key::Tab, Modifiers::SHIFT, "- x\n- p\n    - q\n  - r");
+    run("## A\na\n## B\nb", 0, None, (0, 2), Key::Backspace, NONE, "# A\na\n## B\nb");
+    run("# A\na\n# B\nb", 0, Some((0, 3)), (2, 3), Key::Delete, NONE, "# A\nb");
+    run("# Notes\na\n# Notes\nb", 0, Some((0, 0)), (2, 0), Key::Delete, NONE, "# Notes\nb");
+    // The same lines all through: only where the edit was tells which are left.
+    run("# N\na\n# N\na", 0, Some((0, 0)), (2, 0), Key::Delete, NONE, "# N\na");
+}
+
+#[test]
+fn a_click_where_the_dots_were_places_the_caret() {
+    let (mut rig, mut e) = open(NOTE, 8, 6);
+    click_arrow(&mut rig, &mut e, 0);
+    let dots = on_screen(&e, lay(&e).fold_dots(0).expect("dots").center());
+    rig.click(&mut e, dots);
+    assert_eq!(shown(&e).len(), 9);
+    for _ in 0..20 {
+        rig.frame(&mut e, vec![]);
+    }
+    rig.click(&mut e, dots);
+    assert_eq!(shown(&e).len(), 9);
+    assert_eq!(e.caret(), (0, 5));
+}
+
+#[test]
+fn a_click_on_the_start_of_a_headings_text_is_the_texts_at_any_zoom() {
+    for zoom in [1.0, 1.5, 2.0, 3.0] {
+        for width in [360.0, 800.0] {
+            let mut rig = Rig::new();
+            (rig.width, rig.zoom) = (width, zoom);
+            let mut e = Editor::new("# Title\nbody\nend");
+            e.set_caret(2, 0);
+            rig.frame(&mut e, vec![]);
+            rig.frame(&mut e, vec![]);
+            let at = on_screen(&e, Pos2::new(lay(&e).lines[0].x + 1.0, lay(&e).lines[0].top + 10.0));
+            rig.click(&mut e, at);
+            assert_eq!(shown(&e), [0, 1, 2], "{width} wide, zoom {zoom}");
+            assert_eq!(e.caret(), (0, 2));
+        }
+    }
+}
+
+#[test]
+fn the_end_of_the_note_is_the_end_of_what_is_in_sight() {
+    let command = Modifiers { ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), command: true, ..NONE };
+    let folded = || {
+        let (mut rig, mut e) = open("top\n# A\na\nb", 0, 0);
+        click_arrow(&mut rig, &mut e, 1);
+        (rig, e)
+    };
+    let (mut rig, mut e) = folded();
+    e.key(Key::End, command);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.caret(), shown(&e)), ((1, 3), vec![0, 1]));
+
+    let (mut rig, mut e) = folded();
+    rig.touch = true;
+    let below = Pos2::new(200.0, 400.0);
+    rig.touch(&mut e, TouchPhase::Start, below);
+    for _ in 0..40 {
+        rig.frame(&mut e, vec![]);
+    }
+    rig.touch(&mut e, TouchPhase::End, below);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.caret(), shown(&e)), ((1, 3), vec![0, 1]));
+
+    // Selecting to the end takes what is folded too, and leaving that selection opens nothing.
+    let (mut rig, mut e) = folded();
+    e.key(Key::End, Modifiers { shift: true, ..command });
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.copy().as_deref(), Some("top\n# A\na\nb"));
+    e.key(Key::ArrowRight, NONE);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.caret(), shown(&e)), ((1, 3), vec![0, 1]));
+}
+
+#[test]
+fn selecting_the_line_after_selecting_all_takes_the_one_in_sight() {
+    let (mut rig, mut e) = open("top\n# A\na\nb", 0, 0);
+    click_arrow(&mut rig, &mut e, 1);
+    e.select_all();
+    rig.frame(&mut e, vec![]);
+    e.select_line();
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.copy().as_deref(), shown(&e)), (Some("# A"), vec![0, 1]));
+}
+
+#[test]
+fn a_key_after_selecting_all_starts_from_the_line_in_sight() {
+    let after = [
+        (Key::ArrowUp, (0, 2)),
+        (Key::ArrowDown, (1, 3)),
+        (Key::Home, (1, 0)),
+        (Key::End, (1, 3)),
+        (Key::ArrowRight, (1, 3)),
+        (Key::ArrowLeft, (0, 0)),
+    ];
+    for (key, caret) in after {
+        let (mut rig, mut e) = open("top\n# A\na\nb", 0, 0);
+        click_arrow(&mut rig, &mut e, 1);
+        e.select_all();
+        rig.frame(&mut e, vec![]);
+        e.key(key, NONE);
+        rig.frame(&mut e, vec![]);
+        assert_eq!((e.caret(), shown(&e)), (caret, vec![0, 1]), "{key:?}");
+    }
+}

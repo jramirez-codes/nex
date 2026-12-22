@@ -190,6 +190,8 @@ pub(super) struct Rig {
     pub(super) theme: Theme,
     /// Something drawn over the editor (a menu, a dialog) that takes the pointer there.
     pub(super) cover: Option<Rect>,
+    /// The text the last frame painted, and where.
+    pub(super) painted: Vec<(Pos2, std::sync::Arc<egui::Galley>)>,
     /// The rects the last frame painted.
     pub(super) rects: Vec<egui::Rect>,
     /// The last frame's recoloured text: the colour, and what it is clipped to.
@@ -212,6 +214,7 @@ impl Rig {
             touch: false,
             theme: Theme::from_config(&crate::config::Config::default()),
             cover: None,
+            painted: Vec::new(),
             rects: Vec::new(),
             tinted: Vec::new(),
             copied: Vec::new(),
@@ -247,6 +250,14 @@ impl Rig {
         self.edited |= changed;
         let mut texts = Vec::new();
         self.rects.clear();
+        self.painted = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.pos, t.galley.clone())),
+                _ => None,
+            })
+            .collect();
         self.tinted = out
             .shapes
             .iter()
@@ -268,7 +279,7 @@ impl Rig {
     }
 
     /// A finger at `pos` in `phase`, as egui-winit sends it: a touch with the pointer.
-    fn touch(&mut self, e: &mut Editor, phase: TouchPhase, pos: Pos2) {
+    pub(super) fn touch(&mut self, e: &mut Editor, phase: TouchPhase, pos: Pos2) {
         let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
         let mut ev = vec![Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: None }];
         match phase {
