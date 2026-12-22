@@ -9,7 +9,7 @@
 //!   mod.rs         this file: running the daemon
 //!   state.rs       what it holds (agents, post office, messages waiting), behind methods
 //!   testing.rs     what the tests share: an in-memory state, plain programs as agents
-//!   serve.rs       one connection: its request and the answer
+//!   serve/         one connection: its request and the answer
 //!   lifecycle.rs   agents starting (`spawn`), ending, and expiring
 //!   sleep/         idle agents put to sleep (their program ended), and woken when wanted
 //!   mail.rs        messages: sending, typing them in, reminders

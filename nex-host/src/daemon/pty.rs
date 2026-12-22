@@ -40,61 +40,10 @@ pub fn spawn_in_pty(
     rows: u16,
     own_env: HashMap<&'static str, String>,
 ) -> io::Result<(File, Child)> {
-    let (mut master, mut slave) = (-1, -1);
-    let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
-    // Raw pointers: macOS declares these `*mut`, Linux `*const`.
-    // SAFETY: openpty writes a descriptor through each of the first two pointers, to `master`
-    // and `slave`, and only reads `size`; the name and modes pointers may be null.
-    let r = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size) };
-    if r != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openpty succeeded, so `master` is an open descriptor nothing else owns.
-    let master = unsafe { OwnedFd::from_raw_fd(master) };
-    // SAFETY: the same for `slave`.
-    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
-    // SAFETY: F_SETFD takes no pointers, and both descriptors are open, owned just above.
-    unsafe {
-        libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(slave.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-    }
-    // UTF-8 line editing (backspace over multi-byte characters), as terminals do.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(mut t) = nex_host::sys::termios(master.as_raw_fd()) {
-        t.c_iflag |= libc::IUTF8;
-        nex_host::sys::set_termios(master.as_raw_fd(), &t);
-    }
+    let (master, slave) = open_pty(cols, rows)?;
 
-    let mut cmd = match env {
-        // A plain shell: the login shell, interactive (in `env` when one was sent).
-        _ if argv.is_empty() => {
-            let mut cmd = Command::new(login_shell());
-            cmd.arg("-l");
-            if let Some(env) = env {
-                cmd.env_clear().envs(env.iter().filter(|(k, _)| !skip_var(k)).map(|(k, v)| (k, v)));
-            }
-            cmd
-        }
-        // The environment of the shell it was started from: run it directly in that.
-        Some(env) => {
-            let mut cmd = Command::new(&argv[0]);
-            cmd.args(&argv[1..]).env_clear().envs(env.iter().filter(|(k, _)| !skip_var(k)).map(|(k, v)| (k, v)));
-            cmd
-        }
-        None => {
-            let script = format!("exec {}", argv.iter().map(|a| crate::util::shell_quote(a, false)).collect::<Vec<_>>().join(" "));
-            let mut cmd = Command::new(login_shell());
-            cmd.args(["-l", "-c", &script]);
-            cmd
-        }
-    };
-    // `nex-host` itself on the PATH, for the agent's `nex-host done` and friends.
-    let base_path =
-        env.and_then(|e| e.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone())).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
-    let path = match std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned())) {
-        Some(dir) if !base_path.split(':').any(|p| p == dir) => format!("{dir}:{base_path}"),
-        _ => base_path,
-    };
+    let mut cmd = command(argv, env);
+    let path = path_with_own_dir(env);
     cmd.current_dir(cwd).stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave).envs(own_env).env("PATH", path);
     for key in ["SSH_TTY", "TMUX", "TMUX_PANE", "STY"].into_iter().chain(PARENT_SESSION_VARS) {
         cmd.env_remove(key);
@@ -119,6 +68,73 @@ pub fn spawn_in_pty(
     }
     let child = cmd.spawn()?;
     Ok((File::from(master), child))
+}
+
+/// A new pty, `cols` by `rows`: its master and slave ends, both closed on exec.
+fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+    let (mut master, mut slave) = (-1, -1);
+    let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    // Raw pointers: macOS declares these `*mut`, Linux `*const`.
+    // SAFETY: openpty writes a descriptor through each of the first two pointers, to `master`
+    // and `slave`, and only reads `size`; the name and modes pointers may be null.
+    let r = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size) };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openpty succeeded, so `master` is an open descriptor nothing else owns.
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    // SAFETY: the same for `slave`.
+    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    // SAFETY: F_SETFD takes no pointers, and both descriptors are open, owned just above.
+    unsafe {
+        libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(slave.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    // UTF-8 line editing (backspace over multi-byte characters), as terminals do.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(mut t) = nex_host::sys::termios(master.as_raw_fd()) {
+        t.c_iflag |= libc::IUTF8;
+        nex_host::sys::set_termios(master.as_raw_fd(), &t);
+    }
+    Ok((master, slave))
+}
+
+/// What `spawn_in_pty` runs for `argv`, in `env` when one was sent.
+fn command(argv: &[String], env: Option<&[(String, String)]>) -> Command {
+    match env {
+        // A plain shell: the login shell, interactive (in `env` when one was sent).
+        _ if argv.is_empty() => {
+            let mut cmd = Command::new(login_shell());
+            cmd.arg("-l");
+            if let Some(env) = env {
+                cmd.env_clear().envs(env.iter().filter(|(k, _)| !skip_var(k)).map(|(k, v)| (k, v)));
+            }
+            cmd
+        }
+        // The environment of the shell it was started from: run it directly in that.
+        Some(env) => {
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..]).env_clear().envs(env.iter().filter(|(k, _)| !skip_var(k)).map(|(k, v)| (k, v)));
+            cmd
+        }
+        None => {
+            let script = format!("exec {}", argv.iter().map(|a| crate::util::shell_quote(a, false)).collect::<Vec<_>>().join(" "));
+            let mut cmd = Command::new(login_shell());
+            cmd.args(["-l", "-c", &script]);
+            cmd
+        }
+    }
+}
+
+/// `env`'s `PATH` (or the daemon's) with `nex-host` itself on it, for the agent's
+/// `nex-host done` and friends.
+fn path_with_own_dir(env: Option<&[(String, String)]>) -> String {
+    let base_path =
+        env.and_then(|e| e.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone())).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    match std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned())) {
+        Some(dir) if !base_path.split(':').any(|p| p == dir) => format!("{dir}:{base_path}"),
+        _ => base_path,
+    }
 }
 
 /// What a Claude Code session sets for the commands it runs, naming that session. An agent
