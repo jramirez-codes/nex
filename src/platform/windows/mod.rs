@@ -82,7 +82,7 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// `$XDG_STATE_HOME/nex`, else `%USERPROFILE%\.local\state\nex` (as nex has always kept it).
 pub fn state_dir() -> Option<PathBuf> {
-    super::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
+    super::files::state_dir::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
 }
 
 /// Make `path` and any missing parents. Windows' default ACLs already keep a profile's

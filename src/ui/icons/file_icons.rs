@@ -299,7 +299,7 @@ mod tests {
         ctx.set_fonts(defs);
         let _ = ctx.run(Default::default(), |_| {});
         // Every glyph in this file, and the codicons the window chrome draws.
-        let codicons = include_str!("mod.rs").lines().filter(|l| l.starts_with("const COD_")).collect::<Vec<_>>();
+        let codicons = include_str!("codicons.rs").lines().filter(|l| l.starts_with("const COD_")).collect::<Vec<_>>();
         assert!(codicons.len() >= 9, "only {} codicons found", codicons.len());
         let src = format!("{}\n{}", include_str!("file_icons.rs"), codicons.join("\n"));
         let mut checked = 0;

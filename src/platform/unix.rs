@@ -15,7 +15,7 @@ pub fn state_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return home_dir().map(|h| h.join("Library").join("Application Support").join("nex"));
     }
-    super::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
+    super::files::state_dir::xdg_state_dir(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from), home_dir())
 }
 
 /// Make `path` and any missing parents; the ones made are readable by this user only (0700).

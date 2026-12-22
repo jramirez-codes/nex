@@ -3,7 +3,7 @@
 //! scheme (`CFBundleURLTypes`), and macOS then sends the running app (starting it first if it
 //! isn't running) a "get URL" Apple Event. [`listen_for_links`] installs a handler for it,
 //! which queues the link for the app's next frame through the desktop link queue
-//! (`desktop.rs`, `opened_links`), as `--link-feed` does.
+//! (`stubs/desktop.rs`, `opened_links`), as `--link-feed` does.
 //!
 //! AppKit installs Apple Event handlers of its own while the app finishes launching, so ours
 //! goes in at `NSApplicationWillFinishLaunchingNotification`: after AppKit's, and before the
