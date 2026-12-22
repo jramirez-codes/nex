@@ -204,6 +204,8 @@ pub(super) struct RowLook {
 pub(super) struct RowHits {
     /// Its chevron's finger-sized box.
     pub(super) chevron: Option<Rect>,
+    /// Its ⋮ (more) button's finger-sized box: a note's row.
+    pub(super) more: Option<Rect>,
     /// Its worktree (branch glyph and short name), and the full path to show on hover.
     pub(super) worktree: Option<(Rect, String)>,
     /// How far along its lines were drawn while held (0 while they fit; see `reveal`).
@@ -214,7 +216,7 @@ pub(super) struct RowHits {
 
 impl Default for RowHits {
     fn default() -> Self {
-        RowHits { chevron: None, worktree: None, shifted: 0.0, age: Rect::NOTHING }
+        RowHits { chevron: None, more: None, worktree: None, shifted: 0.0, age: Rect::NOTHING }
     }
 }
 
@@ -264,8 +266,9 @@ pub(super) fn row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metric
     hits
 }
 
-/// A Notes group's row (Notes, a note, `+ New note`): its tile, its name and meta line, a
-/// note's age (the Notes row's chevron) on the right. Highlighted as a member is; no badge.
+/// A Notes group's row (Notes, a note, `+ New note`): its tile, its name and meta line, and on
+/// the right the Notes row's chevron or a note's ⋮ (more) button. Highlighted as a member is;
+/// no badge.
 fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
     let c = f.theme;
     let r = placed.rect;
@@ -301,7 +304,13 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
         hits.chevron = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
         right -= 22.0;
     }
-    // No age: the name runs to the chevron's room, or the row's right edge.
+    if row.kind == RowKind::Note {
+        let at = Pos2::new(right - 6.0, a.center().y);
+        icons::icon_more_vertical(p, Rect::from_center_size(at, Vec2::splat(9.0)), c.text_dim);
+        hits.more = Some(Rect::from_center_size(at, Vec2::splat(32.0)));
+        right -= 22.0;
+    }
+    // No age: the name runs to the chevron's or ⋮'s room, or the row's right edge.
     let name_end = right;
     let name = Piece::new(row.name.clone(), paint::bold(m.font1), c.text_bright, 0.0);
     let (off, _) = line(f, p, Pos2::new(placed.text_x, y1), &[name], (name_end - placed.text_x).max(0.0), look.held);

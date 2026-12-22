@@ -16,7 +16,9 @@ use crate::agents::view::reveal::Held;
 use crate::agents::view::rows::{NoteItem, NoteRow, RowKind};
 use crate::agents::view::{Frame, LaidOut};
 use crate::agents::{AgentsPane, Request};
+use crate::ui::dropdown::{DropdownItem, dropdown, dropdown_id};
 use crate::ui::glide::Lerp;
+use crate::ui::icons;
 
 /// What the list's painters share in a frame.
 struct List<'a> {
@@ -322,6 +324,29 @@ impl AgentsPane {
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
+            // A note's ⋮: its glass menu deletes the note. A mouse right-click on the row opens
+            // it too; a finger's long press (which egui also calls a right click) opens nothing.
+            if let Some(more) = hits.more
+                && let Some(button) = h.interact(more, ("more", key))
+            {
+                let finger = self.view.reveal.is_some_and(|r| r.touch);
+                let right_clicked =
+                    [hit.as_ref(), Some(&button)].into_iter().flatten().any(|r| r.secondary_clicked() && !r.long_touched()) && !finger;
+                if right_clicked {
+                    egui::Popup::open_id(ui.ctx(), dropdown_id(&button));
+                }
+                if button.clicked() || right_clicked {
+                    self.selected = Some(key);
+                    self.view.jumped = false;
+                    self.view.jumping = None;
+                    ui.ctx().request_repaint();
+                }
+                let delete = DropdownItem { label: "Delete", icon: icons::icon_trash, danger: true };
+                if dropdown(&button, &[delete]).is_some() {
+                    self.requests.extend(self.delete_note_request(key));
+                }
+                button.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
             if let Some((r, path)) = hits.worktree {
                 let r = r.intersect(h.clip);
                 if r.is_positive() {
@@ -345,23 +370,6 @@ impl AgentsPane {
                             ui.close();
                         }
                     });
-                }
-                // A note row, by mouse or finger (egui opens it on a secondary click and on a
-                // long touch): the row is selected, and the menu offers to delete the note.
-                if matches!(row.note, Some(NoteRow { item: NoteItem::Note { .. }, .. })) {
-                    if resp.secondary_clicked() || resp.long_touched() {
-                        self.selected = Some(key);
-                        self.view.jumped = false;
-                        self.view.jumping = None;
-                    }
-                    if let Some(delete) = self.delete_note_request(key) {
-                        resp.context_menu(|ui| {
-                            if ui.button("Delete").clicked() {
-                                self.requests.push(delete.clone());
-                                ui.close();
-                            }
-                        });
-                    }
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }

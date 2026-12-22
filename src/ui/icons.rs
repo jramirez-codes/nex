@@ -31,6 +31,7 @@ const COD_SCREEN_NORMAL: char = '\u{eb4d}';
 const COD_SPLIT_HORIZONTAL: char = '\u{eb56}';
 /// Two panes stacked (a horizontal divider).
 const COD_SPLIT_VERTICAL: char = '\u{eb57}';
+const COD_TRASH: char = '\u{ea81}';
 
 /// The font the codicons come from. Made once: naming a family allocates, cloning one doesn't.
 fn icons_family() -> FontFamily {
@@ -75,7 +76,7 @@ pub fn icon_section(p: &Painter, r: Rect, c: Color32, g: SectionGlyph) {
     codicon(p, r, c, g.char());
 }
 
-/// The edit menu's glyphs (codicons).
+/// The edit menu's glyphs: codicons, but for Cut's scissors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditGlyph {
     Cut,
@@ -90,7 +91,7 @@ pub enum EditGlyph {
 impl EditGlyph {
     pub fn char(self) -> char {
         match self {
-            EditGlyph::Cut => '\u{eb3b}',        // remove (the codicons have no scissors)
+            EditGlyph::Cut => '\u{f0190}',       // content-cut, scissors (Material Design's: the codicons have none)
             EditGlyph::Copy => '\u{ebcc}',       // copy
             EditGlyph::Paste => '\u{eac0}',      // clippy (a clipboard)
             EditGlyph::SelectAll => '\u{ebb1}',  // check-all
@@ -157,6 +158,20 @@ pub fn icon_zoom(p: &Painter, r: Rect, c: Color32, zoomed: bool) {
 
 pub fn icon_plus(p: &Painter, r: Rect, c: Color32) {
     codicon(p, r, c, COD_ADD);
+}
+
+/// Three dots, one above the other (more options), as tall as the Agents pane's chevron in a 9-point `r`.
+pub fn icon_more_vertical(p: &Painter, r: Rect, c: Color32) {
+    let radius = r.height() * 0.125;
+    let step = r.height() / 2.0 - radius;
+    for k in [-1.0, 0.0, 1.0] {
+        p.circle_filled(r.center() + Vec2::new(0.0, step * k), radius, c);
+    }
+}
+
+/// A trash can (delete).
+pub fn icon_trash(p: &Painter, r: Rect, c: Color32) {
+    codicon(p, r, c, COD_TRASH);
 }
 
 /// A filled folder: a tab on the upper left and a body below it.
@@ -602,5 +617,19 @@ mod tests {
                 assert!(hi - lo <= 0.5, "in {side}px at {ppp}x, ink heights {heights:?}");
             }
         }
+    }
+
+    /// Cut's glyph is a pair of scissors the embedded font really has: about as tall as
+    /// wide, not the flat dash it was.
+    #[test]
+    fn cut_is_scissors_the_embedded_font_has() {
+        use crate::ui::file_icons::ink_ratio;
+        let ch = EditGlyph::Cut.char();
+        assert_eq!(ch, '\u{f0190}');
+        let ctx = icons_ctx(1.0);
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::new(16.0, icons_family()), ch)));
+        let ink = ink_ratio(&ctx, &icons_family(), ch);
+        let aspect = ink.height() / ink.width();
+        assert!((0.8..=1.25).contains(&aspect), "ink {ink:?}");
     }
 }
