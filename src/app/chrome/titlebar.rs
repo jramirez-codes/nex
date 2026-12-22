@@ -1,4 +1,4 @@
-//! The title bar and its window buttons. It lays out the tab strip (`tabs.rs`) and the
+//! The title bar and its window buttons. It lays out the tab strip (`tabs/`) and the
 //! workspace (Files / Agents) label (`workspace_label.rs`).
 
 use egui::{Color32, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2, ViewportCommand};

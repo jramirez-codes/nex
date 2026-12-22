@@ -7,7 +7,7 @@ use super::follower_command;
 use crate::agents::model::AgentKey;
 use crate::app::tests::{TempDir, TestApp};
 use crate::app::workspace::panes::Pane;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::config::Config;
 use crate::file_explorer::FileExplorer;
 use crate::pane::{Axis, PaneKind};

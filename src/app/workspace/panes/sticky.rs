@@ -8,7 +8,7 @@
 use crate::app::workspace::layout;
 use crate::pane::{Direction, PaneId};
 
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::app::{App, PANE_GAP};
 
 /// Where a newly sticky pane goes in a tab when there's nothing better to go on (it filled

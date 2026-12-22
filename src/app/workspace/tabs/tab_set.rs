@@ -5,8 +5,8 @@
 //! Its fields are private, so no caller can break that rule; every change goes through a
 //! method that keeps it.
 
-use crate::app::workspace::history::Place;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::history::Place;
+use crate::app::workspace::tabs::tab::Tab;
 
 /// Which tab the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

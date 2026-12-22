@@ -119,7 +119,7 @@ impl LocalReads {
 
 impl App {
     /// Re-read what every agent is doing: those running in panes here, and those `nex-host`
-    /// keeps on the ssh hosts panes connect to (see `ssh/hosts.rs`). Run with the process
+    /// keeps on the ssh hosts panes connect to (see `ssh/hosts/`). Run with the process
     /// poll, and only while something shows it (an Agents pane, or the title bar's label) or
     /// `system-notifications` wants to hear about it. The files of agents in local panes are
     /// read on a background job, asked for again here.
