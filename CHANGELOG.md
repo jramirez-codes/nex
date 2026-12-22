@@ -87,6 +87,11 @@ All notable changes to nex are documented here. The format follows
 - In the Agents pane, an agent's age (or `Queued`) now sits at the middle of its row, level
   with a team's expand arrow, instead of on the title line; the line beside it makes room.
 
+### Internal
+
+- The code is grouped into smaller files and folders, each named for what's in it, and CI
+  keeps it that way (`scripts/check-layout.sh`). Nothing nex does changed.
+
 ## [0.20.0] - 2026-12-20
 
 The Agents pane is redesigned (sections, cards with status badges, pipeline progress bars,

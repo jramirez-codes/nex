@@ -17,6 +17,7 @@ The checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
 cargo fmt --all --check
+scripts/check-layout.sh  # no source file of 600+ lines, no folder with 12+ of them
 cargo nextest run --locked --profile ci --workspace --exclude nex-ios --exclude nex-android
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p nex-host --no-default-features -- -D warnings
@@ -43,6 +44,9 @@ only when `nex-host/` (or `Cargo.toml`/`Cargo.lock`) changed. Pushes to main run
   files divide the work. Keep it current when you add or move a file.
 - **Folders by role.** When a module outgrows one file, split it by role the way
   `file_explorer/` is (`fs/`, `input/`, `view/`, `tests/`), using `mod.rs` for the folder root.
+- **Small files, small folders.** Aim for files under about 400 lines; `scripts/check-layout.sh`
+  fails at 600, and at 12 source files in one folder. Split by what the code is about and give
+  each piece a name that says so. The script's allowlist is for generated and vendored files.
 - **Paths.** Prefer `crate::module::item` over chains of `super::`.
 - **Visibility.** Inside `app/`, items shared between its submodules are `pub(in crate::app)`;
   helpers private to a folder are `pub(super)`; modules used across the crate (`ui`, `config`,

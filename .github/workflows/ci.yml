@@ -105,6 +105,11 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      # No source file of 600 lines or more, no folder with 12 or more of them.
+      - name: Layout
+        if: runner.os == 'Linux'
+        run: scripts/check-layout.sh
+
       # nextest runs the test binaries side by side (cargo test runs them one after another).
       # The phone crates are left out: they have no tests here and only add link time.
       # nex-host's tests (the slow ones) run only when nex-host changed.
