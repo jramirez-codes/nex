@@ -56,84 +56,118 @@ pub fn run(file: &Path, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
         cwd = crate::commands::worktree(&cwd, &stem)?;
         println!("worktree: {}", nex_host::paths::tilde(&cwd));
     }
-    let mut ctx = Ctx { p: &p, me: me.clone(), cwd, stem, env: std::env::vars().collect(), trees: HashMap::new() };
-    let timeout = p.stage_timeout();
+    let mut ctx =
+        Ctx { p: &p, me, cwd, stem, env: std::env::vars().collect(), trees: HashMap::new(), agents: HashMap::new(), title: Title::default() };
     let groups = p.groups();
-    let mut agents: HashMap<String, String> = HashMap::new();
     let mut results: HashMap<String, Outcome> = HashMap::new();
     let mut loops: HashMap<String, u32> = HashMap::new();
     let mut step = Next::Run(0, None);
-    let mut title = Title::default();
     let mut at = 0;
     loop {
         let (g, sent_back_by) = match step {
             Next::Run(g, by) => (g, by),
             Next::Finished => break,
-            Next::Failed(why) => {
-                println!("\n✗ stopped: {why}");
-                title.stage(&p, at, &format!("✗ stopped: {why}"));
-                report(me.as_deref(), &format!("The pipeline stopped: {why}"), Some(Verdict::Failed));
-                return Ok(Ran { code: 1, ended: false });
-            }
+            Next::Failed(why) => return Ok(stopped(&mut ctx, at, &why)),
         };
         at = g;
         // Start (or re-task) every stage of the group, then take each one's report.
-        let mut running = Vec::new();
-        for &i in &groups[g] {
-            let s = &p.stages[i];
-            let mut body = fill(&s.task, task, &results);
-            if let Some(by) = &sent_back_by
-                && let Some(o) = results.get(by)
-            {
-                body.push_str(&format!(
-                    "\n\nThis is another go: {by} sent it back ({}). What it said:\n{}",
-                    o.verdict.map_or("no verdict", Verdict::label),
-                    o.body.trim()
-                ));
-            }
-            let id = ctx.assign(s, agents.get(&s.name).map(String::as_str), body)?;
-            let line = format!("▸ {} ({}) is on it: {id}", s.name, ctx.kind(s).as_deref().unwrap_or("claude"));
-            println!("{line}");
-            title.stage(&p, g, &line);
-            agents.insert(s.name.clone(), id.clone());
-            running.push((s.name.clone(), id));
-        }
+        let running = start_group(&mut ctx, g, task, sent_back_by.as_deref(), &results)?;
         if let Some(each) = groups.get(g + 1).map(|n| &p.stages[n[0]]).filter(|s| s.each) {
-            let code = run_each(&mut ctx, each, task, &results, running, enter, title)?;
+            let code = run_each(&mut ctx, each, task, &results, running, enter)?;
             return Ok(Ran { code, ended: true });
         }
         for (name, id) in running {
-            let o = wait_done(me.as_deref(), &id, timeout)?;
-            let mark = match o.verdict {
-                Some(Verdict::Failed) => "✗",
-                Some(Verdict::Changes) => "↺",
-                _ => "✓",
-            };
-            let verdict = o.verdict.map(|v| format!(" [{}]", v.label())).unwrap_or_default();
-            let pr = o.pr.as_ref().map(|p| format!(" (PR {p})")).unwrap_or_default();
-            let line = format!("{mark} {name}{verdict}{pr}: {}", crate::util::first_line(&o.body));
-            println!("{line}");
-            title.stage(&p, g, &line);
+            let o = take_report(&mut ctx, g, &name, &id)?;
             results.insert(name, o);
         }
         step = after(&p, g, &results, &mut loops);
-        if let Next::Run(back, Some(by)) = &step {
-            let to = &p.stages[groups[*back][0]].name;
-            let line = format!(
-                "↺ {by} sent it back to {to} ({}/{})",
-                loops[by],
-                p.stages.iter().find(|s| s.name == *by).and_then(|s| s.retry.as_ref()).map_or(0, |r| r.max)
-            );
-            println!("{line}");
-            title.stage(&p, g, &line);
-        }
+        say_sent_back(&mut ctx, g, &step, &loops);
     }
+    Ok(finished(&mut ctx, at, &results))
+}
+
+/// Start (or re-task) every stage of group `g`; returns each one's name and agent id.
+fn start_group(
+    ctx: &mut Ctx,
+    g: usize,
+    task: &str,
+    sent_back_by: Option<&str>,
+    results: &HashMap<String, Outcome>,
+) -> io::Result<Vec<(String, String)>> {
+    let p = ctx.p;
+    let mut running = Vec::new();
+    for &i in &p.groups()[g] {
+        let s = &p.stages[i];
+        let mut body = fill(&s.task, task, results);
+        if let Some(by) = sent_back_by
+            && let Some(o) = results.get(by)
+        {
+            body.push_str(&another_go(by, o));
+        }
+        let previous = ctx.agents.get(&s.name).cloned();
+        let id = ctx.assign(s, previous.as_deref(), body)?;
+        let line = format!("▸ {} ({}) is on it: {id}", s.name, ctx.kind(s).as_deref().unwrap_or("claude"));
+        println!("{line}");
+        ctx.title.stage(p, g, &line);
+        ctx.agents.insert(s.name.clone(), id.clone());
+        running.push((s.name.clone(), id));
+    }
+    Ok(running)
+}
+
+/// What's added to a stage's task when stage `by` sent the run back to it with `o`.
+fn another_go(by: &str, o: &Outcome) -> String {
+    format!("\n\nThis is another go: {by} sent it back ({}). What it said:\n{}", o.verdict.map_or("no verdict", Verdict::label), o.body.trim())
+}
+
+/// Wait for stage `name`'s agent `id` to report, and say how it went.
+fn take_report(ctx: &mut Ctx, g: usize, name: &str, id: &str) -> io::Result<Outcome> {
+    let o = wait_done(ctx.me.as_deref(), id, ctx.p.stage_timeout())?;
+    let mark = match o.verdict {
+        Some(Verdict::Failed) => "✗",
+        Some(Verdict::Changes) => "↺",
+        _ => "✓",
+    };
+    let verdict = o.verdict.map(|v| format!(" [{}]", v.label())).unwrap_or_default();
+    let pr = o.pr.as_ref().map(|p| format!(" (PR {p})")).unwrap_or_default();
+    let line = format!("{mark} {name}{verdict}{pr}: {}", crate::util::first_line(&o.body));
+    println!("{line}");
+    ctx.title.stage(ctx.p, g, &line);
+    Ok(o)
+}
+
+/// Say that the run is going back, when group `g`'s reports made `step` do that.
+fn say_sent_back(ctx: &mut Ctx, g: usize, step: &Next, loops: &HashMap<String, u32>) {
+    let Next::Run(back, Some(by)) = step else { return };
+    let p = ctx.p;
+    let to = &p.stages[p.groups()[*back][0]].name;
+    let line = format!(
+        "↺ {by} sent it back to {to} ({}/{})",
+        loops[by],
+        p.stages.iter().find(|s| s.name == *by).and_then(|s| s.retry.as_ref()).map_or(0, |r| r.max)
+    );
+    println!("{line}");
+    ctx.title.stage(p, g, &line);
+}
+
+/// The end of a run that stopped at group `at`.
+fn stopped(ctx: &mut Ctx, at: usize, why: &str) -> Ran {
+    println!("\n✗ stopped: {why}");
+    ctx.title.stage(ctx.p, at, &format!("✗ stopped: {why}"));
+    report(ctx.me.as_deref(), &format!("The pipeline stopped: {why}"), Some(Verdict::Failed));
+    Ran { code: 1, ended: false }
+}
+
+/// The end of a run whose last group, `at`, is done: what the last stage said.
+fn finished(ctx: &mut Ctx, at: usize, results: &HashMap<String, Outcome>) -> Ran {
+    let p = ctx.p;
+    let groups = p.groups();
     let last = &p.stages[groups[groups.len() - 1][0]].name;
     let summary = results.get(last).map(|o| o.body.trim().to_string()).unwrap_or_default();
     println!("\n✓ finished. {last} said:\n{summary}");
-    title.stage(&p, at, &format!("✓ finished. {last} said: {}", crate::util::first_line(&summary)));
-    report(me.as_deref(), &format!("The pipeline finished. {last} said:\n{summary}"), Some(Verdict::Approved));
-    Ok(Ran { code: 0, ended: false })
+    ctx.title.stage(p, at, &format!("✓ finished. {last} said: {}", crate::util::first_line(&summary)));
+    report(ctx.me.as_deref(), &format!("The pipeline finished. {last} said:\n{summary}"), Some(Verdict::Approved));
+    Ran { code: 0, ended: false }
 }
 
 /// What a `done` reported: its fields, and its whole body. A verdict this version doesn't
@@ -199,6 +233,14 @@ mod tests {
     pub(super) fn message(kind: &str, verdict: &str) -> Message {
         let line = format!(r#"{{"id":"m1","from":"a","from_name":"a","to":"b","to_name":"b","kind":"{kind}","body":"x"{verdict},"sent":0}}"#);
         serde_json::from_str::<Message>(&line).unwrap()
+    }
+
+    #[test]
+    fn another_go_says_who_sent_it_back_with_what_verdict() {
+        let changes = outcome(message("done", r#","verdict":"changes""#));
+        assert_eq!(another_go("review", &changes), "\n\nThis is another go: review sent it back (changes). What it said:\nx");
+        let none = outcome(message("done", ""));
+        assert_eq!(another_go("review", &none), "\n\nThis is another go: review sent it back (no verdict). What it said:\nx");
     }
 
     #[test]

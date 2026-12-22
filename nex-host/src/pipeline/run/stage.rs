@@ -11,6 +11,7 @@ use crate::client;
 use crate::pipeline::spec::{Pipeline, Stage};
 
 use super::alive;
+use super::title::Title;
 
 /// What a run keeps across its stages.
 pub(super) struct Ctx<'a> {
@@ -21,6 +22,9 @@ pub(super) struct Ctx<'a> {
     pub(super) env: Vec<(String, String)>,
     /// Stage name → the worktree it was given (kept across retries).
     pub(super) trees: HashMap<String, PathBuf>,
+    /// Stage name → the agent it was last given to.
+    pub(super) agents: HashMap<String, String>,
+    pub(super) title: Title,
 }
 
 impl Ctx<'_> {
