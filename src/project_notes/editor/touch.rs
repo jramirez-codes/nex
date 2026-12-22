@@ -75,8 +75,14 @@ impl Editor {
         self.selection().is_some()
     }
 
-    /// Select nothing (the caret stays).
+    /// Select nothing. The caret stays, or, folded away (everything was selected), goes to the end
+    /// of the line in sight before it.
     pub fn clear_selection(&mut self) {
+        let hidden = self.hidden_lines();
+        if hidden[self.caret.line] {
+            let line = hidden[..self.caret.line].iter().rposition(|h| !h).unwrap_or(0);
+            self.caret = Pos::new(line, model::line_len(&self.lines, line));
+        }
         self.anchor = None;
         self.touch.point = None;
     }

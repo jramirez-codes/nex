@@ -87,6 +87,8 @@ const ARROW_SLOP: (f32, f32) = (6.0, 5.0);
 /// Space between a folded line's text and its `…`, and how far past the dots a click takes them.
 const DOTS_GAP: f32 = 8.0;
 const DOTS_SLOP: f32 = 3.0;
+/// The least space between a fold's arrow or dots and the pane's edge, at any zoom.
+const EDGE: f32 = 2.0;
 /// The room kept between a shown marker and the pane's edge.
 const LEAD_MARGIN: f32 = 4.0;
 /// A struck-through line's (a checked task, `~~x~~`) stroke.
@@ -381,7 +383,7 @@ fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, t: &Theme, 
         }
         let text = slice(marker + a, marker + b);
         out.job.append(&text, 0.0, dim.clone());
-        out.spans.push(Span { text, bold: false, italic: false, code: false, link: false, strike: false, src: a..b });
+        out.spans.push(Span { text, bold: false, italic: false, code: false, link: false, strike: false, src: a..b, arrow: false });
         b - a
     };
     // The source read so far, and the galley's chars.
@@ -392,6 +394,7 @@ fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, t: &Theme, 
         let format = span_format(&s);
         if !shown.is_empty() && shown.start <= s.src.start && s.src.end <= shown.end {
             s.text = slice(marker + s.src.start, marker + s.src.end);
+            s.arrow = false;
         }
         let n = s.text.chars().count();
         if s.code {
@@ -563,7 +566,12 @@ pub fn layout(
         }
         if v.fold == Some(true) {
             // In the text's row height, so they sit on its baseline.
-            v.dots = Some(p.layout_job(LayoutJob::single_section("…".to_owned(), format(&l, font(&l, false, false), t.text_dim, false))));
+            let dots = |l: &Look| p.layout_job(LayoutJob::single_section("…".to_owned(), format(l, font(l, false, false), t.text_dim, false)));
+            // Smaller when a full row, zoomed in, leaves less than their width of margin.
+            let room = left + width - EDGE * 2.0 - x - v.galley.as_ref().map_or(0.0, |g| end_x(g));
+            let g = dots(&l);
+            let fit = room / g.size().x;
+            v.dots = Some(if fit < 1.0 { dots(&Look { size: l.size * fit.max(0.1), ..l }) } else { g });
         }
         y += v.height + space;
         views.push(v);
@@ -699,11 +707,14 @@ impl Layout {
     pub fn fold_arrow(&self, line: usize) -> Option<Rect> {
         let v = self.lines.get(line).filter(|v| v.fold.is_some() && !v.hidden)?;
         let z = v.zoom;
-        let side = ARROW * z;
-        let mut right = match v.kind {
-            LineKind::Heading(_) => -ARROW_GAP * z,
-            _ => LEVEL * z * v.level as f32,
+        let (base, gap) = match v.kind {
+            LineKind::Heading(_) => (0.0, ARROW_GAP * z),
+            _ => (LEVEL * z * v.level as f32, 0.0),
         };
+        // Zoomed in, the margin (which doesn't grow) can be too small for it: it shrinks to fit.
+        let fit = ((self.left + base - EDGE) / (ARROW * z + gap)).clamp(0.0, 1.0);
+        let side = ARROW * z * fit;
+        let mut right = base - gap * fit;
         if let Some(lead) = v.lead_left().filter(|_| !v.lead_yields) {
             right = right.min(lead - ARROW_GAP * z);
             if self.left + right - side < 0.0 {
@@ -718,7 +729,9 @@ impl Layout {
         let v = self.lines.get(line).filter(|v| !v.hidden)?;
         let size = v.dots.as_ref()?.size();
         let end = self.caret_rect(line, v.len).min;
-        Some(Rect::from_min_size(Pos2::new(end.x + DOTS_GAP * v.zoom, end.y + (v.pitch - size.y) / 2.0), size))
+        // After a full row, nearer the text, to stay in the pane.
+        let x = (end.x + DOTS_GAP * v.zoom).min(self.width + self.left - EDGE - size.x);
+        Some(Rect::from_min_size(Pos2::new(x, end.y + (v.pitch - size.y) / 2.0), size))
     }
 
     /// What `pos` (column coordinates) is on.

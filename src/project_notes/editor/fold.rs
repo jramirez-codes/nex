@@ -125,7 +125,7 @@ impl Folds {
                 } else if f >= old_len - s {
                     Some(f + new_len - old_len)
                 } else {
-                    (old_len == new_len || (f == p && f < new_len)).then_some(f)
+                    (old_len == new_len || (f == p && f < new_len - s)).then_some(f)
                 }
             })
             .filter(|&f| foldable(lines, kinds, f))
@@ -276,6 +276,13 @@ mod tests {
     fn a_fold_goes_with_its_line_or_its_children() {
         assert!(synced("x\n# a\nb", 1, "x\nb").is_empty());
         assert!(synced("- a\n  b\n- c", 0, "- a\n- c").is_empty());
+    }
+
+    #[test]
+    fn a_deleted_fold_is_not_handed_to_what_follows() {
+        assert!(synced("# a\nb\n# c\nd", 0, "# c\nd").is_empty());
+        assert!(synced("- a\n  - k\n- c\n  - m", 0, "- c\n  - m").is_empty());
+        assert!(synced("# a\n## b\nc", 0, "## b\nc").is_empty(), "only the heading's line");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use egui::{Event, Key, Modifiers, Pos2, Vec2};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model::Pos;
 use crate::project_notes::editor::tests::Rig;
 use crate::project_notes::editor::view::Layout;
 
@@ -182,4 +183,107 @@ fn in_a_narrow_pane_the_arrow_takes_the_place_of_the_headings_marker() {
     e.set_caret(2, 1);
     assert!(marker(&rig.frame(&mut e, vec![])), "not while the caret is in the marker");
     assert!(lay(&e).fold_arrow(2).is_none());
+}
+
+#[test]
+fn deleting_a_folded_section_folds_nothing_else() {
+    let (mut rig, mut e) = open("# a\nb\n# c\nd", 2, 0);
+    click_arrow(&mut rig, &mut e, 0);
+    (e.anchor, e.caret) = (Some(Pos::new(0, 0)), Pos::new(2, 0));
+    e.key(Key::Delete, NONE);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "# c\nd");
+    assert_eq!(shown(&e), [0, 1]);
+}
+
+#[test]
+fn down_on_a_folded_last_line_stays_there() {
+    for (text, line) in [("# a\nb\nc", 0), ("- x\n- a\n  - b", 1)] {
+        let (mut rig, mut e) = open(text, line, 2);
+        click_arrow(&mut rig, &mut e, line);
+        for key in [Key::ArrowDown, Key::PageDown] {
+            e.key(key, NONE);
+            rig.frame(&mut e, vec![]);
+            assert_eq!(e.caret(), (line, 3), "{text:?} {key:?}");
+            assert_eq!(shown(&e), (0..=line).collect::<Vec<_>>(), "{text:?} {key:?}");
+        }
+    }
+}
+
+#[test]
+fn an_undo_that_selects_folded_text_opens_the_fold() {
+    let (mut rig, mut e) = open(NOTE, 1, 0);
+    e.select_line();
+    e.insert_text("x");
+    e.set_caret(8, 0);
+    rig.frame(&mut e, vec![]);
+    click_arrow(&mut rig, &mut e, 0);
+    assert!(lay(&e).lines[1].hidden);
+    e.undo();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.copy().as_deref(), Some("alpha"));
+    assert!(!lay(&e).lines[1].hidden, "what a key would replace is in sight");
+}
+
+#[test]
+fn clearing_a_selection_of_everything_leaves_the_last_section_folded() {
+    let (mut rig, mut e) = open(NOTE, 0, 5);
+    click_arrow(&mut rig, &mut e, 4);
+    e.select_all();
+    rig.frame(&mut e, vec![]);
+    e.clear_selection();
+    rig.frame(&mut e, vec![]);
+    assert!(!e.has_selection());
+    assert_eq!(shown(&e), [0, 1, 2, 3, 4]);
+    assert_eq!(e.caret(), (4, 7), "the end of the folded heading");
+}
+
+#[test]
+fn the_arrow_and_the_dots_stay_in_the_pane_at_any_zoom() {
+    let text = format!("# {0}\nx\n- {0}\n  - y\nend", "word ".repeat(30).trim_end());
+    for width in [360.0, 800.0] {
+        for zoom in [0.5, 1.0, 1.7, 3.0, 5.0] {
+            let (mut rig, mut e) = (Rig::new(), Editor::new(&text));
+            (rig.width, rig.zoom, rig.touch) = (width, zoom, true);
+            e.set_caret(4, 0);
+            rig.frame(&mut e, vec![]);
+            e.toggle_fold(2);
+            e.toggle_fold(0);
+            rig.frame(&mut e, vec![]);
+            let inside = |r: egui::Rect| r.left() + lay(&e).left >= 0.0 && r.right() + lay(&e).left <= width;
+            let arrow = lay(&e).fold_arrow(0).expect("an arrow");
+            assert!(inside(arrow) && arrow.width() >= 5.0 && arrow.right() < 0.0, "{arrow:?} in {width} at {zoom}");
+            let dots = lay(&e).fold_dots(0).expect("dots");
+            assert!(inside(dots), "{dots:?} in {width} at {zoom}");
+            e.toggle_fold(0);
+            rig.frame(&mut e, vec![]);
+            let (arrow, dots) = (lay(&e).fold_arrow(2).expect("an arrow"), lay(&e).fold_dots(2).expect("dots"));
+            assert!(arrow.left() + lay(&e).left >= 0.0 && dots.right() + lay(&e).left <= width, "{arrow:?} {dots:?} in {width} at {zoom}");
+        }
+    }
+}
+
+#[test]
+fn keys_after_an_edit_in_the_same_frame_know_the_folds() {
+    let (mut rig, mut e) = open("x\n# A\nb", 0, 1);
+    click_arrow(&mut rig, &mut e, 1);
+    e.key(Key::Enter, NONE);
+    e.key(Key::Delete, NONE);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.text(), "x\n# A\nb");
+    assert_eq!(shown(&e), [0, 1], "the fold is still closed");
+
+    let (mut rig, mut e) = open(NOTE, 0, 5);
+    click_arrow(&mut rig, &mut e, 0);
+    e.insert_text("s");
+    e.key(Key::ArrowDown, NONE);
+    assert_eq!(e.caret().0, 4, "past what is folded");
+    e.insert_text("s");
+    e.key(Key::ArrowUp, NONE);
+    assert_eq!(e.caret().0, 0);
+    e.insert_text("s");
+    e.key(Key::ArrowRight, NONE);
+    assert_eq!(e.caret(), (4, 0));
+    rig.frame(&mut e, vec![]);
+    assert!(lay(&e).lines[1].hidden);
 }

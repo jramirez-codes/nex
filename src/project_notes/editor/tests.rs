@@ -1021,16 +1021,36 @@ fn inline_code_sits_on_the_bodys_baseline() {
 }
 
 #[test]
-fn an_arrow_shows_as_typed_on_the_caret_line_only() {
+fn an_arrow_shows_as_typed_only_with_the_caret_beside_it() {
     let mut rig = Rig::new();
     let (mut e, shown) = laid_out(&mut rig, "go -> on\nplain", 1);
     assert!(shown.iter().any(|t| t.contains('→')), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("->")), "{shown:?}");
-    e.set_caret(0, 0);
-    let shown = rig.frame(&mut e, vec![]);
-    assert!(shown.iter().any(|t| t.contains("->")), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains('→')), "{shown:?}");
+    for (col, typed) in [(0, false), (2, false), (3, true), (4, true), (5, true), (6, false)] {
+        e.set_caret(0, col);
+        let shown = rig.frame(&mut e, vec![]);
+        assert_eq!(shown.iter().any(|t| t.contains("->")), typed, "at {col}: {shown:?}");
+        assert_eq!(shown.iter().any(|t| t.contains('→')), !typed, "at {col}: {shown:?}");
+    }
     assert_eq!(e.text(), "go -> on\nplain");
+}
+
+#[test]
+fn columns_after_an_arrow_shown_as_typed_are_right() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, "go -> on\nplain", 1);
+    e.set_caret(0, 5);
+    rig.frame(&mut e, vec![]);
+    let lay = layout_of(&e);
+    let xs: Vec<f32> = (0..=8).map(|col| lay.caret_rect(0, col).min.x).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "each char has its own place: {xs:?}");
+    for (col, x) in xs.iter().enumerate() {
+        assert_eq!(lay.col_at(0, Vec2::new(x + 0.5, lay.lines[0].top + 2.0)), col);
+    }
+    // A click past it: the arrow is drawn again, and the caret is where it was clicked.
+    let at = Pos2::new(lay.left + xs[7] + 0.5, lay.lines[0].top + 5.0);
+    rig.click(&mut e, at);
+    assert_eq!(e.caret(), (0, 7));
 }
 
 #[test]

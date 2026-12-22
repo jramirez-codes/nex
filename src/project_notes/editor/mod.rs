@@ -359,8 +359,10 @@ impl Editor {
             Pos::new(line, if word { model::word_right(&self.lines[line], col) } else { col + 1 })
         } else if line + 1 < self.lines.len() {
             // It joins the next line, which a fold would hide.
+            let kinds = model::classify(&self.lines);
+            self.settle_folds(&kinds);
             if self.folds.is_folded(line) {
-                self.folds.toggle(&self.lines, &model::classify(&self.lines), self.edits, line);
+                self.folds.toggle(&self.lines, &kinds, self.edits, line);
             }
             Pos::new(line + 1, 0)
         } else {
@@ -407,10 +409,35 @@ impl Editor {
         self.edited();
     }
 
+    /// Bring the folds up to the text as it is now (an edit may have come since the last layout),
+    /// and open those that hide the caret, or a whole selection: typing would change text out of
+    /// sight. A selection that is partly in sight (everything, say) leaves them.
+    fn settle_folds(&mut self, kinds: &[LineKind]) {
+        if self.folds.is_empty() {
+            return;
+        }
+        self.folds.sync(&self.lines, kinds, self.edits);
+        let Some((a, b)) = self.selection() else { return self.folds.show(&self.lines, kinds, self.caret.line) };
+        if self.folds.hidden(&self.lines, kinds)[a.line..=b.line].iter().all(|h| *h) {
+            self.folds.show(&self.lines, kinds, a.line);
+            self.folds.show(&self.lines, kinds, b.line);
+        }
+    }
+
+    /// Which lines the folds hide now.
+    fn hidden_lines(&mut self) -> Vec<bool> {
+        if self.folds.is_empty() {
+            return vec![false; self.lines.len()];
+        }
+        let kinds = model::classify(&self.lines);
+        self.settle_folds(&kinds);
+        self.folds.hidden(&self.lines, &kinds)
+    }
+
     /// The line after `line` (or before it), past what is folded.
-    fn line_beside(&self, line: usize, after: bool) -> Option<usize> {
-        let hidden = if self.folds.is_empty() { Vec::new() } else { self.folds.hidden(&self.lines, &model::classify(&self.lines)) };
-        let shown = |l: &usize| !hidden.get(*l).copied().unwrap_or(false);
+    fn line_beside(&mut self, line: usize, after: bool) -> Option<usize> {
+        let hidden = self.hidden_lines();
+        let shown = |l: &usize| !hidden[*l];
         if after { (line + 1..self.lines.len()).find(shown) } else { (0..line).rev().find(shown) }
     }
 
@@ -444,6 +471,7 @@ impl Editor {
     fn vertical(&mut self, dir: i32, extend: bool, page: bool) {
         let caret = self.caret;
         let mut x = self.pref_x;
+        let hidden = self.hidden_lines();
         let to = match self.fresh() {
             Some(l) => {
                 let here = l.caret_rect(caret.line, caret.col);
@@ -458,11 +486,20 @@ impl Editor {
             }
             None => {
                 let by = if page { 20 } else { 1 };
-                let line = (caret.line as i64 + i64::from(dir) * by).clamp(0, self.lines.len() as i64 - 1) as usize;
-                (line != caret.line).then(|| Pos::new(line, caret.col.min(model::line_len(&self.lines, line))))
+                let shown = |l: &usize| !hidden[*l];
+                let line = if dir < 0 {
+                    (0..caret.line).rev().filter(shown).take(by).last()
+                } else {
+                    (caret.line + 1..hidden.len()).filter(shown).take(by).last()
+                };
+                line.map(|line| Pos::new(line, caret.col.min(model::line_len(&self.lines, line))))
             }
         };
-        let to = to.unwrap_or(if dir < 0 { Pos::default() } else { self.end() });
+        let to = to.unwrap_or_else(|| {
+            // Past the last line in sight is its end: the note's own can be folded away.
+            let last = hidden.iter().rposition(|h| !h).unwrap_or(0);
+            if dir < 0 { Pos::default() } else { Pos::new(last, model::line_len(&self.lines, last)) }
+        });
         self.move_to(to, extend);
         self.pref_x = x;
     }
@@ -584,11 +621,7 @@ impl Editor {
     /// Lay out for this frame, unless last frame's layout still fits.
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
-        self.folds.sync(&self.lines, &kinds, self.edits);
-        if self.selection().is_none() {
-            // The caret is never out of sight. (Selecting everything leaves the folds alone.)
-            self.folds.show(&self.lines, &kinds, self.caret.line);
-        }
+        self.settle_folds(&kinds);
         let reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
         let key = LayoutKey {
             edits: self.edits,
