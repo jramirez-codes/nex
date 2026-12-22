@@ -10,7 +10,7 @@ use crate::pane::{Axis, PaneId, PaneKind};
 
 use crate::app::App;
 use crate::app::workspace::panes::Pane;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 
 #[cfg(test)]
 mod tests;

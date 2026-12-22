@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::app::App;
 use crate::app::workspace::Location;
 use crate::app::workspace::panes::Pane;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::pane::PaneId;
 use crate::remote::exec::Transport;
 use crate::remote::machine::Machine;

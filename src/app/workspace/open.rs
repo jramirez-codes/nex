@@ -8,7 +8,7 @@ use egui::{Pos2, Rect};
 use crate::app::ssh::follow::Place;
 use crate::app::workspace::Location;
 use crate::app::workspace::panes::Pane;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::app::{App, PANE_GAP};
 use crate::file_explorer::FileExplorer;
 use crate::git_diff::GitDiff;

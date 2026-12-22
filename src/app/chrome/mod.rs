@@ -2,10 +2,11 @@
 //! Here, the chrome's state `App` keeps between frames ([`Chrome`]), and what the title bar and
 //! the sidebar both show: the Files / Agents tab's name.
 //!
-//! The children: `titlebar` (the desktop title bar) and `sidebar` (the phone's) lay the chrome
-//! out, both drawing the tabs with `tabs/` (start there) and the Files / Agents label with
-//! `workspace_label`; `window` is the window's edges, resizing and file drops;
-//! `keyboard_button/` is the floating on-screen-keyboard button.
+//! The children: `titlebar` and `sidebar` lay the chrome out, one for each value of the
+//! `tab-bar` setting, both drawing the tabs with `tabs/` (start there). The title bar draws the
+//! Files / Agents label with `workspace_label`; the sidebar draws its own Files tile and takes
+//! only the dog and the badge from that file. `window` is the window's edges, resizing and file
+//! drops; `keyboard_button/` is the floating on-screen-keyboard button.
 
 pub(super) mod keyboard_button;
 pub(super) mod sidebar;

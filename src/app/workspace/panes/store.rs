@@ -5,7 +5,7 @@
 //! label, folder, location, zoom, Escape, refresh) or on [`PaneKind`] (`crate::pane`), each
 //! an exhaustive match, so a new kind is a compile error in these two files rather than
 //! across the app. Painting (`draw/`) and restoring a session still match on kinds
-//! themselves; key handling (`input/keyboard.rs`), the poll's refresh (`app/mod.rs`) and the
+//! themselves; key handling (`input/keyboard.rs`), the poll's refresh (`app/poll.rs`) and the
 //! session file's kind names (`session/`) have methods here waiting for them.
 
 use std::borrow::Cow;

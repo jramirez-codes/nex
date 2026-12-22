@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use crate::app::animation::tab_close::{TabDrawn, TabGhost};
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::pane::PaneId;
 use crate::ui::icons;
 

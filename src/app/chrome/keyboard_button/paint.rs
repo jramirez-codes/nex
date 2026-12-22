@@ -7,7 +7,7 @@ use egui_glass::{Material, fallback};
 
 use crate::app::App;
 use crate::app::chrome::keyboard_button::gesture::{SPRING_TIME, unit};
-use crate::app::chrome::keyboard_button::{SIZE, Target};
+use crate::app::chrome::keyboard_button::{KeyboardButton, SIZE, Target};
 use crate::ui::glide::{Lerp, animations, ease_out};
 use crate::ui::icons::{icon_control, icon_keyboard, icon_keyboard_hide, icon_mic, icon_pause, icon_play};
 use crate::ui::theme::Theme;
@@ -15,27 +15,40 @@ use crate::ui::theme::Theme;
 /// The joystick's track, as wide as the button opens to.
 const TRACK: f32 = 76.0;
 
+/// How far along each of the button's animations is, 0 to 1.
+struct Phases {
+    /// Pressed (not as a joystick).
+    press: f32,
+    /// Held to talk.
+    talk: f32,
+    /// The joystick's track opened out.
+    track: f32,
+    /// Ctrl armed for the next key.
+    armed: f32,
+    /// Over a reading (play and pause).
+    reading: f32,
+    /// The keyboard up.
+    up: f32,
+}
+
+/// What every step of a frame paints with.
+struct Brush<'a> {
+    ctx: &'a egui::Context,
+    painter: Painter,
+    theme: Theme,
+    /// Whether animations are on.
+    anim: bool,
+    now: f64,
+}
+
 impl App {
+    /// The button for `target` in `rect`, faded by `fade`: the joystick's track, the disc (the
+    /// knob, while it's a joystick), the armed ring, then the glyph.
     pub(super) fn paint_keyboard_button(&self, ctx: &egui::Context, rect: Rect, fade: f32, target: Target, now: f64) {
         let theme = Theme::from_config(&self.cfg);
         let kb = &self.chrome.keyboard_button;
         let anim = animations(ctx);
-        let ease = |id: &str, on: bool, time: f32| {
-            if anim {
-                ctx.animate_bool_with_time(Id::new(("keyboard-button", id)), on, time)
-            } else if on {
-                1.0
-            } else {
-                0.0
-            }
-        };
-        let pressing = kb.press.as_ref().is_some_and(|p| p.stick.is_none());
-        let press = ease("pressed", pressing, 0.08);
-        let talk = ease("talk", kb.talk.is_some(), 0.15);
-        let track = ease_out(ease("track", kb.stick_active(), 0.18));
-        let armed = ease("armed", kb.ctrl_armed, 0.2);
-        let reading = ease("reading", target == Target::Reading, 0.15);
-        let up = ease("up", !kb.down(target), 0.15);
+        let at = phases(ctx, kb, target, anim);
         // The button glides up and down with the keyboard rather than jumping.
         let cy = if anim { ctx.animate_value_with_time(Id::new(("keyboard-button", "y")), rect.center().y, 0.25) } else { rect.center().y };
         let center = Pos2::new(rect.center().x, cy);
@@ -45,52 +58,24 @@ impl App {
             ctx.request_repaint();
         }
 
-        let mut p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("keyboard-button")));
-        p.multiply_opacity(fade);
+        let mut painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("keyboard-button")));
+        painter.multiply_opacity(fade);
+        let brush = Brush { ctx, painter, theme, anim, now };
 
-        // The joystick's track, opening out from under the button.
-        if track > 0.0 {
-            let radius = SIZE / 2.0 + (TRACK - SIZE) / 2.0 * track;
-            let fill = fill_color(0.0).gamma_multiply(0.55);
-            let plain = Glass { fill, tint: Color32::TRANSPARENT, rim: Color32::from_white_alpha(26), shadow: 0.5 };
-            glass(&p, center, radius, plain, track);
-            let active = kb.press.as_ref().and_then(|p| p.stick.as_ref()).and_then(|s| s.dir);
-            let tick = if anim { (1.0 - (now - kb.tick_at) as f32 / 0.12).clamp(0.0, 1.0) } else { 0.0 };
-            for dir in [Key::ArrowUp, Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft] {
-                let on = active == Some(dir);
-                let nudge = if on { 2.0 * tick } else { 0.0 };
-                let at = center + unit(dir) * (radius - 9.0 + nudge);
-                let color = theme.text_bright.gamma_multiply(if on { 0.95 } else { 0.32 } * track);
-                chevron(&p, at, unit(dir), 4.0, color);
-            }
-            if tick > 0.0 {
-                ctx.request_repaint();
-            }
+        if at.track > 0.0 {
+            paint_track(&brush, kb, center, at.track);
         }
-
-        // The button itself (the knob, while it's a joystick).
-        let pulse = if kb.ctrl_armed && anim && now - kb.armed_at < 0.3 { 1.0 + 0.08 * (PI * ((now - kb.armed_at) / 0.3) as f32).sin() } else { 1.0 };
-        // Talking: a slow, gentle swell, as if breathing with the voice.
-        let swell = if anim { 1.0 + 0.05 * talk * (0.5 + 0.5 * (TAU * (now / 1.1) as f32).sin()) } else { 1.0 };
-        let radius = SIZE / 2.0 * (1.0 - 0.08 * press) * pulse * swell;
         let c = center + knob;
-        // The plain button's color (`from`) turning blue when armed and red while talking.
-        let colored = |from: Color32| Color32::lerp(Color32::lerp(from, theme.blue.gamma_multiply(0.5), armed), theme.red.gamma_multiply(0.8), talk);
-        let fill = colored(fill_color(press));
-        // Real glass is darkened like the flat disc until then, so it isn't a bare rim.
-        let tint = colored(Color32::from_black_alpha(70));
-        let rim = Color32::lerp(Color32::lerp(Color32::from_white_alpha(34), theme.blue.gamma_multiply(0.85), armed), theme.red, talk);
-        glass(&p, c, radius, Glass { fill, tint, rim, shadow: 1.0 }, 1.0);
+        let radius = paint_disc(&brush, kb, c, &at);
+        self.paint_glyph(&brush, c, radius, &at);
+    }
 
-        // Armed: a hairline ring that breathes while it waits for the key.
-        if armed > 0.0 {
-            let breath = if anim { 0.4 + 0.4 * (0.5 + 0.5 * (TAU * (now / 1.6) as f32).sin()) } else { 0.8 };
-            p.circle_stroke(c, radius + 3.5, Stroke::new(1.0_f32, theme.blue.gamma_multiply(breath * armed)));
-        }
-
-        // The glyph: the keyboard (with a down chevron while it's up, to put it away), turning
-        // into ⌃ while Ctrl is armed; play or pause over a reading; gone while the button is a
-        // joystick.
+    /// The glyph: the keyboard (with a down chevron while it's up, to put it away), turning
+    /// into ⌃ while Ctrl is armed; play or pause over a reading; gone while the button is a
+    /// joystick.
+    fn paint_glyph(&self, brush: &Brush<'_>, c: Pos2, radius: f32, at: &Phases) {
+        let (p, theme) = (&brush.painter, &brush.theme);
+        let Phases { talk, track, armed, reading, up, .. } = *at;
         let glyph_alpha = 1.0 - track;
         if glyph_alpha > 0.0 {
             let color = theme.text_bright.gamma_multiply(0.88 * glyph_alpha);
@@ -101,26 +86,97 @@ impl App {
             // reading.
             let rest = (1.0 - talk) * (1.0 - reading);
             if up < 1.0 {
-                icon_keyboard(&p, kb_rect, color.gamma_multiply((1.0 - up) * (1.0 - armed) * rest));
+                icon_keyboard(p, kb_rect, color.gamma_multiply((1.0 - up) * (1.0 - armed) * rest));
             }
             if up > 0.0 {
-                icon_keyboard_hide(&p, kb_rect, color.gamma_multiply(up * (1.0 - armed) * rest));
+                icon_keyboard_hide(p, kb_rect, color.gamma_multiply(up * (1.0 - armed) * rest));
             }
             if armed > 0.0 {
                 let ctrl = Rect::from_center_size(c, Vec2::splat(side * (0.6 + 0.4 * armed)));
-                icon_control(&p, ctrl, theme.text_bright.gamma_multiply(armed * glyph_alpha * rest));
+                icon_control(p, ctrl, theme.text_bright.gamma_multiply(armed * glyph_alpha * rest));
             }
             if talk > 0.0 {
                 let mic = Rect::from_center_size(c, Vec2::splat(side * (0.7 + 0.3 * talk)));
-                icon_mic(&p, mic, theme.text_bright.gamma_multiply(talk * glyph_alpha * (1.0 - reading)), true);
+                icon_mic(p, mic, theme.text_bright.gamma_multiply(talk * glyph_alpha * (1.0 - reading)), true);
             }
             if reading > 0.0 {
                 // Play while it fades out, the reading being closed by then.
                 let icon = if self.focused_reading().is_some_and(|r| r.playing) { icon_pause } else { icon_play };
-                icon(&p, kb_rect, color.gamma_multiply(reading));
+                icon(p, kb_rect, color.gamma_multiply(reading));
             }
         }
     }
+}
+
+/// Advances the button's animations toward its state for `target` (jumping there with
+/// animations off).
+fn phases(ctx: &egui::Context, kb: &KeyboardButton, target: Target, anim: bool) -> Phases {
+    let ease = |id: &str, on: bool, time: f32| {
+        if anim {
+            ctx.animate_bool_with_time(Id::new(("keyboard-button", id)), on, time)
+        } else if on {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let pressing = kb.press.as_ref().is_some_and(|p| p.stick.is_none());
+    let press = ease("pressed", pressing, 0.08);
+    let talk = ease("talk", kb.talk.is_some(), 0.15);
+    let track = ease_out(ease("track", kb.stick_active(), 0.18));
+    let armed = ease("armed", kb.ctrl_armed, 0.2);
+    let reading = ease("reading", target == Target::Reading, 0.15);
+    let up = ease("up", !kb.down(target), 0.15);
+    Phases { press, talk, track, armed, reading, up }
+}
+
+/// The joystick's track, opening out from under the button, with a chevron each way (the
+/// one being held brighter, and nudged out at each arrow it sends).
+fn paint_track(brush: &Brush<'_>, kb: &KeyboardButton, center: Pos2, track: f32) {
+    let Brush { ctx, painter: p, theme, anim, now } = brush;
+    let (anim, now) = (*anim, *now);
+    let radius = SIZE / 2.0 + (TRACK - SIZE) / 2.0 * track;
+    let fill = fill_color(0.0).gamma_multiply(0.55);
+    let plain = Glass { fill, tint: Color32::TRANSPARENT, rim: Color32::from_white_alpha(26), shadow: 0.5 };
+    glass(p, center, radius, plain, track);
+    let active = kb.press.as_ref().and_then(|p| p.stick.as_ref()).and_then(|s| s.dir);
+    let tick = if anim { (1.0 - (now - kb.tick_at) as f32 / 0.12).clamp(0.0, 1.0) } else { 0.0 };
+    for dir in [Key::ArrowUp, Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft] {
+        let on = active == Some(dir);
+        let nudge = if on { 2.0 * tick } else { 0.0 };
+        let at = center + unit(dir) * (radius - 9.0 + nudge);
+        let color = theme.text_bright.gamma_multiply(if on { 0.95 } else { 0.32 } * track);
+        chevron(p, at, unit(dir), 4.0, color);
+    }
+    if tick > 0.0 {
+        ctx.request_repaint();
+    }
+}
+
+/// The button itself at `c` (the knob, while it's a joystick), and around it the hairline
+/// ring that breathes while Ctrl is armed. Returns the disc's radius.
+fn paint_disc(brush: &Brush<'_>, kb: &KeyboardButton, c: Pos2, at: &Phases) -> f32 {
+    let Brush { painter: p, theme, anim, now, .. } = brush;
+    let (anim, now) = (*anim, *now);
+    let Phases { press, talk, armed, .. } = *at;
+    let pulse = if kb.ctrl_armed && anim && now - kb.armed_at < 0.3 { 1.0 + 0.08 * (PI * ((now - kb.armed_at) / 0.3) as f32).sin() } else { 1.0 };
+    // Talking: a slow, gentle swell, as if breathing with the voice.
+    let swell = if anim { 1.0 + 0.05 * talk * (0.5 + 0.5 * (TAU * (now / 1.1) as f32).sin()) } else { 1.0 };
+    let radius = SIZE / 2.0 * (1.0 - 0.08 * press) * pulse * swell;
+    // The plain button's color (`from`) turning blue when armed and red while talking.
+    let colored = |from: Color32| Color32::lerp(Color32::lerp(from, theme.blue.gamma_multiply(0.5), armed), theme.red.gamma_multiply(0.8), talk);
+    let fill = colored(fill_color(press));
+    // Real glass is darkened like the flat disc until then, so it isn't a bare rim.
+    let tint = colored(Color32::from_black_alpha(70));
+    let rim = Color32::lerp(Color32::lerp(Color32::from_white_alpha(34), theme.blue.gamma_multiply(0.85), armed), theme.red, talk);
+    glass(p, c, radius, Glass { fill, tint, rim, shadow: 1.0 }, 1.0);
+
+    // Armed: a hairline ring that breathes while it waits for the key.
+    if armed > 0.0 {
+        let breath = if anim { 0.4 + 0.4 * (0.5 + 0.5 * (TAU * (now / 1.6) as f32).sin()) } else { 0.8 };
+        p.circle_stroke(c, radius + 3.5, Stroke::new(1.0_f32, theme.blue.gamma_multiply(breath * armed)));
+    }
+    radius
 }
 
 /// The button's glass fill, lightened by `press` (0 to 1).

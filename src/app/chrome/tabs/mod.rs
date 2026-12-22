@@ -35,9 +35,6 @@ pub(in crate::app::chrome) use attention::attention_phase;
 pub(in crate::app) use attention::{ATTENTION_CYCLES, ATTENTION_PULSE};
 pub(in crate::app) use attention::{Asking, AttentionSources};
 pub(in crate::app) use scroll::TabScroll;
-/// The rest of `app` holds one without naming it.
-#[allow(unused_imports)]
-pub(in crate::app) use slots::TabSlots;
 
 const TAB_HEIGHT: f32 = 30.0;
 /// Padding between the tab track's edge and the tabs inside it.

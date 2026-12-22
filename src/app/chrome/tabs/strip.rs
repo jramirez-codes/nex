@@ -8,7 +8,7 @@ use crate::app::actions::Action;
 use crate::app::animation::tab_close::TabDrawn;
 use crate::app::chrome::titlebar::{PLUS_SIZE, sidebar_tile_parts};
 use crate::app::input::press::HOLD;
-use crate::app::workspace::pane_drag::{DropTarget, SPRING_DELAY};
+use crate::app::workspace::panes::pane_drag::{DropTarget, SPRING_DELAY};
 use crate::pane::PaneId;
 use crate::ui::theme::{HOVER, HOVER_STRONG, Theme};
 use crate::ui::widgets::{HoverShape, IconButton};

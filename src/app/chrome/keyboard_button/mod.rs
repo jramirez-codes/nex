@@ -12,7 +12,7 @@
 //!   no arrows, since a finger going round never settles. Past [`SPIN_QUIET`](gesture::SPIN_QUIET) of turning no
 //!   arrows go at all until it comes back to the center, and a lift after a spin sends nothing.
 //! - A double-tap arms Ctrl for the next key (`^C` is double-tap, then `c`) or for a tap on a
-//!   link (which opens it, as Ctrl+click does: see `input/mouse.rs`); a second double tap
+//!   link (which opens it, as Ctrl+click does: see `input/mouse/`); a second double tap
 //!   disarms it. It leaves the keyboard as it was: neither half is a tap, and arming Ctrl
 //!   doesn't bring the keyboard up (the next key can be an arrow from the joystick, a link or
 //!   a pane's button, or a tap on this button first to bring the keyboard up).

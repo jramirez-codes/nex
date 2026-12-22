@@ -1,7 +1,7 @@
 //! Moving panes between slots and tabs, and putting a dragged pane back.
 
 use crate::app::workspace::layout::Node;
-use crate::app::workspace::tab::Tab;
+use crate::app::workspace::tabs::tab::Tab;
 use crate::app::{App, PANE_GAP};
 use crate::pane::{Direction, PaneId};
 
