@@ -18,10 +18,11 @@ mod tests;
 use egui::epaint::TextShape;
 use egui::{Color32, CursorIcon, Key, Modifiers, Painter, Pos2, Rect, Ui, Vec2};
 
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 use crate::project_notes::editor::reading::words::{Script, Word};
 use crate::project_notes::editor::view::{Hit, Layout};
-use crate::project_notes::editor::{Drag, Editor};
 use crate::ui::scroll::ScrollView;
 use crate::ui::theme::Theme;
 

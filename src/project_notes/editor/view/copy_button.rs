@@ -10,16 +10,29 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::time::Duration;
 
-use egui::{Painter, PointerButton, Pos2, Rect, Response, Ui};
+use egui::{Color32, FontId, Painter, PointerButton, Pos2, Rect, Response, Ui};
 
 use crate::project_notes::editor::Editor;
-use crate::project_notes::editor::view::{self, ButtonLook, COPY_TOUCH_ALPHA};
+use crate::project_notes::editor::view::Layout;
+use crate::project_notes::editor::view::sizes::*;
+use crate::ui::icons;
 use crate::ui::theme::Theme;
 
 /// How long the button says "Copied", in seconds.
 const COPIED_FOR: f64 = 1.5;
 /// How far a press may move and still be a click, in points.
 const SLOP: f32 = 6.0;
+/// The button's label once it has copied, its font as a multiple of the body's, and the space at
+/// its left (and between it and the check).
+const COPIED_LABEL: &str = "Copied";
+const LABEL_SCALE: f32 = 0.75;
+const LABEL_PAD: f32 = 6.0;
+/// The button's corner radius, the icon's distance from its edges, and its background's white
+/// alpha, with the pointer on it and not.
+const RADIUS: f32 = 4.0;
+const ICON_INSET: f32 = 4.0;
+const HOT_ALPHA: u8 = 40;
+const REST_ALPHA: u8 = 20;
 
 /// A copy that just happened.
 struct Copied {
@@ -147,8 +160,45 @@ impl Editor {
             let copied = self.copied_now(i, code, now);
             let faint = self.copy.touch && self.copy.hover != Some(i) && !copied;
             let look = ButtonLook { alpha: if faint { COPY_TOUCH_ALPHA } else { 1.0 }, hot: self.copy.hot == Some(i), copied };
-            view::paint_copy_button(p, lay, origin, t, i, look);
+            paint_copy_button(p, lay, origin, t, i, look);
         }
+    }
+}
+
+/// How a code block's Copy button is drawn.
+#[derive(Clone, Copy)]
+struct ButtonLook {
+    /// How opaque it is: 1.0, or [`COPY_TOUCH_ALPHA`] on a touch screen.
+    alpha: f32,
+    /// The pointer is on it.
+    hot: bool,
+    /// It has just copied: a check, and "Copied" where there is room.
+    copied: bool,
+}
+
+/// Paint block `block`'s Copy button, `origin` being the column's top-left on screen.
+fn paint_copy_button(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, block: usize, look: ButtonLook) {
+    let z = lay.zoom;
+    let mut r = lay.copy_button(block).translate(origin.to_vec2());
+    let tint = |c: Color32| c.gamma_multiply(look.alpha);
+    let label = look.copied.then(|| p.layout_no_wrap(COPIED_LABEL.to_owned(), FontId::proportional(BODY_FONT * LABEL_SCALE * z), tint(t.text_dim)));
+    let icon = r;
+    // The label only where it covers no text (a long first line leaves no room for it).
+    let label =
+        label.filter(|g| !lay.covers_text(block, lay.copy_button(block).with_min_x(lay.copy_button(block).left() - g.size().x - LABEL_PAD * z)));
+    if let Some(g) = &label {
+        r.min.x -= g.size().x + LABEL_PAD * z;
+    }
+    p.rect_filled(r, RADIUS * z, tint(Color32::from_white_alpha(if look.hot { HOT_ALPHA } else { REST_ALPHA })));
+    if let Some(g) = label {
+        p.galley(Pos2::new(r.left() + LABEL_PAD * z, r.center().y - g.size().y / 2.0), g, t.text_dim);
+    }
+    let glyph = icon.shrink(ICON_INSET * z);
+    let color = tint(if look.hot || look.copied { t.text } else { t.text_dim });
+    if look.copied {
+        icons::icon_tick(p, glyph, color);
+    } else {
+        icons::icon_copy(p, glyph, color);
     }
 }
 
