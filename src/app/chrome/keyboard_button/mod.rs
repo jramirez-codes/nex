@@ -24,6 +24,12 @@
 //!   them coming for [`TALK_TAIL`](gesture::TALK_TAIL), so the last words get through the share's delay. Pressing
 //!   again during that tail goes on talking.
 //!
+//! While the focused note is being read the button plays and pauses it (play and pause are its
+//! glyphs), and the keyboard stays down; once the reading closes the keyboard is as it was. Every
+//! tap acts at once, a drag sends the arrows (sentence and speed), and there is no Ctrl, no talk
+//! and no Esc from a full circle, which would close the reading by accident. A press doesn't
+//! carry across a reading opening or closing.
+//!
 //! Telling a tap from a double-tap means a tap acts a moment after it lifts. The timing rules
 //! are plain functions ([`lift`](gesture::lift),
 //! [`hold_turns_to_talk`](gesture::hold_turns_to_talk), [`Talk::tick`](gesture::Talk::tick)),
@@ -46,6 +52,7 @@ use crate::app::chrome::keyboard_button::gesture::{
 use crate::app::input::press::{DOUBLE_TAP, FIRST_REPEAT, HOLD_TO_TALK};
 use crate::pane::{PaneId, SoftKeys};
 use crate::platform::{self, Haptic};
+use crate::project_notes::editor::reading::ReadingState;
 use crate::ui::glide::{animations, damped_spring};
 
 pub(in crate::app) use crate::app::chrome::keyboard_button::gesture::SETTLE;
@@ -78,6 +85,8 @@ fn claim_presses(ctx: &egui::Context, rect: Rect) {
 pub(in crate::app) enum Target {
     Terminal,
     Agents,
+    /// A note being read: a tap plays and pauses, a drag sends the arrows.
+    Reading,
 }
 
 /// The keyboard button's state, kept across frames.
@@ -108,6 +117,8 @@ pub(in crate::app) struct KeyboardButton {
     tick_at: f64,
     /// Hold-to-talk is sending spaces (through the tail after letting go, too).
     talk: Option<Talk>,
+    /// The button was for a reading last frame: a press doesn't carry across the change.
+    reading: bool,
 }
 
 /// A finger on the button.
@@ -143,6 +154,7 @@ impl KeyboardButton {
         match target {
             Target::Terminal => self.hidden,
             Target::Agents => !self.agents_keyboard,
+            Target::Reading => true,
         }
     }
 
@@ -150,6 +162,8 @@ impl KeyboardButton {
         match target {
             Target::Terminal => self.hidden = down,
             Target::Agents => self.agents_keyboard = !down,
+            // The keyboard is as it was once the reading closes.
+            Target::Reading => {}
         }
     }
 
@@ -169,8 +183,13 @@ impl KeyboardButton {
 }
 
 impl App {
-    /// What the keyboard and the button are for this frame: a focused terminal or Agents
-    /// pane with nothing in the way (a drag, a dialog, a pinch).
+    /// The reading in the focused pane, if it is a note being read.
+    pub(in crate::app) fn focused_reading(&self) -> Option<ReadingState> {
+        self.panes.note(self.focused_pane()?)?.reading()
+    }
+
+    /// What the keyboard and the button are for this frame: a focused terminal, Agents pane
+    /// or note being read, with nothing in the way (a drag, a dialog, a pinch).
     pub(in crate::app) fn keyboard_target(&self, ctx: &egui::Context) -> Option<Target> {
         if !self.chrome.soft_keyboard
             || self.input.pane_drag.is_some()
@@ -179,7 +198,11 @@ impl App {
         {
             return None;
         }
-        match self.pane_kind(self.focused_pane()?)?.soft_keys()? {
+        let keys = self.pane_kind(self.focused_pane()?)?.soft_keys()?;
+        if self.focused_reading().is_some() {
+            return Some(Target::Reading);
+        }
+        match keys {
             SoftKeys::Shell => Some(Target::Terminal),
             SoftKeys::Commands => Some(Target::Agents),
         }
@@ -209,6 +232,13 @@ impl App {
             self.chrome.keyboard_button.ctrl_armed = false;
             self.chrome.keyboard_button.talk = None;
         }
+        // A press from before a reading opened or closed isn't the other one's tap.
+        let reading = target == Some(Target::Reading);
+        let kb = &mut self.chrome.keyboard_button;
+        if std::mem::replace(&mut kb.reading, reading) != reading {
+            kb.press = None;
+            kb.pending_tap = None;
+        }
         // It waits for the connect handoff to finish, then fades in as usual.
         let shown = target.is_some() && self.anim.handoff.is_none();
         let fade = if animations(ctx) {
@@ -229,6 +259,12 @@ impl App {
         let rect = button_rect(self.frame.content_area);
         self.chrome.keyboard_button.rect = Some(rect);
         claim_presses(ctx, rect);
+        if reading {
+            let kb = &mut self.chrome.keyboard_button;
+            kb.ctrl_armed = false;
+            kb.talk = None;
+            kb.pending_tap = None;
+        }
         let now = ctx.input(|i| i.time);
 
         let events = ctx.input(crate::app::input::pointer_events);
@@ -250,7 +286,7 @@ impl App {
                     }
                 }
                 egui::Event::PointerMoved(pos) => self.joystick_move(pos, now),
-                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => self.release(now, target),
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => self.release(ctx, now, target),
                 // A touch that ends without a release (the system took it): no tap.
                 egui::Event::PointerGone => self.cancel_button_press(now),
                 _ => {}
@@ -342,7 +378,8 @@ impl App {
             }
             None => false,
         };
-        if circle {
+        // A circle doesn't close a reading: too easy to do by accident.
+        if circle && self.focused_reading().is_none() {
             self.key_to_pane(Key::Escape, Modifiers::NONE);
             self.chrome.keyboard_button.tick_at = now;
             platform::haptic(Haptic::Confirm);
@@ -373,6 +410,10 @@ impl App {
         if send {
             stick.sent = true;
             self.send_arrow(dir, now, target);
+            if target == Target::Reading {
+                // The button runs after the panes are drawn.
+                ctx.request_repaint();
+            }
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64((wake - now).max(0.0)));
     }
@@ -390,10 +431,11 @@ impl App {
 
     /// The finger lifted: a tap (or the second of a double-tap), the end of a drag, or of a
     /// hold to talk.
-    fn release(&mut self, now: f64, target: Target) {
+    fn release(&mut self, ctx: &egui::Context, now: f64, target: Target) {
         let kb = &mut self.chrome.keyboard_button;
         let Some(press) = kb.press.take() else { return };
         let mut arrow = None;
+        let mut play = false;
         match lift(press.stick.is_some(), press.talking, kb.pending_tap, now) {
             Lift::Stick => {
                 kb.spring = Some((knob_travel(press.offset), now));
@@ -404,6 +446,8 @@ impl App {
                     talk.release(now);
                 }
             }
+            // Reading: every tap plays or pauses at once, so a double-tap does both.
+            Lift::Tap | Lift::DoubleTap if target == Target::Reading => play = true,
             Lift::DoubleTap => {
                 kb.pending_tap = None;
                 kb.ctrl_armed = !kb.ctrl_armed;
@@ -420,9 +464,16 @@ impl App {
                 platform::haptic(Haptic::Tap);
             }
         }
+        if play {
+            self.key_to_pane(Key::Space, Modifiers::NONE);
+            platform::haptic(Haptic::Tap);
+        }
         // A quick flick that never settled: one arrow, as it lifts.
         if let Some(dir) = arrow {
             self.send_arrow(dir, now, target);
+        }
+        if target == Target::Reading {
+            ctx.request_repaint();
         }
     }
 

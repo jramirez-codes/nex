@@ -299,9 +299,11 @@ ssh-mic = off        # no mic button in ssh panes
   agent is waiting. Click a card to jump to its pane.
 - **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
   a foldable Notes group in the agent's card. A note opens in a tab of its own, as a pane
-  that moves, splits and zooms like any other, with a live-preview editor (markdown renders as you type; the line you're on shows its syntax), and
-  agents keep their own with `nex-host note`. Agents on an ssh host get their notes too, read
-  and saved through that host's nex-host.
+  that moves, splits and zooms like any other, with a live-preview editor (markdown renders as
+  you type; the line you're on shows its syntax). **Read** in the menu over selected text is a
+  Reading aid: it lights up the words that matter one after another, at the speed you set. Agents
+  keep their own notes with `nex-host note`. Agents on an ssh host get their notes too, read and
+  saved through that host's nex-host.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
   pane, such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many
   panes as you like; each keeps its own place and size in every tab.

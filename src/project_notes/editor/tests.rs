@@ -8,7 +8,7 @@ use super::*;
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
 /// The editor's command key (undo, select all, Home/End of the note): Ctrl, Cmd on macOS.
-const CTRL: Modifiers = match crate::platform::SHORTCUTS {
+pub(super) const CTRL: Modifiers = match crate::platform::SHORTCUTS {
     crate::platform::ShortcutStyle::Ctrl => Modifiers { ctrl: true, command: true, ..Modifiers::NONE },
     crate::platform::ShortcutStyle::Cmd => Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE },
 };

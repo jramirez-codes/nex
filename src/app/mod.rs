@@ -582,6 +582,7 @@ impl App {
             chrome::keyboard_button::Target::Terminal if note => &self.frame.card_rects,
             chrome::keyboard_button::Target::Terminal => &self.frame.term_rects,
             chrome::keyboard_button::Target::Agents => &self.frame.card_rects,
+            chrome::keyboard_button::Target::Reading => return,
         };
         let Some(&(_, rect)) = rects.iter().find(|(p, _)| *p == id) else { return };
         let cursor_rect = Rect::from_min_size(rect.left_bottom() - Vec2::new(0.0, 2.0), Vec2::new(1.0, 2.0));

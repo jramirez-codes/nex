@@ -49,10 +49,10 @@ enum Target {
 }
 
 /// A note menu's buttons, in order: Cut and Copy when something is selected, Paste when the
-/// clipboard has text, Select Line when something is selected, then Select All. Not capped at `MAX_ITEMS`: the
-/// menu fits them by dropping its labels.
+/// clipboard has text, Read (the Reading aid) and Select Line when something is selected, then
+/// Select All. Not capped at `MAX_ITEMS`: the menu fits them by dropping its labels.
 pub(in crate::app) fn note_menu_items(selected: bool, clipboard_has_text: bool) -> Vec<MenuItem> {
-    let mut items = Vec::with_capacity(5);
+    let mut items = Vec::with_capacity(6);
     if selected {
         items.extend([MenuItem::Cut, MenuItem::Copy]);
     }
@@ -60,7 +60,7 @@ pub(in crate::app) fn note_menu_items(selected: bool, clipboard_has_text: bool) 
         items.push(MenuItem::Paste);
     }
     if selected {
-        items.push(MenuItem::SelectLine);
+        items.extend([MenuItem::Read, MenuItem::SelectLine]);
     }
     items.push(MenuItem::SelectAll);
     items
@@ -304,7 +304,7 @@ impl App {
                 self.close_edit_menu(true);
             }
             // The editor's items: a terminal's menu never offers them.
-            MenuItem::Cut | MenuItem::SelectLine => self.close_edit_menu(false),
+            MenuItem::Cut | MenuItem::SelectLine | MenuItem::Read => self.close_edit_menu(false),
             MenuItem::Search => {
                 if let Some(text) = self.panes.terminal(pane).and_then(|t| t.selection_text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
                 {
@@ -362,6 +362,14 @@ impl App {
                 if let Some(menu) = self.input.edit_menu.as_mut() {
                     menu.items = items;
                 }
+            }
+            MenuItem::Read => {
+                // The selection stays, so the text is laid out as it is while it's read.
+                self.close_edit_menu(false);
+                if !self.panes.note_mut(pane).is_some_and(|n| n.start_reading()) {
+                    self.toast(ctx, "Nothing to read here");
+                }
+                ctx.request_repaint();
             }
             MenuItem::Open | MenuItem::Search => self.close_edit_menu(false),
         }

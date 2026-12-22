@@ -32,6 +32,8 @@ const COD_SPLIT_HORIZONTAL: char = '\u{eb56}';
 /// Two panes stacked (a horizontal divider).
 const COD_SPLIT_VERTICAL: char = '\u{eb57}';
 const COD_TRASH: char = '\u{ea81}';
+const COD_PLAY: char = '\u{eb2c}';
+const COD_PAUSE: char = '\u{ead1}';
 
 /// The font the codicons come from. Made once: naming a family allocates, cloning one doesn't.
 fn icons_family() -> FontFamily {
@@ -86,6 +88,7 @@ pub enum EditGlyph {
     SelectLine,
     Open,
     Search,
+    Read,
 }
 
 impl EditGlyph {
@@ -98,6 +101,7 @@ impl EditGlyph {
             EditGlyph::SelectLine => '\u{eb85}', // list-selection
             EditGlyph::Open => '\u{eb14}',       // link-external
             EditGlyph::Search => '\u{ea6d}',     // search
+            EditGlyph::Read => '\u{eaa4}',       // book
         }
     }
 }
@@ -167,6 +171,16 @@ pub fn icon_more_vertical(p: &Painter, r: Rect, c: Color32) {
     for k in [-1.0, 0.0, 1.0] {
         p.circle_filled(r.center() + Vec2::new(0.0, step * k), radius, c);
     }
+}
+
+/// A play triangle.
+pub fn icon_play(p: &Painter, r: Rect, c: Color32) {
+    codicon(p, r, c, COD_PLAY);
+}
+
+/// Two pause bars.
+pub fn icon_pause(p: &Painter, r: Rect, c: Color32) {
+    codicon(p, r, c, COD_PAUSE);
 }
 
 /// A trash can (delete).

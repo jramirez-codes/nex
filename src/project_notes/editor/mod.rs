@@ -11,7 +11,7 @@
 //! line out as a galley, painting them, and answering where a char is and what a click
 //! hit), `highlight` (a code block's syntax colours, kept per block), `copy_button` (a code block's
 //! Copy button: hover, click, the "Copied" moment), `touch` (selecting by finger or mouse, and
-//! when the edit menu is asked for), and this file (the
+//! when the edit menu is asked for), `reading` (the Reading aid), and this file (the
 //! [`Editor`]: caret, selection, keys, undo, scrolling, zoom, the mouse). The pane around it
 //! (saving, which keys reach it) is `project_notes::pane`.
 //!
@@ -25,6 +25,7 @@ mod fold;
 mod highlight;
 mod inline;
 mod model;
+pub mod reading;
 mod reveal;
 mod touch;
 mod view;
@@ -148,6 +149,8 @@ pub struct Editor {
     pressed: Option<(Hit, u64)>,
     /// The last click that folded or unfolded.
     fold_click: Option<FoldClick>,
+    /// The Reading aid, while it runs (see `reading`).
+    reading: Option<reading::Reading>,
 }
 
 /// A click on a fold arrow. Clicked again in the same place, it is the same arrow's, though a
@@ -193,6 +196,7 @@ impl Editor {
             hover_line: None,
             pressed: None,
             fold_click: None,
+            reading: None,
         }
     }
 
@@ -764,6 +768,8 @@ impl Editor {
     fn lay_out(&mut self, p: &Painter, width: f32, t: &Theme, focused: bool, zoom: f32) {
         let kinds = model::classify(&self.lines);
         self.settle_folds(&kinds);
+        // A note being read is all rendered: there is no caret in it.
+        let focused = focused && self.reading.is_none();
         let mut reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
         // Text stays still under a pointer that selects: what syntax shows changes on release.
         if matches!(self.drag, Drag::Text | Drag::Held)
@@ -805,7 +811,7 @@ impl Editor {
     /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
     /// Returns whether the text changed.
     fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
-        if self.copy.swallows() {
+        if self.copy.swallows() || self.reading_mouse(ui, rect, resp) {
             return false;
         }
         let Some(left) = self.layout().map(|l| l.left) else { return false };
@@ -941,6 +947,7 @@ impl Editor {
         self.copy_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
+        let room = self.follow_reading(ui, rect);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
         let reveal = std::mem::take(&mut self.reveal_caret).then(|| {
             let r = lay.caret_rect(self.caret.line, self.caret.col);
@@ -951,13 +958,16 @@ impl Editor {
         if ui.input(|i| i.multi_touch().is_some()) {
             self.scroll.pan.ignore();
         }
-        self.scroll.update(ui, rect, lay.height, reveal);
+        self.scroll.update(ui, rect, lay.height + room, reveal);
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
-        let selection = if args.focused { self.selection() } else { None };
-        let caret = args.focused.then_some(self.caret);
-        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch });
+        let editing = args.focused && self.reading.is_none();
+        let selection = if editing { self.selection() } else { None };
+        let caret = editing.then_some(self.caret);
+        self.paint_reading_marks(&p, origin, t);
+        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() });
+        self.paint_reading_word(&p, origin, t);
         self.paint_copy_buttons(&p, origin, t);
-        self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height);
+        self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
         EditorOutput { changed, blinks: false, menu: self.touch.menu.take() }
     }

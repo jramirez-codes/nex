@@ -108,12 +108,13 @@ impl Pane {
     }
 
     /// Whether Escape (or the system Back key) closes something open in the pane (a menu,
-    /// a filter, a rename) rather than going back a tab.
+    /// a filter, a rename, a note's reading) rather than going back a tab.
     pub(in crate::app) fn escape_closes(&self) -> bool {
         match self {
             Pane::Explorer(b) => b.escape_closes(),
             Pane::Diff(d) => d.escape_closes(),
-            Pane::Terminal(_) | Pane::Agents(_) | Pane::Note(_) => false,
+            Pane::Note(n) => n.reading().is_some(),
+            Pane::Terminal(_) | Pane::Agents(_) => false,
         }
     }
 
