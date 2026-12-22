@@ -6,15 +6,9 @@ use std::time::{Duration, Instant};
 use egui::{Event, Pos2};
 
 use crate::app::actions::Action;
-use crate::app::tests::{DESKTOP, TestApp};
+use crate::app::tests::{DESKTOP, TestApp, no_blink, repaint_delay};
 use crate::app::{HIDDEN_POLL_INTERVAL, PROCESS_POLL_INTERVAL};
-use crate::config::Config;
 use crate::pane::Axis;
-
-/// How long the frame asked to wait before the next one (`Duration::MAX`: for ever).
-fn repaint_delay(out: &egui::FullOutput) -> Duration {
-    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
-}
 
 /// Frames, with a pause between them, until every shell has printed its prompt and nothing
 /// more arrives.
@@ -65,13 +59,9 @@ fn poll_until_quiet(win: &mut TestApp) {
     win.frames(2);
 }
 
-fn quiet_config() -> Config {
-    Config { cursor_blink: false, ..Default::default() }
-}
-
 #[test]
 fn an_idle_window_asks_for_no_repaint() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     poll_until_quiet(&mut win);
     assert!(!win.app.timers.poll_armed, "the poll found nothing to follow");
@@ -83,7 +73,7 @@ fn an_idle_window_asks_for_no_repaint() {
 
 #[test]
 fn activity_arms_the_poll() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     poll_until_quiet(&mut win);
     assert_eq!(repaint_delay(&win.frame(Vec::new())), Duration::MAX);
@@ -94,7 +84,7 @@ fn activity_arms_the_poll() {
 
 #[test]
 fn hidden_tabs_are_polled_less_often() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 2);
     settle_shells(&mut win);
     let shown: Vec<_> = win.app.cur_tab().unwrap().root.panes();
     let hidden = win.terminals().into_iter().find(|id| !shown.contains(id)).expect("a hidden terminal");
@@ -116,7 +106,7 @@ fn hidden_tabs_are_polled_less_often() {
 
 #[test]
 fn no_snapshot_while_nothing_changes() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     // A baseline, so that an unchanged window never writes; the real session file is never
     // touched while `save_session` is off.
@@ -137,7 +127,7 @@ fn no_snapshot_while_nothing_changes() {
 #[test]
 fn the_process_poll_reads_off_the_ui_thread() {
     use crate::app::PROC_READS_HERE;
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     let shown = win.app.cur_tab().unwrap().root.panes()[0];
     let polls = |win: &TestApp| win.app.panes.terminal(shown).unwrap().proc_polls;
@@ -153,7 +143,7 @@ fn the_process_poll_reads_off_the_ui_thread() {
 
 #[test]
 fn a_process_change_arms_the_poll_and_marks_the_session() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     poll_until_quiet(&mut win);
     assert!(!win.app.timers.poll_armed);
@@ -169,7 +159,7 @@ fn a_process_change_arms_the_poll_and_marks_the_session() {
 
 #[test]
 fn a_read_for_a_replaced_pane_is_dropped() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     let id = win.app.cur_tab().unwrap().root.panes()[0];
     let t = win.app.panes.terminal_mut(id).unwrap();
@@ -188,7 +178,7 @@ fn a_read_for_a_replaced_pane_is_dropped() {
 #[test]
 fn a_read_older_than_a_ui_refresh_is_dropped() {
     use crate::platform::ProcInfo;
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     let id = win.app.cur_tab().unwrap().root.panes()[0];
     let t = win.app.panes.terminal_mut(id).unwrap();
@@ -218,7 +208,7 @@ fn a_read_older_than_a_ui_refresh_is_dropped() {
 /// and hidden tabs stay due, so the next poll reads them.
 #[test]
 fn a_poll_while_a_read_is_out_stays_armed_and_keeps_hidden_tabs_due() {
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 2);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 2);
     settle_shells(&mut win);
     poll_until_quiet(&mut win);
     // A read that doesn't come in until the test lets it.
@@ -249,7 +239,7 @@ fn a_poll_while_a_read_is_out_stays_armed_and_keeps_hidden_tabs_due() {
 #[test]
 fn a_change_read_in_the_frame_a_poll_is_due_keeps_it_armed() {
     use crate::platform::ProcInfo;
-    let mut win = TestApp::with_tabs(quiet_config(), DESKTOP, 1);
+    let mut win = TestApp::with_tabs(no_blink(), DESKTOP, 1);
     settle_shells(&mut win);
     poll_until_quiet(&mut win);
     assert!(!win.app.timers.poll_armed);

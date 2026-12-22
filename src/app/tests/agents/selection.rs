@@ -9,7 +9,7 @@ use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
 
 use crate::app::ssh::hosts::direct_target;
-use crate::app::tests::{DESKTOP, SETTLE, TestApp, btn};
+use crate::app::tests::{DESKTOP, MENU_FADE_IN, SETTLE, TestApp, btn, quiet_shell};
 use crate::config::Config;
 use crate::pane::PaneId;
 use crate::platform::ProcInfo;
@@ -18,14 +18,6 @@ use crate::remote::ssh::Server;
 use crate::remote::ssh::host::RemoteHost;
 use crate::terminal::RemotePane;
 use crate::ui::edit_menu::MenuItem;
-
-/// Frames for the menu to fade in (its fade is 0.2s; a frame is 16ms).
-const FADE_IN: usize = 20;
-
-/// Terminals run a program that prints nothing, so no output clears a selection.
-fn quiet() -> Config {
-    Config { command: Some("sleep 3600".into()), ..Config::default() }
-}
 
 /// A window whose terminal is full of words, with mouse tracking on (as Claude Code turns it
 /// on) and `argv` in its foreground; the terminal, its rect, and a point on its first word.
@@ -71,19 +63,19 @@ fn first_item(s: &TestApp) -> Option<MenuItem> {
 fn drag(s: &mut TestApp, id: PaneId, p: Pos2) {
     hover(s, id, p);
     s.drag(p, p + Vec2::new(120.0, 0.0), 6, 2);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
 }
 
 fn right_click(s: &mut TestApp, pos: Pos2) {
     let button = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
     s.frame(vec![Event::PointerMoved(pos), button(true)]);
     s.frame(vec![button(false)]);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
 }
 
 #[test]
 fn a_drag_over_an_agent_selects_and_shows_the_menu() {
-    let (mut s, id, _, p) = ssh_agent(quiet());
+    let (mut s, id, _, p) = ssh_agent(quiet_shell());
     drag(&mut s, id, p);
     assert!(selection(&s, id).is_some_and(|t| !t.is_empty()), "the drag didn't select");
     assert_eq!(first_item(&s), Some(MenuItem::Copy), "no menu after the drag");
@@ -92,12 +84,12 @@ fn a_drag_over_an_agent_selects_and_shows_the_menu() {
 
 #[test]
 fn a_plain_click_reaches_the_agent() {
-    let (mut s, id, _, p) = ssh_agent(quiet());
+    let (mut s, id, _, p) = ssh_agent(quiet_shell());
     // The motion report names the cell the click should be at.
     let motion = hover(&mut s, id, p);
     let cell = motion.strip_prefix("\x1b[<35;").and_then(|m| m.strip_suffix('M')).expect("no motion report");
     s.click(p);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
     assert_eq!(sent(&s, id), format!("\x1b[<0;{cell}M\x1b[<0;{cell}m"));
     assert_eq!(selection(&s, id), None);
     assert_eq!(first_item(&s), None);
@@ -105,20 +97,20 @@ fn a_plain_click_reaches_the_agent() {
 
 #[test]
 fn a_double_click_over_an_agent_selects_the_word() {
-    let (mut s, id, _, p) = ssh_agent(quiet());
+    let (mut s, id, _, p) = ssh_agent(quiet_shell());
     s.click(p);
     s.click(p);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
     assert_eq!(selection(&s, id).as_deref(), Some("hello"));
     assert_eq!(first_item(&s), Some(MenuItem::Copy), "no menu after a double click");
 }
 
 #[test]
 fn a_right_click_on_nexs_selection_opens_the_menu_and_off_it_reaches_the_agent() {
-    let (mut s, id, r, p) = ssh_agent(quiet());
+    let (mut s, id, r, p) = ssh_agent(quiet_shell());
     drag(&mut s, id, p);
     s.app.close_edit_menu(false);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
     assert_eq!(first_item(&s), None);
 
     let on = p + Vec2::new(40.0, 0.0);
@@ -128,7 +120,7 @@ fn a_right_click_on_nexs_selection_opens_the_menu_and_off_it_reaches_the_agent()
     assert_eq!(sent(&s, id), "", "the program was told of it");
 
     s.app.close_edit_menu(false);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
     let off = Pos2::new(r.right() - 40.0, r.bottom() - 40.0);
     hover(&mut s, id, off);
     right_click(&mut s, off);
@@ -141,14 +133,14 @@ fn a_right_click_on_nexs_selection_opens_the_menu_and_off_it_reaches_the_agent()
 #[test]
 fn hovering_over_a_selection_reports_no_motion() {
     for selection_menu in [true, false] {
-        let (mut s, id, r, p) = ssh_agent(Config { selection_menu, ..quiet() });
+        let (mut s, id, r, p) = ssh_agent(Config { selection_menu, ..quiet_shell() });
         drag(&mut s, id, p);
         assert_eq!(first_item(&s).is_some(), selection_menu);
         let away = Pos2::new(r.right() - 40.0, r.bottom() - 40.0);
         assert_eq!(hover(&mut s, id, away), "", "menu {selection_menu}");
 
         s.app.close_edit_menu(false);
-        s.frames(FADE_IN);
+        s.frames(MENU_FADE_IN);
         assert!(selection(&s, id).is_some());
         assert_eq!(hover(&mut s, id, p), "", "menu {selection_menu}, closed");
 
@@ -161,7 +153,7 @@ fn hovering_over_a_selection_reports_no_motion() {
 #[test]
 fn a_press_that_selects_nothing_reaches_the_agent() {
     for out in [0.5, 60.0] {
-        let (mut s, id, r, p) = ssh_agent(quiet());
+        let (mut s, id, r, p) = ssh_agent(quiet_shell());
         // Just inside the right edge of the third cell.
         let edge = Pos2::new(r.left() + 3.0 * s.app.pane_metrics(id).width - 0.25, p.y);
         let motion = hover(&mut s, id, edge);
@@ -172,17 +164,11 @@ fn a_press_that_selects_nothing_reaches_the_agent() {
         let end = if out > 1.0 { edge } else { slipped };
         s.frame(vec![Event::PointerMoved(end)]);
         s.frame(vec![btn(end, false)]);
-        s.frames(FADE_IN);
+        s.frames(MENU_FADE_IN);
         assert_eq!(sent(&s, id), format!("\x1b[<0;{cell}M\x1b[<0;{cell}m"), "out {out}");
         assert_eq!(selection(&s, id), None, "out {out}");
         assert_eq!(first_item(&s), None, "out {out}");
     }
-}
-
-/// `bytes` printed by the program in terminal `id`.
-fn print(s: &TestApp, id: PaneId, bytes: &str) {
-    let mut parser: Processor<StdSyncHandler> = Processor::new();
-    parser.advance(&mut *s.app.panes.terminal(id).unwrap().term.lock(), bytes.as_bytes());
 }
 
 /// A long drag is never a click, though it selects nothing: over blank cells, or over text
@@ -190,7 +176,7 @@ fn print(s: &TestApp, id: PaneId, bytes: &str) {
 #[test]
 fn a_long_drag_that_selects_nothing_sends_nothing() {
     for erased in [false, true] {
-        let (mut s, id, _, p) = ssh_agent(quiet());
+        let (mut s, id, _, p) = ssh_agent(quiet_shell());
         // The words end well before the blank cells.
         let from = if erased { p } else { p + Vec2::new(400.0, 0.0) };
         let to = from + Vec2::new(120.0, 0.0);
@@ -198,10 +184,10 @@ fn a_long_drag_that_selects_nothing_sends_nothing() {
         s.frame(vec![btn(from, true)]);
         s.frame(vec![Event::PointerMoved(to)]);
         if erased {
-            print(&s, id, "\x1b[2J");
+            s.print(id, "\x1b[2J");
         }
         s.frame(vec![btn(to, false)]);
-        s.frames(FADE_IN);
+        s.frames(MENU_FADE_IN);
         assert_eq!(sent(&s, id), "", "erased {erased}");
         assert!(s.app.panes.terminal(id).unwrap().term.lock().selection.is_none(), "erased {erased}");
         assert_eq!(first_item(&s), None, "erased {erased}");
@@ -212,7 +198,7 @@ fn a_long_drag_that_selects_nothing_sends_nothing() {
 /// over it: a drag across it still selects, whether it redraws between moves or at the end.
 #[test]
 fn a_drag_across_a_line_the_agent_redraws_selects() {
-    let (mut s, id, r, p) = ssh_agent(quiet());
+    let (mut s, id, r, p) = ssh_agent(quiet_shell());
     let height = s.app.pane_metrics(id).height;
     // The row under the pressed one, counted from 1.
     let status = ((p.y - r.top()) / height) as usize + 2;
@@ -221,11 +207,11 @@ fn a_drag_across_a_line_the_agent_redraws_selects() {
     s.frame(vec![btn(p, true)]);
     for rows in [1.0, 2.0, 3.0] {
         s.frame(vec![Event::PointerMoved(p + Vec2::new(0.0, rows * height))]);
-        print(&s, id, &redraw);
+        s.print(id, &redraw);
         assert_eq!(selection(&s, id), None, "the redraw didn't drop the selection");
     }
     s.frame(vec![btn(p + Vec2::new(0.0, 3.0 * height), false)]);
-    s.frames(FADE_IN);
+    s.frames(MENU_FADE_IN);
     let text = selection(&s, id).expect("nothing selected");
     assert!(text.contains("world from a terminal\nworking\nhello world from a terminal\n"), "{text:?}");
     assert_eq!(first_item(&s), Some(MenuItem::Copy), "no menu after the drag");
@@ -235,7 +221,7 @@ fn a_drag_across_a_line_the_agent_redraws_selects() {
 /// With the menu off there is nothing for a right click on the selection to open.
 #[test]
 fn a_right_click_reaches_the_agent_when_the_menu_is_off() {
-    let (mut s, id, _, p) = ssh_agent(Config { selection_menu: false, ..quiet() });
+    let (mut s, id, _, p) = ssh_agent(Config { selection_menu: false, ..quiet_shell() });
     drag(&mut s, id, p);
     right_click(&mut s, p + Vec2::new(40.0, 0.0));
     let sent = sent(&s, id);
@@ -245,7 +231,7 @@ fn a_right_click_reaches_the_agent_when_the_menu_is_off() {
 
 #[test]
 fn a_program_that_is_not_an_agent_keeps_the_mouse() {
-    let (mut s, id, _, p) = window(quiet(), &["vim"]);
+    let (mut s, id, _, p) = window(quiet_shell(), &["vim"]);
     assert!(!s.app.shows_agent(id));
     drag(&mut s, id, p);
     let sent = sent(&s, id);
@@ -269,7 +255,7 @@ fn session(kind: &str) -> nex_host::proto::Session {
 /// nothing shows the agents, so the tracker stands still: the host's own list decides.
 #[test]
 fn a_connected_windows_agent_is_selected_in_with_files_as_home() {
-    let (mut s, id, _, p) = window(Config { system_notifications: false, ..quiet() }, &["sleep"]);
+    let (mut s, id, _, p) = window(Config { system_notifications: false, ..quiet_shell() }, &["sleep"]);
     let ctx = s.ctx.clone();
     s.app.toggle_explorer(&ctx);
     s.frames(SETTLE);
@@ -303,7 +289,7 @@ fn a_connected_windows_agent_is_selected_in_with_files_as_home() {
 
 #[test]
 fn selection_menu_off_still_selects_in_an_agent() {
-    let (mut s, id, _, p) = ssh_agent(Config { selection_menu: false, ..quiet() });
+    let (mut s, id, _, p) = ssh_agent(Config { selection_menu: false, ..quiet_shell() });
     drag(&mut s, id, p);
     assert!(selection(&s, id).is_some_and(|t| !t.is_empty()), "the drag didn't select");
     assert_eq!(first_item(&s), None);

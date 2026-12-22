@@ -1,6 +1,6 @@
 //! Touch drag from the explorer onto a terminal, replayed through egui as egui-winit sends it.
 
-use egui::{Event, Pos2, RawInput, Rect, TouchPhase};
+use egui::{Event, Pos2, RawInput, TouchPhase};
 
 use std::path::Path;
 
@@ -25,9 +25,6 @@ impl TestApp {
         input.screen_rect = next.screen_rect;
         input.time = next.time;
         self.frame_with(input);
-    }
-    fn card(&self, id: PaneId) -> Rect {
-        self.app.frame.card_rects.iter().find(|(p, _)| *p == id).expect("pane not shown").1
     }
     fn explorer(&self) -> PaneId {
         *self.app.frame.card_rects.iter().map(|(id, _)| id).find(|id| self.app.panes.explorer(**id).is_some()).unwrap()
@@ -163,58 +160,11 @@ fn two_terminals() -> (TestApp, PaneId, PaneId) {
 }
 
 impl TestApp {
-    /// The middle of pane `id`'s header, away from its buttons.
-    fn header(&self, id: PaneId) -> Pos2 {
-        let r = self.card(id);
-        Pos2::new(r.left() + 60.0, r.top() + 12.0)
-    }
-    fn order(&self) -> Vec<PaneId> {
-        self.app.cur_tab().unwrap().root.panes()
-    }
-    /// Press the mouse at `from` (a header) and drag to `to`, still holding the button.
-    fn grab(&mut self, from: Pos2, to: Pos2) {
-        self.frame(vec![Event::PointerMoved(from)]);
-        self.frame(vec![btn(from, true)]);
-        self.move_to(from, to);
-        assert!(self.app.input.pane_drag.is_some(), "header drag never started");
-    }
-    /// Move the held mouse from `from` to `to`.
-    fn move_to(&mut self, from: Pos2, to: Pos2) {
-        for k in 1..=20 {
-            self.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 20.0))]);
-        }
-    }
-    /// Let go of the mouse at `at`, and let everything settle.
-    fn release(&mut self, at: Pos2) {
-        self.frame(vec![btn(at, false)]);
-        self.frames(SETTLE);
-    }
-    /// Drag from `from` to `to` with the mouse, then let go.
-    fn mouse_drag(&mut self, from: Pos2, to: Pos2) {
-        self.grab(from, to);
-        self.release(to);
-    }
-    /// Keep still for `secs`.
-    fn hold(&mut self, secs: f64) {
-        for _ in 0..(secs / 0.016).ceil() as usize {
-            self.frame(vec![]);
-        }
-    }
+    /// Press Escape, and let everything settle.
     fn escape(&mut self) {
         let key = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         self.frame(vec![key]);
         self.frames(SETTLE);
-    }
-    /// Where tab `uid` is drawn in the title bar.
-    fn tab_at(&self, uid: u64) -> Pos2 {
-        self.app.chrome.strip.tab_hits.iter().find(|(u, _)| *u == uid).expect("tab not drawn").1.center()
-    }
-    fn shown_uid(&self) -> u64 {
-        self.app.cur_tab().unwrap().uid
-    }
-    /// The panes of the tab with `uid`.
-    fn panes_of(&self, uid: u64) -> Vec<PaneId> {
-        self.app.tabs.iter().find(|t| t.uid == uid).expect("no such tab").root.panes()
     }
 }
 
