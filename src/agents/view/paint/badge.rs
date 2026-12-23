@@ -52,8 +52,8 @@ pub(in crate::agents::view) const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0
 /// color, a disc of its status color inside it (`breath` fades a working one's), and on it
 /// the kind's glyph (a check for done, an × for failed); queued is the ring round a hollow.
 ///
-/// With `run`, a ring of its status color goes round that disc, inside the card-colored one
-/// (`breath` fades it while it works), and the disc and glyph are smaller to leave a gap.
+/// With `run`, the outer part of the ring is in that status's color (`breath` fades a working
+/// one's), and the disc and its glyph are a little smaller, a dark gap between them.
 pub(in crate::agents::view) fn badge(p: &Painter, at: Pos2, size: f32, kind: Badge, run: Option<Badge>, breath: f32) {
     p.circle_filled(at, size / 2.0, BADGE_RING);
     let r = match run {
