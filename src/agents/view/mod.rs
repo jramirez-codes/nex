@@ -107,6 +107,8 @@ struct Frame<'a> {
     base: PaneFrame<'a>,
     /// Which agents are on screen, for their rows' `Tab N`.
     viewing: &'a Viewing,
+    /// The messages between them, for the balls on the connectors.
+    traffic: &'a Traffic,
     now: Instant,
     /// Seconds, for what moves.
     time: f64,
@@ -138,6 +140,7 @@ impl AgentsPane {
         let f = Frame {
             base: PaneFrame { ui, theme: c, pane, clip: rect.intersect(painter.clip_rect()), focused },
             viewing,
+            traffic,
             now: Instant::now(),
             time,
             pulse: self.view.pulse.tick(time, window_focused),
@@ -185,7 +188,7 @@ impl AgentsPane {
         }
 
         self.scroll_to(&f, body, &laid, inset);
-        let busy = self.paint_list(&f, painter, body, &laid, inset, traffic, open_note);
+        let busy = self.paint_list(&f, painter, body, &laid, inset, open_note);
         self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), laid.layout.content_h + inset);
         self.float_notes(&f, painter, &notes);
         if busy {

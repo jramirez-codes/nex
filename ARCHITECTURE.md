@@ -152,7 +152,8 @@ src/
 │                         view/ (laying out and painting), reading/ (word by word, at a speed)
 ├── agents/           the Agents pane: every Claude Code / Codex agent at a glance
 │   ├── mod.rs            the pane's state and keys
-│   ├── model/            which panes are agents and what they're doing (`Tracker`, tracker.rs)
+│   ├── model/            which panes are agents and what they're doing (`Tracker`, tracker.rs),
+│   │                     and the messages between them (`Traffic`, traffic.rs)
 │   ├── local.rs          the agent CLIs (nex-host's `clis`) as they run in this machine's panes
 │   ├── group/            teams, and the pane's board (board.rs): pipelines in a section of
 │   │                     their own

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use egui::{Painter, Pos2, Rect, Response, Vec2};
 
 use crate::agents::AgentsPane;
-use crate::agents::model::{AgentKey, Traffic};
+use crate::agents::model::AgentKey;
 use crate::agents::motion::{self, Item};
 use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::paint::connectors;
@@ -100,7 +100,6 @@ struct Pointer {
 impl AgentsPane {
     /// The groups, headers, connectors and rows where the motion has them now, scrolled, with
     /// the clicks on the rows. Returns whether anything is still moving.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_list(
         &mut self,
         f: &Frame,
@@ -108,7 +107,6 @@ impl AgentsPane {
         body: Rect,
         laid: &LaidOut,
         inset: f32,
-        traffic: &Traffic,
         open_note: Option<(&crate::project_notes::Folder, &str)>,
     ) -> bool {
         let ui = f.ui;
@@ -133,7 +131,7 @@ impl AgentsPane {
         let Cards { marks, glide_key } = self.paint_team_cards(&l, &motion);
         self.paint_selection_glass(&l, &motion, glide_key);
         self.paint_connectors(&l, &motion);
-        self.paint_balls(&l, &motion, laid, traffic);
+        self.paint_balls(&l, &motion, laid);
         self.paint_rows(&l, &motion, &marks, glide_key, holding, open_note);
         // A hold whose row isn't drawn (or a right click's the pointer left) is over.
         if self.view.reveal.is_some_and(|r| !r.drawn) {
@@ -252,7 +250,7 @@ impl AgentsPane {
     }
 
     /// A ball for each message, on the connectors and under the rows (see `state::balls`).
-    fn paint_balls(&mut self, l: &List, motion: &Motion, laid: &LaidOut, traffic: &Traffic) {
+    fn paint_balls(&mut self, l: &List, motion: &Motion, laid: &LaidOut) {
         let f = l.f;
         let scene = Scene {
             laid,
@@ -265,7 +263,7 @@ impl AgentsPane {
             narrow: l.m.narrow,
             animate: f.animate,
         };
-        self.view.balls.paint(&scene, traffic);
+        self.view.balls.paint(&scene, f.traffic);
     }
 
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.
