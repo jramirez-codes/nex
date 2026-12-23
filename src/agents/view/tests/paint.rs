@@ -250,7 +250,10 @@ fn every_badge_kind_draws_the_ring() {
                     "{row_kind:?} {kind:?}: no ring {size} across at {spot:?}: {here:?}"
                 );
                 let inner = here.iter().any(|c| c.1 < size / 2.0 - 1.0 && (c.2 != Color32::TRANSPARENT || c.3 != Color32::TRANSPARENT));
-                assert!(inner, "{row_kind:?} {kind:?}: nothing inside the ring: {here:?}");
+                // A working pipeline has no inner circle: its blob is tested in `blob`.
+                if !(row_kind == RowKind::Pipeline && kind == Badge::Working) {
+                    assert!(inner, "{row_kind:?} {kind:?}: nothing inside the ring: {here:?}");
+                }
             }
         }
     }

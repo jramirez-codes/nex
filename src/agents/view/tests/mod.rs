@@ -23,6 +23,7 @@ use crate::agents::model::{Agent, AgentKey, AgentKind, Source, Status, Team};
 use crate::project_notes::Library;
 use egui::Pos2;
 
+mod blob;
 mod connectors;
 mod frame;
 mod glass;
