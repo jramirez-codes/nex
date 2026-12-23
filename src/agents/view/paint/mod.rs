@@ -35,8 +35,8 @@ pub(in crate::agents::view) use badge::{BADGE_INK, BADGE_RING, badge_at, run_pha
 pub(in crate::agents::view) use card::{CARD_RADIUS, card_border, glass_fill, member_rect};
 pub(in crate::agents::view) use card::{CardLook, GLASS_FAINT, GLASS_FULL, GLASS_PRESSED, card, glass, row_glass};
 #[cfg(test)]
-pub(in crate::agents::view) use colors::{BLUE, GREEN, ORANGE, PURPLE, RED, section_glyph};
-pub(in crate::agents::view) use colors::{badge_color, section_header};
+pub(in crate::agents::view) use colors::{BLUE, section_glyph};
+pub(in crate::agents::view) use colors::{GREEN, ORANGE, PURPLE, RED, badge_color, section_header};
 #[cfg(test)]
 pub(in crate::agents::view) use connectors::BRANCH_INK;
 pub(in crate::agents::view) use connectors::connector_marks;
