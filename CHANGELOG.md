@@ -67,8 +67,9 @@ All notable changes to nex are documented here. The format follows
   folder they work in, recorded under their name.
 - In the Agents pane, the badge of an agent that started a pipeline run now shows the run too:
   the centre is the agent and the ring round it is its run (breathing green while it works,
-  purple in review, blue when it finished and red when work wasn't approved, until you've
-  seen it). The centre turns orange when a stage of the run needs you.
+  purple in review, then blue when it finished, or red when it stopped or work wasn't
+  approved, until you've looked at its finished stages). The centre turns orange when a stage
+  of the run needs you.
 
 ### Changed
 

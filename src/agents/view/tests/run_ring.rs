@@ -37,6 +37,7 @@ fn run_of(pane: u64, parent: u64, status: Status, title: Option<&str>) -> Agent 
 
 const APPROVED: &str = "1 merged \u{2014} \u{2713} finished. merge approved 1: build (PR 27)";
 const NOT_APPROVED: &str = "1 failed \u{2014} \u{2717} finished. merge approved 0: nothing; not approved: build";
+const STOPPED: &str = "stage 2 of 3: build \u{2014} \u{2717} stopped: build failed";
 
 #[test]
 fn an_idle_agent_with_a_working_stage_has_a_working_ring() {
@@ -77,12 +78,22 @@ fn a_run_in_review_has_a_purple_ring() {
 
 #[test]
 fn a_finished_run_rings_until_it_is_seen() {
-    for (title, ring) in [(APPROVED, Badge::Done), (NOT_APPROVED, Badge::Failed)] {
+    for (title, ring) in [(APPROVED, Badge::Done), (NOT_APPROVED, Badge::Failed), (STOPPED, Badge::Failed)] {
         let r = rows(vec![agent(1, None), run_of(2, 1, Status::Done, Some(title))]);
         assert_eq!(look(&r, 1), (Badge::Idle, Some(ring)), "{title}");
         let r = rows(vec![agent(1, None), run_of(2, 1, Status::Idle, Some(title))]);
         assert_eq!(look(&r, 1), (Badge::Idle, None), "{title}");
     }
+}
+
+/// A run that stopped part way is Done by its finished stage: its ring and its own row are
+/// both red, and the row still says why it stopped.
+#[test]
+fn a_run_that_stopped_is_red_on_its_agent_and_its_own_row() {
+    let r = rows(vec![agent(1, None), run_of(2, 1, Status::Idle, Some(STOPPED)), with(3, 2, Status::Done)]);
+    assert_eq!(look(&r, 1), (Badge::Idle, Some(Badge::Failed)));
+    assert_eq!(look(&r, 2), (Badge::Failed, None));
+    assert_eq!(row(&r, 2).task.as_deref(), Some("\u{2717} stopped: build failed"));
 }
 
 #[test]
