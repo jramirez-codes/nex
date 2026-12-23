@@ -6,14 +6,18 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use nex_host::proto::{MessageKind, Sent, SubAgent, USER, Verdict};
+use nex_host::proto::{HEARTBEAT_SECS, MessageKind, Sent, SubAgent, USER, Verdict};
 
 use crate::agents::model::{AgentKey, remote_key, sub_key};
 
 /// The most events kept: more than a view could still be about to draw.
 const EVENTS_KEEP: usize = 64;
+/// Rounds further apart than this start over. An idle window has a round only when a host says
+/// something, which one being watched does at least every [`HEARTBEAT_SECS`]: longer, and no
+/// frames were drawn (the window was hidden), so what is new by now is old news.
+const ROUND_GAP: Duration = Duration::from_secs(HEARTBEAT_SECS + 5);
 
 /// What an event is about, which is its color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +49,9 @@ pub struct Event {
 /// What has been seen of the agents' messages, and the latest of them. Kept by the app, read
 /// by every Agents pane.
 ///
-/// A poll is one round: [`Traffic::host`] for each host heard from, [`Traffic::subs`] for
-/// each agent whose sub-agents are known, then [`Traffic::end_round`].
+/// A poll is one round: [`Traffic::start_round`], [`Traffic::host`] for each host being heard
+/// from, [`Traffic::subs`] for each agent whose sub-agents are known, then
+/// [`Traffic::end_round`].
 #[derive(Debug, Default)]
 pub struct Traffic {
     events: VecDeque<Event>,
@@ -55,12 +60,23 @@ pub struct Traffic {
     /// Each host's messages as of the last finished round: id and time sent, both, since ids
     /// start over with the daemon.
     hosts: HashMap<String, HashSet<(String, u64)>>,
-    /// Each lead's sub-agents as of the last finished round, and whether each is done.
-    leads: HashMap<AgentKey, HashMap<AgentKey, bool>>,
+    /// Each lead's sub-agents as of the last finished round.
+    leads: HashMap<AgentKey, Lead>,
     /// `hosts` for the round under way.
     next_hosts: HashMap<String, HashSet<(String, u64)>>,
     /// `leads` for the round under way.
-    next_leads: HashMap<AgentKey, HashMap<AgentKey, bool>>,
+    next_leads: HashMap<AgentKey, Lead>,
+    /// When the last round started.
+    round: Option<Instant>,
+}
+
+/// What a lead reported.
+#[derive(Debug)]
+struct Lead {
+    /// The conversation it was in, for a CLI that says.
+    conversation: Option<String>,
+    /// Its sub-agents, and whether each is done.
+    subs: HashMap<AgentKey, bool>,
 }
 
 impl Traffic {
@@ -76,6 +92,15 @@ impl Traffic {
         if self.events.len() > EVENTS_KEEP {
             self.events.pop_front();
         }
+    }
+
+    /// A round of reports begins. After a long gap every report is a first one again.
+    pub fn start_round(&mut self, now: Instant) {
+        if self.round.is_some_and(|last| now.saturating_duration_since(last) > ROUND_GAP) {
+            self.hosts.clear();
+            self.leads.clear();
+        }
+        self.round = Some(now);
     }
 
     /// What `host` (as [`remote_key`](crate::agents::model::remote_key) takes it) says was
@@ -99,20 +124,21 @@ impl Traffic {
         }
     }
 
-    /// The sub-agents `lead` has now. Its first report only marks them as seen.
-    pub fn subs(&mut self, lead: AgentKey, subs: &[SubAgent], now: Instant) {
+    /// The sub-agents `lead` has now in `conversation` (`None` for a CLI that doesn't say). Its
+    /// first report, and its first in another conversation, only mark them as seen.
+    pub fn subs(&mut self, lead: AgentKey, conversation: Option<&str>, subs: &[SubAgent], now: Instant) {
         // The first report of a round wins.
         if self.next_leads.contains_key(&lead) {
             return;
         }
-        let before = self.leads.get(&lead);
+        let before = self.leads.get(&lead).filter(|l| l.conversation.as_deref() == conversation);
         let mut marked = HashMap::new();
         let mut new = Vec::new();
         for sub in subs {
             let key = sub_key(lead, &sub.id);
             marked.insert(key, sub.done);
             let Some(before) = before else { continue };
-            let was_done = before.get(&key).copied();
+            let was_done = before.subs.get(&key).copied();
             if was_done.is_none() {
                 new.push((lead, key, Tone::Plain));
             }
@@ -120,7 +146,7 @@ impl Traffic {
                 new.push((key, lead, Tone::Good));
             }
         }
-        self.next_leads.insert(lead, marked);
+        self.next_leads.insert(lead, Lead { conversation: conversation.map(str::to_string), subs: marked });
         for (from, to, tone) in new {
             self.push(from, to, tone, now);
         }
@@ -141,6 +167,7 @@ impl Traffic {
         self.leads.clear();
         self.next_hosts.clear();
         self.next_leads.clear();
+        self.round = None;
     }
 }
 
@@ -182,7 +209,7 @@ mod tests {
 
     /// One round in which only [`lead`] reports.
     fn round(t: &mut Traffic, subs: &[SubAgent]) {
-        t.subs(lead(), subs, Instant::now());
+        t.subs(lead(), None, subs, Instant::now());
         t.end_round();
     }
 
@@ -290,10 +317,39 @@ mod tests {
     fn the_first_report_of_a_lead_in_a_round_wins() {
         let mut t = Traffic::default();
         round(&mut t, &[]);
-        t.subs(lead(), &[], Instant::now());
-        t.subs(lead(), &[sub("one", false)], Instant::now());
+        t.subs(lead(), None, &[], Instant::now());
+        t.subs(lead(), None, &[sub("one", false)], Instant::now());
         t.end_round();
         assert_eq!(t.events().count(), 0);
+    }
+
+    #[test]
+    fn another_conversation_is_a_first_report() {
+        let mut t = Traffic::default();
+        let mut round = |conversation: Option<&str>, subs: &[SubAgent]| {
+            t.subs(lead(), conversation, subs, Instant::now());
+            t.end_round();
+            t.events().count()
+        };
+        assert_eq!(round(Some("one"), &[sub("a", false)]), 0);
+        assert_eq!(round(Some("two"), &[sub("b", false), sub("c", true)]), 0, "another one's list");
+        assert_eq!(round(Some("two"), &[sub("b", true), sub("c", true)]), 1, "then what changes in it");
+        assert_eq!(round(Some("one"), &[sub("a", true)]), 1, "and back");
+    }
+
+    #[test]
+    fn a_long_gap_between_rounds_starts_over_and_a_heartbeats_doesnt() {
+        let start = Instant::now();
+        for (gap, events) in [(Duration::from_secs(HEARTBEAT_SECS), 2), (ROUND_GAP + Duration::from_millis(1), 0)] {
+            let mut t = Traffic::default();
+            for (at, mail, subs) in [(start, vec![], vec![]), (start + gap, vec![sent("m1", "a", "b", 1)], vec![sub("one", false)])] {
+                t.start_round(at);
+                t.host("demo", &mail, at);
+                t.subs(lead(), None, &subs, at);
+                t.end_round();
+            }
+            assert_eq!(t.events().count(), events, "after {gap:?}");
+        }
     }
 
     #[test]
@@ -308,7 +364,7 @@ mod tests {
 
         for n in 0..100 {
             t.host("demo", &[sent("m1", "a", "b", n)], Instant::now());
-            t.subs(remote_key("demo", &n.to_string()), &[sub("one", false)], Instant::now());
+            t.subs(remote_key("demo", &n.to_string()), None, &[sub("one", false)], Instant::now());
             t.end_round();
         }
         assert_eq!(t.hosts.len(), 1);
@@ -324,7 +380,7 @@ mod tests {
         mail(&mut t, &[sent("m1", "a", "b", 1)]);
         round(&mut t, &[]);
         t.host("demo", &[], Instant::now());
-        t.subs(lead(), &[], Instant::now());
+        t.subs(lead(), None, &[], Instant::now());
         t.reset();
         assert_eq!(t.events().count(), 0);
         assert!(t.hosts.is_empty() && t.leads.is_empty() && t.next_hosts.is_empty() && t.next_leads.is_empty());

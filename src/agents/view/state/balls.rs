@@ -2,16 +2,20 @@
 //! child, down the line to the child or up it to the parent.
 //!
 //! Start at [`Balls::paint`]. A ball keeps no place of its own: each frame its way is worked
-//! out again from where the rows are drawn, so it is always on the line as drawn.
+//! out again from where the rows are drawn, so it is always on the line as drawn. What it looks
+//! like is in `comet`.
 
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Painter, Pos2, Rect, Vec2};
+use egui::{Color32, Painter, Pos2, Vec2};
 
 use crate::agents::model::{AgentKey, Event, Tone, Traffic};
+use crate::agents::motion::Item;
 use crate::agents::view::LaidOut;
+use crate::agents::view::paint::connectors::line_starts;
 use crate::agents::view::paint::{GREEN, ORANGE, PURPLE, RED};
-use crate::agents::view::state::motion_state::Motion;
+use crate::agents::view::state::comet::{self, Comet};
+use crate::agents::view::state::motion_state::{Drawn, Motion};
 use crate::ui::icons::branch_path;
 use crate::ui::motion::glide::ease_in_out;
 
@@ -30,9 +34,8 @@ const FASTEST: f64 = 0.5;
 const SLOWEST: f64 = 1.1;
 /// The part of its time a ball takes to fade in, and to fade out.
 const RAMP: f32 = 0.1;
-/// The trail: this many circles, at where the ball was over the last [`TRAIL_TIME`] seconds.
-const TRAIL: usize = 8;
-const TRAIL_TIME: f64 = 0.1;
+/// The tail reaches back to where the ball was this long ago (seconds).
+const TAIL_TIME: f64 = 0.1;
 /// The ball's radius, and in the narrow list.
 const RADIUS: f32 = 3.0;
 const NARROW_RADIUS: f32 = 3.75;
@@ -55,12 +58,22 @@ pub(in crate::agents::view) struct Scene<'a> {
 
 /// What an event is on the list as laid out.
 enum Way {
-    /// Its two ends are joined by a line: `child`'s, gone `up` when the child sent it.
-    Line { team: AgentKey, parent: AgentKey, child: AgentKey, up: bool },
+    /// Its two ends are joined by a line.
+    Line(Line),
     /// It gets no ball: they aren't joined, or their card is closed.
     Drop,
     /// An end isn't listed yet, or the line isn't drawn yet.
     Wait,
+}
+
+/// A line between two agents, and which way along it.
+#[derive(Clone, Copy)]
+struct Line {
+    team: AgentKey,
+    parent: AgentKey,
+    child: AgentKey,
+    /// The child sent it.
+    up: bool,
 }
 
 /// A launched ball.
@@ -73,8 +86,9 @@ struct Ball {
     up: bool,
     /// When it sets off (frame time).
     start: f64,
-    /// Fixed the first time its way is known.
-    duration: Option<f64>,
+    /// How long it takes: by how long the way is once the rows are where they are headed (a new
+    /// row's starts out a few points long).
+    duration: f64,
 }
 
 /// An event waiting for its line.
@@ -93,7 +107,7 @@ struct Waiting {
 pub(in crate::agents::view) struct Painted {
     pub(in crate::agents::view) child: AgentKey,
     pub(in crate::agents::view) up: bool,
-    /// Its centre on screen, and its trail's.
+    /// Its centre on screen, and points down the middle of its tail, a point apart.
     pub(in crate::agents::view) head: Pos2,
     pub(in crate::agents::view) trail: Vec<Pos2>,
     pub(in crate::agents::view) opacity: f32,
@@ -154,47 +168,42 @@ impl Balls {
         });
         for w in waited.chain(fresh).collect::<Vec<_>>() {
             match way(s, w.from, w.to) {
-                Way::Line { child, up, .. } => self.launch(s.now, w, child, up),
+                Way::Line(line) => self.launch(s, w, line),
                 Way::Drop => {}
                 Way::Wait => self.waiting.push(w),
             }
         }
     }
 
-    /// A ball for `w`, after the ones already going its way on `child`'s line.
-    fn launch(&mut self, now: f64, w: Waiting, child: AgentKey, up: bool) {
+    /// A ball for `w`, after the ones already going its way on its line.
+    fn launch(&mut self, s: &Scene, w: Waiting, line: Line) {
+        let Line { child, up, .. } = line;
         let same = || self.balls.iter().filter(|b| b.child == child && b.up == up);
-        if same().filter(|b| b.start > now).count() >= QUEUED {
+        if same().filter(|b| b.start > s.now).count() >= QUEUED {
             return;
         }
-        let start = same().map(|b| b.start + GAP).fold(now, f64::max);
-        self.balls.push(Ball { from: w.from, to: w.to, tone: w.tone, child, up, start, duration: None });
+        let start = same().map(|b| b.start + GAP).fold(s.now, f64::max);
+        let duration = path(s, &line, Item::target_y).map_or(FASTEST, |p| duration(comet::length(&p)));
+        self.balls.push(Ball { from: w.from, to: w.to, tone: w.tone, child, up, start, duration });
     }
 
     /// Draw `ball` where it is now. Whether it goes on: not once it has landed, nor when its
     /// line is gone.
     fn fly(&mut self, s: &Scene, ball: &mut Ball) -> bool {
-        let Way::Line { team, parent, child, up } = way(s, ball.from, ball.to) else { return false };
-        if (child, up) != (ball.child, ball.up) {
+        let Way::Line(line) = way(s, ball.from, ball.to) else { return false };
+        if (line.child, line.up) != (ball.child, ball.up) || s.now >= ball.start + ball.duration {
             return false;
         }
-        let ppp = s.painter.pixels_per_point();
-        let Some((mut path, opacity)) = path(s, team, parent, child, ppp) else { return false };
-        if !path.is_empty() {
-            ball.duration.get_or_insert_with(|| duration(length(&path)));
-        }
-        let duration = ball.duration.unwrap_or(FASTEST);
-        if s.now >= ball.start + duration {
-            return false;
-        }
+        let Some(mut path) = path(s, &line, |row| row.y(s.now)) else { return false };
         if path.is_empty() || s.now < ball.start {
             return true;
         }
-        if up {
+        if line.up {
             path.reverse();
         }
-        let t = ((s.now - ball.start) / duration) as f32;
-        let opacity = opacity * (t.min(1.0 - t) / RAMP).clamp(0.0, 1.0);
+        let t = ((s.now - ball.start) / ball.duration) as f32;
+        let row = s.motion.rows.get(&line.child).map_or(0.0, |r| r.opacity(s.now));
+        let opacity = row * (t.min(1.0 - t) / RAMP).clamp(0.0, 1.0);
         if opacity <= 0.0 {
             return true;
         }
@@ -205,26 +214,25 @@ impl Balls {
             Tone::Changes => PURPLE,
             Tone::Failed => RED,
         };
-        let total = length(&path);
-        let at = |time: f64| along(&path, total * ease_in_out(((time - ball.start) / duration) as f32));
-        let radius = if s.narrow { NARROW_RADIUS } else { RADIUS };
-        let head = at(s.now);
-        let trail: Vec<Pos2> =
-            (1..=TRAIL).map(|i| s.now - TRAIL_TIME * i as f64 / TRAIL as f64).take_while(|&time| time >= ball.start).map(at).collect();
-        let circle = |centre: Pos2, r: f32, strength: f32| {
-            s.painter.circle_filled(centre, r, color.gamma_multiply(opacity * strength));
+        let total = comet::length(&path);
+        let gone = |time: f64| total * ease_in_out(((time - ball.start) / ball.duration).max(0.0) as f32);
+        let comet = Comet {
+            path: &path,
+            head: gone(s.now),
+            tail: gone(s.now - TAIL_TIME),
+            radius: if s.narrow { NARROW_RADIUS } else { RADIUS },
+            color: color.gamma_multiply(opacity),
         };
-        for (size, strength) in [(2.5, 0.08), (1.9, 0.14), (1.4, 0.25)] {
-            circle(head, radius * size, strength);
-        }
-        // The oldest first, so the newer are over them.
-        for (i, &p) in trail.iter().enumerate().rev() {
-            let left = 1.0 - (i + 1) as f32 / (TRAIL + 1) as f32;
-            circle(p, radius * (0.35 + 0.55 * left), 0.6 * left);
-        }
-        circle(head, radius, 1.0);
+        comet.paint(s.painter);
         #[cfg(test)]
-        self.painted.push(Painted { child, up, head, trail, opacity, color });
+        self.painted.push(Painted {
+            child: line.child,
+            up: line.up,
+            head: comet::along(&path, comet.head),
+            trail: (0..=(comet.head - comet.tail) as usize).map(|i| comet::along(&path, comet.head - i as f32)).collect(),
+            opacity,
+            color,
+        });
         true
     }
 }
@@ -253,48 +261,37 @@ fn way(s: &Scene, from: AgentKey, to: AgentKey) -> Way {
     }
     let team = team(i);
     let drawn = s.motion.connectors.get(&team).is_some_and(|c| c.data.chains.iter().flatten().any(|p| p.is_elbow() && p.owner == child));
-    if drawn { Way::Line { team, parent, child, up } } else { Way::Wait }
+    if drawn { Way::Line(Line { team, parent, child, up }) } else { Way::Wait }
 }
 
-/// The way from `parent` down to `child` on screen where the rows are now, and how opaque the
-/// child's row is. `None` when the line or a row of it isn't there; empty when the child's arm
-/// isn't below where the line starts.
-fn path(s: &Scene, team: AgentKey, parent: AgentKey, child: AgentKey, ppp: f32) -> Option<(Vec<Pos2>, f32)> {
-    let pieces = || s.motion.connectors.get(&team).into_iter().flat_map(|c| c.data.chains.iter().flatten());
-    let elbow = pieces().find(|p| p.is_elbow() && p.owner == child)?;
-    // The line starts at the lowest piece of it in the parent's row: just below its avatar.
-    let first = pieces()
-        .filter(|p| p.owner == parent && (p.slot.left() - elbow.slot.left()).abs() < 0.01)
-        .max_by(|a, b| a.slot.top().total_cmp(&b.slot.top()))?;
-    let (c, p) = (s.motion.rows.get(&child)?, s.motion.rows.get(&parent)?);
+/// The way down `line` on screen, with each row's top at `y`. `None` when a row of it or the line
+/// isn't there; empty when the child's arm isn't below where the line starts.
+fn path(s: &Scene, line: &Line, y: impl Fn(&Item<AgentKey, Drawn>) -> f32) -> Option<Vec<Pos2>> {
+    let connectors = &s.motion.connectors.get(&line.team)?.data;
+    let y = |key: AgentKey| s.motion.rows.get(&key).map(&y);
+    let starts = line_starts(connectors, y);
+    let pieces = || connectors.chains.iter().zip(&starts).flat_map(|(chain, start)| chain.iter().map(move |p| (p, *start)));
+    let (elbow, elbow_line) = pieces().find(|(p, _)| p.is_elbow() && p.owner == line.child)?;
+    // The way starts at the lowest piece of the line in the parent's row: just below its avatar.
+    let (first, first_line) = pieces()
+        .filter(|(p, _)| p.owner == line.parent && (p.slot.left() - elbow.slot.left()).abs() < 0.01)
+        .max_by(|(a, _), (b, _)| a.slot.top().total_cmp(&b.slot.top()))?;
     // Each piece goes with its row (see `connectors::place`).
-    let slot: Rect = elbow.slot.translate(Vec2::new(0.0, c.y(s.now) - elbow.owner_top) + s.origin);
+    let slot = elbow.slot.translate(Vec2::new(0.0, y(line.child)? - elbow.owner_top));
     let top = if first.is_elbow() { first.slot.center().y } else { first.slot.top() };
-    let top = top + p.y(s.now) - first.owner_top + s.origin.y;
+    // Rows deeper than the levels go share one line down their column, from the first one's
+    // parent: a parent whose own arm is above where that starts has none of it there.
+    let top = (top + y(line.parent)? - first.owner_top).max(first_line?);
     // As `connectors::place` has it: an arm level with the line's start has no line to it,
     // though on the pixel grid it may sit just below.
-    let way = if slot.center().y > top + 0.01 { branch_path(slot, top, ppp) } else { Vec::new() };
-    Some((way, c.opacity(s.now)))
+    if slot.center().y <= top.max(elbow_line?) + 0.01 {
+        return Some(Vec::new());
+    }
+    Some(branch_path(slot.translate(s.origin), top + s.origin.y, s.painter.pixels_per_point()))
 }
 
 /// How long a ball takes over a way `length` points long.
 fn duration(length: f32) -> f64 {
     let t = ((length - SHORT) / (LONG - SHORT)).clamp(0.0, 1.0);
     FASTEST + (SLOWEST - FASTEST) * f64::from(t)
-}
-
-fn length(path: &[Pos2]) -> f32 {
-    path.windows(2).map(|w| w[0].distance(w[1])).sum()
-}
-
-/// The point `distance` along `path` (which isn't empty).
-fn along(path: &[Pos2], mut distance: f32) -> Pos2 {
-    for w in path.windows(2) {
-        let step = w[0].distance(w[1]);
-        if distance <= step && step > 0.0 {
-            return w[0] + (w[1] - w[0]) * (distance / step);
-        }
-        distance -= step;
-    }
-    path[path.len() - 1]
 }

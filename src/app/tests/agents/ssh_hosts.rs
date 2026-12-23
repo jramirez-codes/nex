@@ -1,5 +1,5 @@
 //! Agents on ssh hosts in the Agents pane: opening one, asking before stopping it, a host that
-//! stops answering, and the parent of a `nex-host spawn` helper.
+//! stops answering, the parent of a `nex-host spawn` helper, and what goes between agents there.
 
 use std::time::{Duration, Instant};
 
@@ -175,4 +175,72 @@ fn a_message_between_agents_on_an_ssh_host_is_an_event() {
     assert!(h.app.home_is_files() && !h.app.panes.has(PaneKind::Agents));
     h.app.track_agents();
     assert_eq!(h.app.agents.traffic.events().count(), 0);
+}
+
+/// An app with one agent on an ssh host, `a1b2c3d4`, and the events after each report of it.
+struct Reports(TestApp);
+
+impl Reports {
+    fn new() -> Self {
+        let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+        h.frames(1);
+        h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+        Reports(h)
+    }
+
+    /// The host's watch is in `state`, its last line saying the agent is in `conversation`
+    /// with `subs` (each with whether it is done), and `mail` was just sent there.
+    fn round(
+        &mut self,
+        state: crate::remote::host::State,
+        conversation: Option<&str>,
+        subs: &[(&str, bool)],
+        mail: &[u64],
+    ) -> Vec<(crate::agents::model::AgentKey, crate::agents::model::AgentKey)> {
+        let subs: Vec<_> = subs.iter().map(|(id, done)| serde_json::json!({"id": id, "name": id, "started": 1, "done": done})).collect();
+        let session = serde_json::from_value(serde_json::json!({
+            "id": "a1b2c3d4", "kind": "claude", "name": "agent", "cwd": "/", "argv": ["claude"], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": "working", "subagents": subs,
+            "claude": conversation.map(|id| serde_json::json!({"session_id": id}))
+        }))
+        .unwrap();
+        let mail = mail.iter().map(|n| serde_json::json!({"id": format!("m{n}"), "from": "a1b2c3d4", "to": "e5f6a7b8", "kind": "note", "sent": n}));
+        let snapshot = crate::remote::host::Snapshot {
+            state,
+            sessions: vec![session],
+            mail: serde_json::from_value(mail.collect()).unwrap(),
+            updated: Some(Instant::now()),
+            ..Default::default()
+        };
+        let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
+        let _wake = self.0.app.ssh.remote_hosts.watch_fake(target, snapshot);
+        self.0.app.track_agents();
+        self.0.app.agents.traffic.events().map(|e| (e.from, e.to)).collect()
+    }
+}
+
+#[test]
+fn a_remote_agents_sub_agent_is_an_event_as_it_starts_and_as_it_finishes() {
+    use crate::remote::host::State::Live;
+    let mut r = Reports::new();
+    let lead = remote_key("nex-test.invalid", "a1b2c3d4");
+    let new = crate::agents::model::sub_key(lead, "new");
+    assert_eq!(r.round(Live, None, &[], &[]), [], "its conversation isn't known yet");
+    assert_eq!(r.round(Live, Some("one"), &[("old", false)], &[]), [], "what it had already");
+    assert_eq!(r.round(Live, Some("one"), &[("old", false), ("new", false)], &[]), [(lead, new)]);
+    assert_eq!(r.round(Live, Some("one"), &[("old", false), ("new", true)], &[]), [(lead, new), (new, lead)]);
+    assert_eq!(r.round(Live, Some("two"), &[("other", false)], &[]).len(), 2, "another conversation's aren't new");
+}
+
+/// What happened while a host's connection was down isn't played when it is back.
+#[test]
+fn reconnecting_to_a_host_sets_off_no_burst() {
+    use crate::remote::host::{HostError, State};
+    let mut r = Reports::new();
+    let lost = || State::Failed(HostError::Remote("the host stopped answering".into()));
+    r.round(State::Live, Some("one"), &[("a", false)], &[1]);
+    assert_eq!(r.round(lost(), Some("one"), &[("a", false)], &[1]), []);
+    let missed = [("a", true), ("b", false), ("c", false)];
+    assert_eq!(r.round(State::Live, Some("one"), &missed, &[1, 2, 3]), [], "missed");
+    assert_eq!(r.round(State::Live, Some("one"), &missed, &[1, 2, 3, 4]).len(), 1, "then what is new");
 }

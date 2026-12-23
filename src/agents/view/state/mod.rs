@@ -3,6 +3,7 @@
 //! the piece you're after.
 //!
 //! - `balls`: the balls running along the connectors, one for each message.
+//! - `comet`: what one looks like: a glow, and the ball with its tail in one shape.
 //! - `glass`: the selection's glass gliding to the selected card, and the jump it's held on.
 //! - `motion_state`: where every row, header and connector is on its way to.
 //! - `notes`: the host notices over the list: swipes, closes, drawing.
@@ -11,6 +12,7 @@
 //! - `viewing`: what's on screen, how a row shows it, and the teams that opens.
 
 pub(in crate::agents::view) mod balls;
+mod comet;
 pub(in crate::agents::view) mod glass;
 pub(in crate::agents::view) mod motion_state;
 pub(in crate::agents::view) mod notes;

@@ -191,7 +191,7 @@ fn each_tone_has_its_color() {
         let [ball] = stage.painted() else { panic!("{tone:?}: one ball: {:?}", stage.painted()) };
         assert_eq!(ball.color, color, "{tone:?}");
         let fill = color.gamma_multiply(ball.opacity);
-        let drawn = shot.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.center == ball.head && c.fill == fill));
+        let drawn = meshes(&shot.shapes).iter().any(|m| m.vertices.iter().any(|v| v.pos == ball.head && v.color == fill));
         assert!(drawn, "{tone:?}: its head is painted");
         stage.run(1.5);
     }
@@ -326,6 +326,119 @@ fn frames_are_asked_for_only_while_a_ball_flies() {
     }
 }
 
+fn meshes(shapes: &[ClippedShape]) -> Vec<std::sync::Arc<egui::Mesh>> {
+    let of = |s: &ClippedShape| if let egui::Shape::Mesh(m) = &s.shape { Some(m.clone()) } else { None };
+    shapes.iter().filter_map(of).collect()
+}
+
+/// How many triangles of `m` have `p` in them, at least `inside` points from their edges (less
+/// than none: up to that far outside).
+fn covering(m: &egui::Mesh, p: Pos2, inside: f32) -> usize {
+    let at = |i: u32| m.vertices[i as usize].pos;
+    let side = |a: Pos2, b: Pos2, p: Pos2| (b - a).rot90().dot(p - a) / a.distance(b);
+    let holds = |t: &&[u32]| {
+        let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+        // One with no area covers nothing.
+        let height = side(a, b, c);
+        if !height.is_finite() || height.abs() < 1e-3 {
+            return false;
+        }
+        [(a, b), (b, c), (c, a)].iter().all(|&(a, b)| side(a, b, p) * height.signum() >= inside)
+    };
+    m.indices.chunks(3).filter(holds).count()
+}
+
+/// At its fastest on the longest line, and round the elbow, a ball's tail is one unbroken
+/// shape: every point down its middle is in it, and no part of it is over another.
+#[test]
+fn a_tail_has_no_gaps_and_no_overlaps() {
+    let many = (2..26).map(|k| helper(k, "build", None, k));
+    for width in [800.0, 380.0] {
+        let mut stage = Stage::opened(Agents::new(std::iter::once(agent(1, None)).chain(many.clone()).collect()), &[1]);
+        stage.width = width;
+        stage.run(0.5);
+        let (mut longest, mut round) = (0, 0);
+        for (from, to) in [(1, 25), (25, 1)] {
+            stage.send(from, to, Tone::Plain);
+            stage.frame();
+            while stage.pane.view.balls.busy() {
+                let shot = stage.frame_after(1.0 / 60.0);
+                let [ball] = stage.painted() else { continue };
+                // The glow has no point of the shape's own color but its middle.
+                let fill = ball.color.gamma_multiply(ball.opacity);
+                let meshes = meshes(&shot.shapes);
+                let body = meshes.iter().find(|m| m.vertices.iter().filter(|v| v.color == fill).count() > 2).expect("the ball");
+                longest = longest.max(ball.trail.len());
+                let xs = || ball.trail.iter().map(|p| p.x);
+                round += usize::from(xs().fold(f32::MIN, f32::max) - xs().fold(f32::MAX, f32::min) > 3.0 && ball.trail.len() > 10);
+                for &p in ball.trail.iter().take(ball.trail.len() - 1) {
+                    assert!(covering(body, p, -0.01) > 0, "{from} to {to} at {width}: {p:?} of {:?}", ball.head);
+                }
+                let r = body.calc_bounds();
+                for i in 0..400 {
+                    let p = Pos2::new(r.left() + r.width() * (i % 20) as f32 / 20.0 + 0.011, r.top() + r.height() * (i / 20) as f32 / 20.0 + 0.007);
+                    assert!(covering(body, p, 0.01) <= 1, "{from} to {to} at {width}: {p:?} is in two pieces");
+                }
+            }
+        }
+        assert!(longest > 150, "fast enough to matter: {longest}");
+        assert!(round > 2, "and round the elbow: {round}");
+    }
+}
+
+/// A ball's time is by how far it has to go, also to a child that has only just appeared, or
+/// one in a card that is only opening.
+#[test]
+fn a_ball_to_a_new_row_takes_as_long_as_the_next_one() {
+    let flight = |stage: &mut Stage| {
+        stage.send(1, 14, Tone::Plain);
+        stage.frame();
+        let start = stage.time;
+        while stage.pane.view.balls.busy() {
+            stage.frame();
+        }
+        stage.time - start
+    };
+    let list = |last: u64| Agents::new(std::iter::once(agent(1, None)).chain((2..=last).map(|k| helper(k, "build", None, k))).collect());
+    let mut stage = Stage::opened(list(13), &[1]);
+    stage.agents = list(14);
+    let new = flight(&mut stage);
+    let next = flight(&mut stage);
+    assert!(new > 1.0 && (new - next).abs() < 0.05, "to the new row {new}, then {next}");
+    let mut stage = Stage::opened(list(14), &[]);
+    stage.pane.toggle_team(key(1));
+    let opening = flight(&mut stage);
+    assert!((opening - next).abs() < 0.05, "as its card opens {opening}, at rest {next}");
+}
+
+/// Rows nested deeper than the levels go share one line, which a card just opening has only
+/// some of.
+#[test]
+fn balls_between_deeply_nested_agents_stay_on_the_line_as_the_card_opens() {
+    for width in [800.0, 380.0] {
+        let mut stage = Stage::opened(Agents::new(chain(1, 9)), &[]);
+        stage.width = width;
+        stage.run(0.5);
+        stage.pane.toggle_team(key(1));
+        for k in 1..9 {
+            stage.send(k, k + 1, Tone::Plain);
+            stage.send(k + 1, k, Tone::Plain);
+        }
+        let drawn = stage.watch(1.5, "a chain").len();
+        assert!(drawn > 300, "at {width}: {drawn}");
+    }
+}
+
+/// `n` agents from `first`, each started by the one before it.
+fn chain(first: u64, n: u64) -> Vec<Agent> {
+    let link = |k: u64| {
+        let mut a = agent(k, (k > first).then(|| k - 1));
+        a.session = Some(format!("step-{k}"));
+        a
+    };
+    (first..first + n).map(link).collect()
+}
+
 /// A small seeded generator (xorshift).
 struct Random(u64);
 
@@ -338,11 +451,13 @@ impl Random {
     }
 }
 
-/// The lines of [`crowd`], as parent and child.
+/// The lines of [`crowd`], as parent and child, the first few of them; the rest are its chain's.
 const JOINED: [(u64, u64); 6] = [(1, 2), (1, 3), (1, 4), (5, 9), (6, 7), (6, 8)];
+/// Its chain, nested deeper than the levels go at any width: the first agent, and how many.
+const CHAIN: (u64, u64) = (20, 9);
 
 /// An agent with three helpers; one with a helper and a run it started, the run with two
-/// stages; and one alone.
+/// stages; one alone; and a chain, each started by the one before.
 fn crowd() -> Vec<Agent> {
     let child = |pane: u64, parent: u64, session: &str| {
         let mut a = agent(pane, Some(parent));
@@ -351,7 +466,7 @@ fn crowd() -> Vec<Agent> {
     };
     let mut run = pipeline(6, Status::Idle);
     run.team.parent = Some(key(5));
-    vec![
+    let mut all = vec![
         agent(1, None),
         helper(2, "build", None, 2),
         helper(3, "test", None, 3),
@@ -362,7 +477,9 @@ fn crowd() -> Vec<Agent> {
         child(8, 6, "test"),
         child(9, 5, "demo-helper"),
         agent(10, None),
-    ]
+    ];
+    all.extend(chain(CHAIN.0, CHAIN.1));
+    all
 }
 
 /// Whatever moves the rows while messages go both ways, every ball drawn is on its line.
@@ -379,13 +496,14 @@ fn balls_stay_on_the_line_however_the_rows_move() {
         stage.width = if seed % 3 == 0 { 380.0 } else { 800.0 };
         stage.pane.toggle_team(key(1));
         stage.pane.toggle_team(key(5));
+        stage.pane.toggle_team(key(CHAIN.0));
         stage.run(1.0);
         for frame in 0..60 {
             if random.below(20) == 0 {
-                stage.pane.toggle_team(key([1, 5][random.below(2) as usize]));
+                stage.pane.toggle_team(key([1, 5, CHAIN.0][random.below(3) as usize]));
             }
             if random.below(6) == 0 {
-                let a = &mut list[random.below(10) as usize];
+                let a = &mut list[random.below(19) as usize];
                 if random.below(2) == 0 {
                     a.status = [Status::Idle, Status::Working, Status::NeedsYou, Status::Done][random.below(4) as usize];
                 } else {
@@ -394,7 +512,8 @@ fn balls_stay_on_the_line_however_the_rows_move() {
                 stage.agents = Agents::new(list.clone());
             }
             if random.below(3) == 0 {
-                let (parent, child) = JOINED[random.below(6) as usize];
+                let n = random.below(14);
+                let (parent, child) = JOINED.get(n as usize).copied().unwrap_or((CHAIN.0 + n - 6, CHAIN.0 + n - 5));
                 let (from, to) = if random.below(2) == 0 { (parent, child) } else { (child, parent) };
                 stage.send(from, to, Tone::Plain);
             }
