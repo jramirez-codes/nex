@@ -173,7 +173,7 @@ impl App {
         wanted
     }
 
-    /// One round of [`Traffic`](crate::agents::model::traffic::Traffic): what each host heard
+    /// One round of [`Traffic`](crate::agents::model::Traffic): what each host heard
     /// from reports, and the sub-agents of each local agent whose files have been read.
     fn feed_traffic(&mut self, leads: &[(AgentKey, u32, Cli)], now: Instant) {
         let traffic = &mut self.agents.traffic;
