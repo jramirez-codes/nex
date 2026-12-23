@@ -16,12 +16,13 @@ fn protocol_2_sessions_still_parse() {
 #[test]
 fn protocol_3_lines_still_parse() {
     // What protocol 3 said: today's values, but for its own version line, and without
-    // sleeping sessions or batches, which it didn't have.
+    // sleeping sessions, batches or mail, which it didn't have.
     let mut requests = requests();
     requests.retain(|(n, _)| *n != "request recv batch" && !n.starts_with("request note "));
     let mut responses = responses();
     responses.retain(|(n, _)| {
-        !["response sessions sleeping", "response received a batch", "response no such note"].contains(n) && !n.starts_with("response note")
+        !["response sessions sleeping", "response received a batch", "response sessions with mail", "response no such note"].contains(n)
+            && !n.starts_with("response note")
     });
     for (name, response) in &mut responses {
         if *name == "response version" {
@@ -46,11 +47,11 @@ fn protocol_3_lines_still_parse() {
 #[test]
 fn protocol_4_lines_still_parse() {
     // What protocol 4 said: today's values, but for its own version line, and without the
-    // note requests, which it didn't have.
+    // note requests or mail, which it didn't have.
     let mut requests = requests();
     requests.retain(|(n, _)| !n.starts_with("request note "));
     let mut responses = responses();
-    responses.retain(|(n, _)| !n.starts_with("response note") && *n != "response no such note");
+    responses.retain(|(n, _)| !n.starts_with("response note") && !["response sessions with mail", "response no such note"].contains(n));
     for (name, response) in &mut responses {
         if *name == "response version" {
             *response = Response::ok().with_text("nex-host 0.19.0 (protocol 4)");
@@ -128,6 +129,15 @@ fn unknown_kinds_and_verdicts_are_tolerated() {
         assert_eq!(Verdict::parse(verdict.label()), Some(verdict));
         assert_eq!(serde_json::from_value::<Verdict>(verdict.label().into()).unwrap(), verdict);
     }
+}
+
+#[test]
+fn a_watch_line_without_mail_parses_and_unknown_mail_is_tolerated() {
+    let r: Response = serde_json::from_str(r#"{"ok":true,"sessions":[],"home":"/home/u"}"#).unwrap();
+    assert!(r.mail.is_empty());
+    let line = r#"{"ok":true,"sessions":[],"mail":[{"id":"m1","from":"a","to":"b","kind":"handoff","verdict":"maybe","sent":0}]}"#;
+    let r: Response = serde_json::from_str(line).unwrap();
+    assert_eq!((r.mail[0].kind, r.mail[0].verdict), (MessageKind::Unknown, Some(Verdict::Unknown)));
 }
 
 #[test]
