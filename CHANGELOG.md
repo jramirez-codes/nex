@@ -65,6 +65,10 @@ All notable changes to nex are documented here. The format follows
 - `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
   `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
   folder they work in, recorded under their name.
+- In the Agents pane, the badge of an agent that started a pipeline run now shows the run too:
+  the centre is the agent and the ring round it is its run (breathing green while it works,
+  purple in review, blue when it finished and red when work wasn't approved, until you've
+  seen it). The centre turns orange when a stage of the run needs you.
 
 ### Changed
 

@@ -12,9 +12,11 @@
 //!
 //! - `build`: the rows from the list of agents and the notes.
 //! - `describe`: what a row says: names, badges, steps, meta, the header's counts.
+//! - `run_ring`: how the runs an agent started stand, as its badge shows them.
 
 mod build;
 mod describe;
+mod run_ring;
 
 use std::collections::HashMap;
 use std::ops::Range;
