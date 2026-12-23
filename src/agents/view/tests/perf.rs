@@ -33,6 +33,7 @@ fn frame_at(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: f
                     focused: true,
                     c: &theme,
                     agents,
+                    traffic: &Traffic::default(),
                     notes: &[],
                     viewing: &viewing,
                     project_notes: &crate::project_notes::Library::new(),

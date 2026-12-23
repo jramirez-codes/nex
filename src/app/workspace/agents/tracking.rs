@@ -25,6 +25,8 @@ pub(in crate::app) struct AgentsState {
     /// Every agent running in a pane and what it's doing, as of the last process poll; what
     /// Agents panes and the title bar's Agents label show.
     pub(in crate::app) tracker: agents::model::Tracker,
+    /// The messages between them, for the balls Agents panes run along their lines.
+    pub(in crate::app) traffic: agents::model::Traffic,
     /// The files of agents in this machine's panes, read off the UI thread (see `track_agents`).
     pub(in crate::app) local_reads: LocalReads,
     /// Which agent changes get a system notification (`system-notifications`).
@@ -35,7 +37,13 @@ pub(in crate::app) struct AgentsState {
 
 impl AgentsState {
     pub(in crate::app) fn new(wake: egui::Context) -> Self {
-        AgentsState { tracker: Default::default(), local_reads: LocalReads::new(wake), notifier: Default::default(), sub_views: HashMap::new() }
+        AgentsState {
+            tracker: Default::default(),
+            traffic: Default::default(),
+            local_reads: LocalReads::new(wake),
+            notifier: Default::default(),
+            sub_views: HashMap::new(),
+        }
     }
 }
 

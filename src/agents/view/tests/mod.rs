@@ -116,7 +116,17 @@ fn frame_library(
                 ui,
                 ui.painter(),
                 rect,
-                PaintArgs { pane: 1, focused: true, c: &theme, agents, notes, viewing, project_notes: library, open_note: open },
+                PaintArgs {
+                    pane: 1,
+                    focused: true,
+                    c: &theme,
+                    agents,
+                    traffic: &Traffic::default(),
+                    notes,
+                    viewing,
+                    project_notes: library,
+                    open_note: open,
+                },
             );
         });
     });

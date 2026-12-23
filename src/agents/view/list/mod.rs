@@ -106,6 +106,7 @@ impl AgentsPane {
         body: Rect,
         laid: &LaidOut,
         inset: f32,
+        _traffic: &crate::agents::model::Traffic,
         open_note: Option<(&crate::project_notes::Folder, &str)>,
     ) -> bool {
         let ui = f.ui;

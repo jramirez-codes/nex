@@ -22,7 +22,7 @@
 //!
 //! The work divides by role, a folder or file for each: `rows` (what each row shows,
 //! worked out once per change of the list, and what it says), `state` (what's kept between
-//! frames: [`ViewState`], the motion, the selection's glass, a press and hold, what's on
+//! frames: [`ViewState`], the motion, the balls on the connectors, the selection's glass, a press and hold, what's on
 //! screen, the pulse, the host notices), `layout` (where everything goes), `list` (the
 //! list's drawing: headers, cards, glass, connectors, rows, and their clicks) and `paint`
 //! (the leaf painters, the words, the titles that run on into line 2, the tree connectors).
@@ -66,7 +66,7 @@ use std::time::Instant;
 
 use egui::{Color32, FontId, Painter, Rect, Ui, Vec2};
 
-use crate::agents::model::{AgentKey, Agents, Viewing};
+use crate::agents::model::{AgentKey, Agents, Traffic, Viewing};
 use crate::agents::view::paint::{empty_state, notes_layout};
 use crate::agents::view::rows::{RowKind, Rows};
 use crate::agents::view::state::{pulse, viewing};
@@ -87,6 +87,8 @@ pub struct PaintArgs<'a> {
     pub c: &'a Theme,
     /// All the agents, sorted.
     pub agents: &'a Agents,
+    /// The messages between them: each runs a ball along the line joining the two.
+    pub traffic: &'a Traffic,
     /// One notice per ssh host that can't be watched, shown above the list.
     pub notes: &'a [Notice],
     /// Which agents are on screen: their `Tab N` is in the accent color.
@@ -130,7 +132,7 @@ impl AgentsPane {
     /// Draw the pane into `rect` (below the pane header, edge to edge of the card), showing
     /// what `args` says (see [`PaintArgs`]).
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: PaintArgs) {
-        let PaintArgs { pane, focused, c, agents, notes, viewing, project_notes, open_note } = args;
+        let PaintArgs { pane, focused, c, agents, traffic, notes, viewing, project_notes, open_note } = args;
         let ctx = ui.ctx().clone();
         let (time, window_focused) = ctx.input(|i| (i.time, i.focused));
         let f = Frame {
@@ -183,7 +185,7 @@ impl AgentsPane {
         }
 
         self.scroll_to(&f, body, &laid, inset);
-        let busy = self.paint_list(&f, painter, body, &laid, inset, open_note);
+        let busy = self.paint_list(&f, painter, body, &laid, inset, traffic, open_note);
         self.scroll.scrollbar(ui, painter, body, f.id("scrollbar"), laid.layout.content_h + inset);
         self.float_notes(&f, painter, &notes);
         if busy {

@@ -188,6 +188,7 @@ fn shapes_of(
                     focused: true,
                     c: &theme,
                     agents,
+                    traffic: &Traffic::default(),
                     notes: &[],
                     viewing: &Viewing::default(),
                     project_notes: &crate::project_notes::Library::new(),

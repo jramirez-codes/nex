@@ -25,7 +25,7 @@
 //!   status.rs   the one rule for an agent's status ([`status`]) and its title's [`title_mark`]
 //!   request.rs  a connection's first line and its answer: [`Request`], [`Response`]
 //!   message.rs  what agents send each other: [`Message`], [`MessageKind`], [`Payload`], [`Verdict`],
-//!               and the text it arrives as: [`render`], [`clip`], [`paste`]
+//!               [`Sent`], and the text it arrives as: [`render`], [`clip`], [`paste`]
 //!   frame.rs    the frames an attached client sends: [`frame`], [`resize_frame`]
 //!   tests/      by message family; today's lines are pinned in tests/pinned.rs
 //!   fixtures/   every line, byte for byte: protocol-6.jsonl (now), and protocol-5.jsonl,
@@ -68,6 +68,10 @@
 //! - `nex-host watch` marks each line from an older daemon with `daemon_version`
 //!   (`client::mark_older`), and since protocol 4 sends a blank line whenever
 //!   [`KEEPALIVE_MS`] go by with nothing else to send (`client::watch`).
+//! - A `watch` line's `mail` ([`Sent`]: the messages of the last few seconds, without their
+//!   text) is left out when there is none. An older daemon never sends it, so nex shows no
+//!   messages for that host, and an older nex ignores it: neither is confused, so it came
+//!   without a new [`PROTOCOL`] (`daemon/recent_mail.rs`, `daemon/state.rs`).
 //! - The files in `fixtures/` pin every line, and a test fails when one changes
 //!   (`tests/pinned.rs`). Changing a fixture means changing the wire: bump [`PROTOCOL`] only when
 //!   the other side would be confused.
@@ -81,7 +85,7 @@ mod status;
 mod tests;
 
 pub use frame::{FRAME_INPUT, FRAME_MAX, FRAME_RESIZE, frame, resize_frame};
-pub use message::{Message, MessageKind, Payload, USER, Verdict, clip, paste, render};
+pub use message::{Message, MessageKind, Payload, Sent, USER, Verdict, clip, paste, render};
 pub use request::{
     BAD_REQUEST, Failure, NO_SUCH_NOTE, NoteFolder, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, note_error, note_failure,
     read_response, write_request,

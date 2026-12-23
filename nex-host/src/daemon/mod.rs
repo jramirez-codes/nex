@@ -20,6 +20,7 @@
 //!   pty.rs         the pty and process an agent runs in, and the writer to its pane
 //!   redraw.rs      an agent's screen as escape sequences, for a pane attaching, and as text
 //!   broker.rs      the post office: addresses, mailboxes, `recv` waiting
+//!   recent_mail.rs which messages were sent in the last few seconds, for `watch`
 //! ```
 
 use std::io::{self, Read, Write};
@@ -39,6 +40,7 @@ mod broker;
 mod lifecycle;
 mod mail;
 mod pty;
+mod recent_mail;
 pub(crate) mod redraw;
 mod retire;
 mod serve;

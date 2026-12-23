@@ -1,5 +1,8 @@
 //! Whole frames: a team's connectors moving with its rows as it opens and closes, each
 //! elbow on its row's current centre and each line reaching its last child and no further.
+//! `balls`: what runs along them.
+
+mod balls;
 
 use super::*;
 use crate::agents::motion::MOVE;
