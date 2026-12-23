@@ -784,10 +784,8 @@ The header counts what needs you, what's working and what's in review.
 Each agent is a card, like a message in Mail: the agent's tile with its status as a small badge on
 the corner (working, needs you, in review, done, failed, idle), its whole title with its role (as
 `nex-host ls` gives it) and its age, its task (orange when it needs you), and its kind, folder or
-worktree, and tab. When an agent started a pipeline run, the ring round its badge shows the run:
-breathing green while it works, purple in review, then blue if it finished or red if it failed,
-until you've looked at its finished stages; the badge's centre turns orange when a stage of the run
-needs you. A pipeline's card shows the run as one segmented progress bar, a segment per
+worktree, and tab. While a pipeline runs, its badge is a green liquid blob that keeps changing
+shape (a still disc with `animations = false`). A pipeline's card shows the run as one segmented progress bar, a segment per
 stage grouped under its steps, such as `Plan ✓  Build 1 of 3 in  Merge`; a finished run says how it
 ended in words, with a check or a red cross.
 
