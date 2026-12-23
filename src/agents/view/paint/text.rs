@@ -49,6 +49,10 @@ pub(in crate::agents::view) struct Finish {
 pub(in crate::agents::view) fn finish(event: &str) -> Option<Finish> {
     let mark = event.trim_start().chars().next()?;
     let rest = event.trim_start().trim_start_matches(['\u{2713}', '\u{2717}']).trim_start();
+    // A run that stopped part way (`✗ stopped: <why>`) failed; its own words say why.
+    if rest.starts_with("stopped:") {
+        return Some(Finish { ok: false, words: event.trim().to_string() });
+    }
     let summary = rest.strip_prefix("finished.")?.trim();
     let mut said = vec!["Finished".to_string()];
     let mut failed = mark == '\u{2717}';

@@ -32,6 +32,7 @@ mod perf;
 mod project_notes;
 mod reveal;
 mod rows;
+mod run_ring;
 mod text;
 mod viewing;
 

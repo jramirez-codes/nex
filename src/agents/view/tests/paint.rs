@@ -10,7 +10,7 @@ use crate::ui::theme::ACCENT;
 use egui::Shape;
 
 /// A row of `kind` for `agent`, with nothing else on it.
-fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
+pub(super) fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
     Row {
         agent: Arc::new(agent),
         kind,
@@ -20,6 +20,7 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
         linked: false,
         last: false,
         badge,
+        run_ring: None,
         name: "Nova".into(),
         task: None,
         meta: Vec::new(),
@@ -28,7 +29,7 @@ fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
     }
 }
 
-fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
+pub(super) fn placed(m: &Metrics, width: f32, h: f32) -> Placed {
     let rect = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(width, h));
     let avatar = Rect::from_min_size(rect.min + Vec2::new(m.pad, 10.0), Vec2::splat(m.avatar));
     Placed { row: 0, rect, level: 0, avatar, text_x: avatar.right() + m.gap, last: false }
@@ -54,7 +55,14 @@ fn paint_row_shapes(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewi
 }
 
 /// [`paint_row_shapes`], its frames `at` seconds on.
-fn paint_row_at(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Viewing, at: f64) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
+pub(super) fn paint_row_at(
+    r: &Row,
+    placed: &Placed,
+    m: &Metrics,
+    look: &RowLook,
+    viewing: &Viewing,
+    at: f64,
+) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
     let ctx = reveal_ctx();
     let theme = Theme::from_config(&crate::config::Config::default());
     let mut result = None;
@@ -218,7 +226,7 @@ fn badges_have_their_colors() {
 }
 
 /// Every circle drawn: centre, radius, fill and stroke color.
-fn circles(s: &Shape, out: &mut Vec<(Pos2, f32, Color32, Color32)>) {
+pub(super) fn circles(s: &Shape, out: &mut Vec<(Pos2, f32, Color32, Color32)>) {
     match s {
         Shape::Vec(v) => v.iter().for_each(|s| circles(s, out)),
         Shape::Circle(c) => out.push((c.center, c.radius, c.fill, c.stroke.color)),

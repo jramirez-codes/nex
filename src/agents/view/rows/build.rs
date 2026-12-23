@@ -12,6 +12,7 @@ use crate::agents::view::paint::text;
 use crate::agents::view::rows::describe::{
     agent_meta, badge_of, distinct, header_counts, host_tilde, in_review, pipeline_badge, pipeline_meta, run_badge, stage_badge, step_bar, top_lines,
 };
+use crate::agents::view::rows::run_ring::run_layer;
 use crate::agents::view::rows::{Badge, Meta, NoteItem, NoteRow, Row, RowKind, Rows, Section, TeamSpan};
 use crate::project_notes::Library;
 use crate::project_notes::store::Identity;
@@ -47,7 +48,7 @@ impl Rows {
         }
 
         rows.index = rows.rows.iter().enumerate().map(|(i, r)| (r.key(), i)).collect();
-        rows.breathes = rows.rows.iter().any(|r| r.badge == Badge::Working && r.note.is_none());
+        rows.breathes = rows.rows.iter().any(|r| (r.badge == Badge::Working || r.run_ring == Some(Badge::Working)) && r.note.is_none());
         // In review: as many as the runs themselves say, not the stages marked for them.
         let review = board.pipelines.iter().map(|g| text::in_review(&g.lead)).sum();
         rows.counts = header_counts(agents, review);
@@ -64,6 +65,9 @@ impl Rows {
         let steps = if g.is_pipeline() { step_bar(g, &in_stage) } else { Vec::new() };
         let lead = &g.lead;
         let (name, task) = top_lines(lead);
+        let branches = g.branches();
+        let layer = run_layer(board, g, &branches, None);
+        let badge = if g.is_pipeline() { pipeline_badge(g) } else { badge_of(lead.status) };
         self.rows.push(Row {
             agent: Arc::clone(lead),
             kind: if g.is_pipeline() { RowKind::Pipeline } else { RowKind::Agent },
@@ -72,14 +76,15 @@ impl Rows {
             level: 0,
             linked: false,
             last: false,
-            badge: if g.is_pipeline() { pipeline_badge(g) } else { badge_of(lead.status) },
+            badge: if layer.needs_you { Badge::NeedsYou } else { badge },
+            run_ring: layer.ring,
             name,
             task,
             meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead, true) },
             steps,
             note: None,
         });
-        for (m, b) in g.members.iter().zip(g.branches()) {
+        for (i, (m, b)) in g.members.iter().zip(&branches).enumerate() {
             let a = &m.agent;
             let stage = g.is_pipeline() && m.depth == 1 && !a.team.sub;
             let badge = match board.runs.get(&a.pane) {
@@ -94,6 +99,7 @@ impl Rows {
                 text::session_name(a)
             };
             let (name, task) = distinct(name, text::task(a));
+            let layer = run_layer(board, g, &branches, Some(i));
             self.rows.push(Row {
                 agent: Arc::clone(a),
                 kind: RowKind::Sub,
@@ -102,7 +108,8 @@ impl Rows {
                 level: b.level,
                 linked: b.linked,
                 last: b.last,
-                badge,
+                badge: if layer.needs_you { Badge::NeedsYou } else { badge },
+                run_ring: layer.ring,
                 name,
                 task,
                 meta: agent_meta(a, false),
@@ -144,6 +151,7 @@ impl Rows {
             linked: level > 0,
             last,
             badge: Badge::Idle,
+            run_ring: None,
             name,
             task: None,
             meta,

@@ -19,7 +19,8 @@ pub(in crate::agents::view) fn run_phase(row: &Row, animate: bool, time: f64) ->
     tile_phase(AgentKind::Pipeline, status, animate, time)
 }
 
-/// The row's avatar, with its status badge on the corner.
+/// The row's avatar, with its status badge on the corner, ringed with how the runs its
+/// agent started stand ([`Row::run_ring`]). A working badge or ring breathes.
 pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
     let a = placed.avatar;
     // A pipeline's tile, top-level or nested under the agent that started it, moves while
@@ -30,23 +31,40 @@ pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
         icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
-    let breath = if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.pulse / 2.4).cos() as f32 } else { 1.0 };
-    badge(p, badge_at(a), size, row.badge, breath);
+    let working = row.badge == Badge::Working || row.run_ring == Some(Badge::Working);
+    let breath = if f.animate && working { 0.675 + 0.325 * (std::f64::consts::TAU * f.pulse / 2.4).cos() as f32 } else { 1.0 };
+    badge(p, badge_at(a), size, row.badge, row.run_ring, breath);
 }
 
 /// The ring round every badge, in the card's color, so it stands off the tile's corner.
 pub(in crate::agents::view) const BADGE_RING: Color32 = Color32::from_rgb(0x26, 0x24, 0x2c);
 /// How wide that ring is (points).
 const BADGE_RING_W: f32 = 2.5;
+/// How wide the ring of an agent's runs is (points), its outer edge the badge's.
+const RUN_RING_W: f32 = 1.75;
+/// The dark gap between that ring and the disc (points), so a green centre stays apart from a
+/// green ring.
+const RUN_GAP: f32 = 1.0;
 /// The ink of a glyph on a badge's disc.
 pub(in crate::agents::view) const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
 
 /// A status badge `size` across centred on `at`, every kind alike: a ring in the card's
 /// color, a disc of its status color inside it (`breath` fades a working one's), and on it
 /// the kind's glyph (a check for done, an × for failed); queued is the ring round a hollow.
-pub(in crate::agents::view) fn badge(p: &Painter, at: Pos2, size: f32, kind: Badge, breath: f32) {
+///
+/// With `run`, the outer part of the ring is in that status's color (`breath` fades a working
+/// one's), and the disc and its glyph are a little smaller, a dark gap between them.
+pub(in crate::agents::view) fn badge(p: &Painter, at: Pos2, size: f32, kind: Badge, run: Option<Badge>, breath: f32) {
     p.circle_filled(at, size / 2.0, BADGE_RING);
-    let r = size / 2.0 - BADGE_RING_W;
+    let r = match run {
+        Some(run) => {
+            let color = badge_color(run);
+            let color = if run == Badge::Working { color.gamma_multiply(breath) } else { color };
+            p.circle_stroke(at, size / 2.0 - RUN_RING_W / 2.0, Stroke::new(RUN_RING_W, color));
+            size / 2.0 - RUN_RING_W - RUN_GAP
+        }
+        None => size / 2.0 - BADGE_RING_W,
+    };
     let color = badge_color(kind);
     match kind {
         Badge::Working => {
