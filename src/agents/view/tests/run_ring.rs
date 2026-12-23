@@ -247,7 +247,17 @@ fn circles_of(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time:
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
             let viewing = &Viewing::default();
-            let args = PaintArgs { pane: 1, focused: true, c: &theme, agents, notes: &[], viewing, project_notes: &library, open_note: None };
+            let args = PaintArgs {
+                pane: 1,
+                focused: true,
+                c: &theme,
+                agents,
+                notes: &[],
+                viewing,
+                project_notes: &library,
+                open_note: None,
+                traffic: &Traffic::default(),
+            };
             pane.paint(ui, ui.painter(), rect, args);
         });
     });
