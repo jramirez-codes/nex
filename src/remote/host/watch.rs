@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use nex_host::proto::{self, Response, Session};
+use nex_host::proto::{self, Response, Sent, Session};
 use nex_host::util::Locked;
 
 use crate::remote::error::last_line;
@@ -44,6 +44,8 @@ pub struct Snapshot {
     /// As of the last line `watch` sent (kept while reconnecting: the agents are still
     /// running on the host).
     pub sessions: Vec<Session>,
+    /// The messages agents there sent each other in the few seconds before the last line.
+    pub mail: Vec<Sent>,
     /// The host's home folder, for `~/…`.
     pub home: Option<String>,
     /// When the last line came.
@@ -60,6 +62,7 @@ impl Snapshot {
     pub(super) fn update(&mut self, r: Response) {
         self.state = State::Live;
         self.sessions = r.sessions.unwrap_or_default();
+        self.mail = r.mail;
         self.home = r.home.or(self.home.take());
         self.daemon_version = r.daemon_version;
         self.updated = Some(Instant::now());
@@ -68,7 +71,7 @@ impl Snapshot {
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Self { state: State::Connecting, sessions: Vec::new(), home: None, updated: None, shim: None, daemon_version: None }
+        Self { state: State::Connecting, sessions: Vec::new(), mail: Vec::new(), home: None, updated: None, shim: None, daemon_version: None }
     }
 }
 

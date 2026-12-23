@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use crate::notes::Note;
-use crate::proto::{Message, MessageKind, Payload, RESTARTING, Session};
+use crate::proto::{Message, MessageKind, Payload, RESTARTING, Sent, Session};
 #[cfg(doc)]
 use crate::proto::{SHELL_KIND, USER, version_line};
 
@@ -268,6 +268,9 @@ pub struct Response {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<Session>>,
+    /// With `watch`: the messages sent in the last few seconds, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail: Vec<Sent>,
     /// The host's home folder, with `list` and `watch`, for showing folders as `~/…`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,

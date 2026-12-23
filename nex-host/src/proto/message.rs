@@ -1,5 +1,6 @@
 //! What agents send each other: a [`Message`], its [`MessageKind`], what it says
-//! ([`Payload`]), and how a `done` turned out ([`Verdict`]); and the text it reaches the
+//! ([`Payload`]), how a `done` turned out ([`Verdict`]), and what `watch` says of one
+//! ([`Sent`]); and the text it reaches the
 //! recipient as ([`render`], [`clip`], [`paste`]). The daemon types that text into the
 //! recipient's terminal (`daemon/mail.rs`); `nex-host recv` prints it.
 //!
@@ -159,6 +160,29 @@ pub struct Message {
     pub more_lines: Option<usize>,
     /// Unix ms.
     pub sent: u64,
+}
+
+/// That a message was sent, as `watch` reports it for a moment: who to whom and what for,
+/// never what it says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    /// The message's id. They start over with the daemon, so `sent` is part of telling two
+    /// messages apart.
+    pub id: String,
+    /// The sender's session id, or [`USER`], or `nex`.
+    pub from: String,
+    pub to: String,
+    pub kind: MessageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    /// Unix ms.
+    pub sent: u64,
+}
+
+impl From<&Message> for Sent {
+    fn from(m: &Message) -> Sent {
+        Sent { id: m.id.clone(), from: m.from.clone(), to: m.to.clone(), kind: m.kind, verdict: m.payload.verdict, sent: m.sent }
+    }
 }
 
 /// Bodies longer than this many bytes or lines are cut short.

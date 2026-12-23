@@ -56,6 +56,10 @@ impl AgentCli for ClaudeCode {
         ".claude"
     }
 
+    fn keeps_session(&self) -> bool {
+        true
+    }
+
     fn session(&self, home: &Path, pid: u32, start: Option<&str>) -> Option<Claude> {
         read_in(&home.join("sessions"), pid, start)
     }

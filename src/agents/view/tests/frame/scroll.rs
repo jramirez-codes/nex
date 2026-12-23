@@ -86,6 +86,7 @@ fn a_cards_border_is_never_cut_by_the_lists_edge() {
                             focused: true,
                             c: &theme,
                             agents: &list,
+                            traffic: &Traffic::default(),
                             notes: &[],
                             viewing: &viewing,
                             project_notes: &crate::project_notes::Library::new(),

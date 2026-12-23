@@ -11,13 +11,15 @@
 //! the counts' wording is kept in a `Tally`.
 //!
 //! `kind` (what kind of agent, [`AgentKind`], and what it's doing, [`Status`]), `probe` (what
-//! a poll knows of one, [`Probe`]), `tracker` (the [`Tracker`] and its [`Counts`]), and here:
+//! a poll knows of one, [`Probe`]), `tracker` (the [`Tracker`] and its [`Counts`]),
+//! `traffic` (the messages between agents, [`Traffic`]), and here:
 //! the [`Agent`] itself, where it runs and who started it, the keys cards go by, the shared
 //! list ([`Agents`]), and what's on screen ([`Viewing`]).
 
 mod kind;
 mod probe;
 mod tracker;
+mod traffic;
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -27,6 +29,7 @@ use std::time::{Duration, Instant};
 pub use kind::{AgentKind, Status};
 pub use probe::Probe;
 pub use tracker::{Counts, Tracker};
+pub use traffic::{Event, Tone, Traffic};
 
 use crate::pane::PaneId;
 

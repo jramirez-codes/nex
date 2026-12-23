@@ -148,6 +148,12 @@ pub trait AgentCli: Sync {
         self.home_in(std::env::var_os("HOME").map(PathBuf::from))
     }
 
+    /// Whether it keeps a session file, which says which conversation it is in: until that is
+    /// read, an empty list of sub-agents may only mean the conversation isn't known yet.
+    fn keeps_session(&self) -> bool {
+        false
+    }
+
     /// What its session file says about process `pid` (started at `start`, as
     /// [`proc_start`] reads it, when known), for a CLI that keeps one.
     fn session(&self, _home: &Path, _pid: u32, _start: Option<&str>) -> Option<Claude> {

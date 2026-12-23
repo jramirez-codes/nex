@@ -75,6 +75,7 @@ pub(super) fn paint_row_at(
                 let f = Frame {
                     base: PaneFrame { ui, theme: &theme, pane: 1, clip: ui.max_rect(), focused: true },
                     viewing,
+                    traffic: &Traffic::default(),
                     now: Instant::now(),
                     time,
                     pulse: time,

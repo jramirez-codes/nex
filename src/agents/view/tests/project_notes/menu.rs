@@ -165,6 +165,7 @@ fn the_more_button_sits_where_the_notes_rows_chevron_does() {
             let f = Frame {
                 base: PaneFrame { ui, theme: &theme, pane: 1, clip: ui.max_rect(), focused: true },
                 viewing: &view,
+                traffic: &Traffic::default(),
                 now: Instant::now(),
                 time: 0.0,
                 pulse: 0.0,

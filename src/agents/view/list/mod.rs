@@ -21,6 +21,7 @@ use crate::agents::view::layout::{Metrics, Placed};
 use crate::agents::view::paint::connectors;
 use crate::agents::view::paint::{self, CardLook, RowHits, RowLook, connector_marks, section_header};
 use crate::agents::view::rows::{NoteItem, NoteRow, Row, RowKind};
+use crate::agents::view::state::balls::Scene;
 use crate::agents::view::state::motion_state::{Drawn, Motion};
 use crate::agents::view::state::reveal::Held;
 use crate::agents::view::{Frame, LaidOut};
@@ -130,6 +131,7 @@ impl AgentsPane {
         let Cards { marks, glide_key } = self.paint_team_cards(&l, &motion);
         self.paint_selection_glass(&l, &motion, glide_key);
         self.paint_connectors(&l, &motion);
+        self.paint_balls(&l, &motion, laid);
         self.paint_rows(&l, &motion, &marks, glide_key, holding, open_note);
         // A hold whose row isn't drawn (or a right click's the pointer left) is over.
         if self.view.reveal.is_some_and(|r| !r.drawn) {
@@ -137,7 +139,7 @@ impl AgentsPane {
         }
         motion.forget_gone(now);
         let gliding = self.view.glass.as_ref().is_some_and(|g| g.t(now) < 1.0);
-        let busy = motion.busy(now) || gliding || self.view.reveal.is_some();
+        let busy = motion.busy(now) || gliding || self.view.reveal.is_some() || self.view.balls.busy();
         self.view.motion = motion;
         busy
     }
@@ -245,6 +247,23 @@ impl AgentsPane {
             let marks = connectors::place(&item.data, item.leaving, |key| motion.rows.get(&key).map(|r| (r.y(l.now), r.opacity(l.now), r.leaving)));
             connector_marks(&l.bp, &marks, l.origin);
         }
+    }
+
+    /// A ball for each message, on the connectors and under the rows (see `state::balls`).
+    fn paint_balls(&mut self, l: &List, motion: &Motion, laid: &LaidOut) {
+        let f = l.f;
+        let scene = Scene {
+            laid,
+            motion,
+            painter: &l.bp,
+            origin: l.origin,
+            now: l.now,
+            instant: f.now,
+            accent: f.theme.accent,
+            narrow: l.m.narrow,
+            animate: f.animate,
+        };
+        self.view.balls.paint(&scene, f.traffic);
     }
 
     /// The rows, members first, with their clicks, holds, chevrons and worktree hovers.

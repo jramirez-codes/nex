@@ -93,7 +93,8 @@ impl State {
     }
 
     /// [`State::sessions`] as the line `watch` sends, made at most once per `max_age` however
-    /// many connections watch: one made more recently is shared.
+    /// many connections watch: one made more recently is shared. Only this line, not `list`, has
+    /// the messages just sent.
     pub(super) fn sessions_line(&self, max_age: Duration) -> io::Result<Arc<str>> {
         // Held while building: watchers arriving meanwhile wait for this one.
         let mut snapshot = self.snapshot.locked();
@@ -102,7 +103,8 @@ impl State {
         {
             return Ok(line.clone());
         }
-        let line: Arc<str> = serde_json::to_string(&proto::Response::sessions(self.sessions())).map_err(io::Error::other)?.into();
+        let response = proto::Response { mail: self.broker.recent_mail(), ..proto::Response::sessions(self.sessions()) };
+        let line: Arc<str> = serde_json::to_string(&response).map_err(io::Error::other)?.into();
         *snapshot = Some((Instant::now(), line.clone()));
         Ok(line)
     }
@@ -198,6 +200,9 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use nex_host::proto::{MessageKind, Payload};
+    use nex_host::testing::msg;
+
     use super::*;
     use crate::daemon::testing::{kill_all, start, state as shared_state};
 
@@ -293,5 +298,19 @@ mod tests {
         let state = State::in_memory();
         let (a, b) = (state.next_token(), state.next_token());
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn the_watch_line_says_what_was_just_sent_but_not_its_text() {
+        let state = State::in_memory();
+        assert!(!state.sessions_line(Duration::ZERO).unwrap().contains("\"mail\""));
+        let mut note = msg("m1", "a1b2c3d4", "b7c1d2e3", MessageKind::Note);
+        note.payload = Payload::text("only the recipient reads this");
+        state.broker().post(note);
+        let line = state.sessions_line(Duration::ZERO).unwrap();
+        let mail = serde_json::from_str::<proto::Response>(&line).unwrap().mail;
+        let sent: Vec<_> = mail.iter().map(|s| (s.id.as_str(), s.from.as_str(), s.to.as_str(), s.kind)).collect();
+        assert_eq!(sent, [("m1", "a1b2c3d4", "b7c1d2e3", MessageKind::Note)]);
+        assert!(!line.contains("only the recipient reads this") && !line.contains("\"body\""), "{line}");
     }
 }

@@ -151,6 +151,23 @@ pub(super) fn responses() -> Vec<(&'static str, Response)> {
         ("response sessions minimal", listed(session())),
         ("response sessions sleeping", listed(Session { status: Status::Sleeping, ..session() })),
         ("response sessions from an older daemon", Response { daemon_version: Some("older".into()), ..listed(session()) }),
+        (
+            "response sessions with mail",
+            Response {
+                mail: vec![
+                    Sent { id: "m14".into(), from: "a1b2c3d4".into(), to: "b7c1d2e3".into(), kind: MessageKind::Task, verdict: None, sent: 3_200 },
+                    Sent {
+                        id: "m15".into(),
+                        from: "b7c1d2e3".into(),
+                        to: "a1b2c3d4".into(),
+                        kind: MessageKind::Done,
+                        verdict: Some(Verdict::Changes),
+                        sent: 3_300,
+                    },
+                ],
+                ..listed(session())
+            },
+        ),
         ("response bad request", Response::error(format!("{BAD_REQUEST}: unknown variant `x`"))),
         ("response timed out", Response::error(TIMED_OUT)),
         ("response restarting", Response::error(RESTARTING)),
@@ -195,10 +212,11 @@ fn pinned(fixtures: &[(String, String)], requests: &[(&'static str, Request)], r
 
 #[test]
 fn protocol_5_lines_are_pinned() {
-    // Protocol 5 as it was: today's values but for its version line, without the delete.
+    // Protocol 5 as it was: today's values but for its version line, without the delete or the mail.
     let mut requests = requests();
     requests.retain(|(n, _)| !n.starts_with("request note delete"));
     let mut responses = responses();
+    responses.retain(|(n, _)| *n != "response sessions with mail");
     for (name, response) in &mut responses {
         if *name == "response version" {
             *response = Response::ok().with_text("nex-host 0.20.0 (protocol 5)");

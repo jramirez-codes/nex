@@ -119,6 +119,36 @@ fn chains_of(pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
     chains
 }
 
+/// Where each of `c`'s chains starts (content coordinates) with its rows' tops at `y(owner)`
+/// (`None` for a row that isn't drawn): nothing of it is drawn above that. `None` for a chain
+/// none of whose rows are drawn.
+pub(in crate::agents::view) fn line_starts(c: &Connectors, y: impl Fn(AgentKey) -> Option<f32>) -> Vec<Option<f32>> {
+    // The line a chain goes on from, down its column: a line split round an avatar sitting
+    // on it goes on as the next chain, from the same row, and never starts above the first.
+    let mut above: Option<(f32, AgentKey, f32)> = None;
+    let top = |p: &Piece| y(p.owner).map(|y| p.slot.top() + y - p.owner_top);
+    c.chains
+        .iter()
+        .map(|chain| {
+            let (first, end) = (chain.first()?, chain.last()?);
+            // The line starts where its first piece (its parent's, as laid out) is drawn.
+            let Some(mut lo) = top(first).or_else(|| chain.iter().filter_map(top).reduce(f32::min)) else {
+                above = None;
+                return None;
+            };
+            let x = first.slot.left();
+            if let Some((ax, owner, alo)) = above
+                && (ax - x).abs() < 0.01
+                && owner == first.owner
+            {
+                lo = lo.max(alo);
+            }
+            above = Some((x, end.owner, lo));
+            Some(lo)
+        })
+        .collect()
+}
+
 /// `c`'s marks this frame: `at(owner)` is where that row's top is drawn now (content
 /// coordinates), how opaque it is, and whether it is going away; `None` when it isn't drawn.
 /// `going`: the connectors themselves are going (their team closed, or has none now): then
@@ -127,34 +157,15 @@ fn chains_of(pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
 pub(in crate::agents::view) fn place(c: &Connectors, going: bool, at: impl Fn(AgentKey) -> Option<(f32, f32, bool)>) -> Vec<Mark> {
     let mut marks = Vec::new();
     let mut kept: Vec<Kept> = Vec::new();
-    // The line a chain goes on from, down its column: a line split round an avatar sitting
-    // on it goes on as the next chain, from the same row, and never starts above the first.
-    let mut above: Option<(f32, AgentKey, f32)> = None;
-    for chain in &c.chains {
-        let (Some(first), Some(end)) = (chain.first(), chain.last()) else { continue };
+    let starts = line_starts(c, |key| at(key).map(|(y, ..)| y));
+    for (chain, lo) in c.chains.iter().zip(starts) {
+        let (Some(first), Some(end), Some(lo)) = (chain.first(), chain.last(), lo) else { continue };
         kept.clear();
         for piece in chain {
             if let Some((y, opacity, _)) = at(piece.owner) {
                 kept.push(Kept { piece: *piece, dy: y - piece.owner_top, opacity, line: opacity });
             }
         }
-        if kept.is_empty() {
-            above = None;
-            continue;
-        }
-        // The line starts where its first piece (its parent's, as laid out) is drawn.
-        let mut lo = match kept.first() {
-            Some(k) if k.piece == *first => k.top(),
-            _ => kept.iter().map(Kept::top).fold(f32::INFINITY, f32::min),
-        };
-        let x = first.slot.left();
-        if let Some((ax, owner, alo)) = above
-            && (ax - x).abs() < 0.01
-            && owner == first.owner
-        {
-            lo = lo.max(alo);
-        }
-        above = Some((x, end.owner, lo));
         // Without its last piece's row the line has no end to reach.
         match at(end.owner) {
             Some((_, _, ends_going)) if ends_going || !going => {}

@@ -110,9 +110,56 @@ pub fn branch_geometry(r: Rect, last: bool, ppp: f32) -> BranchGeometry {
     }
 }
 
+/// The way along a connector from its parent down to the row in `slot`: from `top` on the line,
+/// round the elbow, to the arm's end; exactly on what [`icon_branch_part`] draws. Empty when the
+/// arm isn't below `top` (nothing of the line is drawn then).
+pub fn branch_path(slot: Rect, top: f32, ppp: f32) -> Vec<Pos2> {
+    // An L's points: from where the line stops, round the curve and out; a tee's are on it too.
+    let b = branch_geometry(slot, true, ppp);
+    if b.elbow.last().is_none_or(|end| end.y <= top) {
+        return Vec::new();
+    }
+    let mut path = vec![Pos2::new(b.stem.center().x, top)];
+    path.extend(b.elbow.into_iter().filter(|p| p.y >= top));
+    path.dedup();
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A way down a connector starts at the height asked for on the line, ends at the arm's end
+    /// and stays on the line and the elbow; there is none once the arm isn't below the start.
+    #[test]
+    fn a_way_down_a_connector_stays_on_it() {
+        let on_segment = |p: Pos2, a: Pos2, b: Pos2| {
+            let t = ((p - a).dot(b - a) / (b - a).length_sq().max(1e-6)).clamp(0.0, 1.0);
+            p.distance(a + (b - a) * t) < 1e-3
+        };
+        for ppp in [1.0, 1.25, 2.0] {
+            for (x0, y0) in [(10.0, 0.0), (37.3, 12.7), (121.45, 3.333), (0.19, 0.61)] {
+                let slot = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x0 + 9.0, y0 + 46.0));
+                let b = branch_geometry(slot, true, ppp);
+                let x = b.stem.center().x;
+                let end = *b.elbow.last().unwrap();
+                // From above the row, from its top, from where the curve starts and from on it.
+                for top in [y0 - 80.0, y0, b.stem.bottom(), b.stem.bottom() + 2.0] {
+                    let path = branch_path(slot, top, ppp);
+                    assert_eq!((path[0], *path.last().unwrap()), (Pos2::new(x, top), end), "ppp {ppp} from {top}");
+                    assert!(path.windows(2).all(|w| w[0] != w[1] && w[1].y >= w[0].y), "no point twice: {path:?}");
+                    // A start beside the curve is within a point of it.
+                    for &p in &path[usize::from(top > b.stem.bottom())..] {
+                        let on_stem = (p.x - x).abs() < 1e-3 && p.y >= top && p.y <= b.stem.bottom() + 1e-3;
+                        assert!(on_stem || b.elbow.windows(2).any(|w| on_segment(p, w[0], w[1])), "ppp {ppp}: {p:?} off the line");
+                    }
+                }
+                for top in [end.y, end.y + 1.0] {
+                    assert!(branch_path(slot, top, ppp).is_empty(), "the arm isn't below {top}");
+                }
+            }
+        }
+    }
 
     /// The L leaves its line at the left edge and meets the right edge at the middle; a tee's
     /// line also runs on to the bottom.

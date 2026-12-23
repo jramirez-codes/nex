@@ -2,6 +2,8 @@
 //! [`LaidOut`]), and what each piece of it does. Start with `ViewState` here, then follow
 //! the piece you're after.
 //!
+//! - `balls`: the balls running along the connectors, one for each message.
+//! - `comet`: what one looks like: a glow, and the ball with its tail in one shape.
 //! - `glass`: the selection's glass gliding to the selected card, and the jump it's held on.
 //! - `motion_state`: where every row, header and connector is on its way to.
 //! - `notes`: the host notices over the list: swipes, closes, drawing.
@@ -9,6 +11,8 @@
 //! - `reveal`: a press and hold scrolling cut-off lines.
 //! - `viewing`: what's on screen, how a row shows it, and the teams that opens.
 
+pub(in crate::agents::view) mod balls;
+mod comet;
 pub(in crate::agents::view) mod glass;
 pub(in crate::agents::view) mod motion_state;
 pub(in crate::agents::view) mod notes;
@@ -26,6 +30,7 @@ use crate::agents::view::layout::{self, Layout};
 use crate::agents::view::paint::connectors::{Connectors, team_connectors};
 use crate::agents::view::paint::titles::Titles;
 use crate::agents::view::rows::{NoteRow, Rows};
+use crate::agents::view::state::balls::Balls;
 use crate::agents::view::state::glass::{Glass, Jump};
 use crate::agents::view::state::motion_state::Motion;
 use crate::agents::view::state::notes::Swipe;
@@ -61,6 +66,8 @@ pub(in crate::agents) struct ViewState {
     pub(in crate::agents::view) laid: Option<Arc<LaidOut>>,
     /// Where each row, header and team's connectors is on its way to.
     pub(in crate::agents::view) motion: Motion,
+    /// The balls running along the connectors, one for each message.
+    pub(in crate::agents::view) balls: Balls,
     /// What was on screen last frame: a member newly in view opens its team.
     pub(in crate::agents::view) viewing: Viewing,
     /// The order the rows are drawn in this frame (kept to reuse its room).
@@ -113,6 +120,7 @@ impl ViewState {
             titles: Titles::default(),
             laid: None,
             motion: Motion::default(),
+            balls: Balls::default(),
             viewing: Viewing::default(),
             order: Vec::new(),
             reveal: None,

@@ -6,14 +6,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use nex_host::clis::Cli;
+use nex_host::clis::{self, Cli};
 use nex_host::proto::{Claude, SubAgent};
 
-use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, Team, remote_key, sub_key};
+use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, Team, Traffic, remote_key, sub_key};
 use crate::agents::{self, local};
 use crate::jobs::Job;
 use crate::pane::{PaneId, PaneKind};
 use crate::remote::SshTarget;
+use crate::remote::host::State;
 use crate::ui::icons;
 
 use crate::app::App;
@@ -25,6 +26,8 @@ pub(in crate::app) struct AgentsState {
     /// Every agent running in a pane and what it's doing, as of the last process poll; what
     /// Agents panes and the title bar's Agents label show.
     pub(in crate::app) tracker: agents::model::Tracker,
+    /// The messages between them, for the balls Agents panes run along their lines.
+    pub(in crate::app) traffic: Traffic,
     /// The files of agents in this machine's panes, read off the UI thread (see `track_agents`).
     pub(in crate::app) local_reads: LocalReads,
     /// Which agent changes get a system notification (`system-notifications`).
@@ -35,7 +38,13 @@ pub(in crate::app) struct AgentsState {
 
 impl AgentsState {
     pub(in crate::app) fn new(wake: egui::Context) -> Self {
-        AgentsState { tracker: Default::default(), local_reads: LocalReads::new(wake), notifier: Default::default(), sub_views: HashMap::new() }
+        AgentsState {
+            tracker: Default::default(),
+            traffic: Default::default(),
+            local_reads: LocalReads::new(wake),
+            notifier: Default::default(),
+            sub_views: HashMap::new(),
+        }
     }
 }
 
@@ -50,6 +59,8 @@ struct LocalScan {
     showing: HashMap<String, (PaneId, Option<usize>, bool)>,
     /// Each local agent found, as [`LocalReads::request`] wants it: pid, CLI and folder.
     wanted: Vec<(u32, Cli, Option<PathBuf>)>,
+    /// Each local agent's card, with what [`LocalReads::get`] knows it by.
+    leads: Vec<(AgentKey, u32, Cli)>,
 }
 
 /// What the files of the agents running in this machine's panes say (their session file,
@@ -145,20 +156,49 @@ impl App {
             if let Some(host) = &self.connect.host {
                 self.ssh.remote_hosts.sync(&HashSet::new(), Some(host), self.cfg.ssh_agents);
             }
+            self.agents.traffic.reset();
             return Vec::new();
         }
         let now = Instant::now();
         // A sub-agent's tab that was closed shows nothing any more.
         let panes = &self.panes;
         self.agents.sub_views.retain(|_, p| panes.is_terminal(*p));
-        let LocalScan { mut probes, hosts, showing, wanted } = self.scan_panes();
+        let LocalScan { mut probes, hosts, showing, wanted, leads } = self.scan_panes();
         self.ssh.remote_hosts.sync(&hosts, self.connect.host.as_ref(), self.cfg.ssh_agents);
+        self.feed_traffic(&leads, now);
         self.offer_shim(&hosts);
         self.offer_sharing(&hosts);
         self.ssh.agent_notes = self.host_notes();
         probes.extend(self.remote_probes(&showing, now));
         self.agents.tracker.update(probes, now);
         wanted
+    }
+
+    /// One round of [`Traffic`](crate::agents::model::Traffic): what each host being heard from
+    /// reports, and the sub-agents of each local agent whose files have been read.
+    fn feed_traffic(&mut self, leads: &[(AgentKey, u32, Cli)], now: Instant) {
+        let traffic = &mut self.agents.traffic;
+        traffic.start_round(now);
+        self.ssh.remote_hosts.for_each_snapshot(|target, snap| {
+            // While the connection is down its last line is old: not reported, so that what it
+            // missed by the time it is back isn't taken for new.
+            if snap.state != State::Live {
+                return;
+            }
+            let host = target.host();
+            traffic.host(host, &snap.mail, now);
+            for s in &snap.sessions {
+                if let Some(cli) = clis::by_kind(s.agent_kind()) {
+                    report_subs(traffic, remote_key(host, &s.id), cli, s.claude.as_ref(), &s.subagents, now);
+                }
+            }
+        });
+        for &(lead, pid, cli) in leads {
+            if let Some(read) = self.agents.local_reads.get(pid, cli) {
+                report_subs(traffic, lead, cli, read.session.as_ref(), &read.subagents, now);
+            }
+        }
+        traffic.end_round();
     }
 
     /// Every pane once, in tab order (the sticky pane is in every tab: its first one): the
@@ -213,6 +253,7 @@ impl App {
                     reported: None,
                     team: Team::default(),
                 };
+                scan.leads.push((lead.pane, pid, cli));
                 scan.probes.extend(self.sub_probes(&lead, subagents));
                 scan.probes.push(lead);
             }
@@ -323,6 +364,15 @@ impl App {
     }
 }
 
+/// Report `lead`'s sub-agents, unless its CLI says which conversation it is in and hasn't yet:
+/// its list is empty until then, whatever it has.
+fn report_subs(traffic: &mut Traffic, lead: AgentKey, cli: Cli, session: Option<&Claude>, subs: &[SubAgent], now: Instant) {
+    let conversation = session.and_then(|s| s.session_id.as_deref());
+    if conversation.is_some() || !cli.keeps_session() {
+        traffic.subs(lead, conversation, subs, now);
+    }
+}
+
 /// `dir` on a host whose home is `home`, as `~/…` when it's in there.
 fn home_relative(dir: &str, home: Option<&str>) -> String {
     match home.filter(|h| h.len() > 1).and_then(|h| dir.strip_prefix(h)) {
@@ -336,11 +386,65 @@ fn home_relative(dir: &str, home: Option<&str>) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{LocalReads, home_relative};
+    use super::{Claude, LocalRead, LocalReads, SubAgent, home_relative};
     use crate::agents::local;
+    use crate::agents::model::{AgentKey, sub_key};
+    use crate::app::tests::TestApp;
+    use crate::config::Config;
+    use crate::platform::ProcInfo;
 
     fn claude() -> nex_host::clis::Cli {
         nex_host::clis::detect(&["claude".to_string()]).unwrap()
+    }
+
+    /// The sub-agents of an agent in a pane here are followed once its files say which
+    /// conversation it is in, and not from what they list first.
+    #[test]
+    fn a_local_agents_sub_agents_are_followed_once_its_files_are_read() {
+        const PID: u32 = 4242;
+        let mut h = TestApp::new(Config::default(), egui::Vec2::new(1400.0, 800.0));
+        h.frames(1);
+        h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+        h.finish_proc_poll();
+        let pane = h.app.focused_pane().unwrap();
+        let info = ProcInfo { name: Some("claude".into()), cwd: None, argv: vec!["claude".into()], job: Some(PID) };
+        h.app.panes.terminal_mut(pane).unwrap().apply_process_info(info);
+        // A round, with what the files said last (`update_agents` reads none itself).
+        let mut round = |conversation: Option<&str>, subs: &[(&str, bool)]| {
+            let session = conversation.map(|id| Claude { session_id: Some(id.into()), ..Claude::default() });
+            let subagents = subs.iter().map(|&(id, done)| SubAgent { id: id.into(), name: id.into(), role: None, started: 1, done }).collect();
+            h.app.agents.local_reads.last.insert((PID, claude()), LocalRead { session, subagents });
+            assert_eq!(h.app.update_agents().len(), 1, "the agent is found");
+            h.app.agents.traffic.events().map(|e| (e.from, e.to)).collect::<Vec<_>>()
+        };
+        let lead = AgentKey::Pane(pane);
+        assert_eq!(round(None, &[]), [], "its conversation isn't known yet");
+        assert_eq!(round(Some("one"), &[("old", false)]), [], "what it had already");
+        let new = sub_key(lead, "new");
+        assert_eq!(round(Some("one"), &[("old", false), ("new", false)]), [(lead, new)]);
+        assert_eq!(round(Some("one"), &[("old", false), ("new", true)]), [(lead, new), (new, lead)]);
+        assert_eq!(round(None, &[]).len(), 2, "one failed read");
+        assert_eq!(round(Some("one"), &[("old", false), ("new", true)]).len(), 2, "is no news");
+        assert_eq!(round(Some("two"), &[("other", false)]).len(), 2, "nor is another conversation");
+    }
+
+    /// Nothing is followed before the agent's files have been read at all.
+    #[test]
+    fn an_agent_whose_files_are_unread_reports_nothing() {
+        let mut h = TestApp::new(Config::default(), egui::Vec2::new(1400.0, 800.0));
+        let lead = AgentKey::Pane(1);
+        let read = |subs: &[&str]| LocalRead {
+            session: Some(Claude { session_id: Some("one".into()), ..Claude::default() }),
+            subagents: subs.iter().map(|id| SubAgent { id: (*id).into(), name: "look".into(), role: None, started: 1, done: false }).collect(),
+        };
+        let leads = [(lead, 4242, claude())];
+        h.app.feed_traffic(&leads, Instant::now());
+        h.app.agents.local_reads.last.insert((4242, claude()), read(&["a", "b"]));
+        h.app.feed_traffic(&leads, Instant::now());
+        assert_eq!(h.app.agents.traffic.events().count(), 0, "the first read is its first report");
+        h.app.agents.local_reads.last.insert((4242, claude()), read(&["a", "b", "c"]));
+        h.app.feed_traffic(&leads, Instant::now());
+        assert_eq!(h.app.agents.traffic.events().count(), 1);
     }
 
     /// Poll for an answer, as frames would.

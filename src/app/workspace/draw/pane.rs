@@ -144,6 +144,7 @@ impl App {
                     focused,
                     c: theme,
                     agents: app.agents.tracker.agents(),
+                    traffic: &app.agents.traffic,
                     notes: &app.ssh.agent_notes,
                     viewing: &viewing,
                     project_notes: &app.project_notes,

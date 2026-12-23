@@ -122,6 +122,7 @@ pub(super) fn frame_wide_with(
                     focused: true,
                     c: &theme,
                     agents,
+                    traffic: &Traffic::default(),
                     notes,
                     viewing: &viewing,
                     project_notes: &crate::project_notes::Library::new(),

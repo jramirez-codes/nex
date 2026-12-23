@@ -66,6 +66,8 @@
 {"ok":true,"sessions":[{"argv":["claude"],"attached":false,"bell":false,"cwd":"/home/u/code/nex","id":"a1b2c3d4","kind":"claude","last_input":0,"last_message":0,"last_output":0,"name":"nex","pid":42,"sleeping":true,"started":1000,"status":"idle"}],"home":"/home/u"}
 # response sessions from an older daemon
 {"ok":true,"sessions":[{"id":"a1b2c3d4","kind":"claude","name":"nex","cwd":"/home/u/code/nex","argv":["claude"],"pid":42,"started":1000,"bell":false,"attached":false,"last_output":0,"last_input":0,"status":"idle","last_message":0}],"home":"/home/u","daemon_version":"older"}
+# response sessions with mail
+{"ok":true,"sessions":[{"id":"a1b2c3d4","kind":"claude","name":"nex","cwd":"/home/u/code/nex","argv":["claude"],"pid":42,"started":1000,"bell":false,"attached":false,"last_output":0,"last_input":0,"status":"idle","last_message":0}],"mail":[{"id":"m14","from":"a1b2c3d4","to":"b7c1d2e3","kind":"task","sent":3200},{"id":"m15","from":"b7c1d2e3","to":"a1b2c3d4","kind":"done","verdict":"changes","sent":3300}],"home":"/home/u"}
 # response bad request
 {"ok":false,"error":"bad request: unknown variant `x`"}
 # response timed out
