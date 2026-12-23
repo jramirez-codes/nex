@@ -36,6 +36,16 @@ fn a_watch_line_goes_into_the_shared_snapshot() {
 }
 
 #[test]
+fn a_watch_lines_mail_lasts_until_the_next_line() {
+    let snapshot = Mutex::new(Snapshot::default());
+    let line = r#"{"ok":true,"sessions":[],"mail":[{"id":"m1","from":"a1b2c3d4","to":"e5f6a7b8","kind":"task","sent":1}]}"#;
+    apply_response(&snapshot, serde_json::from_str(line).unwrap());
+    assert_eq!(snapshot.lock().unwrap().mail.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1"]);
+    apply_response(&snapshot, serde_json::from_str(r#"{"ok":true,"sessions":[]}"#).unwrap());
+    assert!(snapshot.lock().unwrap().mail.is_empty());
+}
+
+#[test]
 fn backoff_doubles_to_a_ceiling_and_starts_over() {
     let mut b = Backoff::new();
     assert_eq!(b.wait(), RETRY_MIN);

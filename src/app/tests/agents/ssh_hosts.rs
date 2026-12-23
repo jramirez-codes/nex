@@ -130,3 +130,49 @@ fn a_nex_host_child_of_an_agent_on_an_ssh_host_has_it_as_its_parent() {
         assert!(agents.iter().any(|a| a.pane == parent && a.team.parent.is_none()), "its parent is listed, at the top");
     }
 }
+
+/// A message one agent on an ssh host sends another, as the host's next report has it, is
+/// one event between their cards. They're forgotten once nothing shows the agents.
+#[test]
+fn a_message_between_agents_on_an_ssh_host_is_an_event() {
+    use crate::remote::host::{Snapshot, State};
+    const PARENT: &str = "a1b2c3d4";
+    const CHILD: &str = "e5f6a7b8";
+    let session = |id: &str, parent: Option<&str>| -> nex_host::proto::Session {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "claude", "name": format!("agent {id}"), "cwd": "/", "argv": ["claude"], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": "working", "parent": parent
+        }))
+        .unwrap()
+    };
+    let snapshot = |mail: serde_json::Value| Snapshot {
+        state: State::Live,
+        sessions: vec![session(PARENT, None), session(CHILD, Some(PARENT))],
+        mail: serde_json::from_value(mail).unwrap(),
+        updated: Some(Instant::now()),
+        ..Default::default()
+    };
+    let mut h = TestApp::new(Config::default(), Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
+    let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
+    let _wake = h.app.ssh.remote_hosts.watch_fake(target.clone(), snapshot(serde_json::json!([])));
+    h.app.track_agents();
+    assert_eq!(h.app.agents.traffic.events().count(), 0);
+
+    let task = serde_json::json!([{"id": "m1", "from": PARENT, "to": CHILD, "kind": "task", "sent": 1}]);
+    let _wake = h.app.ssh.remote_hosts.watch_fake(target, snapshot(task));
+    h.app.track_agents();
+    let ways: Vec<_> = h.app.agents.traffic.events().map(|e| (e.from, e.to)).collect();
+    assert_eq!(ways, [(remote_key("nex-test.invalid", PARENT), remote_key("nex-test.invalid", CHILD))]);
+
+    // With Files as the home tab and no Agents pane, nothing shows the agents.
+    let ctx = h.ctx.clone();
+    for _ in 0..2 {
+        h.app.toggle_explorer(&ctx);
+        h.frames(30);
+    }
+    assert!(h.app.home_is_files() && !h.app.panes.has(PaneKind::Agents));
+    h.app.track_agents();
+    assert_eq!(h.app.agents.traffic.events().count(), 0);
+}

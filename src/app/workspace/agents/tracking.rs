@@ -58,6 +58,8 @@ struct LocalScan {
     showing: HashMap<String, (PaneId, Option<usize>, bool)>,
     /// Each local agent found, as [`LocalReads::request`] wants it: pid, CLI and folder.
     wanted: Vec<(u32, Cli, Option<PathBuf>)>,
+    /// Each local agent's card, with what [`LocalReads::get`] knows it by.
+    leads: Vec<(AgentKey, u32, Cli)>,
 }
 
 /// What the files of the agents running in this machine's panes say (their session file,
@@ -153,20 +155,45 @@ impl App {
             if let Some(host) = &self.connect.host {
                 self.ssh.remote_hosts.sync(&HashSet::new(), Some(host), self.cfg.ssh_agents);
             }
+            self.agents.traffic.reset();
             return Vec::new();
         }
         let now = Instant::now();
         // A sub-agent's tab that was closed shows nothing any more.
         let panes = &self.panes;
         self.agents.sub_views.retain(|_, p| panes.is_terminal(*p));
-        let LocalScan { mut probes, hosts, showing, wanted } = self.scan_panes();
+        let LocalScan { mut probes, hosts, showing, wanted, leads } = self.scan_panes();
         self.ssh.remote_hosts.sync(&hosts, self.connect.host.as_ref(), self.cfg.ssh_agents);
+        self.feed_traffic(&leads, now);
         self.offer_shim(&hosts);
         self.offer_sharing(&hosts);
         self.ssh.agent_notes = self.host_notes();
         probes.extend(self.remote_probes(&showing, now));
         self.agents.tracker.update(probes, now);
         wanted
+    }
+
+    /// One round of [`Traffic`](crate::agents::model::traffic::Traffic): what each host heard
+    /// from reports, and the sub-agents of each local agent whose files have been read.
+    fn feed_traffic(&mut self, leads: &[(AgentKey, u32, Cli)], now: Instant) {
+        let traffic = &mut self.agents.traffic;
+        self.ssh.remote_hosts.for_each_snapshot(|target, snap| {
+            // One never heard from has reported nothing.
+            if snap.updated.is_none() {
+                return;
+            }
+            let host = target.host();
+            traffic.host(host, &snap.mail, now);
+            for s in &snap.sessions {
+                traffic.subs(remote_key(host, &s.id), &s.subagents, now);
+            }
+        });
+        for &(lead, pid, cli) in leads {
+            if let Some(read) = self.agents.local_reads.get(pid, cli) {
+                traffic.subs(lead, &read.subagents, now);
+            }
+        }
+        traffic.end_round();
     }
 
     /// Every pane once, in tab order (the sticky pane is in every tab: its first one): the
@@ -221,6 +248,7 @@ impl App {
                     reported: None,
                     team: Team::default(),
                 };
+                scan.leads.push((lead.pane, pid, cli));
                 scan.probes.extend(self.sub_probes(&lead, subagents));
                 scan.probes.push(lead);
             }
