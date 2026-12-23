@@ -15,8 +15,9 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use nex_host::paths;
-use nex_host::proto::{Message, MessageKind, USER};
+use nex_host::proto::{Message, MessageKind, Sent, USER};
 
+use super::recent_mail::RecentMail;
 use crate::util::Locked;
 
 /// What address resolution needs to know about an agent.
@@ -130,6 +131,8 @@ struct Mail {
     waiting: Vec<(u64, String, Filter)>,
     next_wait: u64,
     tasks: HashMap<String, Task>,
+    /// What was just sent, for `watch`.
+    recent: RecentMail,
 }
 
 #[derive(Default)]
@@ -190,6 +193,7 @@ impl Broker {
             record(&m);
         }
         let waited = mail.waiting.iter().any(|(_, me, f)| *me == m.to && f.matches(&m));
+        mail.recent.add(Sent::from(&m), Instant::now());
         mail.boxes.entry(m.to.clone()).or_default().push(m);
         drop(mail);
         self.arrived.notify_all();
@@ -266,6 +270,11 @@ impl Broker {
         !self.mail.locked().waiting.is_empty()
     }
 
+    /// The messages sent in the last few seconds, oldest first.
+    pub fn recent_mail(&self) -> Vec<Sent> {
+        self.mail.locked().recent.list(Instant::now())
+    }
+
     /// Forget an agent that's gone for good: its mailbox, its task, its record on disk.
     pub fn forget(&self, agent: &str) {
         let mut mail = self.mail.locked();
@@ -324,6 +333,7 @@ fn record(m: &Message) {
 mod tests {
     use std::sync::Arc;
 
+    use nex_host::proto::Verdict;
     use nex_host::testing::msg;
 
     use super::*;
@@ -534,5 +544,24 @@ mod tests {
         b.post(msg("m1", "x", "me", MessageKind::Note));
         assert_eq!(ids(t.join().unwrap()), ["m1"]);
         assert!(b.mail.locked().waiting.is_empty());
+    }
+
+    #[test]
+    fn what_is_posted_is_listed_as_recent_even_once_taken() {
+        let b = Arc::new(broker());
+        let waiter = b.clone();
+        let t = std::thread::spawn(move || waiter.take("me", &Filter::default(), Duration::from_secs(5)));
+        while b.mail.locked().waiting.is_empty() {
+            std::thread::yield_now();
+        }
+        let mut done = msg("m1", "x", "me", MessageKind::Done);
+        done.payload.verdict = Some(Verdict::Changes);
+        b.post(done);
+        t.join().unwrap();
+        b.post(msg("m2", "x", "me", MessageKind::Note));
+        let batch = b.take_all("me", &Filter::default(), Duration::ZERO, 64);
+        b.put_back(batch);
+        let recent: Vec<_> = b.recent_mail().into_iter().map(|s| (s.id, s.kind, s.verdict)).collect();
+        assert_eq!(recent, [("m1".into(), MessageKind::Done, Some(Verdict::Changes)), ("m2".into(), MessageKind::Note, None)]);
     }
 }
