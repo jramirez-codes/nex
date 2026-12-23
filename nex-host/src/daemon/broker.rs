@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use nex_host::paths;
 use nex_host::proto::{Message, MessageKind, Sent, USER};
 
-use super::recent_mail::RecentMail;
+use crate::daemon::recent_mail::RecentMail;
 use crate::util::Locked;
 
 /// What address resolution needs to know about an agent.
