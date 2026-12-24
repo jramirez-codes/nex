@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 pub(in crate::agents::view) use describe::host_tilde;
+pub(in crate::agents::view) use notes::note_key;
 
 use crate::agents::model::{Agent, AgentKey, Source, Status};
 use crate::project_notes::Folder;
@@ -275,8 +276,7 @@ impl Rows {
         row.notes_folder()
     }
 
-    /// The row of the agent with key `key`.
-    #[cfg(test)]
+    /// The row with key `key`.
     pub(super) fn find(&self, key: AgentKey) -> Option<usize> {
         self.index.get(&key).copied()
     }

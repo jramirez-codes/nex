@@ -3,16 +3,17 @@
 use egui::{Key, Modifiers};
 use nex_host::notes::{MAX_DEPTH, split};
 
+use super::moving::{ORDERS, moved};
 use super::*;
 
 /// Notes at `files`, the latest edited first, each titled by its file name.
-fn lib_of(files: &[&str]) -> Library {
+pub(super) fn lib_of(files: &[&str]) -> Library {
     let mut l = Library::new();
     set(&mut l, files);
     l
 }
 
-fn set(l: &mut Library, files: &[impl AsRef<str>]) {
+pub(super) fn set(l: &mut Library, files: &[impl AsRef<str>]) {
     let notes = files.iter().enumerate().map(|(i, f)| {
         let title = split(f.as_ref()).1.trim_end_matches(".md");
         note(f.as_ref(), title, None, 100_000 - i as u64, 0, 0)
@@ -20,21 +21,21 @@ fn set(l: &mut Library, files: &[impl AsRef<str>]) {
     l.set(Folder::local(PathBuf::from(DIR)), notes.collect());
 }
 
-const FILES: [&str; 4] = ["b.md", "Plans/x.md", "Plans/Q1/y.md", "archive/z.md"];
+pub(super) const FILES: [&str; 4] = ["b.md", "Plans/x.md", "Plans/Q1/y.md", "archive/z.md"];
 const ALL: [&str; 9] = ["Notes", "archive", "z", "Plans", "Q1", "y", "x", "b", "New note"];
 
-struct Card {
+pub(super) struct Card {
     ctx: egui::Context,
-    lib: Library,
-    agents: Agents,
-    pane: AgentsPane,
+    pub(super) lib: Library,
+    pub(super) agents: Agents,
+    pub(super) pane: AgentsPane,
     time: f64,
     view: Viewing,
 }
 
 impl Card {
     /// An open card over `files`, settled.
-    fn new(files: &[&str]) -> Card {
+    pub(super) fn new(files: &[&str]) -> Card {
         let mut pane = AgentsPane::new();
         pane.expanded.insert(key(1));
         let agents = Agents::new(vec![at(1, DIR)]);
@@ -43,7 +44,13 @@ impl Card {
         card
     }
 
-    fn settle(&mut self) {
+    /// Paints one frame.
+    pub(super) fn frame(&mut self) {
+        let Card { ctx, pane, agents, lib, time, view } = self;
+        super::super::frame_library(ctx, pane, agents, time, vec![], view, &[], lib, None);
+    }
+
+    pub(super) fn settle(&mut self) {
         settle(&self.ctx, &mut self.pane, &self.agents, &self.lib, &mut self.time, &self.view);
     }
 
@@ -53,12 +60,12 @@ impl Card {
     }
 
     /// The names of the rows shown, under the card's top row.
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         let l = laid(&self.pane);
         l.layout.rows[1..].iter().map(|p| l.rows.rows[p.row].name.clone()).collect()
     }
 
-    fn row(&self, name: &str) -> AgentKey {
+    pub(super) fn row(&self, name: &str) -> AgentKey {
         let l = laid(&self.pane);
         l.rows.rows.iter().find(|r| r.name == name).map(Row::key).expect("a row")
     }
@@ -72,7 +79,7 @@ impl Card {
         Pos2::new(r.right() - l.layout.metrics.pad - 6.0, r.top() + at.avatar.center().y - at.rect.top())
     }
 
-    fn click_row(&mut self, name: &str) {
+    pub(super) fn click_row(&mut self, name: &str) {
         let at = on(&self.pane, self.row(name));
         self.click(at);
     }
@@ -82,7 +89,7 @@ impl Card {
         self.click(at);
     }
 
-    fn press(&mut self, key: Key) {
+    pub(super) fn press(&mut self, key: Key) {
         assert!(self.pane.key(key, Modifiers::NONE));
         self.settle();
     }
@@ -265,16 +272,34 @@ fn random_folding_and_moving_places_a_row_exactly_when_what_holds_it_is_open() {
         let (mut group_open, mut closed) = (true, HashSet::<String>::new());
         for step in 0..40 {
             let at_step = format!("seed {seed} step {step}");
-            match random.below(4) {
+            match random.below(5) {
                 0 => {
                     files.insert(0, random.path(next));
                     next += 1;
                 }
+                // Move a note, half the time the selected one, which the selection follows.
                 1 if !files.is_empty() => {
-                    let n = random.below(files.len());
-                    let name = split(&files[n]).1.to_string();
+                    let selected = selected_file(&card);
+                    let chosen = selected.as_ref().filter(|_| random.below(2) == 0).and_then(|f| files.iter().position(|x| x == f));
+                    let n = chosen.unwrap_or_else(|| random.below(files.len()));
+                    let followed = selected.as_deref() == Some(files[n].as_str());
                     let to = random.path(0);
-                    files[n] = nex_host::notes::join(split(&to).0, &name);
+                    let new = nex_host::notes::join(split(&to).0, split(&files[n]).1);
+                    if new != files[n] {
+                        let order = ORDERS[random.below(3)];
+                        moved(&mut card, &mut files, n, &new, order);
+                        if followed {
+                            assert_eq!(card.pane.selected, Some(holder(&card, &new, &closed)), "{at_step}: {order:?} {new}");
+                        }
+                    }
+                }
+                2 => {
+                    let l = laid(&card.pane);
+                    let shown = l.layout.rows.iter().map(|p| &l.rows.rows[p.row]);
+                    let notes: Vec<AgentKey> = shown.filter(|r| r.kind == RowKind::Note).map(Row::key).collect();
+                    if !notes.is_empty() {
+                        card.pane.selected = Some(notes[random.below(notes.len())]);
+                    }
                 }
                 _ => {
                     let l = laid(&card.pane);
@@ -293,13 +318,37 @@ fn random_folding_and_moving_places_a_row_exactly_when_what_holds_it_is_open() {
                 }
             }
             set(&mut card.lib, &files);
-            let Card { ctx, pane, agents, lib, time, view } = &mut card;
             for _ in 0..2 {
-                super::super::frame_library(ctx, pane, agents, time, vec![], view, &[], lib, None);
+                card.frame();
             }
             check(&card, &files, group_open, &closed, &at_step);
         }
     }
+}
+
+/// The file of the note whose row is selected.
+fn selected_file(card: &Card) -> Option<String> {
+    let rows = &laid(&card.pane).rows;
+    let row = rows.rows.iter().find(|r| Some(r.key()) == card.pane.selected)?;
+    match &row.note.as_ref()?.item {
+        NoteItem::Note { file, .. } => Some(file.clone()),
+        _ => None,
+    }
+}
+
+/// The row the selection belongs on for the note `file`: its own, or the outermost of the
+/// `closed` folders it is in.
+fn holder(card: &Card, file: &str, closed: &HashSet<String>) -> AgentKey {
+    let folder = split(file).0;
+    let ends = folder.match_indices('/').map(|(i, _)| i).chain((!folder.is_empty()).then_some(folder.len()));
+    let shut = ends.map(|end| &folder[..end]).find(|path| closed.contains(*path));
+    let rows = &laid(&card.pane).rows;
+    let found = rows.rows.iter().find(|r| match r.note.as_ref().map(|n| &n.item) {
+        Some(NoteItem::Folder { path, .. }) => shut == Some(path.as_str()),
+        Some(NoteItem::Note { file: of, .. }) => shut.is_none() && of == file,
+        _ => false,
+    });
+    found.map(Row::key).expect("its row")
 }
 
 /// What must hold of the rows of `card` over `files`, and of their layout.

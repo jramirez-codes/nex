@@ -202,10 +202,6 @@ impl AgentsPane {
         }
     }
 
-    /// The note `old` of `folder` was moved and is `new` now: if its row is selected, the
-    /// selection goes with it.
-    pub fn note_moved(&mut self, _folder: &crate::project_notes::Folder, _old: &str, _new: &str) {}
-
     /// A click on `key`, if it's a notes row (else `false`): the Notes row folds its group, a
     /// folder's row its folder, a note asks the app to open it, `+ New note` to make one. The
     /// row is selected.

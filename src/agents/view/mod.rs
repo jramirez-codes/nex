@@ -48,6 +48,7 @@
 //! them at rest, and a notice is dismissed with its close (×) or a sideways swipe, the list
 //! gliding up as it fades.
 
+mod follow;
 mod layout;
 mod list;
 mod paint;
@@ -163,6 +164,7 @@ impl AgentsPane {
         let (rows, remade) = self.view.rows(agents, project_notes);
         if remade {
             self.remade(&rows);
+            self.view.follow.fell = None;
         }
         let drawn = &self.view.motion.rows;
         self.view.blobs.update(&rows, f.pulse, f.animate, |key| drawn.get(&key).is_some());
@@ -181,6 +183,7 @@ impl AgentsPane {
             // would only lag.
             self.view.motion.update(f.time, f.animate && !resized, &laid);
         }
+        self.follow_move(&rows);
         self.fix_selection();
         // Empty once the last row has faded away.
         if self.view.motion.rows.is_empty() {
@@ -273,7 +276,11 @@ impl AgentsPane {
         if self.selected.is_none_or(|p| !has(&self.targets, Target::Row(p))) {
             let top = self.selected.and_then(|p| self.team_of.get(&p).copied()).filter(|k| has(&self.targets, Target::Row(*k)));
             let first = self.targets.first().map(|(Target::Row(k), _)| *k);
+            let was = self.selected;
             self.selected = top.or(first);
+            if let Some(fell) = was.zip(self.selected) {
+                self.view.follow.fell = Some(fell);
+            }
         }
     }
 

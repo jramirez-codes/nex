@@ -41,6 +41,13 @@ impl<'a> Dir<'a> {
     }
 }
 
+/// The key of the row `which` (a note's file) of `folder`'s group on the card of `pane`.
+pub(in crate::agents::view) fn note_key(pane: AgentKey, folder: &Folder, which: &str) -> AgentKey {
+    let mut h = DefaultHasher::new();
+    (pane, folder, which).hash(&mut h);
+    AgentKey::Note(h.finish())
+}
+
 /// What the rows of one card's group are made of.
 struct Card {
     lead: Arc<Agent>,
@@ -50,9 +57,7 @@ struct Card {
 
 impl Card {
     fn key(&self, which: &str) -> AgentKey {
-        let mut h = DefaultHasher::new();
-        (self.lead.pane, &self.folder, which).hash(&mut h);
-        AgentKey::Note(h.finish())
+        note_key(self.lead.pane, &self.folder, which)
     }
 
     #[allow(clippy::too_many_arguments)]

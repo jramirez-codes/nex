@@ -28,6 +28,7 @@ use std::sync::Arc;
 use egui::Rect;
 
 use crate::agents::model::{AgentKey, Agents, Viewing};
+use crate::agents::view::follow::Follow;
 use crate::agents::view::layout::{self, Layout};
 use crate::agents::view::paint::connectors::{Connectors, team_connectors};
 use crate::agents::view::paint::titles::Titles;
@@ -63,6 +64,8 @@ pub(in crate::agents) struct ViewState {
     pub(in crate::agents) open: HashSet<AgentKey>,
     /// The Notes rows of the last rows, by key: what a click or key on one does.
     pub(in crate::agents) note_rows: HashMap<AgentKey, NoteRow>,
+    /// What carries the selection over a note's move.
+    pub(in crate::agents::view) follow: Follow,
     /// The top rows whose title runs on into line 2, kept until what they depend on changes.
     pub(in crate::agents::view) titles: Titles,
     /// Where they go: kept until the rows, the width or the open teams change.
@@ -122,6 +125,7 @@ impl ViewState {
             rows: None,
             open: HashSet::new(),
             note_rows: HashMap::new(),
+            follow: Follow::default(),
             titles: Titles::default(),
             laid: None,
             motion: Motion::default(),
