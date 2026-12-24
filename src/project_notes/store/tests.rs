@@ -222,3 +222,31 @@ fn folders_on_the_same_host_are_equal_however_it_is_reached() {
     assert_ne!(a, Folder::remote(host("devbox"), dir.clone()));
     assert_ne!(a, Folder::local(dir));
 }
+
+#[test]
+fn a_move_on_a_host_sends_note_move_and_answers_the_note() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-move-{}", std::process::id()));
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (log, answer) = (root.join("log"), root.join("answer"));
+    std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
+    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: the process's own test, before any thread of it reads the environment.
+    unsafe {
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        std::env::set_var("FAKE_LOG", &log);
+        std::env::set_var("FAKE_ANSWER", &answer);
+    }
+    let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
+
+    let moved = note("plans/plan.md");
+    let reply = Response { ok: true, note: Some(moved.clone()), ..Response::default() };
+    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&reply).unwrap())).unwrap();
+    let which = Identity { started_at: 5, started_by: Some(Author::You) };
+    assert_eq!(move_to(&folder, "plan.md", &which, "plans").unwrap(), moved);
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("note_move") && sent.contains("\"folder\":\"plans\""), "sent: {sent}");
+    let _ = std::fs::remove_dir_all(&root);
+}

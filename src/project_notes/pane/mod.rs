@@ -46,6 +46,7 @@ mod copies;
 mod delete;
 mod input;
 mod load;
+mod moving;
 mod notice;
 mod paint;
 mod save;
@@ -97,6 +98,8 @@ pub struct NotePane {
     read_at: Instant,
     /// Bumped by every save that starts: a re-read that began before one is stale.
     writes: u64,
+    /// The note is being moved: no save or re-read starts (see `moving`).
+    held: bool,
     /// The file's text as someone else changed it, while ours is unsaved: nothing is saved
     /// until one of the two is chosen.
     conflict: Option<String>,
@@ -137,6 +140,7 @@ impl NotePane {
             due_at: None,
             read_at: Instant::now(),
             writes: 0,
+            held: false,
             conflict: None,
             error: None,
             load_retry_at: None,

@@ -196,6 +196,9 @@ impl App {
                 }
             }
         }
+        // After the panes' own jobs, so a save that just finished is seen.
+        self.advance_note_moves(ctx);
+        self.finish_note_moves(ctx);
         if renamed {
             self.mark_session_dirty();
             ctx.request_repaint();

@@ -52,9 +52,10 @@ impl App {
         }
     }
 
-    /// A modal dialog is open over the terminals and takes the keyboard.
+    /// A modal dialog is open over the terminals and takes the keyboard: an ssh one, or
+    /// the one asking where to move a note.
     pub(in crate::app) fn ssh_modal_open(&self) -> bool {
-        self.ssh.sharing_prompt.is_some() || self.ssh.agent_prompt.is_some()
+        self.ssh.sharing_prompt.is_some() || self.ssh.agent_prompt.is_some() || self.note_move.asking()
     }
 
     /// Offered when an upload needed a password: Turn On adds the sharing block to
