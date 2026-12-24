@@ -13,6 +13,7 @@ use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, Vec2};
 use crate::agents::model::elapsed;
 use crate::agents::view::layout::{self, Metrics, Placed};
 use crate::agents::view::rows::{Badge, Row, RowKind};
+use crate::agents::view::state::blobs::Liquid;
 use crate::agents::view::{Frame, ui_font};
 use crate::ui::motion::glide::Lerp;
 use crate::ui::theme::white_alpha;
@@ -98,6 +99,8 @@ pub(in crate::agents::view) struct RowLook {
     pub(in crate::agents::view) open: Option<f32>,
     /// Pressed and held this many seconds: its cut-off lines scroll (see `reveal`).
     pub(in crate::agents::view) held: Option<f64>,
+    /// How its badge's liquid blob moves (see `state::blobs`). `None`: the plain badge.
+    pub(in crate::agents::view) liquid: Option<Liquid>,
 }
 
 /// Where a drawn row takes clicks and hovers of its own (inside its rect, over its own
@@ -142,7 +145,7 @@ pub(in crate::agents::view) fn row(f: &Frame, p: &Painter, placed: &Placed, row:
         quiet.multiply_opacity(0.5);
     }
     let p = &quiet;
-    avatar(f, p, placed, row);
+    avatar(f, p, placed, row, look.liquid.as_ref());
 
     let mut hits = RowHits::default();
     let mut right = r.right() - m.pad;

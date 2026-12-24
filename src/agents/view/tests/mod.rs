@@ -7,6 +7,7 @@
 //! - `layout`: sections, rows, groups, separators and connectors.
 //! - `connectors`: the connectors' pieces tied to their rows, and placed as the rows move.
 //! - `paint`: rows, badges and step bars as painted.
+//! - `blob`: the liquid blob badge: which rows have it, how it moves and how it's drawn.
 //! - `frame` (`view/mod.rs`): whole frames — keys and clicks, motion and caching, cards,
 //!   widths, the selection's glass, connectors, teams, notices and scrolling, a file each.
 //! - `glass`: the selection's glass gliding to every kind of row, asleep agents' too.

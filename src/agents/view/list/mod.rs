@@ -365,6 +365,7 @@ impl AgentsPane {
             open: ((row.parent.is_none() && data.rows.teams[row.team].opens()) || row.kind == RowKind::NotesGroup)
                 .then(|| motion.teams.get(l.now, &key)),
             held: pointer.held,
+            liquid: self.view.blobs.get(key),
         };
         let hits = paint::row(f, rp, &shown.placed, row, &data.layout.metrics, &look);
         self.shifted(Held::Row(key), hits.shifted);

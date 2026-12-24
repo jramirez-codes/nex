@@ -10,33 +10,36 @@ use super::BADGE_RING_W;
 use super::glyph;
 use crate::agents::view::paint::colors::badge_color;
 use crate::agents::view::rows::Badge;
+use crate::agents::view::state::blobs::Liquid;
 use crate::ui::theme::white_alpha;
 
 /// How many points make up the blob's outline.
 pub(in crate::agents::view) const POINTS: usize = 24;
 
-/// How far off the radius (of it) the outline gets at most with one agent at work, and how
-/// much further with [`MOST`] of them.
+/// How far off the radius (of it) the outline gets at most when it's calmest, and how much
+/// further when it's liveliest.
 const SWING: f64 = 0.10;
 const SWING_MORE: f64 = 0.15;
-/// The count of agents at work beyond which the blob gets no livelier.
-const MOST: usize = 8;
 /// The waves round the outline, each `(weight, lobes, period, phase)`: its share of the swing,
 /// how many bumps it has, the seconds it takes to turn (negative turns the other way) and
-/// where it starts. The last one joins only with more than three agents at work.
-const WAVES: [(f64, f64, f64, f64); 4] = [(0.07, 2.0, 3.1, 0.0), (0.05, 3.0, -4.3, 1.3), (0.03, 5.0, 2.3, 4.0), (0.06, 7.0, -1.5, 2.2)];
+/// where it starts.
+const WAVES: [(f64, f64, f64, f64); 3] = [(0.07, 2.0, 3.1, 0.0), (0.05, 3.0, -4.3, 1.3), (0.03, 5.0, 2.3, 4.0)];
+/// The fast one that joins them with more than a few agents at work ([`Liquid::ripple`]).
+const RIPPLE: (f64, f64, f64, f64) = (0.06, 7.0, -1.5, 2.2);
+/// A glyph's size on a blob, of its size on a disc: small enough to stay on the blob where
+/// its edge dips in.
+const GLYPH: f32 = 0.65;
 
-/// The blob's closed outline round `at` at `time` (seconds) with `active` agents at work: the
-/// more of them, the further and faster it moves. Never more than 25% off `r`.
-pub(in crate::agents::view) fn outline(at: Pos2, r: f32, time: f64, active: usize) -> [Pos2; POINTS] {
-    let active = active.clamp(1, MOST);
-    let t = (active - 1) as f64 / (MOST - 1) as f64;
-    let waves = &WAVES[..if active > 3 { 4 } else { 3 }];
-    let weights: f64 = waves.iter().map(|w| w.0).sum();
-    let (swing, turned) = (SWING + SWING_MORE * t, time * (1.0 + t));
+/// The blob's closed outline round `at`, where `l` has it: the livelier, the further it swings.
+/// Never more than 25% off `r`.
+pub(in crate::agents::view) fn outline(at: Pos2, r: f32, l: &Liquid) -> [Pos2; POINTS] {
+    let ripple = (RIPPLE.0 * l.ripple, RIPPLE.1, RIPPLE.2, RIPPLE.3);
+    let waves = || WAVES.iter().chain([&ripple]);
+    let weights: f64 = waves().map(|w| w.0).sum();
+    let swing = SWING + SWING_MORE * l.lively;
     std::array::from_fn(|i| {
         let a = TAU * i as f64 / POINTS as f64;
-        let w: f64 = waves.iter().map(|&(weight, lobes, period, phase)| weight * (lobes * a + TAU * turned / period + phase).sin()).sum();
+        let w: f64 = waves().map(|&(weight, lobes, period, phase)| weight * (lobes * a + TAU * l.turned / period + phase).sin()).sum();
         let d = f64::from(r) * (1.0 + swing * w / weights);
         at + Vec2::new((d * a.cos()) as f32, (d * a.sin()) as f32)
     })
@@ -63,14 +66,14 @@ fn fan(p: &Painter, centre: Pos2, points: &[Pos2], color: Color32) {
     p.add(Shape::mesh(m));
 }
 
-/// The badge of an agent whose run works, `size` across centred on `at`, at `time` (seconds):
-/// the ring's disc, inside it a blob in `kind`'s color (livelier the more agents, `active`,
-/// are at work), a small highlight up and to the left, and the kind's glyph on top.
-pub(super) fn blob(p: &Painter, at: Pos2, size: f32, kind: Badge, active: usize, time: f64) {
+/// The badge of an agent whose run works, `size` across centred on `at`: the ring's
+/// disc, inside it a blob in `kind`'s color where `l` has it, a small highlight up and to the
+/// left, and the kind's glyph on top.
+pub(super) fn blob(p: &Painter, at: Pos2, size: f32, kind: Badge, l: &Liquid) {
     p.circle_filled(at, size / 2.0, BADGE_RING);
     let r = size / 2.0 - BADGE_RING_W;
-    fan(p, at, &outline(at, r, time, active), badge_color(kind));
+    fan(p, at, &outline(at, r, l), badge_color(kind));
     let shine = at + Vec2::new(-0.3, -0.35) * r;
-    fan(p, shine, &outline(shine, 0.28 * r, time, active), white_alpha(120));
-    glyph(p, at, r, kind);
+    fan(p, shine, &outline(shine, 0.28 * r, l), white_alpha(120));
+    glyph(p, at, GLYPH * r, kind);
 }

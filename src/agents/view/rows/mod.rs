@@ -10,6 +10,7 @@
 //!
 //! The types are here ([`Rows`] and what's in it): start with them.
 //!
+//! - `blob`: which rows' badges are the liquid blob, and how many agents are at work under each.
 //! - `build`: the rows from the list of agents and the notes.
 //! - `describe`: what a row says: names, badges, steps, meta, the header's counts.
 

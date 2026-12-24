@@ -14,6 +14,7 @@ use crate::agents::model::{AgentKind, Status, tile_phase};
 use crate::agents::view::Frame;
 use crate::agents::view::layout::Placed;
 use crate::agents::view::rows::{Badge, Row, RowKind};
+use crate::agents::view::state::blobs::Liquid;
 use crate::ui::icons;
 use crate::ui::theme::white_alpha;
 
@@ -25,9 +26,9 @@ pub(in crate::agents::view) fn run_phase(row: &Row, animate: bool, time: f64) ->
     tile_phase(AgentKind::Pipeline, status, animate, time)
 }
 
-/// The row's avatar, with its status badge on the corner; an agent's is the liquid blob
-/// while a run it started works and animations are on.
-pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
+/// The row's avatar, with its status badge on the corner; an agent's is the liquid blob,
+/// where `liquid` has it, while a run it started works and animations are on.
+pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row, liquid: Option<&Liquid>) {
     let a = placed.avatar;
     // A pipeline's tile, top-level or nested under the agent that started it, moves while
     // its run works.
@@ -37,8 +38,8 @@ pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
         icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
-    match row.blob {
-        Some(n) if f.animate => blob::blob(p, badge_at(a), size, row.badge, n, f.pulse),
+    match liquid {
+        Some(l) if f.animate => blob::blob(p, badge_at(a), size, row.badge, l),
         _ => {
             let breath =
                 if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.pulse / 2.4).cos() as f32 } else { 1.0 };
