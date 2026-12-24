@@ -27,11 +27,24 @@ fn a_links_text_reads_its_formatting() {
 }
 
 #[test]
+fn links_in_links_are_read_quickly() {
+    // Each level once took twice the time of the one inside it.
+    let started = Instant::now();
+    let text = format!("{}a{}", "[".repeat(200), "](u)".repeat(200));
+    let read = spans(&text);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(read.iter().filter(|s| s.link).map(|s| s.text.as_str()).collect::<Vec<_>>(), ["a"]);
+}
+
+#[test]
 fn formatted_text_is_linked() {
     for (before, after) in [
         ("see ^`foo`| x", "see [`foo`](#)| x"),
         ("^see **this**| now", "[see **this**](#)| now"),
         ("see ^[1]| x", "see [[1]](#)| x"),
+        // Selected with its marker, an item stays one.
+        ("^- item|", "- [item](#)|"),
+        ("^- [ ] a **b**|", "- [ ] [a **b**](#)|"),
         ("**a ^b** c|", "[**a b** c](#)|"),
     ] {
         assert_eq!(pasted(before, URL), after.replace('#', URL), "{before:?}");
@@ -43,7 +56,7 @@ fn formatted_text_is_linked() {
 
 #[test]
 fn a_url_never_replaces_text_that_cant_be_linked() {
-    for before in ["a ^[b|", "`x ^y| z`", "[a ^b| c](u)", "^- item|"] {
+    for before in ["a ^[b|", "`x ^y| z`", "[a ^b| c](u)"] {
         let mut e = at(before);
         e.paste(URL);
         assert_eq!(marked(&e), marked(&at(before)), "{before:?}");

@@ -312,8 +312,7 @@ impl Editor {
         }
         // A paren in the address would end the link early.
         let to = url.replace('(', "%28").replace(')', "%29");
-        let link = (first.col >= marker).then(|| marking::link(&self.lines[line], marker, r, &to)).flatten();
-        if let Some((new, text)) = link {
+        if let Some((new, text)) = marking::link(&self.lines[line], marker, r, &to) {
             // The selection is on the caret's line, which is what `splice` edits.
             self.splice(0..chars.len(), &new, text.end + to.chars().count() + 4);
         }

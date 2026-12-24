@@ -192,12 +192,18 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
 /// `[text](url)` at `i`: the text's range and where the link ends. Brackets in the text
 /// balance, and a text holding a whole link makes this none: links don't nest.
 fn link(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
+    let (text, end) = link_shape(chars, i, hi)?;
+    (!holds_link(chars, text.start, text.end)).then_some((text, end))
+}
+
+/// [`link`], whatever its text holds.
+fn link_shape(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
     let close = closing(chars, i, hi)?;
     if close == i + 1 || chars.get(close + 1) != Some(&'(') {
         return None;
     }
     let end = find(chars, close + 2, hi, &[')'])?;
-    (!holds_link(chars, i + 1, close)).then_some((i + 1..close, end + 1))
+    Some((i + 1..close, end + 1))
 }
 
 /// Where the code span starting at `i` ends, when one does.
@@ -221,14 +227,15 @@ fn closing(chars: &[char], open: usize, hi: usize) -> Option<usize> {
     None
 }
 
-/// Whether there is a whole link in `chars[lo..hi]`.
+/// Whether there is a whole link in `chars[lo..hi]`. One that holds another doesn't count, but
+/// then the other does: the shape is enough, and nothing is looked into level by level.
 fn holds_link(chars: &[char], lo: usize, hi: usize) -> bool {
     if find(chars, lo, hi, &[']', '(']).is_none() {
         return false;
     }
     let mut i = lo;
     while i < hi {
-        if chars[i] == '[' && link(chars, i, hi).is_some() {
+        if chars[i] == '[' && link_shape(chars, i, hi).is_some() {
             return true;
         }
         i = code_end(chars, i, hi).unwrap_or(i + 1);
