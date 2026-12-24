@@ -66,13 +66,14 @@ fn fan(p: &Painter, centre: Pos2, points: &[Pos2], color: Color32) {
     p.add(Shape::mesh(m));
 }
 
-/// The badge of an agent whose run works, `size` across centred on `at`: the ring's
+/// The badge of an agent whose run goes on, `size` across centred on `at`: the ring's
 /// disc, inside it a blob in `kind`'s color where `l` has it, a small highlight up and to the
-/// left, and the kind's glyph on top.
+/// left, and the kind's glyph on top. The color is opaque: an idle agent's faint gray would
+/// hide that the blob moves.
 pub(super) fn blob(p: &Painter, at: Pos2, size: f32, kind: Badge, l: &Liquid) {
     p.circle_filled(at, size / 2.0, BADGE_RING);
     let r = size / 2.0 - BADGE_RING_W;
-    fan(p, at, &outline(at, r, l), badge_color(kind));
+    fan(p, at, &outline(at, r, l), badge_color(kind).to_opaque());
     let shine = at + Vec2::new(-0.3, -0.35) * r;
     fan(p, shine, &outline(shine, 0.28 * r, l), white_alpha(120));
     glyph(p, at, GLYPH * r, kind);

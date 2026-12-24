@@ -58,6 +58,17 @@ pub fn run(file: &Path, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
     }
     let mut ctx =
         Ctx { p: &p, me, cwd, stem, env: std::env::vars().collect(), trees: HashMap::new(), agents: HashMap::new(), title: Title::default() };
+    let ran = run_groups(&mut ctx, task, enter);
+    // An error ends the run too: its title mustn't go on saying it's at work.
+    if let Err(e) = &ran {
+        ctx.title.stopped(&p, &e.to_string());
+    }
+    ran
+}
+
+/// Every group of stages in turn, to the run's end.
+fn run_groups(ctx: &mut Ctx, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
+    let p = ctx.p;
     let groups = p.groups();
     let mut results: HashMap<String, Outcome> = HashMap::new();
     let mut loops: HashMap<String, u32> = HashMap::new();
@@ -67,23 +78,23 @@ pub fn run(file: &Path, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
         let (g, sent_back_by) = match step {
             Next::Run(g, by) => (g, by),
             Next::Finished => break,
-            Next::Failed(why) => return Ok(stopped(&mut ctx, at, &why)),
+            Next::Failed(why) => return Ok(stopped(ctx, at, &why)),
         };
         at = g;
         // Start (or re-task) every stage of the group, then take each one's report.
-        let running = start_group(&mut ctx, g, task, sent_back_by.as_deref(), &results)?;
+        let running = start_group(ctx, g, task, sent_back_by.as_deref(), &results)?;
         if let Some(each) = groups.get(g + 1).map(|n| &p.stages[n[0]]).filter(|s| s.each) {
-            let code = run_each(&mut ctx, each, task, &results, running, enter)?;
+            let code = run_each(ctx, each, task, &results, running, enter)?;
             return Ok(Ran { code, ended: true });
         }
         for (name, id) in running {
-            let o = take_report(&mut ctx, g, &name, &id)?;
+            let o = take_report(ctx, g, &name, &id)?;
             results.insert(name, o);
         }
-        step = after(&p, g, &results, &mut loops);
-        say_sent_back(&mut ctx, g, &step, &loops);
+        step = after(p, g, &results, &mut loops);
+        say_sent_back(ctx, g, &step, &loops);
     }
-    Ok(finished(&mut ctx, at, &results))
+    Ok(finished(ctx, at, &results))
 }
 
 /// Start (or re-task) every stage of group `g`; returns each one's name and agent id.
