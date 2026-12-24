@@ -112,6 +112,12 @@ impl Editor {
         self.touch.selection
     }
 
+    /// Whether a finger's press now only closes the edit menu, over a selection in sight: it
+    /// is not also a tap on what it lands on (a link, a button).
+    pub(in crate::project_notes::editor) fn press_closes_menu(&self, ui: &Ui) -> bool {
+        ui.input(super::mouse::touched) && self.selection_rect().is_some()
+    }
+
     /// Remember where the selection is on screen: the frame's painted `origin` of the column.
     pub(in crate::project_notes::editor) fn note_selection_rect(&mut self, rect: Rect, origin: Pos2, shown: bool) {
         let rects = match (self.selection(), self.layout()) {

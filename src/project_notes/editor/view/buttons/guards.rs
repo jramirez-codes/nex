@@ -104,8 +104,34 @@ fn a_click_during_a_keys_eased_scroll_runs_nothing() {
     assert!(rig.ran.is_empty(), "{:?}", rig.ran);
 }
 
-#[test]
-fn the_reading_bar_over_a_run_button_takes_the_click() {
+/// Scrolls and resizes the note that is reading so that the bar's `name` is over a Run button,
+/// and says where.
+fn line_up(rig: &mut Rig, e: &mut Editor, name: &str) -> Pos2 {
+    let on_bar = |rig: &Rig| rig.ctx.read_response(egui::Id::new("bar").with(name)).expect(name).rect.center();
+    // The bar is centred and Run is near the right edge: a pane width that lines them up.
+    let lined_up = (220..600).step_by(2).any(|width| {
+        rig.width = width as f32;
+        rig.frame(e, vec![]);
+        rig.frame(e, vec![]);
+        let x = on_bar(rig).x;
+        (0..layout(e).blocks.len()).filter_map(|i| layout(e).run_button(i)).any(|r| on_screen(e, r).shrink(4.0).x_range().contains(x))
+    });
+    assert!(lined_up, "{name}: no width puts a Run button under it");
+    let at = on_bar(rig);
+    let run = (0..layout(e).blocks.len())
+        .filter_map(|i| layout(e).run_button(i))
+        .map(|r| on_screen(e, r).center())
+        .find(|c| c.y > at.y)
+        .expect("a Run button below");
+    e.scroll.set(e.scroll.pos + run.y - at.y);
+    still(rig, e);
+    assert_eq!(on_bar(rig), at);
+    let under = (0..layout(e).blocks.len()).filter_map(|i| layout(e).run_button(i)).any(|r| on_screen(e, r).contains(at));
+    assert!(under, "{name}: no Run button under it");
+    at
+}
+
+fn reading() -> (Rig, Editor) {
     let (mut rig, mut e) = long();
     rig.bar = true;
     e.select_all();
@@ -114,29 +140,22 @@ fn the_reading_bar_over_a_run_button_takes_the_click() {
     rig.frame(&mut e, vec![]);
     e.reading_command(crate::project_notes::editor::reading::ReadCommand::PlayPause);
     still(&mut rig, &mut e);
+    (rig, e)
+}
+
+/// A note being read, with the Reading bar's `name` over a Run button, and where.
+pub(super) fn under_bar(name: &str) -> (Rig, Editor, Pos2) {
+    let (mut rig, mut e) = reading();
+    let at = line_up(&mut rig, &mut e, name);
+    (rig, e, at)
+}
+
+#[test]
+fn the_reading_bar_over_a_run_button_takes_the_click() {
+    let (mut rig, mut e) = reading();
     // (The close button last: it ends the reading.)
     for name in ["faster", "close"] {
-        let on_bar = |rig: &Rig| rig.ctx.read_response(egui::Id::new("bar").with(name)).expect(name).rect.center();
-        // The bar is centred and Run is near the right edge: a pane width that lines them up.
-        let lined_up = (220..600).step_by(2).any(|width| {
-            rig.width = width as f32;
-            rig.frame(&mut e, vec![]);
-            rig.frame(&mut e, vec![]);
-            let x = on_bar(&rig).x;
-            (0..layout(&e).blocks.len()).filter_map(|i| layout(&e).run_button(i)).any(|r| on_screen(&e, r).shrink(4.0).x_range().contains(x))
-        });
-        assert!(lined_up, "{name}: no width puts a Run button under it");
-        let at = on_bar(&rig);
-        let run = (0..layout(&e).blocks.len())
-            .filter_map(|i| layout(&e).run_button(i))
-            .map(|r| on_screen(&e, r).center())
-            .find(|c| c.y > at.y)
-            .expect("a Run button below");
-        e.scroll.set(e.scroll.pos + run.y - at.y);
-        still(&mut rig, &mut e);
-        assert_eq!(on_bar(&rig), at);
-        let under = (0..layout(&e).blocks.len()).filter_map(|i| layout(&e).run_button(i)).any(|r| on_screen(&e, r).contains(at));
-        assert!(under, "{name}: no Run button under it");
+        let at = line_up(&mut rig, &mut e, name);
         rig.click(&mut e, at);
         assert!(rig.ran.is_empty(), "{name}: {:?}", rig.ran);
     }

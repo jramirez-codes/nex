@@ -95,7 +95,35 @@ type Seen = Vec<(f64, Runs)>;
 
 fn frame(rig: &mut Rig, e: &mut Editor, seen: &mut Seen, events: Vec<Event>) {
     rig.frame(e, events);
-    seen.push((rig.time, runs(e)));
+    note_seen(rig, e, seen);
+}
+
+/// Remember the Run buttons of the frame just drawn that nothing was on top of.
+fn note_seen(rig: &Rig, e: &Editor, seen: &mut Seen) {
+    let mut shown = runs(e);
+    shown.retain(|(r, _)| rig.cover.is_none_or(|c| !c.intersects(r.shrink(2.0))));
+    seen.push((rig.time, shown));
+}
+
+/// A finger taps a Run button with the edit menu's selection in sight: the tap closes it.
+fn close_menu(rng: &mut Rng, rig: &mut Rig, e: &mut Editor, seen: &mut Seen, say: &str) -> bool {
+    rig.touch = true;
+    e.select_all();
+    for _ in 0..80 {
+        frame(rig, e, seen, vec![]);
+    }
+    let on_screen: Vec<Rect> = runs(e).into_iter().map(|(r, _)| r).filter(|r| pane(rig).contains_rect(*r)).collect();
+    if e.selection_rect().is_none() || on_screen.is_empty() {
+        return false;
+    }
+    let at = rng.pick(&on_screen).center();
+    let (ran, copied) = (rig.ran.len(), rig.copied.len());
+    for phase in [TouchPhase::Start, TouchPhase::End] {
+        rig.touch(e, phase, at);
+        note_seen(rig, e, seen);
+    }
+    assert_eq!((rig.ran.len(), rig.copied.len()), (ran, copied), "a tap that closes the menu. {say}");
+    true
 }
 
 /// Whether every frame of the calm time before `at` painted this Run button where it is.
@@ -180,8 +208,10 @@ struct Down {
     run: Option<String>,
     /// The note was scrolling then.
     moving: bool,
-    /// The button had been there for the calm time.
+    /// The button had been there, with nothing on top, for the calm time.
     calm: bool,
+    /// No press for something else came within it.
+    free: bool,
 }
 
 /// Start the note scrolling: by a key's easing, a wheel, or a finger's fling.
@@ -198,14 +228,14 @@ fn scroll(rng: &mut Rng, rig: &mut Rig, e: &mut Editor, seen: &mut Seen, pointer
             let (was, mut at) = (rig.touch, Pos2::new(rig.width / 2.0, if up { 500.0 } else { 100.0 }));
             rig.touch = true;
             rig.touch(e, TouchPhase::Start, at);
-            seen.push((rig.time, runs(e)));
+            note_seen(rig, e, seen);
             for _ in 0..4 {
                 at.y += if up { -75.0 } else { 75.0 };
                 rig.touch(e, TouchPhase::Move, at);
-                seen.push((rig.time, runs(e)));
+                note_seen(rig, e, seen);
             }
             rig.touch(e, TouchPhase::End, at);
-            seen.push((rig.time, runs(e)));
+            note_seen(rig, e, seen);
             rig.touch = was;
         }
     }
@@ -221,10 +251,12 @@ fn run(seed: u64) -> (usize, usize) {
     // `Some` while the primary button is down; inside, what it went down on.
     let mut down: Option<Option<Down>> = None;
     let mut pointer = Pos2::new(1.0, 1.0);
+    // When the last press for something else was down, and whether it still is.
+    let (mut other, mut other_down) = (f64::NEG_INFINITY, false);
     for step in 0..STEPS {
         let say = format!("seed {seed}, step {step}");
         // With the button down, half the time nothing changes before the release.
-        let choice = if down.is_some() && rng.below(2) == 0 { rng.below(4) } else { rng.below(17) };
+        let choice = if down.is_some() && rng.below(2) == 0 { rng.below(4) } else { rng.below(20) };
         match choice {
             5 => {
                 let key = rng.pick(&[Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Backspace]);
@@ -249,6 +281,18 @@ fn run(seed: u64) -> (usize, usize) {
                     let line = rng.pick(&code);
                     e.set_caret(line, e.lines[line].len());
                     e.insert_text(rng.pick(&["\"", "'", "$(", " ", ")"]));
+                }
+            }
+            // Something comes over the note, or goes.
+            16 | 17 => {
+                let at = spot(&mut rng, &rig, &e);
+                let size = Vec2::new(20.0 + rng.below(100) as f32, 20.0 + rng.below(40) as f32);
+                let at = at.clamp(Pos2::ZERO + size / 2.0, Pos2::new(rig.width, 600.0) - size / 2.0);
+                rig.cover = if rig.cover.is_some() { None } else { Some(Rect::from_center_size(at, size)) };
+            }
+            18 if down.is_none() => {
+                if close_menu(&mut rng, &mut rig, &mut e, &mut seen, &say) {
+                    other = rig.time;
                 }
             }
             _ => {}
@@ -298,7 +342,8 @@ fn run(seed: u64) -> (usize, usize) {
                 let run = layout(&e).block_run[on.0].clone();
                 let calm =
                     run.as_ref().zip(layout(&e).run_button(on.0)).is_some_and(|(t, r)| was_calm(&seen, rig.time + 0.05, r.translate(origin(&e)), t));
-                Down { on, run, moving, calm }
+                let free = rig.time + 0.05 - other >= CALM - 1e-6;
+                Down { on, run, moving, calm, free }
             });
             // (The scrollbar has the pane's right edge.)
             if landed.is_none() && pane(&rig).shrink2(Vec2::new(16.0, 0.0)).contains(pointer) {
@@ -315,6 +360,14 @@ fn run(seed: u64) -> (usize, usize) {
         } else {
             Event::PointerMoved(pointer)
         };
+        if press && rig.cover.is_some_and(|c| c.contains(pointer)) {
+            other_down = true;
+        }
+        if other_down {
+            other = rig.time + 0.05;
+            other_down = !release;
+        }
+        let row = row.filter(|_| rig.cover.is_none_or(|c| !c.contains(pointer)));
         let now = release.then(|| (under(&rig, &e, pointer), layout(&e).block_run.clone()));
         let (ran, copied, caret) = (rig.ran.len(), rig.copied.len(), e.caret());
         frame(&mut rig, &mut e, &mut seen, vec![event]);
@@ -327,7 +380,8 @@ fn run(seed: u64) -> (usize, usize) {
             let was = down.as_ref().and_then(Option::as_ref).expect("Run without a press on a button");
             assert_eq!(was.on.1, Button::Run, "{say}");
             assert!(!was.moving, "Run from a press on a scrolling note. {say}");
-            assert!(was.calm, "Run from a button that had just come there. {say}");
+            assert!(was.calm, "Run from a button that had just come there, or out from under. {say}");
+            assert!(was.free, "Run just after a press for something else. {say}");
             assert_eq!(*on, Some(was.on), "{say}");
             assert_eq!(rig.ran.last(), was.run.as_ref(), "{say}");
             assert_eq!(rig.ran.last(), runs[was.on.0].as_ref(), "{say}");
