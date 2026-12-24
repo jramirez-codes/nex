@@ -69,6 +69,12 @@ All notable changes to nex are documented here. The format follows
   **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
   an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an
   ssh host; an older one says it can't.
+- See what an agent changed in a note: the lines it added or changed with `nex-host note edit`
+  are highlighted, with a green bar beside them, until you've read them, which is once they have
+  been on screen in the focused note for as long as reading them takes. That also goes for a note
+  that was closed at the time, and for notes on an ssh host (nex-host protocol 7; with an older
+  one nothing is highlighted). Your own edits never are, and the note's file isn't touched: which
+  lines are unread is kept in `index.json`.
 - `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
   `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
   folder they work in, recorded under their name.

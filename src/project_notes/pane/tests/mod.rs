@@ -1,5 +1,6 @@
 //! Tests of the notes pane: `layout` (where things go), `load` (getting the text in), `save`,
-//! `close`, `delete` and `identity` (which note a pane shows). The fixtures they share are here.
+//! `close`, `delete`, `identity` (which note a pane shows) and `seen` (an agent's lines, highlighted
+//! until they're read). The fixtures they share are here.
 
 mod close;
 mod delete;
@@ -7,6 +8,7 @@ mod identity;
 mod layout;
 mod load;
 mod save;
+mod seen;
 
 use std::io;
 use std::path::{Path, PathBuf};

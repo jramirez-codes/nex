@@ -105,6 +105,7 @@ impl NotePane {
                 }
                 if note.is_some() {
                     self.note = note;
+                    self.show_fresh();
                 }
                 None
             }
@@ -202,6 +203,7 @@ impl NotePane {
             self.file = old.clone();
         }
         self.note = note;
+        self.show_fresh();
         self.note.clone().filter(|_| creating).map(|n| (old, n))
     }
 }

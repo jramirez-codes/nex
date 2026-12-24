@@ -134,16 +134,14 @@ fn an_unrecorded_note_is_never_followed_on_a_host() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A delete over a stand-in `ssh` that records the request it is sent and answers with
-/// what the test says: a `note_delete` goes out, an ok answer is `Ok`, and the `bad request`
-/// an older nex-host answers is `InvalidInput`. Changes `PATH` (every test of nextest
-/// runs in a process of its own).
-#[test]
-#[cfg(target_os = "linux")]
-fn a_delete_on_a_host_sends_note_delete_and_an_old_host_is_invalid_input() {
+/// A stand-in `ssh` in a folder of its own (the first path), which adds what it is sent to the
+/// second and answers with what the third holds. Changes `PATH` (every test of nextest runs in a
+/// process of its own).
+#[cfg(unix)]
+fn fake_ssh(name: &str) -> (PathBuf, PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
-    let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-{name}-{}", std::process::id()));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let (log, answer) = (root.join("log"), root.join("answer"));
@@ -155,6 +153,17 @@ fn a_delete_on_a_host_sends_note_delete_and_an_old_host_is_invalid_input() {
         std::env::set_var("FAKE_LOG", &log);
         std::env::set_var("FAKE_ANSWER", &answer);
     }
+    (root, log, answer)
+}
+
+/// A delete over a stand-in `ssh` that records the request it is sent and answers with
+/// what the test says: a `note_delete` goes out, an ok answer is `Ok`, and the `bad request`
+/// an older nex-host answers is `InvalidInput`. Changes `PATH` (every test of nextest
+/// runs in a process of its own).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_delete_on_a_host_sends_note_delete_and_an_old_host_is_invalid_input() {
+    let (root, log, answer) = fake_ssh("delete");
     let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
 
     std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
@@ -231,4 +240,28 @@ fn folders_on_the_same_host_are_equal_however_it_is_reached() {
     assert_eq!((&a, hash_of(&a)), (&b, hash_of(&b)));
     assert_ne!(a, Folder::remote(host("devbox"), dir.clone()));
     assert_ne!(a, Folder::local(dir));
+}
+
+/// A host's note comes with the lines an agent changed, and what was read goes to the host as
+/// `note_seen`; an older nex-host's `bad request` is `InvalidInput`.
+#[cfg(unix)]
+#[test]
+fn a_hosts_note_brings_its_fresh_lines_and_what_was_read_goes_back() {
+    let (root, log, answer) = fake_ssh("seen");
+    let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
+    let line = FreshLine { line: 1, hash: notes::line_hash("theirs") };
+    let mut fresh = note("plan.md");
+    fresh.fresh = vec![line];
+    let read_answer = Response { ok: true, text: Some("# Plan\ntheirs\n".into()), note: Some(fresh), ..Response::default() };
+    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&read_answer).unwrap())).unwrap();
+    assert_eq!(read(&folder, "plan.md").unwrap().1.expect("the note").fresh, [line]);
+
+    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
+    seen(&folder, "plan.md", &[line]).unwrap();
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("note_seen") && sent.contains(&line.hash.to_string()), "sent: {sent}");
+
+    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
+    assert_eq!(seen(&folder, "plan.md", &[line]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    let _ = std::fs::remove_dir_all(&root);
 }
