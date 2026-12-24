@@ -28,7 +28,8 @@ impl App {
         let Some(on_host) = self.open_run_tab(ctx, &folder) else { return };
         let opened = (self.tabs.len() > tabs).then(|| self.focused_pane()).flatten();
         match opened.and_then(|p| self.panes.terminal_mut(p)) {
-            Some(t) => t.queue_run(code, on_host),
+            // (A comment left out at the top leaves its empty line.)
+            Some(t) => t.queue_run(code.trim_start_matches('\n').to_string(), on_host),
             None => self.toast_long(ctx, "Couldn't open a terminal to run it in."),
         }
     }

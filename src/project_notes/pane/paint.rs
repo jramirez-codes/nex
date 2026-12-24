@@ -77,7 +77,7 @@ impl NotePane {
         let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::motion::glide::animations(ui.ctx());
         self.editor.set_can_run(self.folder.can_run_code());
-        let out =self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
+        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
         if let Some(state) = self.editor.reading()
             && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, round)
