@@ -7,6 +7,7 @@ use nex_host::notes::{self, Author, Note};
 use nex_host::proto::Response;
 use nex_host::util::now_ms;
 
+use super::moving_pick::with_folders;
 use super::*;
 use crate::app::workspace::panes::note_move::Pick;
 use crate::project_notes::store::Host;
@@ -272,7 +273,7 @@ fn a_note_nothing_recorded_saved_while_the_dialog_is_up_still_moves() {
 
 #[test]
 fn a_name_of_nothing_is_refused_and_an_unpickable_folder_is_not_offered() {
-    let (mut h, dir, file, agents) = window();
+    let (mut h, dir, file, agents) = with_folders(&["fine"], "");
     let folder = Folder::local(dir.path().to_path_buf());
     ask_move(&mut h, agents, dir.path(), &file);
     name_folder(&mut h, " / ");
@@ -291,12 +292,12 @@ fn a_name_of_nothing_is_refused_and_an_unpickable_folder_is_not_offered() {
 
 #[test]
 fn a_long_folder_path_keeps_its_last_folder_in_sight() {
-    let (mut h, dir, file, agents) = window();
-    let folder = Folder::local(dir.path().to_path_buf());
-    let long = format!("{0}/{0}/{0}/{0}/2026/Drafts/a.md", "a-rather-long-folder");
-    h.app.project_notes.set(folder, vec![Note { file: long.clone(), ..remote_note(&long) }]);
+    let long = format!("{0}/{0}/{0}/{0}/2026/Drafts", "a-rather-long-folder");
+    let (mut h, dir, file, agents) = with_folders(&[&long], "");
     ask_move(&mut h, agents, dir.path(), &file);
-    drawn_at(&mut h, "a-rather-long-folder / \u{2026} / 2026 / Drafts");
+    // How much of the middle fits depends on the machine's font.
+    let rows = drawn_ending(&mut h, " / Drafts");
+    assert!(rows.len() == 1 && rows[0].starts_with("a-rather-long-folder / \u{2026}"), "{rows:?}");
 }
 
 /// Every text drawn that ends in `end`.
@@ -316,11 +317,8 @@ fn drawn_ending(h: &mut TestApp, end: &str) -> Vec<String> {
 
 #[test]
 fn long_folder_paths_with_one_ending_are_told_apart() {
-    let (mut h, dir, file, agents) = window();
-    let folder = Folder::local(dir.path().to_path_buf());
-    let client = |side: &str| format!("a-client-with-quite-a-long-name-in-the-{side}/2026/Drafts/a.md");
-    let notes = ["north", "south"].map(|side| Note { file: client(side), ..remote_note(&client(side)) });
-    h.app.project_notes.set(folder, notes.to_vec());
+    let [north, south] = ["north", "south"].map(|side| format!("a-client-with-quite-a-long-name-in-the-{side}/2026/Drafts"));
+    let (mut h, dir, file, agents) = with_folders(&[&north, &south], "");
     ask_move(&mut h, agents, dir.path(), &file);
     let rows = drawn_ending(&mut h, "Drafts");
     assert_eq!(rows.len(), 2, "{rows:?}");
@@ -329,11 +327,8 @@ fn long_folder_paths_with_one_ending_are_told_apart() {
 
 #[test]
 fn a_last_folder_too_long_keeps_the_mark_of_what_is_cut() {
-    let (mut h, dir, file, agents) = window();
-    let folder = Folder::local(dir.path().to_path_buf());
     let long = format!("plans/{}", "drafts-".repeat(12));
-    let note = format!("{long}/a.md");
-    h.app.project_notes.set(folder, vec![Note { file: note.clone(), ..remote_note(&note) }]);
+    let (mut h, dir, file, agents) = with_folders(&[&long], "");
     ask_move(&mut h, agents, dir.path(), &file);
     drawn_at(&mut h, &format!("\u{2026} / {}", "drafts-".repeat(12)));
 }

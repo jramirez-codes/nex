@@ -1,7 +1,7 @@
 //! The glass materials the UI kit draws with, by role, so every surface of one kind is the
 //! same glass: [`pill`] (tabs, toasts, menus, notices), [`pill_fallback`] (the flat pill where
 //! Liquid Glass can't draw), [`pane`] (a pane over the wallpaper), [`notice`] and [`sheet`]
-//! (dialogs), [`well`], [`pick`] and [`button`] (what is in a dialog), and
+//! (dialogs), [`well`], [`pick`], [`button`] and [`action`] (what is in a dialog), and
 //! [`agents_highlight`] (what's selected in the Agents, Files and Changes panes). Painting
 //! stays in `paint`, `notice` and `sheet`, and the Agents pane's own `paint`.
 
@@ -9,6 +9,7 @@ use egui::Color32;
 use egui_glass::Material;
 
 use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::theme::{READABLE, contrast, darken};
 
 /// The tint [`pill`] gets over a sharp wallpaper.
 pub const SHARP_PILL_TINT: Color32 = Color32::from_black_alpha(200);
@@ -91,24 +92,17 @@ pub fn pick(color: Color32) -> Material {
     }
 }
 
-/// A button in a dialog sheet: clear glass with more light in it than a [`well`], or, with
-/// `accent`, tinted for the button that acts, deep enough for white text on any accent.
-pub fn button(accent: Option<Color32>) -> Material {
-    let clear = Material { blur: 3.0, shadow: 0.08, ..Material::CONTROL };
-    match accent {
-        Some(accent) => Material { body: 0.0, highlight: 0.16, rim: 0.9, ..clear }.tinted(under_white(accent).gamma_multiply(0.8)),
-        None => Material { body: 0.12, ..clear }.tinted(Color32::TRANSPARENT),
-    }
+/// A button in a dialog sheet: clear glass with more light in it than a [`well`].
+pub fn button() -> Material {
+    Material { blur: 3.0, body: 0.12, shadow: 0.08, ..Material::CONTROL }.tinted(Color32::TRANSPARENT)
 }
 
-/// `color`, darkened as far as white text on it needs (a contrast of 4.5).
-fn under_white(color: Color32) -> Color32 {
-    let contrast = |c: Color32| {
-        let c = egui::Rgba::from(c);
-        1.05 / (0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05)
-    };
-    let darker = (0..=20).map(|i| crate::ui::theme::darken(color, 1.0 - 0.05 * i as f32));
-    darker.into_iter().find(|c| contrast(*c) >= 4.5).unwrap_or(Color32::BLACK)
+/// The button that acts, on a sheet that looks like `sheet`: glass tinted `accent`, darkened as
+/// far as white text on it needs.
+pub fn action(accent: Color32, sheet: Color32) -> Material {
+    let tints = (0..=20).map(|i| darken(accent, 1.0 - 0.05 * i as f32).gamma_multiply(0.8));
+    let tint = tints.into_iter().find(|t| contrast(Color32::WHITE, sheet.blend(*t)) >= READABLE);
+    Material { blur: 3.0, body: 0.0, highlight: 0.16, rim: 0.9, shadow: 0.08, ..Material::CONTROL }.tinted(tint.unwrap_or(Color32::BLACK))
 }
 
 #[cfg(test)]
@@ -206,21 +200,15 @@ mod tests {
     }
 
     #[test]
-    fn white_text_reads_on_any_color_put_under_it() {
-        let contrast = |c: Color32| {
-            let c = egui::Rgba::from(c);
-            1.05 / (0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05)
-        };
-        for color in [crate::ui::theme::ACCENT, Color32::WHITE, Color32::YELLOW] {
-            assert!(contrast(under_white(color)) >= 4.5, "{color:?}");
+    fn white_text_reads_on_the_button_that_acts_whatever_the_accent_and_sheet() {
+        for sheet in [Color32::from_rgb(38, 34, 37), Color32::from_rgb(0xfa, 0xf8, 0xf2)] {
+            for accent in [crate::ui::theme::ACCENT, Color32::WHITE, Color32::YELLOW] {
+                let under = sheet.blend(action(accent, sheet).tint);
+                assert!(contrast(Color32::WHITE, under) >= READABLE, "{accent:?} on {sheet:?}");
+            }
         }
-        let dark = Color32::from_rgb(20, 40, 90);
-        assert_eq!(under_white(dark), dark);
-    }
-
-    #[test]
-    fn only_the_button_that_acts_is_tinted() {
-        assert!(button(Some(crate::ui::theme::ACCENT)).tint.a() > 0);
-        assert_eq!(button(None).tint, Color32::TRANSPARENT);
+        let (dark, sheet) = (Color32::from_rgb(20, 40, 90), Color32::from_rgb(38, 34, 37));
+        assert_eq!(action(dark, sheet).tint, dark.gamma_multiply(0.8), "a dark accent stays as it is");
+        assert_eq!(button().tint, Color32::TRANSPARENT, "the other button isn't tinted");
     }
 }

@@ -5,9 +5,11 @@
 //! - `dialog`: the dialog's state, and what its keys and clicks do.
 //! - `pick`: the destination picked, and the steps between them.
 //! - `lens`: the highlight's glide from pick to pick.
+//! - `inks`: its text colors, by what is under them.
 //! - `view`: how the dialog looks.
 
 mod dialog;
+mod inks;
 mod lens;
 mod pick;
 mod view;
@@ -93,6 +95,18 @@ impl NoteMoves {
         self.asking.as_ref()?.lens.target()
     }
 
+    /// The part of the dialog's highlight that was drawn last.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::app) fn highlight_seen(&self) -> Option<egui::Rect> {
+        self.asking.as_ref()?.lens.seen()
+    }
+
+    /// Whether the dialog's field has the keyboard.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::app) fn typing(&self) -> bool {
+        self.asking.as_ref().is_some_and(|ask| ask.typing)
+    }
+
     /// What the dialog says is wrong with the name typed.
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::app) fn error(&self) -> Option<&str> {
@@ -140,6 +154,7 @@ impl App {
                 just_opened: true,
                 unsaved,
                 typing,
+                composing: false,
             });
         }
     }

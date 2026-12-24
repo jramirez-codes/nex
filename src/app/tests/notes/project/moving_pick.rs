@@ -2,7 +2,7 @@
 //! under a highlight, and only Move or Enter moves it there.
 
 use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2};
-use nex_host::notes::{self, Author, Note};
+use nex_host::notes::{self, Author};
 use nex_host::util::now_ms;
 
 use super::moving::{ask_move, drawn_at, files};
@@ -14,7 +14,7 @@ const BAD_NAME: &str = "A folder's name can't start with a dot";
 
 /// A window with the note "Plan" in `at` ("" is the top) and another note in each of
 /// `folders`, listed; its file and the Agents pane.
-fn with_folders(folders: &[&str], at: &str) -> (TestApp, TempDir, String, u64) {
+pub(super) fn with_folders(folders: &[&str], at: &str) -> (TestApp, TempDir, String, u64) {
     let (h, dir, mut file, agents) = window();
     for folder in folders {
         let other = notes::create(dir.path(), "Other", "x\n", &Author::You, now_ms()).map(|n| n.file).unwrap();
@@ -25,33 +25,35 @@ fn with_folders(folders: &[&str], at: &str) -> (TestApp, TempDir, String, u64) {
         file = format!("{at}/{file}");
     }
     let mut h = h;
+    // A process poll drops the notes of a folder with no agent in it, as this one.
+    h.app.timers.last_proc_poll = std::time::Instant::now() + std::time::Duration::from_secs(3600);
     h.app.project_notes.set(Folder::local(dir.path().to_path_buf()), notes::list(dir.path()).unwrap());
     (h, dir, file, agents)
 }
 
-fn folder(name: &str) -> Option<Pick> {
+pub(super) fn folder(name: &str) -> Option<Pick> {
     Some(Pick::Folder(name.into()))
 }
 
 /// Click the text reading `what`.
-fn click_on(h: &mut TestApp, what: &str) {
+pub(super) fn click_on(h: &mut TestApp, what: &str) {
     let at = drawn_at(h, what);
     h.click(at);
     h.frames(2);
 }
 
-fn type_in(h: &mut TestApp, text: &str) {
+pub(super) fn type_in(h: &mut TestApp, text: &str) {
     h.frame(vec![Event::Text(text.into())]);
     h.frames(1);
 }
 
-fn press(h: &mut TestApp, pressed: Key) {
+pub(super) fn press(h: &mut TestApp, pressed: Key) {
     key(h, pressed, Modifiers::NONE);
     h.frames(1);
 }
 
 /// The dialog is still up and the folder's notes are still `before`.
-fn nothing_moved(h: &mut TestApp, dir: &TempDir, before: &[String]) {
+pub(super) fn nothing_moved(h: &mut TestApp, dir: &TempDir, before: &[String]) {
     settle_jobs(h);
     assert!(h.app.note_move.asking(), "the dialog stays");
     assert!(!h.app.note_move.busy());
@@ -220,15 +222,18 @@ fn on_touch_a_tap_picks_and_move_moves_with_nothing_typed() {
     moved_to(&mut h, &dir, &format!("ideas/{file}"));
 }
 
+/// The dialog up over a list of 40 folders, `f00` to `f39`.
+pub(super) fn forty() -> (TestApp, TempDir) {
+    let names: Vec<String> = (0..40).map(|n| format!("f{n:02}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut h, dir, file, agents) = with_folders(&names, "");
+    ask_move(&mut h, agents, dir.path(), &file);
+    (h, dir)
+}
+
 #[test]
 fn a_folder_stepped_to_below_the_window_is_scrolled_into_view() {
-    let (mut h, dir, file, agents) = window();
-    let listed = (0..40).map(|n| {
-        let file = format!("f{n:02}/a.md");
-        Note { file: file.clone(), ..remote_note(&file) }
-    });
-    h.app.project_notes.set(Folder::local(dir.path().to_path_buf()), listed.collect());
-    ask_move(&mut h, agents, dir.path(), &file);
+    let (mut h, _dir) = forty();
     for _ in 0..40 {
         press(&mut h, Key::ArrowDown);
     }

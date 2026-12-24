@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Id, Key, Modifiers};
+use egui::{Event, Id, ImeEvent, Key, Modifiers};
 use nex_host::notes::{self, Identity};
 
 use crate::app::App;
@@ -40,6 +40,21 @@ pub(super) struct NoteMove {
     /// The field has the keyboard. Not at first on touch, where a phone's keyboard would
     /// cover the list.
     pub(super) typing: bool,
+    /// An input method is composing a word in the field.
+    pub(super) composing: bool,
+}
+
+impl NoteMove {
+    /// Whether an input method composes a word once this frame's events are done.
+    fn composes(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| {
+            i.events.iter().fold(self.composing, |composing, event| match event {
+                Event::Ime(ImeEvent::Preedit(text)) => !text.is_empty(),
+                Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => false,
+                _ => composing,
+            })
+        })
+    }
 }
 
 impl App {
@@ -54,12 +69,18 @@ impl App {
         let touch = self.chrome.soft_keyboard;
         let first = std::mem::replace(&mut ask.just_opened, false);
         let (enter, escape) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        ask.keep_offered(&folders, &current);
+        // While an input method composes a word, the arrows are for its candidates.
+        let composing = ask.composing || ask.composes(ctx);
         // Taken before the field is drawn, whose caret they would move.
-        let [down, up] = [Key::ArrowDown, Key::ArrowUp].map(|key| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key)));
-        if !first {
-            (0..down).for_each(|_| ask.step(&folders, &current, true));
-            (0..up).for_each(|_| ask.step(&folders, &current, false));
+        if !composing {
+            let [down, up] = [Key::ArrowDown, Key::ArrowUp].map(|key| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key)));
+            if !first {
+                (0..down).for_each(|_| ask.step(&folders, &current, true));
+                (0..up).for_each(|_| ask.step(&folders, &current, false));
+            }
         }
+        ask.composing = ask.composes(ctx);
         let modal = sheet::show(ctx, Id::new("nex-note-move"), view::frame(ctx, theme, touch), view::WIDTH, None, |ui| {
             view::show(ui, theme, &mut ask, &folders, &current, touch)
         });

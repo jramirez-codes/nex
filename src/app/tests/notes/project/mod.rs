@@ -9,6 +9,7 @@
 //! - `moving`: moving a note to another folder.
 //! - `moving_closes`: closing, quitting or deleting while a note is moved.
 //! - `moving_pick`: picking where a note goes, and confirming it.
+//! - `moving_view`: what that dialog shows, and what keeps its pick right.
 //!
 //! The helpers here are the ones more than one of these files uses.
 
@@ -22,6 +23,8 @@ mod moving;
 mod moving_closes;
 #[cfg(target_os = "linux")]
 mod moving_pick;
+#[cfg(target_os = "linux")]
+mod moving_view;
 mod open;
 #[cfg(target_os = "linux")]
 mod run_code;

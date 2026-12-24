@@ -59,7 +59,16 @@ impl NoteMove {
         };
         if at != Some(next) {
             self.choose(all.swap_remove(next));
-            self.reveal = true;
+        }
+        // Also when it stays at an end: it may be scrolled away.
+        self.reveal = true;
+    }
+
+    /// Drop a folder picked that is no longer in `folders`, or is the `current` one now: the
+    /// list changes as notes come and go elsewhere.
+    pub(super) fn keep_offered(&mut self, folders: &[String], current: &str) {
+        if matches!(&self.pick, Some(Pick::Folder(f)) if f == current || !folders.contains(f)) {
+            self.pick = None;
         }
     }
 

@@ -191,8 +191,9 @@ src/
 │   ├── overlays/         toasts, notices, alerts, sheet.rs (glass dialogs), edit_menu.rs (the
 │   │                     glass edit menu over text on a touch screen), dropdown.rs (a glass
 │   │                     dropdown menu under a button)
-│   ├── surfaces/         glass.rs (the glass materials by role: pill, pane, notice, sheet),
-│   │                     backdrop.rs, ink animation, painting
+│   ├── surfaces/         glass.rs (the glass materials by role: pill, pane, notice, sheet,
+│   │                     and a sheet's well, pick, button and action), backdrop.rs, ink
+│   │                     animation, painting
 │   ├── icons/            icons, file icons, the agents' app tiles (tile.rs)
 │   └── mascot/           the dog
 └── platform/         everything OS-specific, behind one API (see platform/mod.rs)
