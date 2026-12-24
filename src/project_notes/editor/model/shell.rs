@@ -91,8 +91,6 @@ struct Scanner {
     in_body: bool,
     /// The last line ended in an unescaped backslash.
     continued: bool,
-    /// Inside `((` and `))`, where `<<` is a shift.
-    arithmetic: bool,
     /// Met nesting this doesn't follow: keep everything from here on as it is.
     verbatim: bool,
 }
@@ -100,7 +98,7 @@ struct Scanner {
 impl Scanner {
     /// Whether the next line belongs to the command so far.
     fn unfinished(&self) -> bool {
-        self.continued || self.quote.is_some() || self.arithmetic || !self.heredocs.is_empty()
+        self.continued || self.quote.is_some() || !self.heredocs.is_empty()
     }
 
     /// Go past a line; what of it is to be run, if anything.
@@ -118,8 +116,7 @@ impl Scanner {
         if self.verbatim {
             self.continued = ends_in_backslash(line);
         }
-        let open = self.quote.is_some() || self.arithmetic || self.continued;
-        self.in_body = !self.heredocs.is_empty() && !open;
+        self.in_body = !self.heredocs.is_empty() && self.quote.is_none() && !self.continued;
         (quoted || !blank(kept)).then_some(kept)
     }
 
@@ -139,6 +136,9 @@ impl Scanner {
         let mut word_start = true;
         // The end of the last escaped char, which trimming must not reach into.
         let mut escaped = 0;
+        // Inside `((` and `))`, where `<<` is a shift. Only within a line: `((a) && b)` is two
+        // subshells, which must not take the lines after it along.
+        let mut arithmetic = false;
         let mut i = 0;
         while let Some(c) = line[i..].chars().next() {
             let rest = &line[i..];
@@ -170,14 +170,14 @@ impl Scanner {
                     return &line[..before.max(escaped)];
                 }
                 (None, '(') if rest.starts_with("((") => {
-                    self.arithmetic = true;
+                    arithmetic = true;
                     step = 2;
                 }
-                (None, ')') if self.arithmetic && rest.starts_with("))") => {
-                    self.arithmetic = false;
+                (None, ')') if arithmetic && rest.starts_with("))") => {
+                    arithmetic = false;
                     step = 2;
                 }
-                (None, '<') if self.arithmetic => {}
+                (None, '<') if arithmetic => {}
                 (None, '<') if rest.starts_with("<<<") => step = 3,
                 (None, '<') if rest.starts_with("<<") => step = self.open_heredoc(rest),
                 (None, ' ' | '\t' | ';') => starts_word = true,
@@ -195,7 +195,6 @@ impl Scanner {
     fn give_up(&mut self) {
         self.verbatim = true;
         self.quote = None;
-        self.arithmetic = false;
         self.heredocs.clear();
     }
 
@@ -309,7 +308,8 @@ mod tests {
             let text = format!("$ {command}\n4\n$ ls");
             becomes("console", &text, &format!("{command}\nls"));
         }
-        becomes("console", "$ echo $((1 +\n> 1<<n))\n2", "echo $((1 +\n1<<n))");
+        becomes("console", "$ ((true) && ls)\nfile\n$ pwd", "((true) && ls)\npwd");
+        kept("sh", "((true) && ls)\ncat <<EOF\n# a\nEOF");
         becomes("sh", "echo $((1<<2))\n# c\nls", "echo $((1<<2))\nls");
         kept("sh", "(cat <<EOF\n# a\nEOF\n)");
         kept("sh", "((n<<=1)); cat <<EOF\n# a\nEOF");
