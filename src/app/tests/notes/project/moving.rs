@@ -8,6 +8,7 @@ use nex_host::proto::Response;
 use nex_host::util::now_ms;
 
 use super::*;
+use crate::app::workspace::panes::note_move::Pick;
 use crate::project_notes::store::Host;
 use crate::remote::SshTarget;
 
@@ -30,7 +31,7 @@ pub(super) fn name_folder(h: &mut TestApp, name: &str) {
 }
 
 /// Where a text reading `what` is drawn.
-fn drawn_at(h: &mut TestApp, what: &str) -> Pos2 {
+pub(super) fn drawn_at(h: &mut TestApp, what: &str) -> Pos2 {
     fn find(shape: &Shape, what: &str) -> Option<Pos2> {
         match shape {
             Shape::Text(t) if t.galley.text() == what => Some(t.visual_bounding_rect().center()),
@@ -95,7 +96,7 @@ fn a_typed_folder_moves_the_note_and_no_key_reaches_the_pane() {
 }
 
 #[test]
-fn a_click_on_a_folder_or_the_top_moves_the_note_there() {
+fn a_click_on_a_folder_or_the_top_picks_it_and_move_moves_the_note_there() {
     let (mut h, dir, file, agents) = window();
     let folder = Folder::local(dir.path().to_path_buf());
     let other = notes::create(dir.path(), "Other", "x\n", &Author::You, now_ms()).map(|n| n.file).unwrap();
@@ -106,6 +107,12 @@ fn a_click_on_a_folder_or_the_top_moves_the_note_there() {
         ask_move(&mut h, agents, dir.path(), &from);
         let at = drawn_at(&mut h, row);
         h.click(at);
+        h.frames(2);
+        assert!(h.app.note_move.asking(), "the dialog stays");
+        assert_eq!(h.app.note_move.picked(), Some(Pick::Folder(notes::split(&to).0.into())));
+        assert!(!h.app.note_move.busy() && files(&dir).contains(&from), "nothing moved");
+        let go = drawn_at(&mut h, "Move");
+        h.click(go);
         until(&mut h, "the move", |h| !h.app.note_move.asking() && !h.app.note_move.busy());
         assert!(files(&dir).contains(&to), "{:?}", files(&dir));
     }
@@ -344,7 +351,7 @@ fn the_field_has_the_keyboard_unless_typing_is_on_screen() {
         // Without the keyboard nothing is typed, so Enter has no name to move to.
         assert_eq!(h.app.note_move.asking(), on_screen, "sidebar {sidebar}, on screen {on_screen}");
         if on_screen {
-            let field = drawn_at(&mut h, "New folder (a/b for one inside another)");
+            let field = drawn_at(&mut h, "New folder");
             h.click(field);
             name_folder(&mut h, "plans");
         }
@@ -475,6 +482,7 @@ fn random_run(seed: u64) {
 fn pick_top(h: &mut TestApp) {
     let at = drawn_at(h, "Notes (no folder)");
     h.click(at);
+    key(h, Key::Enter, Modifiers::NONE);
     if h.app.note_move.asking() {
         key(h, Key::Escape, Modifiers::NONE);
     }

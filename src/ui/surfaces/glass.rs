@@ -189,4 +189,38 @@ mod tests {
         assert_eq!(tint, want);
         assert!(mat(0.8, true, 1.0).rim > mat(0.8, true, 0.0).rim);
     }
+
+    #[test]
+    fn a_well_is_smoked_glass_without_a_shadow() {
+        assert_eq!(well().tint, Color32::from_black_alpha(61));
+        assert_eq!(well().shadow, 0.0);
+    }
+
+    #[test]
+    fn the_pick_stands_out_more_than_the_agents_highlight() {
+        let accent = crate::ui::theme::ACCENT;
+        let (picked, resting) = (pick(accent), agents_highlight(accent, 1.0));
+        assert!(picked.rim > resting.rim);
+        assert!(picked.highlight > resting.highlight);
+        assert!(picked.tint.a() > resting.tint.a());
+    }
+
+    #[test]
+    fn white_text_reads_on_any_color_put_under_it() {
+        let contrast = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            1.05 / (0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05)
+        };
+        for color in [crate::ui::theme::ACCENT, Color32::WHITE, Color32::YELLOW] {
+            assert!(contrast(under_white(color)) >= 4.5, "{color:?}");
+        }
+        let dark = Color32::from_rgb(20, 40, 90);
+        assert_eq!(under_white(dark), dark);
+    }
+
+    #[test]
+    fn only_the_button_that_acts_is_tinted() {
+        assert!(button(Some(crate::ui::theme::ACCENT)).tint.a() > 0);
+        assert_eq!(button(None).tint, Color32::TRANSPARENT);
+    }
 }
