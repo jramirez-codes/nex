@@ -74,6 +74,14 @@ fn field_colors(theme: &Theme) -> (Color32, Color32) {
     }
 }
 
+/// The current match's number out of how many; 0 while none is current.
+fn count_label(s: &SearchField) -> String {
+    match (s.query.is_empty(), s.index) {
+        (true, _) => String::new(),
+        (false, index) => format!("{}/{}", index.map_or(0, |i| i + 1), s.count),
+    }
+}
+
 /// Ghostty-style floating search field in the top-right of the pane.
 pub fn search_bar(painter: &Painter, card: Rect, top: f32, s: SearchField, theme: &Theme, caret_on: bool) {
     let w = SEARCH_WIDTH.min(card.width() - 2.0 * SEARCH_INSET);
@@ -89,11 +97,7 @@ pub fn search_bar(painter: &Painter, card: Rect, top: f32, s: SearchField, theme
     let (from, to) = MAGNIFIER_HANDLE;
     painter.line_segment([c + Vec2::splat(from), c + Vec2::splat(to)], Stroke::new(MAGNIFIER_STROKE, theme.text_dim));
 
-    let count = match (s.query.is_empty(), s.index) {
-        (true, _) => String::new(),
-        (false, Some(i)) => format!("{}/{}", i + 1, s.count),
-        (false, None) => "0/0".into(),
-    };
+    let count = count_label(&s);
     let font = FontId::proportional(SEARCH_FONT);
     let count_galley = painter.layout_no_wrap(count, font.clone(), theme.text_dim);
     let count_x = r.right() - SEARCH_COUNT_RIGHT - count_galley.size().x;
@@ -130,5 +134,11 @@ mod tests {
         config.background = Color32::from_rgb(0xfa, 0xf8, 0xf2);
         let light = Theme::from_config(&config);
         assert_eq!(field_colors(&light), (light.card.to_opaque(), Color32::from_black_alpha(SEARCH_BORDER_ALPHA)));
+    }
+
+    #[test]
+    fn the_count_reads_none_current_as_zero_of_all() {
+        let label = |index, count| count_label(&SearchField { query: "a", index, count });
+        assert_eq!((label(None, 0), label(None, 3), label(Some(1), 3)), ("0/0".into(), "0/3".into(), "2/3".into()));
     }
 }

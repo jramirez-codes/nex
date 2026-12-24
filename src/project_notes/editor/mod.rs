@@ -180,6 +180,7 @@ impl Editor {
     /// Replace the text (it changed on disk): the caret stays on its line and column, as far
     /// as the new text has them. Doesn't count as a change ([`take_changed`](Self::take_changed)).
     pub fn set_text(&mut self, text: &str) {
+        let found = self.before_reload();
         let lines = model::lines_of(text);
         self.ids = fold::carry_ids(&self.lines, &self.ids, &lines, &mut self.last_id);
         self.lines = lines;
@@ -189,6 +190,7 @@ impl Editor {
         self.redo.clear();
         self.typing = false;
         self.edits += 1;
+        self.after_reload(found);
     }
 
     /// Put the caret at the end of the first line (a new note's title) and select that

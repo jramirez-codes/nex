@@ -13,6 +13,7 @@
 //! `checks` has the rules, checked after each. Start with `run`.
 
 mod checks;
+mod finding;
 mod gesture;
 mod random;
 mod run;

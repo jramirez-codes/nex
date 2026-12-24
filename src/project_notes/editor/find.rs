@@ -28,6 +28,14 @@ pub struct Find {
     left: (Pos, Option<Pos>),
 }
 
+/// What the open field had in a text that is about to be replaced.
+pub(super) struct Reload {
+    /// The current match's line id and start, when it is what was selected.
+    selected: Option<(u64, Pos)>,
+    /// Where typing searched from, and its line's id.
+    from: (u64, Pos),
+}
+
 /// Where `query` is in `lines`: literal text within a line, not overlapping. The case counts only
 /// when the query has a capital, as in the terminal.
 fn matches_in(lines: &[String], query: &str) -> Vec<(Pos, Pos)> {
@@ -212,6 +220,48 @@ impl Editor {
         let selected = find.matches.iter().position(|&m| selection == Some(m));
         let last = find.matches.len().checked_sub(1);
         find.index = last.map(|last| selected.unwrap_or_else(|| find.index.unwrap_or(0).min(last)));
+    }
+
+    /// Before the text is replaced: what of the search has to follow its line. `None` while the
+    /// field is closed.
+    pub(super) fn before_reload(&mut self) -> Option<Reload> {
+        self.refresh_find();
+        let selection = self.selection();
+        let find = self.find.as_ref()?;
+        let current = find.index.map(|i| find.matches[i]).filter(|&m| selection == Some(m));
+        let id = |pos: Pos| self.ids[pos.line];
+        Some(Reload { selected: current.map(|(start, _)| (id(start), start)), from: (id(find.from), find.from) })
+    }
+
+    /// Search the new text at once, as keys can come before a frame: a selected match stays
+    /// selected where its line went, or the next one in sight is, else nothing. Nothing scrolls
+    /// and no fold opens.
+    pub(super) fn after_reload(&mut self, was: Option<Reload>) {
+        let Some(was) = was else { return };
+        let hidden = self.hidden_lines();
+        let Some(find) = &mut self.find else { return };
+        find.matches = matches_in(&self.lines, &find.query);
+        find.edits = self.edits;
+        // A position on the line that had `id`, or at the start of what took a deleted one's place.
+        let ids = &self.ids;
+        let moved = |id: u64, at: Pos| ids.iter().position(|&i| i == id).map_or(Pos::new(at.line, 0), |line| Pos::new(line, at.col));
+        find.from = model::clamp(&self.lines, moved(was.from.0, was.from.1));
+        find.index = match was.selected {
+            Some((id, at)) => {
+                let place = moved(id, at);
+                let in_sight = |m: &(Pos, Pos)| !hidden[m.0.line];
+                let next = find.matches.iter().position(|m| m.0 >= place && in_sight(m));
+                next.or_else(|| find.matches.iter().position(in_sight))
+            }
+            None => find.matches.len().checked_sub(1).map(|last| find.index.unwrap_or(0).min(last)),
+        };
+        let selected = was.selected.and(find.index).map(|i| find.matches[i]);
+        self.anchor = selected.map(|m| m.0);
+        if let Some((_, end)) = selected {
+            self.caret = end;
+        }
+        self.pref_x = None;
+        find.left = (self.caret, self.anchor);
     }
 
     /// Highlight the matches on screen. The current one is left to be painted as the selection,

@@ -10,16 +10,41 @@ use crate::project_notes::editor::tests::rules::gesture::Arrow;
 use crate::project_notes::editor::tests::rules::random::{Rng, line, reloaded};
 use crate::project_notes::editor::tests::{NONE, Rig, SHIFT};
 
-const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
-const COMMAND: Modifiers = Modifiers { ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), command: true, ..Modifiers::NONE };
-const COMMAND_SHIFT: Modifiers = Modifiers { shift: true, ..COMMAND };
+pub(super) const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
+pub(super) const COMMAND: Modifiers =
+    Modifiers { ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), command: true, ..Modifiers::NONE };
+pub(super) const COMMAND_SHIFT: Modifiers = Modifiers { shift: true, ..COMMAND };
 
 /// The panes and zooms a note is shown in.
 const WIDTHS: [f32; 4] = [360.0, 360.0, 800.0, 1100.0];
 const ZOOMS: [f32; 5] = [1.0, 1.0, 1.5, 2.0, 3.0];
 
+pub(super) const MOVES: [Key; 8] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown];
+pub(super) const EDITS: [(Key, Modifiers); 20] = [
+    (Key::Backspace, NONE),
+    (Key::Backspace, NONE),
+    (Key::Backspace, NONE),
+    (Key::Backspace, ALT),
+    (Key::Delete, NONE),
+    (Key::Delete, NONE),
+    (Key::Delete, ALT),
+    (Key::Enter, NONE),
+    (Key::Enter, NONE),
+    (Key::Tab, NONE),
+    (Key::Tab, SHIFT),
+    (Key::Z, COMMAND),
+    (Key::Z, COMMAND),
+    (Key::Z, COMMAND_SHIFT),
+    (Key::ArrowUp, ALT),
+    (Key::ArrowDown, ALT),
+    (Key::B, COMMAND),
+    (Key::I, COMMAND),
+    (Key::K, COMMAND),
+    (Key::Enter, COMMAND),
+];
+
 /// Frames until nothing scrolls.
-fn settle(rig: &mut Rig, e: &mut Editor) {
+pub(super) fn settle(rig: &mut Rig, e: &mut Editor) {
     for _ in 0..60 {
         let was = e.scroll.pos;
         rig.frame(e, vec![]);
@@ -73,29 +98,6 @@ impl Run {
 
     /// One key; whether it can edit.
     fn key(&mut self) -> bool {
-        const MOVES: [Key; 8] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown];
-        const EDITS: [(Key, Modifiers); 20] = [
-            (Key::Backspace, NONE),
-            (Key::Backspace, NONE),
-            (Key::Backspace, NONE),
-            (Key::Backspace, ALT),
-            (Key::Delete, NONE),
-            (Key::Delete, NONE),
-            (Key::Delete, ALT),
-            (Key::Enter, NONE),
-            (Key::Enter, NONE),
-            (Key::Tab, NONE),
-            (Key::Tab, SHIFT),
-            (Key::Z, COMMAND),
-            (Key::Z, COMMAND),
-            (Key::Z, COMMAND_SHIFT),
-            (Key::ArrowUp, ALT),
-            (Key::ArrowDown, ALT),
-            (Key::B, COMMAND),
-            (Key::I, COMMAND),
-            (Key::K, COMMAND),
-            (Key::Enter, COMMAND),
-        ];
         if self.r.below(2) == 0 {
             let (key, mods) = if self.r.below(12) == 0 {
                 (Key::A, COMMAND)
@@ -143,6 +145,9 @@ impl Run {
     }
 
     pub(super) fn step(&mut self) {
+        if self.e.finding() {
+            return self.step_finding();
+        }
         let was = State::of(&self.e);
         // After a click on an arrow, often one in the same place once the lines have moved.
         if self.arrow.is_some() && self.r.below(3) == 0 {
@@ -210,32 +215,15 @@ impl Run {
             }
             12 | 13 => self.resize(&was),
             14 => {
-                self.find();
+                self.say("find");
+                self.rig.focused = true;
+                self.e.key(Key::F, COMMAND);
                 self.rig.frame(&mut self.e, vec![]);
-                check(&self.e, &was, Allowed::Many);
             }
             _ => self.gesture(&was),
         }
         settle(&mut self.rig, &mut self.e);
         check_markers(&self.rig, &self.e);
-    }
-
-    /// The search field opened, typed in and stepped through, with frames between, and closed.
-    fn find(&mut self) {
-        self.rig.focused = true;
-        let text = self.e.text();
-        self.say("find");
-        self.e.key(Key::F, COMMAND);
-        for _ in 0..1 + self.r.below(5) {
-            match self.r.below(4) {
-                0 => drop(self.e.key(Key::Enter, self.r.pick(&[NONE, SHIFT]))),
-                1 => drop(self.e.key(Key::Backspace, NONE)),
-                _ => self.e.insert_text(self.r.pick(&["a", "e", "d", "-", "#", "1"])),
-            }
-            self.rig.frame(&mut self.e, vec![]);
-        }
-        self.e.key(Key::Escape, NONE);
-        assert_eq!(self.e.text(), text, "searching changed the note");
     }
 
     /// Text typed a character at a time, often on a line of its own.

@@ -380,3 +380,114 @@ fn random_searches_stay_true() {
         }
     }
 }
+
+/// The field open on `text` with `query` found, then the text replaced by `new`.
+fn reload(text: &str, query: &str, new: &str) -> Editor {
+    let mut e = Editor::new(text);
+    found(&mut e, query);
+    e.set_text(new);
+    e
+}
+
+/// Close the field and type `x`; the text.
+fn typed_over(e: &mut Editor) -> String {
+    assert!(e.key(Key::Escape, NONE));
+    e.insert_text("x");
+    e.text()
+}
+
+#[test]
+fn a_reload_keeps_the_match_selected_where_it_went() {
+    // No frame between the reload and Esc.
+    let mut e = reload("one\nneedle\n", "needle", "new line\none\nneedle\n");
+    assert_eq!((selected(&e), index(&e)), (Some((2, 0, 6)), Some(0)));
+    assert_eq!(typed_over(&mut e), "new line\none\nx\n");
+    // The same line's second match, not the one now at the old place.
+    let mut e = Editor::new("ab ab");
+    found(&mut e, "ab");
+    e.key(Key::Enter, NONE);
+    e.set_text("ab\nab ab");
+    assert_eq!((selected(&e), index(&e)), (Some((1, 3, 5)), Some(2)));
+    // And typing goes on from it.
+    e.insert_text("z");
+    e.key(Key::Backspace, NONE);
+    assert_eq!(selected(&e), Some((1, 3, 5)));
+}
+
+#[test]
+fn a_reload_that_drops_the_match_selects_the_next_or_nothing() {
+    let mut e = reload("ab\nxx ab\ncd\nab", "xx", "ab\ncd\nab xx");
+    assert_eq!((selected(&e), index(&e)), (Some((2, 3, 5)), Some(0)), "moved within the text");
+    let mut e2 = Editor::new("ab one\nkeep ab two\nab three");
+    e2.set_caret(1, 0);
+    found(&mut e2, "ab");
+    e2.set_text("ab one\nab three");
+    assert_eq!(selected(&e2), Some((1, 0, 2)), "the line is gone: the next match");
+    e2.set_text("ab\nzz");
+    assert_eq!(selected(&e2), Some((0, 0, 2)), "none after it: the first");
+    e.set_text("nothing here");
+    assert_eq!((selected(&e), index(&e), e.anchor), (None, None, None));
+    assert_eq!(typed_over(&mut e).replacen('x', "", 1), "nothing here", "nothing replaced");
+}
+
+#[test]
+fn a_reload_after_the_caret_was_put_elsewhere_selects_nothing() {
+    let mut e = Editor::new("needle\nother words");
+    found(&mut e, "needle");
+    e.anchor = Some(Pos::new(1, 0));
+    e.caret = Pos::new(1, 5);
+    e.set_text("top\nneedle\nother words");
+    assert_eq!((e.selection(), e.caret), (None, Pos::new(1, 5)));
+    assert_eq!(index(&e), Some(0));
+}
+
+#[test]
+fn a_reload_with_the_field_closed_is_as_before() {
+    let mut e = Editor::new("one\nneedle");
+    found(&mut e, "needle");
+    e.key(Key::Escape, NONE);
+    e.set_text("new line\none\nneedle");
+    assert_eq!(selected(&e), Some((1, 0, 3)), "the columns stay, clamped to the line");
+}
+
+#[test]
+fn a_reload_scrolls_nothing_and_opens_no_fold() {
+    let mut rig = Rig::new();
+    let text = format!("needle\n# a\nneedle\n# b\nx{}", "\nline".repeat(200));
+    let mut e = Editor::new(&text);
+    e.toggle_fold(1);
+    found(&mut e, "needle");
+    rig.frame(&mut e, Vec::new());
+    e.scroll.set(400.0);
+    rig.frame(&mut e, Vec::new());
+    // The match's line goes: the next one is folded away.
+    e.set_text(&text.replacen("needle\n", "", 1));
+    rig.frame(&mut e, Vec::new());
+    rig.frame(&mut e, Vec::new());
+    assert!(e.hidden_lines()[1], "still folded");
+    assert_eq!((selected(&e), index(&e)), (None, None));
+    assert_eq!(e.scroll.pos, 400.0);
+}
+
+#[test]
+fn a_reload_whose_only_other_match_is_folded_selects_nothing_until_a_step() {
+    let folded = || {
+        let mut rig = Rig::new();
+        let mut e = Editor::new("needle\n# a\nneedle");
+        e.toggle_fold(1);
+        found(&mut e, "needle");
+        e.set_text("# a\nneedle");
+        rig.frame(&mut e, Vec::new());
+        assert_eq!((selected(&e), index(&e), e.find_field().unwrap().count), (None, None, 1));
+        assert!(e.hidden_lines()[1], "still folded");
+        e
+    };
+    let mut e = folded();
+    assert_eq!(typed_over(&mut e).matches("needle").count(), 1, "nothing replaced");
+    for modifiers in [NONE, SHIFT] {
+        let mut e = folded();
+        assert!(e.key(Key::Enter, modifiers));
+        assert_eq!((selected(&e), index(&e)), (Some((1, 0, 6)), Some(0)));
+        assert!(!e.hidden_lines()[1]);
+    }
+}
