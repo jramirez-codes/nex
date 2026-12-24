@@ -9,7 +9,7 @@ use nex_host::util::now_ms;
 
 #[cfg(target_os = "linux")]
 use crate::app::tests::notes::project::{FAKE_SSH, listing, remote_note};
-use crate::app::tests::notes::project::{ask_delete, copies, identity, key, note_files, open_with_unsaved_typing, settle_jobs, until, window};
+use crate::app::tests::notes::project::{ask_delete, copies_of, identity, key, note_files, open_with_unsaved_typing, settle_jobs, until, window};
 use crate::project_notes::Folder;
 #[cfg(target_os = "linux")]
 use crate::project_notes::store::Identity;
@@ -63,7 +63,7 @@ fn a_note_that_cant_be_found_is_said_so_and_its_unsaved_text_kept() {
     until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().contains("renamed or is already gone")));
     settle_jobs(&mut h);
     assert!(note_files(&dir).is_empty(), "the pane wrote nothing back: {:?}", note_files(&dir));
-    let kept = copies();
+    let kept = copies_of(&dir);
     assert_eq!(kept.len(), 1, "{kept:?}");
     let said = h.app.chrome.toast.as_ref().unwrap().text().to_string();
     assert!(said.contains(&kept[0].display().to_string()), "{said}");
@@ -122,7 +122,7 @@ fn a_failed_delete_keeps_the_unsaved_text_and_says_where() {
     assert!(h.app.panes.note(id).is_none());
     until(&mut h, "the toast", |h| h.app.chrome.toast.as_ref().is_some_and(|t| t.text().starts_with("Couldn't delete the note")));
     mode(0o755);
-    let kept = copies();
+    let kept = copies_of(&dir);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(std::fs::read_to_string(&kept[0]).unwrap().contains("typed just before the delete"));
     let said = h.app.chrome.toast.as_ref().unwrap().text().to_string();

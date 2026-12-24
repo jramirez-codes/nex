@@ -458,9 +458,10 @@ mod tests {
     }
 
     /// The environment of a program run in a pty with `env`. It goes through a file: on macOS what
-    /// a pty's program printed can be lost when it ends, or keep it from ending while unread.
-    fn environment(env: &[(String, String)]) -> String {
-        let dir = nex_host::testing::tmp("pty-env");
+    /// a pty's program printed can be lost when it ends, or keep it from ending while unread. The
+    /// file is in a folder called after `name`, each test's own (they run at once, in one process).
+    fn environment(name: &str, env: &[(String, String)]) -> String {
+        let dir = nex_host::testing::tmp(&format!("pty-env-{name}"));
         let file = dir.join("env");
         let argv = ["/bin/sh", "-c", "exec /usr/bin/env > \"$0\"", file.to_str().unwrap()].map(String::from);
         let (_master, mut child) = spawn_in_pty(&argv, Some(env), std::path::Path::new("/"), 200, 50, HashMap::new()).unwrap();
@@ -476,7 +477,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let out = environment(&env);
+        let out = environment("claude-session", &env);
         assert!(out.contains("KEEP_ME=yes"), "{out}");
         for key in PARENT_SESSION_VARS {
             assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");
@@ -488,7 +489,7 @@ mod tests {
         let vars = || nex_host::clis::ALL.iter().map(|c| c.command_var());
         assert!(vars().count() >= 3);
         let env: Vec<(String, String)> = vars().chain(["KEEP_ME"]).map(|k| (k.to_string(), "1".to_string())).collect();
-        let out = environment(&env);
+        let out = environment("agent-commands", &env);
         assert!(out.contains("KEEP_ME=1"), "{out}");
         for key in vars() {
             assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");
