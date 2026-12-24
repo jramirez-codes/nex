@@ -11,7 +11,8 @@ All notable changes to nex are documented here. The format follows
 - Messages between agents show in the Agents pane: on an open card, a small glowing ball runs
   along the connector from a parent down to its child when it messages it, and up when the
   child writes back, colored by what it is (a task or note, a question, an answer or finished
-  task, a report asking for changes, a failure). Built-in sub-agents get one as they start
+  task, a report asking for changes, a failure). Between two agents under the same parent it
+  runs from the sender's arm along their shared line to the receiver's. Built-in sub-agents get one as they start
   and one as they finish. nex-host's `watch` lines now say which messages were just sent (who,
   to whom and what kind, never the text); with an older nex-host on a host, its agents'
   messages aren't shown. `animations = false` turns the balls off.
