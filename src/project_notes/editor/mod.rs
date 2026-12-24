@@ -46,7 +46,7 @@ use crate::project_notes::editor::model::Pos;
 use crate::project_notes::editor::model::fold::{self, Folds};
 use crate::project_notes::editor::reading::Reading;
 use crate::project_notes::editor::undo::Snap;
-use crate::project_notes::editor::view::copy_button::CopyState;
+use crate::project_notes::editor::view::buttons::ButtonState;
 use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
 use crate::ui::motion::scroll::ScrollView;
@@ -109,8 +109,8 @@ pub struct Editor {
     drag: Drag,
     /// The code blocks' syntax colours, kept per block.
     highlights: Highlights,
-    /// The code blocks' Copy buttons.
-    copy: CopyState,
+    /// The code blocks' Run and Copy buttons.
+    buttons: ButtonState,
     /// Selecting by touch or mouse (see `input::touch`).
     touch: Touch,
     /// The folded headings and list items.
@@ -149,7 +149,7 @@ impl Editor {
             view_h: 600.0,
             drag: Drag::None,
             highlights: Highlights::default(),
-            copy: CopyState::default(),
+            buttons: ButtonState::default(),
             touch: Touch::default(),
             folds: Folds::default(),
             hover_line: None,

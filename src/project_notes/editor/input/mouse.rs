@@ -60,7 +60,7 @@ impl Editor {
     /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
     /// Returns whether the text changed.
     pub(in crate::project_notes::editor) fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &Response) -> bool {
-        if self.copy.swallows() || self.reading_mouse(ui, rect, resp) {
+        if self.buttons.swallows() || self.reading_mouse(ui, rect, resp) {
             return false;
         }
         let Some(left) = self.layout().map(|l| l.left) else { return false };

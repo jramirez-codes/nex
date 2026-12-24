@@ -30,6 +30,8 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(super) tinted: Vec<(egui::Color32, Rect)>,
     /// Everything put on the clipboard so far.
     pub(in crate::project_notes::editor) copied: Vec<String>,
+    /// Everything a Run button handed out so far.
+    pub(in crate::project_notes::editor) ran: Vec<String>,
 }
 
 impl Rig {
@@ -51,6 +53,7 @@ impl Rig {
             rects: Vec::new(),
             tinted: Vec::new(),
             copied: Vec::new(),
+            ran: Vec::new(),
         }
     }
 
@@ -79,6 +82,7 @@ impl Rig {
                 assert!(!out.blinks);
                 changed |= out.changed;
                 menus += usize::from(out.menu.is_some());
+                self.ran.extend(out.run);
             });
         });
         self.edited |= changed;

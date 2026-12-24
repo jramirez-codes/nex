@@ -44,7 +44,6 @@ pub struct Layout {
     /// The lines of each block's code (not its fences), by block: empty for a block with none.
     pub block_code: Vec<Range<usize>>,
     /// What each block's Run button runs, by block: `None` for one that has no such button.
-    #[allow(dead_code)] // Until the Run button reads it.
     pub block_run: Vec<Option<String>>,
     /// The zoom it was laid out at (1.0: the normal size); every size in it is scaled by it.
     pub zoom: f32,
@@ -175,6 +174,7 @@ impl Stack<'_> {
         let lang = lines[span.start].trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
         let code_text: Vec<String> = code.iter().map(|&n| lines[n].clone()).collect();
         let colors = hl.colors(self.p.ctx(), lang, &code_text, t);
+        let run = model::runnable(lang, &code_text);
         self.y += self.below + CODE_GAP * zoom;
         let block_top = self.y;
         for n in span.clone() {
@@ -185,9 +185,10 @@ impl Stack<'_> {
             let l = look(kinds[n], t, zoom);
             let mut v = LineView { raw: open, x: text_x(self.p, kinds[n], 0.0, zoom), height: l.lh, ..self.blank(n) };
             let line_colors = colors.as_ref().and_then(|c| code.binary_search(&n).ok().and_then(|k| c.get(k)));
-            // The block's first two rows clear the Copy button in its corner.
-            let beside_copy = n - span.start < 2 && !code.is_empty();
-            let room = if beside_copy { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + COPY_CLEAR) * zoom } else { 0.0 };
+            // The block's first two rows clear the buttons in its corner.
+            let beside = n - span.start < 2 && !code.is_empty();
+            let run_room = if run.is_some() { RUN_WIDTH + BUTTON_GAP } else { 0.0 };
+            let room = if beside { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + COPY_CLEAR + run_room) * zoom } else { 0.0 };
             let b = build(kinds[n], &lines[n], 0..0, &l, t, self.width - 2.0 * CODE_PAD * zoom - room, line_colors);
             if !b.job.is_empty() {
                 let g = self.p.layout_job(b.job);
@@ -199,7 +200,7 @@ impl Stack<'_> {
             self.views.push(v);
         }
         self.blocks.push(Rect::from_min_max(Pos2::new(0.0, block_top), Pos2::new(self.width, self.y)));
-        self.block_run.push(model::runnable(lang, &code_text));
+        self.block_run.push(run);
         self.block_code.push(code.first().map_or(span.start..span.start, |&a| a..code[code.len() - 1] + 1));
         self.below = CODE_GAP * zoom;
     }
