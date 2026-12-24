@@ -106,9 +106,11 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
         assert_eq!(added == 1, e.lines.last().is_some_and(String::is_empty), "a blank line became the newline: {context}");
     }
     assert!(added <= usize::from(!newline), "{context}");
-    // Unless it starts in code, a move leaves every line code or not as it was.
+    // Unless it is all from inside a code block, or is one fence alone, a move leaves every line
+    // code or not as it was.
     let new_kinds = model::classify(&e.lines);
-    if !kinds[block.start].is_code_block() {
+    let from_code = block.clone().all(|i| kinds[i] == LineKind::Code) || (block.len() == 1 && kinds[block.start] == LineKind::Fence);
+    if !from_code {
         for i in 0..lines.len() {
             assert_eq!(new_kinds[now(i)].is_code_block(), kinds[i].is_code_block(), "line {i} changed: {context}");
         }
@@ -164,8 +166,7 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
         range.map(|j| ids[j]).collect()
     };
     let folds = e.folded_ids();
-    // A block from inside code goes line by line, whatever that makes of its items.
-    let from_code = kinds[block.start].is_code_block();
+    // Lines from inside code go one by one, whatever that makes of the items around.
     for i in block.clone().filter(|&i| !from_code && kinds[i] != LineKind::Code) {
         let (was, is) = (under(&lines, &ids, &kinds, i), under(&e.lines, &e.ids, &new_kinds, now(i)));
         // (An item's lines end before the blank ones after them.)

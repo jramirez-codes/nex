@@ -7,7 +7,7 @@ use egui::{Key, Modifiers};
 use super::super::{CTRL, NONE};
 use super::ALT;
 use crate::project_notes::editor::Editor;
-use crate::project_notes::editor::model::Pos;
+use crate::project_notes::editor::model::{self, Pos};
 
 fn up(e: &mut Editor) {
     assert!(e.key(Key::ArrowUp, ALT));
@@ -397,4 +397,26 @@ fn the_empty_line_after_a_final_newline_stays_last() {
     assert_eq!(e.text(), "b\nc\na\n");
     assert_eq!((e.anchor, e.caret), (Some(Pos::new(0, 0)), Pos::new(2, 0)));
     stays(folded("# a\nx\n", 0, 0), down);
+}
+
+#[test]
+fn a_selection_from_a_fence_leaves_what_is_code() {
+    let select_all_of = |text: &str, from: usize, to: usize| {
+        let mut e = Editor::new(text);
+        let end = model::line_len(&e.lines, to);
+        select(&mut e, (from, 0), (to, end));
+        e
+    };
+    stays(select_all_of("```\nx\n```\n~~~\ny", 0, 2), down);
+    stays(select_all_of("p\n```\nx", 1, 2), up);
+    // From inside a block, over its end.
+    stays(select_all_of("```\nx\n```\np", 1, 2), down);
+    // A whole block does move, past text and past another one.
+    let mut e = select_all_of("```\nx\n```\np\n~~~\ny\n~~~", 0, 2);
+    down(&mut e);
+    assert_eq!(e.text(), "p\n```\nx\n```\n~~~\ny\n~~~");
+    down(&mut e);
+    assert_eq!(e.text(), "p\n~~~\ny\n~~~\n```\nx\n```");
+    // A fence alone moves to resize its block.
+    moves("```\nx\n```\np", 2, down, "```\nx\np\n```", 3);
 }

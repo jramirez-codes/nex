@@ -45,9 +45,11 @@ impl Editor {
             let Some(dest) = dest else { return };
             (dest..end, start - dest, dest)
         };
-        // A block from outside code leaves what is code as it is: a move past a fence nothing
-        // closes would swallow lines, and items would be items no more.
-        if !kinds[start].is_code_block() && self.changes_code(&kinds, span.clone(), by) {
+        // What is code stays code, and nothing else becomes it: a move past a fence nothing closes
+        // would swallow lines, and items would be items no more. Only lines from inside a block
+        // move in and out of it, and a fence moved alone resizes its block.
+        let inside = kinds[start..end].iter().all(|k| *k == LineKind::Code) || (end - start == 1 && kinds[start] == LineKind::Fence);
+        if !inside && self.changes_code(&kinds, span.clone(), by) {
             return;
         }
         self.checkpoint_folds();

@@ -185,9 +185,8 @@ fn next(chars: &[char], links: &[usize], i: usize, hi: usize, in_link: bool) -> 
         '[' if !in_link || (i > 0 && chars[i - 1] == '!') => {
             links::bracketed(chars, i, hi).map(|(content, a, end)| Found { content, end, kind: ConstructKind::Link, address: Some((a.start, a.end)) })
         }
-        'h' | 'H' if !in_link => {
-            links::bare_end(chars, i, hi).map(|end| Found { content: i..end, end, kind: ConstructKind::Address, address: Some((i, end)) })
-        }
+        // (In a link's text it is that link's, and still no place for emphasis.)
+        'h' | 'H' => links::bare_end(chars, i, hi).map(|end| Found { content: i..end, end, kind: ConstructKind::Address, address: Some((i, end)) }),
         '*' | '_' => emphasis(chars, links, i, hi, Style::default())
             .map(|(t, end, style, _)| of(if style.bold { ConstructKind::Bold } else { ConstructKind::Italic })((t, end))),
         '~' => strike(chars, links, i, hi).map(of(ConstructKind::Strike)),
@@ -430,7 +429,7 @@ mod tests {
         assert_eq!(found("***x***"), [(Bold, 0..7, 2..5), (Italic, 2..5, 3..4)]);
         assert_eq!(found("`**x**` [*y*](u)"), [(Code, 0..7, 1..6), (Link, 8..16, 9..12), (Italic, 9..12, 10..11)], "code is not gone into");
         assert_eq!(found("**https://a.b/c_d** x"), [(Bold, 0..19, 2..17), (Address, 2..17, 2..17)]);
-        assert_eq!(found("[https://a.b](u)"), [(Link, 0..16, 1..12)], "one link");
+        assert_eq!(found("[https://a.b](u)"), [(Link, 0..16, 1..12), (Address, 1..12, 1..12)]);
         assert_eq!(found("ä *ö*"), [(Italic, 2..5, 3..4)]);
         for t in ["**x", "****", "snake_case_name", "a ** b"] {
             assert!(found(t).is_empty(), "{t:?}");

@@ -134,6 +134,9 @@ pub struct Editor {
     reading: Option<Reading>,
     /// The search of the note, while its field is open (see `find`).
     find: Option<Find>,
+    /// The empty pair of markers just put in: the edit count and caret then, and the mark (see
+    /// `formatting`).
+    pair: Option<(u64, Pos, formatting::Mark)>,
     /// The link pressed, and the one to open (see `input::links`).
     links: Links,
 }
@@ -168,6 +171,7 @@ impl Editor {
             fold_click: None,
             reading: None,
             find: None,
+            pair: None,
             links: Links::default(),
         }
     }

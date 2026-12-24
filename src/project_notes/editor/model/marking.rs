@@ -258,7 +258,8 @@ pub fn mark(
 
 /// The marks of `same` taken off `range`: what they cover outside it stays marked, where that
 /// reads back, and else they come off whole. A cut inside another construct moves out to its
-/// end. `None` when not even the whole reads back.
+/// end. `None` when not even the whole reads back. What the line is may change: under its mark
+/// `1. x` is text, and without it a list item.
 pub fn unmark(line: &str, marker: usize, range: Range<usize>, same: &[Construct], kind: ConstructKind, markers: [&str; 2]) -> Option<Change> {
     let removed = markers_of(same);
     let bare = without(line, &removed);
@@ -291,7 +292,7 @@ pub fn unmark(line: &str, marker: usize, range: Range<usize>, same: &[Construct]
             }
         }
     }
-    let fits = |change: &Change, made: &[Range<usize>]| keeps_kind(line, &change.text) && reads_back(line, &change.text, marker, kind, made, same);
+    let fits = |change: &Change, made: &[Range<usize>]| reads_back(line, &change.text, marker, kind, made, same);
     // Their own markers first, then the other ones.
     for other in [false, true] {
         let (mut inserted, mut made, mut added) = (Vec::new(), Vec::new(), 0);
@@ -329,9 +330,7 @@ fn link_over(line: &str, marker: usize, range: Range<usize>, address: &str) -> O
     let before = line_constructs(line, marker);
     let new_chars: Vec<char> = new.chars().collect();
     let (old_hidden, new_hidden) = (hidden(&before, chars.len()), hidden(&after, new_chars.len()));
-    // A bare address in it is the link's text now, and no link of its own.
-    let inside = |c: &&Construct| c.kind == ConstructKind::Address && range.start <= c.all.start && c.all.end <= range.end;
-    let old = before.iter().filter(|c| !inside(c)).map(|c| read(&chars, &old_hidden, c));
+    let old = before.iter().map(|c| read(&chars, &old_hidden, c));
     let others = after.iter().enumerate().filter(|(i, _)| *i != made).map(|(_, c)| read(&new_chars, &new_hidden, c));
     (old.eq(others) && keeps_kind(line, &new)).then_some(new)
 }

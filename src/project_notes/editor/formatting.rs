@@ -109,6 +109,11 @@ impl Editor {
         // Before the line's marker is no place for another one.
         let col = self.caret.col.max(marker);
         let chars: Vec<char> = self.lines[line].chars().collect();
+        // A pair just put in is one, whatever stands beside it.
+        if self.pair == Some((self.edits, self.caret, mark)) {
+            let len = mark.markers()[0].len();
+            return self.splice(col - len..col + len, "", col - len);
+        }
         // A real rule is left alone; an empty pair alone on a line, or after a `*` bullet,
         // only reads as one.
         if kind == LineKind::Rule && !in_pair(&chars, col) {
@@ -129,6 +134,7 @@ impl Editor {
                 let m = mark.markers()[0];
                 if marking::takes_pair(&self.lines[line], marker, col, m, m, mark.kind()) {
                     self.splice(col..col, &format!("{m}{m}"), col + m.len());
+                    self.pair = Some((self.edits, self.caret, mark));
                 }
             }
         }
@@ -193,14 +199,22 @@ impl Editor {
     fn remove_empty_pair(&mut self, mark: Mark, marker: usize, col: usize) -> bool {
         let old = &self.lines[self.caret.line];
         let chars: Vec<char> = old.chars().collect();
-        let before = chars[marker..col].iter().rev().take_while(|&&c| c == '*').count();
-        let after = chars[col..].iter().take_while(|&&c| c == '*').count();
-        // Three stars are both pairs; two are bold only, one italic only.
-        let len = mark.markers()[0].len();
-        // Stars in code are text; a caret within a marker or an address is in no empty pair.
+        let m = mark.markers()[0];
+        let len = m.len();
+        let stars = |r: Range<usize>| r.end <= chars.len() && chars[r].iter().all(|&c| c == '*');
+        if col < marker + len || !stars(col - len..col + len) {
+            return false;
+        }
+        // Stars may stand beside it (another empty pair, a span's end): it is one when the line
+        // without it takes it here.
+        let bare = marking::replaced(old, col - len..col + len, "");
+        if !marking::takes_pair(&bare, marker, col - len, m, m, mark.kind()) {
+            return false;
+        }
+        // Its stars can also read as a marker of a span beside it. They are one when there is
+        // less formatting without them.
         let found = line_constructs(old, marker);
-        let taken = marking::in_marker(&found, col) || found.iter().any(|c| c.kind == ConstructKind::Code && c.content.contains(&col));
-        if before != after || (before != len && before != 3) || taken {
+        if marking::in_marker(&found, col) && line_constructs(&bare, marker).len() < found.len() {
             return false;
         }
         self.splice(col - len..col + len, "", col - len);

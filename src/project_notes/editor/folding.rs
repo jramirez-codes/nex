@@ -60,6 +60,16 @@ impl Editor {
         }
     }
 
+    /// Which lines the folds hide, opening none for the caret.
+    pub(super) fn folded_away(&mut self) -> Vec<bool> {
+        if self.folds.is_empty() {
+            return vec![false; self.lines.len()];
+        }
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, &self.ids, self.edits);
+        self.folds.hidden(&self.lines, &kinds)
+    }
+
     /// Which lines the folds hide now.
     pub(super) fn hidden_lines(&mut self) -> Vec<bool> {
         if self.folds.is_empty() {

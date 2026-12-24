@@ -23,7 +23,7 @@ pub struct Find {
     /// The editor's edit count the matches were found in.
     edits: u64,
     /// The folds the current match opened (their lines' ids), closed again when it moves on.
-    opened: Vec<u64>,
+    pub(super) opened: Vec<u64>,
     /// The caret and anchor as the search last left them.
     left: (Pos, Option<Pos>),
 }
@@ -34,6 +34,8 @@ pub(super) struct Reload {
     selected: Option<(u64, Pos)>,
     /// Where typing searched from, and its line's id.
     from: (u64, Pos),
+    /// The caret, and its line's id.
+    caret: (u64, Pos),
 }
 
 /// Where `query` is in `lines`: literal text within a line, not overlapping. The case counts only
@@ -230,15 +232,15 @@ impl Editor {
         let find = self.find.as_ref()?;
         let current = find.index.map(|i| find.matches[i]).filter(|&m| selection == Some(m));
         let id = |pos: Pos| self.ids[pos.line];
-        Some(Reload { selected: current.map(|(start, _)| (id(start), start)), from: (id(find.from), find.from) })
+        Some(Reload { selected: current.map(|(start, _)| (id(start), start)), from: (id(find.from), find.from), caret: (id(self.caret), self.caret) })
     }
 
     /// Search the new text at once, as keys can come before a frame: a selected match stays
-    /// selected where its line went, or the next one in sight is, else nothing. Nothing scrolls
-    /// and no fold opens.
+    /// selected where its line went (the nearest one on it), or the next one in sight is, else
+    /// nothing, and the caret goes with its line. Nothing scrolls and no fold opens.
     pub(super) fn after_reload(&mut self, was: Option<Reload>) {
         let Some(was) = was else { return };
-        let hidden = self.hidden_lines();
+        let hidden = self.folded_away();
         let Some(find) = &mut self.find else { return };
         find.matches = matches_in(&self.lines, &find.query);
         find.edits = self.edits;
@@ -250,18 +252,26 @@ impl Editor {
             Some((id, at)) => {
                 let place = moved(id, at);
                 let in_sight = |m: &(Pos, Pos)| !hidden[m.0.line];
-                let next = find.matches.iter().position(|m| m.0 >= place && in_sight(m));
-                next.or_else(|| find.matches.iter().position(in_sight))
+                let line = ids.iter().position(|&i| i == id);
+                let all = || find.matches.iter().enumerate().filter(|(_, m)| in_sight(m));
+                let on_it = all().filter(|(_, m)| Some(m.0.line) == line);
+                let nearest = on_it.min_by_key(|(_, m)| m.0.col.abs_diff(at.col)).map(|(i, _)| i);
+                let next = || all().find(|(_, m)| m.0 >= place).map(|(i, _)| i);
+                nearest.or_else(next).or_else(|| find.matches.iter().position(in_sight))
             }
             None => find.matches.len().checked_sub(1).map(|last| find.index.unwrap_or(0).min(last)),
         };
         let selected = was.selected.and(find.index).map(|i| find.matches[i]);
+        let caret = model::clamp(&self.lines, moved(was.caret.0, was.caret.1));
         self.anchor = selected.map(|m| m.0);
-        if let Some((_, end)) = selected {
-            self.caret = end;
-        }
+        self.caret = match selected {
+            Some((_, end)) => end,
+            None => self.in_sight(caret),
+        };
         self.pref_x = None;
-        find.left = (self.caret, self.anchor);
+        if let Some(find) = &mut self.find {
+            find.left = (self.caret, self.anchor);
+        }
     }
 
     /// Highlight the matches on screen. The current one is left to be painted as the selection,

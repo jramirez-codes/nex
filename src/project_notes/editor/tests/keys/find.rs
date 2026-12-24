@@ -437,7 +437,7 @@ fn a_reload_after_the_caret_was_put_elsewhere_selects_nothing() {
     e.anchor = Some(Pos::new(1, 0));
     e.caret = Pos::new(1, 5);
     e.set_text("top\nneedle\nother words");
-    assert_eq!((e.selection(), e.caret), (None, Pos::new(1, 5)));
+    assert_eq!((e.selection(), e.caret), (None, Pos::new(2, 5)), "the caret goes with its line");
     assert_eq!(index(&e), Some(0));
 }
 
@@ -490,4 +490,32 @@ fn a_reload_whose_only_other_match_is_folded_selects_nothing_until_a_step() {
         assert_eq!((selected(&e), index(&e)), (Some((1, 0, 6)), Some(0)));
         assert!(!e.hidden_lines()[1]);
     }
+}
+
+#[test]
+fn a_reload_keeps_to_the_matchs_own_line() {
+    let mut e = reload("aa needle\nneedle", "needle", "needle\nneedle");
+    assert_eq!((selected(&e), index(&e)), (Some((0, 0, 6)), Some(0)));
+    assert_eq!(typed_over(&mut e), "x\nneedle");
+    // The nearest one on it.
+    let e = reload("aaaa needle b", "needle", "needle a needle b");
+    assert_eq!(selected(&e), Some((0, 9, 15)));
+}
+
+#[test]
+fn a_reload_opens_no_fold_where_the_match_was() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("# a\nh\n# b\nneedle");
+    e.toggle_fold(0);
+    found(&mut e, "needle");
+    rig.frame(&mut e, Vec::new());
+    e.set_text("# a\nh\ni\nj\n# b\nneedle");
+    rig.frame(&mut e, Vec::new());
+    assert_eq!(e.hidden_lines(), [false, true, true, true, false, false]);
+    assert_eq!(selected(&e), Some((5, 0, 6)));
+    // Nor when the match goes, and its place is folded away.
+    e.set_text("# a\nh\ni\nj\nk\nl\nm");
+    rig.frame(&mut e, Vec::new());
+    assert_eq!((selected(&e), e.caret), (None, Pos::new(0, 3)));
+    assert_eq!(e.hidden_lines(), [false, true, true, true, true, true, true]);
 }

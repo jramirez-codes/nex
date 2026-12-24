@@ -15,8 +15,11 @@ type Construct3 = (ConstructKind, String, String);
 /// Words with nothing that is inline syntax.
 const WORDS: [&str; 9] = ["one", "two", "über", "don't", "a_b", "x", ".", "->", "2"];
 /// Words that are some.
-const SYNTAX: [&str; 18] = [
+const SYNTAX: [&str; 21] = [
     "https://a.example/b_c",
+    "https://a.example/_n_/x",
+    "**1. x**",
+    "**x:**",
     "**bold**",
     "*it*",
     "__b__",
@@ -244,9 +247,7 @@ fn random_formatting_keeps_the_text_and_undoes() {
                     read.iter_mut().chain(&mut now).flatten().for_each(|c| c.1 = c.1.replace('*', ""));
                 }
                 for (line, (old, new)) in read.iter().zip(now).enumerate() {
-                    // (A bare address linked is that link's text.)
-                    let counts = |c: &&Construct3| Some(c.0) != mark && (mark.is_some() || c.0 != ConstructKind::Address);
-                    let others = |r: &[Construct3]| r.iter().filter(counts).cloned().collect::<Vec<_>>();
+                    let others = |r: &[Construct3]| r.iter().filter(|c| Some(c.0) != mark).cloned().collect::<Vec<_>>();
                     let (old, mut new) = (others(old), others(&new));
                     // A link's press makes one more of them, and no other difference.
                     if mark.is_none() && new.len() == old.len() + 1 {
@@ -255,9 +256,11 @@ fn random_formatting_keeps_the_text_and_undoes() {
                     }
                     assert_eq!(old, new, "{context}: line {line}");
                 }
-                // No line changes what it is, an empty pair judged with a letter in it.
+                // No line changes what it is, an empty pair judged with a letter in it. (What a
+                // mark came off may start like a list item.)
+                let came_off = mark.is_some() && after.len() < before.len();
                 for (line, (old, new)) in kinds.iter().zip(model::classify(&e.lines)).enumerate() {
-                    if *old != new {
+                    if *old != new && !came_off {
                         let was = match old {
                             model::LineKind::Blank | model::LineKind::Rule => typed_kind(&old_line, caret.col),
                             kind => *kind,
@@ -265,6 +268,15 @@ fn random_formatting_keeps_the_text_and_undoes() {
                         assert!(!selected && line == caret.line, "{context}: {after:?}");
                         assert_eq!(typed_kind(&e.lines[line], e.caret.col), was, "{context}: {after:?}");
                     }
+                }
+            }
+            // An empty pair put in comes out with the next press.
+            if let Some(key) = key.filter(|_| mark.is_some() && !selected && after.chars().count() > before.chars().count()) {
+                if typed_in_pair(&before, &e).is_some() {
+                    e.key(key, CTRL);
+                    assert_eq!(e.text(), before, "{context}: the second press");
+                    e.undo();
+                    assert_eq!(e.text(), after, "{context}");
                 }
             }
             if after != before {

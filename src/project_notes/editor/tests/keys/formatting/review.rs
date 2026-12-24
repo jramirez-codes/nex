@@ -149,3 +149,24 @@ fn a_long_line_takes_a_mark_quickly() {
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(e.text().len(), line.len() + 2);
 }
+
+#[test]
+fn marks_come_off_what_then_starts_like_a_list_item() {
+    press(Key::B, "**1. Intro|**", "1. Intro|");
+    press(Key::B, "^**- x**|", "^- x|");
+    press(Key::I, "*# x|*", "# x|");
+}
+
+#[test]
+fn an_empty_pair_at_the_edge_of_a_span_comes_out_again() {
+    for before in ["**Note:|**", "**Note:| x**", "**|.a**", "**|. b**"] {
+        twice(Key::I, before, &before.replace('|', "*|*"), before);
+    }
+}
+
+#[test]
+fn an_address_with_underscores_is_linked_whole() {
+    const AT: &str = "https://a.example/_next_/x*y*z";
+    press(Key::K, "see https://a.example/_next_/x|*y*z", &format!("see [{AT}](|)"));
+    assert!(spans(&format!("[{AT}](u)")).iter().all(|s| !s.italic && s.link.is_some()));
+}
