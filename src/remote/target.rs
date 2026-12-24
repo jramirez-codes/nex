@@ -136,7 +136,17 @@ impl SshTarget {
             remote.push_str(&format!("cd {dir}; "));
         }
         remote.push_str("exec \"$SHELL\" -l");
+        self.shell_after(remote)
+    }
 
+    /// As [`session_command`](Self::session_command), but the session is `script`, run by
+    /// `sh` on the host.
+    pub fn script_command(&self, script: &str) -> Vec<String> {
+        self.shell_after(format!("exec sh -c {}", posix_quote(script)))
+    }
+
+    /// A pane command that runs `remote` over ssh, then leaves a local shell.
+    fn shell_after(&self, remote: String) -> Vec<String> {
         let ssh = self.interactive_argv(remote).iter().map(|a| posix_quote(a)).collect::<Vec<_>>().join(" ");
         // The local shell to come back to: a login shell on macOS, where terminals start one.
         let login = if crate::platform::LOGIN_SHELL { " -l" } else { "" };

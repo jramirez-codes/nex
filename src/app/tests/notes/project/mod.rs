@@ -14,7 +14,7 @@ mod delete_races;
 #[cfg(target_os = "linux")]
 mod delete_remote;
 mod open;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod run_code;
 mod typing;
 
