@@ -19,11 +19,13 @@ fn a_name_ending_in_md_is_a_path() {
 }
 
 #[test]
-fn get_takes_only_the_exact_file() {
+fn reading_with_metadata_takes_only_the_exact_file() {
     let dir = tmp("notes-get");
     by_hand(&dir, "archive/plan.md", "# Plan\n");
-    assert!(get(&dir, "plan.md").unwrap().is_none());
-    assert_eq!(get(&dir, "archive/plan.md").unwrap().unwrap().title, "Plan");
+    assert_eq!(read_with_note(&dir, "plan.md").unwrap_err().kind(), io::ErrorKind::NotFound);
+    let (text, note) = read_with_note(&dir, "archive/plan.md").unwrap();
+    let note = note.unwrap();
+    assert_eq!((text.as_str(), note.file.as_str(), note.title.as_str()), ("# Plan\n", "archive/plan.md", "Plan"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -41,7 +43,7 @@ fn a_path_through_a_linked_folder_is_refused() {
     let kind = io::ErrorKind::InvalidInput;
     for file in ["linked/x.md", "linked/sub/x.md"] {
         assert_eq!(read(&dir, file).map(|_| ()).unwrap_err().kind(), kind, "read {file}");
-        assert_eq!(get(&dir, file).map(|_| ()).unwrap_err().kind(), kind, "get {file}");
+        assert_eq!(read_with_note(&dir, file).map(|_| ()).unwrap_err().kind(), kind, "read_with_note {file}");
         assert_eq!(save(&dir, file, "# x", &agent(), 1).map(|_| ()).unwrap_err().kind(), kind, "save {file}");
         assert_eq!(delete(&dir, file).unwrap_err().kind(), kind, "delete {file}");
         assert_eq!(delete_if(&dir, file, &identity).map(|_| ()).unwrap_err().kind(), kind, "delete_if {file}");
@@ -96,5 +98,16 @@ fn folders_are_read_shallowest_first_up_to_a_limit() {
     let all = ["a.md", "b.md", "plans/deep/d.md", "plans/p1.md", "plans/p2.md", "zeta/z.md"];
     assert_eq!(read_up_to(100), all);
     assert_eq!(files(&dir), all);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_folder_that_isnt_listed_takes_no_note() {
+    let dir = tmp("notes-not-listed");
+    let made = create(&dir, "Plan", "", &agent(), 1).unwrap();
+    for folder in ["node_modules", "plans/Node_Modules/x"] {
+        assert_eq!(move_if(&dir, &made.file, &Identity::of(&made), folder).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{folder}");
+    }
+    assert_eq!(files(&dir), ["plan.md"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

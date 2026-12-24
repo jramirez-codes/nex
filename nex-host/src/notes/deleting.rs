@@ -119,6 +119,7 @@ pub(super) fn locate(file: &str, identity: &Identity, listed: Vec<Note>) -> io::
         edited_at: 0,
         checked: 0,
         boxes: 0,
+        fresh: Vec::new(),
     };
     match moved_from(&old, listed) {
         Some(note) => Ok(note),

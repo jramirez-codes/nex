@@ -48,10 +48,16 @@ TO and WHO can be an id, a name, @parent, @children, @task (whoever gave you you
 For long or quoted text, pass `-` and pipe it in: `git diff | nex-host send reviewer -`.
 
 Project notes: `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
-`note edit NAME [--file F | -] [--append]`, `note rm NAME` keep markdown notes for the folder you work in
+`note edit NAME [--file F | -] [--append | --base VERSION]`, `note rm NAME` keep markdown notes for the folder you work in
 (`.nex/notes/`), which nex shows under your card in its Agents pane. Use them for plans,
 checklists (`- [ ] item`) and findings worth keeping; they record you as the author.
 NAME can be a path (`plans/alpha.md`); folders can share a bare name, and then `edit` and `rm` refuse it.
+To add to a note, use `note edit NAME --append -`. To change what it says, read it with `note show NAME`,
+which ends with the `--base VERSION` to pass, then `note edit NAME --base VERSION -` with the whole new text.
+If the note changed in between (the user may be typing in it), nothing is saved: read it again and redo your
+change on that. Without `--base` you could wipe out what the user just wrote. Never edit the `.md` file
+itself: nex highlights the lines you changed until the user has read them, and it can't tell an edit of the
+file from the user's own.
 
 ## Delegating
 1. Spawn with a self-contained task. The helper knows only what you write: the goal, the files, what "done" means, and what to put in its report.
@@ -192,6 +198,11 @@ mod tests {
         assert!(stub.len() < 400, "{} bytes", stub.len());
         assert!(stub.contains("NEX_AGENT_ID") && stub.contains("nex-host skill"));
         println!("MANUAL {} bytes, STUB {} bytes", MANUAL.len(), stub.len());
+    }
+
+    #[test]
+    fn the_manual_says_how_to_change_a_note() {
+        assert!(MANUAL.contains("note edit NAME --base VERSION -") && MANUAL.contains("Never edit the `.md` file"));
     }
 
     #[test]

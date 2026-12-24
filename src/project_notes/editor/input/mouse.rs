@@ -22,6 +22,8 @@ pub enum Drag {
     Finger,
     /// The finger's long press already took the word under it.
     Held,
+    /// It opened a link: the rest of the press does nothing.
+    Link,
 }
 
 /// A click on a fold arrow. Clicked again in the same place, it is the same arrow's, though a
@@ -54,6 +56,11 @@ struct Pointer {
     touching: bool,
 }
 
+/// Whether a finger is on the screen, or was in this frame: a quick tap can come and go in one.
+fn touched(i: &egui::InputState) -> bool {
+    i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. }))
+}
+
 impl Editor {
     /// The mouse (and finger) for this frame: a press places the caret (or catches a checkbox), moving
     /// with it down selects, a double-click selects a word, a click on a box ticks it. A
@@ -72,11 +79,27 @@ impl Editor {
         let ptr = self.pointer(ui, rect, resp, left);
         self.hover(ui, resp, ptr.hit);
         self.pressed = self.pressed.filter(|(_, edits)| *edits == self.edits);
+        let text = ptr.at.filter(|_| matches!(ptr.hit, Some(Hit::Text(_))));
+        if self.link_click(ui, resp, text, ptr.pressed && !ptr.touching) {
+            if !ptr.down {
+                self.drag = Drag::None;
+            }
+            return false;
+        }
+        if ptr.pressed && resp.hovered() {
+            self.link_press(ui, text.filter(|_| ptr.touching));
+        }
         self.press_or_drag(ui, rect, resp, ptr);
-        let on = self.pressed.map(|(h, _)| h);
-        self.click_text(resp, ptr.hit, on);
-        self.clicks(resp, ptr.hit, ptr.touching);
-        let changed = self.click_marks(rect, resp, ptr.screen, on);
+        if resp.clicked() {
+            self.clicked();
+        }
+        let mut changed = false;
+        if !self.link_tap(resp, ptr.screen) {
+            let on = self.pressed.map(|(h, _)| h);
+            self.click_text(resp, ptr.hit, on);
+            self.clicks(resp, ptr.hit, ptr.touching);
+            changed = self.click_marks(rect, resp, ptr.screen, on);
+        }
         self.claim_gesture(ui.ctx());
         if !ptr.down {
             self.lifted();
@@ -89,7 +112,7 @@ impl Editor {
     /// Read the pointer. Where the last click on a fold arrow was, it is still on that arrow.
     fn pointer(&mut self, ui: &Ui, rect: Rect, resp: &Response, left: f32) -> Pointer {
         let (pointer, pressed, down, shift, touching) = ui.input(|i| {
-            (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, i.any_touches())
+            (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, touched(i))
         });
         // A tap's release has no pointer left on some frames: the response kept where it was.
         let screen = resp.interact_pointer_pos().or(pointer);

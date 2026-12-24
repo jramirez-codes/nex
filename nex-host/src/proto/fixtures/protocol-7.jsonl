@@ -78,6 +78,8 @@
 {"ok":true,"folders":[{"dir":"/home/user/project","notes":[{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3}]},{"dir":"~/work/demo","error":"Permission denied (os error 13)"}]}
 # response note
 {"ok":true,"text":"# Plan\n","note":{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3}}
+# response note fresh
+{"ok":true,"text":"# Plan\n\n- [x] one\n","note":{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3,"fresh":[{"line":2,"hash":12931342697905848678,"id":1783012130078720000}]}}
 # response note changed
 {"ok":true,"text":"# Plan\n\n- [x] one\n","note":{"file":"plan.md","title":"Plan","started_by":{"kind":"you"},"started_at":4000,"edited_by":{"kind":"agent","name":"builder","cli":"claude"},"edited_at":5000,"checked":1,"boxes":3},"changed":true}
 # response no such note
@@ -86,5 +88,5 @@
 {"op":"note_delete","dir":"/home/user/project","file":"plan.md"}
 # request note delete identity
 {"op":"note_delete","dir":"/home/user/project","file":"plan.md","identity":{"started_at":1700000000000,"started_by":{"kind":"you"}}}
-# request note move
-{"op":"note_move","dir":"/home/user/project","file":"plan.md","folder":"plans/q1","identity":{"started_at":1700000000000,"started_by":{"kind":"you"}}}
+# request note seen
+{"op":"note_seen","dir":"/home/user/project","ids":[1783012130078720000]}

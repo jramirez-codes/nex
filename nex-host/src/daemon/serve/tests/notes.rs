@@ -196,3 +196,19 @@ fn a_note_made_without_a_title_keeps_its_text() {
     assert_eq!(made.text.as_deref(), Some(text));
     assert_eq!(answer(&state, read(&dir, &note.file)).text.as_deref(), Some(text));
 }
+
+#[test]
+fn an_agents_edit_is_fresh_until_seen() {
+    let state = state();
+    let folder = Scratch::new("fresh");
+    let dir = folder.dir();
+    assert!(answer(&state, make(&dir, Some("Plan"), "one\n")).ok);
+    let by = Author::Agent { name: "builder".into(), cli: None };
+    notes::save(&folder.0, "plan.md", "# Plan\n\none\ntwo\n", &by, nex_host::util::now_ms()).unwrap();
+
+    let lines = answer(&state, read(&dir, "plan.md")).note.unwrap().fresh;
+    assert_eq!(lines.iter().map(|l| (l.line, l.hash)).collect::<Vec<_>>(), [(3, notes::line_hash("two"))]);
+    let seen = answer(&state, Request::NoteSeen { dir: dir.clone(), ids: vec![lines[0].id] });
+    assert!(seen.ok, "{seen:?}");
+    assert!(answer(&state, read(&dir, "plan.md")).note.unwrap().fresh.is_empty());
+}

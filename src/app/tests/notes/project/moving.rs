@@ -200,12 +200,12 @@ fn a_failed_move_is_said_and_the_pane_saves_again() {
 
 #[test]
 fn a_hosts_note_is_moved_through_its_host_and_its_errors_are_said() {
-    let (log, answer) = fake_ssh("move");
+    let ssh = crate::project_notes::store::fake_ssh::FakeSsh::new("move", FAKE_SSH);
     let (mut h, _dir, _file, agents) = window();
     let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
     let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
-    std::fs::write(log.parent().unwrap().join("list"), listing("/home/user/project", vec![remote_note("plan.md")])).unwrap();
-    let reply = |r: &Response| std::fs::write(&answer, format!("{}\n", serde_json::to_string(r).unwrap())).unwrap();
+    std::fs::write(ssh.root.join("list"), listing("/home/user/project", vec![remote_note("plan.md")])).unwrap();
+    let reply = |r: &Response| std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(r).unwrap())).unwrap();
     let go = |h: &mut TestApp| {
         let identity = Identity::of(&remote_note("plan.md"));
         let request = crate::agents::Request::MoveNote { folder: folder.clone(), file: "plan.md".into(), title: "Plan".into(), identity };
@@ -217,7 +217,7 @@ fn a_hosts_note_is_moved_through_its_host_and_its_errors_are_said() {
     let moved = Note { file: "plans/plan.md".into(), ..remote_note("plan.md") };
     reply(&Response { ok: true, note: Some(moved), ..Response::default() });
     go(&mut h);
-    let sent = std::fs::read_to_string(&log).unwrap();
+    let sent = std::fs::read_to_string(&ssh.log).unwrap();
     assert!(sent.contains("note_move") && sent.contains("\"folder\":\"plans\""), "{sent}");
     assert!(h.app.chrome.toast.is_none(), "it worked: {}", toast(&h));
 

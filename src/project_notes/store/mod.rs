@@ -1,6 +1,6 @@
 //! Where a folder's notes are, and reading and writing them there: on this machine's disk
 //! (`nex_host::notes` itself), or on an ssh host, through that host's `nex-host` daemon
-//! (`proto::Request::NoteList`, `NoteRead`, `NoteMake`, `NoteSave`, over
+//! (`proto::Request::NoteList`, `NoteRead`, `NoteMake`, `NoteSave`, `NoteSeen`, over
 //! `remote::host::ask`). The library and the note pane go through here, never through
 //! `nex_host::notes` directly, so a remote agent's notes behave as a local one's. A
 //! `NoteMake` carries a client-chosen key ([`make_key`]), the same on every retry of one
@@ -58,13 +58,11 @@ pub fn list_on(host: &Host, dirs: &[PathBuf]) -> io::Result<Vec<(PathBuf, io::Re
     folders_of(dirs, response)
 }
 
-/// Note `file`'s text, and its metadata (`None` when it isn't listed).
+/// Note `file`'s text, and its metadata (`None` when it isn't listed), with the lines of that
+/// text an agent changed that you haven't read (`notes::read_with_note`).
 pub fn read(folder: &Folder, file: &str) -> io::Result<(String, Option<Note>)> {
     match &folder.place {
-        Place::Local => {
-            let text = notes::read(&folder.dir, file)?;
-            Ok((text, notes::find(&folder.dir, file)?))
-        }
+        Place::Local => notes::read_with_note(&folder.dir, file),
         Place::Host(host) => {
             let request = Request::NoteRead { dir: dir_text(folder), file: file.to_string() };
             let response = ask(host, request)?;
@@ -157,6 +155,18 @@ pub fn move_to(folder: &Folder, file: &str, identity: &Identity, to: &str) -> io
     }
 }
 
+/// You have read the lines `ids` (`FreshLine::id`) of notes in `folder`, which an agent changed:
+/// they are highlighted no more (`notes::seen`). A host whose nex-host is too old to know the request is `InvalidInput`.
+pub fn seen(folder: &Folder, ids: &[u64]) -> io::Result<()> {
+    match &folder.place {
+        Place::Local => notes::seen(&folder.dir, ids),
+        Place::Host(host) => {
+            ask(host, Request::NoteSeen { dir: dir_text(folder), ids: ids.to_vec() })?;
+            Ok(())
+        }
+    }
+}
+
 /// Where note `old` is now that its file is gone (`notes::find_moved`), with its text.
 pub fn find_moved(folder: &Folder, old: &Note) -> io::Result<Option<(Note, String)>> {
     let Some(note) = (match &folder.place {
@@ -174,5 +184,7 @@ fn dir_text(folder: &Folder) -> String {
     folder.dir.to_string_lossy().into_owned()
 }
 
+#[cfg(all(test, unix))]
+pub mod fake_ssh;
 #[cfg(test)]
 mod tests;

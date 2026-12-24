@@ -41,7 +41,17 @@ fn identity(started_at: u64, started_by: Option<Author>) -> Identity {
 }
 
 fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: usize, boxes: usize) -> Note {
-    Note { file: file.into(), title: title.into(), started_by: by.clone(), started_at: edited_at, edited_by: by, edited_at, checked, boxes }
+    Note {
+        file: file.into(),
+        title: title.into(),
+        started_by: by.clone(),
+        started_at: edited_at,
+        edited_by: by,
+        edited_at,
+        checked,
+        boxes,
+        fresh: Vec::new(),
+    }
 }
 
 /// A library with three notes in `/tmp/demo`: the latest edited first.

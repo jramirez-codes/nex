@@ -21,6 +21,7 @@
 //! saving.rs    saving a note's text, renaming its file with its title
 //! deleting.rs  which note is which, and removing one
 //! folders.rs   the folders notes are in, and moving a note into one
+//! fresh.rs     the lines agents changed that you haven't read
 //! tests/       the tests that need a notes folder
 //! ```
 //!
@@ -28,6 +29,7 @@
 
 mod deleting;
 mod folders;
+mod fresh;
 mod index;
 mod listing;
 mod making;
@@ -38,7 +40,8 @@ mod text;
 
 pub use deleting::{Identity, delete, delete_if, find_moved, moved_from};
 pub use folders::{MAX_DEPTH, clean_folder, join, move_if, split};
-pub use listing::{find, get, list, read};
+pub use fresh::{FreshLine, line_hash, seen, version};
+pub use listing::{find, list, read, read_with_note};
 pub use making::{create, create_keyed, remake, remake_keyed};
 pub use saving::{Saved, save, save_over};
 pub use text::{checkboxes, slug, title_of};
@@ -107,6 +110,10 @@ pub struct Note {
     pub checked: usize,
     #[serde(default)]
     pub boxes: usize,
+    /// The lines agents changed that you haven't read yet. Only [`read_with_note`]
+    /// fills it in: a listing and a save leave it empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fresh: Vec<FreshLine>,
 }
 
 /// The folder `dir`'s notes folder: `<dir>/.nex/notes`.

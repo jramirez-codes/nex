@@ -41,6 +41,10 @@ pub fn clean_folder(typed: &str) -> io::Result<String> {
         if part.starts_with('.') {
             return bad("A folder's name can't start with a dot");
         }
+        // Not listed, so a note moved there would be gone from nex.
+        if part.eq_ignore_ascii_case("node_modules") {
+            return bad("Notes in a folder called node_modules aren't shown");
+        }
         if part.contains("..") || part.contains('\\') || part.chars().any(char::is_control) {
             return bad("A folder's name can't contain \"..\", a backslash or a control character");
         }

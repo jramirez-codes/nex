@@ -4,6 +4,7 @@
 //! making.rs    making notes, keyed makes, the folder's ignore file
 //! saving.rs    saving and renaming
 //! deleting.rs  deleting, and following a renamed note
+//! fresh.rs     the lines agents changed that you haven't read
 //! listing.rs   listing, reading and finding
 //! folders.rs   notes in folders, and moving them
 //! guards.rs    what is and isn't read: names, links, the limit
@@ -14,6 +15,7 @@
 
 mod deleting;
 mod folders;
+mod fresh;
 mod guards;
 mod listing;
 mod making;

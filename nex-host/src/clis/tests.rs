@@ -179,6 +179,10 @@ impl AgentCli for Gemini {
     fn home_var(&self) -> &'static str {
         "NEX_TEST_GEMINI_HOME"
     }
+    fn command_var(&self) -> &'static str {
+        "GEMINI_CLI"
+    }
+
     fn home_folder(&self) -> &'static str {
         ".gemini"
     }
@@ -217,4 +221,14 @@ fn a_new_cli_needs_only_the_required_parts() {
     // Not registered: nothing else knows it.
     assert_eq!(by_kind("gemini"), None);
     assert_eq!(detect(&v(&["gemini"])), None);
+}
+
+#[test]
+fn a_command_knows_the_agent_that_runs_it() {
+    let running = |set: &'static str| running_us(|var| (var == set).then(|| "1".to_string()));
+    assert_eq!(running("CLAUDECODE"), Some(CLAUDE));
+    assert_eq!(running("CODEX_THREAD_ID"), Some(CODEX));
+    assert_eq!(running("PI_CODING_AGENT"), Some(PI));
+    assert_eq!(running("CLAUDE_CONFIG_DIR"), None, "a user's own setting");
+    assert_eq!(running_us(|_| Some(String::new())), None);
 }

@@ -73,6 +73,7 @@ impl NotePane {
                 put = put.or(self.read_again(found));
             }
         }
+        self.tell_seen(ctx);
         self.note_changes();
         if self.loaded
             && self.conflict.is_none()

@@ -8,10 +8,22 @@ use nex_host::proto::{NoteFolder, Response};
 
 use super::*;
 use crate::project_notes::store::ask::{STUCK, STUCK_FOR, checked, is_stuck, with_timeout};
+#[cfg(unix)]
+use crate::project_notes::store::fake_ssh::{FakeSsh, RECORD};
 use crate::remote::SshTarget;
 
 fn note(file: &str) -> Note {
-    Note { file: file.into(), title: file.into(), started_by: None, started_at: 1, edited_by: None, edited_at: 2, checked: 0, boxes: 0 }
+    Note {
+        file: file.into(),
+        title: file.into(),
+        started_by: None,
+        started_at: 1,
+        edited_by: None,
+        edited_at: 2,
+        checked: 0,
+        boxes: 0,
+        fresh: Vec::new(),
+    }
 }
 
 fn host(name: &str) -> Host {
@@ -99,69 +111,41 @@ fn a_local_delete_removes_the_file_and_a_missing_one_is_not_found() {
 }
 
 /// Two notes nothing recorded, with equal file times: a host's listing must not take one
-/// for the other renamed. Changes `PATH` (a process of its own under nextest).
+/// for the other renamed.
 #[test]
 #[cfg(target_os = "linux")]
 fn an_unrecorded_note_is_never_followed_on_a_host() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = std::env::temp_dir().join(format!("nex-store-moved-{}", std::process::id()));
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let answer = root.join("answer");
-    std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat > /dev/null\ncat \"$FAKE_ANSWER\"\n").unwrap();
-    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the process's own test, before any thread of it reads the environment.
-    unsafe {
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
-        std::env::set_var("FAKE_ANSWER", &answer);
-    }
+    let ssh = FakeSsh::new("moved", RECORD);
     let folders = vec![NoteFolder { dir: "/home/user/project".into(), notes: vec![note("b.md")], error: None }];
     let listing = Response { ok: true, folders: Some(folders), text: Some("# b\n".into()), ..Response::default() };
-    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&listing).unwrap())).unwrap();
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&listing).unwrap())).unwrap();
     let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
     assert!(find_moved(&folder, &note("a.md")).unwrap().is_none());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A delete over a stand-in `ssh` that records the request it is sent and answers with
 /// what the test says: a `note_delete` goes out, an ok answer is `Ok`, and the `bad request`
-/// an older nex-host answers is `InvalidInput`. Changes `PATH` (every test of nextest
-/// runs in a process of its own).
+/// an older nex-host answers is `InvalidInput`.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_delete_on_a_host_sends_note_delete_and_an_old_host_is_invalid_input() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-{}", std::process::id()));
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let (log, answer) = (root.join("log"), root.join("answer"));
-    std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
-    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the process's own test, before any thread of it reads the environment.
-    unsafe {
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
-        std::env::set_var("FAKE_LOG", &log);
-        std::env::set_var("FAKE_ANSWER", &answer);
-    }
+    let ssh = FakeSsh::new("delete", RECORD);
     let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
 
-    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
     let which = Identity { started_at: 5, started_by: Some(Author::You) };
     assert_eq!(delete(&folder, "plan.md", &which).unwrap(), "plan.md");
-    let sent = std::fs::read_to_string(&log).unwrap();
+    let sent = std::fs::read_to_string(&ssh.log).unwrap();
     assert!(
         sent.contains("note_delete") && sent.contains("plan.md") && sent.contains("/home/user/project") && sent.contains("started_at"),
         "sent: {sent}"
     );
 
-    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
     assert_eq!(delete(&folder, "plan.md", &which).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 
-    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("no such note: plan.md")).unwrap())).unwrap();
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&Response::error("no such note: plan.md")).unwrap())).unwrap();
     assert_eq!(delete(&folder, "plan.md", &which).unwrap_err().kind(), io::ErrorKind::NotFound);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -223,30 +207,39 @@ fn folders_on_the_same_host_are_equal_however_it_is_reached() {
     assert_ne!(a, Folder::local(dir));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_move_on_a_host_sends_note_move_and_answers_the_note() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-move-{}", std::process::id()));
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let (log, answer) = (root.join("log"), root.join("answer"));
-    std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
-    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the process's own test, before any thread of it reads the environment.
-    unsafe {
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
-        std::env::set_var("FAKE_LOG", &log);
-        std::env::set_var("FAKE_ANSWER", &answer);
-    }
+    let ssh = FakeSsh::new("move", RECORD);
     let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
-
     let moved = note("plans/plan.md");
     let reply = Response { ok: true, note: Some(moved.clone()), ..Response::default() };
-    std::fs::write(&answer, format!("{}\n", serde_json::to_string(&reply).unwrap())).unwrap();
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&reply).unwrap())).unwrap();
     let which = Identity { started_at: 5, started_by: Some(Author::You) };
     assert_eq!(move_to(&folder, "plan.md", &which, "plans").unwrap(), moved);
-    let sent = std::fs::read_to_string(&log).unwrap();
+    let sent = std::fs::read_to_string(&ssh.log).unwrap();
     assert!(sent.contains("note_move") && sent.contains("\"folder\":\"plans\""), "sent: {sent}");
-    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A host's note comes with the lines an agent changed, and what was read goes to the host as
+/// `note_seen`; an older nex-host's `bad request` is `InvalidInput`.
+#[cfg(unix)]
+#[test]
+fn a_hosts_note_brings_its_fresh_lines_and_what_was_read_goes_back() {
+    let ssh = FakeSsh::new("seen", RECORD);
+    let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
+    let line = notes::FreshLine { line: 1, hash: notes::line_hash("theirs"), id: 77_001 };
+    let mut fresh = note("plan.md");
+    fresh.fresh = vec![line];
+    let read_answer = Response { ok: true, text: Some("# Plan\ntheirs\n".into()), note: Some(fresh), ..Response::default() };
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&read_answer).unwrap())).unwrap();
+    assert_eq!(read(&folder, "plan.md").unwrap().1.expect("the note").fresh, [line]);
+
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
+    seen(&folder, &[line.id]).unwrap();
+    let sent = std::fs::read_to_string(&ssh.log).unwrap();
+    assert!(sent.contains("note_seen") && sent.contains("77001"), "sent: {sent}");
+
+    std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
+    assert_eq!(seen(&folder, &[line.id]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }

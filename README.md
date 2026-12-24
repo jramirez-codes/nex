@@ -287,8 +287,9 @@ ssh-mic = off        # no mic button in ssh panes
   `Ctrl+G` again closes it.
 - **Glass over your wallpaper.** On desktops and Android the window is see-through: your
   wallpaper shows behind it (blurred by the OS where it can), panes are frosted glass, and
-  the tab pill, toasts, sidebar pill, keyboard button and dialogs are Liquid Glass that bends
-  and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
+  the tab pill, toasts, sidebar pill, keyboard button, dialogs, what's selected in the
+  Agents, Files and Changes panes, and the bars floating over Files and Changes are Liquid
+  Glass that bends and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
   opaque window, and `glass = false` draws everything flat.
 - **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
   Agents pane: pipelines first, then the agents that need you, are working, are done or idle, each
@@ -301,9 +302,10 @@ ssh-mic = off        # no mic button in ssh panes
   a foldable Notes group in the agent's card, in folders if you like (**Move to folder…** in a
   note's ⋮ menu). A note opens in a tab of its own, as a pane
   that moves, splits and zooms like any other, with a live-preview editor (markdown renders as
-  you type; the line you're on shows its syntax). **Read** in the menu over selected text is a
+  you type; the line you're on shows its syntax). Ctrl+click (Cmd+click on macOS, a tap on a phone) opens a link. **Read** in the menu over selected text is a
   Reading aid: it lights up the words that matter one after another, at the speed you set. Agents
-  keep their own notes with `nex-host note`. Agents on an ssh host get their notes too, read and
+  keep their own notes with `nex-host note`, and the lines one adds or changes that way are
+  highlighted until you've read them. Agents on an ssh host get their notes too, read and
   saved through that host's nex-host. Every `.md` under `.nex/notes/` is a note, 8 folders deep
   and up to 1000 in folders; hidden, linked and `node_modules` folders aren't read.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
@@ -352,7 +354,7 @@ ssh-mic = off        # no mic button in ssh panes
 - **Scrollback search.** `Ctrl+Shift+F` opens a floating search field that highlights every
   match and steps through them.
 - **Clickable links.** Ctrl+hover underlines URLs and OSC 8 hyperlinks, and Ctrl+click opens
-  them.
+  them. Links in project notes open the same way, or with a tap on a phone.
 - **Mouse everywhere.** Selection (word, line and block), SGR mouse reporting for TUIs,
   alternate-scroll for `less` and `man`, and bracketed paste.
 - **Simple config.** Ghostty-style `key = value` file that applies as soon as you save it.
@@ -386,7 +388,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 | `nex-host read WHO [--lines N]`                 | An agent's screen as text                                       |
 | `nex-host ls`                                   | What's running                                                  |
 | `nex-host pipe NAME "TASK" [--bg]`, `pipe ls`   | Run a pipeline, or list the ones there are                      |
-| `nex-host note ls`, `note new TITLE`, `note show NAME`, `note edit NAME [-]`, `note rm NAME` | The folder's project notes, shown in the Agents pane |
+| `nex-host note ls`, `note new TITLE`, `note show NAME`, `note edit NAME [--append \| --base VERSION] [-]`, `note rm NAME` | The folder's project notes, shown in the Agents pane |
 | `nex-host worktree ls`, `worktree prune [--all] [--dry-run]` | The worktrees agents made; prune removes the unused, clean ones whose branch is merged |
 | `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code, Codex and Pi |
 | `nex-host savings [--json]`                     | symdex's token-savings dashboard (when symdex is installed, agents get it as an MCP server) |
@@ -647,7 +649,7 @@ window-controls = false                      # hide the close / minimize / maxim
 copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
 selection-menu = false                       # no edit menu over a terminal selection
-accent = #6ca8ff                             # the highlight: Agents pane glass, explorer selection, buttons
+accent = #6ca8ff                             # the highlight: what's selected in Agents, Files and Changes, buttons
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell
 animations = false                           # turn off pane and tab animations
@@ -700,7 +702,7 @@ new windows never restore, nor does a second `nex` while one is already running.
 
 ## Keybindings
 
-nex follows Ghostty's defaults on each OS. Both tables live in
+nex follows Ghostty's defaults on each OS. This table's keys live in
 [`src/app/input/keymap.rs`](src/app/input/keymap.rs).
 
 | Action                 | Linux                                                 | macOS                                           |
@@ -728,6 +730,19 @@ nex follows Ghostty's defaults on each OS. Both tables live in
 | Reload config          | `Ctrl+Shift+,`                                        | `Cmd+Shift+,`                                   |
 | Quit                   | `Ctrl+Shift+Q`                                        | `Cmd+Q`                                         |
 
+In a project note these keys are the note's (`Editor::wants` in
+[`src/project_notes/editor/input/keyboard.rs`](src/project_notes/editor/input/keyboard.rs)), also
+where the table above gives them another use: on macOS, `Cmd+F` and `Cmd+K` search the scrollback
+and clear the screen only outside a note.
+
+| Action                       | Linux                                          | macOS                                         |
+| ---------------------------- | ---------------------------------------------- | --------------------------------------------- |
+| Find in the note             | `Ctrl+F`, then `Enter` / `Shift+Enter`, `Esc`  | `Cmd+F`, then `Enter` / `Shift+Enter`, `Esc`  |
+| Bold / italic (again: off)   | `Ctrl+B` / `Ctrl+I`                            | `Cmd+B` / `Cmd+I`                             |
+| Link                         | `Ctrl+K`, or paste a URL over selected text    | `Cmd+K`, or paste a URL over selected text    |
+| Tick or untick a checkbox    | `Ctrl+Enter`                                   | `Cmd+Enter`                                   |
+| Move the line or selection   | `Alt+Up` / `Alt+Down`                          | `Option+Up` / `Option+Down`                   |
+
 On macOS, `Ctrl+C` and other Ctrl keys always go to the shell, and Option types accented
 characters as usual (it isn't sent as Alt/Meta).
 
@@ -736,7 +751,7 @@ Mouse actions (use Cmd instead of Ctrl on macOS):
 - Double-click selects a word, triple-click a line, and Alt+drag a block.
 - Hold Shift to select text inside apps that capture the mouse. Panes showing an agent need no
   Shift: a drag or a double or triple click selects, and a plain click still reaches the agent.
-- Ctrl+click opens a link.
+- Ctrl+click opens a link, in a terminal or a note.
 - Middle-click closes a tab, and dragging a tab reorders it.
 - Drag the gap between two panes to resize them.
 - Drag a pane by its header onto another pane to swap the two (`Esc` cancels). With

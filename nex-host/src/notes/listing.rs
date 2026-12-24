@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use super::folders::{MAX_DEPTH, join, split};
+use super::fresh::settled;
 use super::index::{Entry, load_index};
 use super::text::{checkboxes, title_of};
 use super::{Note, check_path, notes_dir};
@@ -30,7 +31,7 @@ pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Opti
         Some(e) => (e.started_by.clone(), e.started_at, None, fallback),
         None => (None, fallback, None, fallback),
     };
-    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes }
+    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes, fresh: Vec::new() }
 }
 
 /// The most notes read from folders; the ones at the top are all read.
@@ -102,18 +103,6 @@ pub fn read(dir: &Path, file: &str) -> io::Result<String> {
     std::fs::read_to_string(notes_dir(dir).join(file))
 }
 
-/// The note whose file is exactly `file`, never one of the same name in another folder: for a
-/// caller that has the file ([`find`] is for a name someone typed). `None` when it isn't there.
-pub fn get(dir: &Path, file: &str) -> io::Result<Option<Note>> {
-    let text = match read(dir, file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mtime = std::fs::metadata(notes_dir(dir).join(file)).ok().map(|m| mtime_ms(&m));
-    Ok(Some(note_of(file, &text, load_index(dir).notes.get(file), mtime)))
-}
-
 /// The note `name` names. A name ending in `.md` is its file (`plans/alpha.md`) and nothing
 /// else. Any other is that without `.md`, its file's name without its folder (`alpha`), or
 /// its title (case ignored), in that order.
@@ -129,4 +118,19 @@ pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
             .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)))
     };
     Ok(at.map(|i| notes.swap_remove(i)))
+}
+
+/// Note `file`'s text, and its metadata with the lines of that text you haven't read
+/// ([`Note::fresh`]): exactly that file's, never one of the same name in another folder
+/// ([`find`] is for a name someone typed).
+pub fn read_with_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note>)> {
+    let text = read(dir, file)?;
+    let mtime = std::fs::metadata(notes_dir(dir).join(file)).ok().map(|m| mtime_ms(&m));
+    let index = load_index(dir);
+    let entry = index.notes.get(file);
+    let mut note = note_of(file, &text, entry, mtime);
+    if let Some(entry) = entry {
+        note.fresh = settled(&text, &entry.unread.marks);
+    }
+    Ok((text, Some(note)))
 }

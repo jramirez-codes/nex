@@ -19,6 +19,21 @@ fn a_clash_keeps_the_whole_of_a_name_nex_didnt_number() {
 }
 
 #[test]
+fn a_moved_note_keeps_the_lines_you_havent_read() {
+    let dir = tmp("notes-move-fresh");
+    let made = create(&dir, "Plan", "mine\n", &Author::You, 1).unwrap();
+    save(&dir, &made.file, "# Plan\n\nmine\ntheirs\n", &agent(), 2).unwrap();
+    let before = read_with_note(&dir, "plan.md").unwrap().1.unwrap().fresh;
+    assert_eq!(before.iter().map(|f| f.line).collect::<Vec<_>>(), [3]);
+    let moved = move_note(&dir, &made, "plans").unwrap();
+    assert_eq!(read_with_note(&dir, &moved.file).unwrap().1.unwrap().fresh, before);
+    // Read before the move, told of after it.
+    seen(&dir, &[before[0].id]).unwrap();
+    assert!(read_with_note(&dir, &moved.file).unwrap().1.unwrap().fresh.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_folder_name_too_long_leaves_nothing_behind() {
     let dir = tmp("notes-move-long");
     let made = create(&dir, "Plan", "", &agent(), 1).unwrap();
