@@ -28,7 +28,7 @@ pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Opti
         Some(e) => (e.started_by.clone(), e.started_at, None, fallback),
         None => (None, fallback, None, fallback),
     };
-    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes }
+    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes, fresh: Vec::new() }
 }
 
 /// Every note in `dir`, the latest edited first. A folder with no notes folder has none.

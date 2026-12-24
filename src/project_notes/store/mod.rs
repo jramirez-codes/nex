@@ -1,6 +1,6 @@
 //! Where a folder's notes are, and reading and writing them there: on this machine's disk
 //! (`nex_host::notes` itself), or on an ssh host, through that host's `nex-host` daemon
-//! (`proto::Request::NoteList`, `NoteRead`, `NoteMake`, `NoteSave`, over
+//! (`proto::Request::NoteList`, `NoteRead`, `NoteMake`, `NoteSave`, `NoteSeen`, over
 //! `remote::host::ask`). The library and the note pane go through here, never through
 //! `nex_host::notes` directly, so a remote agent's notes behave as a local one's. A
 //! `NoteMake` carries a client-chosen key ([`make_key`]), the same on every retry of one
@@ -26,7 +26,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nex_host::notes::{self, Saved};
+use nex_host::notes::{self, FreshLine, Saved};
 use nex_host::proto::Request;
 use nex_host::util::now_ms;
 
@@ -140,6 +140,18 @@ pub fn delete(folder: &Folder, file: &str, identity: &Identity) -> io::Result<St
         Place::Host(host) => {
             let request = Request::NoteDelete { dir: dir_text(folder), file: file.to_string(), identity: Some(identity.clone()) };
             Ok(ask(host, request)?.text.unwrap_or_else(|| file.to_string()))
+        }
+    }
+}
+
+/// You have read `lines` of note `file`, which an agent changed: they are highlighted no more
+/// (`notes::seen`). A host whose nex-host is too old to know the request is `InvalidInput`.
+pub fn seen(folder: &Folder, file: &str, lines: &[FreshLine]) -> io::Result<()> {
+    match &folder.place {
+        Place::Local => notes::seen(&folder.dir, file, lines),
+        Place::Host(host) => {
+            ask(host, Request::NoteSeen { dir: dir_text(folder), file: file.to_string(), lines: lines.to_vec() })?;
+            Ok(())
         }
     }
 }

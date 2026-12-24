@@ -224,6 +224,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity: Option<crate::notes::Identity>,
     },
+    /// `notes::seen(dir, file, lines)`: you have read these lines an agent changed (a note's
+    /// `fresh`, which `note_read` answers with). Answered `ok`, also when the note is gone. A
+    /// daemon from before protocol 7 answers `bad request`, and sends no `fresh` either.
+    NoteSeen {
+        dir: String,
+        file: String,
+        lines: Vec<crate::notes::FreshLine>,
+    },
 }
 
 /// How the daemon's answer to a note request about a file that isn't there starts: the

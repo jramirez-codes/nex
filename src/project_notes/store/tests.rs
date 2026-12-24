@@ -11,7 +11,17 @@ use crate::project_notes::store::ask::{STUCK, STUCK_FOR, checked, is_stuck, with
 use crate::remote::SshTarget;
 
 fn note(file: &str) -> Note {
-    Note { file: file.into(), title: file.into(), started_by: None, started_at: 1, edited_by: None, edited_at: 2, checked: 0, boxes: 0 }
+    Note {
+        file: file.into(),
+        title: file.into(),
+        started_by: None,
+        started_at: 1,
+        edited_by: None,
+        edited_at: 2,
+        checked: 0,
+        boxes: 0,
+        fresh: Vec::new(),
+    }
 }
 
 fn host(name: &str) -> Host {

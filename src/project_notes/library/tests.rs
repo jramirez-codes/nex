@@ -7,7 +7,17 @@ use std::time::Duration;
 use super::*;
 
 fn note(file: &str, edited_at: u64) -> Note {
-    Note { file: file.into(), title: file.into(), started_by: None, started_at: 0, edited_by: None, edited_at, checked: 0, boxes: 0 }
+    Note {
+        file: file.into(),
+        title: file.into(),
+        started_by: None,
+        started_at: 0,
+        edited_by: None,
+        edited_at,
+        checked: 0,
+        boxes: 0,
+        fresh: Vec::new(),
+    }
 }
 
 #[test]

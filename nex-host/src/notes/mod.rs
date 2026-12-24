@@ -19,12 +19,14 @@
 //! making.rs    making a note, at most once for a key
 //! saving.rs    saving a note's text, renaming its file with its title
 //! deleting.rs  which note is which, and removing one
+//! fresh.rs     the lines agents changed that you haven't read
 //! tests/       the tests that need a notes folder
 //! ```
 //!
 //! Start here with [`Note`], then `listing.rs`.
 
 mod deleting;
+mod fresh;
 mod index;
 mod listing;
 mod making;
@@ -34,6 +36,7 @@ mod tests;
 mod text;
 
 pub use deleting::{Identity, delete, delete_if, find_moved, moved_from};
+pub use fresh::{FreshLine, line_hash, seen};
 pub use listing::{find, list, read};
 pub use making::{create, create_keyed, remake, remake_keyed};
 pub use saving::{Saved, save, save_over};
@@ -102,6 +105,10 @@ pub struct Note {
     pub checked: usize,
     #[serde(default)]
     pub boxes: usize,
+    /// The lines agents changed that you haven't read yet. Only [`find`] (so a read of the
+    /// note) fills it in: a listing and a save leave it empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fresh: Vec<FreshLine>,
 }
 
 /// The folder `dir`'s notes folder: `<dir>/.nex/notes`.

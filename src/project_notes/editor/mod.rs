@@ -16,6 +16,7 @@
 //!   Nothing there draws;
 //! - `view/`: laying lines out as galleys, painting them, and where a char is;
 //! - `reading/`: the Reading aid;
+//! - `fresh`: the lines an agent changed, highlighted until they're read;
 //! - `tests/`: the whole editor, through a real egui context.
 //!
 //! The pane around it (saving, which keys reach it) is `project_notes::pane`.
@@ -28,6 +29,7 @@
 mod editing;
 mod folding;
 mod frame;
+mod fresh;
 mod input;
 mod model;
 pub mod reading;
@@ -40,6 +42,7 @@ pub use input::touch::take_gesture_claim;
 
 use egui::Id;
 
+use crate::project_notes::editor::fresh::Fresh;
 use crate::project_notes::editor::input::mouse::{Drag, FoldClick};
 use crate::project_notes::editor::input::touch::Touch;
 use crate::project_notes::editor::model::Pos;
@@ -123,6 +126,8 @@ pub struct Editor {
     fold_click: Option<FoldClick>,
     /// The Reading aid, while it runs (see `reading`).
     reading: Option<Reading>,
+    /// The lines an agent changed that haven't been read yet (see `fresh`).
+    fresh: Fresh,
 }
 
 impl Editor {
@@ -154,6 +159,7 @@ impl Editor {
             pressed: None,
             fold_click: None,
             reading: None,
+            fresh: Fresh::default(),
         }
     }
 

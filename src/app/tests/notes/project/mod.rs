@@ -77,6 +77,7 @@ pub(super) fn remote_note(file: &str) -> notes::Note {
         edited_at: 6,
         checked: 0,
         boxes: 0,
+        fresh: Vec::new(),
     }
 }
 
