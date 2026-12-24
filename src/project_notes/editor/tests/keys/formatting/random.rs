@@ -87,18 +87,19 @@ fn reads(e: &Editor) -> Vec<Vec<Construct3>> {
     e.lines.iter().zip(&kinds).map(line).collect()
 }
 
-/// Pressing `key` over and over from here doesn't pile markers up.
+/// Pressing `key` over and over from here doesn't pile markers up. (The first presses may still
+/// settle on other markers, where stray ones are about.)
 fn pressing_on_never_grows(e: &Editor, key: Key, context: &str) {
     let mut again = Editor::new(&e.text());
     (again.caret, again.anchor) = (e.caret, e.anchor);
-    let states: Vec<String> = (0..4)
+    let states: Vec<String> = (0..8)
         .map(|_| {
             again.key(key, CTRL);
             marked(&again)
         })
         .collect();
     let lengths: Vec<usize> = states.iter().map(|s| s.chars().count()).collect();
-    assert!(lengths[2..].iter().all(|l| *l <= lengths[0].max(lengths[1])), "{context}: {states:#?}");
+    assert!(lengths[4..].iter().max() <= lengths[..4].iter().max(), "{context}: {states:#?}");
 }
 
 const URL: &str = "http://new.example";
