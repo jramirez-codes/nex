@@ -462,6 +462,8 @@ fn a_finished_run_says_how_it_ended_in_words() {
             "Finished \u{00b7} build (PR 7), build-2 (PR 8) merged \u{00b7} build-3 not approved",
             Badge::Failed,
         ),
+        // Stopped part way: failed too, in its own words.
+        ("stage 2 of 3: build \u{2014} \u{2717} stopped: build failed", "\u{2717} stopped: build failed", Badge::Failed),
     ] {
         let r = rows(vec![Agent { status: Status::Idle, ..run(title) }]);
         assert_eq!(row(&r, 1).task.as_deref(), Some(words), "{title}");

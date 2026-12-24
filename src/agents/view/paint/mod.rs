@@ -3,7 +3,7 @@
 //!
 //! These paint, each one thing where `layout` put it:
 //!
-//! - `badge`: a row's avatar and status badge.
+//! - `badge`: a row's avatar and status badge, a running pipeline's a liquid blob.
 //! - `card`: a team's glass card, the glass on what's highlighted, a member's highlight.
 //! - `colors`: the status colors, and the section headers.
 //! - `lines`: a row's lines of text.
@@ -30,7 +30,7 @@ pub(in crate::agents::view) mod text;
 pub(in crate::agents::view) mod titles;
 
 #[cfg(test)]
-pub(in crate::agents::view) use badge::{BADGE_INK, BADGE_RING, badge_at, run_phase};
+pub(in crate::agents::view) use badge::{BADGE_INK, BADGE_RING, POINTS, badge_at, outline, run_phase};
 #[cfg(test)]
 pub(in crate::agents::view) use card::{CARD_RADIUS, card_border, glass_fill, member_rect};
 pub(in crate::agents::view) use card::{CardLook, GLASS_FAINT, GLASS_FULL, GLASS_PRESSED, card, glass, row_glass};

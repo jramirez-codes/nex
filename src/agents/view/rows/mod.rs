@@ -12,11 +12,9 @@
 //!
 //! - `build`: the rows from the list of agents and the notes.
 //! - `describe`: what a row says: names, badges, steps, meta, the header's counts.
-//! - `run_ring`: how the runs an agent started stand, as its badge shows them.
 
 mod build;
 mod describe;
-mod run_ring;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -165,9 +163,6 @@ pub(super) struct Row {
     /// Its connector ends here (`└`) ([`Branch::last`](crate::agents::group::Branch::last)).
     pub(super) last: bool,
     pub(super) badge: Badge,
-    /// The ring round the badge: how the runs this agent started stand, for an agent's row
-    /// outside any pipeline. `None`: the plain ring in the card's color.
-    pub(super) run_ring: Option<Badge>,
     /// Line 1, bold: an agent's name, a stage's or helper's session name, a sub-agent's type.
     pub(super) name: String,
     /// Line 2 (a desktop sub row's: after its name on line 1): what it's on; a pipeline's,

@@ -20,7 +20,6 @@ pub(super) fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
         linked: false,
         last: false,
         badge,
-        run_ring: None,
         name: "Nova".into(),
         task: None,
         meta: Vec::new(),
@@ -55,14 +54,7 @@ fn paint_row_shapes(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewi
 }
 
 /// [`paint_row_shapes`], its frames `at` seconds on.
-pub(super) fn paint_row_at(
-    r: &Row,
-    placed: &Placed,
-    m: &Metrics,
-    look: &RowLook,
-    viewing: &Viewing,
-    at: f64,
-) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
+fn paint_row_at(r: &Row, placed: &Placed, m: &Metrics, look: &RowLook, viewing: &Viewing, at: f64) -> (RowHits, Vec<(String, Color32)>, Vec<Shape>) {
     let ctx = reveal_ctx();
     let theme = Theme::from_config(&crate::config::Config::default());
     let mut result = None;
@@ -258,7 +250,10 @@ fn every_badge_kind_draws_the_ring() {
                     "{row_kind:?} {kind:?}: no ring {size} across at {spot:?}: {here:?}"
                 );
                 let inner = here.iter().any(|c| c.1 < size / 2.0 - 1.0 && (c.2 != Color32::TRANSPARENT || c.3 != Color32::TRANSPARENT));
-                assert!(inner, "{row_kind:?} {kind:?}: nothing inside the ring: {here:?}");
+                // A working pipeline has no inner circle: its blob is tested in `blob`.
+                if !(row_kind == RowKind::Pipeline && kind == Badge::Working) {
+                    assert!(inner, "{row_kind:?} {kind:?}: nothing inside the ring: {here:?}");
+                }
             }
         }
     }
