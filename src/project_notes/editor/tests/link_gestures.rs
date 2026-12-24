@@ -1,6 +1,6 @@
 //! Links by what a real finger sends, and in a table that shows its source.
 
-use egui::{Event, PointerButton, Pos2, TouchPhase, Vec2};
+use egui::{CursorIcon, Event, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::tests::rules::random::Rng;
@@ -221,4 +221,77 @@ fn random_tables_have_the_same_links_open_and_closed() {
         }
     }
     assert!(linked > 1000, "{linked}");
+}
+
+/// In a slow frame, one finger's lift and the next one's press come together: the lift is no tap of
+/// the finger that just landed.
+#[test]
+fn a_finger_that_lands_as_another_lifts_opens_nothing_until_it_taps() {
+    for first in [Vec2::new(40.0, 0.0), Vec2::new(0.0, 9.0), Vec2::ZERO] {
+        for scrolls in [true, false] {
+            let mut rig = Rig::new();
+            rig.touch = true;
+            let (mut e, _) = laid_out(&mut rig, NOTE, FAR);
+            let (plain, link) = (spot(&e, 0, 1), spot(&e, 0, 6));
+            touch(&mut rig, &mut e, TouchPhase::Start, plain, 0.016);
+            for d in roll(first, 4) {
+                touch(&mut rig, &mut e, TouchPhase::Move, plain + d, 0.016);
+            }
+            let finger = |id, phase, pos| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(id), phase, pos, force: None };
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+            let up = plain + first;
+            let both = [
+                finger(0, TouchPhase::End, up),
+                button(up, false),
+                Event::PointerGone,
+                finger(0, TouchPhase::Start, link),
+                Event::PointerMoved(link),
+                button(link, true),
+            ];
+            rig.frame(&mut e, both.to_vec());
+            assert!(rig.opened.is_empty(), "after {first:?}, on landing: {:?}", rig.opened);
+            let to = Vec2::new(0.0, if scrolls { 40.0 } else { 8.0 });
+            for d in roll(to, 4) {
+                touch(&mut rig, &mut e, TouchPhase::Move, link + d, 0.016);
+            }
+            touch(&mut rig, &mut e, TouchPhase::End, link + to, 0.016);
+            rig.frame(&mut e, vec![]);
+            assert_eq!(rig.opened.len(), usize::from(!scrolls), "after {first:?}, scrolls {scrolls}");
+        }
+    }
+}
+
+#[test]
+fn a_tap_right_after_a_rolled_one_that_only_stopped_a_fling_opens_a_link() {
+    let note: Vec<String> = (0..200).map(|i| format!("https://a.example/{i}")).collect();
+    let mut rig = Rig::new();
+    rig.touch = true;
+    let (mut e, _) = laid_out(&mut rig, &note.join("\n"), 0);
+    let from = Pos2::new(300.0, 500.0);
+    finger(&mut rig, &mut e, from, &roll(Vec2::new(0.0, -300.0), 4));
+    let line = layout_of(&e).lines.iter().position(|v| v.top - e.scroll.pos > 250.0).expect("a line in view");
+    let at = spot(&e, line, 3);
+    assert!(e.scroll.pan.flinging(&rig.ctx), "no fling");
+    touch(&mut rig, &mut e, TouchPhase::Start, at, 0.016);
+    touch(&mut rig, &mut e, TouchPhase::Move, at + Vec2::new(8.0, 0.0), 0.016);
+    touch(&mut rig, &mut e, TouchPhase::End, at + Vec2::new(8.0, 0.0), 0.016);
+    assert!(rig.opened.is_empty(), "{:?}", rig.opened);
+    let at = spot(&e, line, 3);
+    touch(&mut rig, &mut e, TouchPhase::Start, at, 0.05);
+    touch(&mut rig, &mut e, TouchPhase::End, at, 0.05);
+    assert_eq!(rig.opened, [format!("https://a.example/{line}")]);
+}
+
+#[test]
+fn the_hand_shows_over_a_cells_link_in_a_table_that_shows_its_source() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, NOTE, 3);
+    assert!(layout_of(&e).lines[4].raw);
+    let (link, plain) = (spot(&e, 4, 16), spot(&e, 4, 2));
+    for (at, modifiers, icon) in [(link, CTRL, CursorIcon::PointingHand), (plain, CTRL, CursorIcon::Text), (link, NONE, CursorIcon::Text)] {
+        rig.modifiers = modifiers;
+        rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+        rig.frame(&mut e, vec![]);
+        assert_eq!(rig.cursor, icon, "{at:?} {modifiers:?}");
+    }
 }

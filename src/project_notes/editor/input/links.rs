@@ -74,20 +74,30 @@ impl Editor {
     pub(super) fn link_tap(&mut self, ui: &Ui, resp: &Response, screen: Option<Pos2>) -> bool {
         // (Every frame, to know of a finger that left and came back.)
         let still = self.drag == Drag::Finger && !self.moved_past(screen, SLOP);
-        let (now, released) = ui.input(|i| (i.time, i.pointer.primary_released()));
+        let (now, landed, released, down) =
+            ui.input(|i| (i.time, i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down()));
+        // A slow frame can hold one finger's lift and the next one's press: that lift is no tap of the
+        // finger that is down now.
+        if landed && down {
+            return false;
+        }
         let quick = ui.ctx().options(|o| o.input_options.max_double_click_delay);
         // egui takes a finger that rolls a few points for a drag. To the rest of the app it is a tap
         // until it has moved far enough to scroll, or been down long enough to select.
-        let rolled = still && released && now - self.links.pressed_at < HOLD;
+        let rolled = still && released && !landed && now - self.links.pressed_at < HOLD;
         if !resp.clicked() && !rolled {
             return false;
         }
-        let before = std::mem::replace(&mut self.links.clicked, screen.map(|p| (p, now)));
+        let before = self.links.clicked;
         let again = before.zip(screen).is_some_and(|((p, at), to)| p.distance(to) <= SLOP && now - at < quick);
-        if again || self.drag != Drag::Finger || self.pressed.is_none() {
-            return false;
+        if !again && self.drag == Drag::Finger && self.pressed.is_some() {
+            self.links.open = self.links.pressed.take();
         }
-        self.links.open = self.links.pressed.take();
-        self.links.open.is_some()
+        let opened = self.links.open.is_some();
+        // A rolled tap that did nothing (it stopped a fling, say) is not the first of two.
+        if resp.clicked() || opened || again {
+            self.links.clicked = screen.map(|p| (p, now));
+        }
+        opened
     }
 }
