@@ -822,7 +822,8 @@ from the files it keeps beside each conversation
 
 On an open card, each message between an agent and one it started runs along the connector joining
 them as a small glowing ball: down when the parent writes to the child, up when the child writes
-back. Its color says what it is: the accent for a task or a note, orange for a question, green for
+back. Between two agents under the same parent it goes back along the sender's arm, then up or down
+their shared line and out to the receiver. Its color says what it is: the accent for a task or a note, orange for a question, green for
 an answer or a finished task, purple for a report that asks for changes, red for one that failed. A
 sub-agent gets one down as it starts and one up as it finishes. Closed cards show none, and
 `animations = false` turns them off. Agents on an ssh host need a nex-host there that reports its
