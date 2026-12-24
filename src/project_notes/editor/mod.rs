@@ -9,8 +9,10 @@
 //! the selection. Start here, then `frame` ([`Editor::show`], what happens each frame: laying out,
 //! the pointer, scrolling, painting, and holding a char in place when the zoom changes). The rest:
 //!
-//! - `editing` (changing the text at the caret), `undo` (its steps) and `folding` (folds and the
-//!   caret);
+//! - `editing` (changing the text at the caret), `formatting` (bold, italic, links and ticking
+//!   from the keyboard), `moving` (lines moved up and down), `undo` (its steps) and `folding`
+//!   (folds and the caret);
+//! - `find`: searching the note;
 //! - `input/`: the keys, the mouse and the finger;
 //! - `model/`: the document as lines, what kind each is, what folds and what raw syntax shows.
 //!   Nothing there draws;
@@ -26,10 +28,13 @@
 //! the finger scroll do nothing.
 
 mod editing;
+mod find;
 mod folding;
+mod formatting;
 mod frame;
 mod input;
 mod model;
+mod moving;
 pub mod reading;
 #[cfg(test)]
 mod tests;
@@ -40,6 +45,7 @@ pub use input::touch::take_gesture_claim;
 
 use egui::Id;
 
+use crate::project_notes::editor::find::Find;
 use crate::project_notes::editor::input::mouse::{Drag, FoldClick};
 use crate::project_notes::editor::input::touch::Touch;
 use crate::project_notes::editor::model::Pos;
@@ -123,6 +129,8 @@ pub struct Editor {
     fold_click: Option<FoldClick>,
     /// The Reading aid, while it runs (see `reading`).
     reading: Option<Reading>,
+    /// The search of the note, while its field is open (see `find`).
+    find: Option<Find>,
 }
 
 impl Editor {
@@ -154,6 +162,7 @@ impl Editor {
             pressed: None,
             fold_click: None,
             reading: None,
+            find: None,
         }
     }
 

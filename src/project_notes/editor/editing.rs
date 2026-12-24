@@ -1,6 +1,8 @@
 //! Changing the text at the caret: typing, pasting and cutting, Backspace and Delete, Enter and Tab.
 //! Each records its undo step first (see `undo`) and keeps the lines' ids in step with the lines.
 
+use std::ops::Range;
+
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 
@@ -24,6 +26,16 @@ impl Editor {
         self.typing = false;
         self.edited();
         true
+    }
+
+    /// The lines the caret or the selection is on. One the selection only reaches the start of
+    /// isn't among them.
+    pub(super) fn selected_lines(&self) -> Range<usize> {
+        match self.selection() {
+            Some((a, b)) if b.col == 0 && b.line > a.line => a.line..b.line,
+            Some((a, b)) => a.line..b.line + 1,
+            None => self.caret.line..self.caret.line + 1,
+        }
     }
 
     fn kind_of_line(&self, line: usize) -> LineKind {
@@ -180,7 +192,7 @@ impl Editor {
 
     /// Typed text, at the caret (over the selection).
     pub fn insert_text(&mut self, text: &str) {
-        if text.is_empty() {
+        if text.is_empty() || self.find_type(text) {
             return;
         }
         let one_line = !text.contains(['\n', '\r']);
@@ -201,7 +213,7 @@ impl Editor {
     /// Pasted text, at the caret (over the selection); newlines make lines. They split
     /// plainly, so a pasted list stays as it was.
     pub fn paste(&mut self, text: &str) {
-        if text.is_empty() {
+        if text.is_empty() || self.find_type(text) || self.paste_link(text) {
             return;
         }
         self.checkpoint();

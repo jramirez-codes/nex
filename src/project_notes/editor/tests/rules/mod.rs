@@ -17,6 +17,8 @@ mod gesture;
 mod random;
 mod run;
 
+pub(super) use random::Rng;
+
 use crate::project_notes::editor::tests::rules::checks::State;
 use crate::project_notes::editor::tests::rules::run::Run;
 
