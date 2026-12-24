@@ -11,7 +11,8 @@ All notable changes to nex are documented here. The format follows
 - Messages between agents show in the Agents pane: on an open card, a small glowing ball runs
   along the connector from a parent down to its child when it messages it, and up when the
   child writes back, colored by what it is (a task or note, a question, an answer or finished
-  task, a report asking for changes, a failure). Built-in sub-agents get one as they start
+  task, a report asking for changes, a failure). Between two agents under the same parent it
+  runs from the sender's arm along their shared line to the receiver's. Built-in sub-agents get one as they start
   and one as they finish. nex-host's `watch` lines now say which messages were just sent (who,
   to whom and what kind, never the text); with an older nex-host on a host, its agents'
   messages aren't shown. `animations = false` turns the balls off.
@@ -103,10 +104,14 @@ All notable changes to nex are documented here. The format follows
   the middle, along the bottom) with a fading trail, one lap about every 2.7 seconds. At rest
   all nine blocks are evenly dim.
 
-- In the Agents pane, while a pipeline run an agent started is working, that agent's status badge
+- In the Agents pane, until a pipeline run an agent started has ended, that agent's status badge
   is a glossy blob that morphs like a drop of liquid, in the color of the agent's own status
   (with its check or cross when it's done or failed). The more agents are at work under it, the
   livelier it moves. With `animations = false` it's a still disc.
+
+- A pipeline run that ends on an error (a later stage can't start, say) now says
+  `✗ stopped: <why>` in its title, so the Agents pane shows it as failed instead of still
+  going. This needs the new nex-host on the machine the run is on.
 
 - In the Agents pane, an agent's age (or `Queued`) now sits at the middle of its row, level
   with a team's expand arrow, instead of on the title line; the line beside it makes room.

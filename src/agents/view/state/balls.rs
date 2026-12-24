@@ -1,5 +1,6 @@
 //! The balls running along the connectors: one for each message between a parent and its
-//! child, down the line to the child or up it to the parent.
+//! child, down the line to the child or up it to the parent, or between two children of one
+//! parent, out the sender's arm, along the line and out the receiver's.
 //!
 //! Start at [`Balls::paint`]. A ball keeps no place of its own: each frame its way is worked
 //! out again from where the rows are drawn, so it is always on the line as drawn. What it looks
@@ -12,11 +13,11 @@ use egui::{Color32, Painter, Pos2, Vec2};
 use crate::agents::model::{AgentKey, Event, Tone, Traffic};
 use crate::agents::motion::Item;
 use crate::agents::view::LaidOut;
-use crate::agents::view::paint::connectors::line_starts;
+use crate::agents::view::paint::connectors::{Connectors, Piece, line_starts};
 use crate::agents::view::paint::{GREEN, ORANGE, PURPLE, RED};
 use crate::agents::view::state::comet::{self, Comet};
 use crate::agents::view::state::motion_state::{Drawn, Motion};
-use crate::ui::icons::branch_path;
+use crate::ui::icons::{branch_path, branch_path_between};
 use crate::ui::motion::glide::ease_in_out;
 
 /// An event older than this when first read gets no ball.
@@ -66,14 +67,22 @@ enum Way {
     Wait,
 }
 
-/// A line between two agents, and which way along it.
+/// A line joining two agents, and which way along it: between a parent and its child (one of
+/// the two is `parent`), or between two children of `parent`.
 #[derive(Clone, Copy)]
 struct Line {
     team: AgentKey,
     parent: AgentKey,
-    child: AgentKey,
-    /// The child sent it.
-    up: bool,
+    from: AgentKey,
+    to: AgentKey,
+}
+
+impl Line {
+    /// The ends that hang off the line by an arm: one or both.
+    fn arms(&self) -> impl Iterator<Item = AgentKey> {
+        let parent = self.parent;
+        [self.from, self.to].into_iter().filter(move |&k| k != parent)
+    }
 }
 
 /// A launched ball.
@@ -82,8 +91,8 @@ struct Ball {
     from: AgentKey,
     to: AgentKey,
     tone: Tone,
-    child: AgentKey,
-    up: bool,
+    /// Whose line it is on.
+    parent: AgentKey,
     /// When it sets off (frame time).
     start: f64,
     /// How long it takes: by how long the way is once the rows are where they are headed (a new
@@ -105,8 +114,8 @@ struct Waiting {
 #[cfg(test)]
 #[derive(Debug, Clone)]
 pub(in crate::agents::view) struct Painted {
-    pub(in crate::agents::view) child: AgentKey,
-    pub(in crate::agents::view) up: bool,
+    pub(in crate::agents::view) from: AgentKey,
+    pub(in crate::agents::view) to: AgentKey,
     /// Its centre on screen, and points down the middle of its tail, a point apart.
     pub(in crate::agents::view) head: Pos2,
     pub(in crate::agents::view) trail: Vec<Pos2>,
@@ -131,10 +140,10 @@ impl Balls {
         !self.balls.is_empty()
     }
 
-    /// Each launched ball's child, way and start.
+    /// Each launched ball's sender, receiver and start.
     #[cfg(test)]
-    pub(in crate::agents::view) fn flights(&self) -> Vec<(AgentKey, bool, f64)> {
-        self.balls.iter().map(|b| (b.child, b.up, b.start)).collect()
+    pub(in crate::agents::view) fn flights(&self) -> Vec<(AgentKey, AgentKey, f64)> {
+        self.balls.iter().map(|b| (b.from, b.to, b.start)).collect()
     }
 
     /// Take in the new events, then draw each ball where it is now.
@@ -177,32 +186,29 @@ impl Balls {
 
     /// A ball for `w`, after the ones already going its way on its line.
     fn launch(&mut self, s: &Scene, w: Waiting, line: Line) {
-        let Line { child, up, .. } = line;
-        let same = || self.balls.iter().filter(|b| b.child == child && b.up == up);
+        let same = || self.balls.iter().filter(|b| b.from == w.from && b.to == w.to);
         if same().filter(|b| b.start > s.now).count() >= QUEUED {
             return;
         }
         let start = same().map(|b| b.start + GAP).fold(s.now, f64::max);
         let duration = path(s, &line, Item::target_y).map_or(FASTEST, |p| duration(comet::length(&p)));
-        self.balls.push(Ball { from: w.from, to: w.to, tone: w.tone, child, up, start, duration });
+        self.balls.push(Ball { from: w.from, to: w.to, tone: w.tone, parent: line.parent, start, duration });
     }
 
     /// Draw `ball` where it is now. Whether it goes on: not once it has landed, nor when its
     /// line is gone.
     fn fly(&mut self, s: &Scene, ball: &mut Ball) -> bool {
         let Way::Line(line) = way(s, ball.from, ball.to) else { return false };
-        if (line.child, line.up) != (ball.child, ball.up) || s.now >= ball.start + ball.duration {
+        if line.parent != ball.parent || s.now >= ball.start + ball.duration {
             return false;
         }
-        let Some(mut path) = path(s, &line, |row| row.y(s.now)) else { return false };
+        let Some(path) = path(s, &line, |row| row.y(s.now)) else { return false };
         if path.is_empty() || s.now < ball.start {
             return true;
         }
-        if line.up {
-            path.reverse();
-        }
         let t = ((s.now - ball.start) / ball.duration) as f32;
-        let row = s.motion.rows.get(&line.child).map_or(0.0, |r| r.opacity(s.now));
+        // Faded as the fainter of the rows it runs out of.
+        let row = line.arms().map(|k| s.motion.rows.get(&k).map_or(0.0, |r| r.opacity(s.now))).fold(1.0, f32::min);
         let opacity = row * (t.min(1.0 - t) / RAMP).clamp(0.0, 1.0);
         if opacity <= 0.0 {
             return true;
@@ -226,8 +232,8 @@ impl Balls {
         comet.paint(s.painter);
         #[cfg(test)]
         self.painted.push(Painted {
-            child: line.child,
-            up: line.up,
+            from: line.from,
+            to: line.to,
             head: comet::along(&path, comet.head),
             trail: (0..=(comet.head - comet.tail) as usize).map(|i| comet::along(&path, comet.head - i as f32)).collect(),
             opacity,
@@ -248,46 +254,100 @@ fn way(s: &Scene, from: AgentKey, to: AgentKey) -> Way {
         (None, None) => return Way::Wait,
     };
     let hangs = |c: usize, p: usize| rows.rows[c].linked && rows.rows[c].parent == Some(p);
-    let (child, parent, up) = if hangs(a, b) {
-        (from, to, true)
+    let parent = if hangs(a, b) {
+        to
     } else if hangs(b, a) {
-        (to, from, false)
+        from
     } else {
-        return Way::Drop;
+        let (x, y) = (&rows.rows[a], &rows.rows[b]);
+        match x.parent {
+            Some(p) if a != b && x.linked && y.linked && y.parent == Some(p) => rows.rows[p].key(),
+            _ => return Way::Drop,
+        }
     };
-    let i = if up { a } else { b };
+    // A row that hangs off the line (two that do are in one team).
+    let i = if parent == from { b } else { a };
     if !open(i) {
         return Way::Drop;
     }
-    let team = team(i);
-    let drawn = s.motion.connectors.get(&team).is_some_and(|c| c.data.chains.iter().flatten().any(|p| p.is_elbow() && p.owner == child));
-    if drawn { Way::Line(Line { team, parent, child, up }) } else { Way::Wait }
+    let line = Line { team: team(i), parent, from, to };
+    let drawn = s.motion.connectors.get(&line.team).is_some_and(|c| c.data.chains.iter().any(|chain| line.arms().all(|k| elbow(chain, k).is_some())));
+    if drawn { Way::Line(line) } else { Way::Wait }
 }
 
-/// The way down `line` on screen, with each row's top at `y`. `None` when a row of it or the line
-/// isn't there; empty when the child's arm isn't below where the line starts.
+/// The elbow of `key`'s row in `chain`.
+fn elbow(chain: &[Piece], key: AgentKey) -> Option<&Piece> {
+    chain.iter().find(|p| p.is_elbow() && p.owner == key)
+}
+
+/// The way from the sender to the receiver on screen, along `line`, with each row's top at `y`.
+/// `None` when a row of it or the line isn't there; empty while an arm isn't below where the line
+/// starts, or two siblings' rows are passing each other.
 fn path(s: &Scene, line: &Line, y: impl Fn(&Item<AgentKey, Drawn>) -> f32) -> Option<Vec<Pos2>> {
     let connectors = &s.motion.connectors.get(&line.team)?.data;
     let y = |key: AgentKey| s.motion.rows.get(&key).map(&y);
     let starts = line_starts(connectors, y);
-    let pieces = || connectors.chains.iter().zip(&starts).flat_map(|(chain, start)| chain.iter().map(move |p| (p, *start)));
-    let (elbow, elbow_line) = pieces().find(|(p, _)| p.is_elbow() && p.owner == line.child)?;
+    if line.from != line.parent && line.to != line.parent {
+        return between(s, line, connectors, &starts, y);
+    }
+    let child = line.arms().next()?;
+    let mut path = down(s, line.parent, child, connectors, &starts, y)?;
+    if line.from != line.parent {
+        path.reverse();
+    }
+    Some(path)
+}
+
+/// The way down from `parent` to `child`; empty when the child's arm isn't below where the line
+/// starts.
+fn down(
+    s: &Scene,
+    parent: AgentKey,
+    child: AgentKey,
+    connectors: &Connectors,
+    starts: &[Option<f32>],
+    y: impl Fn(AgentKey) -> Option<f32>,
+) -> Option<Vec<Pos2>> {
+    let pieces = || connectors.chains.iter().zip(starts).flat_map(|(chain, start)| chain.iter().map(move |p| (p, *start)));
+    let (elbow, elbow_line) = pieces().find(|(p, _)| p.is_elbow() && p.owner == child)?;
     // The way starts at the lowest piece of the line in the parent's row: just below its avatar.
     let (first, first_line) = pieces()
-        .filter(|(p, _)| p.owner == line.parent && (p.slot.left() - elbow.slot.left()).abs() < 0.01)
+        .filter(|(p, _)| p.owner == parent && (p.slot.left() - elbow.slot.left()).abs() < 0.01)
         .max_by(|(a, _), (b, _)| a.slot.top().total_cmp(&b.slot.top()))?;
     // Each piece goes with its row (see `connectors::place`).
-    let slot = elbow.slot.translate(Vec2::new(0.0, y(line.child)? - elbow.owner_top));
+    let slot = elbow.slot.translate(Vec2::new(0.0, y(child)? - elbow.owner_top));
     let top = if first.is_elbow() { first.slot.center().y } else { first.slot.top() };
     // Rows deeper than the levels go share one line down their column, from the first one's
     // parent: a parent whose own arm is above where that starts has none of it there.
-    let top = (top + y(line.parent)? - first.owner_top).max(first_line?);
+    let top = (top + y(parent)? - first.owner_top).max(first_line?);
     // As `connectors::place` has it: an arm level with the line's start has no line to it,
     // though on the pixel grid it may sit just below.
     if slot.center().y <= top.max(elbow_line?) + 0.01 {
         return Some(Vec::new());
     }
     Some(branch_path(slot.translate(s.origin), top + s.origin.y, s.painter.pixels_per_point()))
+}
+
+/// The way from one child of a row to another, along the chain that has both their elbows.
+fn between(s: &Scene, line: &Line, connectors: &Connectors, starts: &[Option<f32>], y: impl Fn(AgentKey) -> Option<f32>) -> Option<Vec<Pos2>> {
+    let (chain, start) = connectors.chains.iter().zip(starts).find(|(chain, _)| line.arms().all(|k| elbow(chain, k).is_some()))?;
+    let start = (*start)?;
+    let slot = |key: AgentKey| {
+        let piece = elbow(chain, key)?;
+        Some(piece.slot.translate(Vec2::new(0.0, y(key)? - piece.owner_top)))
+    };
+    let (from, to) = (slot(line.from)?, slot(line.to)?);
+    if from.center().y.min(to.center().y) <= start + 0.01 {
+        return Some(Vec::new());
+    }
+    // Which is the upper is by where they are now: rows trade places.
+    let downward = from.center().y <= to.center().y;
+    let (upper, lower) = if downward { (from, to) } else { (to, from) };
+    let mut path = branch_path_between(upper.translate(s.origin), lower.translate(s.origin), s.painter.pixels_per_point());
+    if !downward {
+        path.reverse();
+    }
+    Some(path)
 }
 
 /// How long a ball takes over a way `length` points long.

@@ -9,6 +9,8 @@ use crate::agents::model::{Tone, Traffic};
 use crate::agents::view::paint::{GREEN, ORANGE, PURPLE, RED};
 use crate::agents::view::state::balls::Painted;
 
+mod siblings;
+
 /// The time between two frames, unless a test says otherwise (seconds).
 const STEP: f64 = 0.02;
 
@@ -20,6 +22,8 @@ struct Stage {
     traffic: Traffic,
     time: f64,
     width: f32,
+    /// How far off the painted line `watch` lets a ball be.
+    off: f32,
 }
 
 /// What a frame painted, and how soon it asked for the next.
@@ -30,7 +34,7 @@ struct Shot {
 
 impl Stage {
     fn new(ctx: egui::Context, agents: Agents) -> Self {
-        Self { ctx, pane: AgentsPane::new(), agents, traffic: Traffic::default(), time: 0.0, width: 800.0 }
+        Self { ctx, pane: AgentsPane::new(), agents, traffic: Traffic::default(), time: 0.0, width: 800.0, off: 1.0 }
     }
 
     /// `agents` with the cards of `open` open, everything at rest.
@@ -102,7 +106,7 @@ impl Stage {
         let mut all = Vec::new();
         while self.time < end {
             let shot = self.frame();
-            assert_on_line(self.painted(), &shot.shapes, what);
+            assert_on_line(self.painted(), &shot.shapes, self.off, what);
             all.extend_from_slice(self.painted());
         }
         all
@@ -130,21 +134,21 @@ fn lines(shapes: &[ClippedShape]) -> Lines {
 }
 
 impl Lines {
-    /// Whether `p` is within a point of a stem or an elbow.
-    fn has(&self, p: Pos2) -> bool {
+    /// Whether `p` is within `off` points of a stem or an elbow.
+    fn has(&self, p: Pos2, off: f32) -> bool {
         let near = |a: Pos2, b: Pos2| {
             let t = ((p - a).dot(b - a) / (b - a).length_sq().max(1e-6)).clamp(0.0, 1.0);
-            p.distance(a + (b - a) * t) <= 1.0
+            p.distance(a + (b - a) * t) <= off
         };
-        self.stems.iter().any(|r| r.distance_to_pos(p) <= 1.0) || self.elbows.iter().any(|e| e.windows(2).any(|w| near(w[0], w[1])))
+        self.stems.iter().any(|r| r.distance_to_pos(p) <= off) || self.elbows.iter().any(|e| e.windows(2).any(|w| near(w[0], w[1])))
     }
 }
 
-fn assert_on_line(balls: &[Painted], shapes: &[ClippedShape], what: &str) {
+fn assert_on_line(balls: &[Painted], shapes: &[ClippedShape], off: f32, what: &str) {
     let lines = lines(shapes);
     for ball in balls {
         for &p in std::iter::once(&ball.head).chain(&ball.trail) {
-            assert!(lines.has(p), "{what}: {p:?} of the ball at {:?} (up {}, child {:?}) is off the line", ball.head, ball.up, ball.child);
+            assert!(lines.has(p, off), "{what}: {p:?} of the ball at {:?} (from {:?} to {:?}) is off the line", ball.head, ball.from, ball.to);
         }
     }
 }
@@ -165,7 +169,7 @@ fn a_ball_goes_down_to_the_child_and_up_to_the_parent() {
         let balls = stage.watch(1.5, "one message");
         let heads: Vec<Pos2> = balls.iter().map(|b| b.head).collect();
         assert!(heads.len() > 10, "drawn over its flight: {}", heads.len());
-        assert!(balls.iter().all(|b| b.up == up && b.child == key(3)));
+        assert!(balls.iter().all(|b| b.from == key(from) && b.to == key(to)));
         let (mut first, mut last) = (heads[0], *heads.last().unwrap());
         if up {
             std::mem::swap(&mut first, &mut last);
@@ -231,9 +235,17 @@ fn no_ball_where_no_line_joins_the_two() {
         assert!(stage.watch(2.0, what).is_empty(), "{what}");
         assert!(!stage.pane.view.balls.busy(), "{what}");
     };
-    let mut stage = Stage::opened(team(), &[1]);
-    stage.send(2, 3, Tone::Plain);
-    none(&mut stage, "between siblings");
+    let mut stage = Stage::opened(Agents::new(chain(1, 3)), &[1]);
+    stage.send(1, 3, Tone::Plain);
+    stage.send(3, 1, Tone::Plain);
+    none(&mut stage, "between an agent and its grandchild");
+
+    let mut stage = Stage::opened(Agents::new(crowd()), &[5]);
+    stage.send(6, 9, Tone::Plain);
+    stage.send(9, 6, Tone::Plain);
+    none(&mut stage, "between a run and its sibling, which it isn't linked like");
+    stage.send(7, 9, Tone::Plain);
+    none(&mut stage, "between cousins");
 
     let mut stage = Stage::opened(nested(), &[1]);
     stage.send(1, 2, Tone::Plain);
@@ -291,7 +303,7 @@ fn messages_at_once_on_a_line_queue_up() {
     }
     stage.frame();
     let flights = stage.pane.view.balls.flights();
-    assert_eq!(flights.iter().filter(|f| f.1).count(), 5, "the way up has its own: {flights:?}");
+    assert_eq!(flights.iter().filter(|f| (f.0, f.1) == (key(2), key(1))).count(), 5, "the way up has its own: {flights:?}");
     assert_eq!(flights.len(), 10);
 }
 
@@ -352,13 +364,19 @@ fn covering(m: &egui::Mesh, p: Pos2, inside: f32) -> usize {
 /// shape: every point down its middle is in it, and no part of it is over another.
 #[test]
 fn a_tail_has_no_gaps_and_no_overlaps() {
+    assert_tails_are_whole([(1, 25), (25, 1)]);
+}
+
+/// Balls between each of `pairs`, in a team of one with two dozen helpers: each tail is one
+/// unbroken shape, long enough to matter and seen going round an elbow.
+fn assert_tails_are_whole(pairs: [(u64, u64); 2]) {
     let many = (2..26).map(|k| helper(k, "build", None, k));
     for width in [800.0, 380.0] {
         let mut stage = Stage::opened(Agents::new(std::iter::once(agent(1, None)).chain(many.clone()).collect()), &[1]);
         stage.width = width;
         stage.run(0.5);
         let (mut longest, mut round) = (0, 0);
-        for (from, to) in [(1, 25), (25, 1)] {
+        for (from, to) in pairs {
             stage.send(from, to, Tone::Plain);
             stage.frame();
             while stage.pane.view.balls.busy() {
@@ -518,7 +536,7 @@ fn balls_stay_on_the_line_however_the_rows_move() {
                 stage.send(from, to, Tone::Plain);
             }
             let shot = stage.frame_after(0.02 + random.below(60) as f64 / 1000.0);
-            assert_on_line(stage.painted(), &shot.shapes, &format!("seed {seed} frame {frame}"));
+            assert_on_line(stage.painted(), &shot.shapes, stage.off, &format!("seed {seed} frame {frame}"));
             drawn += stage.painted().len();
         }
         time = stage.time;
