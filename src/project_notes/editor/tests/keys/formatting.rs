@@ -4,7 +4,9 @@ use egui::Key;
 
 use super::super::{CTRL, rules::Rng};
 use crate::project_notes::editor::Editor;
-use crate::project_notes::editor::model::Pos;
+use crate::project_notes::editor::model::inline::{Construct, ConstructKind};
+use crate::project_notes::editor::model::marking::line_constructs;
+use crate::project_notes::editor::model::{self, Pos};
 
 /// An editor over `marked`: `|` is the caret, or `^` the anchor and `|` the caret.
 fn at(marked: &str) -> Editor {
@@ -95,9 +97,50 @@ fn an_empty_pair_goes_in_and_out() {
     // Three stars are both.
     press(Key::B, "a ***|*** b", "a *|* b");
     press(Key::I, "a ***|*** b", "a **|** b");
-    // Blank lines and rules are left alone.
-    press(Key::B, "a\n|\nb", "a\n|\nb");
-    press(Key::I, "--|-", "--|-");
+}
+
+#[test]
+fn an_empty_pair_that_reads_as_a_rule_comes_out_again() {
+    twice(Key::B, "|", "**|**", "|");
+    twice(Key::I, "|", "*|*", "|");
+    twice(Key::B, "a\n|\nb", "a\n**|**\nb", "a\n|\nb");
+    twice(Key::B, "* |", "* **|**", "* |");
+    twice(Key::I, "* |", "* *|*", "* |");
+    // Real rules are left alone, and so are blank lines in a selection.
+    for before in ["--|-", "|***", "***|", "*|**", "___|"] {
+        press(Key::B, before, before);
+        press(Key::I, before, before);
+    }
+    press(Key::B, "^a\n\nb|", "**^a**\n\n**b|**");
+}
+
+#[test]
+fn marks_that_would_not_read_back_are_not_written() {
+    for key in [Key::B, Key::I] {
+        for before in ["[te|xt](url)", "[text](https://exa|mple.com/a)", "`fo|o`", "`a | b`"] {
+            press(key, before, before);
+        }
+    }
+    press(Key::I, "**a ^b** c|", "**a ^b** c|");
+    press(Key::B, "*a ^b* c|", "*a ^b* c|");
+    press(Key::B, "^[text](url)|", "**^[text](url)|**");
+    // The two stars around this caret close a bold run: they are no empty pair.
+    press(Key::I, "**three in*|* x", "**three in*|* x");
+    // A line that can't take the mark doesn't keep the others from losing theirs.
+    press(Key::I, "*^one*\n`tw|o`", "^one\n`tw|o`");
+}
+
+#[test]
+fn a_mark_comes_off_only_what_is_selected() {
+    for (key, m) in MARKS {
+        let on = |s: &str| s.replace('%', m);
+        press(key, &on("one %^two| three% four"), &on("one ^two| %three% four"));
+        press(key, &on("one %two ^three|% four"), &on("one %two% ^three| four"));
+        press(key, &on("%a ^b| c%"), &on("%a% ^b| %c%"));
+        press(key, &on("%ab^cd|ef%"), &on("%ab%^cd|%ef%"));
+    }
+    // Where what would stay doesn't read back, the whole of it comes off.
+    press(Key::B, "**one *two ^three|* four**", "one *two ^three|* four");
 }
 
 #[test]
@@ -127,6 +170,18 @@ fn part_marked_is_joined() {
 }
 
 #[test]
+fn marking_joins_what_only_space_keeps_apart() {
+    for (key, m) in MARKS {
+        let on = |s: &str| s.replace('%', m);
+        twice(key, &on("%a b% ^c|"), &on("%a b ^c|%"), &on("%a b% ^c|"));
+        // What stood apart before stays joined only while it is all marked.
+        twice(key, &on("^b| %c%"), &on("%^b| c%"), &on("^b| %c%"));
+        twice(key, &on("%a% ^b| %c%"), &on("%a ^b| c%"), &on("%a% ^b| %c%"));
+        press(key, &on("%a% x ^b| y %c%"), &on("%a% x %^b|% y %c%"));
+    }
+}
+
+#[test]
 fn a_caret_in_a_construct_takes_it_off() {
     press(Key::B, "a **two wo|rds** b", "a two wo|rds b");
     press(Key::B, "a **two**| b", "a two| b");
@@ -144,10 +199,10 @@ fn bold_and_italic_nest_and_come_apart() {
 
 #[test]
 fn underscores_where_stars_dont_read_back() {
-    // `*a**b*` would read neither as typed nor as asked.
-    let mut e = at("*one*^two|");
+    // `a**b*` would not read as asked.
+    let mut e = at("a*^b|");
     e.key(Key::I, CTRL);
-    assert_eq!(e.text(), "*one*_two_");
+    assert_eq!(e.text(), "a*_b_");
     let mut e = at("**x** *^y|");
     e.key(Key::B, CTRL);
     assert_eq!(e.text(), "**x** *__y__");
@@ -189,6 +244,11 @@ fn links() {
     press(Key::K, "^a [b|", "^a [b|");
     press(Key::K, "^a\nb|", "^a\nb|");
     press(Key::K, "--|-", "--|-");
+    // Nothing that wouldn't read as a link, or would change what else is there.
+    for before in ["`fo|o`", "`a | b`", "**a ^b** c|", "[|]()", "[]|()", "[](|)"] {
+        press(Key::K, before, before);
+    }
+    twice(Key::K, "|", "[|]()", "[|]()");
 }
 
 #[test]
@@ -240,15 +300,40 @@ fn other_pastes_are_plain() {
         ("^- item|", url, "http://new.example|"),
         ("a| b", url, "ahttp://new.example| b"),
         ("^a\nb|", url, "http://new.example|"),
+        ("**a ^b** c|", url, "**a http://new.example|"),
+        ("# ^Untitled|", url, "# http://new.example|"),
     ] {
         assert_eq!(pasted(before, text), after, "{before:?} {text:?}");
     }
 }
 
+#[test]
+fn a_url_pasted_over_a_new_notes_title_replaces_it() {
+    let mut e = Editor::new("# Untitled\n");
+    e.caret_to_title();
+    e.paste("http://new.example");
+    assert_eq!(e.text(), "# http://new.example\n");
+    // Elsewhere the word is linked like any other.
+    assert_eq!(pasted("a\n## ^Untitled|", "http://new.example"), "a\n## [Untitled](http://new.example)|");
+    assert_eq!(pasted("# ^Other|", "http://new.example"), "# [Other](http://new.example)|");
+}
+
 /// Words with nothing that is inline syntax.
 const WORDS: [&str; 9] = ["one", "two", "über", "don't", "a_b", "x", ".", "->", "2"];
 /// Words that are some.
-const SYNTAX: [&str; 6] = ["**bold**", "*it*", "__b__", "[t](u)", "`code`", "***both***"];
+const SYNTAX: [&str; 11] = [
+    "**bold**",
+    "*it*",
+    "__b__",
+    "[t](u)",
+    "[two words](https://example.com/a_b)",
+    "`code`",
+    "`a ** b`",
+    "~~gone~~",
+    "***both***",
+    "**two bold words**",
+    "*three in italic*",
+];
 /// What a random line starts with.
 const STARTS: [&str; 7] = ["", "", "# ", "- ", "- [ ] ", "- [x] ", "> "];
 
@@ -283,6 +368,44 @@ fn letters(text: &str) -> String {
     text.replace("- [x] ", "- [ ] ").replace(['*', '_', '[', ']', '(', ')'], "")
 }
 
+/// Each line's constructs: kind, shown text, and a link's address or a code's content.
+fn reads(e: &Editor) -> Vec<Vec<(ConstructKind, String, String)>> {
+    let kinds = model::classify(&e.lines);
+    let line = |(line, kind): (&String, &model::LineKind)| {
+        if kind.is_code_block() {
+            return Vec::new();
+        }
+        let found = line_constructs(line, model::marker_len(line, *kind).min(line.chars().count()));
+        let chars: Vec<char> = line.chars().collect();
+        let marker = |i: usize| found.iter().any(|c| c.all.contains(&i) && !c.content.contains(&i));
+        let one = |c: &Construct| {
+            let text = c.content.clone().filter(|&i| !marker(i)).map(|i| chars[i]).collect();
+            let raw = match c.kind {
+                ConstructKind::Link => chars[c.content.end..c.all.end].iter().collect(),
+                ConstructKind::Code => chars[c.content.clone()].iter().collect(),
+                _ => String::new(),
+            };
+            (c.kind, text, raw)
+        };
+        found.iter().map(one).collect()
+    };
+    e.lines.iter().zip(&kinds).map(line).collect()
+}
+
+/// Pressing `key` over and over from here doesn't pile markers up.
+fn pressing_on_never_grows(e: &Editor, key: Key, context: &str) {
+    let mut again = Editor::new(&e.text());
+    (again.caret, again.anchor) = (e.caret, e.anchor);
+    let states: Vec<String> = (0..4)
+        .map(|_| {
+            again.key(key, CTRL);
+            marked(&again)
+        })
+        .collect();
+    let lengths: Vec<usize> = states.iter().map(|s| s.chars().count()).collect();
+    assert!(lengths[2..].iter().all(|l| *l <= lengths[0].max(lengths[1])), "{context}: {states:#?}");
+}
+
 #[test]
 fn random_formatting_keeps_the_text_and_undoes() {
     for seed in 0..600u64 {
@@ -293,8 +416,24 @@ fn random_formatting_keeps_the_text_and_undoes() {
             let key = rng.pick(&[Key::B, Key::I, Key::K, Key::Enter]);
             let (before, ids, steps) = (e.text(), e.ids.clone(), e.undo.len());
             let context = format!("seed {seed}: {key:?} on {:?}", marked(&e));
+            let mark = match key {
+                Key::B => Some(ConstructKind::Bold),
+                Key::I => Some(ConstructKind::Italic),
+                _ => None,
+            };
+            let read = reads(&e);
+            if mark.is_some() {
+                pressing_on_never_grows(&e, key, &context);
+            }
             e.key(key, CTRL);
             let after = e.text();
+            for (line, (old, new)) in read.iter().zip(reads(&e)).enumerate() {
+                if let Some(mark) = mark {
+                    let others = |r: &[(ConstructKind, String, String)]| r.iter().filter(|c| c.0 != mark).cloned().collect::<Vec<_>>();
+                    assert_eq!(others(old), others(&new), "{context}: line {line}");
+                }
+                assert!(!new.iter().any(|c| c.0 == ConstructKind::Link && c.1.contains('[')), "{context}: {new:?}");
+            }
             assert_eq!(e.ids, ids, "{context}");
             assert_eq!(after.split('\n').count(), ids.len(), "{context}");
             for p in [Some(e.caret), e.anchor].into_iter().flatten() {

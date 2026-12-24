@@ -10,6 +10,7 @@
 pub mod fold;
 pub mod inline;
 mod kind;
+pub mod marking;
 pub mod reveal;
 mod text;
 mod words;
