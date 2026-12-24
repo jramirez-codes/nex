@@ -54,6 +54,11 @@ pub(super) struct Scanner {
 }
 
 impl Scanner {
+    /// The next line carries on the last one, which ended in a `\`.
+    pub(super) fn joined(&self) -> bool {
+        self.continued.is_some()
+    }
+
     /// The next line is a quote's or a heredoc's text.
     pub(super) fn in_text(&self) -> bool {
         self.in_body || self.quote.is_some()
@@ -227,9 +232,8 @@ impl Scanner {
             // `!` expands outside single quotes, wherever this step took it.
             if !matches!(quote, Some(Quote::Single | Quote::Ansi)) && c != '\\' {
                 let taken = &line.as_bytes()[i..line.len().min(i + step)];
-                let double = matches!(quote, Some(Quote::Double));
                 for (k, _) in taken.iter().enumerate().filter(|(_, b)| **b == b'!') {
-                    self.refuse |= expands(line, i + k, double);
+                    self.refuse |= expands(line, i + k);
                 }
             }
             if self.lost {
@@ -349,18 +353,15 @@ fn cut_in_two(before: &str) -> bool {
     before.ends_with(['<', '$']) || before.ends_with('&') && !before.ends_with("&&")
 }
 
-/// Whether the `!` at byte `at` of `line` is history expansion to an interactive bash or
-/// zsh, outside single quotes. The stricter of the two, where they differ.
-fn expands(line: &str, at: usize, double: bool) -> bool {
+/// Whether the `!` at byte `at` of `line`, outside single quotes, is history expansion to
+/// an interactive bash or zsh. It is taken literally by both only before a blank, the line's
+/// end, `=`, `(`, `;`, or the `}` of `$!}`.
+fn expands(line: &str, at: usize) -> bool {
     let (before, after) = (&line[..at], &line[at + 1..]);
     match after.chars().next() {
-        None | Some(' ' | '\t' | '=' | '(' | ';' | '&' | '|') => false,
-        Some('"') if double => false,
-        // `$!}`, `${!name}` and `[!a-z]`.
-        Some('}') if before.ends_with('$') && !before.ends_with("$$") => false,
-        _ if before.ends_with("${") => !indirect(after),
-        _ if before.ends_with('[') => !negated_class(after),
-        _ => true,
+        None | Some(' ' | '\t' | '=' | '(' | ';') => false,
+        Some('}') => !before.ends_with('$') || before.ends_with("$$"),
+        Some(_) => true,
     }
 }
 
@@ -368,21 +369,8 @@ fn expands(line: &str, at: usize, double: bool) -> bool {
 fn may_expand(text: &str) -> bool {
     text.match_indices('!').any(|(i, _)| {
         let escaped = (i - text[..i].trim_end_matches('\\').len()) % 2 == 1;
-        !escaped && expands(text, i, false)
+        !escaped && expands(text, i)
     })
-}
-
-/// A name and what may follow it in `${!name}`.
-fn indirect(after: &str) -> bool {
-    let rest = after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-    after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && rest.starts_with(['}', '[', '*', '@'])
-}
-
-/// The rest of a `[!...]` pattern that zsh finds no history for: nothing like `!1` or `!-2`.
-fn negated_class(after: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/');
-    after.starts_with("[:")
-        || after.split_once(']').is_some_and(|(class, _)| !class.starts_with(|c: char| c.is_ascii_digit() || c == '-') && class.chars().all(plain))
 }
 
 /// The word `text` starts with, without its quotes and backslashes, the bytes it takes, and

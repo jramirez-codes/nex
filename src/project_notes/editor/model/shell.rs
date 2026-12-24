@@ -3,6 +3,7 @@
 //! the block has no Run button.
 
 mod closed;
+mod prompts;
 #[cfg(test)]
 mod refusals;
 mod scanner;
@@ -10,6 +11,7 @@ mod scanner;
 mod tests;
 
 use crate::project_notes::editor::model::shell::closed::closed;
+use crate::project_notes::editor::model::shell::prompts::other_prompt;
 use crate::project_notes::editor::model::shell::scanner::Scanner;
 
 /// The languages whose blocks can be run.
@@ -41,7 +43,7 @@ fn script(lines: &[String]) -> Option<Vec<&str>> {
     let mut kept = Vec::with_capacity(lines.len());
     for line in lines {
         // A prompt among a script's lines: which of them are output can't be told.
-        if !scanner.in_text() && prompt(line).is_some() {
+        if !scanner.in_text() && (prompt(line).is_some() || !scanner.joined() && other_prompt(line, false)) {
             return None;
         }
         kept.push(scanner.line(line));
@@ -61,6 +63,10 @@ fn session_commands(lines: &[String]) -> Option<Vec<&str>> {
     let mut lines = lines.iter().peekable();
     while let Some(line) = lines.next() {
         let Some((indent, first)) = prompt(line) else {
+            // Taken for output, another prompt's commands would be left out.
+            if other_prompt(line, true) {
+                return None;
+            }
             continue;
         };
         let mut scanner = Scanner::default();

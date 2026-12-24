@@ -246,7 +246,7 @@ fn a_script_loses_and_joins_no_line() {
             assert!(removed.is_some_and(|r| r.is_empty() || r.trim_start().starts_with('#')), "{at}");
         }
     }
-    assert!(ran > 2000, "{ran}");
+    assert!(ran > 1500, "{ran}");
 }
 
 #[test]
