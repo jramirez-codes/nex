@@ -105,6 +105,15 @@ fn note_requests() -> Vec<(&'static str, Request)> {
                 identity: Some(crate::notes::Identity { started_at: 1700000000000, started_by: Some(crate::notes::Author::You) }),
             },
         ),
+        (
+            "request note move",
+            Request::NoteMove {
+                dir: "/home/user/project".into(),
+                file: "plan.md".into(),
+                folder: "plans/q1".into(),
+                identity: crate::notes::Identity { started_at: 1700000000000, started_by: Some(crate::notes::Author::You) },
+            },
+        ),
     ]
 }
 
@@ -146,7 +155,7 @@ pub(super) fn responses() -> Vec<(&'static str, Response)> {
         ("response received", Response::ok().with_messages(vec![msg.clone()])),
         ("response received a batch", Response::ok().with_messages(vec![msg, second])),
         ("response screen", Response::ok().with_id("a1b2c3d4").with_text("$ cargo test\nok")),
-        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 6)")),
+        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 7)")),
         ("response sessions full", listed(full_session())),
         ("response sessions minimal", listed(session())),
         ("response sessions sleeping", listed(Session { status: Status::Sleeping, ..session() })),
@@ -212,9 +221,10 @@ fn pinned(fixtures: &[(String, String)], requests: &[(&'static str, Request)], r
 
 #[test]
 fn protocol_5_lines_are_pinned() {
-    // Protocol 5 as it was: today's values but for its version line, without the delete or the mail.
+    // Protocol 5 as it was: today's values but for its version line, without the delete, the move or the
+    // mail.
     let mut requests = requests();
-    requests.retain(|(n, _)| !n.starts_with("request note delete"));
+    requests.retain(|(n, _)| !n.starts_with("request note delete") && *n != "request note move");
     let mut responses = responses();
     responses.retain(|(n, _)| *n != "response sessions with mail");
     for (name, response) in &mut responses {
@@ -228,7 +238,22 @@ fn protocol_5_lines_are_pinned() {
 
 #[test]
 fn protocol_6_lines_are_pinned() {
-    assert_eq!(PROTOCOL, 6);
+    // Protocol 6 as it was: today's values but for its version line, without the move.
+    let mut requests = requests();
+    requests.retain(|(n, _)| *n != "request note move");
+    let mut responses = responses();
+    for (name, response) in &mut responses {
+        if *name == "response version" {
+            *response = Response::ok().with_text("nex-host 0.20.0 (protocol 6)");
+        }
+    }
     let fixtures = fixtures(include_str!("../fixtures/protocol-6.jsonl"));
+    pinned(&fixtures, &requests, &responses);
+}
+
+#[test]
+fn protocol_7_lines_are_pinned() {
+    assert_eq!(PROTOCOL, 7);
+    let fixtures = fixtures(include_str!("../fixtures/protocol-7.jsonl"));
     pinned(&fixtures, &requests(), &responses());
 }

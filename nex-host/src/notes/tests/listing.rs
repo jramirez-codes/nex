@@ -51,13 +51,15 @@ fn only_markdown_files_are_notes() {
 }
 
 #[test]
-fn names_with_folders_are_refused() {
+fn names_outside_the_notes_folder_or_hidden_are_refused() {
     let dir = tmp("notes-names");
-    for bad in ["../x.md", "a/b.md", "plain.txt"] {
+    for bad in ["../x.md", "/x.md", ".git/x.md", "plain.txt"] {
         assert_eq!(read(&dir, bad).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad}");
         assert_eq!(save(&dir, bad, "# x", &Author::You, 1).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad}");
     }
-    assert_eq!(save(&dir, "missing.md", "# x", &Author::You, 1).unwrap_err().kind(), io::ErrorKind::NotFound);
+    for missing in ["missing.md", "a/b.md"] {
+        assert_eq!(save(&dir, missing, "# x", &Author::You, 1).unwrap_err().kind(), io::ErrorKind::NotFound, "{missing}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

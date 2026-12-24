@@ -102,6 +102,41 @@ fn a_note_is_deleted() {
 }
 
 #[test]
+fn a_note_is_moved_into_a_folder() {
+    let state = state();
+    let folder = Scratch::new("move");
+    let dir = folder.dir();
+    let made = answer(&state, make(&dir, Some("Plan"), ""));
+    assert!(made.ok, "{made:?}");
+    let identity = notes::Identity::of(&made.note.expect("made"));
+    let move_to = |file: &str, to: &str, identity: &notes::Identity| Request::NoteMove {
+        dir: dir.clone(),
+        file: file.into(),
+        folder: to.into(),
+        identity: identity.clone(),
+    };
+
+    let moved = answer(&state, move_to("plan.md", "Plans", &identity));
+    assert!(moved.ok, "{moved:?}");
+    assert_eq!(moved.note.expect("moved").file, "Plans/plan.md");
+    let listed = answer(&state, Request::NoteList { dirs: vec![dir.clone()] }).folders.unwrap();
+    assert_eq!(listed[0].notes.iter().map(|n| n.file.as_str()).collect::<Vec<_>>(), ["Plans/plan.md"]);
+    let got = answer(&state, read(&dir, "Plans/plan.md"));
+    assert_eq!(got.text.as_deref(), Some("# Plan\n"), "{got:?}");
+    let saved = answer(&state, save(&dir, "Plans/plan.md", "# Plan\n", "# Plan\n\nmore\n"));
+    assert!(saved.ok, "{saved:?}");
+    assert_eq!(saved.note.expect("saved").file, "Plans/plan.md");
+
+    let other = notes::Identity { started_at: identity.started_at + 1, started_by: identity.started_by.clone() };
+    let refused = answer(&state, move_to("Plans/plan.md", "", &other));
+    assert!(refused.error.as_deref().is_some_and(|e| e.starts_with(nex_host::proto::NO_SUCH_NOTE)), "{refused:?}");
+    let outside = answer(&state, move_to("Plans/plan.md", "../out", &identity));
+    assert!(!outside.ok && outside.error.is_some(), "{outside:?}");
+    assert!(folder.0.join(".nex/notes/Plans/plan.md").is_file(), "nothing moved");
+    assert!(!folder.0.join(".nex/out").exists() && !folder.0.join("out").exists());
+}
+
+#[test]
 fn a_missing_note_is_no_such_note() {
     let state = state();
     let folder = Scratch::new("missing");

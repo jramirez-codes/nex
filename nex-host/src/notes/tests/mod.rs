@@ -5,11 +5,13 @@
 //! saving.rs    saving and renaming
 //! deleting.rs  deleting, and following a renamed note
 //! listing.rs   listing, reading and finding
+//! folders.rs   notes in folders, and moving them
 //! ```
 //!
 //! Start with `making.rs`.
 
 mod deleting;
+mod folders;
 mod listing;
 mod making;
 mod saving;
