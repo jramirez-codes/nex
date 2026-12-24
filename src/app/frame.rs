@@ -3,10 +3,9 @@
 
 use std::time::Instant;
 
-use egui::{Pos2, Rect};
-
 use crate::pane::PaneId;
 use crate::ui::surfaces::backdrop::Backdrop;
+use crate::ui::surfaces::screen;
 
 use crate::app::connect;
 use crate::app::workspace::tabs::tab_set::Shown;
@@ -55,15 +54,9 @@ impl eframe::App for App {
             dnd.feed(ctx, raw_input, || self.paste_uploads_files());
             self.dnd = Some(dnd);
         }
-        // Android: the window covers the whole screen; keep nex out from under the status bar
+        // Phones: the window covers the whole screen; keep nex out from under the status bar
         // and navigation bar.
-        if let (Some([l, t, r, b]), Some(screen)) = (crate::platform::content_rect_px(), raw_input.screen_rect) {
-            let ppp = ctx.pixels_per_point();
-            let free = Rect::from_min_max(Pos2::new(l / ppp, t / ppp), Pos2::new(r / ppp, b / ppp)).intersect(screen);
-            if free.is_positive() {
-                raw_input.screen_rect = Some(free);
-            }
-        }
+        screen::keep_to_free_area(ctx, raw_input, crate::platform::content_rect_px());
         // The connect screen's text fields take what the on-screen keyboard typed; terminals
         // take it in `handle_keyboard`.
         // So does the field of the dialog that moves a note.
