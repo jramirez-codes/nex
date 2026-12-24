@@ -132,7 +132,7 @@ fn collect(chars: &[char], lo: usize, hi: usize, out: &mut Vec<Construct>) {
         match next(chars, i, hi) {
             Ok((content, end, kind)) => {
                 out.push(Construct { kind, all: i..end, content: content.clone() });
-                if !matches!(kind, ConstructKind::Code | ConstructKind::Link) {
+                if kind != ConstructKind::Code {
                     collect(chars, content.start, content.end, out);
                 }
                 i = end;
@@ -180,8 +180,6 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
         push_text(out, chars, run..i, style);
         if inner.code {
             push(out, chars, content, inner);
-        } else if kind == ConstructKind::Link {
-            push_text(out, chars, content, inner);
         } else {
             parse(chars, content.start, content.end, inner, out);
         }
@@ -191,14 +189,51 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
     push_text(out, chars, run..hi, style);
 }
 
-/// `[text](url)` at `i`: the text's range and where the link ends.
+/// `[text](url)` at `i`: the text's range and where the link ends. Brackets in the text
+/// balance, and a text holding a whole link makes this none: links don't nest.
 fn link(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
-    let close = find(chars, i + 1, hi, &[']'])?;
+    let close = closing(chars, i, hi)?;
     if close == i + 1 || chars.get(close + 1) != Some(&'(') {
         return None;
     }
     let end = find(chars, close + 2, hi, &[')'])?;
-    Some((i + 1..close, end + 1))
+    (!holds_link(chars, i + 1, close)).then_some((i + 1..close, end + 1))
+}
+
+/// Where the code span starting at `i` ends, when one does.
+fn code_end(chars: &[char], i: usize, hi: usize) -> Option<usize> {
+    let j = (chars[i] == '`').then(|| find(chars, i + 1, hi, &['`']))??;
+    (j > i + 1).then_some(j + 1)
+}
+
+/// The `]` that balances the `[` at `open`; brackets in code don't count.
+fn closing(chars: &[char], open: usize, hi: usize) -> Option<usize> {
+    let (mut depth, mut i) = (0, open + 1);
+    while i < hi {
+        match chars[i] {
+            '[' => depth += 1,
+            ']' if depth == 0 => return Some(i),
+            ']' => depth -= 1,
+            _ => {}
+        }
+        i = code_end(chars, i, hi).unwrap_or(i + 1);
+    }
+    None
+}
+
+/// Whether there is a whole link in `chars[lo..hi]`.
+fn holds_link(chars: &[char], lo: usize, hi: usize) -> bool {
+    if find(chars, lo, hi, &[']', '(']).is_none() {
+        return false;
+    }
+    let mut i = lo;
+    while i < hi {
+        if chars[i] == '[' && link(chars, i, hi).is_some() {
+            return true;
+        }
+        i = code_end(chars, i, hi).unwrap_or(i + 1);
+    }
+    false
 }
 
 /// `~~struck~~` at `i`: the content's range and where the construct ends.
@@ -369,7 +404,7 @@ mod tests {
         assert_eq!(found("a **b *c*** d"), [(Bold, 2..11, 4..9), (Italic, 6..9, 7..8)]);
         assert_eq!(found("~~__x__~~"), [(Strike, 0..9, 2..7), (Bold, 2..7, 4..5)]);
         assert_eq!(found("***x***"), [(Bold, 0..7, 2..5), (Italic, 2..5, 3..4)]);
-        assert_eq!(found("`**x**` [*y*](u)"), [(Code, 0..7, 1..6), (Link, 8..16, 9..12)], "code and links are not gone into");
+        assert_eq!(found("`**x**` [*y*](u)"), [(Code, 0..7, 1..6), (Link, 8..16, 9..12), (Italic, 9..12, 10..11)], "code is not gone into");
         assert_eq!(found("ä *ö*"), [(Italic, 2..5, 3..4)]);
         for t in ["**x", "****", "snake_case_name", "a ** b"] {
             assert!(found(t).is_empty(), "{t:?}");
