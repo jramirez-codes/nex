@@ -220,6 +220,14 @@ impl AgentsPane {
             let on_screen = || viewing::seen_under(viewing, &rows.rows[team.rows.start].agent, None).is_some();
             if self.notes_open.get(&note.folder).copied().unwrap_or_else(on_screen) {
                 open.insert(row.key());
+                // Its folders are open unless the user closed them.
+                for note in rows.rows[team.notes..team.rows.end].iter().filter_map(|r| r.note.as_ref()) {
+                    if let NoteItem::Folder { path, .. } = &note.item
+                        && !self.folders_closed.contains(&(note.folder.clone(), path.clone()))
+                    {
+                        open.insert(note.key);
+                    }
+                }
             }
         }
         open
