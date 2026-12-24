@@ -29,8 +29,9 @@ export default function Ssh() {
         label: 'ssh devbox, then a split right opens on the same host and folder; the Files pane on the host shows a file’s Properties with Download, and Ctrl+G opens a file’s diff in the Changes pane',
       }}
       fallback={{
-        name: 'hero',
-        label: 'Over ssh, new tabs open on the same server: one with the git Changes pane, another with a file explorer, both on the host',
+        name: 'promo',
+        label: 'nex over ssh: a split opens on the same server, in the same folder',
+        size: [1920, 1080],
       }}
       points={POINTS}
     />
