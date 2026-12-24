@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Shape, Vec2};
 
 use crate::app::ssh::hosts::direct_target;
-use crate::app::tests::notes::project::{FAKE_SSH, ask, fake_ssh, until};
+use crate::app::tests::notes::project::{FAKE_SSH, ask, until};
 use crate::app::tests::{TempDir, TestApp};
 use crate::app::workspace::panes::PaneRequest;
 use crate::config::Config;
@@ -199,32 +199,50 @@ fn a_connected_window_runs_in_the_folder_and_waits_for_the_host() {
     assert_eq!(toast(&h).as_deref(), Some("Can't run this: nex isn't connected to the note's host."));
 }
 
-/// A stand-in `ssh` whose session runs `session` (`sh`, with the command for the host in
-/// `$last`), and a home folder and shell for it: the folder to remove, and that home.
-fn ssh_session(name: &str, session: &str) -> (std::path::PathBuf, TempDir) {
+/// Set for the process a test of this file runs again in.
+const CHILD: &str = "NEX_RUN_TEST_CHILD";
+
+/// Run `body`, the body of test `name`, in a process of its own whose `ssh` is a stand-in: the session runs `session`
+/// (`sh`, with the command for the host in `$last`) with a home folder and login shell of
+/// its own. Nothing is set for this process, which `cargo test` shares between tests.
+fn with_ssh(name: &str, session: &str, body: impl FnOnce()) {
     use std::os::unix::fs::PermissionsExt;
-    let (log, _answer) = fake_ssh(name);
-    let root = log.parent().unwrap().to_path_buf();
+    if std::env::var_os(CHILD).is_some() {
+        return body();
+    }
+    let root = TempDir::new(name);
+    let (bin, home) = (root.path().join("bin"), root.path().join("home"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let executable = |path: &Path, text: &str| {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // The login shell, a stand-in called `bash`: it shows a prompt with bracketed paste and
+    // runs the line pasted there. (A real shell would take the terminal from the stand-in
+    // `ssh`, which one at the far end of a real `ssh` can't.)
+    let shell = home.join("bash");
+    let prompt = "printf '\\033[?2004h$ '\nread -r line\nline=${line#*200~}\neval \"${line%?\\[201~*}\"\nsleep 30\n";
+    executable(&shell, &format!("#!/bin/sh\n{prompt}"));
     // Anything but a session is a note request, as `FAKE_SSH` answers.
     let notes = FAKE_SSH.trim_start_matches("#!/bin/sh\n");
-    let script = format!("#!/bin/sh\ncase \"$*\" in *nex-run*) eval \"last=\\${{$#}}\"; {session}; exit;; esac\n{notes}");
-    let path = root.join("bin/ssh");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let home = TempDir::new(name);
-    // The login shell, a stand-in: it shows a prompt with bracketed paste and runs the line
-    // pasted there. (A real shell would take the terminal from the stand-in `ssh`, which
-    // one at the far end of a real `ssh` can't.)
-    let shell = home.path().join("shell");
-    let body = "printf '\\033[?2004h$ '\nread -r line\nline=${line#*200~}\neval \"${line%?\\[201~*}\"\nsleep 30\n";
-    std::fs::write(&shell, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the test's own process, before it starts anything that reads the environment.
-    unsafe {
-        std::env::set_var("HOME", home.path());
-        std::env::set_var("SHELL", &shell);
-    }
-    (root, home)
+    let session = format!("eval \"last=\\${{$#}}\"; export HOME='{}' SHELL='{}'; {session}; exit", home.display(), shell.display());
+    executable(&bin.join("ssh"), &format!("#!/bin/sh\ncase \"$*\" in *nex-run*) {session};; esac\n{notes}"));
+
+    // The test's path without the crate's name, as the test binary takes it.
+    let test = format!("{}::{name}", module_path!().split_once("::").expect("a module of the crate").1);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env("PATH", path)
+        .env("FAKE_LOG", root.path().join("log"))
+        .env("FAKE_ANSWER", root.path().join("answer"))
+        .env("FAKE_LIST", root.path().join("list"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// Run `code` from a note of folder `dir` on an ssh host: the app and the new terminal.
@@ -242,34 +260,43 @@ fn run_over_ssh(dir: &str, code: &str) -> (TestApp, PaneId) {
 #[test]
 fn over_ssh_it_runs_in_the_hosts_folder() {
     // The host is this machine: the command for it runs under the stand-in.
-    let (root, _home) = ssh_session("run-code-ssh", "sh -c \"$last\"");
-    let dir = TempDir::new("run-code-ssh-dir");
-    let (mut h, _id) = run_over_ssh(&dir.path().to_string_lossy(), "echo ran > out.txt");
-    assert_eq!(line_of(&mut h, &dir.path().join("out.txt")), "ran");
-    let _ = std::fs::remove_dir_all(root);
+    with_ssh("over_ssh_it_runs_in_the_hosts_folder", "sh -c \"$last\"", || {
+        let dir = TempDir::new("run-code-ssh-it's");
+        let (mut h, _id) = run_over_ssh(&dir.path().to_string_lossy(), "echo ran > out.txt");
+        assert_eq!(line_of(&mut h, &dir.path().join("out.txt")), "ran");
+    });
 }
 
 #[test]
 fn over_ssh_a_missing_folder_gets_no_code() {
-    let (root, home) = ssh_session("run-code-nodir", "sh -c \"$last\"");
-    let (mut h, id) = run_over_ssh("/home/user/no-such-folder", "touch \"$HOME/ran\"");
-    assert_eq!(why_not(&mut h), "the note's folder couldn't be opened on its host.");
-    run_for(&mut h, Duration::from_millis(300));
-    assert_eq!(written(&h, id), "");
-    assert!(!home.path().join("ran").exists());
-    let _ = std::fs::remove_dir_all(root);
+    with_ssh("over_ssh_a_missing_folder_gets_no_code", "sh -c \"$last\"", || {
+        let (mut h, id) = run_over_ssh("/home/user/no-such-folder", "echo ran");
+        assert_eq!(why_not(&mut h), "the note's folder couldn't be opened on its host.");
+        assert_eq!(written(&h, id), "");
+    });
 }
 
 #[test]
 fn over_ssh_a_password_is_typed_without_losing_the_run() {
-    let session = "printf 'password: '; read -r _; sh -c \"$last\"";
-    let (root, _home) = ssh_session("run-code-password", session);
-    let dir = TempDir::new("run-code-password-dir");
-    let (mut h, id) = run_over_ssh(&dir.path().to_string_lossy(), "echo ran > out.txt");
-    until(&mut h, "ssh asks", |h| h.app.panes.terminal(id).is_some_and(|t| t.process == "ssh" && t.generation > 0));
-    run_for(&mut h, Duration::from_millis(300));
-    assert_eq!(written(&h, id), "", "nothing typed at the password prompt");
-    h.app.panes.terminal_mut(id).unwrap().input(b"secret\r".to_vec());
-    assert_eq!(line_of(&mut h, &dir.path().join("out.txt")), "ran");
-    let _ = std::fs::remove_dir_all(root);
+    with_ssh("over_ssh_a_password_is_typed_without_losing_the_run", "printf 'password: '; read -r _; sh -c \"$last\"", || {
+        let dir = TempDir::new("run-code-password-dir");
+        let (mut h, id) = run_over_ssh(&dir.path().to_string_lossy(), "echo ran > out.txt");
+        until(&mut h, "ssh asks", |h| h.app.panes.terminal(id).is_some_and(|t| t.process == "ssh" && t.generation > 0));
+        assert_eq!(written(&h, id), "", "nothing typed at the password prompt");
+        h.app.panes.terminal_mut(id).unwrap().input(b"secret\r".to_vec());
+        assert_eq!(line_of(&mut h, &dir.path().join("out.txt")), "ran");
+    });
+}
+
+/// A shell whose startup file leaves the note's folder, as `cd ~/work` in `.bashrc` does.
+#[test]
+fn a_startup_file_that_changes_folder_stops_the_run() {
+    let home = TempDir::new("run-code-rc");
+    let rc = home.path().join("rc");
+    std::fs::write(&rc, "cd /\n").unwrap();
+    let (mut h, agents) = window_running(&format!("bash --noprofile --rcfile {} -i", rc.display()));
+    let (dir, note) = h.open_new_note(agents, "run-code-rc-note", "text\n");
+    run(&mut h, note, "touch ran");
+    assert_eq!(why_not(&mut h), "its shell isn't in the note's folder.");
+    assert!(!dir.path().join("ran").exists());
 }
