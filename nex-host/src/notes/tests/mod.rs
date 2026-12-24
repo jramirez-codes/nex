@@ -6,14 +6,18 @@
 //! deleting.rs  deleting, and following a renamed note
 //! listing.rs   listing, reading and finding
 //! folders.rs   notes in folders, and moving them
+//! guards.rs    what is and isn't read: names, links, the limit
+//! moving.rs    clashes, tidying and undoing a move
 //! ```
 //!
 //! Start with `making.rs`.
 
 mod deleting;
 mod folders;
+mod guards;
 mod listing;
 mod making;
+mod moving;
 mod saving;
 
 use std::io::{self, Write};

@@ -28,7 +28,12 @@ pub fn note(args: &[String]) -> io::Result<i32> {
         "ls" | "list" if words.is_empty() => ls(&dir, a.flag("--json")),
         "new" => new(&dir, words, &a),
         "show" | "cat" if words.len() == 1 => {
-            let found = named(&dir, &words[0])?;
+            let name = &words[0];
+            let found = named(&dir, name)?;
+            // Picked by more than its path: say which, apart from the text.
+            if found.file != *name && found.file != format!("{name}.md") {
+                eprintln!("{}", found.file);
+            }
             print!("{}", notes::read(&dir, &found.file)?);
             Ok(0)
         }
@@ -113,7 +118,7 @@ fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
         (before, Some(t)) if before.len() == 1 => (&before[0], t),
         _ => return Err(bad(USAGE)),
     };
-    let found = named(dir, name)?;
+    let found = named_once(dir, name)?;
     if !a.flag("--append") {
         let saved = notes::save(dir, &found.file, &new_text, &author(), now_ms())?;
         println!("Saved {}.", saved.file);
@@ -285,7 +290,7 @@ mod tests {
         let body = dir.join("body.txt");
         std::fs::write(&body, "# Alpha\n\nmore\n").unwrap();
         let body = body.to_string_lossy().into_owned();
-        for (i, name) in ["plans/alpha.md", "plans/alpha", "alpha", "alpha.md"].into_iter().enumerate() {
+        for (i, name) in ["plans/alpha.md", "plans/alpha", "alpha"].into_iter().enumerate() {
             assert_eq!(filed(&dir, "Alpha", "plans", i as u64 + 1).file, "plans/alpha.md");
             assert_eq!(run(&dir, &["show", name]).unwrap(), 0, "{name}");
             assert_eq!(run(&dir, &["edit", name, "--file", &body]).unwrap(), 0, "{name}");
@@ -301,13 +306,39 @@ mod tests {
         let dir = scratch("folders-twice");
         filed(&dir, "Alpha", "plans", 1);
         filed(&dir, "Alpha", "work", 2);
-        for name in ["alpha", "alpha.md"] {
-            let err = run(&dir, &["rm", name]).unwrap_err().to_string();
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "replaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        for args in [&["rm", "alpha"][..], &["edit", "alpha", "--file", &body], &["edit", "alpha", "--append", "--file", &body]] {
+            let err = run(&dir, args).unwrap_err().to_string();
             assert!(err.contains("2 notes are called") && err.contains("plans/alpha.md") && err.contains("work/alpha.md"), "{err}");
         }
         assert_eq!(files(&dir), ["plans/alpha.md", "work/alpha.md"], "nothing deleted");
+        for file in files(&dir) {
+            assert_eq!(notes::read(&dir, &file).unwrap(), "# Alpha\n", "{file}");
+        }
         assert_eq!(run(&dir, &["rm", "plans/alpha"]).unwrap(), 0);
         assert_eq!(files(&dir), ["work/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_with_md_never_reaches_into_a_folder() {
+        let dir = scratch("folder-md");
+        filed(&dir, "Plan", "archive", 1);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "replaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        let err = run(&dir, &["edit", "plan.md", "--file", &body]).unwrap_err().to_string();
+        assert!(err.contains("no note"), "{err}");
+        assert_eq!(notes::read(&dir, "archive/plan.md").unwrap(), "# Plan\n");
+        // Deleted twice by the same name: the second finds nothing.
+        filed(&dir, "Alpha", "plans", 2);
+        notes::create(&dir, "Alpha", "", &notes::Author::You, 3).unwrap();
+        assert_eq!(run(&dir, &["rm", "alpha.md"]).unwrap(), 0);
+        let err = run(&dir, &["rm", "alpha.md"]).unwrap_err().to_string();
+        assert!(err.contains("no note"), "{err}");
+        assert_eq!(files(&dir), ["archive/plan.md", "plans/alpha.md"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

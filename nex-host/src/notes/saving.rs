@@ -8,7 +8,7 @@ use super::index::{Entry, ensure_dir, load_index, lock, store_index, tmp_name};
 use super::listing::{mtime_ms, note_of};
 use super::making::write_new;
 use super::text::{slug, title_of};
-use super::{Author, Note, check_name, notes_dir};
+use super::{Author, Note, check_path, notes_dir};
 
 /// Whether `stem` is `slug`'s file stem: the slug itself, or with a `-N` after it.
 pub(super) fn is_stem_of(stem: &str, slug: &str) -> bool {
@@ -36,7 +36,7 @@ pub fn save(dir: &Path, file: &str, text: &str, by: &Author, now: u64) -> io::Re
 /// What `save` and `save_over` share: under the folder's lock, write `text` as `file`'s text
 /// (when `base` is given, only while the file still holds it).
 fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Author, now: u64) -> io::Result<Saved> {
-    check_name(file)?;
+    check_path(dir, file)?;
     let folder = notes_dir(dir);
     let path = folder.join(file);
     if !folder.is_dir() {

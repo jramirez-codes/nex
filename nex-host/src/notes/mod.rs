@@ -118,8 +118,23 @@ pub fn notes_dir(dir: &Path) -> PathBuf {
 /// hidden one.
 fn check_name(file: &str) -> io::Result<()> {
     let bad_folder = file.contains('/') && folders::split(file).0.split('/').any(|part| part.is_empty() || part.starts_with('.'));
-    if bad_folder || file.contains("..") || (cfg!(windows) && file.contains('\\')) || !file.ends_with(".md") {
+    // On Windows `\` also parts folders, and `C:` names a drive.
+    if bad_folder || file.contains("..") || (cfg!(windows) && file.contains(['\\', ':'])) || !file.ends_with(".md") {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{file:?} isn't a note file name")));
+    }
+    Ok(())
+}
+
+/// [`check_name`], and no folder on the way to `file` in `dir`'s notes folder is a link,
+/// which could lead out of it. The notes folder itself may be one.
+fn check_path(dir: &Path, file: &str) -> io::Result<()> {
+    check_name(file)?;
+    let mut at = notes_dir(dir);
+    for part in folders::split(file).0.split('/').filter(|p| !p.is_empty()) {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{file:?} is in a linked folder")));
+        }
     }
     Ok(())
 }

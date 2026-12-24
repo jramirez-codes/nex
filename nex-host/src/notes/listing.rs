@@ -5,9 +5,9 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use super::folders::{MAX_DEPTH, join, split};
-use super::index::{Entry, Index, load_index};
+use super::index::{Entry, load_index};
 use super::text::{checkboxes, title_of};
-use super::{Note, check_name, notes_dir};
+use super::{Note, check_path, notes_dir};
 
 /// How far past the recorded edit a file's mtime may be before it counts as changed outside
 /// nex (writing the file and recording the edit are not at the same instant).
@@ -33,50 +33,72 @@ pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Opti
     Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes }
 }
 
-/// Add the notes in `folder` of the notes folder `root` (`depth` folders down) to `notes`, and
-/// those in its folders. Hidden folders and links are left out; a folder in it that can't be
-/// read has no notes.
-fn list_in(root: &Path, folder: &str, depth: usize, index: &Index, notes: &mut Vec<Note>) -> io::Result<()> {
-    for item in std::fs::read_dir(root.join(folder))? {
-        let Ok(item) = item else { continue };
-        let Ok(name) = item.file_name().into_string() else { continue };
-        if name.starts_with('.') {
-            continue;
-        }
-        let Ok(meta) = item.metadata() else { continue };
-        let file = join(folder, &name);
-        if meta.is_dir() {
-            // Only folders whose notes can be named (see `check_name`).
-            if depth < MAX_DEPTH && !name.contains("..") {
-                let _ = list_in(root, &file, depth + 1, index, notes);
-            }
-            continue;
-        }
-        if !meta.is_file() || !name.ends_with(".md") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
-        notes.push(note_of(&file, &text, index.notes.get(&file), Some(mtime_ms(&meta))));
-    }
-    Ok(())
+/// The most notes read from folders; the ones at the top are all read.
+const MAX_IN_FOLDERS: usize = 1000;
+
+/// Every note in `dir`, the latest edited first: all at the top, and in folders up to
+/// [`MAX_IN_FOLDERS`] of them. A folder with no notes folder has none.
+pub fn list(dir: &Path) -> io::Result<Vec<Note>> {
+    list_up_to(dir, MAX_IN_FOLDERS)
 }
 
-/// Every note in `dir`, in any folder, the latest edited first. A folder with no notes folder
-/// has none.
-pub fn list(dir: &Path) -> io::Result<Vec<Note>> {
-    let folder = notes_dir(dir);
-    if !folder.exists() {
+/// [`list`], reading at most `max` notes in folders: the shallowest folders first, then by
+/// name. Hidden folders, links and `node_modules` are left out; a folder that can't be read
+/// has no notes.
+pub(super) fn list_up_to(dir: &Path, max: usize) -> io::Result<Vec<Note>> {
+    let root = notes_dir(dir);
+    if !root.exists() {
         return Ok(Vec::new());
     }
+    let index = load_index(dir);
     let mut notes = Vec::new();
-    list_in(&folder, "", 0, &load_index(dir), &mut notes)?;
+    let mut in_folders = 0;
+    // The folders `depth` down, in order.
+    let mut level = vec![String::new()];
+    for depth in 0..=MAX_DEPTH {
+        let mut below = Vec::new();
+        for folder in &level {
+            if depth > 0 && in_folders >= max {
+                break;
+            }
+            let items = match std::fs::read_dir(root.join(folder)) {
+                Ok(items) => items,
+                Err(e) if depth == 0 => return Err(e),
+                Err(_) => continue,
+            };
+            let mut items: Vec<_> =
+                items.filter_map(|item| item.ok()).filter_map(|item| Some((item.file_name().into_string().ok()?, item))).collect();
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, item) in items {
+                if name.starts_with('.') {
+                    continue;
+                }
+                let Ok(meta) = item.metadata() else { continue };
+                let file = join(folder, &name);
+                if meta.is_dir() {
+                    // Only folders whose notes can be named (see `check_name`).
+                    if depth < MAX_DEPTH && !name.contains("..") && name != "node_modules" {
+                        below.push(file);
+                    }
+                    continue;
+                }
+                if !meta.is_file() || !name.ends_with(".md") || (depth > 0 && in_folders >= max) {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
+                notes.push(note_of(&file, &text, index.notes.get(&file), Some(mtime_ms(&meta))));
+                in_folders += usize::from(depth > 0);
+            }
+        }
+        level = below;
+    }
     notes.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| a.file.cmp(&b.file)));
     Ok(notes)
 }
 
 /// The note `file`'s text.
 pub fn read(dir: &Path, file: &str) -> io::Result<String> {
-    check_name(file)?;
+    check_path(dir, file)?;
     std::fs::read_to_string(notes_dir(dir).join(file))
 }
 
@@ -92,16 +114,19 @@ pub fn get(dir: &Path, file: &str) -> io::Result<Option<Note>> {
     Ok(Some(note_of(file, &text, load_index(dir).notes.get(file), mtime)))
 }
 
-/// The note `name` names: its file (`plans/alpha.md`), that without `.md`, its file's name
-/// without its folder (`alpha.md`, `alpha`), or its title (case ignored), in that order.
+/// The note `name` names. A name ending in `.md` is its file (`plans/alpha.md`) and nothing
+/// else. Any other is that without `.md`, its file's name without its folder (`alpha`), or
+/// its title (case ignored), in that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
     let mut notes = list(dir)?;
-    let stem = name.strip_suffix(".md").unwrap_or(name);
-    let at = notes
-        .iter()
-        .position(|n| n.file == name)
-        .or_else(|| notes.iter().position(|n| n.file.strip_suffix(".md") == Some(stem)))
-        .or_else(|| notes.iter().position(|n| split(&n.file).1.strip_suffix(".md") == Some(stem)))
-        .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)));
+    let at = if name.ends_with(".md") {
+        notes.iter().position(|n| n.file == name)
+    } else {
+        notes
+            .iter()
+            .position(|n| n.file.strip_suffix(".md") == Some(name))
+            .or_else(|| notes.iter().position(|n| split(&n.file).1.strip_suffix(".md") == Some(name)))
+            .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)))
+    };
     Ok(at.map(|i| notes.swap_remove(i)))
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::*;
 
 /// Every file and folder under `dir`'s notes folder, as `a/b` paths, in order.
-fn tree(dir: &Path) -> Vec<String> {
+pub(super) fn tree(dir: &Path) -> Vec<String> {
     fn walk(root: &Path, folder: &str, found: &mut Vec<String>) {
         for item in std::fs::read_dir(root.join(folder)).unwrap() {
             let item = item.unwrap();
@@ -24,20 +24,20 @@ fn tree(dir: &Path) -> Vec<String> {
 }
 
 /// Write `text` by hand at `file` in the notes folder.
-fn by_hand(dir: &Path, file: &str, text: &str) -> PathBuf {
+pub(super) fn by_hand(dir: &Path, file: &str, text: &str) -> PathBuf {
     let path = notes_dir(dir).join(file);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, text).unwrap();
     path
 }
 
-fn files(dir: &Path) -> Vec<String> {
+pub(super) fn files(dir: &Path) -> Vec<String> {
     let mut files: Vec<String> = list(dir).unwrap().into_iter().map(|n| n.file).collect();
     files.sort();
     files
 }
 
-fn move_note(dir: &Path, note: &Note, to: &str) -> io::Result<Note> {
+pub(super) fn move_note(dir: &Path, note: &Note, to: &str) -> io::Result<Note> {
     move_if(dir, &note.file, &Identity::of(note), to)
 }
 

@@ -10,9 +10,9 @@ use super::deleting::{Identity, locate};
 use super::index::{Index, ensure_dir, load_index, lock, store_index};
 use super::listing::list;
 use super::making::{write_named, write_new};
-use super::saving::{base_stem, is_stem_of};
+use super::saving::is_stem_of;
 use super::text::slug;
-use super::{Note, check_name, notes_dir};
+use super::{Note, check_path, notes_dir};
 
 /// How many folders deep a note can be: deeper ones aren't listed, nor made.
 pub const MAX_DEPTH: usize = 8;
@@ -78,16 +78,21 @@ fn as_on_disk(dir: &Path, folder: &str) -> io::Result<String> {
 }
 
 /// Remove `folder` and the folders it is in while they are empty, never the notes folder
-/// itself nor one that holds anything.
+/// itself nor one that holds anything. One that isn't there is passed over.
 pub(super) fn tidy(dir: &Path, folder: &str) {
     let mut left = folder;
-    while !left.is_empty() && std::fs::remove_dir(notes_dir(dir).join(left)).is_ok() {
-        left = split(left).0;
+    while !left.is_empty() {
+        match std::fs::remove_dir(notes_dir(dir).join(left)) {
+            // A name too long to make isn't there either.
+            Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => break,
+            _ => left = split(left).0,
+        }
     }
 }
 
-/// Take a free name for `note` in `to`: its own, else the next `<slug>-N.md`. An empty file
-/// holds it, for the note's file to be renamed over.
+/// Take a free name for `note` in `to`: its own, else the next with `-N` after its title's
+/// slug when the name is that, after the whole name when not. An empty file holds it, for the
+/// note's file to be renamed over.
 fn take_name(dir: &Path, index: &Index, to: &str, note: &Note) -> io::Result<String> {
     let name = split(&note.file).1;
     let own = join(to, name);
@@ -95,8 +100,8 @@ fn take_name(dir: &Path, index: &Index, to: &str, note: &Note) -> io::Result<Str
         return Ok(own);
     }
     let (stem, titled) = (name.strip_suffix(".md").unwrap_or(name), slug(&note.title));
-    let stem = if is_stem_of(stem, &titled) { titled } else { base_stem(name) };
-    write_new(dir, index, to, &stem, "")
+    let stem = if is_stem_of(stem, &titled) { &titled } else { stem };
+    write_new(dir, index, to, stem, "")
 }
 
 /// Move the note `identity` of `dir`, last seen as `file`, into `folder` (as typed, see
@@ -106,7 +111,7 @@ fn take_name(dir: &Path, index: &Index, to: &str, note: &Note) -> io::Result<Str
 /// the note, under its file name now; one already in `folder` is left as it is. A folder left
 /// empty is removed.
 pub fn move_if(dir: &Path, file: &str, identity: &Identity, folder: &str) -> io::Result<Note> {
-    check_name(file)?;
+    check_path(dir, file)?;
     let folder = clean_folder(folder)?;
     if !notes_dir(dir).is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
