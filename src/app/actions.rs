@@ -365,12 +365,14 @@ impl App {
                         a.jump_missed();
                     }
                 }
+                PaneRequest::RunCode(code) => self.run_code_block(ctx, pane, code),
                 PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
                 PaneRequest::Agents(agents::Request::OpenNote { folder, file }) => self.open_note(ctx, pane, folder, file),
                 PaneRequest::Agents(agents::Request::NewNote { folder }) => self.new_note(ctx, pane, folder),
                 PaneRequest::Agents(agents::Request::DeleteNote { folder, file, title, identity }) => {
                     self.confirm_delete_note(folder, file, title, identity)
                 }
+                PaneRequest::Agents(agents::Request::MoveNote { folder, file, title, identity }) => self.ask_move_note(folder, file, title, identity),
             }
         }
     }

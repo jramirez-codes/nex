@@ -6,9 +6,9 @@
 //! Start with `layout` (the lines stacked into a [`Layout`]). It is made of `line` (one line laid
 //! out) and `text` (a line's text as a galley), in the `sizes`. `places` answers where a char is
 //! in it, what is at a point and how the caret moves by rows; `paint` draws it. `highlight` has
-//! the code blocks' syntax colours and `copy_button` their Copy buttons.
+//! the code blocks' syntax colours and `buttons` their Run and Copy buttons.
 
-pub mod copy_button;
+pub mod buttons;
 pub mod highlight;
 mod layout;
 mod line;

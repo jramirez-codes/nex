@@ -1,6 +1,6 @@
 //! A real egui context to show an editor in, a frame at a time, and what each frame painted.
 
-use egui::{Event, Id, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
+use egui::{Event, Id, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
 use crate::project_notes::editor::tests::NONE;
 use crate::project_notes::editor::{Editor, EditorArgs};
@@ -8,8 +8,8 @@ use crate::ui::theme::Theme;
 
 /// The editor alone in a window, and what it is shown with.
 pub(in crate::project_notes::editor) struct Rig {
-    pub(super) ctx: egui::Context,
-    pub(super) time: f64,
+    pub(in crate::project_notes::editor) ctx: egui::Context,
+    pub(in crate::project_notes::editor) time: f64,
     pub(in crate::project_notes::editor) width: f32,
     pub(in crate::project_notes::editor) focused: bool,
     pub(super) edited: bool,
@@ -26,10 +26,26 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) painted: Vec<(Pos2, std::sync::Arc<egui::Galley>)>,
     /// The rects the last frame painted.
     pub(in crate::project_notes::editor) rects: Vec<egui::Rect>,
+    /// The same rects with their fills.
+    pub(super) filled: Vec<(egui::Rect, egui::Color32)>,
+    /// A dialog is open over the window.
+    pub(super) dialog: bool,
+    /// The editor is shown with animations on.
+    pub(super) animate: bool,
     /// The last frame's recoloured text: the colour, and what it is clipped to.
     pub(super) tinted: Vec<(egui::Color32, Rect)>,
     /// Everything put on the clipboard so far.
     pub(in crate::project_notes::editor) copied: Vec<String>,
+    /// Everything a Run button handed out so far.
+    pub(in crate::project_notes::editor) ran: Vec<String>,
+    /// The Reading bar is drawn over the editor while it reads, as the note pane does.
+    pub(in crate::project_notes::editor) bar: bool,
+    /// The modifier keys held.
+    pub(in crate::project_notes::editor) modifiers: Modifiers,
+    /// The cursor the last frame asked for.
+    pub(in crate::project_notes::editor) cursor: egui::CursorIcon,
+    /// Every link opened so far.
+    pub(in crate::project_notes::editor) opened: Vec<String>,
 }
 
 impl Rig {
@@ -49,8 +65,16 @@ impl Rig {
             menus: 0,
             painted: Vec::new(),
             rects: Vec::new(),
+            filled: Vec::new(),
+            animate: false,
+            dialog: false,
             tinted: Vec::new(),
             copied: Vec::new(),
+            ran: Vec::new(),
+            bar: false,
+            modifiers: NONE,
+            cursor: egui::CursorIcon::Default,
+            opened: Vec::new(),
         }
     }
 
@@ -61,12 +85,16 @@ impl Rig {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 600.0))),
             time: Some(self.time),
             events,
+            modifiers: self.modifiers,
             ..Default::default()
         };
-        let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
-        let (mut changed, mut menus) = (false, 0);
-        let (theme, cover) = (&self.theme, self.cover);
+        let (focused, zoom, touch, bar, animate) = (self.focused, self.zoom, self.touch, self.bar, self.animate);
+        let (mut changed, mut menus, mut opened) = (false, 0, Vec::new());
+        let (theme, cover, dialog) = (&self.theme, self.cover, self.dialog);
         let out = self.ctx.run(input, |ctx| {
+            if dialog {
+                egui::Modal::new(Id::new("dialog")).show(ctx, |ui| ui.label("Sure?"));
+            }
             if let Some(r) = cover {
                 egui::Area::new(Id::new("cover")).order(egui::Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
                     ui.allocate_exact_size(r.size(), egui::Sense::click());
@@ -74,17 +102,27 @@ impl Rig {
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let args = EditorArgs { id: Id::new("editor"), theme, focused, animate: false, zoom, touch };
+                let args = EditorArgs { id: Id::new("editor"), theme, focused, animate, zoom, touch };
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;
                 menus += usize::from(out.menu.is_some());
+                opened.extend(out.open);
+                self.ran.extend(out.run);
+                if let Some(state) = e.reading().filter(|_| bar)
+                    && let Some(cmd) = crate::project_notes::editor::reading::bar::show(ui, ui.painter(), rect, Id::new("bar"), state, None)
+                {
+                    e.reading_command(cmd);
+                }
             });
         });
         self.edited |= changed;
         self.menus += menus;
+        self.opened.append(&mut opened);
+        self.cursor = out.platform_output.cursor_icon;
         let mut texts = Vec::new();
         self.rects.clear();
+        self.filled.clear();
         self.painted = out
             .shapes
             .iter()
@@ -104,6 +142,7 @@ impl Rig {
         for s in &out.shapes {
             collect(&s.shape, &mut texts);
             collect_rects(&s.shape, &mut self.rects);
+            collect_filled(&s.shape, &mut self.filled);
         }
         for c in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = c {
@@ -125,6 +164,13 @@ impl Rig {
         self.frame(e, ev);
     }
 
+    /// Frames until the buttons have been where they are long enough to take a press.
+    pub(in crate::project_notes::editor) fn calm(&mut self, e: &mut Editor) {
+        for _ in 0..8 {
+            self.frame(e, vec![]);
+        }
+    }
+
     pub(in crate::project_notes::editor) fn click(&mut self, e: &mut Editor, at: Pos2) {
         let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
         for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
@@ -137,6 +183,14 @@ fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
     match shape {
         egui::Shape::Rect(r) => out.push(r.rect),
         egui::Shape::Vec(v) => v.iter().for_each(|s| collect_rects(s, out)),
+        _ => {}
+    }
+}
+
+fn collect_filled(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+    match shape {
+        egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_filled(s, out)),
         _ => {}
     }
 }

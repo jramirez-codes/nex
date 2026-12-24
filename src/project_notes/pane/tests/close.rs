@@ -121,14 +121,19 @@ fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `finish_closes` waits for every close thread of the process, and `cargo test` runs the tests in
+/// one: those that time it take turns.
+static QUITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn finish_closes_waits_for_the_threads_but_not_forever() {
+    let _alone = QUITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(100)));
     let start = Instant::now();
     finish_closes(Duration::from_secs(2));
     assert!(start.elapsed() >= Duration::from_millis(90) && start.elapsed() < Duration::from_secs(2));
     assert!(CLOSES.lock().unwrap().is_empty());
-    spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_secs(5)));
+    spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(1500)));
     let start = Instant::now();
     finish_closes(Duration::from_millis(100));
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -161,4 +166,69 @@ fn a_close_after_a_renaming_save_writes_to_the_new_name() {
     assert_eq!(md_files(&dir), [renamed.file.clone()], "no copy, no second note");
     assert_eq!(notes::read(&dir, &renamed.file).expect("the file"), "# Better plan\nmore\n");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_of_what_was_read_holds_up_a_quit_for_a_moment_and_a_delete_not_at_all() {
+    let _alone = QUITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    spawn_report(|| std::thread::sleep(Duration::from_secs(8)));
+    let start = Instant::now();
+    assert!(wait_closes(&Folder::local(PathBuf::from("/tmp/demo-report")), Duration::from_secs(5)));
+    assert!(start.elapsed() < Duration::from_millis(500));
+    finish_closes(Duration::from_secs(10));
+    assert!(start.elapsed() >= Duration::from_secs(1) && start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+}
+
+/// The note was renamed on its host, and the connection drops as the close looks for it or
+/// writes there: the text may have landed, so it is kept in a copy, not made a second note.
+#[cfg(unix)]
+#[test]
+fn a_connection_lost_while_following_a_renamed_note_makes_no_second_one() {
+    use crate::project_notes::store::fake_ssh::FakeSsh;
+    use nex_host::proto::{NoteFolder, Response};
+    // The first save finds no file; the next one, and a read after it, get no answer.
+    let script = "read -r line\necho \"$line\" >> \"$here/log\"\ncase \"$line\" in\n\
+        *note_save*) [ -f \"$here/tried\" ] && : > \"$here/lost\" && exit 255; : > \"$here/tried\"; cat \"$here/gone\";;\n\
+        *note_list*) [ -f \"$here/no-list\" ] && exit 255; cat \"$here/list\";;\n\
+        *note_read*) [ -f \"$here/lost\" ] && exit 255; cat \"$here/read\";;\n\
+        *) cat \"$here/made\";;\nesac\n";
+    for lost_at in ["list", "save"] {
+        let ssh = FakeSsh::new(&format!("close-{lost_at}"), script);
+        let copies = temp_dir(&format!("close-{lost_at}-copies"));
+        let note = |file: &str| Note { file: file.into(), title: "Plan".into(), ..renamed_note() };
+        let answer = |name: &str, r: Response| std::fs::write(ssh.root.join(name), format!("{}\n", serde_json::to_string(&r).unwrap())).unwrap();
+        let folders = vec![NoteFolder { dir: "/home/user/project".into(), notes: vec![note("better.md")], error: None }];
+        answer("gone", Response::error("no such note: plan.md"));
+        answer("list", Response { ok: true, folders: Some(folders), ..Response::default() });
+        answer("read", Response { ok: true, text: Some("# Plan\n".into()), note: Some(note("better.md")), ..Response::default() });
+        answer("made", Response { ok: true, note: Some(note("plan-2.md")), ..Response::default() });
+        if lost_at == "list" {
+            std::fs::write(ssh.root.join("no-list"), "").unwrap();
+        }
+        let mut close = close_of(remote_folder(), "plan.md", "# Plan\n", "# Plan\ntyped\n");
+        close.note = Some(note("plan.md"));
+        close.write_in(None, Some(&copies));
+        let sent = std::fs::read_to_string(&ssh.log).unwrap();
+        assert!(!sent.contains("note_make"), "{lost_at}: {sent}");
+        assert_eq!(sent.matches("note_save").count(), if lost_at == "list" { 1 } else { 2 }, "{lost_at}: {sent}");
+        let kept: Vec<_> = std::fs::read_dir(&copies).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert_eq!(kept, ["# Plan\ntyped\n"], "{lost_at}");
+        assert_eq!(take_close_reports().len(), 1, "{lost_at}");
+        let _ = std::fs::remove_dir_all(&copies);
+    }
+}
+
+#[cfg(unix)]
+fn renamed_note() -> Note {
+    Note {
+        file: String::new(),
+        title: String::new(),
+        started_by: Some(Author::You),
+        started_at: 5,
+        edited_by: None,
+        edited_at: 6,
+        checked: 0,
+        boxes: 0,
+        fresh: Vec::new(),
+    }
 }

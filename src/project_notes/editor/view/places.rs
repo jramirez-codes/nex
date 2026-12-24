@@ -1,6 +1,8 @@
-//! Where things are in a [`Layout`]: the char at a point, the caret's bar, a selection's rects, the
-//! fold arrows and Copy buttons, and how the caret moves by visual rows. All in the column's own
-//! coordinates.
+//! Where things are in a [`Layout`]: the char or link at a point, the caret's bar, a selection's rects,
+//! the fold arrows and code block buttons, and how the caret moves by visual rows. All in the column's
+//! own coordinates.
+
+use std::ops::Range;
 
 use egui::text::CCursor;
 use egui::{Galley, Pos2, Rect, Vec2};
@@ -43,6 +45,11 @@ fn row_of(rows: &[(usize, usize, f32)], idx: usize) -> usize {
 impl Layout {
     /// The nearest line that takes room, to a point at `y`.
     fn line_near(&self, y: f32) -> Option<usize> {
+        // In the row a code block gives its buttons, above its text: its first code line.
+        let mut blocks = self.blocks.iter().zip(&self.block_code).filter(|(_, code)| !code.is_empty());
+        if let Some((_, code)) = blocks.find(|(b, code)| y >= b.top() && y < self.lines[code.start - 1].top) {
+            return Some(code.start);
+        }
         let dist = |v: &LineView| if y < v.top { v.top - y } else { (y - (v.top + v.height)).max(0.0) };
         let mut best: Option<(usize, f32)> = None;
         for (i, v) in self.lines.iter().enumerate().filter(|(_, v)| !v.hidden) {
@@ -52,6 +59,30 @@ impl Layout {
             }
         }
         best.map(|(i, _)| i)
+    }
+
+    /// The link whose text, or address where that shows, is under `pos` (column coordinates): its
+    /// line and the columns of its address.
+    pub fn link_at(&self, pos: Vec2) -> Option<(usize, Range<usize>)> {
+        let line = self.line_near(pos.y)?;
+        let v = &self.lines[line];
+        let at = (pos - Vec2::new(v.x, v.top)).to_pos2();
+        let under = |a: usize, b: usize| v.idx_rects(a, b).iter().any(|r| r.contains(at));
+        let mut idx = 0;
+        // (Code has no spans, so no links.)
+        for s in &v.spans {
+            let (from, n) = (idx, s.text.chars().count());
+            idx += n;
+            if !under(from, idx) {
+                continue;
+            }
+            let (a, b) = s.link.or_else(|| {
+                let col = s.src.start + (0..n).find(|k| under(from + k, from + k + 1))?;
+                v.spans.iter().filter_map(|s| s.link).find(|(a, b)| (*a..*b).contains(&col))
+            })?;
+            return Some((line, v.marker + a..v.marker + b));
+        }
+        None
     }
 
     /// The column in `line` at the point `pos` (column coordinates).
@@ -134,6 +165,45 @@ impl Layout {
         let b = self.blocks[block];
         let (side, inset) = (COPY_SIZE * self.zoom, COPY_INSET * self.zoom);
         Rect::from_min_size(Pos2::new(b.right() - inset - side, b.top() + inset), Vec2::splat(side))
+    }
+
+    /// Whether code block `block` has buttons: it has code, and takes the room for one (a block
+    /// folded away takes none).
+    pub(super) fn has_buttons(&self, block: usize) -> bool {
+        !self.block_code[block].is_empty() && self.blocks[block].height() >= (COPY_INSET + COPY_SIZE) * self.zoom
+    }
+
+    /// Code block `block`'s Run button, left of its Copy button; `None` for one that has none.
+    pub fn run_button(&self, block: usize) -> Option<Rect> {
+        self.block_run.get(block)?.as_ref()?;
+        let copy = self.copy_button(block);
+        let right = copy.left() - BUTTON_GAP * self.zoom;
+        Some(Rect::from_min_max(Pos2::new(right - RUN_WIDTH * self.zoom, copy.top()), Pos2::new(right, copy.bottom())))
+    }
+
+    /// Where a press is on the Copy button of `block`: by finger it is larger, but only to the
+    /// middle of the gap to a Run button.
+    pub(in crate::project_notes::editor) fn copy_hit(&self, block: usize, touch: bool) -> Rect {
+        let button = self.copy_button(block);
+        if !touch {
+            return button;
+        }
+        let mut r = button.expand(COPY_INSET * self.zoom);
+        if self.run_button(block).is_some() {
+            r.min.x = r.min.x.max(button.left() - BUTTON_GAP / 2.0 * self.zoom);
+        }
+        r
+    }
+
+    /// [`copy_hit`](Self::copy_hit) for the Run button.
+    pub(in crate::project_notes::editor) fn run_hit(&self, block: usize, touch: bool) -> Option<Rect> {
+        let button = self.run_button(block)?;
+        if !touch {
+            return Some(button);
+        }
+        let mut r = button.expand(COPY_INSET * self.zoom);
+        r.max.x = r.max.x.min(button.right() + BUTTON_GAP / 2.0 * self.zoom);
+        Some(r)
     }
 
     /// Whether `r` (column coordinates) is over a row of text in code block `block`.

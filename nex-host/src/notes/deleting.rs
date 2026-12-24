@@ -5,9 +5,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::folders::{split, tidy};
 use super::index::{load_index, lock, store_index};
-use super::listing::list;
-use super::{Author, Note, check_name, notes_dir};
+use super::listing::{list, note_at};
+use super::{Author, Note, check_path, notes_dir};
 
 /// Where note `old` is now that its file is gone (renamed by a new title, outside this
 /// writer): the listed note started at the same time by the same author, if one is. A note
@@ -31,7 +32,7 @@ pub fn moved_from(old: &Note, listed: Vec<Note>) -> Option<Note> {
 /// Delete note `file` of `dir`: its file and its index entry, under the folder's lock. A
 /// missing file is `NotFound` (its index entry, if any, is dropped all the same).
 pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
-    check_name(file)?;
+    check_path(dir, file)?;
     let folder = notes_dir(dir);
     let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
     if !folder.is_dir() {
@@ -54,6 +55,9 @@ fn remove_locked(dir: &Path, file: &str) -> io::Result<()> {
     // which `list` ignores, so it never fails a delete that happened.
     if index.notes.remove(file).is_some() {
         let _ = store_index(dir, &mut index);
+    }
+    if gone {
+        tidy(dir, split(file).0);
     }
     if gone { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))) }
 }
@@ -87,34 +91,39 @@ impl Identity {
 /// `NotFound` when it isn't there; `Other`, saying so, when `file` is there and nothing
 /// recorded can tell whether it is the same note.
 pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<String> {
-    check_name(file)?;
+    check_path(dir, file)?;
     let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
     if !notes_dir(dir).is_dir() {
         return Err(missing());
     }
     let _lock = lock(dir)?;
-    let listed = list(dir)?;
-    let named = listed.iter().find(|n| n.file == file);
-    let name = if named.is_some_and(|n| identity.is(n)) {
-        file.to_string()
-    } else {
-        let unrecorded = named.is_some() && identity.started_by.is_none();
-        let old = Note {
-            file: file.to_string(),
-            title: String::new(),
-            started_by: identity.started_by.clone(),
-            started_at: identity.started_at,
-            edited_by: None,
-            edited_at: 0,
-            checked: 0,
-            boxes: 0,
-        };
-        match moved_from(&old, listed) {
-            Some(note) => note.file,
-            None if unrecorded => return Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
-            None => return Err(missing()),
-        }
-    };
+    let name = locate(dir, file, identity)?.file;
     remove_locked(dir, &name)?;
     Ok(name)
+}
+
+/// The note `identity` of `dir`, last seen as `file`: under that name, else where it is now
+/// (see [`moved_from`]). The errors are [`delete_if`]'s.
+pub(super) fn locate(dir: &Path, file: &str, identity: &Identity) -> io::Result<Note> {
+    let named = note_at(dir, file);
+    let unrecorded = named.is_some() && identity.started_by.is_none();
+    if let Some(note) = named.filter(|n| identity.is(n)) {
+        return Ok(note);
+    }
+    let old = Note {
+        file: file.to_string(),
+        title: String::new(),
+        started_by: identity.started_by.clone(),
+        started_at: identity.started_at,
+        edited_by: None,
+        edited_at: 0,
+        checked: 0,
+        boxes: 0,
+        fresh: Vec::new(),
+    };
+    match moved_from(&old, list(dir)?) {
+        Some(note) => Ok(note),
+        None if unrecorded => Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))),
+    }
 }

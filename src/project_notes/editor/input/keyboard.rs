@@ -4,6 +4,7 @@
 use egui::{Key, Modifiers};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::formatting::Mark;
 use crate::project_notes::editor::model::{self, Pos};
 
 /// How much of the view a page up or down keeps in sight, and the least it moves.
@@ -101,18 +102,23 @@ impl Editor {
         let plain = !m.ctrl && !m.alt && !m.command && !m.mac_cmd;
         match key {
             Key::ArrowLeft | Key::ArrowRight | Key::Backspace | Key::Delete => plain || word_key(m),
-            Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown => plain,
+            Key::ArrowUp | Key::ArrowDown => plain || line_key(m),
+            Key::PageUp | Key::PageDown | Key::Tab => plain,
             Key::Home | Key::End => plain || command_key(m),
-            Key::Enter | Key::Tab => plain,
-            Key::A | Key::Y => command_key(m) && !m.shift,
+            Key::Enter => plain || command_key(m) && !m.shift,
+            Key::A | Key::Y | Key::F | Key::B | Key::I | Key::K => command_key(m) && !m.shift,
             Key::Z => command_key(m),
             _ => false,
         }
     }
 
     /// A key for the editor (arrows, Home/End, Enter, Backspace, Delete, Tab, Ctrl+A, …),
-    /// when it [`wants`](Self::wants) it. Returns whether it used it.
+    /// when it [`wants`](Self::wants) it, or for the search field while that is open. Returns
+    /// whether it used it.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if let Some(used) = self.find_key(key, modifiers) {
+            return used;
+        }
         if !Editor::wants(key, modifiers) {
             return false;
         }
@@ -122,6 +128,7 @@ impl Editor {
         match key {
             Key::ArrowLeft => self.horizontal(false, m.shift, word),
             Key::ArrowRight => self.horizontal(true, m.shift, word),
+            Key::ArrowUp | Key::ArrowDown if line_key(m) => self.move_lines(key == Key::ArrowDown),
             Key::ArrowUp => self.vertical(-1, m.shift, false),
             Key::ArrowDown => self.vertical(1, m.shift, false),
             Key::PageUp => self.vertical(-1, m.shift, true),
@@ -130,7 +137,12 @@ impl Editor {
             Key::End => self.home_end(true, m.shift, command),
             Key::Backspace => self.backspace(word),
             Key::Delete => self.delete_forward(word),
+            Key::Enter if command => self.toggle_tasks(),
             Key::Enter => self.enter(),
+            Key::B => self.toggle_mark(Mark::Bold),
+            Key::I => self.toggle_mark(Mark::Italic),
+            Key::K => self.make_link(),
+            Key::F => self.open_find(),
             Key::Tab => self.tab(m.shift),
             Key::A => {
                 self.anchor = Some(Pos::default());
@@ -161,4 +173,9 @@ fn command_key(m: Modifiers) -> bool {
         crate::platform::ShortcutStyle::Ctrl => m.ctrl && !m.alt && !m.mac_cmd,
         crate::platform::ShortcutStyle::Cmd => m.mac_cmd && !m.alt && !m.ctrl,
     }
+}
+
+/// Moving lines up and down: Alt (Option on macOS) alone.
+fn line_key(m: Modifiers) -> bool {
+    m.alt && !m.shift && !m.ctrl && !m.command && !m.mac_cmd
 }

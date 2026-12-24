@@ -83,7 +83,8 @@ src/
 │   ├── workspace/        opening, moving and closing panes, and the binary split tree +
 │   │   │                 directional focus (layout.rs)
 │   │   ├── tabs/             a tab, the set of them, Back to the previous tab (history.rs)
-│   │   ├── panes/            the pane store (store.rs), pane drag, sticky panes, note panes
+│   │   ├── panes/            the pane store (store.rs), pane drag, sticky panes, note panes,
+│   │   │                     running a note's code block (run_code.rs)
 │   │   ├── draw/             drawing the shown tab's panes, their headers and cell metrics
 │   │   └── agents/           which agents run where (tracking.rs); opening Agents panes and
 │   │                         tabs, jumping to an agent (mod.rs)
@@ -105,6 +106,7 @@ src/
 │   ├── osc7.rs           PTY wrapper that picks up OSC 7 (the shell's working directory)
 │   ├── remote.rs         a pane whose shell is a nex-host session on a host nex connects
 │   │                     to itself (the Android app, `--remote`)
+│   ├── run/              a note's code block: when its shell may be sent it, and why not
 │   ├── search.rs         scrollback search, URL and OSC 8 link detection
 │   └── snapshot.rs       copy of the visible screen, taken under the lock
 ├── render/           drawing the terminal grid
@@ -149,7 +151,9 @@ src/
 │   ├── store/            where a note is read and saved: this machine, or a host's nex-host
 │   ├── pane/             the note pane (its notice row, saving as you type)
 │   └── editor/           its live-preview editor: model/ (what the markdown means), input/,
-│                         view/ (laying out and painting), reading/ (word by word, at a speed)
+│                         view/ (laying out and painting), reading/ (word by word, at a speed),
+│                         find.rs (Ctrl+F), formatting.rs (bold, italic, links, ticking),
+│                         moving.rs (lines up and down)
 ├── agents/           the Agents pane: every Claude Code / Codex agent at a glance
 │   ├── mod.rs            the pane's state and keys
 │   ├── model/            which panes are agents and what they're doing (`Tracker`, tracker.rs),
@@ -181,7 +185,7 @@ src/
 │                     mic/; pump.rs: the reader threads they share; machine.rs: Machine (here
 │                     or a host) and Location for the Files and Changes panes, and LoginLatch
 ├── ui/               shared UI kit: theme.rs, widgets.rs (with PaneFrame and Segmented), nav.rs
-│   │                 (NavKey)
+│   │                 (NavKey), search_bar.rs (the search field of a terminal and a note)
 │   ├── motion/           glide.rs (easing and tweens), scroll.rs (ScrollView: wheel, finger,
 │   │                     fling, scrollbar), fling.rs, press and hold, touch pans
 │   ├── overlays/         toasts, notices, alerts, sheet.rs (glass dialogs), edit_menu.rs (the

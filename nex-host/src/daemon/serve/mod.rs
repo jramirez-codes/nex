@@ -98,6 +98,8 @@ fn answer(state: &Arc<State>, request: Request) -> Response {
         Request::NoteMake { dir, title, text, key } => notes::note_make(&dir, title.as_deref(), &text, key.as_deref()),
         Request::NoteSave { dir, file, base, text } => notes::note_save(&dir, &file, &base, &text),
         Request::NoteDelete { dir, file, identity } => notes::note_delete(&dir, &file, identity.as_ref()),
+        Request::NoteMove { dir, file, folder, identity } => notes::note_move(&dir, &file, &folder, &identity),
+        Request::NoteSeen { dir, ids } => notes::note_seen(&dir, &ids),
         // `serve` streams these itself; they never get here.
         Request::Watch => Response::error(format!("{}: watch is a stream", proto::BAD_REQUEST)),
         Request::Attach { .. } => Response::error(format!("{}: attach is a stream", proto::BAD_REQUEST)),

@@ -31,6 +31,7 @@
 //!
 //! - `load`: the first read, re-reads, and input that came before the text.
 //! - `save`: the save cycle and conflicts.
+//! - `seen`: the lines an agent changed, highlighted until they're read.
 //! - `input`: keys, typing, the clipboard, the selection and the Reading aid.
 //! - `paint`: drawing the pane.
 //! - `notice`: the notice row.
@@ -46,9 +47,12 @@ mod copies;
 mod delete;
 mod input;
 mod load;
+mod moving;
+pub use moving::Handover;
 mod notice;
 mod paint;
 mod save;
+mod seen;
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +63,7 @@ pub use paint::{NoteAction, NotePaint};
 
 use crate::project_notes::pane::load::{Early, Reread};
 use crate::project_notes::pane::save::Done;
+use crate::project_notes::pane::seen::Seen;
 use std::io;
 use std::path::Path;
 use std::time::Instant;
@@ -97,6 +102,8 @@ pub struct NotePane {
     read_at: Instant,
     /// Bumped by every save that starts: a re-read that began before one is stale.
     writes: u64,
+    /// Set while the note is being moved: no save or re-read starts (see `moving`).
+    held: Option<Handover>,
     /// The file's text as someone else changed it, while ours is unsaved: nothing is saved
     /// until one of the two is chosen.
     conflict: Option<String>,
@@ -117,6 +124,8 @@ pub struct NotePane {
     load: Job<io::Result<(String, Option<Note>)>>,
     save: Job<io::Result<Done>>,
     reread: Job<(u64, Reread)>,
+    /// What was read of the lines an agent changed, on its way to the index.
+    seen: Seen,
     /// Keys, typing and pastes that came before the text was in, played into it once it is.
     early: Vec<Early>,
 }
@@ -137,6 +146,7 @@ impl NotePane {
             due_at: None,
             read_at: Instant::now(),
             writes: 0,
+            held: None,
             conflict: None,
             error: None,
             load_retry_at: None,
@@ -147,6 +157,7 @@ impl NotePane {
             load: Job::new(),
             save: Job::new(),
             reread: Job::new(),
+            seen: Seen::default(),
             early: Vec::new(),
         }
     }

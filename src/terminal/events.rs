@@ -68,6 +68,7 @@ impl Terminal {
             self.last_output = Instant::now();
         }
         match event {
+            Event::Title(title) if self.run_marker(&title) => {}
             Event::Title(title) => {
                 self.refresh_process_info_for_title();
                 self.osc_title_owner.clone_from(&self.process);

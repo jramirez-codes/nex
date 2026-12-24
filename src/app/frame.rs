@@ -34,16 +34,14 @@ impl eframe::App for App {
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_mics();
-        self.save_session_on_exit();
-        self.finish_notes_on_exit();
+        self.quit_notes(Self::save_session_on_exit);
     }
 
     /// The same on iOS, where eframe draws with wgpu (no glow context to pass).
     #[cfg(target_os = "ios")]
     fn on_exit(&mut self) {
         self.stop_mics();
-        self.save_session_on_exit();
-        self.finish_notes_on_exit();
+        self.quit_notes(Self::save_session_on_exit);
     }
 
     /// Files dragged in from another window, reported as winit does on X11, and the system
@@ -68,8 +66,11 @@ impl eframe::App for App {
         }
         // The connect screen's text fields take what the on-screen keyboard typed; terminals
         // take it in `handle_keyboard`.
-        if self.connect.active && self.tabs.is_empty() {
+        // So does the field of the dialog that moves a note.
+        if self.connect.active && self.tabs.is_empty() || self.note_move.asking() {
             connect::take_typed(&mut raw_input.events);
+        } else if self.note_move.dropping() {
+            drop(crate::platform::typed_text());
         }
     }
 

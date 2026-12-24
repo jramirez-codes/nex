@@ -10,16 +10,41 @@ use crate::project_notes::editor::tests::rules::gesture::Arrow;
 use crate::project_notes::editor::tests::rules::random::{Rng, line, reloaded};
 use crate::project_notes::editor::tests::{NONE, Rig, SHIFT};
 
-const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
-const COMMAND: Modifiers = Modifiers { ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), command: true, ..Modifiers::NONE };
-const COMMAND_SHIFT: Modifiers = Modifiers { shift: true, ..COMMAND };
+pub(super) const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
+pub(super) const COMMAND: Modifiers =
+    Modifiers { ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), command: true, ..Modifiers::NONE };
+pub(super) const COMMAND_SHIFT: Modifiers = Modifiers { shift: true, ..COMMAND };
 
 /// The panes and zooms a note is shown in.
 const WIDTHS: [f32; 4] = [360.0, 360.0, 800.0, 1100.0];
 const ZOOMS: [f32; 5] = [1.0, 1.0, 1.5, 2.0, 3.0];
 
+pub(super) const MOVES: [Key; 8] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown];
+pub(super) const EDITS: [(Key, Modifiers); 20] = [
+    (Key::Backspace, NONE),
+    (Key::Backspace, NONE),
+    (Key::Backspace, NONE),
+    (Key::Backspace, ALT),
+    (Key::Delete, NONE),
+    (Key::Delete, NONE),
+    (Key::Delete, ALT),
+    (Key::Enter, NONE),
+    (Key::Enter, NONE),
+    (Key::Tab, NONE),
+    (Key::Tab, SHIFT),
+    (Key::Z, COMMAND),
+    (Key::Z, COMMAND),
+    (Key::Z, COMMAND_SHIFT),
+    (Key::ArrowUp, ALT),
+    (Key::ArrowDown, ALT),
+    (Key::B, COMMAND),
+    (Key::I, COMMAND),
+    (Key::K, COMMAND),
+    (Key::Enter, COMMAND),
+];
+
 /// Frames until nothing scrolls.
-fn settle(rig: &mut Rig, e: &mut Editor) {
+pub(super) fn settle(rig: &mut Rig, e: &mut Editor) {
     for _ in 0..60 {
         let was = e.scroll.pos;
         rig.frame(e, vec![]);
@@ -39,9 +64,11 @@ pub(super) struct Run {
     pub(super) n: usize,
     pub(super) last: Option<Pos2>,
     /// Where a run of clicks started, and on which line: a double click takes the word it first
-    /// pressed, though the note scrolled between.
-    pub(super) first: Option<(Pos2, usize)>,
+    /// pressed, though the note scrolled between. An edit (the count then is kept) ends the run.
+    pub(super) first: Option<(Pos2, usize, u64)>,
     pub(super) arrow: Option<Arrow>,
+    /// The edit count at a long press that selected nothing, until a click: its menu can be up.
+    pub(super) empty_hold: Option<u64>,
     /// The next press is where the last one was.
     pub(super) again: bool,
 }
@@ -68,28 +95,11 @@ impl Run {
             }
         }
         settle(&mut rig, &mut e);
-        Run { r, rig, e, n, last: None, first: None, arrow: None, again: false }
+        Run { r, rig, e, n, last: None, first: None, arrow: None, empty_hold: None, again: false }
     }
 
     /// One key; whether it can edit.
     fn key(&mut self) -> bool {
-        const MOVES: [Key; 8] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown];
-        const EDITS: [(Key, Modifiers); 14] = [
-            (Key::Backspace, NONE),
-            (Key::Backspace, NONE),
-            (Key::Backspace, NONE),
-            (Key::Backspace, ALT),
-            (Key::Delete, NONE),
-            (Key::Delete, NONE),
-            (Key::Delete, ALT),
-            (Key::Enter, NONE),
-            (Key::Enter, NONE),
-            (Key::Tab, NONE),
-            (Key::Tab, SHIFT),
-            (Key::Z, COMMAND),
-            (Key::Z, COMMAND),
-            (Key::Z, COMMAND_SHIFT),
-        ];
         if self.r.below(2) == 0 {
             let (key, mods) = if self.r.below(12) == 0 {
                 (Key::A, COMMAND)
@@ -103,7 +113,8 @@ impl Run {
                 let on = matches!(key, Key::ArrowRight | Key::ArrowDown | Key::End | Key::PageDown);
                 assert!(if on { self.e.caret >= caret } else { self.e.caret <= caret }, "{key:?} took {caret:?} to {:?}", self.e.caret);
             }
-            return false;
+            // Alt with Up or Down moves lines.
+            return mods == ALT && matches!(key, Key::ArrowUp | Key::ArrowDown);
         }
         let (key, mods) = self.r.pick(&EDITS);
         self.say(&format!("{key:?} {mods:?}"));
@@ -136,6 +147,9 @@ impl Run {
     }
 
     pub(super) fn step(&mut self) {
+        if self.e.finding() {
+            return self.step_finding();
+        }
         let was = State::of(&self.e);
         // After a click on an arrow, often one in the same place once the lines have moved.
         if self.arrow.is_some() && self.r.below(3) == 0 {
@@ -153,7 +167,7 @@ impl Run {
             self.gesture(&was);
             return settle(&mut self.rig, &mut self.e);
         }
-        match self.r.below(22) {
+        match self.r.below(23) {
             0..=4 => {
                 self.rig.focused = true;
                 let edits = self.key();
@@ -202,6 +216,12 @@ impl Run {
                 check(&self.e, &was, Allowed::Edit);
             }
             12 | 13 => self.resize(&was),
+            14 => {
+                self.say("find");
+                self.rig.focused = true;
+                self.e.key(Key::F, COMMAND);
+                self.rig.frame(&mut self.e, vec![]);
+            }
             _ => self.gesture(&was),
         }
         settle(&mut self.rig, &mut self.e);

@@ -5,6 +5,9 @@
 //! - `layout`: where the rows go.
 //! - `folding`: open, folded, clicks, glass and sliding.
 //! - `menu`: the ⋮ menu, right click, long touch and delete.
+//! - `folders`: folders of notes, and moving a note to one.
+//! - `moving`: the selection follows a moved note.
+//! - `depth`: the indent of nested folders.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -23,9 +26,12 @@ use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
 use std::time::Instant;
 
+mod depth;
+mod folders;
 mod folding;
 mod layout;
 mod menu;
+mod moving;
 mod rows;
 
 const DIR: &str = "/tmp/demo";
@@ -35,7 +41,17 @@ fn identity(started_at: u64, started_by: Option<Author>) -> Identity {
 }
 
 fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: usize, boxes: usize) -> Note {
-    Note { file: file.into(), title: title.into(), started_by: by.clone(), started_at: edited_at, edited_by: by, edited_at, checked, boxes }
+    Note {
+        file: file.into(),
+        title: title.into(),
+        started_by: by.clone(),
+        started_at: edited_at,
+        edited_by: by,
+        edited_at,
+        checked,
+        boxes,
+        fresh: Vec::new(),
+    }
 }
 
 /// A library with three notes in `/tmp/demo`: the latest edited first.

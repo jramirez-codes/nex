@@ -8,7 +8,7 @@ use nex_host::notes::{self, Author};
 use nex_host::util::now_ms;
 
 #[cfg(target_os = "linux")]
-use crate::app::tests::notes::project::{FAKE_SSH, fake_ssh, listing, remote_note};
+use crate::app::tests::notes::project::{FAKE_SSH, listing, remote_note};
 use crate::app::tests::notes::project::{ask_delete, copies, identity, key, note_files, open_with_unsaved_typing, settle_jobs, until, window};
 use crate::project_notes::Folder;
 #[cfg(target_os = "linux")]
@@ -96,19 +96,17 @@ fn a_note_someone_else_retitled_is_deleted_under_its_new_name() {
 fn quitting_waits_for_a_delete_under_way() {
     use crate::project_notes::store::Host;
     use crate::remote::SshTarget;
-    let (log, answer) = fake_ssh("quit-delete");
-    let slow = FAKE_SSH.replace("#!/bin/sh\n", "#!/bin/sh\nsleep 1\n");
-    std::fs::write(log.parent().unwrap().join("bin").join("ssh"), slow).unwrap();
+    let ssh = crate::project_notes::store::fake_ssh::FakeSsh::new("quit-delete", &format!("sleep 1\n{FAKE_SSH}"));
     let ok = serde_json::to_string(&nex_host::proto::Response::ok()).unwrap();
-    std::fs::write(&answer, format!("{ok}\n")).unwrap();
-    std::fs::write(log.parent().unwrap().join("list"), listing("/home/user/project", vec![remote_note("plan.md")])).unwrap();
+    std::fs::write(&ssh.answer, format!("{ok}\n")).unwrap();
+    std::fs::write(ssh.root.join("list"), listing("/home/user/project", vec![remote_note("plan.md")])).unwrap();
     let (mut h, _dir, _file, _agents) = window();
     let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
     let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
     let ctx = h.ctx.clone();
     h.app.delete_note(&ctx, folder, "plan.md".into(), Identity::of(&remote_note("plan.md")));
-    h.app.finish_notes_on_exit();
-    assert!(std::fs::read_to_string(&log).is_ok_and(|s| s.contains("note_delete")), "the delete was done before quit returned");
+    h.app.finish_notes_on_exit(Duration::from_secs(10));
+    assert!(std::fs::read_to_string(&ssh.log).is_ok_and(|s| s.contains("note_delete")), "the delete was done before quit returned");
 }
 
 #[test]

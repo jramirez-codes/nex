@@ -1,0 +1,125 @@
+//! Links in a note, in the whole app: what is clicked or tapped reaches the browser.
+
+use std::cell::RefCell;
+
+use egui::{Event, Modifiers, Pos2, Shape, TouchPhase, Vec2};
+
+use crate::app::tests::{DESKTOP, PHONE, TempDir, TestApp, btn, quiet_shell};
+use crate::pane::PaneId;
+
+const NOTE: &str = "First line.\n\n[the page](https://a.example/page)\n\nhttps://a.example/bare\n\nLast line.\n";
+
+thread_local! {
+    static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The addresses opened since the last call.
+fn opened() -> Vec<String> {
+    OPENED.with(RefCell::take)
+}
+
+/// A window showing [`NOTE`], where a link opened is recorded instead of starting the browser.
+fn note_window(screen: Vec2) -> (TestApp, TempDir, PaneId) {
+    let mut s = TestApp::new(quiet_shell(), screen);
+    opened();
+    s.app.input.open_link = |uri| OPENED.with(|o| o.borrow_mut().push(uri.to_string_lossy().into_owned()));
+    let agents = s.split_agents_beside_shell();
+    let (dir, id) = s.open_new_note(agents, "note-links", NOTE);
+    s.frames(30);
+    (s, dir, id)
+}
+
+/// A point on the line of the note drawn as `text`.
+fn on(s: &mut TestApp, text: &str) -> Pos2 {
+    let drawn = s.frame(vec![]).shapes.into_iter().find_map(|c| match c.shape {
+        Shape::Text(t) if t.galley.text() == text => Some(t.pos + Vec2::new(12.0, t.galley.size().y / 2.0)),
+        _ => None,
+    });
+    drawn.unwrap_or_else(|| panic!("{text:?} isn't drawn"))
+}
+
+/// Hold a finger at `at` until it selects, lift it, and let the menu show.
+fn long_press(s: &mut TestApp, at: Pos2) {
+    s.touch(0, TouchPhase::Start, at);
+    s.frames(60);
+    s.touch(0, TouchPhase::End, at);
+    s.frames(30);
+}
+
+fn click(s: &mut TestApp, at: Pos2, modifiers: Modifiers) {
+    for events in [vec![Event::PointerMoved(at)], vec![btn(at, true)], vec![btn(at, false)]] {
+        let mut input = s.input(events);
+        input.modifiers = modifiers;
+        s.frame_with(input);
+    }
+    // (The next click is no double click.)
+    s.frames(60);
+}
+
+#[test]
+fn ctrl_click_opens_a_notes_links_in_the_browser_and_a_plain_click_does_not() {
+    let (mut s, _dir, id) = note_window(DESKTOP);
+    for (text, address) in [("the page", "https://a.example/page"), ("https://a.example/bare", "https://a.example/bare")] {
+        let at = on(&mut s, text);
+        click(&mut s, at, Modifiers::COMMAND);
+        assert_eq!(opened(), [address]);
+    }
+    let at = on(&mut s, "Last line.");
+    click(&mut s, at, Modifiers::COMMAND);
+    let at = on(&mut s, "the page");
+    click(&mut s, at, Modifiers::NONE);
+    assert!(opened().is_empty());
+    assert_eq!(s.app.panes.note(id).unwrap().text(), format!("# Plan\n\n{NOTE}"), "nothing was edited");
+}
+
+#[test]
+fn a_tap_opens_a_notes_links_on_a_phone() {
+    let (mut s, _dir, id) = note_window(PHONE);
+    for (text, address) in [("the page", "https://a.example/page"), ("https://a.example/bare", "https://a.example/bare")] {
+        let at = on(&mut s, text);
+        s.tap(at);
+        s.frames(60);
+        assert_eq!(opened(), [address]);
+    }
+    let at = on(&mut s, "Last line.");
+    s.tap(at);
+    assert!(opened().is_empty());
+    assert_eq!(s.app.panes.note(id).unwrap().text(), format!("# Plan\n\n{NOTE}"), "nothing was edited");
+}
+
+#[test]
+fn a_tap_on_a_link_with_the_edit_menu_up_only_closes_the_menu() {
+    let (mut s, _dir, id) = note_window(PHONE);
+    let last = on(&mut s, "Last line.");
+    long_press(&mut s, last);
+    assert!(s.app.edit_menu_rect().is_some(), "the menu shows");
+
+    let link = on(&mut s, "the page");
+    assert!(!s.app.edit_menu_rect().unwrap().contains(link), "the link is clear of the menu");
+    s.tap(link);
+    s.frames(60);
+    assert!(opened().is_empty());
+    assert_eq!(s.app.edit_menu_items(), None);
+    assert_eq!(s.app.panes.note(id).unwrap().copy(), None, "nothing is left selected");
+
+    let link = on(&mut s, "[the page](https://a.example/page)");
+    s.tap(link);
+    assert_eq!(opened(), ["https://a.example/page"]);
+}
+
+#[test]
+fn a_link_opens_after_the_menu_of_a_long_press_on_an_empty_place_is_closed() {
+    let (mut s, _dir, id) = note_window(PHONE);
+    let last = on(&mut s, "Last line.");
+    long_press(&mut s, last + Vec2::new(0.0, 150.0));
+    assert!(s.app.edit_menu_rect().is_some(), "the menu shows");
+    assert_eq!(s.app.panes.note(id).unwrap().copy(), None, "over nothing");
+
+    s.tap(last);
+    s.frames(60);
+    assert_eq!(s.app.edit_menu_items(), None);
+    assert!(opened().is_empty());
+    let link = on(&mut s, "the page");
+    s.tap(link);
+    assert_eq!(opened(), ["https://a.example/page"]);
+}

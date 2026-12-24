@@ -154,7 +154,7 @@ pub(super) fn text_lines(
         RowKind::Agent => l.agent(),
         RowKind::Sub if !m.narrow => l.wide_member(),
         // Drawn by `note_row`.
-        RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => None,
+        RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote => None,
         RowKind::Sub => l.narrow_member(),
     };
     (l.shifted, worktree)

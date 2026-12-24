@@ -43,6 +43,19 @@ pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
     egui_glass::paint(p, r, radius as f32, &mat);
 }
 
+/// `accent`-tinted glass marking what's selected in `r`, `strength` strong (1 at rest), as in
+/// the Agents, Files and Changes panes. Where glass can't draw, a translucent accent fill.
+pub fn glass_highlight(p: &Painter, r: Rect, radius: f32, accent: Color32, strength: f32) {
+    if strength <= 0.01 {
+        return;
+    }
+    if egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, radius, &glass::agents_highlight(accent, strength));
+    } else {
+        p.rect_filled(r, radius, accent.gamma_multiply((0.25 * strength).min(0.36)));
+    }
+}
+
 /// The glass of a pane over the wallpaper: [`glass::pane`], under the name its callers use.
 pub use crate::ui::surfaces::glass::pane as pane_material;
 

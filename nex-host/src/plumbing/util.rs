@@ -34,6 +34,9 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// The shells whose `-l -c` works as in sh.
+pub const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"];
+
 /// `s` as one word for a POSIX shell (and fish): bare when every character is plain
 /// (letters, digits, `_./-+:,@%=`, and `~` when `allow_tilde`), else single-quoted:
 /// `'it'\''s'`. Leave `allow_tilde` off for a word that was already literal (an argv),

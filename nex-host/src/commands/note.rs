@@ -1,21 +1,27 @@
 //! `note`: the project notes of the folder an agent works in (`.nex/notes`, see
 //! `nex_host::notes`): make, list, read and edit them.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
+use nex_host::clis::{self, Cli};
 use nex_host::notes::{self, Author, Identity, Note};
-use nex_host::util::now_ms;
+use nex_host::proto::{SHELL_KIND, Session};
+use nex_host::util::{SHELLS, now_ms, shell_quote};
 
 use crate::client;
 use crate::commands::args::Args;
 use crate::commands::{bad, me};
 
-const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append] | rm NAME] [--cwd DIR]";
+const USAGE: &str =
+    "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append | --base VERSION] | rm NAME] [--cwd DIR]";
 
 /// `note ls | new | show | edit | rm`, in the current folder (or `--cwd`).
 pub fn note(args: &[String]) -> io::Result<i32> {
-    let a = Args::parse(args, &["--file", "--cwd"], &["--json", "--append"])?;
+    let mut a = Args::parse(args, &["--file", "--cwd", "--base"], &["--json", "--append"])?;
+    // After a lone `--`, a name that looks like an option.
+    let rest = std::mem::take(&mut a.rest);
+    a.words.extend(rest);
     let dir = match a.value("--cwd") {
         Some(c) => nex_host::paths::expand_home(c),
         None => std::env::current_dir()?,
@@ -28,8 +34,18 @@ pub fn note(args: &[String]) -> io::Result<i32> {
         "ls" | "list" if words.is_empty() => ls(&dir, a.flag("--json")),
         "new" => new(&dir, words, &a),
         "show" | "cat" if words.len() == 1 => {
-            let found = named(&dir, &words[0])?;
-            print!("{}", notes::read(&dir, &found.file)?);
+            let name = &words[0];
+            let found = named(&dir, name)?;
+            let text = notes::read(&dir, &found.file)?;
+            print!("{text}");
+            io::stdout().flush()?;
+            // Beside the text, so it's in no copy of it. Which note it is: the command names it to
+            // an agent; anyone else is told when they gave less than its path.
+            if matches!(author(), Author::Agent { .. }) {
+                eprintln!("\n(to change this note: {} -)", command("edit", &found.file, &a, Some(&notes::version(&text))));
+            } else if found.file != *name && found.file != format!("{name}.md") {
+                eprintln!("{}", found.file);
+            }
             Ok(0)
         }
         "edit" if !words.is_empty() => edit(&dir, words, &a),
@@ -42,12 +58,23 @@ pub fn note(args: &[String]) -> io::Result<i32> {
     }
 }
 
-/// Who's running this: the agent it's in, or someone at a shell.
+/// Who's running this: an agent, or you at a shell.
 fn author() -> Author {
-    let Some(id) = me() else { return Author::You };
-    match client::session(&id) {
-        Some(s) => Author::Agent { name: s.name, cli: Some(s.kind) },
-        None => Author::Agent { name: id, cli: None },
+    author_in(me().and_then(|id| client::session(&id)).as_ref(), clis::running_us(|var| std::env::var(var).ok()))
+}
+
+/// The author of what a command writes in nex-host session `session` (`None`: a terminal
+/// nex-host doesn't run), run by the agent CLI `cli` as far as its environment says. A session
+/// has an id whatever it runs, so in a shell's only an agent running there makes it an agent's.
+/// A session of any other program counts as an agent.
+fn author_in(session: Option<&Session>, cli: Option<Cli>) -> Author {
+    if let Some(s) = session.filter(|s| s.kind != SHELL_KIND && s.kind != "nu" && !SHELLS.contains(&s.kind.as_str())) {
+        return Author::Agent { name: s.name.clone(), cli: Some(s.kind.clone()) };
+    }
+    let in_shell = || clis::by_kind(session?.running.as_deref()?);
+    match cli.or_else(in_shell) {
+        Some(cli) => Author::Agent { name: cli.label().to_string(), cli: Some(cli.kind().to_string()) },
+        None => Author::You,
     }
 }
 
@@ -55,15 +82,23 @@ fn named(dir: &Path, name: &str) -> io::Result<Note> {
     notes::find(dir, name)?.ok_or_else(|| bad(format!("no note \"{name}\" in {} (nex-host note ls lists them)", nex_host::paths::tilde(dir))))
 }
 
-/// The one note `name` names, for a command that can't be undone: a file name or
-/// stem picks exactly one, a title that more than one note has is refused, naming their files.
+/// The one note `name` names, for a command that can't be undone: a file's name with `.md`, or
+/// its path, picks exactly one; a bare name (also when one of them is at the top) or a title
+/// that more than one note has is refused, naming their files.
 fn named_once(dir: &Path, name: &str) -> io::Result<Note> {
     let found = named(dir, name)?;
-    let stem = name.strip_suffix(".md").unwrap_or(name);
-    if found.file == name || found.file.strip_suffix(".md") == Some(stem) {
+    if found.file == name || (name.contains('/') && found.file.strip_suffix(".md") == Some(name)) {
         return Ok(found);
     }
-    let same: Vec<String> = notes::list(dir)?.into_iter().filter(|n| n.title.eq_ignore_ascii_case(name)).map(|n| n.file).collect();
+    let listed = notes::list(dir)?;
+    let same: Vec<String> = listed.iter().filter(|n| notes::split(&n.file).1.strip_suffix(".md") == Some(name)).map(|n| n.file.clone()).collect();
+    if same.len() > 1 {
+        return Err(bad(format!("{} notes are called \"{name}\" ({}); name one by its folder and file", same.len(), same.join(", "))));
+    }
+    if !same.is_empty() {
+        return Ok(found);
+    }
+    let same: Vec<String> = listed.into_iter().filter(|n| n.title.eq_ignore_ascii_case(name)).map(|n| n.file).collect();
     if same.len() > 1 {
         return Err(bad(format!("{} notes are titled \"{name}\" ({}); name one by its file", same.len(), same.join(", "))));
     }
@@ -99,12 +134,38 @@ fn new(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
     Ok(0)
 }
 
+/// The command that does `what` to note `file`, in the folder `a` was given and with `--base base`,
+/// for a shell. A note's file can have any name: a cloned repository can bring one.
+fn command(what: &str, file: &str, a: &Args, base: Option<&str>) -> String {
+    let option = |name: &str, value: Option<&str>| value.map(|v| format!(" {name} {}", shell_quote(v, false))).unwrap_or_default();
+    let options = option("--cwd", a.value("--cwd")) + &option("--base", base);
+    let file = shell_quote(file, false);
+    if file.starts_with('-') { format!("nex-host note {what}{options} -- {file}") } else { format!("nex-host note {what} {file}{options}") }
+}
+
 fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
     let (name, new_text) = match body(words, a)? {
         (before, Some(t)) if before.len() == 1 => (&before[0], t),
         _ => return Err(bad(USAGE)),
     };
-    let found = named(dir, name)?;
+    if a.flag("--append") && a.value("--base").is_some() {
+        return Err(bad(USAGE));
+    }
+    let found = named_once(dir, name)?;
+    if let Some(base) = a.value("--base") {
+        let old = notes::read(dir, &found.file)?;
+        if notes::version(&old) == base
+            && let notes::Saved::Written(note) = notes::save_over(dir, &found.file, &old, &new_text, &author(), now_ms())?
+        {
+            println!("Saved {}.", note.file);
+            return Ok(0);
+        }
+        return Err(io::Error::other(format!(
+            "{} has changed since you read it, so nothing was saved. Read it again with `{}` and make your change to what it says now",
+            found.file,
+            command("show", &found.file, a, None)
+        )));
+    }
     if !a.flag("--append") {
         let saved = notes::save(dir, &found.file, &new_text, &author(), now_ms())?;
         println!("Saved {}.", saved.file);
@@ -183,8 +244,11 @@ fn age(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{age, named_once, note, remove};
-    use nex_host::notes;
+    use super::{age, author_in, named_once, note, remove};
+    use nex_host::clis::{CLAUDE, CODEX};
+    use nex_host::notes::{self, Author};
+    use nex_host::proto::{SHELL_KIND, Session};
+    use nex_host::util::SHELLS;
 
     fn run(dir: &std::path::Path, words: &[&str]) -> std::io::Result<i32> {
         let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -248,6 +312,152 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(run(&dir, &["rm", "nope"]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty folder to keep notes in.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nex-note-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A note called `title`, moved into `folder`.
+    fn filed(dir: &std::path::Path, title: &str, folder: &str, now: u64) -> notes::Note {
+        let made = notes::create(dir, title, "", &notes::Author::You, now).unwrap();
+        notes::move_if(dir, &made.file, &notes::Identity::of(&made), folder).unwrap()
+    }
+
+    fn files(dir: &std::path::Path) -> Vec<String> {
+        let mut files: Vec<String> = notes::list(dir).unwrap().into_iter().map(|n| n.file).collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_note_in_a_folder_is_named_by_path_or_name() {
+        let dir = scratch("folder");
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "# Alpha\n\nmore\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        for (i, name) in ["plans/alpha.md", "plans/alpha", "alpha"].into_iter().enumerate() {
+            assert_eq!(filed(&dir, "Alpha", "plans", i as u64 + 1).file, "plans/alpha.md");
+            assert_eq!(run(&dir, &["show", name]).unwrap(), 0, "{name}");
+            assert_eq!(run(&dir, &["edit", name, "--file", &body]).unwrap(), 0, "{name}");
+            assert_eq!(notes::read(&dir, "plans/alpha.md").unwrap(), "# Alpha\n\nmore\n", "{name}");
+            assert_eq!(run(&dir, &["rm", name]).unwrap(), 0, "{name}");
+            assert!(files(&dir).is_empty(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_of_a_name_in_two_folders_fails_and_a_path_picks_one() {
+        let dir = scratch("folders-twice");
+        filed(&dir, "Alpha", "plans", 1);
+        filed(&dir, "Alpha", "work", 2);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "replaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        for args in [&["rm", "alpha"][..], &["edit", "alpha", "--file", &body], &["edit", "alpha", "--append", "--file", &body]] {
+            let err = run(&dir, args).unwrap_err().to_string();
+            assert!(err.contains("2 notes are called") && err.contains("plans/alpha.md") && err.contains("work/alpha.md"), "{err}");
+        }
+        assert_eq!(files(&dir), ["plans/alpha.md", "work/alpha.md"], "nothing deleted");
+        for file in files(&dir) {
+            assert_eq!(notes::read(&dir, &file).unwrap(), "# Alpha\n", "{file}");
+        }
+        assert_eq!(run(&dir, &["rm", "plans/alpha"]).unwrap(), 0);
+        assert_eq!(files(&dir), ["work/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bare_name_shared_with_a_note_at_the_top_is_refused() {
+        let dir = scratch("folders-and-top");
+        filed(&dir, "Alpha", "plans", 1);
+        notes::create(&dir, "Alpha", "", &notes::Author::You, 2).unwrap();
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "# Alpha\n\nreplaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        // Twice: a first one that worked would leave the second a single note to take.
+        for args in [&["rm", "alpha"][..], &["rm", "alpha"], &["edit", "alpha", "--file", &body]] {
+            let err = run(&dir, args).unwrap_err().to_string();
+            assert!(
+                err.contains("2 notes are called") && err.contains("(alpha.md, plans/alpha.md)") | err.contains("(plans/alpha.md, alpha.md)"),
+                "{err}"
+            );
+        }
+        assert_eq!(files(&dir), ["alpha.md", "plans/alpha.md"], "nothing deleted");
+        // With `.md` it is the one at the top.
+        assert_eq!(run(&dir, &["edit", "alpha.md", "--file", &body]).unwrap(), 0);
+        assert_eq!(notes::read(&dir, "plans/alpha.md").unwrap(), "# Alpha\n");
+        assert_eq!(run(&dir, &["rm", "alpha.md"]).unwrap(), 0);
+        assert_eq!(files(&dir), ["plans/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_with_md_never_reaches_into_a_folder() {
+        let dir = scratch("folder-md");
+        filed(&dir, "Plan", "archive", 1);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "replaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        let err = run(&dir, &["edit", "plan.md", "--file", &body]).unwrap_err().to_string();
+        assert!(err.contains("no note"), "{err}");
+        assert_eq!(notes::read(&dir, "archive/plan.md").unwrap(), "# Plan\n");
+        // Deleted twice by the same name: the second finds nothing.
+        filed(&dir, "Alpha", "plans", 2);
+        notes::create(&dir, "Alpha", "", &notes::Author::You, 3).unwrap();
+        assert_eq!(run(&dir, &["rm", "alpha.md"]).unwrap(), 0);
+        let err = run(&dir, &["rm", "alpha.md"]).unwrap_err().to_string();
+        assert!(err.contains("no note"), "{err}");
+        assert_eq!(files(&dir), ["archive/plan.md", "plans/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_with_a_new_title_keeps_the_note_in_its_folder() {
+        let dir = scratch("folder-retitle");
+        filed(&dir, "Alpha", "plans", 1);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "# Beta\n").unwrap();
+        assert_eq!(run(&dir, &["edit", "plans/alpha", "--file", &body.to_string_lossy()]).unwrap(), 0);
+        assert_eq!(files(&dir), ["plans/beta.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session of `kind`, with `running` typed at its prompt.
+    fn session(kind: &str, running: Option<&str>) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "id": "a1b2c3d4", "kind": kind, "name": "builder", "cwd": "/", "argv": [], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": "idle", "running": running,
+        }))
+        .unwrap()
+    }
+
+    fn agent(name: &str, kind: &str) -> Author {
+        Author::Agent { name: name.into(), cli: Some(kind.into()) }
+    }
+
+    #[test]
+    fn what_you_type_in_a_shell_nex_host_runs_is_yours() {
+        assert_eq!(author_in(Some(&session(SHELL_KIND, None)), None), Author::You);
+        for shell in SHELLS.into_iter().chain(["nu"]) {
+            assert_eq!(author_in(Some(&session(shell, None)), None), Author::You, "{shell}");
+        }
+        assert_eq!(author_in(None, None), Author::You, "a terminal of your own");
+    }
+
+    #[test]
+    fn an_agent_is_the_author_wherever_it_runs() {
+        assert_eq!(author_in(Some(&session("claude", None)), Some(CLAUDE)), agent("builder", "claude"));
+        assert_eq!(author_in(Some(&session("gemini", None)), None), agent("builder", "gemini"), "one nex-host has no tell for");
+        // Typed at a shell's prompt, or in a terminal nex-host doesn't run.
+        assert_eq!(author_in(Some(&session(SHELL_KIND, None)), Some(CLAUDE)), agent("Claude Code", "claude"));
+        assert_eq!(author_in(Some(&session(SHELL_KIND, Some("codex"))), None), agent("Codex", "codex"));
+        assert_eq!(author_in(None, Some(CODEX)), agent("Codex", "codex"));
     }
 
     #[test]

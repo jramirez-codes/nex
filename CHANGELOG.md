@@ -54,8 +54,32 @@ All notable changes to nex are documented here. The format follows
   A heading takes its size from the first `#`. Headings and list items with something under
   them fold: click the arrow that shows beside them on hover (always, on a phone), and again,
   or the `…`, to open them.
+- Links in notes open: Ctrl+click (Cmd+click on macOS) one, as in the terminal, or tap it on a
+  phone. That goes for `[text](address)` links and for bare `https://` addresses, which are now
+  drawn as links too. A plain click still places the caret, links in code stay plain text, and
+  only web (`https`, `http`) and `mailto` addresses open.
+- On Windows, links open without going through `cmd`, which cut an address at an `&` and ran what
+  followed it.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
+- Run a note's shell commands: a code block marked `sh`, `bash`, `zsh` or `console` has a **Run**
+  button left of Copy. It opens a terminal in a new tab, in the project's folder (on the note's ssh
+  host, when it has one), and pastes the commands into your shell there, so output, prompts and
+  history work as usual; each press opens another tab. Comments are left out, and of a `console`
+  block only the commands after a `$ ` run (an output line that starts with `$ ` counts as one).
+  Nothing runs unless you press the button. A block nex can't follow for certain, such as one
+  with quotes nested in `$(…)`, a prompt other than `$ `, or a `!` that zsh would take from the
+  history (`"Done!"`), has no Run button. The commands are sent only once the shell is
+  at its prompt, in the project's folder; type in the tab first, lose the connection, or have a
+  startup file go to another folder, and they are dropped with a message that says why (on a
+  host, the folder is checked only when its shell reports one). It needs a shell nex knows that
+  has bracketed paste (zsh, fish, bash 5.1 or later; not nu, dash or the bash that comes with
+  macOS), and isn't there on Windows. As with any paste, the lines after a command that opens
+  another shell (`ssh devbox`) run in your own shell once that one ends, not inside it.
+- **Copy** on a note's code block is always visible, not only on hover. It and Run are Liquid
+  Glass. A press on either counts once the button has been in its place, with nothing on top,
+  for a moment (0.3 s), so one that slides under your finger, or that a closing menu uncovers,
+  isn't pressed.
 - A Reading aid for notes: select text and pick **Read** in the menu over it. The words that
   matter light up one after another where they are, the next one faintly, held longer on long
   words and at punctuation; filler words are passed over (never a "not" or a "without"), and
@@ -66,10 +90,46 @@ All notable changes to nex are documented here. The format follows
   and nothing edits the note meanwhile. On a phone the round keyboard button plays and pauses,
   and dragging it does what the arrow keys do, until the reading is closed. Folded text is
   skipped and stays folded.
+- Find in a note: Ctrl+F (Cmd+F on macOS) opens the terminal's search field over the note. Every
+  match is highlighted, Enter and Shift+Enter go to the next and the previous one, a match in a
+  folded section opens the fold while it is the current one, and Esc closes the field with the
+  match selected. On a light background the field, in terminals too, is now light.
+- Formatting keys in notes (Cmd on macOS): Ctrl+B and Ctrl+I make the selection or the caret's
+  word bold or italic, and take it off again, only the selected part of it when part is
+  selected; Ctrl+K makes it a link; Ctrl+Enter ticks or unticks the checkboxes on the selected
+  lines. A URL pasted over selected text makes that text
+  a link.
+- Alt+Up and Alt+Down (Option on macOS) move the line or the selected lines of a note. A list
+  item takes its sub-bullets with it, and a folded line what it hides; a folded heading goes past
+  whole sections.
 - Delete a note from the Agents pane: click the ⋮ on its row (or right-click the row) and pick
   **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
   an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an
   ssh host; an older one says it can't.
+- Note folders: the Notes group shows the folders under `.nex/notes/` as rows that open and close
+  with a click, one inside another as on disk, each with how many notes it holds. **Move to
+  folder…** in a note's ⋮ menu moves it into one, or into a new one you type (`plans/q1` makes a
+  folder in a folder); a pane that has the note open follows it. A folder is removed when its last
+  note leaves, and one with no notes isn't shown. `nex-host note ls`, `show`, `edit` and `rm` take
+  a note in a folder by its path (`plans/alpha.md`) or a bare name; folders can share a bare name,
+  and then `edit` and `rm` refuse it. nex-host (protocol 8) lists and moves them on an ssh host; an
+  older one shows only the notes at the top and says it can't move them.
+- See what an agent changed in a note: the lines it added or changed with `nex-host note edit`
+  are highlighted, with a green bar beside them, until you've read them, which is once they have
+  been on screen in the focused note for as long as reading them takes. That also goes for a note
+  that was closed at the time, and for notes on an ssh host (nex-host protocol 7; with an older
+  one nothing is highlighted). Your own edits never are, and the note's file isn't touched: which
+  lines are unread is kept in `index.json`. `nex-host note` now knows an agent (Claude Code, Codex
+  or Pi) in any terminal, and what you type yourself in a shell nex-host runs is yours. Not
+  highlighted: an agent's edit of the `.md` file itself, or one it makes over its own `ssh`. A
+  command you run from inside an agent (Claude Code's `!`) counts as the agent's, and so does one
+  in a nex window that an agent started, or in a nex-host session of any program but a shell. When
+  more than about 2000 lines change at once, moved lines aren't marked, and an older nex or
+  nex-host that saves any note in a folder drops the folder's highlights. A line you take out keeps its highlight
+  if it is back within ten minutes.
+- `nex-host note edit NAME --base VERSION` saves only if the note is still the one that was read, so
+  an agent can't wipe out what you typed meanwhile. `note show` tells an agent the version, and the
+  agents' manual says to use it.
 - `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
   `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
   folder they work in, recorded under their name.
@@ -85,6 +145,12 @@ All notable changes to nex are documented here. The format follows
   a touch screen) is a glass dropdown with icons, the action bar floats over the listing as a
   glass pill with the list scrolling under it, the type-to-find pill and the path bar's
   current folder are glass, and the folder a drag would drop into lights up with an accent rim.
+
+- The Changes pane has the same Liquid Glass. The selected file is marked by accent-tinted
+  glass that glides to the next one (fainter while the keys scroll the diff), the picked
+  filter (All, Changes, Staged) is glass too, and the file's header is a glass pill the diff
+  scrolls under. The selected file keeps its colored change badge and line counts. The diff's
+  lines stay on their plain background. `glass = false` and iOS get a flat look.
 
 - In a pane showing an agent (local or over ssh), a mouse drag or double or triple click
   selects text and shows the edit menu without holding Shift, though the agent takes the

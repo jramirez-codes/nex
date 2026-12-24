@@ -69,7 +69,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             } else if arrows.hover == Some(i) {
                 Some(t.text_dim)
             } else {
-                arrows.touch.then(|| t.text_dim.gamma_multiply(COPY_TOUCH_ALPHA))
+                arrows.touch.then(|| t.text_dim.gamma_multiply(ARROW_TOUCH_ALPHA))
             };
             color.map(|c| (r, folded, c))
         });

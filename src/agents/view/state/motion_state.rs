@@ -57,10 +57,10 @@ impl Motion {
             .enumerate()
             .map(|(at, p)| {
                 let row = &rows.rows[p.row];
-                // A note slides under its Notes row as the group folds, a member under its
-                // team's top row.
+                // A note or folder slides under the row it is in as that folds, a member
+                // under its team's top row.
                 let anchor = match row.kind {
-                    RowKind::Note | RowKind::NewNote => row.parent.map(|g| rows.rows[g].key()),
+                    RowKind::NoteFolder | RowKind::Note | RowKind::NewNote => row.parent.map(|g| rows.rows[g].key()),
                     _ => row.parent.map(|_| top_of(p)),
                 };
                 Slot {
@@ -73,7 +73,8 @@ impl Motion {
             })
             .collect();
         let mut closed: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens() && !laid.open.contains(&t.key)).map(|t| t.key).collect();
-        let groups: HashSet<AgentKey> = rows.rows.iter().filter(|r| r.kind == RowKind::NotesGroup).map(Row::key).collect();
+        let groups: HashSet<AgentKey> =
+            rows.rows.iter().filter(|r| matches!(r.kind, RowKind::NotesGroup | RowKind::NoteFolder)).map(Row::key).collect();
         closed.extend(groups.iter().filter(|k| !laid.open.contains(k)));
         self.rows.update(now, animate, slots, &closed);
 
@@ -83,7 +84,7 @@ impl Motion {
         let connectors = laid.connectors.iter().map(|(key, c)| Slot { key: *key, y: 0.0, h: 0.0, anchor: None, data: Arc::clone(c) }).collect();
         self.connectors.update(now, animate, connectors, &HashSet::new());
 
-        // A Notes group's chevron turns as a team's does.
+        // A Notes group's chevron, and a folder's, turns as a team's does.
         let teams: HashSet<AgentKey> = rows.teams.iter().filter(|t| t.opens()).map(|t| t.key).chain(groups).collect();
         for key in &teams {
             self.teams.set(now, *key, laid.open.contains(key), animate);

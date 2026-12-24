@@ -59,7 +59,7 @@ fn group_at(spans: &[Span], content: &str, col: usize) -> Option<Range<usize>> {
     let len = content.chars().count();
     let plain = |s: &Span| {
         let source = content.chars().skip(s.src.start).take(s.src.len());
-        !(s.bold || s.italic || s.code || s.link || s.strike) && s.text.chars().eq(source)
+        !(s.bold || s.italic || s.code || s.link.is_some() || s.strike) && s.text.chars().eq(source)
     };
     let mut start = 0;
     for run in spans.chunk_by(|a, b| plain(a) == plain(b)) {
