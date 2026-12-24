@@ -11,7 +11,11 @@ use crate::project_notes::pane::NotePane;
 impl NotePane {
     /// Start the Reading aid on the selection; false when it has nothing to read.
     pub fn start_reading(&mut self) -> bool {
-        self.editor.start_reading()
+        let started = self.editor.start_reading();
+        if started {
+            self.editor.close_find();
+        }
+        started
     }
 
     /// The reading under way, if any. The note takes no typing meanwhile.
@@ -19,13 +23,18 @@ impl NotePane {
         self.editor.reading()
     }
 
+    /// Whether the note's search field is open.
+    pub fn finding(&self) -> bool {
+        self.editor.finding()
+    }
+
     /// A key for the editor, or for the reading under way; whether it used it. Escape is used
-    /// only by a reading.
+    /// only by a reading or an open search field.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         if let Some(used) = self.editor.reading_key(key, modifiers) {
             return used;
         }
-        if key == Key::Escape {
+        if key == Key::Escape && !self.editor.finding() {
             return false;
         }
         if !self.loaded {

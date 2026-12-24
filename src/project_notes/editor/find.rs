@@ -1,23 +1,212 @@
-//! Find in the note.
+//! Find in the note: the query, its matches in the source lines, and the current one, which is
+//! also the editor's selection.
 
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Painter, Pos2};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model::{self, Pos};
+use crate::project_notes::editor::view::Layout;
+use crate::render::{CURRENT_MATCH_BG, MATCH_BG};
+use crate::ui::search_bar::SearchField;
+use crate::ui::theme::Theme;
 
 /// The search of a note, while its field is open.
-pub struct Find {}
+pub struct Find {
+    /// What is searched for.
+    pub(super) query: String,
+    /// Where typing searches from.
+    pub(super) from: Pos,
+    /// Each match's start and end, top first.
+    pub(super) matches: Vec<(Pos, Pos)>,
+    /// The current match.
+    pub(super) index: Option<usize>,
+    /// The editor's edit count the matches were found in.
+    edits: u64,
+}
+
+/// Where `query` is in `lines`: literal text within a line, not overlapping. The case counts only
+/// when the query has a capital, as in the terminal.
+fn matches_in(lines: &[String], query: &str) -> Vec<(Pos, Pos)> {
+    let query: Vec<char> = query.chars().collect();
+    let mut out = Vec::new();
+    if query.is_empty() {
+        return out;
+    }
+    let exact = query.iter().any(|c| c.is_uppercase());
+    let same = |(a, b): (&char, &char)| a == b || !exact && a.to_lowercase().eq(b.to_lowercase());
+    for (line, text) in lines.iter().enumerate() {
+        // Char by char, so the columns are the source's.
+        let chars: Vec<char> = text.chars().collect();
+        let mut col = 0;
+        while col + query.len() <= chars.len() {
+            if chars[col..].iter().zip(&query).all(same) {
+                out.push((Pos::new(line, col), Pos::new(line, col + query.len())));
+                col += query.len();
+            } else {
+                col += 1;
+            }
+        }
+    }
+    out
+}
 
 impl Editor {
     /// Open the search field.
-    pub(super) fn open_find(&mut self) {}
+    pub(super) fn open_find(&mut self) {
+        let from = self.selection().map_or(self.caret, |(start, _)| start);
+        self.find = Some(Find { query: String::new(), from, matches: Vec::new(), index: None, edits: self.edits });
+    }
+
+    /// Whether the search field is open.
+    pub fn finding(&self) -> bool {
+        self.find.is_some()
+    }
+
+    /// Close the search field, leaving the selection where it is.
+    pub fn close_find(&mut self) {
+        self.find = None;
+    }
+
+    /// What the search field shows, while it is open.
+    pub fn find_field(&self) -> Option<SearchField<'_>> {
+        self.find.as_ref().map(|f| SearchField { query: &f.query, index: f.index, count: f.matches.len() })
+    }
 
     /// A key while the search field is open: `Some` is whether it used it. `None` while closed.
-    pub(super) fn find_key(&mut self, _key: Key, _modifiers: Modifiers) -> Option<bool> {
-        None
+    pub(super) fn find_key(&mut self, key: Key, modifiers: Modifiers) -> Option<bool> {
+        self.find.as_ref()?;
+        if key == Key::Escape || key == Key::F && Editor::wants(key, modifiers) {
+            self.close_find();
+            return Some(true);
+        }
+        // With other modifiers these are the app's (Ctrl+Alt+arrows move the focus).
+        if key != Key::F3 && !Editor::wants(key, modifiers) {
+            return Some(false);
+        }
+        match key {
+            Key::Backspace => {
+                if let Some(find) = &mut self.find {
+                    find.query.pop();
+                }
+                self.search();
+            }
+            Key::Enter | Key::F3 => self.find_step(!modifiers.shift),
+            Key::ArrowDown => self.find_step(true),
+            Key::ArrowUp => self.find_step(false),
+            // The note isn't edited while the field is open.
+            _ => return Some(Editor::wants(key, modifiers)),
+        }
+        Some(true)
     }
 
     /// Text typed or pasted while the search field is open goes into it; whether it did.
-    pub(super) fn find_type(&mut self, _text: &str) -> bool {
-        false
+    pub(super) fn find_type(&mut self, text: &str) -> bool {
+        let Some(find) = &mut self.find else { return false };
+        find.query.extend(text.chars().take_while(|c| !matches!(c, '\n' | '\r')));
+        self.search();
+        true
+    }
+
+    /// Search again for a changed query, and go to the first match from where the search began.
+    fn search(&mut self) {
+        let Some(find) = &mut self.find else { return };
+        find.matches = matches_in(&self.lines, &find.query);
+        find.edits = self.edits;
+        find.from = model::clamp(&self.lines, find.from);
+        find.index = None;
+        if !find.matches.is_empty() {
+            let first = find.matches.iter().position(|m| m.0 >= find.from).unwrap_or(0);
+            self.select_match(first);
+        }
+    }
+
+    /// Go to the next match (`down`) or the one before, from the current one or, when the caret
+    /// has been put elsewhere, from there.
+    fn find_step(&mut self, down: bool) {
+        self.refresh_find();
+        let selection = self.selection();
+        let Some(find) = &self.find else { return };
+        let count = find.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match find.index.filter(|&i| selection == Some(find.matches[i])) {
+            Some(i) if down => (i + 1) % count,
+            Some(i) => (i + count - 1) % count,
+            None if down => find.matches.iter().position(|m| m.0 >= self.caret).unwrap_or(0),
+            None => {
+                let before = selection.map_or(self.caret, |(start, _)| start);
+                find.matches.iter().rposition(|m| m.0 < before).unwrap_or(count - 1)
+            }
+        };
+        self.select_match(next);
+        if let Some(find) = &mut self.find {
+            find.from = find.matches[next].0;
+        }
+    }
+
+    /// Make match `index` the current one and the selection, in sight.
+    fn select_match(&mut self, index: usize) {
+        let Some(find) = &mut self.find else { return };
+        find.index = Some(index);
+        let (start, end) = find.matches[index];
+        self.anchor = Some(start);
+        self.caret = end;
+        self.typing = false;
+        self.pref_x = None;
+        self.reveal_caret = true;
+        self.show_lines(start.line..start.line + 1);
+    }
+
+    /// Search again when the text has changed under the field, moving nothing.
+    pub(super) fn refresh_find(&mut self) {
+        let selection = self.selection();
+        let Some(find) = &mut self.find else { return };
+        if find.edits == self.edits {
+            return;
+        }
+        find.matches = matches_in(&self.lines, &find.query);
+        find.edits = self.edits;
+        find.from = model::clamp(&self.lines, find.from);
+        let selected = find.matches.iter().position(|&m| selection == Some(m));
+        let last = find.matches.len().checked_sub(1);
+        find.index = last.map(|last| selected.unwrap_or_else(|| find.index.unwrap_or(0).min(last)));
+    }
+
+    /// Highlight the matches on screen. The current one is left to be painted as the selection,
+    /// with the theme returned, unless something else is selected.
+    pub(super) fn paint_matches(
+        &self,
+        p: &Painter,
+        lay: &Layout,
+        origin: Pos2,
+        t: &Theme,
+        selection: Option<(Pos, Pos)>,
+    ) -> Option<(Theme, (Pos, Pos))> {
+        let find = self.find.as_ref()?;
+        let current = find.index.map(|i| find.matches[i]);
+        let as_selection = current.filter(|&c| selection.is_none_or(|s| s == c));
+        let clip = p.clip_rect();
+        // Long notes have many matches: only those on screen are measured.
+        for &(start, end) in &find.matches {
+            let Some(line) = lay.lines.get(start.line) else { continue };
+            if origin.y + line.top + line.height < clip.top() || origin.y + line.top > clip.bottom() {
+                continue;
+            }
+            if as_selection == Some((start, end)) {
+                continue;
+            }
+            let color = if current == Some((start, end)) { CURRENT_MATCH_BG } else { MATCH_BG };
+            for r in lay.selection_rects(start, end) {
+                p.rect_filled(r.translate(origin.to_vec2()), 0.0, color);
+            }
+        }
+        as_selection.map(|found| {
+            let mut theme = t.clone();
+            theme.selection = CURRENT_MATCH_BG;
+            // Dark on the bright background, as in the terminal.
+            theme.selection_text = Some(t.card.to_opaque());
+            (theme, found)
+        })
     }
 }

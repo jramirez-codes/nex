@@ -10,6 +10,7 @@
 //! - `mascot`: the collie on the Files tab.
 //! - `widgets`: icon buttons, the scrollbar, `PaneFrame` and the `Segmented` control.
 //! - `nav`: the keys that move around a list.
+//! - `search_bar`: the floating search field of a terminal and a note.
 //!
 //! A pane that draws its own content wants `motion::scroll`, `nav`, `overlays::sheet` and `widgets`.
 
@@ -18,6 +19,7 @@ pub mod mascot;
 pub mod motion;
 pub mod nav;
 pub mod overlays;
+pub mod search_bar;
 pub mod surfaces;
 pub mod theme;
 pub mod widgets;
