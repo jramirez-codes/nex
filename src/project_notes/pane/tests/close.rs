@@ -59,7 +59,10 @@ fn alone(name: &str) -> crate::project_notes::store::fake_ssh::FakeSsh {
     crate::project_notes::store::fake_ssh::FakeSsh::new(name, "exit 255\n")
 }
 #[cfg(not(unix))]
-fn alone(_: &str) {}
+fn alone(_: &str) -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[test]
 fn text_typed_into_a_pane_that_never_loaded_is_kept_on_close() {
