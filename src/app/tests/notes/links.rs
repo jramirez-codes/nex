@@ -123,3 +123,38 @@ fn a_link_opens_after_the_menu_of_a_long_press_on_an_empty_place_is_closed() {
     s.tap(link);
     assert_eq!(opened(), ["https://a.example/page"]);
 }
+
+/// A finger's tap as it comes at 60 Hz: down, a few moves as it rolls 8 points, and up there. egui
+/// calls that a drag, but nothing scrolls or swipes for it.
+#[test]
+fn a_tap_that_rolls_opens_a_notes_links_on_a_phone() {
+    let (mut s, _dir, id) = note_window(PHONE);
+    for (text, address) in [("the page", "https://a.example/page"), ("https://a.example/bare", "https://a.example/bare")] {
+        let at = on(&mut s, text);
+        s.swipe(at, at + Vec2::new(4.0, 7.0), 6);
+        s.frames(60);
+        assert_eq!(opened(), [address]);
+    }
+    let at = on(&mut s, "the page");
+    s.swipe(at, at + Vec2::new(0.0, 40.0), 6);
+    s.frames(60);
+    assert!(opened().is_empty(), "a scroll");
+    assert_eq!(s.app.panes.note(id).unwrap().text(), format!("# Plan\n\n{NOTE}"), "nothing was edited");
+}
+
+#[test]
+fn ctrl_click_opens_a_cells_link_with_the_caret_in_the_table() {
+    let mut s = TestApp::new(quiet_shell(), DESKTOP);
+    opened();
+    s.app.input.open_link = |uri| OPENED.with(|o| o.borrow_mut().push(uri.to_string_lossy().into_owned()));
+    let agents = s.split_agents_beside_shell();
+    let (_dir, _) = s.open_new_note(agents, "note-links", "| k |\n|---|\n| https://a.example/cell |\n");
+    s.frames(30);
+    let at = on(&mut s, "https://a.example/cell");
+    click(&mut s, at, Modifiers::NONE);
+    assert!(opened().is_empty());
+    // The table shows its source now: `| ` is before the address.
+    let at = on(&mut s, "| https://a.example/cell |") + Vec2::new(40.0, 0.0);
+    click(&mut s, at, Modifiers::COMMAND);
+    assert_eq!(opened(), ["https://a.example/cell"]);
+}

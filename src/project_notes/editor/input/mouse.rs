@@ -94,7 +94,7 @@ impl Editor {
             self.clicked();
         }
         let mut changed = false;
-        if !self.link_tap(resp, ptr.screen) {
+        if !self.link_tap(ui, resp, ptr.screen) {
             let on = self.pressed.map(|(h, _)| h);
             self.click_text(resp, ptr.hit, on);
             self.clicks(resp, ptr.hit, ptr.touching);
