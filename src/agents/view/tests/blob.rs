@@ -114,6 +114,59 @@ fn no_run_at_work_is_no_blob() {
     }
 }
 
+/// Between its stages, or with all of them waiting, a run goes on until its title says it ended.
+#[test]
+fn a_run_has_its_blob_until_its_title_says_it_ended() {
+    for lead in Status::ALL {
+        for stage in Status::ALL {
+            let blob = |title: &str| {
+                let titled = Agent { task: Some(title.to_string()), ..run(2, 1, Status::Idle) };
+                let rows = built(vec![Agent { status: lead, ..agent(1, None) }, titled, at_status(3, 2, stage)]);
+                found(&rows, 1).blob
+            };
+            let active = usize::from(stage == Status::Working);
+            for title in ["6 building", "stage 1 of 2: build \u{2014} build started"] {
+                assert_eq!(blob(title), Some(active), "{lead:?} {stage:?} {title}");
+            }
+            for title in ["2 merged \u{2014} \u{2713} finished. merge approved 1: build", "stage 1 of 2: build \u{2014} \u{2717} stopped: killed"] {
+                assert_eq!(blob(title), None, "{lead:?} {stage:?} {title}");
+            }
+        }
+    }
+}
+
+/// Through the whole pane, whatever the agents do from one poll to the next: the lead's blob moves
+/// at every step while its run goes on and asks for the next one, and is gone once the run ended.
+#[test]
+fn a_blob_moves_at_every_step_of_a_run_whatever_the_statuses() {
+    for seed in 1..=20_u64 {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 32) as usize % n
+        };
+        let (ctx, mut pane) = (reveal_ctx(), AgentsPane::new());
+        let mut before: Option<Liquid> = None;
+        for step in 0..60 {
+            let ended = below(8) == 0;
+            let title = if ended { "3 merged \u{2014} \u{2713} finished." } else { "3 building" };
+            let mut status = || Status::ALL[below(4)];
+            let mut agents = vec![Agent { status: status(), ..agent(1, None) }, Agent { task: Some(title.to_string()), ..run(2, 1, status()) }];
+            agents.extend((3..6).map(|pane| at_status(pane, 2, status())));
+            let (_, delay) = frame_at(&ctx, &mut pane, &Agents::new(agents), 3600.0 + f64::from(step) * 0.1, true);
+            let now = pane.view.blobs.get(key(1));
+            assert_eq!(now.is_none(), ended, "seed {seed}, step {step}");
+            if let (Some(was), Some(now)) = (before, now) {
+                assert!(now.turned > was.turned, "seed {seed}, step {step}: the blob is still");
+            }
+            assert!(ended || delay.as_secs_f64() < 0.2, "seed {seed}, step {step}: no next frame for {delay:?}");
+            before = now;
+        }
+    }
+}
+
 #[test]
 fn a_helpers_run_puts_the_blob_on_the_helper() {
     let rows = built(vec![agent(1, None), helper(2, "one", None, 2), run(3, 2, Status::Working), at_status(4, 3, Status::Working)]);
@@ -271,7 +324,7 @@ fn the_blob_takes_the_agents_color_and_moves() {
             let r = bare(agent(1, None), kind, badge);
             let (first, later) = (paint_at(&r, Some(2), &at, &m, 1.0, true), paint_at(&r, Some(2), &at, &m, 1.8, true));
             let (a, b) = (blobs(&first, spot, size), blobs(&later, spot, size));
-            assert_eq!(a.first().map(|v| v[0].1), Some(badge_color(badge)), "{kind:?} {badge:?}");
+            assert_eq!(a.first().map(|v| v[0].1), Some(badge_color(badge).to_opaque()), "{kind:?} {badge:?}");
             assert_ne!(a, b, "{kind:?} {badge:?}: the blob is still");
             for (v, _) in a.iter().chain(&b).flatten() {
                 assert!((*v - spot).length() <= size / 2.0, "{kind:?} {badge:?}: {v:?} leaves the backing at {spot:?}");

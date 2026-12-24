@@ -34,8 +34,7 @@ pub(super) fn pipeline_badge(g: &Group) -> Badge {
 /// A run's badge, `status` being how it stands: once it has finished, a check if all its
 /// work was approved, a red cross if not.
 pub(super) fn run_badge(pipeline: &Agent, status: Status) -> Badge {
-    let ended = pipeline.task.as_deref().and_then(|t| text::finish(nex_host::proto::split_pipeline_title(t).1));
-    match (status, ended) {
+    match (status, run_end(pipeline)) {
         (Status::Idle | Status::Done, Some(end)) => {
             if end.ok {
                 Badge::Done
@@ -45,6 +44,11 @@ pub(super) fn run_badge(pipeline: &Agent, status: Status) -> Badge {
         }
         _ => badge_of(status),
     }
+}
+
+/// How `pipeline`'s run ended, as its title says; `None` while it runs, or with no title to go by.
+pub(super) fn run_end(pipeline: &Agent) -> Option<text::Finish> {
+    pipeline.task.as_deref().and_then(|t| text::finish(nex_host::proto::split_pipeline_title(t).1))
 }
 
 /// How `status` shows.
