@@ -123,6 +123,22 @@ pub(super) enum Hand {
     After(Handover),
 }
 
+/// How a write over the note's file went.
+enum Put {
+    Written,
+    /// The file holds something else now.
+    Changed,
+    Gone,
+    Refused,
+    /// The host stopped answering: the text may be there or not.
+    Unknown,
+}
+
+/// Whether `e` says the host didn't answer, not what became of the request.
+fn is_lost(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotConnected | io::ErrorKind::TimedOut)
+}
+
 impl Close {
     /// Write what's unsaved, given how the running save ended (`None`: none ran, or its end
     /// never came). Ours goes over the file's text only where that is still what was read;
@@ -131,12 +147,14 @@ impl Close {
         self.write_in(done, copies_dir().as_deref());
     }
 
-    /// For a note on another machine, before its last write goes to a thread: keep the text
-    /// on this machine first (in `copies`), when it has anything unsaved, so quitting while the
-    /// host doesn't answer (that thread is waited for only so long) loses nothing. The copy is
-    /// removed once the text is written on the host. A small local write.
+    /// For a note on another machine, or one whose move is waited for, before its last write
+    /// goes to a thread: keep the text on this machine first (in `copies`), when it has anything
+    /// unsaved, so quitting while the host doesn't answer or the move goes on (that thread is
+    /// waited for only so long) loses nothing. The copy is removed once the text is written
+    /// where it belongs. A small local write.
     pub(super) fn copy_first(&mut self, copies: Option<&Path>) {
-        if self.dir.is_local() || self.text == as_edited(&self.saved_text) {
+        let quick = self.dir.is_local() && !matches!(self.hand, Some(Hand::After(_)));
+        if quick || self.text == as_edited(&self.saved_text) {
             return;
         }
         self.copy = copies.and_then(|dir| write_copy(dir, &self.text).ok());
@@ -191,41 +209,23 @@ impl Close {
             self.file = file;
         }
         if !self.conflict && !self.file.is_empty() {
-            match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
-                Ok(Saved::Written(_)) => {
+            let put = match self.put_over() {
+                // It may only have been moved or renamed.
+                Put::Gone => self.put_where_it_went(),
+                put => put,
+            };
+            match put {
+                Put::Written => {
                     self.drop_copy();
                     return;
                 }
-                Ok(Saved::Changed { .. }) => self.conflict = true,
-                // The write may have happened all the same (a host whose answer was lost or
-                // late): look before making a second note of the same text.
-                Err(e) if matches!(e.kind(), io::ErrorKind::NotConnected | io::ErrorKind::TimedOut) => match store::read(&self.dir, &self.file) {
-                    Ok((text, _)) if as_edited(&text) == self.text => {
-                        self.drop_copy();
-                        return;
-                    }
-                    // Untouched: the write never landed. Once more over it, not a copy beside it.
-                    Ok((text, _)) if text == self.saved_text => match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
-                        Ok(Saved::Written(_)) => {
-                            self.drop_copy();
-                            return;
-                        }
-                        Ok(Saved::Changed { .. }) => self.conflict = true,
-                        Err(_) => {
-                            self.keep_copy(copies);
-                            return;
-                        }
-                    },
-                    Ok(_) => self.conflict = true,
-                    Err(_) => {
-                        self.keep_copy(copies);
-                        return;
-                    }
-                },
-                // Gone from there: it may only have been moved or renamed.
-                Err(e) if e.kind() == io::ErrorKind::NotFound && self.put_where_it_went() => return,
-                // Gone, or refused as it is: the text becomes a note of its own.
-                Err(_) => {}
+                Put::Unknown => {
+                    self.keep_copy(copies);
+                    return;
+                }
+                Put::Changed => self.conflict = true,
+                // The text becomes a note of its own.
+                Put::Gone | Put::Refused => {}
             }
         }
         match store::remake(&self.dir, &copy_body(&self.text, self.conflict), &self.make_key) {
@@ -240,22 +240,40 @@ impl Close {
         }
     }
 
-    /// Write the text over the note wherever it is now; `false` when it isn't found, or
-    /// changed (then it is a conflict).
-    fn put_where_it_went(&mut self) -> bool {
-        let Some(old) = &self.note else { return false };
-        let Ok(Some((note, _))) = store::find_moved(&self.dir, old) else { return false };
-        self.file = note.file;
-        match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
-            Ok(Saved::Written(_)) => {
-                self.drop_copy();
-                true
+    /// Write the text over the note's file, while that holds what was last read.
+    fn put_over(&self) -> Put {
+        let save = || store::save_over(&self.dir, &self.file, &self.saved_text, &self.text);
+        match save() {
+            Ok(Saved::Written(_)) => Put::Written,
+            Ok(Saved::Changed { .. }) => Put::Changed,
+            // The write may have happened all the same (a host whose answer was lost or
+            // late): look before making a second note of the same text.
+            Err(e) if is_lost(&e) => match store::read(&self.dir, &self.file) {
+                Ok((text, _)) if as_edited(&text) == self.text => Put::Written,
+                // Untouched: the write never landed. Once more over it, not a copy beside it.
+                Ok((text, _)) if text == self.saved_text => match save() {
+                    Ok(Saved::Written(_)) => Put::Written,
+                    Ok(Saved::Changed { .. }) => Put::Changed,
+                    Err(_) => Put::Unknown,
+                },
+                Ok(_) => Put::Changed,
+                Err(_) => Put::Unknown,
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Put::Gone,
+            Err(_) => Put::Refused,
+        }
+    }
+
+    /// [`put_over`](Self::put_over) wherever the note is now that its file is gone.
+    fn put_where_it_went(&mut self) -> Put {
+        let Some(old) = &self.note else { return Put::Gone };
+        match store::find_moved(&self.dir, old) {
+            Ok(Some((note, _))) => {
+                self.file = note.file;
+                self.put_over()
             }
-            Ok(Saved::Changed { .. }) => {
-                self.conflict = true;
-                false
-            }
-            Err(_) => false,
+            Err(e) if is_lost(&e) => Put::Unknown,
+            _ => Put::Gone,
         }
     }
 
@@ -305,7 +323,7 @@ impl Drop for NotePane {
     /// a running save and then writes. Whatever can't be written over the file (it
     /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
     /// Text typed into a pane whose note never loaded is written the same way (as a copy,
-    /// on a thread of its own, local or not). A note on another machine with anything unsaved
+    /// on a thread of its own, local or not). A note on another machine, or being moved, with anything unsaved
     /// is first kept on this machine (`unsaved-notes` in nex's state folder; a small local
     /// write), and that copy is removed once the host has the text: quitting while the host
     /// doesn't answer loses nothing.

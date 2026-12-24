@@ -26,6 +26,10 @@ impl App {
             self.toast_long(ctx, "That note is being deleted.");
             return;
         }
+        if self.refuse_opening(&folder, &file) {
+            ctx.request_repaint();
+            return;
+        }
         self.show_note_pane(from, NotePane::open(ctx, folder, file));
     }
 

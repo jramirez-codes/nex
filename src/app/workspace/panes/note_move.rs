@@ -2,6 +2,7 @@
 //! itself, which waits for the note's open panes and takes them with it.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, Id, Key, Layout, RichText, Sense, Vec2};
 use nex_host::notes::{self, Identity};
@@ -17,6 +18,10 @@ use crate::ui::theme::Theme;
 
 const WIDTH: f32 = 380.0;
 
+/// How long after the dialog closes the on-screen keyboard's text is still taken to be for it:
+/// the keyboard finishes a glided word, with a space after it, once the field is gone.
+const TAIL: Duration = Duration::from_millis(500);
+
 /// The moves asked for: the one still being asked about, and those chosen and not done.
 #[derive(Default)]
 pub(in crate::app) struct NoteMoves {
@@ -26,9 +31,28 @@ pub(in crate::app) struct NoteMoves {
     say: Option<&'static str>,
     /// To go on with the moves as the app quits, when there is no frame.
     ctx: Option<egui::Context>,
+    /// Until when what the on-screen keyboard types is dropped.
+    dropping_until: Option<Instant>,
 }
 
 impl NoteMoves {
+    /// The dialog closes: what the on-screen keyboard typed into it, or still will, goes with
+    /// it, not to the pane behind.
+    fn drop_typed(&mut self) {
+        drop(crate::platform::typed_text());
+        self.dropping_until = Some(Instant::now() + TAIL);
+    }
+
+    /// Whether what the on-screen keyboard types is still for the dialog that just closed.
+    pub(in crate::app) fn dropping(&self) -> bool {
+        self.dropping_until.is_some_and(|end| Instant::now() < end)
+    }
+
+    /// Whether the note called `file` in `folder` is being moved.
+    fn is_moving(&self, folder: &Folder, file: &str) -> bool {
+        self.moving.iter().any(|m| m.folder == *folder && (m.file == file || m.sent.as_ref().is_some_and(|(sent, _)| sent == file)))
+    }
+
     /// Whether the dialog is up.
     pub(in crate::app) fn asking(&self) -> bool {
         self.asking.is_some()
@@ -94,7 +118,7 @@ impl App {
         } else {
             let of_note = |(_, p): &(PaneId, &NotePane)| p.folder() == &folder && p.is_note(&identity, &file);
             let unsaved = self.panes.notes().filter(of_note).filter(|(_, p)| p.unsaved()).map(|(id, _)| id).collect();
-            let typing = !self.cfg.sidebar();
+            let typing = !self.chrome.soft_keyboard;
             self.note_move.asking =
                 Some(NoteMove { folder, file, title, identity, name: String::new(), error: None, just_opened: true, unsaved, typing });
         }
@@ -114,6 +138,16 @@ impl App {
         moving
     }
 
+    /// Whether note `file` of `folder` is being moved, and so is not to be opened: a read of
+    /// its old file would land after the move. Said in a toast then.
+    pub(in crate::app) fn refuse_opening(&mut self, folder: &Folder, file: &str) -> bool {
+        let moving = self.note_move.is_moving(folder, file);
+        if moving {
+            self.note_move.say = Some("That note is still being moved.");
+        }
+        moving
+    }
+
     /// The dialog, if it is up.
     pub(in crate::app) fn note_move_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if let Some(line) = self.note_move.say.take() {
@@ -122,7 +156,7 @@ impl App {
         let Some(mut ask) = self.note_move.asking.take() else { return };
         let folders = self.note_folders(&ask.folder);
         let current = notes::split(&ask.file).0.to_string();
-        let touch = self.cfg.sidebar();
+        let touch = self.chrome.soft_keyboard;
         let row = if touch { 44.0 } else { 32.0 };
         let first = std::mem::replace(&mut ask.just_opened, false);
         let (mut enter, escape) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
@@ -182,7 +216,7 @@ impl App {
             return;
         }
         if cancel || escape || modal.backdrop_response.clicked() {
-            drop_typed();
+            self.note_move.drop_typed();
             ctx.request_repaint();
             return;
         }
@@ -197,7 +231,7 @@ impl App {
             self.note_move.asking = Some(ask);
             return;
         };
-        drop_typed();
+        self.note_move.drop_typed();
         let NoteMove { folder, file, identity, unsaved, .. } = ask;
         let handover = Handover::default();
         self.note_move.moving.push(Moving { folder, file, identity, to, panes: Vec::new(), saved: unsaved, handover, sent: None });
@@ -305,22 +339,27 @@ impl App {
     }
 }
 
-/// What the on-screen keyboard typed into the dialog and it hasn't taken goes with it,
-/// not to the pane behind.
-fn drop_typed() {
-    drop(crate::platform::typed_text());
-}
-
-/// A folder's path as its row shows it, cut to what `fits` at the start, so that its last
-/// folder is seen. A last name too long by itself is cut at its end, by the row.
+/// A folder's path as its row shows it, cut to what `fits` in the middle: its last folders and
+/// its first tell it from others. A last name too long by itself is cut at its end, by the row.
 fn row_label(folder: &str, fits: impl Fn(&str) -> bool) -> String {
     let parts: Vec<&str> = folder.split('/').collect();
     let whole = parts.join(" / ");
-    if fits(&whole) {
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if parts.len() == 1 || fits(&whole) {
         return whole;
     }
-    let shorter = (1..parts.len()).map(|from| format!("\u{2026} / {}", parts[from..].join(" / "))).find(|s| fits(s));
-    shorter.unwrap_or_else(|| parts[parts.len() - 1].to_string())
+    let shorter = (2..parts.len()).map(|from| format!("{first} / \u{2026} / {}", parts[from..].join(" / "))).find(|s| fits(s));
+    if let Some(shorter) = shorter {
+        return shorter;
+    }
+    // The first name cut in its own middle, as names can differ only at their end.
+    let between = if parts.len() == 2 { "" } else { " / \u{2026}" };
+    let name: Vec<char> = first.chars().collect();
+    let cut = (2..name.len()).rev().map(|keep| {
+        let (head, tail) = (&name[..keep - keep / 2], &name[name.len() - keep / 2..]);
+        format!("{}\u{2026}{}{between} / {last}", String::from_iter(head), String::from_iter(tail))
+    });
+    cut.into_iter().find(|s| fits(s)).unwrap_or_else(|| format!("\u{2026} / {last}"))
 }
 
 /// One folder of the list (empty: the notes folder's top): whether it was picked.
@@ -333,6 +372,8 @@ fn folder_row(ui: &mut egui::Ui, theme: &Theme, folder: &str, current: bool, hei
     let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), theme.text).size().x <= text.width();
     let label = if folder.is_empty() { "Notes (no folder)".to_string() } else { row_label(folder, fits) };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !current, label.as_str()));
+    let whole = folder.replace('/', " / ");
+    let response = if folder.is_empty() || label == whole { response } else { response.on_hover_text(whole) };
     if !current && response.hovered() {
         ui.painter().rect_filled(rect, 6, Color32::from_white_alpha(16));
     }

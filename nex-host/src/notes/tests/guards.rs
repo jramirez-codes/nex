@@ -1,6 +1,6 @@
 //! What is and isn't read: names typed and files given, linked folders, and the limit.
 
-use super::super::listing::list_up_to;
+use super::super::listing::{list_up_to, read_around};
 use super::folders::{by_hand, files};
 use super::*;
 
@@ -87,7 +87,7 @@ fn folders_are_read_shallowest_first_up_to_a_limit() {
         by_hand(&dir, file, "# x\n");
     }
     let read_up_to = |max| {
-        let mut files: Vec<String> = list_up_to(&dir, max).unwrap().into_iter().map(|n| n.file).collect();
+        let mut files: Vec<String> = list_up_to(&dir, max, usize::MAX).unwrap().into_iter().map(|n| n.file).collect();
         files.sort();
         files
     };
@@ -109,5 +109,55 @@ fn a_folder_that_isnt_listed_takes_no_note() {
         assert_eq!(move_if(&dir, &made.file, &Identity::of(&made), folder).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{folder}");
     }
     assert_eq!(files(&dir), ["plan.md"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_build_folder_is_not_walked_whole() {
+    let dir = tmp("notes-limit-seen");
+    for file in ["a.md", "plans/p.md", "venv/l1/x.py", "venv/l2/x.py", "venv/l3/late.md"] {
+        by_hand(&dir, file, "# x\n");
+    }
+    let read_up_to = |seen| {
+        let mut files: Vec<String> = list_up_to(&dir, usize::MAX, seen).unwrap().into_iter().map(|n| n.file).collect();
+        files.sort();
+        files
+    };
+    assert_eq!(read_up_to(0), ["a.md"], "the top is always read");
+    // `plans` and its note, then `venv` and what is in it: 6 in all.
+    assert_eq!(read_up_to(6), ["a.md", "plans/p.md"]);
+    // Each of its three folders has a file.
+    assert_eq!(read_up_to(12), ["a.md", "plans/p.md", "venv/l3/late.md"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_note_the_listing_leaves_out_is_reached_by_its_path() {
+    let dir = tmp("notes-past-limit");
+    // Deeper than the listing goes, as one past its limits.
+    let file = "a/b/c/d/e/f/g/h/i/plan.md";
+    by_hand(&dir, file, "# Plan\n");
+    assert!(files(&dir).is_empty());
+    let found = find(&dir, file).unwrap().unwrap();
+    assert_eq!(find(&dir, file.strip_suffix(".md").unwrap()).unwrap().as_ref(), Some(&found));
+    assert!(find(&dir, "a/b/c/d/e/f/g/h/i/Plan.md").unwrap().is_none(), "spelled as on disk");
+    let moved = move_if(&dir, file, &Identity::of(&found), "").unwrap();
+    assert_eq!(moved.file, "plan.md");
+    by_hand(&dir, file, "# Plan\n");
+    let found = find(&dir, file).unwrap().unwrap();
+    assert_eq!(delete_if(&dir, file, &Identity::of(&found)).unwrap(), file);
+    assert_eq!(files(&dir), ["plan.md"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_note_renamed_while_it_is_read_is_not_found() {
+    let dir = tmp("notes-read-rename");
+    let made = create(&dir, "Plan", "", &agent(), 1).unwrap();
+    let retitle = || _ = save(&dir, &made.file, "# Better\n", &agent(), 2).unwrap();
+    assert_eq!(read_around(&dir, &made.file, retitle).unwrap_err().kind(), io::ErrorKind::NotFound);
+    // One nothing recorded, still there, is read as before.
+    by_hand(&dir, "hand.md", "# Hand\n");
+    assert!(read_with_note(&dir, "hand.md").unwrap().1.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }

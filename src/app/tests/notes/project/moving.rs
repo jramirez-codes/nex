@@ -289,7 +289,100 @@ fn a_long_folder_path_keeps_its_last_folder_in_sight() {
     let long = format!("{0}/{0}/{0}/{0}/2026/Drafts/a.md", "a-rather-long-folder");
     h.app.project_notes.set(folder, vec![Note { file: long.clone(), ..remote_note(&long) }]);
     ask_move(&mut h, agents, dir.path(), &file);
-    drawn_at(&mut h, "\u{2026} / a-rather-long-folder / 2026 / Drafts");
+    drawn_at(&mut h, "a-rather-long-folder / \u{2026} / 2026 / Drafts");
+}
+
+/// Every text drawn that ends in `end`.
+fn drawn_ending(h: &mut TestApp, end: &str) -> Vec<String> {
+    fn add(shape: &Shape, end: &str, found: &mut Vec<String>) {
+        match shape {
+            Shape::Text(t) if t.galley.text().ends_with(end) => found.push(t.galley.text().to_string()),
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, end, found)),
+            _ => {}
+        }
+    }
+    h.frames(3);
+    let mut found = Vec::new();
+    h.frame(Vec::new()).shapes.iter().for_each(|s| add(&s.shape, end, &mut found));
+    found
+}
+
+#[test]
+fn long_folder_paths_with_one_ending_are_told_apart() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let client = |side: &str| format!("a-client-with-quite-a-long-name-in-the-{side}/2026/Drafts/a.md");
+    let notes = ["north", "south"].map(|side| Note { file: client(side), ..remote_note(&client(side)) });
+    h.app.project_notes.set(folder, notes.to_vec());
+    ask_move(&mut h, agents, dir.path(), &file);
+    let rows = drawn_ending(&mut h, "Drafts");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].contains("north /") && rows[1].contains("south /"), "{rows:?}");
+}
+
+#[test]
+fn a_last_folder_too_long_keeps_the_mark_of_what_is_cut() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let long = format!("plans/{}", "drafts-".repeat(12));
+    let note = format!("{long}/a.md");
+    h.app.project_notes.set(folder, vec![Note { file: note.clone(), ..remote_note(&note) }]);
+    ask_move(&mut h, agents, dir.path(), &file);
+    drawn_at(&mut h, &format!("\u{2026} / {}", "drafts-".repeat(12)));
+}
+
+#[test]
+fn the_field_has_the_keyboard_unless_typing_is_on_screen() {
+    for (sidebar, on_screen) in [(false, false), (true, false), (true, true), (false, true)] {
+        let (mut h, dir, file, agents) = window();
+        h.app.cfg.tab_bar = if sidebar { crate::config::TabBar::Sidebar } else { crate::config::TabBar::Top };
+        h.app.chrome.soft_keyboard = on_screen;
+        h.frames(2);
+        ask_move(&mut h, agents, dir.path(), &file);
+        h.frames(2);
+        name_folder(&mut h, "plans");
+        // Without the keyboard nothing is typed, so Enter has no name to move to.
+        assert_eq!(h.app.note_move.asking(), on_screen, "sidebar {sidebar}, on screen {on_screen}");
+        if on_screen {
+            let field = drawn_at(&mut h, "New folder (a/b for one inside another)");
+            h.click(field);
+            name_folder(&mut h, "plans");
+        }
+        until(&mut h, "the move", |h| !h.app.note_move.asking() && !h.app.note_move.busy());
+        assert_eq!(files(&dir), [format!("plans/{file}")]);
+    }
+}
+
+#[test]
+fn what_the_on_screen_keyboard_types_late_is_dropped_for_a_moment() {
+    let (mut h, dir, file, agents) = window();
+    assert!(!h.app.note_move.dropping());
+    ask_move(&mut h, agents, dir.path(), &file);
+    assert!(!h.app.note_move.dropping(), "the dialog takes it");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.frames(3);
+    assert!(h.app.note_move.dropping());
+    std::thread::sleep(Duration::from_millis(550));
+    assert!(!h.app.note_move.dropping(), "typing goes on in the pane");
+}
+
+#[test]
+fn a_note_being_moved_is_not_opened() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let held = hold_lock(dir.path());
+    ask_move(&mut h, agents, dir.path(), &file);
+    name_folder(&mut h, "plans");
+    let open = |file: &str| crate::agents::Request::OpenNote { folder: folder.clone(), file: file.into() };
+    ask(&mut h, agents, open(&file));
+    h.frames(2);
+    assert_eq!(h.app.panes.notes().count(), 0, "no pane on the old file");
+    assert!(toast(&h).contains("still being moved"), "{}", toast(&h));
+    drop(held);
+    until(&mut h, "the move", |h| !h.app.note_move.busy());
+    ask(&mut h, agents, open(&format!("plans/{file}")));
+    h.frames(2);
+    assert_eq!(h.app.panes.notes().count(), 1);
 }
 
 #[test]

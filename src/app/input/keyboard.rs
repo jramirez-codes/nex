@@ -84,7 +84,11 @@ impl App {
         }
         // Text the on-screen keyboard committed: a paste from its clipboard history goes in as
         // a paste, a single character as typing.
-        for typed in platform::typed_text() {
+        let mut committed = platform::typed_text();
+        if self.note_move.dropping() {
+            committed.clear();
+        }
+        for typed in committed {
             match typed {
                 platform::Typed::Paste(text) => {
                     self.close_note_menu_on_typing();

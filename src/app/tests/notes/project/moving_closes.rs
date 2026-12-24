@@ -113,3 +113,18 @@ fn a_note_being_moved_cannot_be_deleted() {
     until(&mut h, "the move", |h| !h.app.note_move.busy());
     assert_eq!(files(&dir), [format!("plans/{file}")]);
 }
+
+#[test]
+fn quitting_before_the_move_is_over_keeps_a_copy_of_the_typing() {
+    let (mut h, dir, file, _id, held) = held_move(true, When::AfterSent);
+    // The quit's wait ends first: the process would end here, with the write still to come.
+    h.app.finish_notes_on_exit(Duration::from_millis(200));
+    let kept = || copies().into_iter().filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("omega"))).count();
+    assert_eq!(kept(), 1, "{:?}", copies());
+    // When it does go on, the text is in the note and the copy goes.
+    drop(held);
+    until(&mut h, "the move", |h| !h.app.note_move.busy());
+    crate::project_notes::pane::finish_closes(Duration::from_secs(10));
+    check_moved(&dir, &file, "quit");
+    assert_eq!(kept(), 0, "{:?}", copies());
+}

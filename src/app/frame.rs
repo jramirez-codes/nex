@@ -69,6 +69,8 @@ impl eframe::App for App {
         // So does the field of the dialog that moves a note.
         if self.connect.active && self.tabs.is_empty() || self.note_move.asking() {
             connect::take_typed(&mut raw_input.events);
+        } else if self.note_move.dropping() {
+            drop(crate::platform::typed_text());
         }
     }
 

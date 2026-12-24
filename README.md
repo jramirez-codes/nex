@@ -307,7 +307,7 @@ ssh-mic = off        # no mic button in ssh panes
   keep their own notes with `nex-host note`, and the lines one adds or changes that way are
   highlighted until you've read them. Agents on an ssh host get their notes too, read and
   saved through that host's nex-host. Every `.md` under `.nex/notes/` is a note, 8 folders deep
-  and up to 1000 in folders; hidden, linked and `node_modules` folders aren't read.
+  and up to 1000 in folders (among 10,000 files); hidden, linked and `node_modules` folders aren't read.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
   pane, such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many
   panes as you like; each keeps its own place and size in every tab.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::folders::{split, tidy};
 use super::index::{load_index, lock, store_index};
-use super::listing::list;
+use super::listing::{list, note_at};
 use super::{Author, Note, check_path, notes_dir};
 
 /// Where note `old` is now that its file is gone (renamed by a new title, outside this
@@ -97,19 +97,19 @@ pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<Stri
         return Err(missing());
     }
     let _lock = lock(dir)?;
-    let name = locate(file, identity, list(dir)?)?.file;
+    let name = locate(dir, file, identity)?.file;
     remove_locked(dir, &name)?;
     Ok(name)
 }
 
-/// The one of `listed` that is the note `identity`, last seen as `file`: under that name, else
-/// where it is now (see [`moved_from`]). The errors are [`delete_if`]'s.
-pub(super) fn locate(file: &str, identity: &Identity, listed: Vec<Note>) -> io::Result<Note> {
-    let named = listed.iter().find(|n| n.file == file);
-    if let Some(note) = named.filter(|n| identity.is(n)) {
-        return Ok(note.clone());
-    }
+/// The note `identity` of `dir`, last seen as `file`: under that name, else where it is now
+/// (see [`moved_from`]). The errors are [`delete_if`]'s.
+pub(super) fn locate(dir: &Path, file: &str, identity: &Identity) -> io::Result<Note> {
+    let named = note_at(dir, file);
     let unrecorded = named.is_some() && identity.started_by.is_none();
+    if let Some(note) = named.filter(|n| identity.is(n)) {
+        return Ok(note);
+    }
     let old = Note {
         file: file.to_string(),
         title: String::new(),
@@ -121,7 +121,7 @@ pub(super) fn locate(file: &str, identity: &Identity, listed: Vec<Note>) -> io::
         boxes: 0,
         fresh: Vec::new(),
     };
-    match moved_from(&old, listed) {
+    match moved_from(&old, list(dir)?) {
         Some(note) => Ok(note),
         None if unrecorded => Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
         None => Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))),

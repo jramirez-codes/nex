@@ -8,7 +8,6 @@ use std::path::Path;
 
 use super::deleting::{Identity, locate};
 use super::index::{Index, ensure_dir, load_index, lock, store_index};
-use super::listing::list;
 use super::making::{write_named, write_new};
 use super::saving::is_stem_of;
 use super::text::slug;
@@ -122,7 +121,7 @@ pub fn move_if(dir: &Path, file: &str, identity: &Identity, folder: &str) -> io:
     }
     ensure_dir(dir)?;
     let _lock = lock(dir)?;
-    let note = locate(file, identity, list(dir)?)?;
+    let note = locate(dir, file, identity)?;
     let from = split(&note.file).0;
     let to = as_on_disk(dir, &folder)?;
     if from == to {
