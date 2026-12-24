@@ -20,6 +20,7 @@ positions, so slow moves don't shimmer.
 import argparse
 import json
 import math
+import os
 import subprocess
 from bisect import bisect_right
 from concurrent.futures import ProcessPoolExecutor
@@ -42,7 +43,7 @@ DURATION = 30.0
 INTRO, FINALE = 2.5, 27.0            # the title card's end, the end card's start
 BASE_W, BASE_Y = 1368, 48            # the window at rest: its width and top on the 1080p canvas
 SLIDE = 0.7                          # seconds a cut takes: one window pushes the other out
-WORKERS = 8
+WORKERS = max(1, (os.cpu_count() or 2) // 4)  # each also keeps a few ffmpeg threads busy
 
 
 @dataclass
@@ -187,8 +188,10 @@ class Footage:
         self.times = take(shot)[2]
         self.next = self._index(at)
         self.frame: Image.Image | None = None
+        self.pad: Image.Image | None = None
+        self.dressed: tuple[int, Image.Image] | None = None
         self.proc = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-ss", f"{max(0.0, (self.next - 0.5) / TAKE_FPS):.4f}",
+            ["ffmpeg", "-loglevel", "error", "-threads", "2", "-ss", f"{max(0.0, (self.next - 0.5) / TAKE_FPS):.4f}",
              "-i", str(TAKES / f"{shot}.mkv"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             stdout=subprocess.PIPE)
 
@@ -208,17 +211,29 @@ class Footage:
             raise SystemExit(f"no footage at {t:.2f} s")
         return self.frame
 
+    def window(self, t: float) -> Image.Image:
+        """The window at second `t` with its corners, rim and shadow, kept while it's unchanged."""
+        picture = self.at(t)
+        if self.dressed is None or self.dressed[0] != self.next:
+            base, corners, _ = stage()
+            self.pad = self.pad or base.copy()
+            self.pad.paste(picture, (PAD, PAD), corners)
+            # Premultiplied, which is what scaling needs: done once here, not at every resize.
+            self.dressed = self.next, self.pad.convert("RGBa")
+        return self.dressed[1]
+
     def close(self) -> None:
         self.proc.kill()
         self.proc.wait()
 
 
-def add_pointer(pad: Image.Image, clip: Clip, at: float) -> None:
-    """The pointer, where the shot had it, if the shot used one: it fades in and out with use."""
+def add_pointer(pad: Image.Image, clip: Clip, at: float) -> Image.Image:
+    """`pad` with the pointer where the shot had it, if the shot used one: it fades in and out
+    with use."""
     moves = take(clip.shot)[1]
     before = [m for m in moves if m[0] <= at]
     if not before or at - before[-1][0] > 1.2:
-        return
+        return pad
     since, x, y, down = before[-1]
     shape = stage()[2]
     fade = min(1.0, (at - moves[0][0]) / 0.2, (1.2 - (at - since)) / 0.3)
@@ -227,18 +242,19 @@ def add_pointer(pad: Image.Image, clip: Clip, at: float) -> None:
     if fade < 1:
         shape = shape.copy()
         shape.putalpha(shape.getchannel("A").point(lambda v: round(v * fade)))
-    pad.alpha_composite(shape, (round(PAD + (x - 2) * SCALE), round(PAD + (y - 1) * SCALE)))
+    pad = pad.copy()
+    spot = (round(PAD + (x - 2) * SCALE), round(PAD + (y - 1) * SCALE))
+    under = pad.crop((*spot, spot[0] + shape.width, spot[1] + shape.height)).convert("RGBA")
+    pad.paste(Image.alpha_composite(under, shape).convert("RGBa"), spot)
+    return pad
 
 
 def window_layer(clip: Clip, footage: Footage, t: float, size: tuple[int, int], shift: float,
                  lift: float = 0.0) -> Image.Image:
     """The clip's window at second `t` as the camera sees it, `shift` canvas widths to the side
     and `lift` canvas pixels down."""
-    base, corners, _ = stage()
-    pad = base.copy()
     at = take_time(clip, t)
-    pad.paste(footage.at(at), (PAD, PAD), corners)
-    add_pointer(pad, clip, at)
+    pad = add_pointer(footage.window(at), clip, at)
     zoom, fx, fy = track(clip.camera, t)
     zoom *= 1 + 0.004 * (t - clip.start)         # never quite still
     per = PER / zoom
@@ -257,12 +273,12 @@ def sample(img: Image.Image, box: tuple[float, float, float, float], size: tuple
     a, b = max(0, math.ceil(-x0 / sx)), max(0, math.ceil(-y0 / sy))
     c = min(size[0], math.floor((img.width - x0) / sx))
     d = min(size[1], math.floor((img.height - y0) / sy))
-    out = Image.new("RGBA", size, (4, 4, 14, 0))
+    out = Image.new(img.mode, size, 0)
     if c > a and d > b:
         part = img.resize((c - a, d - b), Image.BICUBIC,
                           (x0 + a * sx, y0 + b * sy, x0 + c * sx, y0 + d * sy))
         out.paste(part, (a, b))
-    return out
+    return out.convert("RGBA")
 
 
 def fade(layer: Image.Image, k: float) -> Image.Image:
@@ -399,7 +415,7 @@ def segment(job: tuple[int, int, int, tuple[int, int], str]) -> str:
     first, last, fps, size, path = job
     enc = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                             "-s", f"{size[0]}x{size[1]}", "-framerate", str(fps), "-i", "-", "-c:v", "libx264rgb",
-                            "-preset", "ultrafast", "-qp", "0", path], stdin=subprocess.PIPE)
+                            "-preset", "ultrafast", "-qp", "0", "-threads", "2", path], stdin=subprocess.PIPE)
     cutter = Cutter(size)
     for n in range(first, last):
         enc.stdin.write(cutter.frame(n / fps).tobytes())

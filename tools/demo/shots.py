@@ -28,7 +28,7 @@ def splits(d) -> None:
     d.key("Left", CTRL_ALT, after=0.15)
     d.mark("splits", "down")
     d.key("E", CTRL_SHIFT, after=0.55)
-    d.type("nvim src/jobs.rs", after=0.9, delay=FAST)
+    d.type("nvim +60 src/jobs.rs", after=0.9, delay=FAST)
     d.mark("splits", "zoom")
     d.key("Return", CTRL_SHIFT, after=1.0)
     d.key("Return", CTRL_SHIFT, after=0.9)
