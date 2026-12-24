@@ -41,6 +41,7 @@ export default function Hero() {
             height={675}
             eager
             sound
+            small="promo-720"
           />
         </div>
       </ScrollScale>

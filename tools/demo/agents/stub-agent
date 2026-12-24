@@ -81,6 +81,7 @@ fi
 clear; banner; title "✳ $role"; prompt
 while read_task; do
     say "$(summary)"; say ""
+    : >"$HOME/.demo-working-$role"   # tells a shot that is waiting for it
     case $role in
         plan)
             work "Planning" \

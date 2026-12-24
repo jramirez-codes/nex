@@ -14,11 +14,6 @@ from scenes import CTRL_ALT, CTRL_SHIFT, folders_before
 FAST = 0.028  # seconds a character, typed on camera
 
 
-def ssh_in(d) -> None:
-    """Log in to the "server", off camera."""
-    d.type("ssh devbox", after=2.2)
-
-
 def splits(d) -> None:
     """One shell becomes three panes; one is zoomed; a second tab glides in and out."""
     d.type("git short -14", after=0.8)
@@ -74,9 +69,11 @@ def ssh(d) -> None:
     """Plain ssh, then a split that lands on the same server and folder, and Files there."""
     d.mark("ssh", "start")
     d.wait(0.2)
-    d.type("ssh devbox", after=1.1, delay=0.04)
+    d.log_in(after=0.5, delay=0.04)
     d.mark("ssh", "in")
-    d.key("O", CTRL_SHIFT, after=1.1)
+    shown = d.prompts()
+    d.key("O", CTRL_SHIFT)
+    d.wait_for_prompt(shown, after=0.5)
     d.type("git status --short", after=0.5, delay=FAST)
     d.mark("ssh", "files")
     d.key("E", "CTRL", after=1.5)
@@ -103,7 +100,7 @@ def changes(d) -> None:
                 raise SystemExit(f"{file} has no {old!r}: update shots.CHANGES")
             text = text.replace(old, new, 1)
         path.write_text(text)
-    ssh_in(d)
+    d.log_in()
     d.type("git status --short", after=0.5)
     d.mark("changes", "start")
     d.wait(0.2)
@@ -119,7 +116,8 @@ def changes(d) -> None:
 
 def agents(d) -> None:
     """A pipeline of agents, watched in the Agents pane, and a jump into one of them."""
-    ssh_in(d)
+    d.log_in()
+    d.wait_for_host()
     d.mark("agents", "start")
     d.wait(0.2)
     d.type("nex-host pipe demo 'add stats, search and export'", after=0.5, delay=FAST)
@@ -128,7 +126,9 @@ def agents(d) -> None:
     d.key("Down", after=0.3)
     d.key("space", after=0.8)
     d.mark("agents", "team")
-    d.wait(6.0)
+    d.wait_for_agents("stats", "search", "export")
+    d.mark("agents", "building")
+    d.wait(1.2)
     d.mark("agents", "walk")
     for _ in range(3):
         d.key("Down", after=0.45)
@@ -169,7 +169,8 @@ def notes(d) -> None:
     claude = home / ".demo-bin" / "claude"
     claude.write_text(f"#!/bin/sh\nexec {d.server.repo}/.nex/stub-agent notes 1\n")
     claude.chmod(0o755)
-    ssh_in(d)
+    d.log_in()
+    d.wait_for_host()
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
     folder = d.server.repo / ".nex" / "notes"
     for title, text in PLANS.items():
@@ -207,7 +208,9 @@ def notes(d) -> None:
     d.wait(1.3)
     d.glide(*RUN_BUTTON, 0.8)
     d.mark("notes", "run")
-    d.click(after=3.5)
+    shown = d.prompts()
+    d.click()
+    d.wait_for_prompt(shown + 1, after=2.0)  # one before the commands, one after
     d.mark("notes", "end")
 
 

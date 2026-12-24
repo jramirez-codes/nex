@@ -43,14 +43,16 @@ class Recorder:
              # A keyframe twice a second, so an edit can start anywhere quickly.
              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-g", str(FPS // 2),
              "-pix_fmt", "yuv444p", str(out)], stdin=subprocess.PIPE)
+        self.errors: list[BaseException] = []    # from the threads, raised by check()
         self.film = threading.Thread(target=self._film, daemon=True)
-        self.encode = threading.Thread(target=self._encode)
+        self.encode = threading.Thread(target=self._encode, daemon=True)
         self.t0 = 0.0
 
     def start(self) -> None:
         self.t0 = time.monotonic()
         self.times.append(0.0)
-        self.queue.put(self.camera.frame())
+        self.last = self.camera.frame()
+        self.queue.put(self.last)
         self.film.start()
         self.encode.start()
 
@@ -58,28 +60,59 @@ class Recorder:
         """Seconds since the first frame."""
         return time.monotonic() - self.t0
 
+    def check(self) -> None:
+        """Raise what went wrong in a thread, if anything did."""
+        if self.errors:
+            raise RuntimeError(f"the recording failed: {self.errors[0]!r}") from self.errors[0]
+
     def finish(self) -> None:
+        """Write what is left and stop. Raises if any of the take was lost."""
         seconds = self.now()
         self.stop.set()
         self.film.join(timeout=0.5)              # it may be waiting for a change that never comes
-        self.queue.put(None)
+        self._put(None)
         self.encode.join()
-        self.ffmpeg.stdin.close()
-        self.ffmpeg.wait()
+        try:
+            self.ffmpeg.stdin.close()
+        except OSError as e:                     # it is gone, with frames still to write
+            self.errors.append(e)
+        if code := self.ffmpeg.wait():
+            self.errors.append(RuntimeError(f"ffmpeg exited with {code}"))
         print(f"  {len(self.times)} new frames in {seconds:.1f} s")
+        self.check()
+
+    def _put(self, frame: bytes | None) -> bool:
+        """Queue a frame, for as long as there is an encoder to take it."""
+        while self.encode.is_alive():
+            try:
+                self.queue.put(frame, timeout=0.2)
+                return True
+            except queue.Full:
+                if frame is not None and self.stop.is_set():
+                    break
+        return False
 
     def _film(self) -> None:
-        while True:
-            frame = self.camera.frame(changed=True)
-            if self.stop.is_set():
-                return
-            self.times.append(round(self.now(), 4))
-            self.last = frame
-            self.queue.put(frame)
+        try:
+            while True:
+                frame = self.camera.frame(changed=True)
+                if self.stop.is_set():
+                    return
+                now = round(self.now(), 4)
+                if not self._put(frame):
+                    return
+                self.times.append(now)
+                self.last = frame
+        except Exception as e:                   # noqa: BLE001 - whatever it is, check() raises it
+            if not self.stop.is_set():
+                self.errors.append(e)
 
     def _encode(self) -> None:
-        while (frame := self.queue.get()) is not None:
-            self.ffmpeg.stdin.write(frame)
+        try:
+            while (frame := self.queue.get()) is not None:
+                self.ffmpeg.stdin.write(frame)
+        except OSError as e:
+            self.errors.append(e)
 
 
 def steady(take: Path, times: list[float], size: tuple[int, int], end: float, out: Path) -> None:
@@ -91,15 +124,21 @@ def steady(take: Path, times: list[float], size: tuple[int, int], end: float, ou
                               "-s", f"{size[0]}x{size[1]}", "-framerate", str(FPS), "-i", "-", "-c:v", "libx264",
                               "-preset", "ultrafast", "-crf", "8", "-g", str(FPS // 2), str(out)],
                              stdin=subprocess.PIPE)
-    frame, at = b"", 0
-    for n in range(int(end * FPS)):
-        while at < len(times) and times[at] <= n / FPS:
-            frame, at = read.stdout.read(size[0] * size[1] * 3) or frame, at + 1
-        write.stdin.write(frame)
-    write.stdin.close()
-    write.wait()
-    read.kill()
-    read.wait()
+    frame, at, whole = b"", 0, size[0] * size[1] * 3
+    try:
+        for n in range(int(end * FPS)):
+            while at < len(times) and times[at] <= n / FPS:
+                frame, at = read.stdout.read(whole), at + 1
+                if len(frame) < whole:
+                    raise SystemExit(f"{take} ends at frame {at - 1} of {len(times)}")
+            write.stdin.write(frame)
+        write.stdin.close()
+        if code := write.wait():
+            raise SystemExit(f"ffmpeg exited with {code} writing {out}")
+    finally:
+        for proc in (read, write):               # the reader may have frames left past `end`
+            proc.kill()
+            proc.wait()
 
 
 class Driver:
@@ -114,11 +153,18 @@ class Driver:
         self.at = (s.width - 2.0, s.height - 2.0)
         self.extra_panes = 0  # panes a scene opened beyond the first, for its cleanup
 
+    def check(self) -> None:
+        """Stop the take as soon as nex, sway or the recording has failed."""
+        self.session.check()
+        self.rec.check()
+
     def key(self, key: str, mods: str = "", after: float = 0.25) -> None:
+        self.check()
         self.session.input.key(key, mods)
         time.sleep(after)
 
     def type(self, text: str, enter: bool = True, after: float = 0.4, delay: float = 0.045) -> None:
+        self.check()
         self.session.input.type(text, delay)
         if enter:
             time.sleep(0.2)
@@ -128,6 +174,42 @@ class Driver:
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    def wait_until(self, ready, what: str, most: float = 30.0) -> None:
+        t0 = time.monotonic()
+        while not ready():
+            self.check()
+            if time.monotonic() - t0 > most:
+                raise SystemExit(f"{what}: not after {most:.0f} s")
+            time.sleep(1 / 60)
+
+    def prompts(self) -> int:
+        """How many prompts the server's shells have shown (devhost.py writes a line for each)."""
+        file = self.server.home / ".demo-prompts"
+        return len(file.read_text()) if file.exists() else 0
+
+    def wait_for_prompt(self, shown: int, after: float = 0.4) -> None:
+        """Until the server's shells have shown more than `shown` prompts."""
+        self.wait_until(lambda: self.prompts() > shown, "a prompt on the server")
+        time.sleep(after)
+
+    def log_in(self, after: float = 0.6, delay: float = 0.045) -> None:
+        """`ssh devbox`, until its prompt is there."""
+        shown = self.prompts()
+        self.type("ssh devbox", after=0, delay=delay)
+        self.wait_for_prompt(shown, after)
+
+    def wait_for_host(self) -> None:
+        """Until nex has put its nex-host on the server and it answers."""
+        nex_host = self.server.home / ".nex" / "bin" / "nex-host"
+        env = {"HOME": str(self.server.home), "PATH": "/usr/bin:/bin"}
+        self.wait_until(lambda: nex_host.exists() and not subprocess.run(
+            [nex_host, "ls"], env=env, capture_output=True).returncode, "nex-host on the server")
+
+    def wait_for_agents(self, *names: str) -> None:
+        """Until the stand-in agents `names` are at work (they leave a file saying so)."""
+        files = [self.server.home / f".demo-working-{n}" for n in names]
+        self.wait_until(lambda: all(f.exists() for f in files), f"agents at work: {', '.join(names)}")
+
     def pixel(self, x: float, y: float) -> tuple[int, ...]:
         camera = self.rec.camera
         scale = camera.width / self.session.width
@@ -136,11 +218,9 @@ class Driver:
 
     def wait_for_change(self, x: float, y: float, most: float = 10.0) -> None:
         """Until the pixel at (x, y) takes on another color: for what comes when it comes."""
-        before, t0 = self.pixel(x, y), time.monotonic()
-        while max(abs(a - b) for a, b in zip(before, self.pixel(x, y))) < 12:
-            if time.monotonic() - t0 > most:
-                raise SystemExit(f"nothing changed at ({x}, {y}) in {most} s")
-            time.sleep(1 / 60)
+        before = self.pixel(x, y)
+        self.wait_until(lambda: max(abs(a - b) for a, b in zip(before, self.pixel(x, y))) >= 12,
+                        f"a change at ({x}, {y})", most)
 
     def _point(self, x: float, y: float, down: bool) -> None:
         self.at = (x, y)
@@ -179,6 +259,7 @@ def main() -> None:
     out_dir = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / "target" / "demo").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     only = [s for s in os.environ.get("DEMO_SCENES", "").split(",") if s]
+    session.check()
     session.build()
     wall = out_dir / "wall.png"
     backdrop.wallpaper(CLIP_SIZE).save(wall)
@@ -194,9 +275,14 @@ def main() -> None:
                     scene(drv)
         finally:
             rec.finish()
-            (out_dir / "timeline.json").write_text(json.dumps(drv.marks, indent=2))
-    steady(filmed, rec.times, CLIP_SIZE, drv.marks[-1]["t"] + 0.5, out_dir / "take.mkv")
+        s.check()
+    # Only a whole take replaces the last one, so make_clips.py never gets half of one.
+    whole = out_dir / "take.part.mkv"
+    steady(filmed, rec.times, CLIP_SIZE, drv.marks[-1]["t"] + 0.5, whole)
     filmed.unlink()
+    (out_dir / "timeline.json").unlink(missing_ok=True)
+    whole.replace(out_dir / "take.mkv")
+    (out_dir / "timeline.json").write_text(json.dumps(drv.marks, indent=2))
     print(f"done: {out_dir / 'take.mkv'}, {out_dir / 'timeline.json'}")
 
 

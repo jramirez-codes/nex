@@ -120,7 +120,8 @@ def agents(d) -> None:
     jumps into one of its helpers, in a tab of its own. The "server" is reset afterwards."""
     d.extra_panes = 0
     # Off the clip: into the "server" (devhost.py's sshd, on this machine).
-    d.type("ssh devbox", after=2.5)
+    d.log_in()
+    d.wait_for_host()
     d.mark("agents", "start")
     d.wait(0.3)
     d.type("nex-host pipe demo 'add stats, search and export'", after=1.2)
@@ -128,7 +129,8 @@ def agents(d) -> None:
     d.wait(1.5)                                  # the pipeline card: its segmented progress bar
     d.key("Down", after=0.4)                     # onto the run
     d.key("space", after=1.0)                    # open its team
-    d.wait(5.0)                                  # the builders at work, then export asks: orange
+    d.wait_for_agents("stats", "search", "export")
+    d.wait(1.0)                                  # the builders at work; soon export asks: orange
     for k in ("Down", "Down", "Down", "Down", "Up", "Up"):
         d.key(k, after=0.7)                      # the glass glides from card to card
     d.key("Return", after=2.0)                   # ...and into that agent, in a new tab
@@ -148,11 +150,13 @@ def ssh(d) -> None:
     clip: the remote shell's prompt is tidy and says where it is (OSC 7), so
     the split follows to the same folder."""
     d.extra_panes = 0
-    d.type("ssh devbox", after=2.5)
+    d.log_in()
     d.mark("ssh", "start")
     d.wait(0.4)
     d.type("git status --short", after=1.2)
-    d.key("O", CTRL_SHIFT, after=1.6)            # split right: same host, same folder
+    shown = d.prompts()
+    d.key("O", CTRL_SHIFT)                       # split right: same host, same folder
+    d.wait_for_prompt(shown, after=1.0)
     d.type("git log --oneline -5", after=1.2)
     d.key("E", "CTRL", after=1.6)                # Files, on the host
     for k in ("Down", "Down", "space"):

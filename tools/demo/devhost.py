@@ -145,7 +145,8 @@ class Server:
             # Say where it is (OSC 7), so tabs and splits opened from it start in the same
             # folder. As a host other than this machine's name: nex takes a report naming this
             # machine for a local shell's, and this "server" is this machine.
-            r'''PROMPT_COMMAND='printf "\e]7;file://devbox%s\a" "$PWD"' ''' "\n"
+            r'''PROMPT_COMMAND='printf "\e]7;file://devbox%s\a" "$PWD"; echo >> "$HOME/.demo-prompts"' ''' "\n"
+            # The line in .demo-prompts says that a shell is ready (Driver.prompts).
             # The window title is the tab's name: a server's, not this machine's.
             r"PS1='\[\e]0;dev@devbox: ~/todo\a\]\[\e[1;35m\]todo\[\e[0m\] \[\e[2m\]on\[\e[0m\] "
             r"\[\e[36m\] $(git branch --show-current)\[\e[0m\] \[\e[1;32m\]❯\[\e[0m\] '" "\n")

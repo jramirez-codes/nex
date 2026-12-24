@@ -32,7 +32,7 @@ export default function Agents() {
       }}
       fallback={{
         name: 'promo',
-        label: 'A pipeline of agents starts over ssh and the Agents pane is pinned beside it; the run’s team opens, a piece of glass glides down its cards and one of its agents is jumped into',
+        label: 'The nex trailer: splits, scrollback search, files, a git diff and ssh, then a pipeline of agents in the Agents pane with one of its agents jumped into, and a project note',
         size: [1920, 1080],
       }}
       points={POINTS}

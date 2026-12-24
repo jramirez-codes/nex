@@ -2,14 +2,15 @@
 """The product trailer, from nothing to the finished files, in one command: builds nex, films
 every shot of shots.py in the real app (session.py), synthesizes the score (music.py), cuts it
 together here and writes promo.mp4 (1920x1080, 60 fps, with sound), promo.jpg (the poster) and
-promo.webp (the README's silent loop) to site/public/demo.
+promo.webp (the README's silent loop) to site/public/demo, with promo-720.mp4 (for phones) and
+og.jpg (the picture shown with a link to the site).
 
 usage: trailer.py [--only SHOT[,SHOT...]] [--edit] [--draft] [--out DIR]
   --only    film just these shots again, keep the others' takes (target/demo/trailer), and edit
   --edit    film nothing: cut the takes there are
-  --draft   960x540 at 30 fps, no WebP: a quick look
+  --draft   960x540 at 30 fps, promo.mp4 only, to target/demo/draft: a quick look
 
-Needs what session.py needs, plus ffmpeg, Pillow and the Ubuntu Sans font (fonts-ubuntu).
+Needs what session.py needs (all but ffmpeg only to film), plus Pillow and the Ubuntu Sans font (fonts-ubuntu).
 
 How it is cut: STORY lists the clips. A clip maps moments its shot marked to seconds of the
 trailer, so the action lands on the music's beats (120 a minute) however long the app took, and
@@ -26,12 +27,13 @@ from bisect import bisect_right
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import chain, islice
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import backdrop
-from session import REPO, Session, build
+from session import REPO, Session, build, check
 
 WINDOW, SCALE = (1200, 750), 2       # logical pixels, and how many real ones each is filmed with
 TAKES = REPO / "target" / "demo" / "trailer"
@@ -43,6 +45,7 @@ DURATION = 30.0
 INTRO, FINALE = 2.5, 27.0            # the title card's end, the end card's start
 BASE_W, BASE_Y = 1368, 48            # the window at rest: its width and top on the 1080p canvas
 SLIDE = 0.7                          # seconds a cut takes: one window pushes the other out
+LIT = 0.8                            # seconds into the title card when it is fully lit
 WORKERS = int(os.environ.get("DEMO_WORKERS", "2"))  # each takes two cores and about 1.5 GB
 
 
@@ -74,8 +77,8 @@ STORY = [
          [(14.0, "start", 0.0), (15.0, "in", 0.0), (16.5, "files", 0.0), (17.5, "end", -0.3)],
          [(14.0, 1.18, .2, .15), (15.0, 1.18, .2, .15), (16.2, 1.0, .5, .5), (17.5, 1.0, .5, .5)]),
     Clip("agents", 17.0, "Your agents.", "Claude Code, Codex and Pi, all in view.",
-         [(17.0, "start", 0.8), (18.0, "pane", 0.0), (18.8, "team", 0.0), (20.4, "team", 5.0),
-          (21.2, "walk", 0.4), (21.7, "jump", 0.0), (22.5, "end", -1.0)],
+         [(17.0, "start", 0.8), (18.0, "pane", 0.0), (18.8, "team", 0.0), (19.6, "team", 3.0),
+          (20.1, "building", 0.3), (21.0, "walk", 0.0), (21.7, "jump", 0.0), (22.5, "end", -1.0)],
          [(17.0, 1.0, .5, .5), (18.2, 1.0, .5, .5), (19.4, 1.32, .95, .3), (21.3, 1.34, .95, .3),
           (22.1, 1.0, .5, .5), (22.5, 1.0, .5, .5)]),
     Clip("notes", 22.0, "Your notes.", "Kept by you and your agents, ready to run.",
@@ -188,7 +191,7 @@ class Footage:
     """A take's frames, forward from any point: decoded by one ffmpeg."""
 
     def __init__(self, shot: str, at: float):
-        self.times = take(shot)[2]
+        self.name, self.times = shot, take(shot)[2]
         self.next = self._index(at)
         self.frame: Image.Image | None = None
         self.pad: Image.Image | None = None
@@ -206,8 +209,8 @@ class Footage:
         n = SRC[0] * SRC[1] * 3
         while self.frame is None or self.next <= self._index(t):
             data = self.proc.stdout.read(n)
-            if len(data) < n:                    # the take's end: hold its last frame
-                break
+            if len(data) < n:
+                raise SystemExit(f"{self.name}: frame {self.next} of {len(self.times)} can't be read")
             self.frame = Image.frombytes("RGB", SRC, data)
             self.next += 1
         if self.frame is None:
@@ -423,7 +426,8 @@ def segment(job: tuple[int, int, int, tuple[int, int], str]) -> str:
     for n in range(first, last):
         enc.stdin.write(cutter.frame(n / fps).tobytes())
     enc.stdin.close()
-    enc.wait()
+    if code := enc.wait():
+        raise RuntimeError(f"ffmpeg exited with {code} writing {path}")
     for footage in cutter.open.values():
         footage.close()
     return path
@@ -441,28 +445,39 @@ def film(names: list[str]) -> None:
             continue
         print(f"filming {shot.__name__}", flush=True)
         with Session(*WINDOW, SCALE, wall) as s:
-            rec = Recorder(s, TAKES / f"{shot.__name__}.mkv")
+            filmed = TAKES / f"{shot.__name__}.part.mkv"
+            rec = Recorder(s, filmed)
             driver = Driver(s, rec)
             rec.start()
             try:
                 shot(driver)
             finally:
                 rec.finish()
-        (TAKES / f"{shot.__name__}.json").write_text(json.dumps(
-            {"marks": driver.marks, "pointer": driver.pointer, "times": rec.times}))
+            s.check()
+        # Only a whole take replaces the last one, and never leaves it with the other's marks.
+        marks = TAKES / f"{shot.__name__}.json"
+        marks.unlink(missing_ok=True)
+        filmed.replace(TAKES / f"{shot.__name__}.mkv")
+        marks.write_text(json.dumps({"marks": driver.marks, "pointer": driver.pointer, "times": rec.times}))
 
 
 def loop(source: list[str], out: Path) -> None:
     """The README's silent loop: 960 wide, 15 frames a second. Every frame is stored whole
     (kmax=1): the encoder otherwise keeps blocks of the last one that are nearly the same, and
-    a moving camera leaves a trail of them."""
-    w, h = 960, 540
-    read = subprocess.Popen([*source, "-vf", f"fps=15,scale={w}:{h}:flags=lanczos",
+    a moving camera leaves a trail of them. It starts LIT seconds in and ends with those: the
+    first frame is what shows while it loads, and the trailer's own first frame is black."""
+    w, h, fps = 960, 540, 15
+    read = subprocess.Popen([*source, "-vf", f"fps={fps},scale={w}:{h}:flags=lanczos",
                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
     frames = (Image.frombytes("RGB", (w, h), data) for data in iter(lambda: read.stdout.read(w * h * 3), b""))
-    next(frames).save(out, save_all=True, append_images=frames, duration=67, loop=0, quality=50, method=4,
-                      kmin=0, kmax=1)
-    read.wait()
+    opening = list(islice(frames, round(LIT * fps)))
+    first = next(frames, None)
+    if first is None:
+        raise SystemExit("the cut can't be read back for the WebP")
+    first.save(out, save_all=True, append_images=chain(frames, opening), duration=67, loop=0, quality=50,
+               method=4, kmin=0, kmax=1)
+    if code := read.wait():
+        raise SystemExit(f"ffmpeg exited with {code} reading the cut for the WebP")
 
 
 def cut(out: Path, draft: bool) -> None:
@@ -483,17 +498,23 @@ def cut(out: Path, draft: bool) -> None:
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out / "promo.mp4")], check=True)
     if not draft:
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(out / "promo.mp4"), "-vf",
+                        "fps=30,scale=1280:720:flags=lanczos", "-c:v", "libx264", "-preset", "slow", "-threads", "4",
+                        "-crf", "26", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+                        str(out / "promo-720.mp4")], check=True)
         loop(joined, out / "promo.webp")
         cutter = Cutter(size)
         cutter.frame(POSTER_AT).save(out / "promo.jpg", quality=86, optimize=True, progressive=True)
+        share = cutter.frame(SHARE_AT).crop((0, 36, W, 36 + W * 630 // 1200))
+        share.resize((1200, 630), Image.LANCZOS).save(out / "og.jpg", quality=88, optimize=True)
     for p in parts:
         Path(p).unlink()
-    for name in ("promo.mp4", "promo.webp", "promo.jpg"):
+    for name in ("promo.mp4", "promo-720.mp4", "promo.webp", "promo.jpg", "og.jpg"):
         if (out / name).exists():
             print(f"{out / name}  {(out / name).stat().st_size / 1e6:.1f} MB")
 
 
-POSTER_AT = 20.2
+POSTER_AT = SHARE_AT = 20.7
 
 
 def main() -> None:
@@ -501,18 +522,22 @@ def main() -> None:
     ap.add_argument("--only", default="", help="film only these shots (comma-separated)")
     ap.add_argument("--edit", action="store_true", help="film nothing")
     ap.add_argument("--draft", action="store_true", help="a small, quick export")
-    ap.add_argument("--out", type=Path, default=REPO / "site" / "public" / "demo")
+    ap.add_argument("--out", type=Path, help="default: site/public/demo; a draft's: target/demo/draft")
     args = ap.parse_args()
+    out = args.out or (TAKES.parent / "draft" if args.draft else REPO / "site" / "public" / "demo")
     TAKES.mkdir(parents=True, exist_ok=True)
-    args.out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     names = [c.shot for c in STORY]
     only = [s for s in args.only.split(",") if s]
     if unknown := set(only) - set(names):
         raise SystemExit(f"no shot called {', '.join(sorted(unknown))}: there are {', '.join(names)}")
+    if missing := [str(f) for f in (FONT, ICON) if not Path(f).exists()]:
+        raise SystemExit(f"missing: {', '.join(missing)} (the font is in Debian's fonts-ubuntu)")
     if not args.edit:
+        check()
         build()
         film(only or names)
-    cut(args.out, args.draft)
+    cut(out, args.draft)
 
 
 if __name__ == "__main__":
