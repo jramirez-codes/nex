@@ -72,17 +72,32 @@ fn ctrl_click_opens_a_notes_links_in_the_browser_and_a_plain_click_does_not() {
     assert_eq!(s.app.panes.note(id).unwrap().text(), format!("# Plan\n\n{NOTE}"), "nothing was edited");
 }
 
+/// On a phone, as with a mouse, a link opens by Ctrl+click: Ctrl armed on the keyboard button,
+/// then a tap, which uses the Ctrl up (as on a terminal's link). A plain tap opens nothing.
 #[test]
-fn a_tap_opens_a_notes_links_on_a_phone() {
+fn a_ctrl_tap_opens_a_notes_links_on_a_phone_and_a_plain_tap_does_not() {
     let (mut s, _dir, id) = note_window(PHONE);
-    for (text, address) in [("the page", "https://a.example/page"), ("https://a.example/bare", "https://a.example/bare")] {
+    let links = [("the page", "https://a.example/page"), ("https://a.example/bare", "https://a.example/bare")];
+    for (text, address) in links {
+        s.app.chrome.keyboard_button.ctrl_armed = true;
         let at = on(&mut s, text);
         s.tap(at);
         s.frames(60);
         assert_eq!(opened(), [address]);
+        assert!(!s.app.chrome.keyboard_button.ctrl_armed, "opening a link should use up Ctrl");
     }
+    s.app.chrome.keyboard_button.ctrl_armed = true;
     let at = on(&mut s, "Last line.");
     s.tap(at);
+    assert!(s.app.chrome.keyboard_button.ctrl_armed, "a tap off a link keeps Ctrl");
+    s.app.chrome.keyboard_button.ctrl_armed = false;
+    // (Where each link is, before a tap shows a line's markdown.)
+    let spots: Vec<Pos2> = links.iter().map(|(text, _)| on(&mut s, text)).collect();
+    for at in spots {
+        s.tap(at);
+        s.frames(60);
+        assert!(opened().is_empty(), "a plain tap opens nothing");
+    }
     assert!(opened().is_empty());
     assert_eq!(s.app.panes.note(id).unwrap().text(), format!("# Plan\n\n{NOTE}"), "nothing was edited");
 }
@@ -93,6 +108,7 @@ fn a_tap_on_a_link_with_the_edit_menu_up_only_closes_the_menu() {
     let last = on(&mut s, "Last line.");
     long_press(&mut s, last);
     assert!(s.app.edit_menu_rect().is_some(), "the menu shows");
+    s.app.chrome.keyboard_button.ctrl_armed = true;
 
     let link = on(&mut s, "the page");
     assert!(!s.app.edit_menu_rect().unwrap().contains(link), "the link is clear of the menu");
@@ -120,6 +136,7 @@ fn a_link_opens_after_the_menu_of_a_long_press_on_an_empty_place_is_closed() {
     assert_eq!(s.app.edit_menu_items(), None);
     assert!(opened().is_empty());
     let link = on(&mut s, "the page");
+    s.app.chrome.keyboard_button.ctrl_armed = true;
     s.tap(link);
     assert_eq!(opened(), ["https://a.example/page"]);
 }
@@ -130,11 +147,13 @@ fn a_link_opens_after_the_menu_of_a_long_press_on_an_empty_place_is_closed() {
 fn a_tap_that_rolls_opens_a_notes_links_on_a_phone() {
     let (mut s, _dir, id) = note_window(PHONE);
     for (text, address) in [("the page", "https://a.example/page"), ("https://a.example/bare", "https://a.example/bare")] {
+        s.app.chrome.keyboard_button.ctrl_armed = true;
         let at = on(&mut s, text);
         s.swipe(at, at + Vec2::new(4.0, 7.0), 6);
         s.frames(60);
         assert_eq!(opened(), [address]);
     }
+    s.app.chrome.keyboard_button.ctrl_armed = true;
     let at = on(&mut s, "the page");
     s.swipe(at, at + Vec2::new(0.0, 40.0), 6);
     s.frames(60);

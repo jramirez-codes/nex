@@ -80,6 +80,8 @@ impl Run {
         rig.width = r.pick(&WIDTHS);
         rig.zoom = r.pick(&ZOOMS);
         rig.touch = rig.width == 360.0 || r.below(3) == 0;
+        // The rules' taps on links open them: a phone's Ctrl is armed.
+        rig.ctrl = rig.touch;
         rig.focused = r.below(3) > 0;
         let mut n = 0;
         let mut lines: Vec<String> = (0..2 + r.below(12)).map(|_| line(&mut r, &mut n)).collect();

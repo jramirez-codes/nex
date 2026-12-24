@@ -361,7 +361,8 @@ ssh-mic = off        # no mic button in ssh panes
 - **Scrollback search.** `Ctrl+Shift+F` opens a floating search field that highlights every
   match and steps through them.
 - **Clickable links.** Ctrl+hover underlines URLs and OSC 8 hyperlinks, and Ctrl+click opens
-  them. Links in project notes open the same way, or with a tap on a phone.
+  them. Links in project notes open the same way, also on a phone (arm Ctrl, then tap), and
+  a note's link written without `https://` (`[docs](example.com)`) opens as a web page.
 - **Mouse everywhere.** Selection (word, line and block), SGR mouse reporting for TUIs,
   alternate-scroll for `less` and `man`, and bracketed paste.
 - **Simple config.** Ghostty-style `key = value` file that applies as soon as you save it.

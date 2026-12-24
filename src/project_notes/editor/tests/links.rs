@@ -117,6 +117,8 @@ fn a_tap_opens_a_link_once_and_leaves_the_caret() {
     for (line, col, address) in ON {
         let mut rig = Rig::new();
         rig.touch = true;
+        // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+        rig.ctrl = true;
         let (mut e, _) = laid_out(&mut rig, NOTE, 2);
         let at = spot(&e, line, col);
         tap(&mut rig, &mut e, at);
@@ -131,6 +133,8 @@ fn a_tap_opens_a_link_once_and_leaves_the_caret() {
 fn a_quick_tap_on_a_link_after_one_elsewhere_opens_it_and_a_double_tap_opens_it_once() {
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, NOTE, 2);
     let (plain, link) = (spot(&e, 2, 1), spot(&e, 1, 9));
     for at in [plain, link, link] {
@@ -146,6 +150,8 @@ fn a_quick_tap_on_a_link_after_one_elsewhere_opens_it_and_a_double_tap_opens_it_
 fn a_tap_within_one_frame_opens_a_link() {
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, NOTE, 2);
     let pos = spot(&e, 1, 9);
     let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos, force: None };
@@ -161,6 +167,8 @@ fn a_tap_within_one_frame_opens_a_link() {
 fn a_tap_with_a_selection_in_sight_only_ends_it() {
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, NOTE, 2);
     e.select_line();
     rig.frame(&mut e, vec![]);
@@ -193,6 +201,8 @@ fn the_hand_shows_over_a_link_while_ctrl_is_held_and_through_the_click() {
 fn a_tap_on_plain_text_places_the_caret() {
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, NOTE, 2);
     let at = spot(&e, 1, 1);
     tap(&mut rig, &mut e, at);
@@ -205,6 +215,8 @@ fn a_long_press_on_a_link_opens_nothing() {
     for (line, col, _) in ON {
         let mut rig = Rig::new();
         rig.touch = true;
+        // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+        rig.ctrl = true;
         let (mut e, _) = laid_out(&mut rig, NOTE, 2);
         let at = spot(&e, line, col);
         rig.touch(&mut e, TouchPhase::Start, at);
@@ -223,6 +235,8 @@ fn a_drag_from_a_link_opens_nothing() {
     for (line, col, _) in ON {
         let mut rig = Rig::new();
         rig.touch = true;
+        // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+        rig.ctrl = true;
         let (mut e, _) = laid_out(&mut rig, NOTE, 2);
         let from = spot(&e, line, col);
         let to = from + Vec2::new(60.0, 120.0);
@@ -241,6 +255,8 @@ fn a_tap_that_stops_a_fling_opens_nothing() {
     let note: Vec<String> = (0..200).map(|i| format!("https://a.example/{i}")).collect();
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let mut e = Editor::new(&note.join("\n"));
     rig.frame(&mut e, vec![]);
     rig.frame(&mut e, vec![]);

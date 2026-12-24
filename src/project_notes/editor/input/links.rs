@@ -20,6 +20,8 @@ pub struct Links {
     clicked: Option<(Pos2, f64)>,
     /// The address to open, taken by [`Editor::show`]'s output.
     pub open: Option<String>,
+    /// This frame's [`EditorArgs::ctrl`](crate::project_notes::editor::EditorArgs::ctrl).
+    pub ctrl: bool,
 }
 
 impl Editor {
@@ -61,10 +63,10 @@ impl Editor {
     }
 
     /// A finger went down on the text at `at` (`None`: on something else, or it was the mouse).
-    /// Remember the link there, unless the press only stops a fling, or closes the edit menu over a
-    /// selection in sight.
+    /// Remember the link there while Ctrl is armed (a phone's Ctrl+click), unless the press only
+    /// stops a fling, or closes the edit menu over a selection in sight.
     pub(super) fn link_press(&mut self, ui: &Ui, at: Option<Vec2>) {
-        let free = !self.scroll.pan.flinging(ui.ctx()) && self.selection_rect().is_none();
+        let free = self.links.ctrl && !self.scroll.pan.flinging(ui.ctx()) && self.selection_rect().is_none();
         self.links.pressed_at = ui.input(|i| i.time);
         self.links.pressed = at.filter(|_| free).and_then(|a| self.link_under(a));
     }

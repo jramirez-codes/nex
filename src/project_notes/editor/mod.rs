@@ -76,6 +76,9 @@ pub struct EditorArgs<'a> {
     pub zoom: f32,
     /// A finger is how this pane is used: the code blocks' buttons are easier to hit.
     pub touch: bool,
+    /// Ctrl is armed on the phone's keyboard button: a finger's tap on a link opens it, as
+    /// Ctrl+click does with a mouse. Without it a tap only places the caret.
+    pub ctrl: bool,
 }
 
 /// What a frame of the editor did.

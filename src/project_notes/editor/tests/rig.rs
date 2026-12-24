@@ -17,6 +17,8 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) zoom: f32,
     /// The pane is used by finger.
     pub(in crate::project_notes::editor) touch: bool,
+    /// Ctrl is armed on the phone's keyboard button.
+    pub(in crate::project_notes::editor) ctrl: bool,
     pub(in crate::project_notes::editor) theme: Theme,
     /// Something drawn over the editor (a menu, a dialog) that takes the pointer there.
     pub(in crate::project_notes::editor) cover: Option<Rect>,
@@ -60,6 +62,7 @@ impl Rig {
             edited: false,
             zoom: 1.0,
             touch: false,
+            ctrl: false,
             theme: Theme::from_config(&crate::config::Config::default()),
             cover: None,
             menus: 0,
@@ -88,7 +91,7 @@ impl Rig {
             modifiers: self.modifiers,
             ..Default::default()
         };
-        let (focused, zoom, touch, bar, animate) = (self.focused, self.zoom, self.touch, self.bar, self.animate);
+        let (focused, zoom, touch, bar, animate, ctrl) = (self.focused, self.zoom, self.touch, self.bar, self.animate, self.ctrl);
         let (mut changed, mut menus, mut opened) = (false, 0, Vec::new());
         let (theme, cover, dialog) = (&self.theme, self.cover, self.dialog);
         let out = self.ctx.run(input, |ctx| {
@@ -102,7 +105,7 @@ impl Rig {
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let args = EditorArgs { id: Id::new("editor"), theme, focused, animate, zoom, touch };
+                let args = EditorArgs { id: Id::new("editor"), theme, focused, animate, zoom, touch, ctrl };
                 let out = e.show(ui, ui.painter(), rect, args);
                 assert!(!out.blinks);
                 changed |= out.changed;
