@@ -80,6 +80,18 @@ pub fn read(dir: &Path, file: &str) -> io::Result<String> {
     std::fs::read_to_string(notes_dir(dir).join(file))
 }
 
+/// The note whose file is exactly `file`, never one of the same name in another folder: for a
+/// caller that has the file ([`find`] is for a name someone typed). `None` when it isn't there.
+pub fn get(dir: &Path, file: &str) -> io::Result<Option<Note>> {
+    let text = match read(dir, file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mtime = std::fs::metadata(notes_dir(dir).join(file)).ok().map(|m| mtime_ms(&m));
+    Ok(Some(note_of(file, &text, load_index(dir).notes.get(file), mtime)))
+}
+
 /// The note `name` names: its file (`plans/alpha.md`), that without `.md`, its file's name
 /// without its folder (`alpha.md`, `alpha`), or its title (case ignored), in that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {

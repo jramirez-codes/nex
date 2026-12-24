@@ -8,7 +8,7 @@ use nex_host::notes::{self, Identity};
 use nex_host::proto::BAD_REQUEST;
 
 use crate::app::App;
-use crate::pane::PaneId;
+use crate::pane::{PaneId, PaneKind};
 use crate::project_notes::store::Folder;
 use crate::ui::icons::icon_folder;
 use crate::ui::overlays::sheet;
@@ -227,6 +227,12 @@ impl App {
             let note = moved.result.as_ref().ok();
             if let Some(note) = note {
                 self.project_notes.put(&moved.folder, &moved.file, note.clone());
+                let lists: Vec<PaneId> = self.panes.ids(PaneKind::Agents).collect();
+                for id in lists {
+                    if let Some(list) = self.panes.agents_mut(id) {
+                        list.note_moved(&moved.folder, &moved.file, &note.file);
+                    }
+                }
             }
             let mut followed = false;
             for (_, pane) in self.panes.notes_mut().filter(|(id, _)| held.contains(id)) {

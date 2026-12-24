@@ -38,7 +38,7 @@ mod text;
 
 pub use deleting::{Identity, delete, delete_if, find_moved, moved_from};
 pub use folders::{MAX_DEPTH, clean_folder, join, move_if, split};
-pub use listing::{find, list, read};
+pub use listing::{find, get, list, read};
 pub use making::{create, create_keyed, remake, remake_keyed};
 pub use saving::{Saved, save, save_over};
 pub use text::{checkboxes, slug, title_of};
