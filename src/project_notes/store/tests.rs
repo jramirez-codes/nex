@@ -105,13 +105,14 @@ fn a_local_delete_removes_the_file_and_a_missing_one_is_not_found() {
 fn an_unrecorded_note_is_never_followed_on_a_host() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _env = env_lock();
     let root = std::env::temp_dir().join(format!("nex-store-moved-{}", std::process::id()));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let answer = root.join("answer");
     std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat > /dev/null\ncat \"$FAKE_ANSWER\"\n").unwrap();
     std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the process's own test, before any thread of it reads the environment.
+    // SAFETY: under nextest a process of its own; else the other tests that set it wait.
     unsafe {
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
         std::env::set_var("FAKE_ANSWER", &answer);
@@ -133,13 +134,14 @@ fn an_unrecorded_note_is_never_followed_on_a_host() {
 fn a_delete_on_a_host_sends_note_delete_and_an_old_host_is_invalid_input() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _env = env_lock();
     let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-{}", std::process::id()));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let (log, answer) = (root.join("log"), root.join("answer"));
     std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
     std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the process's own test, before any thread of it reads the environment.
+    // SAFETY: under nextest a process of its own; else the other tests that set it wait.
     unsafe {
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
         std::env::set_var("FAKE_LOG", &log);
@@ -224,16 +226,18 @@ fn folders_on_the_same_host_are_equal_however_it_is_reached() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_move_on_a_host_sends_note_move_and_answers_the_note() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _env = env_lock();
     let root = std::env::temp_dir().join(format!("nex-store-fake-ssh-move-{}", std::process::id()));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let (log, answer) = (root.join("log"), root.join("answer"));
     std::fs::write(bin.join("ssh"), "#!/bin/sh\ncat >> \"$FAKE_LOG\"\ncat \"$FAKE_ANSWER\"\n").unwrap();
     std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the process's own test, before any thread of it reads the environment.
+    // SAFETY: under nextest a process of its own; else the other tests that set it wait.
     unsafe {
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
         std::env::set_var("FAKE_LOG", &log);
@@ -249,4 +253,19 @@ fn a_move_on_a_host_sends_note_move_and_answers_the_note() {
     let sent = std::fs::read_to_string(&log).unwrap();
     assert!(sent.contains("note_move") && sent.contains("\"folder\":\"plans\""), "sent: {sent}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_read_answers_the_file_asked_for_not_one_of_its_name() {
+    let dir = std::env::temp_dir().join(format!("nex-store-read-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Deeper than the listing goes, so only a look at that very file finds it.
+    let file = "a/b/c/d/e/f/g/h/i/alpha.md";
+    let path = nex_host::notes::notes_dir(&dir).join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "# Alpha\n").unwrap();
+    let (text, note) = read(&Folder::local(dir.clone()), file).unwrap();
+    assert_eq!(text, "# Alpha\n");
+    assert_eq!(note.map(|n| n.file).as_deref(), Some(file));
+    let _ = std::fs::remove_dir_all(&dir);
 }

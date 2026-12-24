@@ -6,6 +6,7 @@
 //! - `delete_races`: a delete racing a save, a rename, a listing or another note.
 //! - `delete_remote`: deleting a note on an ssh host.
 //! - `moving`: moving a note to another folder.
+//! - `moving_closes`: closing, quitting or deleting while a note is moved.
 //!
 //! The helpers here are the ones more than one of these files uses.
 
@@ -15,6 +16,8 @@ mod delete_races;
 mod delete_remote;
 #[cfg(target_os = "linux")]
 mod moving;
+#[cfg(target_os = "linux")]
+mod moving_closes;
 mod open;
 mod typing;
 
@@ -128,22 +131,23 @@ pub(super) fn settle_jobs(h: &mut TestApp) {
 pub(super) const FAKE_SSH: &str = "#!/bin/sh\nread -r line\necho \"$line\" >> \"$FAKE_LOG\"\ncase \"$line\" in *note_list*) [ -f \"$FAKE_LIST\" ] && exec cat \"$FAKE_LIST\";; esac\ncat \"$FAKE_ANSWER\"\n";
 
 /// A stand-in `ssh` that records what it is sent and answers with the line in `answer`.
-/// Changes `PATH` (every test of nextest runs in a process of its own).
+/// Changes `PATH`: keep the guard it returns until the test is done.
 #[cfg(target_os = "linux")]
-pub(super) fn fake_ssh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn fake_ssh(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::sync::MutexGuard<'static, ()>) {
     use std::os::unix::fs::PermissionsExt;
+    let env = crate::project_notes::store::env_lock();
     let root = std::env::temp_dir().join(format!("nex-app-{name}-{}", std::process::id()));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let (log, answer) = (root.join("log"), root.join("answer"));
     std::fs::write(bin.join("ssh"), FAKE_SSH).unwrap();
     std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the test's own process, before it starts anything that reads the environment.
+    // SAFETY: under nextest the test's own process; else the other tests that set it wait.
     unsafe {
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
         std::env::set_var("FAKE_LOG", &log);
         std::env::set_var("FAKE_ANSWER", &answer);
         std::env::set_var("FAKE_LIST", root.join("list"));
     }
-    (log, answer)
+    (log, answer, env)
 }

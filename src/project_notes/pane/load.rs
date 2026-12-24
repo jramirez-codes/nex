@@ -76,7 +76,13 @@ impl NotePane {
     /// Look at the file again if it's due (every 2 s while nothing is unsaved): a change made
     /// outside nex replaces the text.
     pub fn refresh_if_stale(&mut self) {
-        if self.held || !self.loaded || self.unsaved() || self.load.running() || self.reread.running() || self.read_at.elapsed() < REREAD_EVERY {
+        if self.held.is_some()
+            || !self.loaded
+            || self.unsaved()
+            || self.load.running()
+            || self.reread.running()
+            || self.read_at.elapsed() < REREAD_EVERY
+        {
             return;
         }
         self.read_at = Instant::now();

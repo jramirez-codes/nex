@@ -49,6 +49,10 @@ impl App {
     /// says how it went). `file` is the name it was asked for by: a save may have renamed
     /// it since.
     pub(in crate::app) fn delete_note(&mut self, ctx: &egui::Context, folder: Folder, file: String, identity: Identity) {
+        if self.refuse_moving(&folder, &file, &identity) {
+            ctx.request_repaint();
+            return;
+        }
         // The panes showing that note, whatever its file is called by now: not one showing
         // another note that has taken the name since.
         let ids: Vec<PaneId> = self.panes.notes().filter(|(_, n)| n.folder() == &folder && n.is_note(&identity, &file)).map(|(id, _)| id).collect();
@@ -216,15 +220,33 @@ impl App {
         });
     }
 
+    /// The quit, for notes: `save` saves the session, the moves under way are waited for and
+    /// their panes follow them, the session is saved again if there were any, and the note
+    /// panes close ([`finish_notes_on_exit`](Self::finish_notes_on_exit)), 10 s in all.
+    pub(in crate::app) fn quit_notes(&mut self, mut save: impl FnMut(&mut App)) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        save(self);
+        if let Some(ctx) = self.note_move.ctx()
+            && self.note_move.busy()
+        {
+            while self.note_move.busy() && std::time::Instant::now() < end {
+                self.poll_project_notes(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            save(self);
+        }
+        self.finish_notes_on_exit(end.saturating_duration_since(std::time::Instant::now()));
+    }
+
     /// On quit: close every note pane (each writes what's unsaved, on a thread of its own),
-    /// then wait for those writes and for deletes under way, up to 10 s in all, so a remote
-    /// note's last save or a confirmed delete isn't cut off.
-    pub(in crate::app) fn finish_notes_on_exit(&mut self) {
+    /// then wait for those writes and for deletes and moves under way, up to `limit` in all,
+    /// so a remote note's last save or a confirmed delete isn't cut off.
+    pub(in crate::app) fn finish_notes_on_exit(&mut self, limit: std::time::Duration) {
         let ids: Vec<PaneId> = self.panes.notes().map(|(id, _)| id).collect();
         for id in ids {
             self.forget_pane(id);
         }
-        let (limit, start) = (std::time::Duration::from_secs(10), std::time::Instant::now());
+        let start = std::time::Instant::now();
         crate::project_notes::pane::finish_closes(limit);
         self.project_notes.finish_deletes(limit.saturating_sub(start.elapsed()));
     }

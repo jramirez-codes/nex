@@ -96,7 +96,7 @@ fn a_note_someone_else_retitled_is_deleted_under_its_new_name() {
 fn quitting_waits_for_a_delete_under_way() {
     use crate::project_notes::store::Host;
     use crate::remote::SshTarget;
-    let (log, answer) = fake_ssh("quit-delete");
+    let (log, answer, _env) = fake_ssh("quit-delete");
     let slow = FAKE_SSH.replace("#!/bin/sh\n", "#!/bin/sh\nsleep 1\n");
     std::fs::write(log.parent().unwrap().join("bin").join("ssh"), slow).unwrap();
     let ok = serde_json::to_string(&nex_host::proto::Response::ok()).unwrap();
@@ -107,7 +107,7 @@ fn quitting_waits_for_a_delete_under_way() {
     let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
     let ctx = h.ctx.clone();
     h.app.delete_note(&ctx, folder, "plan.md".into(), Identity::of(&remote_note("plan.md")));
-    h.app.finish_notes_on_exit();
+    h.app.finish_notes_on_exit(Duration::from_secs(10));
     assert!(std::fs::read_to_string(&log).is_ok_and(|s| s.contains("note_delete")), "the delete was done before quit returned");
 }
 

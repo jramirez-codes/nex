@@ -57,7 +57,7 @@ pub struct Library {
     /// The notes those deletes are for.
     going: Vec<Going>,
     /// The moves to another folder under way.
-    moving: Jobs<std::io::Result<Note>, moving::Moving>,
+    moving: Jobs<(String, std::io::Result<Note>), moving::Moving>,
 }
 
 impl Library {

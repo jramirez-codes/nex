@@ -12,7 +12,7 @@ use crate::project_notes::store::Identity;
 fn a_hosts_note_is_deleted_by_identity_and_a_gone_one_is_said_so() {
     use crate::project_notes::store::Host;
     use crate::remote::SshTarget;
-    let (log, answer) = fake_ssh("gone");
+    let (log, answer, _env) = fake_ssh("gone");
     let gone = nex_host::proto::Response::error("no such note: a.md");
     std::fs::write(&answer, format!("{}\n", serde_json::to_string(&gone).unwrap())).unwrap();
     let (mut h, _dir, _file, _agents) = window();
@@ -31,7 +31,7 @@ fn a_remote_note_is_deleted_through_its_host_and_an_old_host_says_so() {
     use crate::project_notes::store::Host;
     use crate::remote::SshTarget;
     use nex_host::proto::Response;
-    let (log, answer) = fake_ssh("delete");
+    let (log, answer, _env) = fake_ssh("delete");
     let (mut h, _dir, _file, agents) = window();
     let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
     let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));

@@ -63,7 +63,7 @@ pub fn read(folder: &Folder, file: &str) -> io::Result<(String, Option<Note>)> {
     match &folder.place {
         Place::Local => {
             let text = notes::read(&folder.dir, file)?;
-            Ok((text, notes::find(&folder.dir, file)?))
+            Ok((text, notes::get(&folder.dir, file)?))
         }
         Place::Host(host) => {
             let request = Request::NoteRead { dir: dir_text(folder), file: file.to_string() };
@@ -172,6 +172,14 @@ pub fn find_moved(folder: &Folder, old: &Note) -> io::Result<Option<(Note, Strin
 /// `folder`'s path as the request names it.
 fn dir_text(folder: &Folder) -> String {
     folder.dir.to_string_lossy().into_owned()
+}
+
+/// Held while a test sets `PATH` and the like for a stand-in `ssh`: under `cargo test`
+/// every test shares the process's environment.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
