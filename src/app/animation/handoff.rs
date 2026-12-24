@@ -25,6 +25,7 @@ use crate::app::connect::DrawnCard;
 use crate::app::workspace::draw::{PANE_RADIUS, TitleStyle, header_label, header_title};
 use crate::app::{App, header_height};
 use crate::ui::motion::glide::{Lerp, ease_in, ease_in_out, ease_out};
+use crate::ui::overlays::painted;
 use crate::ui::surfaces::backdrop::Backdrop;
 use crate::ui::theme::{HAIRLINE, Theme};
 use crate::ui::{mascot::dog, surfaces::paint};
@@ -233,6 +234,8 @@ impl App {
         let layer = LayerId::new(Order::Foreground, Id::new("connect-handoff"));
         ctx.move_to_top(layer);
         let painter = ctx.layer_painter(layer);
+        // It covers the window, and takes no presses.
+        painted::note(ctx, "connect-handoff", ctx.content_rect());
         let from = h.drawn.card;
         // Until the workspace has laid out a pane, the card stays where it was.
         let (target, ring, focus, label) = match &self.frame.focused_card {

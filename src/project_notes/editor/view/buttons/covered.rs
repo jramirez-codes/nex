@@ -6,6 +6,7 @@ use super::guards::{layout, on_screen, press, still, under_bar};
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::reading::ReadCommand;
 use crate::project_notes::editor::tests::Rig;
+use crate::ui::overlays::painted;
 
 const ONE: &str = "```sh\necho one\n```\n";
 
@@ -186,4 +187,43 @@ fn a_finger_held_long_on_run_runs_nothing() {
     }
     rig.touch(&mut e, TouchPhase::End, at);
     runs_once_calm(&mut rig, &mut e, at);
+}
+
+#[test]
+fn a_toast_that_goes_while_nothing_repaints_or_shrinks_off_the_button_leaves_it_waiting() {
+    let (mut rig, mut e, at) = settled(false);
+    // As `painted`'s callers do, after the note each frame.
+    let toast = |rig: &mut Rig, e: &mut Editor, rect: Rect| {
+        painted::note(&rig.ctx, "toast", rect);
+        rig.frame(e, vec![]);
+    };
+    let over = Rect::from_center_size(at, egui::vec2(200.0, 40.0));
+    toast(&mut rig, &mut e, over);
+    toast(&mut rig, &mut e, over);
+    hit(&mut rig, &mut e, at);
+    assert!(rig.ran.is_empty(), "under it: {:?}", rig.ran);
+    toast(&mut rig, &mut e, over);
+    // It expires: that frame, and the one it asked for. Then nothing for a long while.
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    rig.time += 60.0;
+    hit(&mut rig, &mut e, at);
+    assert_eq!(rig.ran, ["echo one"], "it went long ago");
+
+    let (mut rig, mut e, at) = settled(false);
+    let over = Rect::from_center_size(at, egui::vec2(200.0, 40.0));
+    for _ in 0..10 {
+        toast(&mut rig, &mut e, over);
+    }
+    // A shorter one takes its place, clear of the button.
+    let away = Rect::from_center_size(at + egui::vec2(0.0, 300.0), egui::vec2(60.0, 40.0));
+    toast(&mut rig, &mut e, away);
+    toast(&mut rig, &mut e, away);
+    hit(&mut rig, &mut e, at);
+    assert!(rig.ran.is_empty(), "just uncovered: {:?}", rig.ran);
+    for _ in 0..10 {
+        toast(&mut rig, &mut e, away);
+    }
+    hit(&mut rig, &mut e, at);
+    assert_eq!(rig.ran, ["echo one"], "beside it, an ordinary press");
 }

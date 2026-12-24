@@ -13,6 +13,7 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Galley, Id, LayerId, Order, Pos2, Rect, Vec2};
 
 use crate::ui::motion::glide::{animations, ease_out};
+use crate::ui::overlays::painted;
 use crate::ui::surfaces::paint::{bold, glass_pill};
 use crate::ui::theme::Theme;
 
@@ -61,6 +62,9 @@ impl Toast {
     pub fn paint(&self, ctx: &egui::Context, area: Rect, theme: &Theme) -> bool {
         let age = ctx.input(|i| i.time) - self.shown_at;
         if age >= self.time {
+            // One frame more: what was under it learns that it has gone, though nothing else
+            // may repaint for a while.
+            ctx.request_repaint();
             return false;
         }
         // 0 → 1 while fading in, 1 while shown, 1 → 0 while fading out.
@@ -76,6 +80,7 @@ impl Toast {
         painter.multiply_opacity(alpha);
         let (galley, rest) = layout(ctx, &self.text, area, theme.text_bright);
         let rect = rest.translate(Vec2::new(0.0, SLIDE * (1.0 - rise)));
+        painted::note(ctx, "toast", rect.intersect(area));
         glass_pill(&painter, rect, radius(&galley, rect));
         painter.galley(rect.min + PAD, galley, Color32::PLACEHOLDER);
 
@@ -130,6 +135,7 @@ mod tests {
     use egui::{Color32, Pos2, Rect, Vec2};
 
     use super::{FADE_TIME, MARGIN, SIDE_MARGIN, TOAST_TIME, Toast, describe, layout};
+    use crate::ui::overlays::painted;
     use crate::ui::overlays::test_support::nex_fonts_ctx;
 
     /// A terminal `cols` cells wide at a phone's cell width (about 8 points).
@@ -238,5 +244,17 @@ mod tests {
     #[test]
     fn trailing_newline_is_still_one_line() {
         assert_eq!(describe("Copied", "ab\n"), "Copied 3 characters");
+    }
+
+    #[test]
+    fn a_toast_says_where_it_is_and_asks_for_a_frame_as_it_goes() {
+        let ctx = nex_fonts_ctx();
+        let mut toast = None;
+        let _ = ctx.run(egui::RawInput { time: Some(0.0), ..Default::default() }, |ctx| toast = Some(Toast::new(ctx, "Copied".into())));
+        let toast = toast.expect("made");
+        delay_at(&ctx, &toast, 1.0);
+        assert_eq!(painted::rects(&ctx).len(), 1);
+        let (delay, shown) = delay_at(&ctx, &toast, TOAST_TIME + 10.0);
+        assert!(!shown && delay.is_zero(), "what was under it has to learn that it has gone");
     }
 }

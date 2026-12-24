@@ -9,6 +9,7 @@ use egui::{Align2, Color32, Id, Order, Painter, Pos2, Rect, Sense, Stroke, Strok
 
 use crate::ui::icons::{EditGlyph, icon_edit};
 use crate::ui::motion::glide::Glide;
+use crate::ui::overlays::painted;
 use crate::ui::surfaces::paint::{bold, glass_pill};
 use crate::ui::theme::white_alpha;
 
@@ -260,6 +261,8 @@ pub fn edit_menu_styled(ctx: &egui::Context, id: Id, spec: &MenuSpec<'_>) -> Men
 
     let drawn = placed.translate(Vec2::new(0.0, RISE * (1.0 - alpha)));
     let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(drawn.min).interactable(visible);
+    // (While it fades out it is no longer interactable, and lets presses through.)
+    painted::note(ctx, "edit-menu", drawn);
     let tapped = area.show(ctx, |ui| draw_buttons(ui, id, &st, &m, placed.size(), alpha)).inner;
     ctx.data_mut(|d| d.insert_temp(id, st));
 
@@ -581,5 +584,15 @@ mod tests {
                 assert!(labels.iter().any(|l| l == item.label()), "{item:?} in {labels:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_menu_fading_out_says_where_it_still_is() {
+        let ctx = plain_ctx();
+        (0..20).for_each(|i| _ = frame(&ctx, i as f64 * 0.016, &ITEMS, true, Vec::new()));
+        frame(&ctx, 0.34, &ITEMS, false, Vec::new());
+        let shown = frame(&ctx, 0.36, &ITEMS, false, Vec::new());
+        assert!(shown.alpha > 0.0 && shown.rect.is_none(), "fading, and takes no taps");
+        assert!(painted::rects(&ctx).iter().any(|r| r.contains(target_at(170.0, 400.0).center() - Vec2::new(0.0, GAP + 20.0))));
     }
 }
