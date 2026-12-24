@@ -2,8 +2,8 @@
 //! (without the fences) on the clipboard, and left of it, on a shell block, Run, which hands the
 //! commands out as `EditorOutput::run`. Both always show. This has what they remember and the
 //! pointer; `paint` draws them. A press counts only on a button that has been where it is for a
-//! moment, on a note that isn't scrolling, and where the editor has the pointer (nothing is drawn
-//! over it there).
+//! moment with nothing on top of it, on a note that isn't scrolling, and a moment after the last
+//! press that was for something else (`held`).
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -18,7 +18,10 @@ use crate::project_notes::editor::view::Layout;
 #[cfg(test)]
 mod calm;
 #[cfg(test)]
+mod covered;
+#[cfg(test)]
 mod guards;
+mod held;
 mod paint;
 #[cfg(test)]
 mod rules;
@@ -58,8 +61,10 @@ struct Shown {
     rect: Rect,
     /// The hash of what it would copy or run.
     hash: u64,
-    /// Since when it has been there with that, by egui's clock.
+    /// Since when it has been there with that and nothing on top, by egui's clock.
     since: f64,
+    /// Something was on top of it when last looked.
+    covered: bool,
 }
 
 impl Shown {
@@ -93,6 +98,8 @@ pub(in crate::project_notes::editor) struct ButtonState {
     /// The buttons as last painted, and the egui pass that painted them.
     shown: Vec<Shown>,
     shown_pass: u64,
+    /// The presses that were for something else.
+    held: held::Held,
     /// The note's folder can't run code: there is no Run button.
     no_run: bool,
 }
@@ -161,8 +168,8 @@ impl Editor {
             .filter_map(|on| {
                 let rect = button_rect(lay, on)?.translate(origin.to_vec2());
                 let hash = hash_of(&self.button_text(lay, on)?);
-                let since = before.iter().find(|s| s.is(on.1, rect, hash)).map_or(now, |s| s.since);
-                Some(Shown { button: on.1, rect, hash, since })
+                let (since, covered) = before.iter().find(|s| s.is(on.1, rect, hash)).map_or((now, false), |s| (s.since, s.covered));
+                Some(Shown { button: on.1, rect, hash, since, covered })
             })
             .collect();
         self.buttons.shown = shown;
@@ -176,7 +183,7 @@ impl Editor {
         let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
         let Some((rect, text)) = button_rect(lay, on).zip(self.button_text(lay, on)) else { return false };
         let (rect, hash) = (rect.translate(origin), hash_of(&text));
-        pass <= self.buttons.shown_pass + 1 && self.buttons.shown.iter().any(|s| s.is(on.1, rect, hash) && now - s.since >= CALM)
+        pass <= self.buttons.shown_pass + 1 && self.buttons.shown.iter().any(|s| s.is(on.1, rect, hash) && !s.covered && now - s.since >= CALM)
     }
 
     /// The code of a block: its lines without the fences and without the indentation of the
@@ -204,6 +211,8 @@ impl Editor {
     /// is released there. Returns the commands of a Run button that was clicked.
     pub(in crate::project_notes::editor) fn block_buttons(&mut self, ui: &Ui, rect: Rect, touch: bool, resp: &Response) -> Option<String> {
         let scrolling = self.scrolling(ui);
+        self.note_covered(ui, resp);
+        let closes = self.press_closes_menu(ui);
         let (_, lay) = self.view.as_ref()?;
         let origin = Vec2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let (events, pointer, hovering, down, pinching, now) = ui.input(|i| {
@@ -211,6 +220,8 @@ impl Editor {
             (i.events.clone(), p.interact_pos().or(p.hover_pos()), p.hover_pos(), p.primary_down(), i.multi_touch().is_some(), i.time)
         });
         let under = |p: Pos2| rect.contains(p).then(|| button_at(lay, p - origin, touch)).flatten();
+        // Two presses in one frame: nothing says what the first one changed.
+        let presses = events.iter().filter(|e| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed: true, .. })).count();
         // Not while something else (the edit menu, a dialog, the Reading bar) is on top there.
         let on_top = resp.contains_pointer();
         let hot = pointer.filter(|_| resp.hovered()).and_then(under);
@@ -220,17 +231,30 @@ impl Editor {
         let mut armed = self.buttons.armed.take();
         let (mut swallow, mut copy, mut run) = (false, None, None);
         for event in events {
+            // So is another button's press on something else (a right click that closes a menu).
+            if let Event::PointerButton { pos, button, pressed: true, .. } = event
+                && button != PointerButton::Primary
+                && !(rect.contains(pos) && resp.hovered())
+            {
+                self.buttons.held.press(now);
+            }
             let (pos, pressed) = match event {
                 Event::PointerMoved(pos) => (pos, None),
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => (pos, Some(pressed)),
                 _ => continue,
             };
             if pressed == Some(true) {
-                let on = under(pos).filter(|_| on_top);
+                // The editor's press: on it, and it has the pointer (nothing is over it there).
+                let editors = rect.contains(pos) && resp.hovered();
+                if !editors || presses > 1 || closes {
+                    self.buttons.held.press(now);
+                }
+                // (A press that closes the menu is the mouse's: it closes it.)
+                let on = under(pos).filter(|_| on_top && !closes);
                 // On a note that moves or has just moved a press does nothing, and moves no caret.
                 swallow |= on.is_some();
                 armed = on
-                    .filter(|&on| !scrolling && self.calm(ui, lay, origin, on))
+                    .filter(|&on| !scrolling && !self.buttons.held.holds(now) && self.calm(ui, lay, origin, on))
                     .and_then(|on| Some(Press { on, from: pos, hash: hash_of(&self.button_text(lay, on)?) }));
                 continue;
             }
@@ -245,7 +269,8 @@ impl Editor {
             swallow = true;
             // (A tap takes the pointer away as it lifts, so nothing is known to be on top.)
             let free = on_top || hovering.is_none();
-            if copy.is_some() || run.is_some() || !ours || !free || under(pos) != Some(press.on) {
+            // (Still calm: nothing came over it and went while it was held.)
+            if copy.is_some() || run.is_some() || !ours || !free || under(pos) != Some(press.on) || !self.calm(ui, lay, origin, press.on) {
                 continue;
             }
             let Some(text) = self.button_text(lay, press.on).filter(|t| hash_of(t) == press.hash) else { continue };
@@ -258,6 +283,7 @@ impl Editor {
                 }
             }
         }
+        self.buttons.held.pointer(down, now);
         // A release that never came here, or a second finger, ends the press.
         self.buttons.armed = armed.filter(|_| down && !pinching);
         self.buttons.swallow = swallow || self.buttons.armed.is_some();

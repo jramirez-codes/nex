@@ -57,7 +57,7 @@ struct Pointer {
 }
 
 /// Whether a finger is on the screen, or was in this frame: a quick tap can come and go in one.
-fn touched(i: &egui::InputState) -> bool {
+pub(super) fn touched(i: &egui::InputState) -> bool {
     i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. }))
 }
 

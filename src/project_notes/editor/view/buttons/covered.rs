@@ -1,0 +1,189 @@
+//! Tests: a button that something was on top of, and a press that was for something else.
+
+use egui::{Event, Pos2, Rect, TouchPhase};
+
+use super::guards::{layout, on_screen, press, still, under_bar};
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::reading::ReadCommand;
+use crate::project_notes::editor::tests::Rig;
+
+const ONE: &str = "```sh\necho one\n```\n";
+
+fn settled(touch: bool) -> (Rig, Editor, Pos2) {
+    let (mut rig, mut e) = (Rig::new(), Editor::new(ONE));
+    rig.touch = touch;
+    still(&mut rig, &mut e);
+    let at = on_screen(&e, layout(&e).run_button(0).expect("Run")).center();
+    (rig, e, at)
+}
+
+/// A click or a tap.
+fn hit(rig: &mut Rig, e: &mut Editor, at: Pos2) {
+    if rig.touch {
+        rig.touch(e, TouchPhase::Start, at);
+        rig.touch(e, TouchPhase::End, at);
+    } else {
+        rig.click(e, at);
+    }
+}
+
+fn runs_once_calm(rig: &mut Rig, e: &mut Editor, at: Pos2) {
+    assert!(rig.ran.is_empty(), "{:?}", rig.ran);
+    still(rig, e);
+    hit(rig, e, at);
+    assert_eq!(rig.ran, ["echo one"], "an ordinary press on a calm button");
+}
+
+#[test]
+fn a_second_click_on_the_bar_that_the_first_one_ended_runs_nothing() {
+    let (mut rig, mut e, at) = under_bar("close");
+    rig.click(&mut e, at);
+    assert!(e.reading().is_none(), "the first click reached Close");
+    rig.click(&mut e, at);
+    assert!(rig.ran.is_empty(), "{:?}", rig.ran);
+}
+
+#[test]
+fn a_bar_closed_without_a_press_leaves_the_button_under_it_waiting() {
+    for touch in [false, true] {
+        let (mut rig, mut e, at) = under_bar("close");
+        rig.touch = touch;
+        if !touch {
+            rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+        }
+        still(&mut rig, &mut e);
+        e.reading_command(ReadCommand::Stop);
+        rig.frame(&mut e, vec![]);
+        hit(&mut rig, &mut e, at);
+        assert!(rig.ran.is_empty(), "touch {touch}: {:?}", rig.ran);
+    }
+}
+
+#[test]
+fn a_click_on_something_over_a_run_button_and_one_as_it_goes_run_nothing() {
+    for touch in [false, true] {
+        let (mut rig, mut e, at) = settled(touch);
+        rig.cover = Some(Rect::from_center_size(at, egui::vec2(120.0, 60.0)));
+        rig.frame(&mut e, vec![]);
+        rig.frame(&mut e, vec![]);
+        hit(&mut rig, &mut e, at);
+        // It fades, and lets this one through.
+        rig.cover = None;
+        hit(&mut rig, &mut e, at);
+        runs_once_calm(&mut rig, &mut e, at);
+    }
+}
+
+#[test]
+fn a_button_uncovered_without_a_press_starts_its_calm_time_over() {
+    for (touch, hovering) in [(false, false), (false, true), (true, false)] {
+        let (mut rig, mut e, at) = settled(touch);
+        // Over the button only in part, and away from where the pointer is.
+        rig.cover = Some(Rect::from_center_size(at + egui::vec2(12.0, 0.0), egui::vec2(20.0, 60.0)));
+        rig.frame(&mut e, vec![]);
+        rig.frame(&mut e, if hovering { vec![Event::PointerMoved(at + egui::vec2(10.0, 0.0))] } else { vec![] });
+        // Nothing repaints for a while, and a key closes it.
+        rig.time += 5.0;
+        rig.cover = None;
+        rig.frame(&mut e, vec![]);
+        hit(&mut rig, &mut e, at);
+        assert!(rig.ran.is_empty(), "touch {touch}, hovering {hovering}: {:?}", rig.ran);
+        runs_once_calm(&mut rig, &mut e, at);
+    }
+}
+
+#[test]
+fn two_presses_in_one_frame_run_nothing() {
+    let (mut rig, mut e, at) = under_bar("close");
+    let click = |p| [press(true, p), press(false, p)];
+    rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+    rig.frame(&mut e, [click(at), click(at)].concat());
+    rig.frame(&mut e, vec![]);
+    assert!(rig.ran.is_empty(), "{:?}", rig.ran);
+    // Somewhere else and then Run.
+    let (mut rig, mut e, at) = settled(false);
+    rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+    rig.frame(&mut e, [click(Pos2::new(5.0, 500.0)), click(at)].concat());
+    rig.frame(&mut e, vec![]);
+    assert!(rig.ran.is_empty(), "{:?}", rig.ran);
+}
+
+#[test]
+fn a_finger_that_only_closes_the_edit_menu_runs_and_copies_nothing() {
+    // A selection, and a long press's menu with nothing selected.
+    for select in [true, false] {
+        let (mut rig, mut e, run) = settled(true);
+        let copy = on_screen(&e, layout(&e).copy_button(0)).center();
+        for at in [run, copy] {
+            if select {
+                e.select_all();
+            } else {
+                let blank = Pos2::new(100.0, 400.0);
+                rig.touch(&mut e, TouchPhase::Start, blank);
+                for _ in 0..30 {
+                    rig.frame(&mut e, vec![]);
+                }
+                rig.touch(&mut e, TouchPhase::End, blank);
+            }
+            still(&mut rig, &mut e);
+            assert!(e.selection_rect().is_some(), "select {select}: no menu");
+            hit(&mut rig, &mut e, at);
+            assert!(e.selection_rect().is_none(), "select {select}: the menu stays");
+            // The second tap of a double tap.
+            hit(&mut rig, &mut e, at);
+            assert!(rig.ran.is_empty() && rig.copied.is_empty(), "select {select}: {:?} {:?}", rig.ran, rig.copied);
+            still(&mut rig, &mut e);
+        }
+        hit(&mut rig, &mut e, run);
+        assert_eq!(rig.ran, ["echo one"]);
+    }
+}
+
+#[test]
+fn the_mouse_runs_a_block_with_text_selected() {
+    let (mut rig, mut e, at) = settled(false);
+    e.select_all();
+    still(&mut rig, &mut e);
+    hit(&mut rig, &mut e, at);
+    assert_eq!(rig.ran, ["echo one"]);
+}
+
+#[test]
+fn a_right_click_on_something_else_and_a_window_that_came_and_went_count_too() {
+    // A right click on what is over the note, away from the button: it closes.
+    let (mut rig, mut e, at) = settled(false);
+    let away = Pos2::new(100.0, 400.0);
+    rig.cover = Some(Rect::from_center_size(away, egui::vec2(60.0, 60.0)));
+    rig.frame(&mut e, vec![Event::PointerMoved(away)]);
+    rig.frame(&mut e, vec![]);
+    let right = |pressed| Event::PointerButton { pos: away, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+    rig.frame(&mut e, vec![right(true)]);
+    rig.cover = None;
+    rig.frame(&mut e, vec![right(false)]);
+    hit(&mut rig, &mut e, at);
+    runs_once_calm(&mut rig, &mut e, at);
+
+    // Over the button and gone again while it is held down.
+    let (mut rig, mut e, at) = settled(false);
+    rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+    rig.frame(&mut e, vec![press(true, at)]);
+    rig.cover = Some(Rect::from_center_size(at, egui::vec2(60.0, 60.0)));
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    rig.cover = None;
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![press(false, at)]);
+    runs_once_calm(&mut rig, &mut e, at);
+}
+
+#[test]
+fn a_finger_held_long_on_run_runs_nothing() {
+    let (mut rig, mut e, at) = settled(true);
+    rig.touch(&mut e, TouchPhase::Start, at);
+    for _ in 0..30 {
+        rig.frame(&mut e, vec![]);
+    }
+    rig.touch(&mut e, TouchPhase::End, at);
+    runs_once_calm(&mut rig, &mut e, at);
+}
