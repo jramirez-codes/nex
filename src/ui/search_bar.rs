@@ -3,6 +3,7 @@
 
 use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
+use crate::ui::icons::tile::is_light;
 use crate::ui::theme::{ERROR, Theme};
 
 /// The search field's width (less on a narrow card).
@@ -13,9 +14,11 @@ const SEARCH_HEIGHT: f32 = 30.0;
 const SEARCH_INSET: f32 = 12.0;
 /// How far below the content's top the search field sits.
 const SEARCH_TOP: f32 = 4.0;
+/// The height a pane keeps free for the field, with the same gap under it as over it.
+pub const SEARCH_ROOM: f32 = 2.0 * SEARCH_TOP + SEARCH_HEIGHT;
 /// The search field's corner radius.
 const SEARCH_ROUNDING: u8 = 8;
-/// The search field's background.
+/// The search field's background on a dark theme.
 const SEARCH_FILL: Color32 = Color32::from_rgb(0x2a, 0x27, 0x30);
 /// The text size in the search field.
 const SEARCH_FONT: f32 = 12.5;
@@ -23,7 +26,7 @@ const SEARCH_FONT: f32 = 12.5;
 const SEARCH_SHADOW_DROP: f32 = 2.0;
 /// How dark the search field's shadow is (alpha of black).
 const SEARCH_SHADOW_ALPHA: u8 = 80;
-/// How bright the search field's border is (alpha of white).
+/// How strong the search field's border is (alpha of white, or of black on a light theme).
 const SEARCH_BORDER_ALPHA: u8 = 40;
 /// The magnifier's lens: its center, from the field's left edge and above its middle.
 const MAGNIFIER_AT: Vec2 = Vec2::new(16.0, -1.0);
@@ -60,13 +63,25 @@ pub struct SearchField<'a> {
     pub count: usize,
 }
 
+/// The field's fill and border: dark, or on a light theme the card's own colour with a dark
+/// edge, so that the theme's text reads on it.
+fn field_colors(theme: &Theme) -> (Color32, Color32) {
+    let card = theme.card.to_opaque();
+    if is_light(card) {
+        (card, Color32::from_black_alpha(SEARCH_BORDER_ALPHA))
+    } else {
+        (SEARCH_FILL, Color32::from_white_alpha(SEARCH_BORDER_ALPHA))
+    }
+}
+
 /// Ghostty-style floating search field in the top-right of the pane.
 pub fn search_bar(painter: &Painter, card: Rect, top: f32, s: SearchField, theme: &Theme, caret_on: bool) {
     let w = SEARCH_WIDTH.min(card.width() - 2.0 * SEARCH_INSET);
     let r = Rect::from_min_size(Pos2::new(card.right() - w - SEARCH_INSET, top + SEARCH_TOP), Vec2::new(w, SEARCH_HEIGHT));
     painter.rect_filled(r.translate(Vec2::new(0.0, SEARCH_SHADOW_DROP)), SEARCH_ROUNDING, Color32::from_black_alpha(SEARCH_SHADOW_ALPHA));
-    painter.rect_filled(r, SEARCH_ROUNDING, SEARCH_FILL);
-    painter.rect_stroke(r, SEARCH_ROUNDING, Stroke::new(1.0_f32, Color32::from_white_alpha(SEARCH_BORDER_ALPHA)), StrokeKind::Inside);
+    let (fill, border) = field_colors(theme);
+    painter.rect_filled(r, SEARCH_ROUNDING, fill);
+    painter.rect_stroke(r, SEARCH_ROUNDING, Stroke::new(1.0_f32, border), StrokeKind::Inside);
 
     // Magnifier icon.
     let c = Pos2::new(r.left(), r.center().y) + MAGNIFIER_AT;
@@ -99,5 +114,21 @@ pub fn search_bar(painter: &Painter, card: Rect, top: f32, s: SearchField, theme
     if caret_on {
         let (top, bottom) = (r.center().y - CARET_HALF_HEIGHT, r.center().y + CARET_HALF_HEIGHT);
         clip.line_segment([Pos2::new(caret_x, top), Pos2::new(caret_x, bottom)], Stroke::new(CARET_STROKE, theme.text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn the_field_is_dark_on_a_dark_theme_and_the_cards_colour_on_a_light_one() {
+        let mut config = Config::default();
+        let dark = Theme::from_config(&config);
+        assert_eq!(field_colors(&dark), (SEARCH_FILL, Color32::from_white_alpha(SEARCH_BORDER_ALPHA)));
+        config.background = Color32::from_rgb(0xfa, 0xf8, 0xf2);
+        let light = Theme::from_config(&config);
+        assert_eq!(field_colors(&light), (light.card.to_opaque(), Color32::from_black_alpha(SEARCH_BORDER_ALPHA)));
     }
 }

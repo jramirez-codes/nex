@@ -5,6 +5,7 @@ use egui::{Event, Key, Modifiers};
 use crate::file_explorer::FileExplorer;
 use crate::pane::{PaneKind, SoftKeys};
 use crate::platform;
+use crate::project_notes::editor::Editor;
 use crate::terminal::Terminal;
 use crate::terminal::input;
 
@@ -52,6 +53,12 @@ impl App {
                 }
                 // Space held while reading: one play or pause, not one for each repeat.
                 Event::Key { key: Key::Space, pressed: true, repeat: true, .. } if self.focused_reading().is_some() => shortcut_ran = true,
+                // Ctrl+F held in a note: the field doesn't open and close with each repeat.
+                Event::Key { key: Key::F, pressed: true, repeat: true, modifiers, .. }
+                    if Editor::wants(Key::F, *modifiers) && self.focused_note().is_some() =>
+                {
+                    shortcut_ran = true
+                }
                 Event::Key { key, pressed: true, modifiers, .. } => shortcut_ran = self.on_key(*key, *modifiers),
                 Event::Text(_) if shortcut_ran => shortcut_ran = false,
                 Event::Text(text) => {

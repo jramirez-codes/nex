@@ -4,7 +4,9 @@ use egui::{Key, Modifiers, Rect};
 
 use super::super::{CTRL, NONE, Rig, SHIFT, rules::Rng};
 use crate::project_notes::editor::Editor;
-use crate::project_notes::editor::model::Pos;
+use crate::project_notes::editor::model::fold::fold_range;
+use crate::project_notes::editor::model::{self, Pos};
+use crate::ui::search_bar::SEARCH_ROOM;
 
 /// The field open on `e` with `query` typed into it.
 fn found(e: &mut Editor, query: &str) {
@@ -103,6 +105,7 @@ fn nothing_changes_the_text_while_the_field_is_open() {
     for (key, modifiers) in [(Key::Backspace, NONE), (Key::Enter, NONE), (Key::B, CTRL), (Key::Tab, NONE), (Key::Delete, NONE)] {
         assert!(e.key(key, modifiers), "{key:?}");
     }
+    assert_eq!(e.cut(), None, "nor is the match cut out");
     let focus_move = Modifiers { ctrl: true, command: true, alt: true, ..NONE };
     assert!(!e.key(Key::ArrowDown, focus_move), "the app's shortcuts still reach it");
     assert_eq!(e.text(), "- one\n- two");
@@ -140,6 +143,86 @@ fn a_text_replaced_under_the_field_is_searched_again() {
     e.set_text("ab");
     assert!(e.key(Key::Enter, NONE), "a step searches again by itself");
     assert_eq!(selected(&e), Some((0, 0, 2)));
+}
+
+/// Whether lines `of` are hidden.
+fn hidden(e: &mut Editor, of: [usize; 3]) -> [bool; 3] {
+    let hidden = e.hidden_lines();
+    of.map(|l| hidden[l])
+}
+
+#[test]
+fn only_the_current_match_keeps_its_folds_open() {
+    let mut e = Editor::new("# a\nno\n# b\n## in\nneedle one\n# c\nneedle two\n# d\nx");
+    for line in [0, 3, 2, 5, 7] {
+        e.toggle_fold(line);
+    }
+    let lines = [1, 4, 6];
+    assert_eq!(hidden(&mut e, lines), [true; 3]);
+    assert!(e.key(Key::F, CTRL));
+    e.insert_text("n");
+    assert_eq!(hidden(&mut e, lines), [false, true, true]);
+    for c in ["e", "e", "d", "l", "e"] {
+        e.insert_text(c);
+        assert_eq!(hidden(&mut e, lines), [true, false, true], "{c}");
+    }
+    e.key(Key::Enter, NONE);
+    assert_eq!(hidden(&mut e, lines), [true, true, false]);
+    e.key(Key::Enter, NONE);
+    assert_eq!(hidden(&mut e, lines), [true, false, true]);
+    e.insert_text("zz");
+    assert_eq!(hidden(&mut e, lines), [true, false, true], "no match changes nothing");
+    e.key(Key::Backspace, NONE);
+    e.key(Key::Backspace, NONE);
+    e.key(Key::Escape, NONE);
+    assert_eq!(hidden(&mut e, lines), [true, false, true], "closing leaves the match in sight");
+    assert!(e.hidden_lines()[8], "one never reached");
+}
+
+#[test]
+fn folds_the_user_opened_or_closed_are_left_alone() {
+    let mut e = Editor::new("# a\nneedle\n# b\nneedle\n# c\nx");
+    e.toggle_fold(0);
+    e.toggle_fold(2);
+    found(&mut e, "needle");
+    // Closed and opened again by hand: theirs now.
+    e.toggle_fold(0);
+    e.refresh_find();
+    e.toggle_fold(0);
+    e.refresh_find();
+    e.set_caret(2, 0);
+    e.key(Key::Enter, NONE);
+    assert_eq!(hidden(&mut e, [1, 3, 5]), [false, false, false]);
+}
+
+#[test]
+fn typing_searches_from_where_the_caret_was_put() {
+    let mut e = Editor::new("ab\nab\nab");
+    found(&mut e, "a");
+    e.set_caret(1, 1);
+    e.insert_text("b");
+    assert_eq!(selected(&e), Some((2, 0, 2)));
+    e.set_caret(1, 0);
+    e.key(Key::Backspace, NONE);
+    assert_eq!(selected(&e), Some((1, 0, 1)));
+}
+
+#[test]
+fn opening_and_closing_leaves_a_scrolled_note_where_it_was() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new(&"line\n".repeat(200));
+    rig.frame(&mut e, Vec::new());
+    assert!(e.key(Key::F, CTRL));
+    assert_eq!(e.scroll.pos, 0.0, "the top stays the top");
+    e.key(Key::Escape, NONE);
+    e.scroll.set(500.0);
+    rig.frame(&mut e, Vec::new());
+    assert!(e.key(Key::F, CTRL));
+    assert_eq!(e.scroll.pos, 500.0 + SEARCH_ROOM);
+    rig.frame(&mut e, Vec::new());
+    e.key(Key::Escape, NONE);
+    rig.frame(&mut e, Vec::new());
+    assert_eq!(e.scroll.pos, 500.0);
 }
 
 /// How many rects a frame of `e` paints.
@@ -198,6 +281,18 @@ fn brute(text: &str, query: &str) -> Vec<(usize, usize, usize)> {
     out
 }
 
+/// Every fold in `folded` that isn't around the current match is still folded.
+fn check_folds(e: &mut Editor, folded: &[u64], seed: u64) {
+    let Some(at) = index(e) else { return };
+    let line = matches(e)[at].0;
+    let now = e.folded_ids();
+    let kinds = model::classify(&e.lines);
+    for id in folded.iter().filter(|id| !now.contains(id)) {
+        let fold = e.ids.iter().position(|i| i == id).and_then(|l| fold_range(&e.lines, &kinds, l));
+        assert!(fold.is_some_and(|f| f.contains(&line)), "seed {seed}: line {line} isn't in fold {id}");
+    }
+}
+
 fn check(e: &mut Editor, moved: bool, seed: u64) {
     let query = e.find_field().unwrap().query.to_string();
     let found = matches(e);
@@ -233,11 +328,12 @@ fn random_searches_stay_true() {
         let line = rng.below(e.lines.len());
         e.caret = Pos::new(line, 0);
         e.anchor = None;
+        let mut folded = e.folded_ids();
         assert!(e.key(Key::F, CTRL));
         for _ in 0..25 {
             let before = e.text();
             let mut replaced = false;
-            let moved = match rng.below(8) {
+            let moved = match rng.below(9) {
                 0..=2 => {
                     e.insert_text(rng.pick(&QUERIES));
                     true
@@ -259,16 +355,28 @@ fn random_searches_stay_true() {
                     e.set_text(&note(&mut rng));
                     e.refresh_find();
                     replaced = true;
+                    folded = e.folded_ids();
+                    false
+                }
+                7 => {
+                    let line = rng.below(e.lines.len());
+                    let id = e.ids[line];
+                    e.toggle_fold(line);
+                    e.refresh_find();
+                    folded.retain(|&f| f != id);
                     false
                 }
                 _ => {
                     e.key(Key::Escape, NONE);
+                    folded = e.folded_ids();
                     e.key(Key::F, CTRL);
                     false
                 }
             };
             assert!(replaced || e.text() == before, "seed {seed}");
+            check_folds(&mut e, &folded, seed);
             check(&mut e, moved, seed);
+            check_folds(&mut e, &folded, seed);
         }
     }
 }
