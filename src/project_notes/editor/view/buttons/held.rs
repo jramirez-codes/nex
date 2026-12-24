@@ -51,16 +51,19 @@ impl Editor {
     /// anywhere on them, something painted there without one (a toast, see `painted`), or
     /// whatever has the pointer there instead of the editor. One that just
     /// came free starts its calm time over, as does every one when the Reading bar comes or goes.
-    pub(super) fn note_covered(&mut self, ui: &Ui, resp: &Response) {
+    /// One outside `pane` isn't looked at, and counts as covered until it comes into it.
+    pub(super) fn note_covered(&mut self, ui: &Ui, pane: Rect, resp: &Response) {
         let now = ui.input(|i| i.time);
         let elsewhere = ui.input(|i| i.pointer.hover_pos()).filter(|_| !resp.hovered());
         let reading = self.reading().is_some();
         let turned = std::mem::replace(&mut self.buttons.held.reading, reading) != reading;
         let painted = painted::rects(ui.ctx());
         for s in &mut self.buttons.shown {
-            let windowed = points(s.rect).any(|p| ui.ctx().layer_id_at(p).is_some_and(|l| l != ui.layer_id() && l.order > Order::Background));
-            let under = painted.iter().any(|r| r.intersects(s.rect.shrink(1.0)));
-            let covered = windowed || under || elsewhere.is_some_and(|p| s.rect.contains(p));
+            let windowed = |p| ui.ctx().layer_id_at(p).is_some_and(|l| l != ui.layer_id() && l.order > Order::Background);
+            let covered = !pane.intersects(s.rect)
+                || painted.iter().any(|r| r.intersects(s.rect.shrink(1.0)))
+                || elsewhere.is_some_and(|p| s.rect.contains(p))
+                || points(s.rect).any(windowed);
             if turned || (s.covered && !covered) {
                 s.since = now;
             }

@@ -2,7 +2,7 @@
 
 use egui::{Event, Pos2, Rect, TouchPhase};
 
-use super::guards::{layout, on_screen, press, still, under_bar};
+use super::guards::{layout, on_screen, press, reading, still, under_bar};
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::reading::ReadCommand;
 use crate::project_notes::editor::tests::Rig;
@@ -226,4 +226,57 @@ fn a_toast_that_goes_while_nothing_repaints_or_shrinks_off_the_button_leaves_it_
     }
     hit(&mut rig, &mut e, at);
     assert_eq!(rig.ran, ["echo one"], "beside it, an ordinary press");
+}
+
+#[test]
+fn a_finger_presses_the_buttons_of_a_note_being_read() {
+    let (mut rig, mut e) = reading();
+    rig.touch = true;
+    still(&mut rig, &mut e);
+    assert!(e.selection_rect().is_some(), "a reading keeps its selection");
+    // Clear of the bar, at the bottom.
+    let seen = Rect::from_min_max(Pos2::ZERO, Pos2::new(rig.width, 400.0));
+    let on = |rect: Option<Rect>| rect.map(|r| on_screen(&e, r)).filter(|r| seen.contains_rect(*r)).map(|r| r.center());
+    let blocks = 0..layout(&e).blocks.len();
+    let copy = blocks.clone().find_map(|b| on(Some(layout(&e).copy_button(b)))).expect("a Copy button in sight");
+    let run = blocks.clone().find_map(|b| on(layout(&e).run_button(b))).expect("a Run button in sight");
+    hit(&mut rig, &mut e, copy);
+    assert_eq!(rig.copied.len(), 1);
+    still(&mut rig, &mut e);
+    hit(&mut rig, &mut e, run);
+    assert_eq!(rig.ran.len(), 1);
+    assert!(e.reading().is_some(), "still being read");
+}
+
+#[test]
+fn a_tap_on_a_toast_beside_a_run_button_is_not_the_buttons() {
+    let (mut rig, mut e, at) = settled(true);
+    let button = on_screen(&e, layout(&e).run_button(0).expect("Run"));
+    // Its lower edge is where the button starts; a finger's button reaches further up.
+    let toast = Rect::from_min_max(Pos2::new(at.x - 100.0, button.top() - 40.0), Pos2::new(at.x + 100.0, button.top()));
+    let tap = |rig: &mut Rig, e: &mut Editor, at: Pos2, toast: Option<Rect>| {
+        for phase in [TouchPhase::Start, TouchPhase::End] {
+            toast.into_iter().for_each(|r| painted::note(&rig.ctx, "toast", r));
+            rig.touch(e, phase, at);
+        }
+    };
+    let edge = Pos2::new(at.x, button.top() - 3.0);
+    tap(&mut rig, &mut e, edge, Some(toast));
+    assert!(rig.ran.is_empty(), "{:?}", rig.ran);
+    still(&mut rig, &mut e);
+    tap(&mut rig, &mut e, edge, None);
+    assert_eq!(rig.ran, ["echo one"], "with no toast there it is the button's");
+}
+
+#[test]
+fn a_button_that_comes_into_the_pane_waits() {
+    let (mut rig, mut e) = (Rig::new(), Editor::new(&format!("{}{ONE}", "line\n".repeat(60))));
+    still(&mut rig, &mut e);
+    let shown = |e: &Editor| e.buttons.shown.iter().map(|s| s.covered).collect::<Vec<_>>();
+    assert!(!shown(&e).is_empty() && shown(&e).iter().all(|c| *c), "out of sight: {:?}", shown(&e));
+    e.scroll.set(f32::MAX);
+    rig.frame(&mut e, vec![]);
+    let at = on_screen(&e, layout(&e).run_button(0).expect("Run")).center();
+    hit(&mut rig, &mut e, at);
+    runs_once_calm(&mut rig, &mut e, at);
 }

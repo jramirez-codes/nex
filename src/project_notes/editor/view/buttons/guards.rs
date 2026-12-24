@@ -131,7 +131,7 @@ fn line_up(rig: &mut Rig, e: &mut Editor, name: &str) -> Pos2 {
     at
 }
 
-fn reading() -> (Rig, Editor) {
+pub(super) fn reading() -> (Rig, Editor) {
     let (mut rig, mut e) = long();
     rig.bar = true;
     e.select_all();

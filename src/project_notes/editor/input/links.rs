@@ -54,8 +54,7 @@ impl Editor {
     /// Remember the link there, unless the press only stops a fling, or closes the edit menu over a
     /// selection in sight.
     pub(super) fn link_press(&mut self, ui: &Ui, at: Option<Vec2>) {
-        // (`at` is given for a finger's press only.)
-        let free = !self.scroll.pan.flinging(ui.ctx()) && !self.press_closes_menu(ui);
+        let free = !self.scroll.pan.flinging(ui.ctx()) && self.selection_rect().is_none();
         self.links.pressed = at.filter(|_| free).and_then(|a| self.link_under(a));
     }
 

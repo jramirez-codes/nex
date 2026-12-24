@@ -262,7 +262,7 @@ pub fn edit_menu_styled(ctx: &egui::Context, id: Id, spec: &MenuSpec<'_>) -> Men
     let drawn = placed.translate(Vec2::new(0.0, RISE * (1.0 - alpha)));
     let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(drawn.min).interactable(visible);
     // (While it fades out it is no longer interactable, and lets presses through.)
-    painted::note(ctx, "edit-menu", drawn);
+    painted::note(ctx, painted::EDIT_MENU, drawn);
     let tapped = area.show(ctx, |ui| draw_buttons(ui, id, &st, &m, placed.size(), alpha)).inner;
     ctx.data_mut(|d| d.insert_temp(id, st));
 

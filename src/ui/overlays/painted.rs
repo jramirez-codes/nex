@@ -13,6 +13,9 @@ fn current(pass: u64, now: u64) -> bool {
     now <= pass + 1
 }
 
+/// The edit menu's id here, whichever pane it is over.
+pub const EDIT_MENU: &str = "edit-menu";
+
 /// The overlay `id` has just painted itself over `rect`.
 pub fn note(ctx: &Context, id: &str, rect: Rect) {
     let (id, pass) = (Id::new(id), ctx.cumulative_pass_nr());
@@ -23,10 +26,20 @@ pub fn note(ctx: &Context, id: &str, rect: Rect) {
     });
 }
 
-/// Where the overlays on screen are: those painted this pass or the one before (one painted after
-/// whoever asks has not painted yet this pass).
-pub fn rects(ctx: &Context) -> Vec<Rect> {
+/// The overlays on screen: those painted this pass or the one before (one painted after whoever
+/// asks has not painted yet this pass).
+fn on_screen(ctx: &Context) -> impl Iterator<Item = (Id, Rect)> {
     let now = ctx.cumulative_pass_nr();
     let all = ctx.data_mut(|d| d.get_temp::<Painted>(Id::NULL)).unwrap_or_default();
-    all.0.into_iter().filter(|&(_, _, pass)| current(pass, now)).map(|(_, rect, _)| rect).collect()
+    all.0.into_iter().filter(move |&(_, _, pass)| current(pass, now)).map(|(id, rect, _)| (id, rect))
+}
+
+/// Where the overlays on screen are.
+pub fn rects(ctx: &Context) -> Vec<Rect> {
+    on_screen(ctx).map(|(_, rect)| rect).collect()
+}
+
+/// Whether the overlay `id` is on screen.
+pub fn shown(ctx: &Context, id: &str) -> bool {
+    on_screen(ctx).any(|(other, _)| other == Id::new(id))
 }

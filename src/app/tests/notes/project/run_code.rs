@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Shape, Vec2};
+use egui::{Shape, TouchPhase, Vec2};
 
 use crate::app::animation::handoff::Handoff;
 use crate::app::connect::DrawnCard;
@@ -13,7 +13,7 @@ use crate::app::tests::notes::project::{FAKE_SSH, ask, until};
 use crate::app::tests::{TempDir, TestApp};
 use crate::app::workspace::panes::PaneRequest;
 use crate::config::Config;
-use crate::pane::{PaneId, PaneKind};
+use crate::pane::{Axis, PaneId, PaneKind};
 use crate::project_notes::Folder;
 use crate::project_notes::store::Host;
 use crate::remote::SshTarget;
@@ -360,4 +360,31 @@ fn a_press_through_the_connect_animation_runs_nothing() {
     h.click(at);
     h.frames(2);
     assert_eq!(h.app.tabs.len(), tabs, "the animation covers it");
+}
+
+#[test]
+fn a_tap_that_closes_another_panes_edit_menu_runs_nothing() {
+    let (mut h, agents) = window_running(BASH);
+    let (_dir, note) = h.open_new_note(agents, "run-code-other-menu", "```sh\necho clicked > out.txt\n```\n");
+    // A terminal beside the note.
+    let ctx = h.ctx.clone();
+    h.app.split(&ctx, note, Axis::Horizontal);
+    until(&mut h, "prompts", |h| h.app.panes.terminals().all(|(_, t)| t.generation > 0));
+    h.frames(30);
+    let at = lowest_run(&mut h);
+    let tabs = h.app.tabs.len();
+    // A finger held on the terminal's prompt selects a word there.
+    let word = h.app.frame.term_rects.first().expect("a terminal beside the note").1.min + Vec2::new(12.0, 8.0);
+    h.touch(0, TouchPhase::Start, word);
+    h.frames(60);
+    h.touch(0, TouchPhase::End, word);
+    h.frames(30);
+    assert!(h.app.edit_menu_rect().is_some_and(|r| !r.contains(at)), "a menu, clear of the button");
+    h.tap(at);
+    h.frames(30);
+    assert!(h.app.edit_menu_items().is_none(), "the tap closed it");
+    assert_eq!(h.app.tabs.len(), tabs, "and ran nothing");
+    h.tap(at);
+    h.frames(2);
+    assert_eq!(h.app.tabs.len(), tabs + 1, "the next one runs");
 }

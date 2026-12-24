@@ -13,6 +13,7 @@ use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::view::{Hit, Layout};
 use crate::ui::overlays::edit_menu::MenuStyle;
+use crate::ui::overlays::painted;
 
 /// How near the pane's top or bottom edge a held finger starts scrolling (points).
 const EDGE: f32 = 36.0;
@@ -112,10 +113,12 @@ impl Editor {
         self.touch.selection
     }
 
-    /// Whether a finger's press now only closes the edit menu, over a selection in sight: it
-    /// is not also a tap on what it lands on (a link, a button).
+    /// Whether a finger's press now only closes the edit menu (over any pane) or clears a
+    /// selection in sight: it is not also a tap on a button it lands on. While reading, the
+    /// selection stays and has no menu.
     pub(in crate::project_notes::editor) fn press_closes_menu(&self, ui: &Ui) -> bool {
-        ui.input(super::mouse::touched) && self.selection_rect().is_some()
+        let clears = || self.reading.is_none() && self.selection_rect().is_some();
+        ui.input(super::mouse::touched) && (painted::shown(ui.ctx(), painted::EDIT_MENU) || clears())
     }
 
     /// Remember where the selection is on screen: the frame's painted `origin` of the column.

@@ -14,6 +14,7 @@ use egui::{Event, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model;
 use crate::project_notes::editor::view::Layout;
+use crate::ui::overlays::painted;
 
 #[cfg(test)]
 mod calm;
@@ -211,8 +212,11 @@ impl Editor {
     /// is released there. Returns the commands of a Run button that was clicked.
     pub(in crate::project_notes::editor) fn block_buttons(&mut self, ui: &Ui, rect: Rect, touch: bool, resp: &Response) -> Option<String> {
         let scrolling = self.scrolling(ui);
-        self.note_covered(ui, resp);
+        self.note_covered(ui, rect, resp);
         let closes = self.press_closes_menu(ui);
+        // What is painted over the note and takes no press itself (a toast). A finger's button
+        // is larger than the one drawn, so it can reach under one that `note_covered` finds clear.
+        let painted = painted::rects(ui.ctx());
         let (_, lay) = self.view.as_ref()?;
         let origin = Vec2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let (events, pointer, hovering, down, pinching, now) = ui.input(|i| {
@@ -245,7 +249,7 @@ impl Editor {
             };
             if pressed == Some(true) {
                 // The editor's press: on it, and it has the pointer (nothing is over it there).
-                let editors = rect.contains(pos) && resp.hovered();
+                let editors = rect.contains(pos) && resp.hovered() && !painted.iter().any(|r| r.contains(pos));
                 if !editors || presses > 1 || closes {
                     self.buttons.held.press(now);
                 }
