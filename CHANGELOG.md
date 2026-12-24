@@ -61,7 +61,8 @@ All notable changes to nex are documented here. The format follows
   its column's header, so nothing is cut off or needs scrolling sideways.
 - Links in notes open: Ctrl+click (Cmd+click on macOS) one, as in the terminal, or tap it on a
   phone. That goes for `[text](address)` links and for bare `https://` addresses, which are now
-  drawn as links too. A plain click still places the caret, links in code stay plain text, and
+  drawn as links too, in a table's cells also while it shows its markdown. A plain click still
+  places the caret, links in code stay plain text, and
   only web (`https`, `http`) and `mailto` addresses open.
 - On Windows, links open without going through `cmd`, which cut an address at an `&` and ran what
   followed it.

@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::project_notes::editor::model::inline::Span;
+use crate::project_notes::editor::model::inline::{self, Span};
 
 /// Which side of its column a cell's text is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,6 +77,17 @@ pub fn aligns(line: &str) -> Option<Vec<Align>> {
 /// cells.
 pub fn heads(line: &str, next: &str) -> bool {
     piped(line) && aligns(next).is_some_and(|a| a.len() == cells(line).len())
+}
+
+/// Where the address is of the link that column `col` of `line`, a table's, is in: in its text or in
+/// its address, as they are written. The cells are parsed one by one, as those of a rendered table are.
+pub fn link_in_source(line: &str, col: usize) -> Option<Range<usize>> {
+    let cell = cells(line).into_iter().find(|c| c.contains(&col))?;
+    let text: String = line.chars().skip(cell.start).take(cell.len()).collect();
+    let col = col - cell.start;
+    let spans = inline::spans(&text);
+    let (a, b) = spans.iter().find_map(|s| s.link.filter(|(a, b)| s.src.contains(&col) || (*a..*b).contains(&col)))?;
+    Some(cell.start + a..cell.start + b)
 }
 
 /// A cell's `spans` with each `\|` in them shown as the `|` it stands for.

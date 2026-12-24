@@ -105,6 +105,17 @@ impl Layout {
         Some((line, v.marker + a..v.marker + b))
     }
 
+    /// The char under `pos` (column coordinates) of a table that shows its source: its line and
+    /// column.
+    pub fn table_source_at(&self, pos: Vec2) -> Option<(usize, usize)> {
+        let line = self.line_near(pos)?;
+        let v = &self.lines[line];
+        let g = v.galley.as_ref().filter(|_| v.raw && v.kind.is_table())?;
+        let at = (pos - Vec2::new(v.x, v.top)).to_pos2();
+        let col = (0..v.len).find(|&col| idx_rects(g, col, col + 1).iter().any(|r| r.contains(at)))?;
+        Some((line, col))
+    }
+
     /// The column in `line` at the point `pos` (column coordinates).
     pub fn col_at(&self, line: usize, pos: Vec2) -> usize {
         let v = &self.lines[line];

@@ -11,6 +11,7 @@ mod editing;
 mod folding;
 mod fresh;
 mod keys;
+mod link_gestures;
 mod links;
 mod look;
 mod pointer;
