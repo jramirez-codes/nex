@@ -7,7 +7,7 @@ use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::tests::rules::checks::{Allowed, State, check};
 use crate::project_notes::editor::tests::rules::random::{SCROLLBAR, aim, reloaded};
 use crate::project_notes::editor::tests::rules::run::Run;
-use crate::project_notes::editor::tests::{CTRL, NONE, Rig, SHIFT};
+use crate::project_notes::editor::tests::{CTRL, NONE, Rig};
 use crate::project_notes::editor::view::Hit;
 
 /// How near the last click a press is in the same place (points).
@@ -43,6 +43,8 @@ struct Press {
     copies: bool,
     /// The line that the run of clicks it goes on with started on.
     first: Option<usize>,
+    /// It is where the last run of clicks was, so it can be a double click.
+    repeats: bool,
     /// It is below all the text, whose last line in sight is `last_shown`.
     below: bool,
     last_shown: usize,
@@ -111,7 +113,7 @@ impl Run {
         let tapped = press.finger && click && !press.flinging;
         let link = press.link.as_ref().filter(|_| !press.copies && (press.ctrl || tapped));
         // A double tap takes the word: it may have opened the link or not.
-        let may_skip = !press.ctrl && press.first.is_some();
+        let may_skip = !press.ctrl && press.repeats;
         match link {
             Some(link) if !(may_skip && opened.is_empty()) => assert_eq!(opened, std::slice::from_ref(link), "a link's press"),
             _ => assert!(opened.is_empty(), "opened {opened:?}"),
@@ -147,9 +149,10 @@ impl Run {
         });
         let hit = same.as_ref().map(|a| Hit::Fold(a.line)).or(lay.hit(point));
         let copies = lay.block_code.iter().enumerate().any(|(b, c)| !c.is_empty() && lay.copy_button(b).expand(2.0).contains(point.to_pos2()));
-        let first = self.first.filter(|(p, _)| p.distance(at) <= SAME_PLACE);
+        let repeats = self.first.is_some_and(|(p, ..)| p.distance(at) <= SAME_PLACE);
+        let first = self.first.filter(|(_, _, edits)| repeats && *edits == self.e.edits);
         self.first = first.or(match hit {
-            Some(Hit::Text(p)) => Some((at, p.line)),
+            Some(Hit::Text(p)) => Some((at, p.line, self.e.edits)),
             _ => None,
         });
         let link = self.e.link_under(point).filter(|_| matches!(hit, Some(Hit::Text(_))));
@@ -164,7 +167,8 @@ impl Run {
             finger,
             mods,
             copies,
-            first: first.map(|(_, line)| line),
+            first: first.map(|(_, line, _)| line),
+            repeats,
             below: lay.lines.iter().all(|v| v.hidden || v.top + v.height < point.y),
             last_shown: was.hidden.iter().rposition(|h| !h).unwrap_or(0),
             text: self.e.text(),

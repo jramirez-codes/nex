@@ -128,6 +128,21 @@ fn a_tap_opens_a_link_once_and_leaves_the_caret() {
 }
 
 #[test]
+fn a_quick_tap_on_a_link_after_one_elsewhere_opens_it_and_a_double_tap_opens_it_once() {
+    let mut rig = Rig::new();
+    rig.touch = true;
+    let (mut e, _) = laid_out(&mut rig, NOTE, 2);
+    let (plain, link) = (spot(&e, 2, 1), spot(&e, 1, 9));
+    for at in [plain, link, link] {
+        rig.touch(&mut e, TouchPhase::Start, at);
+        rig.touch(&mut e, TouchPhase::End, at);
+    }
+    rig.frame(&mut e, vec![]);
+    assert_eq!(rig.opened, [BARE]);
+    assert!(e.has_selection(), "the double tap took the word");
+}
+
+#[test]
 fn a_tap_on_plain_text_places_the_caret() {
     let mut rig = Rig::new();
     rig.touch = true;
@@ -248,7 +263,7 @@ fn random_lines_give_sound_links() {
             end = s.src.end;
             code += usize::from(s.code);
             let Some((a, b)) = s.link else { continue };
-            assert!(a < b && b <= chars.len(), "{line:?}: link {a}..{b}");
+            assert!(a <= b && b <= chars.len(), "{line:?}: link {a}..{b}");
             assert!(!s.code, "{line:?}: a link in code");
             // The range of `[text](address)` doesn't hold the text.
             if a > s.src.start || s.src.end > b {

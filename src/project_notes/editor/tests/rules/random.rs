@@ -91,6 +91,9 @@ pub(super) fn aim(r: &mut Rng, rig: &Rig, e: &Editor, last: Option<Pos2>) -> Pos
         spots.extend(lay.fold_dots(i).map(|a| a.center()));
         spots.extend(v.checkbox().map(|a| a.center()));
         spots.push(Pos2::new(v.x + 1.0, v.top + v.pitch / 2.0));
+        // (Few lines have one: they count for more.)
+        let links = v.spans.iter().filter(|s| s.link.is_some()).flat_map(|s| [s; 6]);
+        spots.extend(links.map(|s| lay.caret_rect(i, v.marker + s.src.start).center() + Vec2::new(2.0, 0.0)));
     }
     let on_screen: Vec<Pos2> = spots
         .iter()

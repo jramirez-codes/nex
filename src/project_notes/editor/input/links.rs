@@ -1,10 +1,11 @@
 //! Opening links: Ctrl+click (Cmd+click on macOS), as in the terminal, or a finger's tap. A plain
 //! click is the editor's, and places the caret.
 
-use egui::{CursorIcon, Response, Ui, Vec2};
+use egui::{CursorIcon, Pos2, Response, Ui, Vec2};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::input::mouse::Drag;
+use crate::project_notes::editor::input::touch::CLICK_REACH;
 use crate::project_notes::editor::model::links;
 
 /// What opening links keeps between frames.
@@ -12,6 +13,8 @@ use crate::project_notes::editor::model::links;
 pub struct Links {
     /// The address of the link the finger went down on.
     pressed: Option<String>,
+    /// Where the last click or tap was.
+    clicked: Option<Pos2>,
     /// The address to open, taken by [`Editor::show`]'s output.
     pub open: Option<String>,
 }
@@ -52,11 +55,17 @@ impl Editor {
         self.links.pressed = at.filter(|_| still).and_then(|a| self.link_under(a));
     }
 
-    /// Open the link that was tapped, if this frame ends a tap on one; the caret then stays where
-    /// it is. (A double tap still takes the word.)
-    pub(super) fn link_tap(&mut self, resp: &Response) -> bool {
-        let once = resp.clicked() && !resp.double_clicked() && !resp.triple_clicked();
-        if !once || self.drag != Drag::Finger || self.pressed.is_none() {
+    /// Open the link that was tapped, if this frame ends a tap (at `screen`) on one; the caret then
+    /// stays where it is. A double tap still takes the word, but egui also calls two quick taps in
+    /// different places one, and the second of those is a tap of its own.
+    pub(super) fn link_tap(&mut self, resp: &Response, screen: Option<Pos2>) -> bool {
+        if !resp.clicked() {
+            return false;
+        }
+        let before = std::mem::replace(&mut self.links.clicked, screen);
+        let same_place = before.zip(screen).is_some_and(|(a, b)| a.distance(b) <= CLICK_REACH);
+        let again = same_place && (resp.double_clicked() || resp.triple_clicked());
+        if again || self.drag != Drag::Finger || self.pressed.is_none() {
             return false;
         }
         self.links.open = self.links.pressed.take();

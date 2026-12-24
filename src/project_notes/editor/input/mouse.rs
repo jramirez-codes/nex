@@ -85,10 +85,13 @@ impl Editor {
             self.link_press(ui, text.filter(|_| ptr.touching));
         }
         self.press_or_drag(ui, rect, resp, ptr);
-        let on = if self.link_tap(resp) { None } else { self.pressed.map(|(h, _)| h) };
-        self.click_text(resp, ptr.hit, on);
-        self.clicks(resp, ptr.hit, ptr.touching);
-        let changed = self.click_marks(rect, resp, ptr.screen, on);
+        let mut changed = false;
+        if !self.link_tap(resp, ptr.screen) {
+            let on = self.pressed.map(|(h, _)| h);
+            self.click_text(resp, ptr.hit, on);
+            self.clicks(resp, ptr.hit, ptr.touching);
+            changed = self.click_marks(rect, resp, ptr.screen, on);
+        }
         self.claim_gesture(ui.ctx());
         if !ptr.down {
             self.lifted();
