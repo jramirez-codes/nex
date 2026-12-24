@@ -125,6 +125,24 @@ pub fn branch_path(slot: Rect, top: f32, ppp: f32) -> Vec<Pos2> {
     path
 }
 
+/// The way between two rows on one line, from the arm's end of the one in `upper` to that of the
+/// one in `lower`: back along the upper arm, round onto the line (its elbow's curve turned
+/// downward, so the way turns smoothly rather than doubling back), down the line and round the
+/// lower elbow. Empty when the lower elbow doesn't start below that turn (rows passing each other).
+pub fn branch_path_between(upper: Rect, lower: Rect, ppp: f32) -> Vec<Pos2> {
+    // A tee's points are its whole curve and arm; mirrored in the arm's height they turn down.
+    let elbow = branch_geometry(upper, false, ppp).elbow;
+    let Some(arm) = elbow.last().map(|end| end.y) else { return Vec::new() };
+    let mut path: Vec<Pos2> = elbow.iter().rev().map(|p| Pos2::new(p.x, 2.0 * arm - p.y)).collect();
+    let Some(turned) = path.last().map(|end| end.y) else { return Vec::new() };
+    if branch_geometry(lower, true, ppp).elbow.first().is_none_or(|start| start.y < turned) {
+        return Vec::new();
+    }
+    path.extend(branch_path(lower, turned, ppp));
+    path.dedup();
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +174,47 @@ mod tests {
                 }
                 for top in [end.y, end.y + 1.0] {
                     assert!(branch_path(slot, top, ppp).is_empty(), "the arm isn't below {top}");
+                }
+            }
+        }
+    }
+
+    /// A way between two rows goes from the upper arm's end to the lower's, only ever down,
+    /// close to what is drawn and never doubling back; there is none while the rows pass.
+    #[test]
+    fn a_way_between_two_rows_stays_by_the_line() {
+        // The turn is up to 0.38 of the elbow's radius off what is drawn (5 points, a little
+        // more where it rounds up to whole pixels).
+        const TURN: f32 = 2.05;
+        let off = |p: Pos2, a: Pos2, b: Pos2| {
+            let t = ((p - a).dot(b - a) / (b - a).length_sq().max(1e-6)).clamp(0.0, 1.0);
+            p.distance(a + (b - a) * t)
+        };
+        for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            for (x0, y0) in [(10.0, 0.0), (37.3, 12.7), (121.45, 3.333), (0.19, 0.61)] {
+                let slot = |y: f32| Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x0 + 9.0, y + 46.0));
+                for apart in [20.0, 46.0, 138.4] {
+                    let (upper, lower) = (slot(y0), slot(y0 + apart));
+                    // The upper row's tee, the line on down to the lower row's L, and the L.
+                    let (tee, l) = (branch_geometry(upper, false, ppp), branch_geometry(lower, true, ppp));
+                    let x = l.stem.center().x;
+                    let run = [Pos2::new(x, upper.top()), Pos2::new(x, l.stem.bottom())];
+                    let drawn: Vec<[Pos2; 2]> =
+                        [&tee.elbow[..], &l.elbow[..], &run[..]].iter().flat_map(|line| line.windows(2).map(|w| [w[0], w[1]])).collect();
+                    let path = branch_path_between(upper, lower, ppp);
+                    let what = format!("ppp {ppp} at {x0},{y0}, {apart} apart: {path:?}");
+                    assert_eq!((path.first(), path.last()), (tee.elbow.last(), l.elbow.last()), "{what}");
+                    assert!(path.windows(2).all(|w| w[0] != w[1] && w[1].y >= w[0].y - 1e-4), "{what}");
+                    assert!(path.windows(3).all(|w| (w[1] - w[0]).dot(w[2] - w[1]) > 0.0), "doubles back: {what}");
+                    for w in path.windows(2) {
+                        for i in 0..=20 {
+                            let p = w[0] + (w[1] - w[0]) * (i as f32 / 20.0);
+                            assert!(drawn.iter().any(|d| off(p, d[0], d[1]) <= TURN), "{p:?} is off: {what}");
+                        }
+                    }
+                }
+                for apart in [0.0, 4.0, -46.0] {
+                    assert!(branch_path_between(slot(y0), slot(y0 + apart), ppp).is_empty(), "ppp {ppp}: rows {apart} apart");
                 }
             }
         }
