@@ -4,12 +4,14 @@
 //! making.rs    making notes, keyed makes, the folder's ignore file
 //! saving.rs    saving and renaming
 //! deleting.rs  deleting, and following a renamed note
+//! fresh.rs     the lines agents changed that you haven't read
 //! listing.rs   listing, reading and finding
 //! ```
 //!
 //! Start with `making.rs`.
 
 mod deleting;
+mod fresh;
 mod listing;
 mod making;
 mod saving;

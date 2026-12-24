@@ -3,6 +3,7 @@
 use std::io;
 use std::path::Path;
 
+use super::fresh::after_save;
 use super::index::{Entry, ensure_dir, load_index, lock, store_index, tmp_name};
 use super::listing::{mtime_ms, note_of};
 use super::making::write_new;
@@ -77,6 +78,7 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         edited_by: Some(by.clone()),
         edited_at: now,
         key: old.as_ref().and_then(|e| e.key.clone()),
+        fresh: after_save(&current, text, old.as_ref().map_or(&[][..], |e| &e.fresh), by),
     };
     index.notes.remove(file);
     let note = note_of(&new_file, text, Some(&entry), None);

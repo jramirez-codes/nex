@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use super::fresh::settled;
 use super::index::{Entry, load_index};
 use super::text::{checkboxes, title_of};
 use super::{Note, check_name, notes_dir};
@@ -63,7 +64,7 @@ pub fn read(dir: &Path, file: &str) -> io::Result<String> {
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
-/// that order.
+/// that order. With the lines of it you haven't read ([`Note::fresh`]).
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
     let mut notes = list(dir)?;
     let stem = name.strip_suffix(".md").unwrap_or(name);
@@ -72,5 +73,9 @@ pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
         .position(|n| n.file == name)
         .or_else(|| notes.iter().position(|n| n.file.strip_suffix(".md") == Some(stem)))
         .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)));
-    Ok(at.map(|i| notes.swap_remove(i)))
+    let Some(mut note) = at.map(|i| notes.swap_remove(i)) else { return Ok(None) };
+    if let Some(entry) = load_index(dir).notes.get(&note.file).filter(|e| !e.fresh.is_empty()) {
+        note.fresh = read(dir, &note.file).map(|text| settled(&text, &entry.fresh)).unwrap_or_default();
+    }
+    Ok(Some(note))
 }
