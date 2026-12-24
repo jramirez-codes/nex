@@ -72,8 +72,12 @@ impl TableLine {
     /// doesn't end before it.
     pub(super) fn caret_rect(&self, col: usize, pitch: f32) -> Option<Rect> {
         let c = self.cells.iter().find(|c| col <= c.cols.end).or(self.cells.last())?;
-        let r = c.galley.pos_from_cursor(CCursor { index: c.col_to_idx(col), prefer_next_row: true });
-        let min = r.min + c.at;
+        let cursor = CCursor { index: c.col_to_idx(col), prefer_next_row: true };
+        let r = c.galley.pos_from_cursor(cursor);
+        // (Which leaves out where `align` moved the row to.)
+        let place = c.galley.layout_from_cursor(cursor);
+        let x = c.galley.rows.get(place.row).map_or(r.min.x, |row| row.pos.x + row.x_offset(place.column));
+        let min = Pos2::new(x, r.min.y) + c.at;
         Some(Rect::from_min_max(min, Pos2::new(min.x, min.y + r.height().max(pitch))))
     }
 
