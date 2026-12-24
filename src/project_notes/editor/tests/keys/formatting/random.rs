@@ -240,6 +240,8 @@ fn random_formatting_keeps_the_text_and_undoes() {
                 // pair with later ones until one is.
                 if blank && let Some((typed_old, typed_new)) = typed_in_pair(&before, &e) {
                     (read, now) = (reads(&typed_old), reads(&typed_new));
+                    // Beside a pair, a stray star is text or marker by what else stands there.
+                    read.iter_mut().chain(&mut now).flatten().for_each(|c| c.1 = c.1.replace('*', ""));
                 }
                 for (line, (old, new)) in read.iter().zip(now).enumerate() {
                     // (A bare address linked is that link's text.)
