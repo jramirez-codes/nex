@@ -47,19 +47,6 @@ impl Piece {
         let same = found.into_iter().filter(|c| c.kind == kind && c.all.start < range.end && range.start < c.all.end);
         Piece { line, marker, same: same.collect(), range }
     }
-
-    /// Whether all of its text has the mark.
-    fn marked(&self, line: &str) -> bool {
-        let chars: Vec<char> = line.chars().collect();
-        self.range.clone().all(|i| chars[i].is_whitespace() || self.same.iter().any(|c| c.all.contains(&i)))
-    }
-}
-
-/// `line` with `with` in place of its chars `range`.
-fn replaced(line: &str, range: Range<usize>, with: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let part = |r: Range<usize>| chars[r].iter().collect::<String>();
-    format!("{}{with}{}", part(0..range.start), part(range.end..chars.len()))
 }
 
 /// The word the caret at `col` is in or right after, not reaching before `from`.
@@ -80,6 +67,12 @@ fn word(chars: &[char], from: usize, col: usize) -> Option<Range<usize>> {
 fn is_url(text: &str) -> bool {
     let lower = text.to_lowercase();
     !text.chars().any(char::is_whitespace) && ["http://", "https://", "mailto:"].iter().any(|s| lower.len() > s.len() && lower.starts_with(s))
+}
+
+/// Whether `col` has as many stars right before it as right after: inside an empty pair.
+fn in_pair(chars: &[char], col: usize) -> bool {
+    let before = chars[..col].iter().rev().take_while(|&&c| c == '*').count();
+    before > 0 && before == chars[col..].iter().take_while(|&&c| c == '*').count()
 }
 
 impl Editor {
@@ -112,42 +105,53 @@ impl Editor {
         if kind.is_code_block() {
             return;
         }
-        // An empty pair alone on a line, or after a `*` bullet, reads as a rule.
-        let marker = match kind {
-            LineKind::Rule | LineKind::Blank => 0,
-            _ => model::marker_len(&self.lines[line], kind),
-        };
+        let marker = self.pair_marker(line, kind);
         // Before the line's marker is no place for another one.
         let col = self.caret.col.max(marker);
-        let found = line_constructs(&self.lines[line], marker);
-        if kind != LineKind::Rule {
-            let around = found.iter().filter(|c| c.kind == mark.kind() && c.all.start <= col && col <= c.all.end);
-            if let Some(range) = around.min_by_key(|c| c.all.len()).map(|c| c.all.clone()) {
-                return self.toggle_pieces(mark, &[Piece::new(line, range, marker, found, mark.kind())], false);
-            }
-        }
-        if self.remove_empty_pair(mark, marker, col) || kind == LineKind::Rule {
+        let chars: Vec<char> = self.lines[line].chars().collect();
+        // A real rule is left alone; an empty pair alone on a line, or after a `*` bullet,
+        // only reads as one.
+        if kind == LineKind::Rule && !in_pair(&chars, col) {
             return;
         }
-        let chars: Vec<char> = self.lines[line].chars().collect();
+        // Before the constructs: an empty pair inside another can read as one itself.
+        if self.remove_empty_pair(mark, marker, col) {
+            return;
+        }
+        let found = line_constructs(&self.lines[line], marker);
+        let around = found.iter().filter(|c| c.kind == mark.kind() && c.all.start <= col && col <= c.all.end);
+        if let Some(range) = around.min_by_key(|c| c.all.len()).map(|c| c.all.clone()) {
+            return self.toggle_pieces(mark, &[Piece::new(line, range, marker, found, mark.kind())], false);
+        }
         match word(&chars, marker, col) {
             Some(range) => self.toggle_pieces(mark, &[Piece::new(line, range, marker, found, mark.kind())], false),
             None => {
                 let m = mark.markers()[0];
-                self.insert_checked(marker, col..col, &format!("{m}{m}"), col + m.len());
+                if marking::takes_pair(&self.lines[line], marker, col, m, m, mark.kind()) {
+                    self.splice(col..col, &format!("{m}{m}"), col + m.len());
+                }
             }
         }
     }
 
+    /// Where an empty pair on `line` may go from: after its marker. A rule or a blank line is
+    /// all text to it.
+    fn pair_marker(&self, line: usize, kind: LineKind) -> usize {
+        match kind {
+            LineKind::Rule | LineKind::Blank => 0,
+            _ => model::marker_len(&self.lines[line], kind),
+        }
+    }
+
     /// Mark the pieces, or with all that can be marked so already, unmark them: only the
-    /// pieces themselves when `partly`, else their whole constructs.
+    /// pieces themselves when `partly` (a selection), else their whole constructs.
     fn toggle_pieces(&mut self, mark: Mark, pieces: &[Piece], partly: bool) {
         let tried: Vec<(bool, Option<Change>)> = pieces
             .iter()
             .map(|p| {
                 let line = &self.lines[p.line];
-                let on = marking::mark(line, p.marker, p.range.clone(), &p.same, mark.kind(), mark.markers());
-                (p.marked(line), on)
+                let on = marking::mark(line, p.marker, p.range.clone(), &p.same, mark.kind(), mark.markers(), partly);
+                (marking::covered(line, p.marker, p.range.clone(), &p.same), on)
             })
             .collect();
         // One that can't take the mark has no say.
@@ -161,7 +165,7 @@ impl Editor {
                 } else if marked {
                     // Past the constructs' ends, so that they come off whole.
                     let range = if partly { p.range.clone() } else { 0..self.lines[p.line].chars().count() };
-                    marking::unmark(&self.lines[p.line], p.marker, range, &p.same, mark.kind())
+                    marking::unmark(&self.lines[p.line], p.marker, range, &p.same, mark.kind(), mark.markers())
                 } else {
                     None
                 };
@@ -194,23 +198,13 @@ impl Editor {
         // Three stars are both pairs; two are bold only, one italic only.
         let len = mark.markers()[0].len();
         // Stars in code are text; a caret within a marker or an address is in no empty pair.
-        let taken = line_constructs(old, marker).iter().any(|c| {
-            let within = |from: usize, to: usize| from < col && col < to;
-            within(c.all.start, c.content.start) || within(c.content.end, c.all.end) || (c.kind == ConstructKind::Code && c.content.contains(&col))
-        });
+        let found = line_constructs(old, marker);
+        let taken = marking::in_marker(&found, col) || found.iter().any(|c| c.kind == ConstructKind::Code && c.content.contains(&col));
         if before != after || (before != len && before != 3) || taken {
             return false;
         }
         self.splice(col - len..col + len, "", col - len);
         true
-    }
-
-    /// [`splice`](Self::splice), unless it would change how a construct of the line reads.
-    fn insert_checked(&mut self, marker: usize, range: Range<usize>, with: &str, col: usize) {
-        let old = &self.lines[self.caret.line];
-        if marking::unchanged(old, &replaced(old, range.clone(), with), marker) {
-            self.splice(range, with, col);
-        }
     }
 
     /// Put `with` where the caret line's chars `range` are, as one undo step, and the caret
@@ -220,7 +214,7 @@ impl Editor {
         self.show_lines(line..line + 1);
         self.checkpoint();
         self.typing = false;
-        self.lines[line] = replaced(&self.lines[line], range, with);
+        self.lines[line] = marking::replaced(&self.lines[line], range, with);
         self.caret = Pos::new(line, col);
         self.anchor = None;
         self.edited();
@@ -231,10 +225,15 @@ impl Editor {
         let (first, last) = self.selection().unwrap_or((self.caret, self.caret));
         let line = self.caret.line;
         let kind = model::classify(&self.lines)[line];
-        if first.line != last.line || kind.is_code_block() || kind == LineKind::Rule {
+        if first.line != last.line || kind.is_code_block() {
             return;
         }
-        let marker = model::marker_len(&self.lines[line], kind);
+        let marker = self.pair_marker(line, kind);
+        let col = self.caret.col.max(marker);
+        let chars: Vec<char> = self.lines[line].chars().collect();
+        if kind == LineKind::Rule && !in_pair(&chars, col) {
+            return;
+        }
         let found = line_constructs(&self.lines[line], marker);
         let link = found.iter().find(|c| c.kind == ConstructKind::Link && c.all.start <= first.col && last.col <= c.all.end);
         if let Some(c) = link {
@@ -243,24 +242,21 @@ impl Editor {
             self.move_to(Pos::new(line, c.all.end - 1), true);
             return;
         }
-        let chars: Vec<char> = self.lines[line].chars().collect();
-        if chars[first.col..last.col].iter().any(|&c| c == '[' || c == ']') {
-            return;
-        }
-        let old = self.lines[line].clone();
-        let col = self.caret.col.max(marker);
         let selected = trimmed(&chars, first.col.max(marker)..last.col.max(marker));
         match Some(selected).filter(|r| !r.is_empty()).or_else(|| word(&chars, marker, col)) {
             Some(r) => {
-                // Between the parens, for the address.
-                let at = r.end + 3;
-                if let Some(new) = marking::link(&old, marker, r, "") {
-                    self.splice(0..chars.len(), &new, at);
+                if let Some((new, text)) = marking::link(&self.lines[line], marker, r, "") {
+                    // Between the parens, for the address.
+                    self.splice(0..chars.len(), &new, text.end + 3);
                 }
             }
             // Already in an empty one: not another inside it.
             None if (1..4).any(|back| col >= back && chars[col - back..].starts_with(&['[', ']', '(', ')'])) => {}
-            None => self.insert_checked(marker, col..col, "[]()", col + 1),
+            None => {
+                if marking::takes_pair(&self.lines[line], marker, col, "[", "]()", ConstructKind::Link) {
+                    self.splice(col..col, "[]()", col + 1);
+                }
+            }
         }
     }
 
@@ -288,7 +284,8 @@ impl Editor {
         self.edited();
     }
 
-    /// A URL pasted over selected text makes that text a link; whether it did.
+    /// A URL pasted over selected text makes that text a link. Whether the paste is dealt
+    /// with: also when the text can't be one and is kept as it is.
     pub(super) fn paste_link(&mut self, text: &str) -> bool {
         let url = text.trim();
         let Some((first, last)) = self.selection() else { return false };
@@ -297,24 +294,29 @@ impl Editor {
         }
         let line = first.line;
         let kind = model::classify(&self.lines)[line];
-        let marker = model::marker_len(&self.lines[line], kind);
-        if kind.is_code_block() || first.col < marker {
+        if kind.is_code_block() {
             return false;
         }
+        let marker = model::marker_len(&self.lines[line], kind);
         let chars: Vec<char> = self.lines[line].chars().collect();
-        let r = trimmed(&chars, first.col..last.col);
+        let r = trimmed(&chars, first.col.max(marker)..last.col.max(marker));
         let selected: String = chars[r.clone()].iter().collect();
-        // A new note's title is selected to be typed over, not to be linked.
+        // A new note's title is selected to be typed over, not to be linked; an address is
+        // selected to be replaced.
         let title = line == 0 && matches!(kind, LineKind::Heading(_)) && selected == UNTITLED;
-        if r.is_empty() || selected.contains(['[', ']']) || is_url(&selected) || title {
+        let address = line_constructs(&self.lines[line], marker)
+            .iter()
+            .any(|c| c.kind == ConstructKind::Link && c.content.end + 2 <= first.col && last.col < c.all.end);
+        if r.is_empty() || is_url(&selected) || title || address {
             return false;
         }
         // A paren in the address would end the link early.
-        let address = url.replace('(', "%28").replace(')', "%29");
-        let Some(new) = marking::link(&self.lines[line], marker, r.clone(), &address) else { return false };
-        let col = r.end + address.chars().count() + 4;
-        // The selection is on the caret's line, which is what `splice` edits.
-        self.splice(0..chars.len(), &new, col);
+        let to = url.replace('(', "%28").replace(')', "%29");
+        let link = (first.col >= marker).then(|| marking::link(&self.lines[line], marker, r, &to)).flatten();
+        if let Some((new, text)) = link {
+            // The selection is on the caret's line, which is what `splice` edits.
+            self.splice(0..chars.len(), &new, text.end + to.chars().count() + 4);
+        }
         true
     }
 }
