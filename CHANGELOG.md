@@ -73,7 +73,8 @@ All notable changes to nex are documented here. The format follows
   startup file go to another folder, and they are dropped with a message that says why (on a
   host, the folder is checked only when its shell reports one). It needs a shell nex knows that
   has bracketed paste (zsh, fish, bash 5.1 or later; not nu, dash or the bash that comes with
-  macOS), and isn't there on Windows.
+  macOS), and isn't there on Windows. As with any paste, the lines after a command that opens
+  another shell (`ssh devbox`) run in your own shell once that one ends, not inside it.
 - **Copy** on a note's code block is always visible, not only on hover. It and Run are Liquid
   Glass. A press on either counts once the button has been in its place for a moment (0.3 s), so
   one that slides under your finger as the note scrolls or changes isn't pressed.

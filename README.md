@@ -306,7 +306,9 @@ ssh-mic = off        # no mic button in ssh panes
   words that matter one after another, at the speed you set. Code blocks have a Copy button, and
   shell blocks (`sh`, `bash`, `zsh`, `console`) a **Run** button that runs them in a terminal in
   a new tab, in the note's folder (not on Windows; it needs zsh, fish, bash 5.1 or later, or
-  another common shell with bracketed paste, so not nu or dash). Agents keep their own notes with
+  another common shell with bracketed paste, so not nu or dash). It works as a paste does: after
+  a command that opens another shell (`ssh devbox`, `docker exec -it db bash`), the lines below it
+  run in your own shell once that one ends, not inside it. Agents keep their own notes with
   `nex-host note`. Agents on an ssh host get their notes too, read and saved through that host's
   nex-host.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
