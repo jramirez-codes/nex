@@ -51,6 +51,7 @@ Project notes: `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show
 `note edit NAME [--file F | -] [--append | --base VERSION]`, `note rm NAME` keep markdown notes for the folder you work in
 (`.nex/notes/`), which nex shows under your card in its Agents pane. Use them for plans,
 checklists (`- [ ] item`) and findings worth keeping; they record you as the author.
+NAME can be a path (`plans/alpha.md`); folders can share a bare name, and then `edit` and `rm` refuse it.
 To add to a note, use `note edit NAME --append -`. To change what it says, read it with `note show NAME`,
 which ends with the `--base VERSION` to pass, then `note edit NAME --base VERSION -` with the whole new text.
 If the note changed in between (the user may be typing in it), nothing is saved: read it again and redo your

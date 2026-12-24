@@ -362,7 +362,7 @@ impl AgentsPane {
             seen,
             primary,
             pinned,
-            open: ((row.parent.is_none() && data.rows.teams[row.team].opens()) || row.kind == RowKind::NotesGroup)
+            open: ((row.parent.is_none() && data.rows.teams[row.team].opens()) || matches!(row.kind, RowKind::NotesGroup | RowKind::NoteFolder))
                 .then(|| motion.teams.get(l.now, &key)),
             held: pointer.held,
             liquid: self.view.blobs.get(key),

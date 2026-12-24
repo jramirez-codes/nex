@@ -27,6 +27,11 @@ pub(super) const NARROW_W: f32 = 520.0;
 /// Between two cards.
 pub(super) const CARD_GAP: f32 = 10.0;
 
+/// How much further in each level past [`Metrics::cap`] sits, for the Notes group's rows: a
+/// folder's depth always shows. Wide enough that a connector still comes down from the middle
+/// of the tile above.
+const DEEP_STEP: f32 = 17.0;
+
 /// Where a top row's avatar is centred, from the row's top: on its middle line, as main's
 /// cards had it, so its top lines up with the card's top line whatever is under it (a step
 /// bar).
@@ -41,8 +46,8 @@ pub(super) fn text_lines(row: &Row, m: &Metrics, long: bool) -> usize {
     let task = row.task.is_some() as usize;
     match row.kind {
         RowKind::Agent => 1 + task.max(long as usize) + 1,
-        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote if m.narrow => 1 + task + 1,
-        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => 2,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote if m.narrow => 1 + task + 1,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote => 2,
         RowKind::Pipeline => 2,
     }
 }
@@ -194,7 +199,9 @@ pub(super) fn row_height(row: &Row, m: &Metrics, long: bool) -> f32 {
     match row.kind {
         RowKind::Pipeline => m.pipeline_h,
         RowKind::Agent => 2.0 * m.agent_pad + text_lines(row, m, long) as f32 * m.pitch,
-        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote => {
+            2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch
+        }
     }
 }
 
@@ -235,13 +242,22 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 team.notes..(team.notes + 1).min(team.rows.end)
             };
             let before = placed.len();
+            // Rows inside a closed folder, at any depth: parents come before children.
+            let mut hidden = HashSet::new();
             for i in std::iter::once(team.rows.start).chain(members).chain(notes) {
                 let row = &rows.rows[i];
+                let shut = |p: usize| rows.rows[p].kind == RowKind::NoteFolder && !open.contains(&rows.rows[p].key());
+                if row.parent.is_some_and(|p| hidden.contains(&p) || shut(p)) {
+                    hidden.insert(i);
+                    continue;
+                }
                 let h = row_height(row, &m, long.contains(&row.key()));
                 let rect = Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, h));
-                let level = row.level.min(m.cap);
+                // Members' indent stops at the cap; the notes' rows go on in smaller steps.
+                let level = if row.kind.is_note() { row.level } else { row.level.min(m.cap) };
                 let size = if row.parent.is_none() { m.avatar } else { m.sub_avatar };
-                let left = rect.left() + m.pad + level as f32 * m.step;
+                let indent = level.min(m.cap) as f32 * m.step + level.saturating_sub(m.cap) as f32 * DEEP_STEP;
+                let left = rect.left() + m.pad + indent;
                 let centre_y = if row.kind == RowKind::Pipeline { rect.top() + top_avatar_y(&m) } else { rect.top() + h / 2.0 };
                 let avatar = Rect::from_min_size(Pos2::new(left, centre_y - size / 2.0), Vec2::new(size, size));
                 let text_x = avatar.right() + m.gap;
@@ -372,7 +388,9 @@ fn team_slots(group: &[Placed], rows: &Rows, m: &Metrics, out: &mut Vec<(Rect, b
             if !last {
                 runs.push((c, reach, bottom));
             }
-            Rect::from_min_max(Pos2::new(c, top), Pos2::new(p.avatar.left() - ARM_GAP, reach))
+            // Less short of its tile where a deep row's tile is hardly past the column.
+            let gap = ARM_GAP.min((p.avatar.left() - c) / 4.0);
+            Rect::from_min_max(Pos2::new(c, top), Pos2::new(p.avatar.left() - gap, reach))
         });
         out.extend(merge_runs(runs));
         out.extend(arm.map(|r| (r, last)));

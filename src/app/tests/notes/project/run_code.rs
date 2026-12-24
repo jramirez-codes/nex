@@ -128,7 +128,7 @@ fn run_code_in_a_folder_that_is_gone_says_so() {
     std::fs::remove_dir_all(dir.path()).unwrap();
     run(&mut h, note, "touch ran");
     assert_eq!(h.app.tabs.len(), tabs);
-    assert_eq!(toast(&h).as_deref(), Some("Can't run this: the note's folder is gone."));
+    assert_eq!(toast(&h).as_deref(), Some("Can't run this: the project's folder is gone."));
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn over_ssh_it_runs_in_the_hosts_folder() {
 fn over_ssh_a_missing_folder_gets_no_code() {
     with_ssh("over_ssh_a_missing_folder_gets_no_code", "sh -c \"$last\"", || {
         let (mut h, id) = run_over_ssh("/home/user/no-such-folder", "echo ran");
-        assert_eq!(why_not(&mut h), "the note's folder couldn't be opened on its host.");
+        assert_eq!(why_not(&mut h), "the project's folder couldn't be opened on its host.");
         assert_eq!(written(&h, id), "");
     });
 }
@@ -300,7 +300,7 @@ fn a_startup_file_that_changes_folder_stops_the_run() {
     let (mut h, agents) = window_running(&format!("bash --noprofile --rcfile {} -i", rc.display()));
     let (dir, note) = h.open_new_note(agents, "run-code-rc-note", "text\n");
     run(&mut h, note, "touch ran");
-    assert_eq!(why_not(&mut h), "its shell isn't in the note's folder.");
+    assert_eq!(why_not(&mut h), "its shell isn't in the project's folder.");
     assert!(!dir.path().join("ran").exists());
 }
 
@@ -387,4 +387,20 @@ fn a_tap_that_closes_another_panes_edit_menu_runs_nothing() {
     h.tap(at);
     h.frames(2);
     assert_eq!(h.app.tabs.len(), tabs + 1, "the next one runs");
+}
+
+#[test]
+fn a_note_kept_in_a_folder_runs_in_the_project_too() {
+    let (mut h, agents) = window_running(BASH);
+    let dir = TempDir::new("run-code-in-folder");
+    let kept = dir.path().join(".nex/notes/plans");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("a.md"), "# A\n\n```sh\necho clicked > out.txt\n```\n").unwrap();
+    let note = h.open_note(agents, dir.path(), "plans/a.md".into());
+    h.wait_for_note_text(note);
+    h.frames(30);
+    let at = lowest_run(&mut h);
+    h.click(at);
+    h.frames(2);
+    assert_eq!(line_of(&mut h, &dir.path().join("out.txt")), "clicked");
 }

@@ -372,6 +372,7 @@ impl App {
                 PaneRequest::Agents(agents::Request::DeleteNote { folder, file, title, identity }) => {
                     self.confirm_delete_note(folder, file, title, identity)
                 }
+                PaneRequest::Agents(agents::Request::MoveNote { folder, file, title, identity }) => self.ask_move_note(folder, file, title, identity),
             }
         }
     }

@@ -105,7 +105,7 @@ fn quitting_waits_for_a_delete_under_way() {
     let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
     let ctx = h.ctx.clone();
     h.app.delete_note(&ctx, folder, "plan.md".into(), Identity::of(&remote_note("plan.md")));
-    h.app.finish_notes_on_exit();
+    h.app.finish_notes_on_exit(Duration::from_secs(10));
     assert!(std::fs::read_to_string(&ssh.log).is_ok_and(|s| s.contains("note_delete")), "the delete was done before quit returned");
 }
 

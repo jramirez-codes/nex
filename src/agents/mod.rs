@@ -21,11 +21,13 @@
 //! changes: a frame copies none of them.
 //!
 //! A standalone agent's card (local, or on an ssh host whose notes are listed; never a pipeline's) ends with a foldable Notes group, even when its folder has no notes yet (the
-//! Notes row, a row per note, `+ New note`): open by default on the card whose agent is on
+//! Notes row, its folders and notes, `+ New note`): open by default on the card whose agent is on
 //! screen, and folded on the others; folding one folds the folder's group on every card (kept
 //! here for the session, [`AgentsPane`]'s `notes_open`). A click, or Enter or Space, on a note
 //! asks the app to open it ([`Request::OpenNote`]), on `+ New note` to make one
-//! ([`Request::NewNote`]), on the Notes row folds it.
+//! ([`Request::NewNote`]), on the Notes row folds it. The notes' folders are rows nested as
+//! on disk, open until a click closes them (on every card of that notes folder); a note's ⋮
+//! menu moves it to another or deletes it.
 //!
 //! The keys move through the pane's stops, as drawn last frame in reading order: each shown
 //! row, then each of its links ([`Target`]).
@@ -66,6 +68,9 @@ pub enum Request {
     /// `Delete` on a note row: delete note `file` of `folder` (after asking), `title` being
     /// what the row calls it and `identity` which note it showed.
     DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
+    /// `Move to folder…` on a note row: ask which folder, then move note `file` of `folder`
+    /// there. The fields are [`Request::DeleteNote`]'s.
+    MoveNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
 }
 
 /// Something the keys can be on.
@@ -94,6 +99,9 @@ pub struct AgentsPane {
     /// Each row's team's top row's key, for the rows of teams (a top row's own), as of the
     /// last list.
     team_of: HashMap<AgentKey, AgentKey>,
+    /// The folders of notes the user closed, by notes folder and path (the others are open):
+    /// kept for the session.
+    folders_closed: HashSet<(crate::project_notes::Folder, String)>,
     view: view::ViewState,
 }
 
@@ -114,6 +122,7 @@ impl AgentsPane {
             expanded: HashSet::new(),
             notes_open: HashMap::new(),
             team_of: HashMap::new(),
+            folders_closed: HashSet::new(),
             view: view::ViewState::new(),
         }
     }
@@ -194,7 +203,8 @@ impl AgentsPane {
     }
 
     /// A click on `key`, if it's a notes row (else `false`): the Notes row folds its group, a
-    /// note asks the app to open it, `+ New note` to make one. The row is selected.
+    /// folder's row its folder, a note asks the app to open it, `+ New note` to make one. The
+    /// row is selected.
     fn note_click(&mut self, key: AgentKey) -> bool {
         use view::NoteItem;
         let Some(note) = self.view.note_rows.get(&key).cloned() else { return false };
@@ -205,6 +215,16 @@ impl AgentsPane {
             NoteItem::Group { .. } => {
                 let open = self.view.open.contains(&key);
                 self.notes_open.insert(note.folder, !open);
+                self.view.reveal_selection = true;
+            }
+            // Selected above, so closing over the selected row leaves the folder's selected.
+            NoteItem::Folder { path, .. } => {
+                let of = (note.folder, path);
+                if self.view.open.contains(&key) {
+                    self.folders_closed.insert(of);
+                } else {
+                    self.folders_closed.remove(&of);
+                }
                 self.view.reveal_selection = true;
             }
             NoteItem::Note { file, .. } => self.requests.push(Request::OpenNote { folder: note.folder, file }),

@@ -1,21 +1,18 @@
 //! Building the rows from the list of agents and the notes: each team's top row, its
 //! members, then its Notes group ([`Rows::new`]).
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::agents::group::{Board, Group, board};
-use crate::agents::model::{Agent, AgentKey, Agents};
+use crate::agents::model::{Agent, Agents};
 use crate::agents::view::paint::text;
 use crate::agents::view::rows::blob::blob;
 use crate::agents::view::rows::describe::{
-    agent_meta, badge_of, distinct, header_counts, host_tilde, in_review, pipeline_badge, pipeline_meta, run_badge, stage_badge, step_bar, top_lines,
+    agent_meta, badge_of, distinct, header_counts, in_review, pipeline_badge, pipeline_meta, run_badge, stage_badge, step_bar, top_lines,
 };
-use crate::agents::view::rows::{Badge, Meta, NoteItem, NoteRow, Row, RowKind, Rows, Section, TeamSpan};
+use crate::agents::view::rows::{Badge, Row, RowKind, Rows, Section, TeamSpan};
 use crate::project_notes::Library;
-use crate::project_notes::store::Identity;
 
 impl Rows {
     /// `agents` as rows, with each standalone agent's folder's notes from `notes` (see the
@@ -119,64 +116,5 @@ impl Rows {
             self.add_notes(team, top, notes);
         }
         self.teams.push(TeamSpan { key: g.lead.pane, rows: top..self.rows.len(), notes: members_end });
-    }
-
-    /// The Notes group of the card whose top row is `top`, when its agent is standalone, works
-    /// in a folder and `notes` lists that folder (it doesn't for a remote folder whose host
-    /// hasn't been listed, or whose nex-host is too old): the Notes row, a row per note,
-    /// `+ New note`. A folder without notes still gets the group.
-    fn add_notes(&mut self, team: usize, top: usize, notes: &Library) {
-        let lead = Arc::clone(&self.rows[top].agent);
-        let Some(folder) = self.rows[top].notes_folder() else { return };
-        let dir = &folder.dir;
-        let Some(list) = notes.notes(&folder) else { return };
-        let key = |which: &str| {
-            let mut h = DefaultHasher::new();
-            (lead.pane, &folder, which).hash(&mut h);
-            AgentKey::Note(h.finish())
-        };
-        let row = |parent: usize, level: usize, last: bool, name: String, meta: Vec<Meta>, item: NoteItem, key: AgentKey| Row {
-            agent: Arc::clone(&lead),
-            kind: match item {
-                NoteItem::Group { .. } => RowKind::NotesGroup,
-                NoteItem::Note { .. } => RowKind::Note,
-                NoteItem::New => RowKind::NewNote,
-            },
-            team,
-            parent: Some(parent),
-            level,
-            linked: level > 0,
-            last,
-            badge: Badge::Idle,
-            blob: None,
-            name,
-            task: None,
-            meta,
-            steps: Vec::new(),
-            note: Some(NoteRow { key, folder: folder.clone(), item }),
-        };
-        let count = list.len();
-        let words = match count {
-            0 => "No notes".to_string(),
-            1 => "1 note".to_string(),
-            _ => format!("{count} notes"),
-        };
-        let shown = match folder.host() {
-            None => crate::uri::tilde(dir),
-            Some(_) => host_tilde(dir),
-        };
-        let group = self.rows.len();
-        let meta = vec![Meta::Text(words), Meta::Text(shown)];
-        self.rows.push(row(top, 0, false, "Notes".into(), meta, NoteItem::Group { count }, key("group")));
-        for n in list {
-            let who = n.started_by.as_ref().map_or("Someone", |a| a.label()).to_string();
-            let mut meta = vec![Meta::Text(who)];
-            if n.boxes > 0 {
-                meta.push(Meta::Text(format!("{}/{} done", n.checked, n.boxes)));
-            }
-            let item = NoteItem::Note { file: n.file.clone(), edited_at: n.edited_at, identity: Identity::of(n) };
-            self.rows.push(row(group, 1, false, n.title.clone(), meta, item, key(&n.file)));
-        }
-        self.rows.push(row(group, 1, true, "New note".into(), Vec::new(), NoteItem::New, key("+new")));
     }
 }

@@ -69,7 +69,7 @@ impl App {
         }
         // A shell would start somewhere else, and the commands would run there.
         if !folder.dir.is_dir() {
-            self.toast_long(ctx, "Can't run this: the note's folder is gone.");
+            self.toast_long(ctx, "Can't run this: the project's folder is gone.");
             return None;
         }
         self.new_tab(ctx, Some(folder.dir.clone()), None);

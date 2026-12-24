@@ -1,12 +1,13 @@
 //! Tests of the notes pane: `layout` (where things go), `load` (getting the text in), `save`,
-//! `close`, `delete`, `identity` (which note a pane shows) and `seen` (an agent's lines, highlighted
-//! until they're read). The fixtures they share are here.
+//! `close`, `delete`, `identity` (which note a pane shows), `moving` (to another folder) and `seen`
+//! (an agent's lines, highlighted until they're read). The fixtures they share are here.
 
 mod close;
 mod delete;
 mod identity;
 mod layout;
 mod load;
+mod moving;
 mod save;
 mod seen;
 
@@ -88,5 +89,7 @@ fn close_of(dir: Folder, file: &str, saved_text: &str, text: &str) -> Close {
         conflict: false,
         copy: None,
         make_key: store::make_key(),
+        note: None,
+        hand: None,
     }
 }

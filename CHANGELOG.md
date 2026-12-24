@@ -63,14 +63,14 @@ All notable changes to nex are documented here. The format follows
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
 - Run a note's shell commands: a code block marked `sh`, `bash`, `zsh` or `console` has a **Run**
-  button left of Copy. It opens a terminal in a new tab, in the note's folder (on the note's ssh
+  button left of Copy. It opens a terminal in a new tab, in the project's folder (on the note's ssh
   host, when it has one), and pastes the commands into your shell there, so output, prompts and
   history work as usual; each press opens another tab. Comments are left out, and of a `console`
   block only the commands after a `$ ` run (an output line that starts with `$ ` counts as one).
   Nothing runs unless you press the button. A block nex can't follow for certain, such as one
   with quotes nested in `$(…)`, a prompt other than `$ `, or a `!` that zsh would take from the
   history (`"Done!"`), has no Run button. The commands are sent only once the shell is
-  at its prompt, in the note's folder; type in the tab first, lose the connection, or have a
+  at its prompt, in the project's folder; type in the tab first, lose the connection, or have a
   startup file go to another folder, and they are dropped with a message that says why (on a
   host, the folder is checked only when its shell reports one). It needs a shell nex knows that
   has bracketed paste (zsh, fish, bash 5.1 or later; not nu, dash or the bash that comes with
@@ -106,6 +106,14 @@ All notable changes to nex are documented here. The format follows
   **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
   an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an
   ssh host; an older one says it can't.
+- Note folders: the Notes group shows the folders under `.nex/notes/` as rows that open and close
+  with a click, one inside another as on disk, each with how many notes it holds. **Move to
+  folder…** in a note's ⋮ menu moves it into one, or into a new one you type (`plans/q1` makes a
+  folder in a folder); a pane that has the note open follows it. A folder is removed when its last
+  note leaves, and one with no notes isn't shown. `nex-host note ls`, `show`, `edit` and `rm` take
+  a note in a folder by its path (`plans/alpha.md`) or a bare name; folders can share a bare name,
+  and then `edit` and `rm` refuse it. nex-host (protocol 8) lists and moves them on an ssh host; an
+  older one shows only the notes at the top and says it can't move them.
 - See what an agent changed in a note: the lines it added or changed with `nex-host note edit`
   are highlighted, with a green bar beside them, until you've read them, which is once they have
   been on screen in the focused note for as long as reading them takes. That also goes for a note
