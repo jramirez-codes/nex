@@ -62,13 +62,16 @@ fn child_holds(pid: libc::c_int, group: u32) -> bool {
     // SAFETY: the buffer is exactly `size` bytes; the kernel writes at most that many.
     let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
     if n != size {
-        // Another user's (`su`, `sudo`), which the kernel won't describe.
-        return true;
+        // One that has just ended doesn't count; another user's (`su`, `sudo`), which the
+        // kernel won't describe, does.
+        return std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
     }
     // SAFETY: a full-size reply initialised the whole struct (and it started zeroed anyway).
     let info = unsafe { info.assume_init() };
     let name: Vec<u8> = info.pbi_comm.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-    info.pbi_pgid == group && HOLDERS.iter().chain(super::SHELLS).any(|held| held.as_bytes() == name)
+    // (A shell isn't one: at a prompt it has a group of its own, and one in this group is a
+    // fork that an async prompt keeps.)
+    info.pbi_pgid == group && HOLDERS.iter().any(|held| held.as_bytes() == name)
 }
 
 /// Where no shell runs on this machine that code could be sent to.
