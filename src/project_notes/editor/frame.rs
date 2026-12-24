@@ -36,13 +36,14 @@ impl Editor {
             ppp: p.ctx().pixels_per_point().to_bits(),
             colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
             zoom: zoom.to_bits(),
+            can_run: self.buttons.can_run(),
         };
         // Code colours that have arrived since the last layout are shown by a new one.
         let arrived = self.highlights.poll();
         if !arrived && self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights);
+        let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights, key.can_run);
         self.view = Some((key, layout));
     }
 
@@ -64,7 +65,7 @@ impl Editor {
         if let Some((pos, dy)) = anchor {
             self.keep_anchored(rect, pos, dy);
         }
-        self.copy_buttons(ui, rect, args.touch, &resp);
+        let run = self.block_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
         self.refresh_find();
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
@@ -95,11 +96,12 @@ impl Editor {
         let arrows = Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() };
         view::paint(&p, lay, origin, text_theme, selection, caret, arrows);
         self.paint_reading_word(&p, origin, t);
-        self.paint_copy_buttons(&p, origin, t);
+        self.paint_block_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
+        self.note_buttons(ui, origin);
         self.follow_fresh(ui, rect, args.focused, args.animate);
-        EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), open: self.links.open.take() }
+        EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), run, open: self.links.open.take() }
     }
 
     /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top

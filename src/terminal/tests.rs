@@ -128,7 +128,7 @@ fn an_ssh_session_keeps_its_directory_under_a_programs_title() {
 
 /// A terminal running `argv` that has started and whose first output is drained.
 #[cfg(target_os = "linux")]
-fn started(argv: &[&str]) -> (super::Terminal, egui::Context, crate::config::Config) {
+pub(super) fn started(argv: &[&str]) -> (super::Terminal, egui::Context, crate::config::Config) {
     let cfg = crate::config::Config::default();
     let ctx = egui::Context::default();
     let size = crate::terminal::GridSize { cols: 80, lines: 24 };

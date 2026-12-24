@@ -52,6 +52,8 @@ pub enum NoteAction {
     Back,
     /// Selecting ended: show the edit menu over the selection, in this style.
     Menu(crate::ui::overlays::edit_menu::MenuStyle),
+    /// A code block's Run button was pressed: run these commands in the note's folder.
+    Run(String),
     /// A link was clicked or tapped: open its address.
     Open(String),
 }
@@ -59,8 +61,8 @@ pub enum NoteAction {
 impl NotePane {
     /// Draw the editor in `rect`, from the top, with the notice row above it only while there
     /// is something to say or a back chevron (see [`notice`](Self::notice)); `Some` when the
-    /// back chevron was tapped, a link was opened or the edit menu is asked for. The pane's card is already drawn,
-    /// and nothing goes under the editor.
+    /// back chevron was tapped, a Run button pressed, a link opened or the edit menu is asked for.
+    /// The pane's card is already drawn, and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
         if !self.loaded && self.error.is_none() {
             return None;
@@ -77,6 +79,7 @@ impl NotePane {
             if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
         let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::motion::glide::animations(ui.ctx());
+        self.editor.set_can_run(self.folder.can_run_code());
         // The search field has a strip of its own above the text: it covers none of it, and a
         // press there isn't the text's.
         let mut text = body;
@@ -119,7 +122,7 @@ impl NotePane {
                 Choice::Mine => self.keep_mine(ui.ctx()),
             }
         }
-        action.or(out.open.map(NoteAction::Open)).or(out.menu.map(NoteAction::Menu))
+        action.or(out.run.map(NoteAction::Run)).or(out.open.map(NoteAction::Open)).or(out.menu.map(NoteAction::Menu))
     }
 }
 

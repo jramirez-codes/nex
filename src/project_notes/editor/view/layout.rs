@@ -30,6 +30,8 @@ pub struct LayoutKey {
     pub colors: [Color32; 10],
     /// The zoom's bits (`f32::to_bits`).
     pub zoom: u32,
+    /// Whether shell blocks have a Run button.
+    pub can_run: bool,
 }
 
 /// All the lines, laid out.
@@ -43,6 +45,8 @@ pub struct Layout {
     pub blocks: Vec<Rect>,
     /// The lines of each block's code (not its fences), by block: empty for a block with none.
     pub block_code: Vec<Range<usize>>,
+    /// What each block's Run button runs, by block: `None` for one that has no such button.
+    pub block_run: Vec<Option<String>>,
     /// The zoom it was laid out at (1.0: the normal size); every size in it is scaled by it.
     pub zoom: f32,
     /// The column's width.
@@ -61,6 +65,7 @@ pub fn layout(
     pane_w: f32,
     zoom: f32,
     hl: &mut Highlights,
+    can_run: bool,
 ) -> Layout {
     let side = if pane_w < NARROW { SIDE_NARROW } else { SIDE };
     let width = (pane_w - 2.0 * side).clamp(MIN_COL, MAX_COL * zoom);
@@ -75,12 +80,16 @@ pub fn layout(
         zoom,
         left: ((pane_w - width) / 2.0).max(0.0),
         width,
+        // By the wider margin, so that it only grows with the pane (see `NARROW`).
+        least: (pane_w - 2.0 * SIDE).clamp(MIN_COL, MAX_COL * zoom),
+        can_run,
         folded_away: folds.hidden(lines, kinds),
         step: level_step(p, kinds, &levels, width, zoom),
         levels,
         views: Vec::with_capacity(lines.len()),
         blocks: Vec::new(),
         block_code: Vec::new(),
+        block_run: Vec::new(),
         y: TOP_PAD * zoom,
         below: 0.0,
     };
@@ -99,8 +108,8 @@ pub fn layout(
         i += 1;
     }
     hl.end_layout();
-    let Stack { views, left, blocks, block_code, y, below, .. } = stack;
-    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, block_code, zoom, width }
+    let Stack { views, left, blocks, block_code, block_run, y, below, .. } = stack;
+    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, block_code, block_run, zoom, width }
 }
 
 /// A layout being made: the lines so far, stacked from the top down.
@@ -115,6 +124,9 @@ struct Stack<'a> {
     /// The column's left edge in the pane, and its width.
     left: f32,
     width: f32,
+    /// The column's width with the wide margin, by which the buttons are placed.
+    least: f32,
+    can_run: bool,
     /// By line: whether it is folded away, and how deep in its list it is.
     folded_away: Vec<bool>,
     levels: Vec<usize>,
@@ -124,6 +136,7 @@ struct Stack<'a> {
     /// The code blocks so far (see [`Layout`]).
     blocks: Vec<Rect>,
     block_code: Vec<Range<usize>>,
+    block_run: Vec<Option<String>>,
     /// Where the next line goes, and the space still owed above it by the last code block.
     y: f32,
     below: f32,
@@ -170,8 +183,23 @@ impl Stack<'_> {
         let lang = lines[span.start].trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
         let code_text: Vec<String> = code.iter().map(|&n| lines[n].clone()).collect();
         let colors = hl.colors(self.p.ctx(), lang, &code_text, t);
+        // No Run where the two buttons don't fit side by side.
+        let fits = self.least >= (RUN_WIDTH + BUTTON_GAP + COPY_SIZE + 2.0 * COPY_INSET) * zoom;
+        // Room for Run goes by the language alone, never by whether the code can be followed
+        // just now: typing must not move the block. (A prompt line is code in every shell's.)
+        let shell = self.can_run && fits && model::runnable(lang, &["$ true".to_owned()]).is_some();
+        // (What runs has the fence's own indentation off; what is drawn keeps it.)
+        let run = model::runnable(lang, &model::without_fence_indent(&lines[span.start], &code_text)).filter(|_| shell);
+        // The room the first two rows leave the buttons, or a row of their own above the code
+        // where that would leave the code too little.
+        let run_room = if shell { RUN_WIDTH + BUTTON_GAP } else { 0.0 };
+        let room = (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + COPY_CLEAR + run_room) * zoom;
+        let own_row = !code.is_empty() && self.least - 2.0 * CODE_PAD * zoom - room < CODE_BESIDE * zoom;
         self.y += self.below + CODE_GAP * zoom;
         let block_top = self.y;
+        if own_row {
+            self.y += (COPY_INSET + COPY_SIZE + COPY_CLEAR) * zoom;
+        }
         for n in span.clone() {
             if self.folded_away[n] {
                 self.push_hidden(n);
@@ -180,9 +208,9 @@ impl Stack<'_> {
             let l = look(kinds[n], t, zoom);
             let mut v = LineView { raw: open, x: text_x(self.p, kinds[n], 0.0, zoom), height: l.lh, ..self.blank(n) };
             let line_colors = colors.as_ref().and_then(|c| code.binary_search(&n).ok().and_then(|k| c.get(k)));
-            // The block's first two rows clear the Copy button in its corner.
-            let beside_copy = n - span.start < 2 && !code.is_empty();
-            let room = if beside_copy { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + COPY_CLEAR) * zoom } else { 0.0 };
+            // The block's first two rows clear the buttons in its corner.
+            let beside = !own_row && n - span.start < 2 && !code.is_empty();
+            let room = if beside { room } else { 0.0 };
             let b = build(kinds[n], &lines[n], 0..0, &l, t, self.width - 2.0 * CODE_PAD * zoom - room, line_colors);
             if !b.job.is_empty() {
                 let g = self.p.layout_job(b.job);
@@ -194,6 +222,7 @@ impl Stack<'_> {
             self.views.push(v);
         }
         self.blocks.push(Rect::from_min_max(Pos2::new(0.0, block_top), Pos2::new(self.width, self.y)));
+        self.block_run.push(run);
         self.block_code.push(code.first().map_or(span.start..span.start, |&a| a..code[code.len() - 1] + 1));
         self.below = CODE_GAP * zoom;
     }

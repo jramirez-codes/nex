@@ -19,7 +19,8 @@ fn settle_shells(win: &mut TestApp) {
         std::thread::sleep(Duration::from_millis(25));
         win.frame(Vec::new());
         let now = output(win);
-        quiet = if now == last && now > 0 { quiet + 1 } else { 0 };
+        let all_printed = win.app.panes.terminals().all(|(_, t)| t.generation > 0);
+        quiet = if now == last && all_printed { quiet + 1 } else { 0 };
         last = now;
         if quiet >= 8 {
             break;

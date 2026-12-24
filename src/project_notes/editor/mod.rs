@@ -56,7 +56,7 @@ use crate::project_notes::editor::model::Pos;
 use crate::project_notes::editor::model::fold::{self, Folds};
 use crate::project_notes::editor::reading::Reading;
 use crate::project_notes::editor::undo::Snap;
-use crate::project_notes::editor::view::copy_button::CopyState;
+use crate::project_notes::editor::view::buttons::ButtonState;
 use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::{Hit, Layout, LayoutKey};
 use crate::ui::motion::scroll::ScrollView;
@@ -74,7 +74,7 @@ pub struct EditorArgs<'a> {
     pub animate: bool,
     /// How big the text is drawn: 1.0 is the normal size (its pane's zoom).
     pub zoom: f32,
-    /// A finger is how this pane is used: the copy button always shows, faintly.
+    /// A finger is how this pane is used: the code blocks' buttons are easier to hit.
     pub touch: bool,
 }
 
@@ -87,6 +87,8 @@ pub struct EditorOutput {
     pub blinks: bool,
     /// Selecting ended: ask for the edit menu over the selection, in this style.
     pub menu: Option<MenuStyle>,
+    /// A code block's Run button was pressed: the commands to run.
+    pub run: Option<String>,
     /// A link was clicked or tapped: the address to open.
     pub open: Option<String>,
 }
@@ -119,8 +121,8 @@ pub struct Editor {
     drag: Drag,
     /// The code blocks' syntax colours, kept per block.
     highlights: Highlights,
-    /// The code blocks' Copy buttons.
-    copy: CopyState,
+    /// The code blocks' Run and Copy buttons.
+    buttons: ButtonState,
     /// Selecting by touch or mouse (see `input::touch`).
     touch: Touch,
     /// The folded headings and list items.
@@ -168,7 +170,7 @@ impl Editor {
             view_h: 600.0,
             drag: Drag::None,
             highlights: Highlights::default(),
-            copy: CopyState::default(),
+            buttons: ButtonState::default(),
             touch: Touch::default(),
             folds: Folds::default(),
             hover_line: None,

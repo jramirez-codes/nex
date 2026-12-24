@@ -53,6 +53,8 @@ pub(in crate::app) enum PaneRequest {
     Explorer(file_explorer::Request),
     Diff(git_diff::Request),
     Agents(agents::Request),
+    /// A code block's Run button in a note pane: the commands to run in the note's folder.
+    RunCode(String),
 }
 
 /// How a pane zooms (pinch, Ctrl+wheel, Ctrl+= and Ctrl+-).

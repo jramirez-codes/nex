@@ -5,6 +5,7 @@
 //! - `delete`: deleting a note, the plain cases.
 //! - `delete_races`: a delete racing a save, a rename, a listing or another note.
 //! - `delete_remote`: deleting a note on an ssh host.
+//! - `run_code`: running a note's code block.
 //! - `moving`: moving a note to another folder.
 //! - `moving_closes`: closing, quitting or deleting while a note is moved.
 //!
@@ -19,6 +20,8 @@ mod moving;
 #[cfg(target_os = "linux")]
 mod moving_closes;
 mod open;
+#[cfg(target_os = "linux")]
+mod run_code;
 mod typing;
 
 use std::time::{Duration, Instant};

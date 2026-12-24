@@ -164,17 +164,22 @@ impl App {
     pub(in crate::app) fn poll_ptys(&mut self, ctx: &egui::Context) {
         let mut exited = Vec::new();
         let mut alerted = false;
+        let mut unsent = None;
         for (id, t) in self.panes.terminals_mut() {
             let had = t.attention;
             t.process_events(ctx, &self.cfg);
             alerted |= t.attention && !had;
+            unsent = t.take_unsent().or(unsent);
             if t.exited {
                 exited.push(id);
             }
             if t.has_pending_command() {
                 // Hidden panes may not repaint on output: keep checking until it's typed.
-                ctx.request_repaint_after(PENDING_COMMAND_INTERVAL);
+                ctx.request_repaint_after(t.pending_interval(PENDING_COMMAND_INTERVAL));
             }
+        }
+        if let Some(why) = unsent {
+            self.toast_long(ctx, why.message());
         }
         // A program wants input while nex is in the background: flag it in the dock/taskbar.
         if alerted && !ctx.input(|i| i.focused) {

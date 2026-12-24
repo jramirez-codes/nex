@@ -9,7 +9,8 @@
 //! - `title`: the pane's label.
 //! - `input`: keys and mouse to bytes; `osc7`: the working directory a shell reports.
 //! - `snapshot`: a copy of the screen to draw; `search`: finding text in it.
-//! - `remote`: a pane on a `nex-host` session; `tests`: tests of the terminal as a whole.
+//! - `remote`: a pane on a `nex-host` session; `run`: running a note's code block in a shell.
+//! - `tests`: tests of the terminal as a whole.
 
 mod events;
 pub mod input;
@@ -19,13 +20,14 @@ pub use events::{ECHO_WAIT, EventProxy};
 pub use process::process_info_differs;
 #[cfg(unix)]
 pub mod remote;
+pub mod run;
 pub mod search;
 pub mod snapshot;
 mod spawn;
 mod title;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -104,6 +106,13 @@ pub struct Terminal {
     /// A restored command waiting to be typed into the shell once it is ready, and when it
     /// was queued (see [`Terminal::queue_command`]).
     pending_command: Option<(String, Instant)>,
+    /// Code waiting to be pasted into the shell and run (see [`run`]).
+    pending_run: Option<run::PendingRun>,
+    /// Why queued code was given up on (see [`Terminal::take_unsent`]).
+    unsent: Option<run::Unsent>,
+    /// A remote pane's connection to its session: how often it attached or detached, so odd
+    /// while attached.
+    link: Option<Arc<AtomicUsize>>,
     /// The foreground process's working directory, as of the last process poll.
     pub cwd: Option<PathBuf>,
     /// The directory the shell last reported with OSC 7 (see [`osc7`]).
@@ -207,6 +216,9 @@ impl Terminal {
         }
         self.last_input = Instant::now();
         self.awaiting_echo = true;
+        if !bytes.is_empty() {
+            self.typed();
+        }
         self.write(bytes);
     }
 
@@ -263,12 +275,19 @@ impl Terminal {
         self.pending_command = Some((line, Instant::now()));
     }
 
+    /// Whether a queued command or code is still to be sent.
     pub fn has_pending_command(&self) -> bool {
-        self.pending_command.is_some()
+        self.pending_command.is_some() || self.pending_run.is_some()
+    }
+
+    /// Send what is queued, if the shell is ready for it.
+    fn flush_pending_command(&mut self) {
+        self.flush_command();
+        self.flush_run();
     }
 
     /// Send the queued command if the shell is ready, or has had long enough.
-    fn flush_pending_command(&mut self) {
+    fn flush_command(&mut self) {
         let Some((_, queued)) = &self.pending_command else { return };
         let overdue = queued.elapsed() >= PENDING_COMMAND_TIMEOUT;
         if !overdue {

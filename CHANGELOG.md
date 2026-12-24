@@ -62,6 +62,24 @@ All notable changes to nex are documented here. The format follows
   followed it.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
+- Run a note's shell commands: a code block marked `sh`, `bash`, `zsh` or `console` has a **Run**
+  button left of Copy. It opens a terminal in a new tab, in the project's folder (on the note's ssh
+  host, when it has one), and pastes the commands into your shell there, so output, prompts and
+  history work as usual; each press opens another tab. Comments are left out, and of a `console`
+  block only the commands after a `$ ` run (an output line that starts with `$ ` counts as one).
+  Nothing runs unless you press the button. A block nex can't follow for certain, such as one
+  with quotes nested in `$(…)`, a prompt other than `$ `, or a `!` that zsh would take from the
+  history (`"Done!"`), has no Run button. The commands are sent only once the shell is
+  at its prompt, in the project's folder; type in the tab first, lose the connection, or have a
+  startup file go to another folder, and they are dropped with a message that says why (on a
+  host, the folder is checked only when its shell reports one). It needs a shell nex knows that
+  has bracketed paste (zsh, fish, bash 5.1 or later; not nu, dash or the bash that comes with
+  macOS), and isn't there on Windows. As with any paste, the lines after a command that opens
+  another shell (`ssh devbox`) run in your own shell once that one ends, not inside it.
+- **Copy** on a note's code block is always visible, not only on hover. It and Run are Liquid
+  Glass. A press on either counts once the button has been in its place, with nothing on top,
+  for a moment (0.3 s), so one that slides under your finger, or that a closing menu uncovers,
+  isn't pressed.
 - A Reading aid for notes: select text and pick **Read** in the menu over it. The words that
   matter light up one after another where they are, the next one faintly, held longer on long
   words and at punctuation; filler words are passed over (never a "not" or a "without"), and

@@ -57,7 +57,7 @@ struct Pointer {
 }
 
 /// Whether a finger is on the screen, or was in this frame: a quick tap can come and go in one.
-fn touched(i: &egui::InputState) -> bool {
+pub(super) fn touched(i: &egui::InputState) -> bool {
     i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. }))
 }
 
@@ -67,7 +67,7 @@ impl Editor {
     /// finger scrolls instead of selecting: a tap places the caret, a long press takes a word.
     /// Returns whether the text changed.
     pub(in crate::project_notes::editor) fn mouse(&mut self, ui: &Ui, rect: Rect, resp: &Response) -> bool {
-        if self.copy.swallows() || self.reading_mouse(ui, rect, resp) {
+        if self.buttons.swallows() || self.reading_mouse(ui, rect, resp) {
             return false;
         }
         let Some(left) = self.layout().map(|l| l.left) else { return false };

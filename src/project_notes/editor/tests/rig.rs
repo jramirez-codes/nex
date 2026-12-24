@@ -8,8 +8,8 @@ use crate::ui::theme::Theme;
 
 /// The editor alone in a window, and what it is shown with.
 pub(in crate::project_notes::editor) struct Rig {
-    pub(super) ctx: egui::Context,
-    pub(super) time: f64,
+    pub(in crate::project_notes::editor) ctx: egui::Context,
+    pub(in crate::project_notes::editor) time: f64,
     pub(in crate::project_notes::editor) width: f32,
     pub(in crate::project_notes::editor) focused: bool,
     pub(super) edited: bool,
@@ -36,6 +36,10 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(super) tinted: Vec<(egui::Color32, Rect)>,
     /// Everything put on the clipboard so far.
     pub(in crate::project_notes::editor) copied: Vec<String>,
+    /// Everything a Run button handed out so far.
+    pub(in crate::project_notes::editor) ran: Vec<String>,
+    /// The Reading bar is drawn over the editor while it reads, as the note pane does.
+    pub(in crate::project_notes::editor) bar: bool,
     /// The modifier keys held.
     pub(in crate::project_notes::editor) modifiers: Modifiers,
     /// The cursor the last frame asked for.
@@ -66,6 +70,8 @@ impl Rig {
             dialog: false,
             tinted: Vec::new(),
             copied: Vec::new(),
+            ran: Vec::new(),
+            bar: false,
             modifiers: NONE,
             cursor: egui::CursorIcon::Default,
             opened: Vec::new(),
@@ -82,7 +88,7 @@ impl Rig {
             modifiers: self.modifiers,
             ..Default::default()
         };
-        let (focused, zoom, touch, animate) = (self.focused, self.zoom, self.touch, self.animate);
+        let (focused, zoom, touch, bar, animate) = (self.focused, self.zoom, self.touch, self.bar, self.animate);
         let (mut changed, mut menus, mut opened) = (false, 0, Vec::new());
         let (theme, cover, dialog) = (&self.theme, self.cover, self.dialog);
         let out = self.ctx.run(input, |ctx| {
@@ -102,6 +108,12 @@ impl Rig {
                 changed |= out.changed;
                 menus += usize::from(out.menu.is_some());
                 opened.extend(out.open);
+                self.ran.extend(out.run);
+                if let Some(state) = e.reading().filter(|_| bar)
+                    && let Some(cmd) = crate::project_notes::editor::reading::bar::show(ui, ui.painter(), rect, Id::new("bar"), state, None)
+                {
+                    e.reading_command(cmd);
+                }
             });
         });
         self.edited |= changed;
@@ -150,6 +162,13 @@ impl Rig {
             _ => ev.extend([button(false), Event::PointerGone]),
         }
         self.frame(e, ev);
+    }
+
+    /// Frames until the buttons have been where they are long enough to take a press.
+    pub(in crate::project_notes::editor) fn calm(&mut self, e: &mut Editor) {
+        for _ in 0..8 {
+            self.frame(e, vec![]);
+        }
     }
 
     pub(in crate::project_notes::editor) fn click(&mut self, e: &mut Editor, at: Pos2) {

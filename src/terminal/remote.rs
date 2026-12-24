@@ -16,7 +16,7 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,6 +52,8 @@ pub struct RemotePty {
     reader: ScanReader<UnixStream>,
     exited: UnixStream,
     resize: Sender<(u16, u16)>,
+    /// See [`Link::changes`].
+    pub link: Arc<AtomicUsize>,
 }
 
 impl EventedReadWrite for RemotePty {
@@ -128,13 +130,15 @@ pub fn open(start: Start, osc7: Slot, alert: Alert, agent: AgentSlot) -> io::Res
     exited.set_nonblocking(true)?;
     let reader = ScanReader::new(io.try_clone()?, osc7, alert, agent);
     let (resize, resizes) = mpsc::channel();
-    let link = Link { to_host: Arc::default(), size: Arc::new(Mutex::new((start.cols, start.rows))), pane_closed: Arc::default() };
+    let size = Arc::new(Mutex::new((start.cols, start.rows)));
+    let link = Link { to_host: Arc::default(), size, pane_closed: Arc::default(), changes: Arc::default() };
+    let changes = link.changes.clone();
     // If a later spawn fails, the threads already started end by themselves: the error drops
     // the pane's socket and the resize sender.
     spawn_keys(peer.try_clone()?, link.clone())?;
     spawn_resizes(resizes, link.clone())?;
     std::thread::Builder::new().name("remote pane".into()).spawn(move || run_session(start, peer, exit_tx, link))?;
-    Ok(RemotePty { io, reader, exited, resize })
+    Ok(RemotePty { io, reader, exited, resize, link: changes })
 }
 
 /// What the pane's threads share: the attached connection's input, while there is one; the
@@ -144,6 +148,8 @@ struct Link {
     to_host: Arc<Mutex<Option<ExecWriter>>>,
     size: Arc<Mutex<(u16, u16)>>,
     pane_closed: Arc<AtomicBool>,
+    /// Counts attaching and detaching: odd while attached.
+    changes: Arc<AtomicUsize>,
 }
 
 /// Keys: everything the pane writes, framed, to whichever connection is attached. When the
@@ -184,7 +190,7 @@ fn spawn_resizes(resizes: Receiver<(u16, u16)>, link: Link) -> io::Result<()> {
 /// Carry one pane to its session on the host until one of them ends.
 fn run_session(start: Start, pane: UnixStream, mut exit_tx: UnixStream, link: Link) {
     let Start { host, session, keep, command, cwd, .. } = start;
-    let Link { to_host, size, pane_closed } = link;
+    let Link { to_host, size, pane_closed, changes } = link;
 
     let mut out = pane;
     let say = |out: &mut UnixStream, line: &str| {
@@ -230,10 +236,12 @@ fn run_session(start: Start, pane: UnixStream, mut exit_tx: UnixStream, link: Li
         }
         wait = RETRY_FIRST;
         *to_host.locked() = Some(exec.writer.clone());
+        changes.fetch_add(1, Ordering::Relaxed);
         drop(exec.writer);
         // The session's output, until the connection ends.
         let _ = io::copy(&mut exec.reader, &mut out);
         to_host.locked().take();
+        changes.fetch_add(1, Ordering::Relaxed);
         if pane_closed.load(Ordering::Relaxed) {
             break;
         }
@@ -305,8 +313,9 @@ fn request(host: &RemoteHost, request: &Request) -> Result<(Response, crate::rem
 /// Start a shell on the host (or `command`, under [`VIEW_KIND`]); its session id.
 fn launch(host: &RemoteHost, cwd: Option<String>, command: Option<Vec<String>>, cols: u16, rows: u16) -> Result<String, Attach> {
     if let Some(argv) = command {
-        let req =
-            Request::Launch { argv, kind: Some(VIEW_KIND.into()), name: None, cwd, cols: Some(cols), rows: Some(rows), env: None, parent: None };
+        // Running a note's code is a shell like any other, not a view of something.
+        let kind = if crate::terminal::run::is_run_command(&argv) { proto::SHELL_KIND } else { VIEW_KIND };
+        let req = Request::Launch { argv, kind: Some(kind.into()), name: None, cwd, cols: Some(cols), rows: Some(rows), env: None, parent: None };
         let (r, _) = request(host, &req)?;
         return match r.into_result() {
             Ok(Response { id: Some(id), .. }) => Ok(id),
