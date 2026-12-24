@@ -25,7 +25,11 @@ impl Rng {
 }
 
 /// `@` becomes a number, so most lines are told apart by their text.
-const LINES: [&str; 28] = [
+const LINES: [&str; 32] = [
+    "| a@ | b |",
+    "|---|---|",
+    "|---|---|",
+    "| c@ | **d** |",
     "# H@",
     "# H@",
     "## H@",
@@ -91,6 +95,8 @@ pub(super) fn aim(r: &mut Rng, rig: &Rig, e: &Editor, last: Option<Pos2>) -> Pos
         spots.extend(lay.fold_dots(i).map(|a| a.center()));
         spots.extend(v.checkbox().map(|a| a.center()));
         spots.push(Pos2::new(v.x + 1.0, v.top + v.pitch / 2.0));
+        let cells = v.table.iter().flat_map(|t| &t.cells);
+        spots.extend(cells.map(|c| Pos2::new(v.x, v.top) + c.at + Vec2::new(1.0, c.galley.size().y / 2.0)));
         // (Few lines have one: they count for more.)
         let links = v.spans.iter().filter(|s| s.link.is_some()).flat_map(|s| [s; 6]);
         spots.extend(links.map(|s| lay.caret_rect(i, v.marker + s.src.start).center() + Vec2::new(2.0, 0.0)));

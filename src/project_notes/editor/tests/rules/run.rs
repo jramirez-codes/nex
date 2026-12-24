@@ -237,8 +237,28 @@ impl Run {
                 self.e.set_caret(self.r.pick(&empty), 0);
             }
         }
-        let text =
-            self.r.pick(&["#", "##", "# ", "# T", "- ", "- a", "```", "x", " ", "->", "**b**", "`c`", "\n", "k\nl", "1. ", "> q", "- [ ] ", "---"]);
+        let text = self.r.pick(&[
+            "#",
+            "##",
+            "# ",
+            "# T",
+            "- ",
+            "- a",
+            "```",
+            "x",
+            " ",
+            "->",
+            "**b**",
+            "`c`",
+            "\n",
+            "k\nl",
+            "1. ",
+            "> q",
+            "- [ ] ",
+            "---",
+            "|",
+            "| x | y |\n|---|---|\n",
+        ]);
         self.say(&format!("type {text:?}"));
         let whole = self.r.below(4) == 0;
         let parts: Vec<String> = if whole { vec![text.to_owned()] } else { text.chars().map(String::from).collect() };
