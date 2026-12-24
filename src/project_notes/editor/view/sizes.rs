@@ -105,7 +105,10 @@ pub(super) const COPY_SIZE: f32 = 22.0;
 pub(super) const COPY_INSET: f32 = 6.0;
 /// The least space between the Copy button and the code beside it.
 pub(super) const COPY_CLEAR: f32 = 4.0;
-/// The Copy button's alpha on a touch screen, where it is always shown.
+/// The Run button's width (it is as high as Copy), and its distance left of the Copy button.
+pub(super) const RUN_WIDTH: f32 = 52.0;
+pub(super) const BUTTON_GAP: f32 = 6.0;
+/// The fold arrows' alpha on a touch screen, where they are always shown.
 pub(super) const COPY_TOUCH_ALPHA: f32 = 0.45;
 /// A blockquote's bar width.
 pub(super) const QUOTE_BAR: f32 = 2.0;

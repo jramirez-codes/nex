@@ -64,7 +64,7 @@ impl Editor {
         if let Some((pos, dy)) = anchor {
             self.keep_anchored(rect, pos, dy);
         }
-        self.copy_buttons(ui, rect, args.touch, &resp);
+        let run = self.block_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let room = self.follow_reading(ui, rect);
@@ -86,10 +86,10 @@ impl Editor {
         self.paint_reading_marks(&p, origin, t);
         view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() });
         self.paint_reading_word(&p, origin, t);
-        self.paint_copy_buttons(&p, origin, t);
+        self.paint_block_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
-        EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), run: None }
+        EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), run }
     }
 
     /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top
