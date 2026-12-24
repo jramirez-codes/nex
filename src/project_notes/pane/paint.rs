@@ -58,8 +58,8 @@ pub enum NoteAction {
 impl NotePane {
     /// Draw the editor in `rect`, from the top, with the notice row above it only while there
     /// is something to say or a back chevron (see [`notice`](Self::notice)); `Some` when the
-    /// back chevron was tapped, a Run button pressed or the edit menu is asked for. The pane's card is already drawn,
-    /// and nothing goes under the editor.
+    /// back chevron was tapped, a Run button pressed or the edit menu is asked for. The pane's
+    /// card is already drawn, and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
         if !self.loaded && self.error.is_none() {
             return None;
@@ -76,7 +76,8 @@ impl NotePane {
             if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
         let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::motion::glide::animations(ui.ctx());
-        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
+        self.editor.set_can_run(self.folder.can_run_code());
+        let out =self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
         if let Some(state) = self.editor.reading()
             && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, round)

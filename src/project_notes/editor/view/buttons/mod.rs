@@ -108,7 +108,6 @@ fn button_at(lay: &Layout, at: Pos2, touch: bool) -> Option<(usize, Button)> {
 impl Editor {
     /// Whether the note's folder can run code at all (it can unless told otherwise). Without,
     /// no block has a Run button or keeps room for one.
-    #[allow(dead_code)] // Until the note pane says which folders can.
     pub fn set_can_run(&mut self, yes: bool) {
         self.buttons.no_run = !yes;
     }
