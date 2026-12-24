@@ -7,7 +7,7 @@ use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::view::Layout;
 use crate::render::{CURRENT_MATCH_BG, MATCH_BG};
-use crate::ui::search_bar::SearchField;
+use crate::ui::search_bar::{SEARCH_ROOM, SearchField};
 use crate::ui::theme::Theme;
 
 /// The search of a note, while its field is open.
@@ -22,6 +22,10 @@ pub struct Find {
     pub(super) index: Option<usize>,
     /// The editor's edit count the matches were found in.
     edits: u64,
+    /// The folds the current match opened (their lines' ids), closed again when it moves on.
+    opened: Vec<u64>,
+    /// The caret and anchor as the search last left them.
+    left: (Pos, Option<Pos>),
 }
 
 /// Where `query` is in `lines`: literal text within a line, not overlapping. The case counts only
@@ -54,7 +58,12 @@ impl Editor {
     /// Open the search field.
     pub(super) fn open_find(&mut self) {
         let from = self.selection().map_or(self.caret, |(start, _)| start);
-        self.find = Some(Find { query: String::new(), from, matches: Vec::new(), index: None, edits: self.edits });
+        let left = (self.caret, self.anchor);
+        self.find = Some(Find { query: String::new(), from, matches: Vec::new(), index: None, edits: self.edits, opened: Vec::new(), left });
+        // The field takes a strip above the text: a scrolled note's text stays where it is.
+        if self.scroll.pos > 0.0 {
+            self.scroll.set(self.scroll.pos + SEARCH_ROOM);
+        }
     }
 
     /// Whether the search field is open.
@@ -64,7 +73,9 @@ impl Editor {
 
     /// Close the search field, leaving the selection where it is.
     pub fn close_find(&mut self) {
-        self.find = None;
+        if self.find.take().is_some() && self.scroll.pos > 0.0 {
+            self.scroll.set((self.scroll.pos - SEARCH_ROOM).max(0.0));
+        }
     }
 
     /// What the search field shows, while it is open.
@@ -85,6 +96,7 @@ impl Editor {
         }
         match key {
             Key::Backspace => {
+                self.follow_caret();
                 if let Some(find) = &mut self.find {
                     find.query.pop();
                 }
@@ -101,10 +113,21 @@ impl Editor {
 
     /// Text typed or pasted while the search field is open goes into it; whether it did.
     pub(super) fn find_type(&mut self, text: &str) -> bool {
+        self.follow_caret();
         let Some(find) = &mut self.find else { return false };
         find.query.extend(text.chars().take_while(|c| !matches!(c, '\n' | '\r')));
         self.search();
         true
+    }
+
+    /// When the caret has been put elsewhere since, typing searches from there.
+    fn follow_caret(&mut self) {
+        let from = self.selection().map_or(self.caret, |(start, _)| start);
+        if let Some(find) = &mut self.find
+            && find.left != (self.caret, self.anchor)
+        {
+            find.from = from;
+        }
     }
 
     /// Search again for a changed query, and go to the first match from where the search began.
@@ -114,6 +137,7 @@ impl Editor {
         find.edits = self.edits;
         find.from = model::clamp(&self.lines, find.from);
         find.index = None;
+        find.left = (self.caret, self.anchor);
         if !find.matches.is_empty() {
             let first = find.matches.iter().position(|m| m.0 >= find.from).unwrap_or(0);
             self.select_match(first);
@@ -145,7 +169,8 @@ impl Editor {
         }
     }
 
-    /// Make match `index` the current one and the selection, in sight.
+    /// Make match `index` the current one and the selection, in sight: what the last one opened
+    /// is folded again.
     fn select_match(&mut self, index: usize) {
         let Some(find) = &mut self.find else { return };
         find.index = Some(index);
@@ -155,11 +180,27 @@ impl Editor {
         self.typing = false;
         self.pref_x = None;
         self.reveal_caret = true;
+        find.left = (self.caret, self.anchor);
+        let opened = std::mem::take(&mut find.opened);
+        self.refold(&opened);
+        let mut folded = self.folded_ids();
         self.show_lines(start.line..start.line + 1);
+        let still = self.folded_ids();
+        folded.retain(|id| !still.contains(id));
+        if let Some(find) = &mut self.find {
+            find.opened = folded;
+        }
     }
 
     /// Search again when the text has changed under the field, moving nothing.
     pub(super) fn refresh_find(&mut self) {
+        // A fold closed by hand since the match opened it is the user's now.
+        if self.find.as_ref().is_some_and(|f| !f.opened.is_empty()) {
+            let folded = self.folded_ids();
+            if let Some(find) = &mut self.find {
+                find.opened.retain(|id| !folded.contains(id));
+            }
+        }
         let selection = self.selection();
         let Some(find) = &mut self.find else { return };
         if find.edits == self.edits {

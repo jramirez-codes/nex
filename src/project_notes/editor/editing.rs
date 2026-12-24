@@ -233,6 +233,10 @@ impl Editor {
 
     /// The selected text, taken out.
     pub fn cut(&mut self) -> Option<String> {
+        // The note isn't edited while the search field is open.
+        if self.finding() {
+            return None;
+        }
         let text = self.copy()?;
         self.cut_selection();
         Some(text)

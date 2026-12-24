@@ -13,8 +13,6 @@ use crate::ui::theme::Theme;
 
 /// The space kept above and below the caret when it is scrolled into view.
 const CARET_MARGIN: f32 = 12.0;
-/// The space kept above the caret while the search field is open, so a match isn't under it.
-const FIND_MARGIN: f32 = 44.0;
 
 impl Editor {
     /// Lay out for this frame, unless last frame's layout still fits.
@@ -74,8 +72,7 @@ impl Editor {
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
         let reveal = std::mem::take(&mut self.reveal_caret).then(|| {
             let r = lay.caret_rect(self.caret.line, self.caret.col);
-            let above = if self.find.is_some() { FIND_MARGIN } else { CARET_MARGIN };
-            r.min.y - above..r.max.y + CARET_MARGIN
+            r.min.y - CARET_MARGIN..r.max.y + CARET_MARGIN
         });
         // A zoom keeps its anchor in place, and a pinch's fingers scroll nothing.
         let reveal = reveal.filter(|_| anchor.is_none());
