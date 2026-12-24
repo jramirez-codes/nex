@@ -319,3 +319,23 @@ fn by_touch_a_tap_runs_once_and_a_drag_scrolls() {
     assert_eq!(rig.ran, ["ls"]);
     assert!(e.scroll.pos > 50.0, "the view scrolled: {}", e.scroll.pos);
 }
+
+/// A shell block inside a list item, its fences indented with it.
+const IN_LIST: &str = "- item\n\n  ```sh\n  cat <<EOF\n    a\n  EOF\n  ```\nafter";
+const IN_LIST_CODE: &str = "cat <<EOF\n  a\nEOF";
+
+#[test]
+fn run_on_a_block_in_a_list_leaves_off_the_fences_indentation() {
+    let (mut rig, mut e) = rig_on(IN_LIST);
+    let (run, _) = both(&e);
+    rig.click(&mut e, run);
+    assert_eq!(rig.ran, [IN_LIST_CODE]);
+}
+
+#[test]
+fn copy_on_a_block_in_a_list_leaves_off_the_fences_indentation() {
+    let (mut rig, mut e) = rig_on(IN_LIST);
+    let (_, copy) = both(&e);
+    rig.click(&mut e, copy);
+    assert_eq!(rig.copied, [IN_LIST_CODE]);
+}

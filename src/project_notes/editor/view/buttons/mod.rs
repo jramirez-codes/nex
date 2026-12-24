@@ -11,6 +11,7 @@ use std::time::Duration;
 use egui::{Event, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model;
 use crate::project_notes::editor::view::Layout;
 
 #[cfg(test)]
@@ -128,9 +129,11 @@ impl Editor {
         wheel || moved || s.pan.flinging(ui.ctx()) || (s.target - s.pos).abs() >= 0.5
     }
 
-    /// The code of a block: its lines without the fences, joined with `\n`.
+    /// The code of a block: its lines without the fences and without the indentation of the
+    /// opening one (which is on the line before them), joined with `\n`.
     fn block_text(&self, code: &Range<usize>) -> String {
-        self.lines[code.clone()].join("\n")
+        let fence = code.start.checked_sub(1).map_or("", |i| &self.lines[i]);
+        model::without_fence_indent(fence, &self.lines[code.clone()]).join("\n")
     }
 
     /// What a button would copy or run.

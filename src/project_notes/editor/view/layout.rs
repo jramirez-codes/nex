@@ -185,7 +185,8 @@ impl Stack<'_> {
         let colors = hl.colors(self.p.ctx(), lang, &code_text, t);
         // No Run where the two buttons don't fit side by side.
         let fits = self.least >= (RUN_WIDTH + BUTTON_GAP + COPY_SIZE + 2.0 * COPY_INSET) * zoom;
-        let run = model::runnable(lang, &code_text).filter(|_| self.can_run && fits);
+        // (What runs has the fence's own indentation off; what is drawn keeps it.)
+        let run = model::runnable(lang, &model::without_fence_indent(&lines[span.start], &code_text)).filter(|_| self.can_run && fits);
         // The room the first two rows leave the buttons, or a row of their own above the code
         // where that would leave the code too little.
         let run_room = if run.is_some() { RUN_WIDTH + BUTTON_GAP } else { 0.0 };

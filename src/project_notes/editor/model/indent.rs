@@ -3,13 +3,11 @@
 
 /// `code` without the indentation of its opening `fence` line: at most that many leading
 /// spaces come off each line, as CommonMark has it, and never anything but spaces.
-#[allow(dead_code)]
 pub fn without_fence_indent(fence: &str, code: &[String]) -> Vec<String> {
     let indent = spaces(fence);
     code.iter().map(|line| line[spaces(line).min(indent)..].to_string()).collect()
 }
 
-#[allow(dead_code)]
 fn spaces(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }

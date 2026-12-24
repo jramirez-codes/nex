@@ -17,8 +17,6 @@ mod shell;
 mod text;
 mod words;
 
-// Until the buttons call it, which takes this `allow` and the one on the function.
-#[allow(unused_imports)]
 pub use indent::without_fence_indent;
 pub use kind::{LineKind, block, classify, list_levels, marker_len, nesting, raw_lines};
 pub use shell::runnable;
