@@ -1,12 +1,13 @@
 //! Alt+Up and Down: moving lines.
 
+mod random;
+
 use egui::{Key, Modifiers};
 
-use super::super::{CTRL, NONE, rules::Rng};
+use super::super::{CTRL, NONE};
 use super::ALT;
 use crate::project_notes::editor::Editor;
-use crate::project_notes::editor::model::fold::fold_range;
-use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::project_notes::editor::model::Pos;
 
 fn up(e: &mut Editor) {
     assert!(e.key(Key::ArrowUp, ALT));
@@ -183,127 +184,127 @@ fn an_item_moved_out_of_a_code_block_gets_its_fold_back() {
     assert_eq!(e.hidden_lines(), [false, false, true, false, false]);
 }
 
-/// A random note of distinct lines.
-fn note(rng: &mut Rng) -> String {
-    let lines: Vec<String> = (0..2 + rng.below(12))
-        .map(|i| {
-            let pad = rng.pick(&["", "  ", "    ", "\t"]);
-            match rng.below(10) {
-                0 => format!("{} h{i}", rng.pick(&["#", "##", "###"])),
-                1 | 2 => format!("{pad}- b{i}"),
-                3 => format!("{pad}- [ ] t{i}"),
-                4 => format!("{pad}{i}. n{i}"),
-                // Blank lines told apart by their spaces.
-                5 => " ".repeat(i),
-                6 => format!("```f{i}"),
-                _ => format!("{pad}x{i}"),
-            }
-        })
-        .collect();
-    lines.join("\n")
+/// An editor over `text` with `fold` folded and the caret on `line`.
+fn folded(text: &str, fold: usize, line: usize) -> Editor {
+    let mut e = Editor::new(text);
+    e.toggle_fold(fold);
+    e.set_caret(line, 0);
+    e
 }
 
-fn random_pos(rng: &mut Rng, e: &Editor) -> Pos {
-    let line = rng.below(e.lines.len());
-    Pos::new(line, rng.below(model::line_len(&e.lines, line) + 1))
-}
-
-/// Folds, a caret and maybe a selection, at random.
-fn stir(rng: &mut Rng, e: &mut Editor) {
-    match rng.below(4) {
-        0 => e.toggle_fold(rng.below(e.lines.len())),
-        1 => {
-            e.caret = random_pos(rng, e);
-            e.anchor = None;
-        }
-        2 => {
-            e.anchor = Some(random_pos(rng, e));
-            e.caret = random_pos(rng, e);
-        }
-        _ => {}
-    }
-}
-
-/// The ids of the lines in sight.
-fn in_sight(e: &mut Editor) -> Vec<u64> {
-    let hidden = e.hidden_lines();
-    e.ids.iter().zip(hidden).filter(|(_, h)| !h).map(|(id, _)| *id).collect()
-}
-
-/// Move once and check what must hold of it.
-fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
-    // Settles the folds as the move will.
-    let seen = in_sight(e);
-    let (lines, ids, caret, anchor) = (e.lines.clone(), e.ids.clone(), e.caret, e.anchor);
-    let kinds = model::classify(&lines);
-    let hidden = e.folds.hidden(&lines, &kinds);
-    let mut block = e.selected_lines();
-    while hidden[block.start] {
-        block.start -= 1;
-    }
-    let edits = e.edits;
-    key(e);
-    if e.edits == edits {
-        assert_eq!((&e.lines, &e.ids), (&lines, &ids), "{context}");
-        return;
-    }
-    let now = |i: usize| e.ids.iter().position(|id| *id == ids[i]).unwrap_or_else(|| panic!("lost a line: {context}"));
-    assert_eq!(e.lines.len(), lines.len(), "{context}");
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(&e.lines[now(i)], line, "{context}");
-    }
-    // The block: the selected lines, what their items have under them and what they hide.
-    for i in block.clone() {
-        if kinds[i].is_list() {
-            block.end = block.end.max(fold_range(&lines, &kinds, i).map_or(0, |r| r.end));
-        }
-    }
-    while block.clone().any(|i| kinds[i].is_list() && fold_range(&lines, &kinds, i).is_some_and(|r| r.end > block.end)) {
-        block.end += 1;
-    }
-    while block.end < lines.len() && hidden[block.end] {
-        block.end += 1;
-    }
-    let first = now(block.start);
-    for (k, i) in block.clone().enumerate() {
-        assert_eq!(now(i), first + k, "the block came apart: {context}");
-    }
-    let outside: Vec<usize> = (0..lines.len()).filter(|i| !block.contains(i)).map(now).collect();
-    assert!(outside.is_sorted(), "other lines changed places: {context}");
-    let after = in_sight(e);
-    // Only a fold on a line that was code may come back and hide what was in sight.
-    let new_kinds = model::classify(&e.lines);
-    let back: Vec<u64> = (0..e.lines.len())
-        .filter(|&f| e.folds.is_folded(f) && ids.iter().position(|id| *id == e.ids[f]).is_some_and(|was| kinds[was] == LineKind::Code))
-        .flat_map(|f| fold_range(&e.lines, &new_kinds, f).into_iter().flatten())
-        .map(|i| e.ids[i])
-        .collect();
-    assert!(seen.iter().all(|id| after.contains(id) || back.contains(id)), "a line went out of sight: {context}");
-    if anchor.is_none() {
-        assert_eq!(e.ids[e.caret.line], ids[caret.line], "{context}");
-        assert!(after.contains(&e.ids[e.caret.line]), "{context}");
-    }
-    let moved = (e.lines.clone(), e.caret, e.anchor);
-    undo(e);
-    assert_eq!((&e.lines, &e.ids, e.caret, e.anchor), (&lines, &ids, caret, anchor), "{context}");
-    assert!(e.key(Key::Y, CTRL));
-    assert_eq!((&e.lines, e.caret, e.anchor), (&moved.0, moved.1, moved.2), "{context}");
+/// Pressing `key` changes nothing and records no undo step.
+fn stays(mut e: Editor, key: fn(&mut Editor)) {
+    let (text, steps) = (e.text(), e.undo.len());
+    e.take_changed();
+    key(&mut e);
+    assert_eq!((e.text(), e.undo.len()), (text.clone(), steps), "{text:?}");
+    assert!(!e.take_changed(), "{text:?}");
 }
 
 #[test]
-fn random_moves_keep_every_line() {
-    for seed in 0..600_u64 {
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let text = note(&mut rng);
-        let mut e = Editor::new(&text);
-        for step in 0..20 {
-            stir(&mut rng, &mut e);
-            let key = rng.pick(&[up as fn(&mut Editor), down]);
-            let context = format!("seed {seed} step {step}: {:?} {:?} {:?}", e.lines, e.anchor, e.caret);
-            check(&mut e, key, &context);
-            if rng.below(6) == 0 {
-                e.key(Key::Z, CTRL);
-            }
+fn a_folded_heading_keeps_its_section() {
+    let (text, swapped) = ("# a\nx\n# b\ny", "# b\ny\n# a\nx");
+    let mut e = folded(text, 0, 0);
+    down(&mut e);
+    assert_eq!(e.text(), swapped);
+    assert_eq!(e.hidden_lines(), [false, false, false, true]);
+    down(&mut e);
+    assert_eq!(e.text(), swapped);
+    up(&mut e);
+    assert_eq!(e.text(), text);
+    assert_eq!(e.hidden_lines(), [false, true, false, false]);
+}
+
+#[test]
+fn a_folded_section_moved_to_the_bottom_stays_folded_over_the_final_newline() {
+    let mut e = folded("# a\nx\n# b\ny\n", 0, 0);
+    e.toggle_fold(2);
+    down(&mut e);
+    assert_eq!(e.text(), "# b\ny\n# a\nx\n");
+    assert_eq!(e.hidden_lines(), [false, true, false, true, true]);
+    // The other one, moved there by what goes over it.
+    up(&mut e);
+    assert_eq!(e.text(), "# a\nx\n# b\ny\n");
+    assert_eq!(e.hidden_lines(), [false, true, false, true, true]);
+}
+
+#[test]
+fn a_folded_heading_goes_over_a_whole_section_with_its_sub_headings() {
+    let (text, after) = ("# a\nx\n# b\n## c\ny\n# d", "# b\n## c\ny\n# a\nx\n# d");
+    let mut e = folded(text, 0, 0);
+    down(&mut e);
+    assert_eq!(e.text(), after);
+    assert_eq!(e.hidden_lines(), [false, false, false, false, true, false]);
+    up(&mut e);
+    assert_eq!(e.text(), text);
+}
+
+#[test]
+fn a_folded_heading_does_not_go_above_the_first_heading() {
+    stays(folded("p\n# a\nx", 1, 1), up);
+    stays(folded("## a\nx\n# b\ny", 0, 0), up);
+}
+
+#[test]
+fn an_item_goes_past_a_whole_fenced_block() {
+    let (text, after) = ("- a\n  - a1\n```\ncode\n```\nz", "```\ncode\n```\n- a\n  - a1\nz");
+    moves(text, 0, down, after, 3);
+    moves(after, 3, up, text, 0);
+    // An item-by-item step that lands on one.
+    moves("- a\n```\nc\n```\n- b", 4, up, "- a\n- b\n```\nc\n```", 1);
+    // Code left of the items around it doesn't end them.
+    moves("- a\n  ```\nc\n  ```\n- b", 4, up, "- b\n- a\n  ```\nc\n  ```", 0);
+}
+
+#[test]
+fn nothing_goes_down_past_an_unclosed_fence() {
+    for text in ["- a\n  - a1\n```\nx", "p\n```\nx", "- a\n```", "- a\n- b\n  ```\n  x"] {
+        for end in ["", "\n"] {
+            stays(at(&format!("{text}{end}"), 0), down);
         }
     }
+    // From inside it, a line at a time.
+    moves("```\na\nb", 2, up, "```\nb\na", 1);
+}
+
+#[test]
+fn undo_folds_again_what_a_move_opened() {
+    let mut e = folded("z\n# a\nx", 1, 0);
+    down(&mut e);
+    assert_eq!((e.text().as_str(), e.hidden_lines()), ("# a\nx\nz", vec![false; 3]));
+    undo(&mut e);
+    assert_eq!((e.text().as_str(), e.hidden_lines()), ("z\n# a\nx", vec![false, false, true]));
+    assert!(e.key(Key::Y, CTRL));
+    assert_eq!((e.text().as_str(), e.hidden_lines()), ("# a\nx\nz", vec![false; 3]));
+    undo(&mut e);
+    assert_eq!(e.hidden_lines(), [false, false, true]);
+}
+
+#[test]
+fn a_folded_item_that_takes_in_a_line_opens_until_undone() {
+    let text = "p\n- a\n  x\n- b\n    c";
+    let mut e = folded(text, 1, 0);
+    select(&mut e, (0, 0), (1, 1));
+    down(&mut e);
+    assert_eq!(e.text(), "- b\np\n- a\n  x\n    c");
+    assert_eq!(e.hidden_lines(), [false; 5]);
+    undo(&mut e);
+    assert_eq!(e.text(), text);
+    assert_eq!(e.hidden_lines(), [false, false, true, false, false]);
+}
+
+#[test]
+fn the_empty_line_after_a_final_newline_stays_last() {
+    for (line, key) in [(1, down as fn(&mut Editor)), (2, up), (2, down)] {
+        stays(at("a\nb\n", line), key);
+    }
+    moves("a\nb\n", 1, up, "b\na\n", 0);
+    // Only the very last one.
+    moves("a\nb\n\n\n", 1, down, "a\n\nb\n\n", 2);
+    let mut e = Editor::new("a\nb\nc\n");
+    select(&mut e, (1, 0), (3, 0));
+    up(&mut e);
+    assert_eq!(e.text(), "b\nc\na\n");
+    assert_eq!((e.anchor, e.caret), (Some(Pos::new(0, 0)), Pos::new(2, 0)));
+    stays(folded("# a\nx\n", 0, 0), down);
 }
