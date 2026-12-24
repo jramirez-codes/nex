@@ -1,8 +1,9 @@
 //! The buttons in the corner of a code block: Copy on every block with code, which puts the code
 //! (without the fences) on the clipboard, and left of it, on a shell block, Run, which hands the
 //! commands out as `EditorOutput::run`. Both always show. This has what they remember and the
-//! pointer; `paint` draws them. A press counts only on a note that is still, and where the editor
-//! has the pointer (nothing is drawn over it there).
+//! pointer; `paint` draws them. A press counts only on a button that has been where it is for a
+//! moment, on a note that isn't scrolling, and where the editor has the pointer (nothing is drawn
+//! over it there).
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -15,6 +16,8 @@ use crate::project_notes::editor::model;
 use crate::project_notes::editor::view::Layout;
 
 #[cfg(test)]
+mod calm;
+#[cfg(test)]
 mod guards;
 mod paint;
 #[cfg(test)]
@@ -26,8 +29,9 @@ mod tests;
 const COPIED_FOR: f64 = 1.5;
 /// How far a press may move and still be a click, in points.
 const SLOP: f32 = 6.0;
-/// How long after its last movement a note still counts as scrolling, in seconds.
-const SCROLL_CALM: f64 = 0.1;
+/// How long a button has to have been where it is before a press on it counts, in seconds: long
+/// enough that a press aimed at what was there before doesn't.
+const CALM: f64 = 0.3;
 /// A second click this soon after one that ran a block is part of a double click, in seconds.
 const RUN_AGAIN: f64 = 0.4;
 
@@ -45,6 +49,24 @@ struct Press {
     from: Pos2,
     /// The hash of what it would copy or run: a release does nothing once that has changed.
     hash: u64,
+}
+
+/// A button as last painted.
+struct Shown {
+    button: Button,
+    /// Where on screen.
+    rect: Rect,
+    /// The hash of what it would copy or run.
+    hash: u64,
+    /// Since when it has been there with that, by egui's clock.
+    since: f64,
+}
+
+impl Shown {
+    fn is(&self, button: Button, rect: Rect, hash: u64) -> bool {
+        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.5;
+        self.button == button && self.hash == hash && near(self.rect.min, rect.min) && near(self.rect.max, rect.max)
+    }
 }
 
 /// A copy that just happened.
@@ -68,10 +90,9 @@ pub(in crate::project_notes::editor) struct ButtonState {
     copied: Option<Copied>,
     /// The hash of what a Run button last handed out, and when it was last clicked.
     ran: Option<(u64, f64)>,
-    /// The scroll offset the last frame began with and when that was, and when the frame was
-    /// that last moved it.
-    seen: (f32, f64),
-    moved_at: Option<f64>,
+    /// The buttons as last painted, and the egui pass that painted them.
+    shown: Vec<Shown>,
+    shown_pass: u64,
     /// The note's folder can't run code: there is no Run button.
     no_run: bool,
 }
@@ -94,6 +115,14 @@ fn hash_of(text: &str) -> u64 {
     h.finish()
 }
 
+/// Where a button is drawn, in column coordinates.
+fn button_rect(lay: &Layout, (block, button): (usize, Button)) -> Option<Rect> {
+    match button {
+        Button::Copy => Some(lay.copy_button(block)),
+        Button::Run => lay.run_button(block),
+    }
+}
+
 /// The button at `at` (column coordinates).
 fn button_at(lay: &Layout, at: Pos2, touch: bool) -> Option<(usize, Button)> {
     (0..lay.blocks.len()).filter(|&i| lay.has_buttons(i)).find_map(|i| {
@@ -112,20 +141,42 @@ impl Editor {
         self.buttons.no_run = !yes;
     }
 
-    /// Whether the note is scrolling: a fling, a wheel's or a key's easing, or it moved a moment
-    /// ago. A press then is to stop it, or was aimed at something that has moved on. Call once
-    /// a frame.
-    fn scrolling(&mut self, ui: &Ui) -> bool {
-        let (now, wheel) = ui.input(|i| (i.time, i.smooth_scroll_delta.y != 0.0));
-        let (pos, then) = self.buttons.seen;
-        // (The last frame's scrolling moved it, at that frame's time.)
-        if pos != self.scroll.pos {
-            self.buttons.moved_at = Some(then);
-        }
-        self.buttons.seen = (self.scroll.pos, now);
-        let s = &self.scroll;
-        let moved = self.buttons.moved_at.is_some_and(|at| now - at < SCROLL_CALM);
-        wheel || moved || s.pan.flinging(ui.ctx()) || (s.target - s.pos).abs() >= 0.5
+    /// Whether the note is scrolling: a fling, or a wheel's or a key's easing under way. A press
+    /// then is to stop it.
+    fn scrolling(&self, ui: &Ui) -> bool {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y != 0.0);
+        wheel || self.scroll.pan.flinging(ui.ctx()) || (self.scroll.target - self.scroll.pos).abs() >= 0.5
+    }
+
+    /// Remember where every button was just painted (`origin` is the column's top-left on
+    /// screen), and since when it has been there. Call after painting, every time.
+    pub(in crate::project_notes::editor) fn note_buttons(&mut self, ui: &Ui, origin: Pos2) {
+        let Some((_, lay)) = &self.view else { return };
+        let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+        // After a pass without the editor, every button has just appeared.
+        let before = if pass <= self.buttons.shown_pass + 1 { self.buttons.shown.as_slice() } else { &[] };
+        let shown = (0..lay.blocks.len())
+            .filter(|&i| lay.has_buttons(i))
+            .flat_map(|i| [(i, Button::Run), (i, Button::Copy)])
+            .filter_map(|on| {
+                let rect = button_rect(lay, on)?.translate(origin.to_vec2());
+                let hash = hash_of(&self.button_text(lay, on)?);
+                let since = before.iter().find(|s| s.is(on.1, rect, hash)).map_or(now, |s| s.since);
+                Some(Shown { button: on.1, rect, hash, since })
+            })
+            .collect();
+        self.buttons.shown = shown;
+        self.buttons.shown_pass = pass;
+    }
+
+    /// Whether the button `on`, where it is now with `origin`, has been there doing the same for
+    /// long enough to take a press. Whatever moved or changed it (an edit, a fold, a zoom, a
+    /// resize, a scroll), it hasn't.
+    fn calm(&self, ui: &Ui, lay: &Layout, origin: Vec2, on: (usize, Button)) -> bool {
+        let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+        let Some((rect, text)) = button_rect(lay, on).zip(self.button_text(lay, on)) else { return false };
+        let (rect, hash) = (rect.translate(origin), hash_of(&text));
+        pass <= self.buttons.shown_pass + 1 && self.buttons.shown.iter().any(|s| s.is(on.1, rect, hash) && now - s.since >= CALM)
     }
 
     /// The code of a block: its lines without the fences and without the indentation of the
@@ -176,9 +227,11 @@ impl Editor {
             };
             if pressed == Some(true) {
                 let on = under(pos).filter(|_| on_top);
-                // On a moving note a press only stops it, and moves no caret either.
+                // On a note that moves or has just moved a press does nothing, and moves no caret.
                 swallow |= on.is_some();
-                armed = on.filter(|_| !scrolling).and_then(|on| Some(Press { on, from: pos, hash: hash_of(&self.button_text(lay, on)?) }));
+                armed = on
+                    .filter(|&on| !scrolling && self.calm(ui, lay, origin, on))
+                    .and_then(|on| Some(Press { on, from: pos, hash: hash_of(&self.button_text(lay, on)?) }));
                 continue;
             }
             // Moved too far: this is a scroll, not a click.

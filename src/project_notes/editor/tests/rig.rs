@@ -9,7 +9,7 @@ use crate::ui::theme::Theme;
 /// The editor alone in a window, and what it is shown with.
 pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) ctx: egui::Context,
-    pub(super) time: f64,
+    pub(in crate::project_notes::editor) time: f64,
     pub(in crate::project_notes::editor) width: f32,
     pub(in crate::project_notes::editor) focused: bool,
     pub(super) edited: bool,
@@ -135,6 +135,13 @@ impl Rig {
             _ => ev.extend([button(false), Event::PointerGone]),
         }
         self.frame(e, ev);
+    }
+
+    /// Frames until the buttons have been where they are long enough to take a press.
+    pub(in crate::project_notes::editor) fn calm(&mut self, e: &mut Editor) {
+        for _ in 0..8 {
+            self.frame(e, vec![]);
+        }
     }
 
     pub(in crate::project_notes::editor) fn click(&mut self, e: &mut Editor, at: Pos2) {

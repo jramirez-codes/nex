@@ -16,8 +16,7 @@ fn rig_on(text: &str) -> (Rig, Editor) {
     let mut rig = Rig::new();
     let mut e = Editor::new(text);
     e.set_caret(text.lines().count() - 1, 0);
-    rig.frame(&mut e, vec![]);
-    rig.frame(&mut e, vec![]);
+    rig.calm(&mut e);
     (rig, e)
 }
 
@@ -155,8 +154,7 @@ fn copied_never_covers_a_long_first_line() {
     let mut rig = Rig::new();
     let mut e = Editor::new(&format!("intro\n```\n{}\n```\nafter", "x".repeat(200)));
     e.set_caret(4, 0);
-    rig.frame(&mut e, vec![]);
-    rig.frame(&mut e, vec![]);
+    rig.calm(&mut e);
     let (button, block) = spots(&e);
     rig.frame(&mut e, vec![Event::PointerMoved(block)]);
     rig.click(&mut e, button);
@@ -300,9 +298,7 @@ fn by_touch_a_tap_runs_once_and_a_drag_scrolls() {
     rig.touch = true;
     e.set_caret(0, 0);
     // (A press just after the note jumped there would not count.)
-    for _ in 0..4 {
-        rig.frame(&mut e, vec![]);
-    }
+    rig.calm(&mut e);
     let (run, _) = both(&e);
     rig.touch(&mut e, TouchPhase::Start, run);
     rig.touch(&mut e, TouchPhase::End, run);

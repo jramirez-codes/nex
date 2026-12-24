@@ -90,6 +90,7 @@ impl Editor {
         self.paint_block_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
+        self.note_buttons(ui, origin);
         EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), run }
     }
 

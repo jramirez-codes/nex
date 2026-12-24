@@ -12,16 +12,15 @@ fn long() -> (Rig, Editor) {
     let mut rig = Rig::new();
     let mut e = Editor::new(&"text\n```sh\nls\n```\n".repeat(60));
     e.set_caret(0, 0);
-    rig.frame(&mut e, vec![]);
-    rig.frame(&mut e, vec![]);
+    rig.calm(&mut e);
     (rig, e)
 }
 
-fn layout(e: &Editor) -> &Layout {
+pub(super) fn layout(e: &Editor) -> &Layout {
     &e.view.as_ref().expect("laid out").1
 }
 
-fn on_screen(e: &Editor, r: Rect) -> Rect {
+pub(super) fn on_screen(e: &Editor, r: Rect) -> Rect {
     r.translate(Vec2::new(layout(e).left, -e.scroll.pos))
 }
 
@@ -34,12 +33,12 @@ fn a_run(e: &Editor) -> Pos2 {
         .expect("a Run button on screen")
 }
 
-fn press(pressed: bool, pos: Pos2) -> Event {
+pub(super) fn press(pressed: bool, pos: Pos2) -> Event {
     Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
 }
 
 /// Frames until nothing has scrolled for a while.
-fn still(rig: &mut Rig, e: &mut Editor) {
+pub(super) fn still(rig: &mut Rig, e: &mut Editor) {
     for _ in 0..80 {
         rig.frame(e, vec![]);
     }
@@ -158,7 +157,7 @@ fn a_double_click_on_run_runs_once() {
 }
 
 /// Whether the first block's buttons are in a row of their own above its code.
-fn own_row(e: &Editor) -> bool {
+pub(super) fn own_row(e: &Editor) -> bool {
     layout(e).copy_button(0).bottom() <= layout(e).lines[layout(e).block_code[0].start - 1].top
 }
 

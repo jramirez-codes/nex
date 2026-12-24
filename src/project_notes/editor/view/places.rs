@@ -43,6 +43,11 @@ fn row_of(rows: &[(usize, usize, f32)], idx: usize) -> usize {
 impl Layout {
     /// The nearest line that takes room, to a point at `y`.
     fn line_near(&self, y: f32) -> Option<usize> {
+        // In the row a code block gives its buttons, above its text: its first code line.
+        let mut blocks = self.blocks.iter().zip(&self.block_code).filter(|(_, code)| !code.is_empty());
+        if let Some((_, code)) = blocks.find(|(b, code)| y >= b.top() && y < self.lines[code.start - 1].top) {
+            return Some(code.start);
+        }
         let dist = |v: &LineView| if y < v.top { v.top - y } else { (y - (v.top + v.height)).max(0.0) };
         let mut best: Option<(usize, f32)> = None;
         for (i, v) in self.lines.iter().enumerate().filter(|(_, v)| !v.hidden) {
