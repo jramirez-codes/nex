@@ -15,6 +15,11 @@ use crate::ui::surfaces::paint;
 use crate::ui::theme::{Theme, white_alpha};
 use crate::ui::widgets::PaneFrame;
 
+/// The corner radius of a row's highlight: the Files pane's rows'.
+const ROW_RADIUS: f32 = 8.0;
+/// How strong the selection's glass is while the keys drive the diff or another pane.
+const UNFOCUSED: f32 = 0.4;
+
 impl GitDiff {
     /// The sidebar: Staged and Changes sections, one row per file.
     pub(super) fn list(&mut self, f: &Frame, p: &Painter, area: Rect, snap: &Snapshot, corner_sw: u8, corner_se: u8) {
@@ -40,8 +45,8 @@ impl GitDiff {
         if let Some(sy) = sel_y {
             let gy = self.view.sel.value(ctx, sy);
             let r = Rect::from_min_size(Pos2::new(area.left() + 6.0, top + gy + 1.0), Vec2::new(area.width() - 12.0, ROW_H - 2.0));
-            let fill = if active { f.theme.accent.gamma_multiply(0.85) } else { white_alpha(22) };
-            clip.rect_filled(r, 6, fill);
+            let strength = if active { 1.0 } else { UNFOCUSED };
+            paint::glass_highlight(&clip, r, ROW_RADIUS, c.accent, strength);
         }
 
         let mut clicked: Option<Sel> = None;
@@ -79,9 +84,9 @@ impl GitDiff {
                     }
                 }
                 if hovered && !is_sel {
-                    clip.rect_filled(r.shrink2(Vec2::new(6.0, 1.0)), 6, white_alpha(10));
+                    clip.rect_filled(r.shrink2(Vec2::new(6.0, 1.0)), ROW_RADIUS, white_alpha(10));
                 }
-                file_row(&clip, r, file, is_sel && active, c);
+                file_row(&clip, r, file, is_sel, c);
             }
         }
         if let Some(staged) = toggle {
@@ -253,17 +258,16 @@ fn file_row(p: &Painter, r: Rect, file: &FileChange, selected: bool, c: &Theme) 
     let mut x = r.left() + SIDE;
     let color = change_color(file.change, c);
     let badge = Rect::from_center_size(Pos2::new(x + 8.0, cy), Vec2::splat(16.0));
-    let (fill, ink) = if selected { (white_alpha(50), Color32::WHITE) } else { (color.gamma_multiply(0.17), color) };
-    p.rect_filled(badge, 5, fill);
-    p.text(badge.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, file.change.letter(), paint::bold(10.0), ink);
+    p.rect_filled(badge, 5, color.gamma_multiply(0.17));
+    p.text(badge.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, file.change.letter(), paint::bold(10.0), color);
     x += 24.0;
     let (glyph, glyph_color) = file_glyph(file.name(), false).unwrap_or(('\u{f15b}', c.text_dim));
-    paint_glyph(p, Pos2::new(x + 6.0, cy), 12.5, glyph, if selected { Color32::WHITE } else { glyph_color });
+    paint_glyph(p, Pos2::new(x + 6.0, cy), 12.5, glyph, glyph_color);
     x += 20.0;
 
     let right = r.right() - SIDE;
     let counts_left = match file.counts {
-        Some((a, d)) if a + d > 0 => counts_text(p, Pos2::new(right, cy), a, d, 10.5, c, selected),
+        Some((a, d)) if a + d > 0 => counts_text(p, Pos2::new(right, cy), a, d, 10.5, c),
         Some(_) => right,
         None => {
             let g = p.layout_no_wrap("BIN".into(), FontId::proportional(9.5), c.text_dim);
@@ -274,7 +278,7 @@ fn file_row(p: &Painter, r: Rect, file: &FileChange, selected: bool, c: &Theme) 
         }
     };
     let room = (counts_left - 8.0 - x).max(0.0);
-    let name_color = if selected { Color32::WHITE } else { c.text };
+    let name_color = if selected { c.text_bright } else { c.text };
     let font = FontId::proportional(13.0);
     let name_w = p.layout_no_wrap(file.name().to_string(), font.clone(), name_color).size().x;
     let struck = file.change == Change::Deleted;
@@ -286,7 +290,7 @@ fn file_row(p: &Painter, r: Rect, file: &FileChange, selected: bool, c: &Theme) 
     let folder = file.folder();
     if !folder.is_empty() && room - name_w > 28.0 {
         let fx = x + name_w + 7.0;
-        let dim = if selected { white_alpha(150) } else { c.text_dim.gamma_multiply(0.85) };
+        let dim = if selected { c.text_dim } else { c.text_dim.gamma_multiply(0.85) };
         paint::faded_text(p, Pos2::new(fx, cy + 0.5), folder, FontId::proportional(11.0), dim, counts_left - 8.0 - fx, 18.0);
     }
 }
