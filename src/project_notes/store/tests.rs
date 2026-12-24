@@ -243,3 +243,18 @@ fn a_hosts_note_brings_its_fresh_lines_and_what_was_read_goes_back() {
     std::fs::write(&ssh.answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
     assert_eq!(seen(&folder, &[line.id]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn a_read_answers_the_file_asked_for_not_one_of_its_name() {
+    let dir = std::env::temp_dir().join(format!("nex-store-read-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Deeper than the listing goes, so only a look at that very file finds it.
+    let file = "a/b/c/d/e/f/g/h/i/alpha.md";
+    let path = nex_host::notes::notes_dir(&dir).join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "# Alpha\n").unwrap();
+    let (text, note) = read(&Folder::local(dir.clone()), file).unwrap();
+    assert_eq!(text, "# Alpha\n");
+    assert_eq!(note.map(|n| n.file).as_deref(), Some(file));
+    let _ = std::fs::remove_dir_all(&dir);
+}

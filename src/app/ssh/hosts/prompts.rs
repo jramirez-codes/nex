@@ -71,7 +71,9 @@ impl App {
         title: String,
         identity: crate::project_notes::store::Identity,
     ) {
-        self.ssh.agent_prompt = Some(AgentPrompt::DeleteNote { folder, file, title, identity });
+        if !self.refuse_moving(&folder, &file, &identity) {
+            self.ssh.agent_prompt = Some(AgentPrompt::DeleteNote { folder, file, title, identity });
+        }
     }
 
     /// Ask before stopping the agent `session` on `target`.

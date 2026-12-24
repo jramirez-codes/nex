@@ -89,5 +89,7 @@ fn close_of(dir: Folder, file: &str, saved_text: &str, text: &str) -> Close {
         conflict: false,
         copy: None,
         make_key: store::make_key(),
+        note: None,
+        hand: None,
     }
 }

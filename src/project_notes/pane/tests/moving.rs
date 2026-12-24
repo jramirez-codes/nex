@@ -1,13 +1,14 @@
 //! A pane whose note is moved to another folder.
 
 use super::*;
+use crate::project_notes::pane::Handover;
 
 #[test]
 fn a_held_pane_saves_nothing_and_after_release_saves_to_the_new_file() {
     let (ctx, dir, mut pane) = open_plan("held");
     let file = pane.file().to_string();
     let top = notes::notes_dir(&dir);
-    pane.hold();
+    pane.hold(Handover::default());
     pane.insert_text("typed while held ");
     std::thread::sleep(SAVE_AFTER + Duration::from_millis(100));
     pane.poll(&ctx);
@@ -30,7 +31,7 @@ fn a_reread_begun_before_a_move_changes_nothing() {
     pane.read_at = Instant::now() - Duration::from_secs(5);
     pane.refresh_if_stale();
     assert!(!pane.settled(), "a read is running");
-    pane.hold();
+    pane.hold(Handover::default());
     let note = pane.note().unwrap().clone();
     pane.release(Some(&note));
     wait(&ctx, &mut pane, |p| p.settled());

@@ -52,7 +52,7 @@ impl NotePane {
         }
         // A first read that couldn't be done is tried again.
         if !self.loaded
-            && !self.held
+            && self.held.is_none()
             && !self.load.running()
             && let Some(at) = self.load_retry_at
         {
@@ -82,7 +82,7 @@ impl NotePane {
             let left = due.saturating_duration_since(Instant::now());
             if !left.is_zero() {
                 ctx.request_repaint_after(left);
-            } else if !self.save.running() && !self.held {
+            } else if !self.save.running() && self.held.is_none() {
                 self.start_save(ctx);
             }
         }
@@ -170,7 +170,7 @@ impl NotePane {
     }
 
     pub(super) fn start_save(&mut self, ctx: &egui::Context) {
-        if self.held {
+        if self.held.is_some() {
             // Once the move is done.
             self.due_at = Some(Instant::now());
             return;

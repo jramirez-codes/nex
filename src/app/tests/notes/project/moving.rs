@@ -12,7 +12,7 @@ use crate::project_notes::store::Host;
 use crate::remote::SshTarget;
 
 /// `Move` on the row of `file` in the local folder `dir`.
-fn ask_move(h: &mut TestApp, agents: u64, dir: &std::path::Path, file: &str) {
+pub(super) fn ask_move(h: &mut TestApp, agents: u64, dir: &std::path::Path, file: &str) {
     let request = crate::agents::Request::MoveNote {
         folder: Folder::local(dir.to_path_buf()),
         file: file.into(),
@@ -23,7 +23,7 @@ fn ask_move(h: &mut TestApp, agents: u64, dir: &std::path::Path, file: &str) {
 }
 
 /// Type `name` in the dialog's field and press Enter.
-fn name_folder(h: &mut TestApp, name: &str) {
+pub(super) fn name_folder(h: &mut TestApp, name: &str) {
     assert!(h.app.note_move.asking(), "the dialog is up");
     h.frame(vec![Event::Text(name.into())]);
     key(h, Key::Enter, Modifiers::NONE);
@@ -44,13 +44,13 @@ fn drawn_at(h: &mut TestApp, what: &str) -> Pos2 {
 }
 
 /// The folder's notes, by file name.
-fn files(dir: &TempDir) -> Vec<String> {
+pub(super) fn files(dir: &TempDir) -> Vec<String> {
     let mut files: Vec<String> = notes::list(dir.path()).unwrap().into_iter().map(|n| n.file).collect();
     files.sort();
     files
 }
 
-fn text_of(dir: &TempDir, file: &str) -> String {
+pub(super) fn text_of(dir: &TempDir, file: &str) -> String {
     std::fs::read_to_string(notes::notes_dir(dir.path()).join(file)).unwrap_or_default()
 }
 
@@ -59,7 +59,7 @@ fn toast(h: &TestApp) -> String {
 }
 
 /// The folder's lock, which holds a move back.
-fn hold_lock(dir: &std::path::Path) -> std::fs::File {
+pub(super) fn hold_lock(dir: &std::path::Path) -> std::fs::File {
     let path = notes::notes_dir(dir).join(".lock");
     let file = std::fs::File::options().write(true).create(true).truncate(false).open(path).unwrap();
     assert!(nex_host::sys::try_lock(&file));
@@ -232,6 +232,82 @@ fn a_hosts_note_is_moved_through_its_host_and_its_errors_are_said() {
 }
 
 #[test]
+fn a_background_note_nothing_recorded_that_changed_on_disk_still_moves() {
+    let (mut h, dir, _file, agents) = window();
+    let path = notes::notes_dir(dir.path()).join("hand.md");
+    std::fs::write(&path, "# Hand\nwritten\n").unwrap();
+    let id = h.open_note(agents, dir.path(), "hand.md".into());
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    // Its tab goes to the background, and something else writes the file.
+    h.app.focus_pane(agents);
+    h.frames(2);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&path, "# Hand\nrewritten elsewhere\n").unwrap();
+    ask_move(&mut h, agents, dir.path(), "hand.md");
+    name_folder(&mut h, "plans");
+    until(&mut h, "the move", |h| !h.app.note_move.busy());
+    assert!(text_of(&dir, "plans/hand.md").contains("rewritten elsewhere"), "{}", toast(&h));
+}
+
+#[test]
+fn a_note_nothing_recorded_saved_while_the_dialog_is_up_still_moves() {
+    let (mut h, dir, _file, agents) = window();
+    std::fs::write(notes::notes_dir(dir.path()).join("hand.md"), "# Hand\nwritten\n").unwrap();
+    let id = h.open_note(agents, dir.path(), "hand.md".into());
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    h.app.panes.note_mut(id).unwrap().insert_text("typed ");
+    ask_move(&mut h, agents, dir.path(), "hand.md");
+    until(&mut h, "the save", |h| !h.app.panes.note(id).unwrap().unsaved());
+    name_folder(&mut h, "plans");
+    until_moved(&mut h, id);
+    assert!(text_of(&dir, "plans/hand.md").contains("typed "), "{}", toast(&h));
+}
+
+#[test]
+fn a_name_of_nothing_is_refused_and_an_unpickable_folder_is_not_offered() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    ask_move(&mut h, agents, dir.path(), &file);
+    name_folder(&mut h, " / ");
+    assert!(h.app.note_move.asking(), "the dialog stays");
+    drawn_at(&mut h, "Type a folder's name");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+
+    let odd = |file: &str| Note { file: file.into(), ..remote_note(file) };
+    h.app.project_notes.set(folder, vec![odd(" spaced/a.md"), odd("back\\slash/b.md"), odd("fine/c.md")]);
+    ask_move(&mut h, agents, dir.path(), &file);
+    drawn_at(&mut h, "fine");
+    let out = h.frame(Vec::new());
+    let shown = format!("{:?}", out.shapes);
+    assert!(!shown.contains("spaced") && !shown.contains("slash"), "offered");
+}
+
+#[test]
+fn a_long_folder_path_keeps_its_last_folder_in_sight() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let long = format!("{0}/{0}/{0}/{0}/2026/Drafts/a.md", "a-rather-long-folder");
+    h.app.project_notes.set(folder, vec![Note { file: long.clone(), ..remote_note(&long) }]);
+    ask_move(&mut h, agents, dir.path(), &file);
+    drawn_at(&mut h, "\u{2026} / a-rather-long-folder / 2026 / Drafts");
+}
+
+#[test]
+fn text_typed_as_the_dialog_closes_stays_out_of_the_pane() {
+    for close in [Key::Escape, Key::Enter] {
+        let (mut h, dir, file, agents) = window();
+        let id = h.open_note(agents, dir.path(), file.clone());
+        until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+        let before = h.app.panes.note(id).unwrap().text();
+        ask_move(&mut h, agents, dir.path(), &file);
+        let press = Event::Key { key: close, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        h.frame(vec![Event::Text("plans".into()), press, Event::Text("stray".into())]);
+        settle_jobs(&mut h);
+        assert_eq!(h.app.panes.note(id).unwrap().text(), before, "{close:?}");
+    }
+}
+
+#[test]
 fn any_order_of_typing_retitling_and_moving_leaves_one_note() {
     // Most of a run is waiting for saves to be due, so a few run at once.
     std::thread::scope(|scope| {
@@ -252,10 +328,16 @@ fn random_run(seed: u64) {
     let (mut h, dir, file, agents) = window();
     let id = h.open_note(agents, dir.path(), file);
     until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    let mut words = Vec::new();
     for step in 0..25 {
         match below(4) {
-            0 => h.app.panes.note_mut(id).unwrap().insert_text(&format!("w{step} ")),
+            0 => {
+                let word = format!("w{step}. ");
+                h.app.panes.note_mut(id).unwrap().insert_text(&word);
+                words.push(word);
+            }
             1 => {
+                words.clear();
                 let pane = h.app.panes.note_mut(id).unwrap();
                 pane.select_all();
                 pane.insert_text(&format!("# Title {}\nstep {step}\n", below(3)));
@@ -267,7 +349,10 @@ fn random_run(seed: u64) {
                     let (file, identity) = (note.file.clone(), Identity::of(note));
                     ask(&mut h, agents, crate::agents::Request::MoveNote { folder, file, title: "T".into(), identity });
                     if h.app.note_move.asking() {
-                        name_folder(&mut h, ["/", "a", "a/b", "c"][below(4) as usize]);
+                        match ["", "a", "a/b", "c"][below(4) as usize] {
+                            "" => pick_top(&mut h),
+                            name => name_folder(&mut h, name),
+                        }
                     }
                 }
             }
@@ -288,4 +373,75 @@ fn random_run(seed: u64) {
     let (now, text) = (pane.file().to_string(), pane.text());
     assert_eq!(files(&dir), std::slice::from_ref(&now), "seed {seed}");
     assert_eq!(text_of(&dir, &now), text, "seed {seed}");
+    for word in words {
+        assert!(text.contains(&word), "seed {seed}: {word} is gone from {text:?}");
+    }
+}
+
+/// Pick the top in the dialog, or leave it when the note is there already.
+fn pick_top(h: &mut TestApp) {
+    let at = drawn_at(h, "Notes (no folder)");
+    h.click(at);
+    if h.app.note_move.asking() {
+        key(h, Key::Escape, Modifiers::NONE);
+    }
+}
+
+#[test]
+fn any_order_with_the_pane_closing_keeps_every_word() {
+    for seed in 0..8u64 {
+        closing_run(seed);
+    }
+}
+
+/// Type, move, and close the pane at once or a little later, sometimes with the folder
+/// locked, then open the note again.
+fn closing_run(seed: u64) {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
+    };
+    let (mut h, dir, mut file, agents) = window();
+    let mut words = Vec::new();
+    for round in 0..3 {
+        let id = h.open_note(agents, dir.path(), file.clone());
+        until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+        let word = format!("w{round}a. ");
+        h.app.panes.note_mut(id).unwrap().insert_text(&word);
+        words.push(word);
+        let held = (below(2) == 0).then(|| hold_lock(dir.path()));
+        if below(2) == 0 {
+            std::thread::sleep(Duration::from_millis(650));
+            h.frames(1);
+        }
+        ask_move(&mut h, agents, dir.path(), &file);
+        let at = notes::split(&file).0;
+        name_folder(&mut h, if at == "a" { "b" } else { "a" });
+        let word = format!("w{round}b. ");
+        h.app.panes.note_mut(id).unwrap().insert_text(&word);
+        words.push(word);
+        h.frames(below(3) as usize);
+        let ctx = h.ctx.clone();
+        // Freed from another thread: a close before the move is sent writes on this one.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        h.app.close_pane(&ctx, id);
+        h.frames(2);
+        release.join().unwrap();
+        until(&mut h, "the move", |h| !h.app.note_move.busy());
+        crate::project_notes::pane::finish_closes(Duration::from_secs(10));
+        settle_jobs(&mut h);
+        let now = files(&dir);
+        assert_eq!(now.len(), 1, "seed {seed} round {round}: {now:?}");
+        file = now[0].clone();
+        let text = text_of(&dir, &file);
+        for word in &words {
+            assert!(text.contains(word), "seed {seed} round {round}: {word} is gone from {text:?}");
+        }
+    }
 }

@@ -9,6 +9,7 @@ use nex_host::proto::BAD_REQUEST;
 
 use crate::app::App;
 use crate::pane::{PaneId, PaneKind};
+use crate::project_notes::pane::{Handover, NotePane};
 use crate::project_notes::store::Folder;
 use crate::ui::icons::icon_folder;
 use crate::ui::overlays::sheet;
@@ -23,6 +24,8 @@ pub(in crate::app) struct NoteMoves {
     moving: Vec<Moving>,
     /// A line to toast at the next draw.
     say: Option<&'static str>,
+    /// To go on with the moves as the app quits, when there is no frame.
+    ctx: Option<egui::Context>,
 }
 
 impl NoteMoves {
@@ -31,10 +34,19 @@ impl NoteMoves {
         self.asking.is_some()
     }
 
+    pub(in crate::app) fn ctx(&self) -> Option<egui::Context> {
+        self.ctx.clone()
+    }
+
     /// Whether a chosen move is still to be done.
-    #[cfg(test)]
     pub(in crate::app) fn busy(&self) -> bool {
         !self.moving.is_empty()
+    }
+
+    /// Whether every chosen move is marked sent, on its own thread.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::app) fn sent(&self) -> bool {
+        self.moving.iter().all(|m| m.handover.is_sent())
     }
 }
 
@@ -48,6 +60,9 @@ struct NoteMove {
     name: String,
     error: Option<String>,
     just_opened: bool,
+    /// The note's panes with text not yet saved as the dialog opened: a save may change
+    /// what the row said of the note.
+    unsaved: Vec<PaneId>,
     /// The field has the keyboard. Not at first on touch, where a phone's keyboard would
     /// cover the list.
     typing: bool,
@@ -61,6 +76,10 @@ struct Moving {
     to: String,
     /// The panes held for it.
     panes: Vec<PaneId>,
+    /// Those a save may have changed the note of: they know it better than the row did.
+    saved: Vec<PaneId>,
+    /// Shared with those panes, for one that closes before it's done.
+    handover: Handover,
     /// The file and note the library was asked to move, once no pane is busy with it.
     sent: Option<(String, Identity)>,
 }
@@ -69,19 +88,30 @@ impl App {
     /// Ask which folder to move note `file` of `folder` into, which the Agents pane's row calls
     /// `title`.
     pub(in crate::app) fn ask_move_note(&mut self, folder: Folder, file: String, title: String, identity: Identity) {
-        let moving = self.note_move.moving.iter().any(|m| {
-            let recorded = identity.started_by.is_some() && m.identity == identity;
-            let shown = m.panes.iter().filter_map(|id| self.panes.note(*id)).any(|p| p.is_note(&identity, &file));
-            m.folder == folder && (m.file == file || recorded || shown)
-        });
         if self.project_notes.is_deleting(&folder, &file) {
             self.note_move.say = Some("That note is being deleted.");
-        } else if moving {
-            self.note_move.say = Some("That note is still being moved.");
+        } else if self.refuse_moving(&folder, &file, &identity) {
         } else {
+            let of_note = |(_, p): &(PaneId, &NotePane)| p.folder() == &folder && p.is_note(&identity, &file);
+            let unsaved = self.panes.notes().filter(of_note).filter(|(_, p)| p.unsaved()).map(|(id, _)| id).collect();
+            let typing = !self.cfg.sidebar();
             self.note_move.asking =
-                Some(NoteMove { folder, file, title, identity, name: String::new(), error: None, just_opened: true, typing: !self.cfg.sidebar() });
+                Some(NoteMove { folder, file, title, identity, name: String::new(), error: None, just_opened: true, unsaved, typing });
         }
+    }
+
+    /// Whether note `identity` of `folder`, asked for as `file`, is being moved, and so is not
+    /// to be moved or deleted: said in a toast then.
+    pub(in crate::app) fn refuse_moving(&mut self, folder: &Folder, file: &str, identity: &Identity) -> bool {
+        let moving = self.note_move.moving.iter().any(|m| {
+            let recorded = identity.started_by.is_some() && m.identity == *identity;
+            let shown = m.panes.iter().filter_map(|id| self.panes.note(*id)).any(|p| p.is_note(identity, file));
+            m.folder == *folder && (m.file == file || recorded || shown)
+        });
+        if moving {
+            self.note_move.say = Some("That note is still being moved.");
+        }
+        moving
     }
 
     /// The dialog, if it is up.
@@ -152,11 +182,13 @@ impl App {
             return;
         }
         if cancel || escape || modal.backdrop_response.clicked() {
+            drop_typed();
             ctx.request_repaint();
             return;
         }
         if picked.is_none() && enter && !ask.name.trim().is_empty() {
             match notes::clean_folder(&ask.name) {
+                Ok(to) if to.is_empty() => ask.error = Some("Type a folder's name".to_string()),
                 Ok(to) => picked = Some(to),
                 Err(e) => ask.error = Some(e.to_string()),
             }
@@ -165,8 +197,11 @@ impl App {
             self.note_move.asking = Some(ask);
             return;
         };
-        let NoteMove { folder, file, identity, .. } = ask;
-        self.note_move.moving.push(Moving { folder, file, identity, to, panes: Vec::new(), sent: None });
+        drop_typed();
+        let NoteMove { folder, file, identity, unsaved, .. } = ask;
+        let handover = Handover::default();
+        self.note_move.moving.push(Moving { folder, file, identity, to, panes: Vec::new(), saved: unsaved, handover, sent: None });
+        self.note_move.ctx = Some(ctx.clone());
         self.advance_note_moves(ctx);
         ctx.request_repaint();
     }
@@ -181,6 +216,9 @@ impl App {
                 at = notes::split(at).0;
             }
         }
+        // Only those that moving there would reach: a name `clean_folder` changes or refuses
+        // is another folder, or none.
+        found.retain(|f| notes::clean_folder(f).is_ok_and(|clean| clean == *f));
         let mut folders: Vec<String> = found.into_iter().collect();
         folders.sort_by_key(|f| f.to_lowercase());
         folders
@@ -198,20 +236,25 @@ impl App {
                     m.panes.push(id);
                 }
                 if m.panes.contains(&id) {
-                    pane.hold();
+                    if pane.saving() && !m.saved.contains(&id) {
+                        m.saved.push(id);
+                    }
+                    pane.hold(m.handover.clone());
                     busy |= !pane.settled();
                 }
             }
             if busy || m.sent.is_some() {
                 continue;
             }
-            // A save that just ran may have renamed the note: its pane knows.
-            let known = m.panes.iter().filter_map(|id| self.panes.note(*id)).filter(|p| !p.file().is_empty());
-            let now = known.filter_map(|p| Some((p.file().to_string(), Identity::of(p.note()?)))).next();
+            // A save that ran may have renamed or changed the note: its pane knows. Else the
+            // row does, as a pane that isn't shown reads nothing again.
+            let known = m.panes.iter().filter_map(|id| Some((*id, self.panes.note(*id)?))).filter(|(_, p)| !p.file().is_empty());
+            let changed = known.filter(|(id, p)| m.saved.contains(id) || p.file() != m.file);
+            let now = changed.filter_map(|(_, p)| Some((p.file().to_string(), Identity::of(p.note()?)))).next();
             let (file, identity) = now.unwrap_or_else(|| (m.file.clone(), m.identity.clone()));
             m.sent = Some((file.clone(), identity.clone()));
             let folder = self.linked(m.folder.clone());
-            self.project_notes.move_note(ctx, folder, file, identity, m.to.clone());
+            self.project_notes.move_note(ctx, folder, file, identity, m.to.clone(), m.handover.clone());
         }
         self.note_move.moving = moves;
     }
@@ -226,6 +269,9 @@ impl App {
             let held = at.map(|at| self.note_move.moving.remove(at).panes).unwrap_or_default();
             let note = moved.result.as_ref().ok();
             if let Some(note) = note {
+                if moved.from != moved.file {
+                    self.project_notes.remove(&moved.folder, &moved.from);
+                }
                 self.project_notes.put(&moved.folder, &moved.file, note.clone());
                 let lists: Vec<PaneId> = self.panes.ids(PaneKind::Agents).collect();
                 for id in lists {
@@ -259,11 +305,33 @@ impl App {
     }
 }
 
+/// What the on-screen keyboard typed into the dialog and it hasn't taken goes with it,
+/// not to the pane behind.
+fn drop_typed() {
+    drop(crate::platform::typed_text());
+}
+
+/// A folder's path as its row shows it, cut to what `fits` at the start, so that its last
+/// folder is seen. A last name too long by itself is cut at its end, by the row.
+fn row_label(folder: &str, fits: impl Fn(&str) -> bool) -> String {
+    let parts: Vec<&str> = folder.split('/').collect();
+    let whole = parts.join(" / ");
+    if fits(&whole) {
+        return whole;
+    }
+    let shorter = (1..parts.len()).map(|from| format!("\u{2026} / {}", parts[from..].join(" / "))).find(|s| fits(s));
+    shorter.unwrap_or_else(|| parts[parts.len() - 1].to_string())
+}
+
 /// One folder of the list (empty: the notes folder's top): whether it was picked.
 fn folder_row(ui: &mut egui::Ui, theme: &Theme, folder: &str, current: bool, height: f32) -> bool {
     let sense = if current { Sense::hover() } else { Sense::click() };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), sense);
-    let label = if folder.is_empty() { "Notes (no folder)".to_string() } else { folder.replace('/', " / ") };
+    let mark = if current { 64.0 } else { 0.0 };
+    let text = egui::Rect::from_min_max(egui::pos2(rect.left() + 32.0, rect.top()), egui::pos2(rect.right() - mark - 6.0, rect.bottom()));
+    let font = egui::FontId::proportional(14.0);
+    let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), theme.text).size().x <= text.width();
+    let label = if folder.is_empty() { "Notes (no folder)".to_string() } else { row_label(folder, fits) };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !current, label.as_str()));
     if !current && response.hovered() {
         ui.painter().rect_filled(rect, 6, Color32::from_white_alpha(16));
@@ -271,9 +339,6 @@ fn folder_row(ui: &mut egui::Ui, theme: &Theme, folder: &str, current: bool, hei
     let color = if current { theme.text_dim } else { theme.text };
     let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), Vec2::new(16.0, 13.0));
     icon_folder(ui.painter(), icon, color);
-    let mark = if current { 64.0 } else { 0.0 };
-    let text = egui::Rect::from_min_max(egui::pos2(rect.left() + 32.0, rect.top()), egui::pos2(rect.right() - mark - 6.0, rect.bottom()));
-    let font = egui::FontId::proportional(14.0);
     let mut job = egui::text::LayoutJob::simple_singleline(label, font.clone(), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(text.width());
     let galley = ui.painter().layout_job(job);

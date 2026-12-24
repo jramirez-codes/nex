@@ -6,6 +6,7 @@
 //! - `delete_races`: a delete racing a save, a rename, a listing or another note.
 //! - `delete_remote`: deleting a note on an ssh host.
 //! - `moving`: moving a note to another folder.
+//! - `moving_closes`: closing, quitting or deleting while a note is moved.
 //!
 //! The helpers here are the ones more than one of these files uses.
 
@@ -15,6 +16,8 @@ mod delete_races;
 mod delete_remote;
 #[cfg(target_os = "linux")]
 mod moving;
+#[cfg(target_os = "linux")]
+mod moving_closes;
 mod open;
 mod typing;
 

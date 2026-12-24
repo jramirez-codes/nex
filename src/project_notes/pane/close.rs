@@ -9,10 +9,11 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use nex_host::notes::Saved;
+use nex_host::notes::{Note, Saved};
 
-use crate::project_notes::pane::NotePane;
-use crate::project_notes::store::{self, Folder};
+use crate::project_notes::pane::moving::Claim;
+use crate::project_notes::pane::{Handover, NotePane};
+use crate::project_notes::store::{self, Folder, Identity};
 
 /// The longest a closing pane waits for a save that's running.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -108,6 +109,18 @@ pub(super) struct Close {
     pub(super) copy: Option<PathBuf>,
     /// The key of the make that writes `text` as a note of its own, the same on every try.
     pub(super) make_key: String,
+    /// The note as the pane last knew it, to find it by if its file is gone.
+    pub(super) note: Option<Note>,
+    /// Set when the note was being moved as the pane closed.
+    pub(super) hand: Option<Hand>,
+}
+
+/// How a closing pane's last write stands to the move of its note (see [`Handover`]).
+pub(super) enum Hand {
+    /// It writes first, and the move waits.
+    First(Claim),
+    /// It waits for the move.
+    After(Handover),
 }
 
 impl Close {
@@ -139,13 +152,26 @@ impl Close {
     /// [`write`](Self::write), with the folder where a copy goes when nothing else can take
     /// the text.
     pub(super) fn write_in(mut self, done: Option<io::Result<Done>>, copies: Option<&Path>) {
+        let hand = self.hand.take();
+        self.put_text(done, copies, hand.as_ref());
+        // The move takes the note as this write left it: looked at now, as the file time is
+        // all that says which a note nothing recorded is.
+        if let Some(Hand::First(claim)) = hand {
+            let note = store::read(&self.dir, &self.file).ok().and_then(|(_, note)| note);
+            claim.left(note.map(|n| (self.file.clone(), Identity::of(&n))));
+        }
+    }
+
+    fn put_text(&mut self, done: Option<io::Result<Done>>, copies: Option<&Path>, hand: Option<&Hand>) {
         match done {
             Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
-                self.file = note.file;
+                self.file.clone_from(&note.file);
+                self.note = Some(note);
                 self.saved_text = disk;
             }
             Some(Ok(Done::Moved { text, note })) => {
-                self.file = note.file;
+                self.file.clone_from(&note.file);
+                self.note = Some(note);
                 self.conflict |= as_edited(&text) != self.saving_text;
                 self.saved_text = text;
             }
@@ -158,6 +184,11 @@ impl Close {
         if self.text == as_edited(&self.saved_text) {
             self.drop_copy();
             return;
+        }
+        if let Some(Hand::After(handover)) = hand
+            && let Some(file) = handover.moved_to(CLOSE_WAIT_MORE)
+        {
+            self.file = file;
         }
         if !self.conflict && !self.file.is_empty() {
             match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
@@ -191,13 +222,40 @@ impl Close {
                         return;
                     }
                 },
+                // Gone from there: it may only have been moved or renamed.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && self.put_where_it_went() => return,
                 // Gone, or refused as it is: the text becomes a note of its own.
                 Err(_) => {}
             }
         }
         match store::remake(&self.dir, &copy_body(&self.text, self.conflict), &self.make_key) {
-            Ok(_) => self.drop_copy(),
+            Ok((note, _)) => {
+                // A copy beside a changed note leaves that one the pane's.
+                if !self.conflict {
+                    self.file = note.file;
+                }
+                self.drop_copy();
+            }
             Err(_) => self.keep_copy(copies),
+        }
+    }
+
+    /// Write the text over the note wherever it is now; `false` when it isn't found, or
+    /// changed (then it is a conflict).
+    fn put_where_it_went(&mut self) -> bool {
+        let Some(old) = &self.note else { return false };
+        let Ok(Some((note, _))) = store::find_moved(&self.dir, old) else { return false };
+        self.file = note.file;
+        match store::save_over(&self.dir, &self.file, &self.saved_text, &self.text) {
+            Ok(Saved::Written(_)) => {
+                self.drop_copy();
+                true
+            }
+            Ok(Saved::Changed { .. }) => {
+                self.conflict = true;
+                false
+            }
+            Err(_) => false,
         }
     }
 
@@ -233,6 +291,8 @@ impl NotePane {
             conflict: true,
             copy: None,
             make_key: store::make_key(),
+            note: None,
+            hand: None,
         })
     }
 }
@@ -268,14 +328,21 @@ impl Drop for NotePane {
             conflict: self.conflict.take().is_some(),
             copy: None,
             make_key: store::make_key(),
+            note: self.note.take(),
+            hand: self.held.take().map(|handover| match handover.claim() {
+                Some(claim) => Hand::First(claim),
+                None => Hand::After(handover),
+            }),
         };
         let remote = !self.folder.is_local();
+        // Waiting for a move is no thing for a frame.
+        let frame = !remote && !matches!(close.hand, Some(Hand::After(_)));
         close.copy_first(copies_dir().as_deref());
-        if !remote && !self.save.running() {
+        if frame && !self.save.running() {
             close.write(None);
             return;
         }
-        if !remote && let Some(done) = self.save.wait(CLOSE_WAIT) {
+        if frame && let Some(done) = self.save.wait(CLOSE_WAIT) {
             close.write(Some(done));
             return;
         }
