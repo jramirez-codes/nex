@@ -9,8 +9,10 @@
 //! the selection. Start here, then `frame` ([`Editor::show`], what happens each frame: laying out,
 //! the pointer, scrolling, painting, and holding a char in place when the zoom changes). The rest:
 //!
-//! - `editing` (changing the text at the caret), `undo` (its steps) and `folding` (folds and the
-//!   caret);
+//! - `editing` (changing the text at the caret), `formatting` (bold, italic, links and ticking
+//!   from the keyboard), `moving` (lines moved up and down), `undo` (its steps) and `folding`
+//!   (folds and the caret);
+//! - `find`: searching the note;
 //! - `input/`: the keys, the mouse and the finger, and opening links;
 //! - `model/`: the document as lines, what kind each is, what folds and what raw syntax shows.
 //!   Nothing there draws;
@@ -27,11 +29,14 @@
 //! the finger scroll do nothing.
 
 mod editing;
+mod find;
 mod folding;
+mod formatting;
 mod frame;
 mod fresh;
 mod input;
 mod model;
+mod moving;
 pub mod reading;
 #[cfg(test)]
 mod tests;
@@ -42,6 +47,7 @@ pub use input::touch::take_gesture_claim;
 
 use egui::Id;
 
+use crate::project_notes::editor::find::Find;
 use crate::project_notes::editor::fresh::Fresh;
 use crate::project_notes::editor::input::links::Links;
 use crate::project_notes::editor::input::mouse::{Drag, FoldClick};
@@ -131,6 +137,11 @@ pub struct Editor {
     reading: Option<Reading>,
     /// The lines an agent changed that haven't been read yet (see `fresh`).
     fresh: Fresh,
+    /// The search of the note, while its field is open (see `find`).
+    find: Option<Find>,
+    /// The empty pair of markers just put in: the edit count and caret then, and the mark (see
+    /// `formatting`).
+    pair: Option<(u64, Pos, formatting::Mark)>,
     /// The link pressed, and the one to open (see `input::links`).
     links: Links,
 }
@@ -165,6 +176,8 @@ impl Editor {
             fold_click: None,
             reading: None,
             fresh: Fresh::default(),
+            find: None,
+            pair: None,
             links: Links::default(),
         }
     }
@@ -183,6 +196,7 @@ impl Editor {
     /// Replace the text (it changed on disk): the caret stays on its line and column, as far
     /// as the new text has them. Doesn't count as a change ([`take_changed`](Self::take_changed)).
     pub fn set_text(&mut self, text: &str) {
+        let found = self.before_reload();
         let lines = model::lines_of(text);
         self.ids = fold::carry_ids(&self.lines, &self.ids, &lines, &mut self.last_id);
         self.lines = lines;
@@ -193,6 +207,7 @@ impl Editor {
         self.typing = false;
         self.edits += 1;
         self.fresh_reloaded();
+        self.after_reload(found);
     }
 
     /// Put the caret at the end of the first line (a new note's title) and select that

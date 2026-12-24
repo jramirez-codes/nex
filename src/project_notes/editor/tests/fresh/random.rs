@@ -156,7 +156,7 @@ impl Twin {
         // Whether the step edits lines for themselves: an undo, or what takes whole lines out,
         // doesn't.
         let mut edits = false;
-        match rng.below(16) {
+        match rng.below(17) {
             0 => self.agent(rng),
             1 => {
                 edits = true;
@@ -218,6 +218,10 @@ impl Twin {
                     self.doubled.extend(there.map(str::to_string));
                     self.both(|e| e.paste(&clip));
                 }
+            }
+            13 => {
+                let down = rng.below(2) == 0;
+                self.both(|e| e.move_lines(down));
             }
             12 => {
                 // Within one line, all of it or a part, typed over or cut, and maybe undone.

@@ -457,25 +457,17 @@ mod tests {
         }
     }
 
-    /// Everything `argv` prints in a pty, run with `env` (or the daemon's own environment). What is
-    /// still unread when a pty's last program ends can be lost (macOS), so a shell around it says
-    /// when it is done and stays until that has been read.
-    fn output(argv: &[&str], env: Option<&[(String, String)]>) -> String {
-        const DONE: &[u8] = b"<all printed>";
-        let script = "\"$@\"; printf '<all %s>' printed; read -r _";
-        let argv: Vec<String> = ["/bin/sh", "-c", script, "sh"].iter().chain(argv).map(|s| s.to_string()).collect();
-        let (mut master, mut child) = spawn_in_pty(&argv, env, std::path::Path::new("/"), 200, 50, HashMap::new()).unwrap();
-        let mut out = Vec::new();
-        let mut buf = [0u8; 4096];
-        while !out.ends_with(DONE) {
-            let n = master.read(&mut buf).unwrap_or(0);
-            assert!(n > 0, "ended early, after: {}", String::from_utf8_lossy(&out));
-            out.extend_from_slice(&buf[..n]);
-        }
-        master.write_all(b"\n").unwrap();
-        child.wait().unwrap();
-        out.truncate(out.len() - DONE.len());
-        String::from_utf8_lossy(&out).into_owned()
+    /// The environment of a program run in a pty with `env`. It goes through a file: on macOS what
+    /// a pty's program printed can be lost when it ends, or keep it from ending while unread.
+    fn environment(env: &[(String, String)]) -> String {
+        let dir = nex_host::testing::tmp("pty-env");
+        let file = dir.join("env");
+        let argv = ["/bin/sh", "-c", "exec /usr/bin/env > \"$0\"", file.to_str().unwrap()].map(String::from);
+        let (_master, mut child) = spawn_in_pty(&argv, Some(env), std::path::Path::new("/"), 200, 50, HashMap::new()).unwrap();
+        assert!(child.wait().unwrap().success());
+        let out = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        out
     }
 
     #[test]
@@ -484,7 +476,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let out = output(&["/usr/bin/env"], Some(&env));
+        let out = environment(&env);
         assert!(out.contains("KEEP_ME=yes"), "{out}");
         for key in PARENT_SESSION_VARS {
             assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");
@@ -496,7 +488,7 @@ mod tests {
         let vars = || nex_host::clis::ALL.iter().map(|c| c.command_var());
         assert!(vars().count() >= 3);
         let env: Vec<(String, String)> = vars().chain(["KEEP_ME"]).map(|k| (k.to_string(), "1".to_string())).collect();
-        let out = output(&["/usr/bin/env"], Some(&env));
+        let out = environment(&env);
         assert!(out.contains("KEEP_ME=1"), "{out}");
         for key in vars() {
             assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");

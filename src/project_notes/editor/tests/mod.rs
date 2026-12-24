@@ -1,14 +1,15 @@
 //! The whole editor: its keys and edits, and frames of it through a real egui context (`rig`; start
 //! there). By feature: `editing` (typing, undo, lists), `caret` (moving it), `pointer` (clicks,
 //! drags and fingers), `syntax` (what raw syntax shows), `look` (sizes and places), `code_blocks`,
-//! `folding/`, `fresh` (the lines an agent changed), `zoom`, and `rules/` (what holds whatever is
-//! done to a note, over random edits).
+//! `folding/`, `fresh/` (the lines an agent changed), `keys/` (find, formatting, moving lines),
+//! `links`, `zoom`, and `rules/` (what holds whatever is done to a note, over random edits).
 
 mod caret;
 mod code_blocks;
 mod editing;
 mod folding;
 mod fresh;
+mod keys;
 mod links;
 mod look;
 mod pointer;

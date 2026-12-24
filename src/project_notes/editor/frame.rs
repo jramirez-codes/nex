@@ -66,6 +66,7 @@ impl Editor {
         }
         self.copy_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
+        self.refresh_find();
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let room = self.follow_reading(ui, rect);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
@@ -82,10 +83,17 @@ impl Editor {
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let editing = args.focused && self.reading.is_none();
         let selection = if editing { self.selection() } else { None };
-        let caret = editing.then_some(self.caret);
+        // The search field has the caret while it is open.
+        let caret = (editing && self.find.is_none()).then_some(self.caret);
         self.paint_fresh(&p, origin, t);
         self.paint_reading_marks(&p, origin, t);
-        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() });
+        let current = self.paint_matches(&p, lay, origin, t, selection);
+        let (text_theme, selection) = match &current {
+            Some((theme, found)) => (theme, Some(*found)),
+            None => (t, selection),
+        };
+        let arrows = Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() };
+        view::paint(&p, lay, origin, text_theme, selection, caret, arrows);
         self.paint_reading_word(&p, origin, t);
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);

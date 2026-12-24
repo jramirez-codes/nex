@@ -32,6 +32,7 @@ pub const SEGMENT_ON: Color32 = white_alpha(34);
 pub const WALLPAPER_FILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 1);
 
 /// Colors derived from the user's config.
+#[derive(Clone)]
 pub struct Theme {
     pub window: Color32,
     pub card: Color32,

@@ -15,9 +15,12 @@
 //! `checks` has the rules, checked after each. Start with `run`.
 
 mod checks;
+mod finding;
 mod gesture;
 pub(super) mod random;
 mod run;
+
+pub(super) use random::Rng;
 
 use crate::project_notes::editor::tests::rules::checks::State;
 use crate::project_notes::editor::tests::rules::run::Run;

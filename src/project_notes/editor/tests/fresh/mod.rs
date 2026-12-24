@@ -372,6 +372,29 @@ fn a_line_taken_out_without_its_newline_isnt_the_users() {
 }
 
 #[test]
+fn moving_lines_moves_the_highlight_and_formatting_one_makes_it_the_users() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "mine\nagent\nend\n", &[1]);
+    e.set_caret(1, 0);
+    e.move_lines(true);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.text().as_str(), highlighted(&rig, &e)), ("mine\nend\nagent\n", vec![2]));
+    e.undo();
+    // A line of the user's moved past it.
+    e.set_caret(0, 0);
+    e.move_lines(true);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.text().as_str(), highlighted(&rig, &e)), ("agent\nmine\nend\n", vec![0]));
+    assert_eq!(e.take_read_and_mine(), (vec![], vec![]));
+    let was = ids(&e, &[0]);
+    e.set_caret(0, 0);
+    e.move_to(Pos::new(0, 5), true);
+    assert!(e.key(egui::Key::B, crate::project_notes::editor::tests::CTRL));
+    assert_eq!(e.text(), "**agent**\nmine\nend\n");
+    assert_eq!(e.take_read_and_mine(), (vec![], was));
+}
+
+#[test]
 fn an_undo_never_puts_a_highlight_on_an_equal_line_of_the_users() {
     let mut rig = Rig::new();
     let mut e = marked(&mut rig, "same\nmid\nsame", &[0]);
