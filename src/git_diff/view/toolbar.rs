@@ -43,7 +43,7 @@ impl GitDiff {
             let filters = [Filter::All, Filter::Unstaged, Filter::Staged];
             let labels = ["All".to_string(), format!("Changes {unstaged}"), format!("Staged {staged}")];
             let font = FontId::proportional(12.0);
-            let mut seg = Segmented::new(f.id("segment")).font(font.clone());
+            let mut seg = Segmented::new(f.id("segment")).font(font.clone()).glass();
             for l in &labels {
                 seg = seg.text(l.clone(), p.layout_no_wrap(l.clone(), font.clone(), c.text).size().x + 22.0);
             }

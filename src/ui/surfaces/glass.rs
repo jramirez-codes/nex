@@ -1,7 +1,7 @@
 //! The glass materials the UI kit draws with, by role, so every surface of one kind is the
 //! same glass: [`pill`] (tabs, toasts, menus, notices), [`pill_fallback`] (the flat pill where
 //! Liquid Glass can't draw), [`pane`] (a pane over the wallpaper), [`notice`] and [`sheet`]
-//! (dialogs), and [`agents_highlight`] (what marks a card or row in the Agents pane). Painting
+//! (dialogs), and [`agents_highlight`] (what's selected in the Agents, Files and Changes panes). Painting
 //! stays in `paint`, `notice` and `sheet`, and the Agents pane's own `paint`.
 
 use egui::Color32;
@@ -50,7 +50,8 @@ pub fn sheet(fill: Color32) -> Material {
     Material::SHEET.tinted(fill.gamma_multiply(0.6))
 }
 
-/// The glass that marks an Agents pane card or row, or an item in the Files pane, `strength`
+/// The glass that marks an Agents pane card or row, an item in the Files pane, or the Changes
+/// pane's selected file and picked filter, `strength`
 /// strong (0 to 1.5; 1 is a highlight at rest): light glass tinted `accent`, a bright rim, what's behind it bent at its
 /// edge. Strength 0 is a transparent tint; the opacity never goes past 1.
 pub fn agents_highlight(accent: Color32, strength: f32) -> Material {

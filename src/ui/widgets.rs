@@ -6,6 +6,7 @@ use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::ui::motion::glide::Glide;
+use crate::ui::surfaces::paint::glass_highlight;
 use crate::ui::theme::{ACCENT, HOVER, SEGMENT_ON, SEGMENT_TRACK, Theme, white_alpha};
 
 /// Draws an icon into a rect in a color (the shape of every `icons::icon_*` function).
@@ -253,11 +254,12 @@ pub struct Segmented<'a> {
     segments: Vec<(SegmentFace<'a>, f32, Option<String>)>,
     font: FontId,
     icon_size: f32,
+    glass: bool,
 }
 
 impl<'a> Segmented<'a> {
     pub fn new(id: Id) -> Self {
-        Segmented { id, segments: Vec::new(), font: FontId::proportional(12.0), icon_size: 12.0 }
+        Segmented { id, segments: Vec::new(), font: FontId::proportional(12.0), icon_size: 12.0, glass: false }
     }
 
     /// A segment labeled `label`, `width` points wide.
@@ -292,6 +294,13 @@ impl<'a> Segmented<'a> {
         self
     }
 
+    /// The selected segment's pill is accent-tinted glass, as what's selected in the Files
+    /// pane's listing is (a translucent accent fill where glass can't draw).
+    pub fn glass(mut self) -> Self {
+        self.glass = true;
+        self
+    }
+
     /// The track's width for these segments: theirs plus its 2 pt inset on each side.
     pub fn width(&self) -> f32 {
         self.segments.iter().map(|s| s.1).sum::<f32>() + 4.0
@@ -323,10 +332,14 @@ impl<'a> Segmented<'a> {
         let (i, frac) = (at.floor() as usize, at.fract());
         let (a, b) = (slots[i.min(last)], slots[(i + 1).min(last)]);
         let pill = Rect::from_min_max(a.min.lerp(b.min, frac), a.max.lerp(b.max, frac));
-        let shadow = Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(70) };
-        painter.add(shadow.as_shape(pill, 6));
-        painter.rect_filled(pill, 6, SEGMENT_ON);
-        painter.rect_stroke(pill, 6, Stroke::new(1.0_f32, white_alpha(16)), StrokeKind::Inside);
+        if self.glass {
+            glass_highlight(painter, pill, 6.0, theme.accent, 1.0);
+        } else {
+            let shadow = Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(70) };
+            painter.add(shadow.as_shape(pill, 6));
+            painter.rect_filled(pill, 6, SEGMENT_ON);
+            painter.rect_stroke(pill, 6, Stroke::new(1.0_f32, white_alpha(16)), StrokeKind::Inside);
+        }
 
         let clip = painter.clip_rect();
         let mut picked = None;
