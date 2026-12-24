@@ -1,6 +1,9 @@
 //! Drawing the Changes pane, macOS style: a quiet toolbar (branch, a segmented filter,
 //! refresh), a source-list sidebar of changed files, and the selected file's diff as rounded
-//! hunk cards under a sticky file header. Mouse handling lives here too.
+//! hunk cards under a floating file header. Mouse handling lives here too.
+//!
+//! Three things are Liquid Glass, as in the Files pane: the selected file, the filter's pill
+//! and the file header. The diff's lines and the pane itself stay plain.
 //!
 //! Here: the layout (`paint_with`), the frame and helpers every part shares, and the empty and
 //! error messages. `toolbar`, `list` (the sidebar of files) and `diff` (the selected file)
@@ -217,22 +220,21 @@ fn sidebar_width(total: f32) -> f32 {
     (total * 0.3).clamp(210.0, 320.0)
 }
 
-/// The card color without its transparency (sticky headers hide what scrolls beneath).
+/// The card color without its transparency (the narrow layout's diff hides the list beneath).
 fn opaque(c: Color32) -> Color32 {
     let [r, g, b, _] = c.to_srgba_unmultiplied();
     Color32::from_rgb(r, g, b)
 }
 
 /// "+12 −3", right-aligned at `right_center`; returns where it starts.
-fn counts_text(p: &Painter, right_center: Pos2, added: u32, removed: u32, size: f32, c: &Theme, selected: bool) -> f32 {
+fn counts_text(p: &Painter, right_center: Pos2, added: u32, removed: u32, size: f32, c: &Theme) -> f32 {
     let font = mono(size);
     let mut job = LayoutJob::default();
-    let (g, r) = if selected { (Color32::WHITE, white_alpha(200)) } else { (c.green, c.red) };
     if added > 0 {
-        job.append(&format!("+{added}"), 0.0, TextFormat { font_id: font.clone(), color: g, ..Default::default() });
+        job.append(&format!("+{added}"), 0.0, TextFormat { font_id: font.clone(), color: c.green, ..Default::default() });
     }
     if removed > 0 {
-        job.append(&format!("−{removed}"), if added > 0 { 5.0 } else { 0.0 }, TextFormat { font_id: font, color: r, ..Default::default() });
+        job.append(&format!("−{removed}"), if added > 0 { 5.0 } else { 0.0 }, TextFormat { font_id: font, color: c.red, ..Default::default() });
     }
     let galley = p.layout_job(job);
     let at = Pos2::new(right_center.x - galley.size().x, right_center.y - galley.size().y / 2.0);
