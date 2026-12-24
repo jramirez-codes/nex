@@ -70,3 +70,21 @@ fn notes_are_made_listed_read_and_edited() {
     assert!(err(&bogus).contains("usage: nex-host note"), "{}", err(&bogus));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn show_says_which_note_a_bare_name_picked() {
+    let dir = nex_host::testing::tmp("note-cli-show");
+    let made = nex_host::notes::create(&dir, "Plan", "", &nex_host::notes::Author::You, 1).unwrap();
+    nex_host::notes::move_if(&dir, &made.file, &nex_host::notes::Identity::of(&made), "plans").unwrap();
+
+    for name in ["plan", "Plan"] {
+        let shown = note(&dir, &["show", name], "");
+        assert_eq!(out(&shown), "# Plan\n", "{name}");
+        assert_eq!(err(&shown), "plans/plan.md\n", "{name}");
+    }
+    for name in ["plans/plan", "plans/plan.md"] {
+        let shown = note(&dir, &["show", name], "");
+        assert_eq!((out(&shown).as_str(), err(&shown).as_str()), ("# Plan\n", ""), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

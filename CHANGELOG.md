@@ -75,8 +75,9 @@ All notable changes to nex are documented here. The format follows
   folder…** in a note's ⋮ menu moves it into one, or into a new one you type (`plans/q1` makes a
   folder in a folder); a pane that has the note open follows it. A folder is removed when its last
   note leaves, and one with no notes isn't shown. `nex-host note ls`, `show`, `edit` and `rm` take
-  a note in a folder (`plans/alpha.md`, or just `alpha`). nex-host (protocol 7) lists and moves them
-  on an ssh host; an older one shows only the notes at the top and says it can't move them.
+  a note in a folder by its path (`plans/alpha.md`) or a bare name; folders can share a bare name,
+  and then `edit` and `rm` refuse it. nex-host (protocol 7) lists and moves them on an ssh host; an
+  older one shows only the notes at the top and says it can't move them.
 - `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
   `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
   folder they work in, recorded under their name.

@@ -20,7 +20,8 @@ pub(super) fn note_list(dirs: Vec<String>) -> Response {
 /// Note `file`'s text and metadata.
 pub(super) fn note_read(dir: &str, file: &str) -> Response {
     let dir = expand_home(dir);
-    let found = notes::read(&dir, file).and_then(|text| Ok((text, notes::find(&dir, file)?)));
+    // Gone between the two reads: the text with no note, never another note's details.
+    let found = notes::read(&dir, file).and_then(|text| Ok((text, notes::get(&dir, file)?)));
     match found {
         Ok((text, note)) => Response { ok: true, text: Some(text), note, ..Response::default() },
         Err(e) => note_failure(&e),

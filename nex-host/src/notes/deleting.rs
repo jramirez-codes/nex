@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::folders::{split, tidy};
 use super::index::{load_index, lock, store_index};
 use super::listing::list;
-use super::{Author, Note, check_name, notes_dir};
+use super::{Author, Note, check_path, notes_dir};
 
 /// Where note `old` is now that its file is gone (renamed by a new title, outside this
 /// writer): the listed note started at the same time by the same author, if one is. A note
@@ -32,7 +32,7 @@ pub fn moved_from(old: &Note, listed: Vec<Note>) -> Option<Note> {
 /// Delete note `file` of `dir`: its file and its index entry, under the folder's lock. A
 /// missing file is `NotFound` (its index entry, if any, is dropped all the same).
 pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
-    check_name(file)?;
+    check_path(dir, file)?;
     let folder = notes_dir(dir);
     let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
     if !folder.is_dir() {
@@ -91,7 +91,7 @@ impl Identity {
 /// `NotFound` when it isn't there; `Other`, saying so, when `file` is there and nothing
 /// recorded can tell whether it is the same note.
 pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<String> {
-    check_name(file)?;
+    check_path(dir, file)?;
     let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"));
     if !notes_dir(dir).is_dir() {
         return Err(missing());
