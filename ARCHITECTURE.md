@@ -324,4 +324,4 @@ They need no display: nex runs in a private headless sway session with a throwaw
   `--only SHOT` films one again; `--edit` only cuts.
 - `record.py` films the site's shorter clips (`scenes.py`), and `make_clips.py` cuts them.
 - `appstore.py` takes the App Store screenshots, on a headless output of a Hyprland session.
-- `python3 -m unittest discover -s tools/demo` tests the parts that need neither a GPU nor nex.
+- `python3 -m unittest discover -s tools/demo/tests` tests the parts that need neither a GPU nor nex.

@@ -2,6 +2,7 @@
 arithmetic and the virtual keyboard's keys."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,10 +10,11 @@ from unittest import mock
 
 from PIL import Image
 
-import make_clips
-import shots
-import trailer
-import wayland
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import make_clips  # noqa: E402
+import shots  # noqa: E402
+import trailer  # noqa: E402
+import wayland  # noqa: E402
 
 
 class Story(unittest.TestCase):
