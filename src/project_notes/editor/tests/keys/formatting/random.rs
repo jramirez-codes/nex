@@ -194,6 +194,11 @@ fn random_formatting_keeps_the_text_and_undoes() {
             let context = format!("seed {seed}: {key:?} on {:?}", marked(&e));
             let (read, kinds, caret) = (reads(&e), model::classify(&e.lines), e.caret);
             let (replaceable, selected) = (may_be_replaced(&e), e.anchor.is_some_and(|a| a != e.caret));
+            // White space alone selected is nothing selected, to Ctrl+K.
+            let blank = e.anchor.is_none_or(|a| {
+                let (from, to) = (a.min(caret), a.max(caret));
+                from.line == to.line && e.lines[to.line].chars().take(to.col).skip(from.col).all(char::is_whitespace)
+            });
             let old_line = e.lines[caret.line].clone();
             let mark = match key {
                 Some(Key::B) => Some(ConstructKind::Bold),
@@ -232,7 +237,7 @@ fn random_formatting_keeps_the_text_and_undoes() {
                 let (mut read, mut now) = (read, reads(&e));
                 // An empty pair is judged with a letter typed in it: bare, its stars can
                 // pair with later ones until one is.
-                if !selected && let Some((typed_old, typed_new)) = typed_in_pair(&before, &e) {
+                if blank && let Some((typed_old, typed_new)) = typed_in_pair(&before, &e) {
                     (read, now) = (reads(&typed_old), reads(&typed_new));
                 }
                 for (line, (old, new)) in read.iter().zip(now).enumerate() {
