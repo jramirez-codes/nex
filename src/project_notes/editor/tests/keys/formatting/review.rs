@@ -170,3 +170,10 @@ fn an_address_with_underscores_is_linked_whole() {
     press(Key::K, "see https://a.example/_next_/x|*y*z", &format!("see [{AT}](|)"));
     assert!(spans(&format!("[{AT}](u)")).iter().all(|s| !s.italic && s.link.is_some()));
 }
+
+#[test]
+fn an_https_address_links_formatted_text() {
+    const AT: &str = "https://devbox.example";
+    assert_eq!(pasted("^see **this** now|", AT), format!("[see **this** now]({AT})|"));
+    assert_eq!(pasted("^see this now|", AT), format!("[see this now]({AT})|"));
+}
