@@ -14,7 +14,7 @@
 
 mod checks;
 mod gesture;
-mod random;
+pub(super) mod random;
 mod run;
 
 use crate::project_notes::editor::tests::rules::checks::State;
