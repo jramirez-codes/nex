@@ -149,7 +149,9 @@ src/
 │   ├── store/            where a note is read and saved: this machine, or a host's nex-host
 │   ├── pane/             the note pane (its notice row, saving as you type)
 │   └── editor/           its live-preview editor: model/ (what the markdown means), input/,
-│                         view/ (laying out and painting), reading/ (word by word, at a speed)
+│                         view/ (laying out and painting), reading/ (word by word, at a speed),
+│                         find.rs (Ctrl+F), formatting.rs (bold, italic, links, ticking),
+│                         moving.rs (lines up and down)
 ├── agents/           the Agents pane: every Claude Code / Codex agent at a glance
 │   ├── mod.rs            the pane's state and keys
 │   ├── model/            which panes are agents and what they're doing (`Tracker`, tracker.rs),
@@ -181,7 +183,7 @@ src/
 │                     mic/; pump.rs: the reader threads they share; machine.rs: Machine (here
 │                     or a host) and Location for the Files and Changes panes, and LoginLatch
 ├── ui/               shared UI kit: theme.rs, widgets.rs (with PaneFrame and Segmented), nav.rs
-│   │                 (NavKey)
+│   │                 (NavKey), search_bar.rs (the search field of a terminal and a note)
 │   ├── motion/           glide.rs (easing and tweens), scroll.rs (ScrollView: wheel, finger,
 │   │                     fling, scrollbar), fling.rs, press and hold, touch pans
 │   ├── overlays/         toasts, notices, alerts, sheet.rs (glass dialogs), edit_menu.rs (the

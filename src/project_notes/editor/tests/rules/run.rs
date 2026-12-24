@@ -74,7 +74,7 @@ impl Run {
     /// One key; whether it can edit.
     fn key(&mut self) -> bool {
         const MOVES: [Key; 8] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown];
-        const EDITS: [(Key, Modifiers); 19] = [
+        const EDITS: [(Key, Modifiers); 20] = [
             (Key::Backspace, NONE),
             (Key::Backspace, NONE),
             (Key::Backspace, NONE),
@@ -93,6 +93,7 @@ impl Run {
             (Key::ArrowDown, ALT),
             (Key::B, COMMAND),
             (Key::I, COMMAND),
+            (Key::K, COMMAND),
             (Key::Enter, COMMAND),
         ];
         if self.r.below(2) == 0 {
@@ -159,7 +160,7 @@ impl Run {
             self.gesture(&was);
             return settle(&mut self.rig, &mut self.e);
         }
-        match self.r.below(22) {
+        match self.r.below(23) {
             0..=4 => {
                 self.rig.focused = true;
                 let edits = self.key();
@@ -208,10 +209,33 @@ impl Run {
                 check(&self.e, &was, Allowed::Edit);
             }
             12 | 13 => self.resize(&was),
+            14 => {
+                self.find();
+                self.rig.frame(&mut self.e, vec![]);
+                check(&self.e, &was, Allowed::Many);
+            }
             _ => self.gesture(&was),
         }
         settle(&mut self.rig, &mut self.e);
         check_markers(&self.rig, &self.e);
+    }
+
+    /// The search field opened, typed in and stepped through, with frames between, and closed.
+    fn find(&mut self) {
+        self.rig.focused = true;
+        let text = self.e.text();
+        self.say("find");
+        self.e.key(Key::F, COMMAND);
+        for _ in 0..1 + self.r.below(5) {
+            match self.r.below(4) {
+                0 => drop(self.e.key(Key::Enter, self.r.pick(&[NONE, SHIFT]))),
+                1 => drop(self.e.key(Key::Backspace, NONE)),
+                _ => self.e.insert_text(self.r.pick(&["a", "e", "d", "-", "#", "1"])),
+            }
+            self.rig.frame(&mut self.e, vec![]);
+        }
+        self.e.key(Key::Escape, NONE);
+        assert_eq!(self.e.text(), text, "searching changed the note");
     }
 
     /// Text typed a character at a time, often on a line of its own.

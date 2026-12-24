@@ -698,7 +698,7 @@ new windows never restore, nor does a second `nex` while one is already running.
 
 ## Keybindings
 
-nex follows Ghostty's defaults on each OS. Both tables live in
+nex follows Ghostty's defaults on each OS. This table's keys live in
 [`src/app/input/keymap.rs`](src/app/input/keymap.rs).
 
 | Action                 | Linux                                                 | macOS                                           |
@@ -726,7 +726,10 @@ nex follows Ghostty's defaults on each OS. Both tables live in
 | Reload config          | `Ctrl+Shift+,`                                        | `Cmd+Shift+,`                                   |
 | Quit                   | `Ctrl+Shift+Q`                                        | `Cmd+Q`                                         |
 
-In a project note:
+In a project note these keys are the note's (`Editor::wants` in
+[`src/project_notes/editor/input/keyboard.rs`](src/project_notes/editor/input/keyboard.rs)), also
+where the table above gives them another use: on macOS, `Cmd+F` and `Cmd+K` search the scrollback
+and clear the screen only outside a note.
 
 | Action                       | Linux                                          | macOS                                         |
 | ---------------------------- | ---------------------------------------------- | --------------------------------------------- |
