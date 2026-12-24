@@ -262,6 +262,43 @@ fn another_pipe_of_a_pipeline_joins_the_run_going() {
     assert_eq!(names, ["build", "build-2", "merge"]);
 }
 
+/// A run that ends on an error (here a later stage's worktree, outside any repository) says so in
+/// its title, with a queue and without one, while it waits for Enter with its agents up.
+#[test]
+fn a_run_that_ends_on_an_error_says_it_stopped_in_its_title() {
+    let h = Host::new();
+    let pipes = h.home.join(".config/nex/pipelines");
+    std::fs::create_dir_all(&pipes).unwrap();
+    for (name, each, counts) in [("plain", "", "stage 1 of 2: build"), ("queue", "each = true", "1 building")] {
+        std::fs::write(
+            pipes.join(format!("{name}.toml")),
+            format!(
+                r#"
+                kind = "sh"
+                [[stage]]
+                name = "build"
+                task = "build it"
+                command = ["sh", "-c", "read -r t; sleep 1; nex-host done built; sleep 60"]
+                [[stage]]
+                name = "check"
+                {each}
+                worktree = true
+                task = "check it"
+                command = ["sleep", "60"]
+                "#
+            ),
+        )
+        .unwrap();
+        let out = h.cmd(&["pipe", name, "go", "--bg"]).current_dir(&h.home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let run = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        let title = || h.session(&run).and_then(|s| s.title).unwrap_or_default();
+        wait_for("the end on its screen", EVENTUALLY, || h.run(&["read", &run, "--lines", "60"]).contains("Press Enter to end them"));
+        wait_for("the end in its title", EVENTUALLY, || title().contains(" — ✗ stopped: "));
+        assert!(title().starts_with(counts), "{name}: {}", title());
+    }
+}
+
 #[test]
 fn a_pipe_from_an_agent_shows_under_it_and_outlives_it() {
     let h = Host::new();

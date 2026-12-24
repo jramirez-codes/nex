@@ -25,6 +25,16 @@ impl Title {
     pub(super) fn stage(&mut self, p: &Pipeline, g: usize, event: &str) {
         self.set(nex_host::proto::pipeline_title(&stage_counts(p, g), event));
     }
+
+    /// The run ended on an error, `why`: said after the counts it had (the first group of
+    /// stages', when it hadn't got to any).
+    pub(super) fn stopped(&mut self, p: &Pipeline, why: &str) {
+        let counts = match nex_host::proto::split_pipeline_title(&self.0).0 {
+            "" => stage_counts(p, 0),
+            counts => counts.to_string(),
+        };
+        self.set(nex_host::proto::pipeline_title(&counts, &format!("✗ stopped: {why}")));
+    }
 }
 
 /// What sets a terminal's title to `title`; nothing when there's no terminal to take it.
@@ -55,6 +65,20 @@ mod tests {
             nex_host::proto::pipeline_title(&stage_counts(&p, 2), "✓ build [approved] (PR 7): done"),
             "stage 3 of 3: review — ✓ build [approved] (PR 7): done"
         );
+    }
+
+    #[test]
+    fn a_run_that_ends_on_an_error_keeps_its_counts() {
+        let p = Pipeline::parse("[[stage]]\nname='plan'\ntask='x'\n").unwrap();
+        for (was, now) in [
+            ("", "stage 1 of 1: plan — ✗ stopped: no daemon"),
+            ("2 building · 1 merged", "2 building · 1 merged — ✗ stopped: no daemon"),
+            ("1 in review — ▸ build is next", "1 in review — ✗ stopped: no daemon"),
+        ] {
+            let mut title = Title(was.to_string());
+            title.stopped(&p, "no daemon");
+            assert_eq!(title.0, now);
+        }
     }
 
     #[test]
