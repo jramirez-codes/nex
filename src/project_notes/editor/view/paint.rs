@@ -10,7 +10,7 @@ use egui::{Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, V
 
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::layout::Layout;
-use crate::project_notes::editor::view::line::{LineView, glyph_rects};
+use crate::project_notes::editor::view::line::{LineView, baselines, glyph_rects};
 use crate::project_notes::editor::view::sizes::*;
 use crate::project_notes::editor::view::text::{ascent, font, format, look, measure};
 use crate::ui::theme::Theme;
@@ -64,8 +64,17 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
                 p.rect_filled(rect, INLINE_CODE_RADIUS * v.zoom, Color32::from_white_alpha(INLINE_CODE_ALPHA));
             }
         };
+        // The underlines of the links in `g`, just under their letters.
+        let links = |at: Pos2, g: &Galley, links: &[Range<usize>]| {
+            for (x0, x1, y) in links.iter().flat_map(|r| baselines(g, r.start, r.end)) {
+                let top = y + LINK_UNDERLINE_GAP * v.zoom;
+                let bar = Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x1, top + LINK_UNDERLINE * v.zoom));
+                p.rect_filled(bar.translate(at.to_vec2()), 0.0, t.accent);
+            }
+        };
         if let Some(g) = &v.galley {
             codes(text_at, g, &v.codes);
+            links(text_at, g, &v.links);
         }
         if let Some(line) = &v.table {
             line.paint_lines(p, text_at, t, v.zoom);
@@ -74,6 +83,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             }
             for c in &line.cells {
                 codes(text_at + c.at, &c.galley, &c.codes);
+                links(text_at + c.at, &c.galley, &c.links);
                 text(text_at + c.at, &c.galley);
             }
         }

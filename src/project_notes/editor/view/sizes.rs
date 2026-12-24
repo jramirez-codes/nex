@@ -87,6 +87,9 @@ pub(super) const MIN_WRAP: f32 = 20.0;
 pub(super) const INLINE_CODE_RADIUS: f32 = 4.0;
 /// Inline code's padding left and right.
 pub(super) const INLINE_CODE_PAD: f32 = 2.0;
+/// A link's underline: how far below the baseline its top is, and how thick it is.
+pub(super) const LINK_UNDERLINE_GAP: f32 = 2.0;
+pub(super) const LINK_UNDERLINE: f32 = 1.0;
 /// Inline code's background, as a white alpha.
 pub(super) const INLINE_CODE_ALPHA: u8 = 14;
 /// Inline code's padding above and below its glyphs' box.

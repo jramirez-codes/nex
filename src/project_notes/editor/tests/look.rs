@@ -262,3 +262,25 @@ fn a_deep_list_item_keeps_room_for_its_text_at_any_zoom() {
         }
     }
 }
+
+/// A link's underline sits just under its letters, at any zoom, not at the bottom of the note's
+/// tall line, where egui's own underline went (a third of a line below the text).
+#[test]
+fn a_links_underline_sits_just_under_its_letters() {
+    for zoom in [1.0, 2.0] {
+        let mut rig = Rig::new();
+        rig.zoom = zoom;
+        let accent = rig.theme.accent;
+        let (_e, _) = laid_out(&mut rig, "# Plan\n\n[docs](https://a.example)\n\nfar", 4);
+        let (pos, g) = rig.painted.iter().find(|(_, g)| g.text() == "docs").expect("the link is painted");
+        let row = &g.rows[0];
+        let baseline = pos.y + row.min_y() + row.glyphs[0].pos.y;
+        let bars: Vec<_> = rig.filled.iter().filter(|(r, c)| *c == accent && r.height() <= 2.0 * zoom && r.width() > 5.0).map(|(r, _)| *r).collect();
+        assert_eq!(bars.len(), 1, "zoom {zoom}: one underline, {bars:?}");
+        let bar = bars[0];
+        let gap = bar.top() - baseline;
+        assert!((0.0..=3.0 * zoom).contains(&gap), "zoom {zoom}: {gap} below the baseline");
+        assert!(bar.bottom() < pos.y + g.size().y - 2.0 * zoom, "zoom {zoom}: above the line's bottom");
+        assert!((bar.left() - pos.x - row.pos.x).abs() < 1.0 && (bar.width() - row.size.x).abs() < 1.5, "zoom {zoom}: under the word, {bar:?}");
+    }
+}
