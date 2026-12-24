@@ -96,6 +96,10 @@ All notable changes to nex are documented here. The format follows
   (with its check or cross when it's done or failed). The more agents are at work under it, the
   livelier it moves. With `animations = false` it's a still disc.
 
+- A pipeline run that ends on an error (a later stage can't start, say) now says
+  `✗ stopped: <why>` in its title, so the Agents pane shows it as failed instead of still
+  going. This needs the new nex-host on the machine the run is on.
+
 - In the Agents pane, an agent's age (or `Queued`) now sits at the middle of its row, level
   with a team's expand arrow, instead of on the title line; the line beside it makes room.
 

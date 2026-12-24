@@ -135,8 +135,44 @@ fn a_run_has_its_blob_until_its_title_says_it_ended() {
     }
 }
 
+/// The blob of a lead whose run's title is `title`, its one stage at `stage`.
+fn blob_titled(title: &str, stage: Status) -> Option<usize> {
+    let titled = Agent { task: Some(title.to_string()), ..run(2, 1, Status::Idle) };
+    found(&built(vec![agent(1, None), titled, at_status(3, 2, stage)]), 1).blob
+}
+
+/// A queue says "finished." once per batch: with another batch still open, the run goes on.
+#[test]
+fn a_finished_batch_beside_an_open_one_keeps_the_blob() {
+    for counts in ["1 building \u{b7} 1 merged", "1 in review \u{b7} 1 merged", "1 merged \u{b7} 1 sent back", "2 building \u{b7} 1 failed"] {
+        for event in ["\u{2713} finished. merge approved 1: build", "\u{2717} finished. merge approved 0: nothing; not approved: build"] {
+            let title = format!("{counts} \u{2014} {event}");
+            assert_eq!(blob_titled(&title, Status::Working), Some(1), "{title}");
+            assert_eq!(blob_titled(&title, Status::Idle), Some(0), "{title}");
+        }
+    }
+}
+
+/// A queue with nothing open isn't going on, even when a late report took "finished."'s place.
+#[test]
+fn a_settled_queue_has_no_blob_whatever_its_event() {
+    for title in ["1 merged \u{b7} 2 failed \u{2014} \u{2717} build: timed out", "3 merged \u{2014} \u{25b8} build is next", "1 failed"] {
+        assert_eq!(blob_titled(title, Status::Idle), None, "{title}");
+    }
+}
+
+/// A run that stopped on an error leaves its last counts in its title.
+#[test]
+fn a_stopped_run_has_no_blob_whatever_its_counts() {
+    for counts in ["1 building", "1 in review \u{b7} 1 merged", "stage 1 of 2: build"] {
+        let title = format!("{counts} \u{2014} \u{2717} stopped: no such agent");
+        assert_eq!(blob_titled(&title, Status::Idle), None, "{title}");
+    }
+}
+
 /// Through the whole pane, whatever the agents do from one poll to the next: the lead's blob moves
 /// at every step while its run goes on and asks for the next one, and is gone once the run ended.
+/// The run's title has any counts and any last event.
 #[test]
 fn a_blob_moves_at_every_step_of_a_run_whatever_the_statuses() {
     for seed in 1..=20_u64 {
@@ -150,14 +186,22 @@ fn a_blob_moves_at_every_step_of_a_run_whatever_the_statuses() {
         let (ctx, mut pane) = (reveal_ctx(), AgentsPane::new());
         let mut before: Option<Liquid> = None;
         for step in 0..60 {
-            let ended = below(8) == 0;
-            let title = if ended { "3 merged \u{2014} \u{2713} finished." } else { "3 building" };
+            // Each count (the first three are open work) is there or not; with none, a stage title.
+            let counts: Vec<usize> = (0..5).filter(|_| below(3) == 0).collect();
+            let said = below(4);
+            let ended = said == 0 || if counts.is_empty() { said == 1 } else { counts.iter().all(|&i| i > 2) };
+            let words = ["building", "in review", "sent back", "merged", "failed"];
+            let counts: Vec<String> = counts.iter().map(|&i| format!("{} {}", i + 1, words[i])).collect();
+            let counts = if counts.is_empty() { "stage 1 of 2: build".to_string() } else { counts.join(" \u{b7} ") };
+            let event =
+                ["\u{2717} stopped: killed", "\u{2713} finished. merge approved 1: build", "\u{25b8} build is next", "\u{2717} build: late"][said];
+            let title = format!("{counts} \u{2014} {event}");
             let mut status = || Status::ALL[below(4)];
-            let mut agents = vec![Agent { status: status(), ..agent(1, None) }, Agent { task: Some(title.to_string()), ..run(2, 1, status()) }];
+            let mut agents = vec![Agent { status: status(), ..agent(1, None) }, Agent { task: Some(title.clone()), ..run(2, 1, status()) }];
             agents.extend((3..6).map(|pane| at_status(pane, 2, status())));
             let (_, delay) = frame_at(&ctx, &mut pane, &Agents::new(agents), 3600.0 + f64::from(step) * 0.1, true);
             let now = pane.view.blobs.get(key(1));
-            assert_eq!(now.is_none(), ended, "seed {seed}, step {step}");
+            assert_eq!(now.is_none(), ended, "seed {seed}, step {step}: {title}");
             if let (Some(was), Some(now)) = (before, now) {
                 assert!(now.turned > was.turned, "seed {seed}, step {step}: the blob is still");
             }

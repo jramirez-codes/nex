@@ -2,12 +2,12 @@
 
 use crate::agents::group::{Board, Branch, Group};
 use crate::agents::model::{Agent, AgentKind, Status};
-use crate::agents::view::rows::describe::run_end;
+use crate::agents::view::paint::text;
 
 /// For `of` (the lead, `None`, or a member's index in `g`): how many agents are at work under
-/// it, in the runs it started and its own sub-agents, while one of those runs goes on: until its
-/// title says it ended, also while all its stages are idle or need you (its runner is itself
-/// idle then); with no title yet, while it or a stage works. `None` with no run going on, and on
+/// it, in the runs it started and its own sub-agents, while one of those runs goes on: as its
+/// title says ([`text::goes_on`]), also while all its stages are idle or need you (its runner is
+/// itself idle then); with no title yet, while it or a stage works. `None` with no run going on, and on
 /// a pipeline or anything inside one. `branches` are `g`'s.
 pub(super) fn blob(board: &Board, g: &Group, branches: &[Branch], of: Option<usize>) -> Option<usize> {
     let is_run = |i: usize| g.members[i].agent.kind == AgentKind::Pipeline;
@@ -20,10 +20,8 @@ pub(super) fn blob(board: &Board, g: &Group, branches: &[Branch], of: Option<usi
     for (i, m) in g.members.iter().enumerate().filter(|&(i, _)| branches[i].parent == of) {
         if is_run(i) {
             let under = || g.members[i + 1..].iter().take_while(|u| u.depth > m.depth);
-            runs |= match &m.agent.task {
-                Some(_) => run_end(&m.agent).is_none(),
-                None => board.runs.get(&m.agent.pane) == Some(&Status::Working) || under().any(|u| u.agent.status == Status::Working),
-            };
+            runs |= text::goes_on(&m.agent)
+                .unwrap_or_else(|| board.runs.get(&m.agent.pane) == Some(&Status::Working) || under().any(|u| u.agent.status == Status::Working));
             active += under().filter(|u| working(&u.agent)).count();
         } else if m.agent.team.sub && working(&m.agent) {
             active += 1;
