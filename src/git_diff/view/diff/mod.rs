@@ -20,14 +20,17 @@ pub(crate) use lines::token_color;
 
 use std::sync::Arc;
 
-use egui::{Align2, FontId, Painter, Pos2, Rect, Vec2};
+use egui::epaint::Shadow;
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::git_diff::git::diff::{FileDiff, Hunk};
 use crate::git_diff::git::status::{FileChange, Snapshot};
-use crate::git_diff::view::{FILE_HEADER_H, Frame, Glyph, HUNK_CAPTION_H, HUNK_GAP, HUNK_PAD_BOTTOM, SIDE, change_color, counts_text, message, mono};
+use crate::git_diff::view::{
+    FILE_HEADER_H, Frame, Glyph, HUNK_CAPTION_H, HUNK_GAP, HUNK_PAD_BOTTOM, SIDE, change_color, counts_text, message, mono, opaque,
+};
 use crate::git_diff::{Column, GitDiff, Sel};
 use crate::ui::icons::file_icons::{file_glyph, paint_glyph};
-use crate::ui::theme::{HOVER, Theme};
+use crate::ui::theme::{HOVER, Theme, white_alpha};
 use crate::ui::widgets::{HoverShape, IconButton};
 use crate::ui::{icons, surfaces::paint};
 use cards::{hunk_card, share_bar};
@@ -58,7 +61,7 @@ impl GitDiff {
 
         // The header floats on top: the glass after the diff, its contents after the glass.
         let header = header_rect(area);
-        paint::glass_floating(p, header, HEADER_RADIUS, c);
+        header_surface(p, header, c);
         let mut x = header.left() + SIDE;
         let cy = header.center().y;
         if back {
@@ -230,6 +233,19 @@ impl GitDiff {
 /// Where the header floats, in the diff column `area`.
 pub(super) fn header_rect(area: Rect) -> Rect {
     Rect::from_min_max(area.min + HEADER_MARGIN, Pos2::new(area.right() - HEADER_MARGIN.x, area.top() + FILE_HEADER_H - 2.0))
+}
+
+/// The header's glass, the Files pane's action bar's. Where glass can't draw, the pane's own dark
+/// color, opaque: the flat pill's lighter grey would dim the badge and the red and green counts.
+fn header_surface(p: &Painter, r: Rect, c: &Theme) {
+    if egui_glass::is_active(p.ctx()) {
+        paint::glass_pill(p, r, HEADER_RADIUS);
+        return;
+    }
+    let shadow = Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(90) };
+    p.add(shadow.as_shape(r, HEADER_RADIUS));
+    p.rect_filled(r, HEADER_RADIUS, opaque(c.card));
+    p.rect_stroke(r, HEADER_RADIUS, Stroke::new(1.0_f32, white_alpha(24)), StrokeKind::Inside);
 }
 
 /// The part of the diff column `area` that the header doesn't take.

@@ -7,7 +7,7 @@ use egui::{Color32, Painter, Rect, Stroke, StrokeKind};
 
 use crate::file_explorer::view::items::ItemState;
 use crate::ui::surfaces::glass::agents_highlight;
-use crate::ui::surfaces::paint::{floating_fill, glass_floating, glass_highlight, glass_pill};
+use crate::ui::surfaces::paint::{glass_highlight, glass_pill};
 use crate::ui::theme::Theme;
 
 /// The corner radius of a row's or tile's background.
@@ -57,13 +57,17 @@ pub(super) fn drop_target(p: &Painter, r: Rect, radius: f32, accent: Color32) {
 /// A pill (or menu) floating over the listing: the tabs' and toasts' glass. Without glass its
 /// fill is opaque, so the names under it don't show through its own text.
 pub(super) fn floating(p: &Painter, r: Rect, radius: f32, c: &Theme) {
-    glass_floating(p, r, whole(radius), c);
+    if egui_glass::is_active(p.ctx()) {
+        glass_pill(p, r, whole(radius));
+    } else {
+        floating_solid(p, r, radius, c);
+    }
 }
 
 /// [`floating`] with an opaque fill, for what may lie over other text drawn as bright as its
 /// own (a submenu over its menu, in a narrow window).
 pub(super) fn floating_solid(p: &Painter, r: Rect, radius: f32, c: &Theme) {
-    p.rect_filled(r, whole(radius), floating_fill(c));
+    p.rect_filled(r, whole(radius), c.card.gamma_multiply(2.0).to_opaque());
     glass_pill(p, r, whole(radius));
 }
 

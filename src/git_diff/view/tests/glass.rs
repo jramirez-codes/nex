@@ -6,9 +6,8 @@ use egui::{Color32, Key, Pos2, Rect, Shape, Vec2};
 
 use super::{HEIGHT, Harness};
 use crate::git_diff::view::diff::header_rect;
-use crate::git_diff::view::{FILE_HEADER_H, HUNK_CAPTION_H, HUNK_GAP, HUNK_PAD_BOTTOM, NARROW, ROW_H, SIDE, TOOLBAR_H, sidebar_width};
+use crate::git_diff::view::{FILE_HEADER_H, HUNK_CAPTION_H, HUNK_GAP, HUNK_PAD_BOTTOM, NARROW, ROW_H, SIDE, TOOLBAR_H, opaque, sidebar_width};
 use crate::git_diff::{Column, Sel};
-use crate::ui::surfaces::paint::floating_fill;
 use crate::ui::theme::white_alpha;
 
 /// The rectangles filled with `fill` in the last frame.
@@ -27,8 +26,10 @@ fn list_glass(h: &Harness) -> Vec<Rect> {
     [glass_at(h, 1.0, false), glass_at(h, 0.4, false)].concat()
 }
 
+/// The header's flat fill: the card's color, opaque. The narrow layout's diff has it too, but is
+/// taller.
 fn headers(h: &Harness) -> Vec<Rect> {
-    filled(h, floating_fill(&h.theme))
+    filled(h, opaque(h.theme.card)).into_iter().filter(|r| r.height() < FILE_HEADER_H).collect()
 }
 
 fn close(a: Rect, b: Rect) -> bool {
@@ -156,7 +157,7 @@ fn the_header_floats_over_the_scrolled_diff() {
     assert_eq!(headers(&h).len(), 1);
     assert!(close(headers(&h)[0], at));
 
-    let fill = floating_fill(&h.theme);
+    let fill = opaque(h.theme.card);
     let header = h.shapes.iter().position(|(_, s)| matches!(s, Shape::Rect(r) if r.fill == fill)).unwrap();
     let last_line = h.shapes.iter().rposition(|(_, s)| is_line_tint(&h, s)).unwrap();
     assert!(header > last_line, "a diff line is painted over the header");
