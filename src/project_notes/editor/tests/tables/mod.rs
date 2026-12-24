@@ -230,7 +230,7 @@ const LINKED: &str = "| a | b |\n|---|---|\n| [text](https://a.example/b) | x |\
 fn a_link_in_a_cell_opens_by_ctrl_click_and_by_tap() {
     for touch in [false, true] {
         let mut rig = Rig::new();
-        rig.touch = touch;
+        (rig.touch, rig.ctrl) = (touch, touch);
         let (mut e, _) = laid_out(&mut rig, LINKED, 4);
         assert_eq!(texts(&e, 2), ["text", "x"]);
         let at = spot(&e, 2, 0, 1);
@@ -278,6 +278,8 @@ fn a_wide_table_on_a_phone_cuts_nothing_off() {
     let mut rig = Rig::new();
     rig.width = 360.0;
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, WIDE, 0);
     rig.frame(&mut e, vec![]);
     let all = boxes(&e, 2..6);
@@ -404,6 +406,8 @@ fn a_tall_table_opens_and_closes_without_the_carets_row_moving() {
     let mut rig = Rig::new();
     rig.width = 360.0;
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, &note.join("\n"), 0);
     let row = head + 22;
     assert!(cell(&e, row, 1).at.y > cell(&e, row, 0).at.y, "row by row");

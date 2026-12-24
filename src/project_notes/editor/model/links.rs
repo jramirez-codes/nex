@@ -1,5 +1,5 @@
 //! Links in a line's text: where `[text](address)` and a bare `https://` address end, and what
-//! opening one opens.
+//! opening one opens (an address written without a scheme, like `example.com`, as `https://`).
 
 use std::ops::Range;
 
@@ -145,12 +145,43 @@ pub fn opens_at(line: &str, at: Range<usize>) -> Option<String> {
     opens(&address)
 }
 
-/// What a link to `address` opens: the address without a `"title"` after it. `None` when it isn't
-/// one that opens (see [`OPENS`]).
+/// What a link to `address` opens: the address without a `"title"` after it, and `https://` in
+/// front of one written without a scheme that starts with a web host (`example.com/page`). `None`
+/// when it isn't one that opens (see [`OPENS`]).
 fn opens(address: &str) -> Option<String> {
     let address = address.split_whitespace().next()?;
     let known = |p: &str| address.len() > p.len() && address.get(..p.len()).is_some_and(|a| a.eq_ignore_ascii_case(p));
-    OPENS.into_iter().any(known).then(|| address.to_owned())
+    if OPENS.into_iter().any(known) {
+        return Some(address.to_owned());
+    }
+    web_host(address).then(|| format!("{BARE}{address}"))
+}
+
+/// Ends of names that are a file's far more often than a web host's: `[plan](plan.md)` is a
+/// file next to the note, which a link never opens, not a site.
+const FILE_ENDS: [&str; 34] = [
+    "md", "markdown", "txt", "rs", "py", "js", "ts", "tsx", "jsx", "json", "toml", "yaml", "yml", "html", "htm", "css", "png", "jpg", "jpeg", "gif",
+    "svg", "webp", "pdf", "sh", "lock", "csv", "log", "zip", "gz", "tar", "mp4", "webm", "mov", "go",
+];
+
+/// Whether `address`, which has no scheme, starts with a web host: dotted labels of letters,
+/// digits and `-`, the last all letters and not a file's ending (unless it starts with `www.`),
+/// then maybe a port, and then nothing or a path, query or fragment.
+fn web_host(address: &str) -> bool {
+    let host = address.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match host.split_once(':') {
+        Some((name, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    let label_ok = |l: &&str| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let Some(last) = labels.last() else { return false };
+    labels.len() >= 2
+        && labels.iter().all(label_ok)
+        && last.len() >= 2
+        && last.chars().all(|c| c.is_ascii_alphabetic())
+        && (host.to_ascii_lowercase().starts_with("www.") || !FILE_ENDS.contains(&last.to_ascii_lowercase().as_str()))
 }
 
 #[cfg(test)]
@@ -233,6 +264,39 @@ mod tests {
         }
         assert_eq!(opens(" https://a.example \"A title\"").as_deref(), Some("https://a.example"));
         for address in ["", "u", "https://", "file:///etc/passwd", "javascript:x", "../plan.md", "-x", "é"] {
+            assert_eq!(opens(address), None, "{address:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_without_a_scheme_opens_when_it_starts_with_a_web_host() {
+        for (address, url) in [
+            ("example.com", "https://example.com"),
+            ("www.example.com/a?b=1#c", "https://www.example.com/a?b=1#c"),
+            ("docs.a-b.example/page", "https://docs.a-b.example/page"),
+            ("example.com:8080/x", "https://example.com:8080/x"),
+            ("Example.COM", "https://Example.COM"),
+            ("www.notes.md", "https://www.notes.md"),
+        ] {
+            assert_eq!(opens(address).as_deref(), Some(url), "{address:?}");
+        }
+        for address in [
+            "plan.md",
+            "notes/plan.md",
+            "./example.com",
+            "/etc/hosts",
+            "~/x.com",
+            "localhost:3000",
+            "a..example.com",
+            "-a.example.com",
+            "a.example.c0m",
+            "a.example.c",
+            "example.com:x",
+            "1.2.3.4",
+            "README.MD",
+            "javascript:alert(1)",
+            "data:text/html,x",
+        ] {
             assert_eq!(opens(address), None, "{address:?}");
         }
     }

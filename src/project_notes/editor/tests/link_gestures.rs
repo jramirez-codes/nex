@@ -63,6 +63,8 @@ fn a_tap_whose_finger_rolls_a_little_opens_a_link() {
         for to in [Vec2::ZERO, Vec2::new(0.0, 5.0), Vec2::new(7.0, 0.0), Vec2::new(-5.0, 7.0), Vec2::new(0.0, 9.5)] {
             let mut rig = Rig::new();
             rig.touch = true;
+            // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+            rig.ctrl = true;
             let (mut e, _) = laid_out(&mut rig, NOTE, FAR);
             let at = spot(&e, line, col);
             finger(&mut rig, &mut e, at, &roll(to, 6));
@@ -81,6 +83,8 @@ fn a_finger_that_scrolls_comes_back_or_rests_opens_nothing() {
     for path in [roll(away, 6), there_and_back, rests] {
         let mut rig = Rig::new();
         rig.touch = true;
+        // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+        rig.ctrl = true;
         let (mut e, _) = laid_out(&mut rig, NOTE, FAR);
         let at = spot(&e, 0, 6);
         finger(&mut rig, &mut e, at, &path);
@@ -93,6 +97,8 @@ fn a_double_tap_that_rolls_opens_a_link_once() {
     for (first, second) in [(0.0, 8.0), (8.0, 0.0), (8.0, 8.0)] {
         let mut rig = Rig::new();
         rig.touch = true;
+        // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+        rig.ctrl = true;
         let (mut e, _) = laid_out(&mut rig, NOTE, FAR);
         let at = spot(&e, 0, 6);
         for x in [first, second] {
@@ -111,6 +117,8 @@ fn random_fingers_open_a_link_only_by_a_tap() {
     let mut r = Rng(0x5EED_0F11);
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, "[some text](https://a.example/b)\n\nfar", 2);
     let (mut taps, mut others) = (0, 0);
     for step in 0..600 {
@@ -147,7 +155,7 @@ fn a_table_that_shows_its_source_has_its_links() {
     for (line, col, address) in at {
         for tap in [false, true] {
             let mut rig = Rig::new();
-            rig.touch = tap;
+            (rig.touch, rig.ctrl) = (tap, tap);
             let (mut e, _) = laid_out(&mut rig, NOTE, 3);
             assert!(layout_of(&e).lines[line].raw);
             let p = spot(&e, line, col);
@@ -231,6 +239,8 @@ fn a_finger_that_lands_as_another_lifts_opens_nothing_until_it_taps() {
         for scrolls in [true, false] {
             let mut rig = Rig::new();
             rig.touch = true;
+            // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+            rig.ctrl = true;
             let (mut e, _) = laid_out(&mut rig, NOTE, FAR);
             let (plain, link) = (spot(&e, 0, 1), spot(&e, 0, 6));
             touch(&mut rig, &mut e, TouchPhase::Start, plain, 0.016);
@@ -266,6 +276,8 @@ fn a_tap_right_after_a_rolled_one_that_only_stopped_a_fling_opens_a_link() {
     let note: Vec<String> = (0..200).map(|i| format!("https://a.example/{i}")).collect();
     let mut rig = Rig::new();
     rig.touch = true;
+    // A phone's Ctrl, armed on its keyboard button: taps on links open them.
+    rig.ctrl = true;
     let (mut e, _) = laid_out(&mut rig, &note.join("\n"), 0);
     let from = Pos2::new(300.0, 500.0);
     finger(&mut rig, &mut e, from, &roll(Vec2::new(0.0, -300.0), 4));
@@ -293,5 +305,42 @@ fn the_hand_shows_over_a_cells_link_in_a_table_that_shows_its_source() {
         rig.frame(&mut e, vec![Event::PointerMoved(at)]);
         rig.frame(&mut e, vec![]);
         assert_eq!(rig.cursor, icon, "{at:?} {modifiers:?}");
+    }
+}
+
+/// `[test](example.com)`: an address written without `https://` opens as a web page, by Ctrl+click
+/// and by a tap, and a file's name next to the note still opens nothing.
+#[test]
+fn an_address_without_a_scheme_opens_by_ctrl_click_and_tap() {
+    let note = "# test\n\n[test](example.com) and [plan](plan.md)\n\nfar";
+    let far = 4;
+    for touch in [false, true] {
+        let mut rig = Rig::new();
+        (rig.touch, rig.ctrl) = (touch, touch);
+        let (mut e, _) = laid_out(&mut rig, note, far);
+        let (on_test, on_plan) = (spot(&e, 2, 2), spot(&e, 2, 26));
+        if touch {
+            finger(&mut rig, &mut e, on_test, &roll(Vec2::new(0.0, 4.0), 4));
+            finger(&mut rig, &mut e, on_plan, &[]);
+        } else {
+            click(&mut rig, &mut e, on_test, true);
+            click(&mut rig, &mut e, on_plan, true);
+        }
+        assert_eq!(rig.opened, ["https://example.com"], "touch: {touch}");
+    }
+}
+
+/// On a phone a link opens only by Ctrl+tap, as with a mouse: a plain tap on it places the caret
+/// there, like a tap anywhere else.
+#[test]
+fn a_plain_tap_on_a_link_places_the_caret_and_opens_nothing() {
+    for (line, col, _) in ON {
+        let mut rig = Rig::new();
+        rig.touch = true;
+        let (mut e, _) = laid_out(&mut rig, NOTE, FAR);
+        let at = spot(&e, line, col);
+        finger(&mut rig, &mut e, at, &[]);
+        assert!(rig.opened.is_empty(), "line {line}: {:?}", rig.opened);
+        assert_eq!(e.caret().0, line, "the caret goes to the tapped line");
     }
 }

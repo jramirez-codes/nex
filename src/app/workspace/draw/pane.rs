@@ -164,13 +164,18 @@ impl App {
             let zoom = app.render_font(id) / app.cfg.font_size;
             // Where the round keyboard button shows, it is the focused pane's (`keyboard_target`).
             let round = (app.chrome.soft_keyboard && focused).then(|| crate::app::chrome::keyboard_button::button_rect(app.frame.content_area));
-            let args = crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom, round };
+            let ctrl = app.chrome.keyboard_button.ctrl_armed;
+            let args = crate::project_notes::pane::NotePaint { pane: id, focused, theme, back, zoom, round, ctrl };
             let action = app.panes.note_mut(id).and_then(|n| n.paint(ui, painter, content, args));
             match action {
                 Some(crate::project_notes::pane::NoteAction::Back) => app.pending.push(Action::GoBack),
                 Some(crate::project_notes::pane::NoteAction::Menu(style)) => app.open_edit_menu(id, style),
                 Some(crate::project_notes::pane::NoteAction::Run(code)) => app.pane_requests.push((id, PaneRequest::RunCode(code))),
-                Some(crate::project_notes::pane::NoteAction::Open(url)) => (app.input.open_link)(url.as_ref()),
+                Some(crate::project_notes::pane::NoteAction::Open(url)) => {
+                    // A phone's Ctrl+tap uses the Ctrl up, as on a terminal's link.
+                    app.chrome.keyboard_button.ctrl_armed = false;
+                    (app.input.open_link)(url.as_ref());
+                }
                 None => {}
             }
         });

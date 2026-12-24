@@ -113,6 +113,7 @@ impl Editor {
             self.keep_anchored(pos, dy);
         }
         let run = self.block_buttons(ui, rect, args.touch, &resp);
+        self.links.ctrl = args.ctrl;
         let changed = self.mouse(ui, rect, &resp);
         self.refresh_find();
         self.lay_out(&p, rect.width(), t, args.focused, zoom);

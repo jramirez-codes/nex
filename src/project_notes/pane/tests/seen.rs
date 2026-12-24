@@ -40,7 +40,7 @@ impl Screen {
         let theme = &self.theme;
         let out = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let args = NotePaint { pane: 1, focused: true, theme, back: false, zoom: 1.0, round: None };
+                let args = NotePaint { pane: 1, focused: true, theme, back: false, zoom: 1.0, round: None, ctrl: false };
                 pane.paint(ui, ui.painter(), ui.max_rect(), args);
             });
         });

@@ -43,6 +43,8 @@ pub struct NotePaint<'a> {
     /// Where the phone's round button is, when it plays and pauses a reading here: the
     /// reading's bar leaves that to it and keeps clear of it.
     pub round: Option<Rect>,
+    /// Ctrl is armed on the phone's keyboard button (see [`EditorArgs::ctrl`]).
+    pub ctrl: bool,
 }
 
 /// What painting a note pane asked for.
@@ -67,7 +69,7 @@ impl NotePane {
         if !self.loaded && self.error.is_none() {
             return None;
         }
-        let NotePaint { pane, focused, theme, back, zoom, round } = args;
+        let NotePaint { pane, focused, theme, back, zoom, round, ctrl } = args;
         let (left, right) = column(rect);
         let row = Rect::from_min_max(Pos2::new(left, rect.top() + NOTICE_TOP), Pos2::new(right, rect.top() + NOTICE_TOP + NOTICE_HEIGHT));
         if !self.loaded {
@@ -88,7 +90,8 @@ impl NotePane {
             let strip = Rect::from_min_max(body.min, Pos2::new(body.right(), text.top()));
             ui.interact(strip, Id::new(("note-find", pane)), Sense::click_and_drag());
         }
-        let out = self.editor.show(ui, painter, text, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
+        let out =
+            self.editor.show(ui, painter, text, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back, ctrl });
         self.note_changes();
         self.note_read(ui.ctx());
         if let Some(field) = self.editor.find_field() {
