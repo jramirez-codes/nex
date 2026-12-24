@@ -58,7 +58,7 @@ def make_webp(take: Path, out: Path, start: float, end: float, width: int) -> No
         ffmpeg("-ss", start, "-to", end, "-i", take, "-i", corners, "-filter_complex",
                f"[0:v]fps=20,scale={width}:{round(h * width / w)}:flags=lanczos,format=rgb24[v];"
                "[1:v]format=gray[m];[v][m]alphamerge=repeatlast=1",
-               "-an", "-c:v", "libwebp_anim", "-quality", 70, "-compression_level", 5, "-loop", 0, out)
+               "-an", "-c:v", "libwebp_anim", "-quality", 88, "-compression_level", 5, "-loop", 0, out)
     finally:
         corners.unlink()
 

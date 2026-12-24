@@ -191,7 +191,7 @@ class Footage:
         self.pad: Image.Image | None = None
         self.dressed: tuple[int, Image.Image] | None = None
         self.proc = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-threads", "2", "-ss", f"{max(0.0, (self.next - 0.5) / TAKE_FPS):.4f}",
+            ["ffmpeg", "-loglevel", "fatal", "-threads", "2", "-ss", f"{max(0.0, (self.next - 0.5) / TAKE_FPS):.4f}",
              "-i", str(TAKES / f"{shot}.mkv"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             stdout=subprocess.PIPE)
 
@@ -449,6 +449,19 @@ def film(names: list[str]) -> None:
             {"marks": driver.marks, "pointer": driver.pointer, "times": rec.times}))
 
 
+def loop(source: list[str], out: Path) -> None:
+    """The README's silent loop: 960 wide, 15 frames a second. Every frame is stored whole
+    (kmax=1): the encoder otherwise keeps blocks of the last one that are nearly the same, and
+    a moving camera leaves a trail of them."""
+    w, h = 960, 540
+    read = subprocess.Popen([*source, "-vf", f"fps=15,scale={w}:{h}:flags=lanczos",
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    frames = (Image.frombytes("RGB", (w, h), data) for data in iter(lambda: read.stdout.read(w * h * 3), b""))
+    next(frames).save(out, save_all=True, append_images=frames, duration=67, loop=0, quality=50, method=4,
+                      kmin=0, kmax=1)
+    read.wait()
+
+
 def cut(out: Path, draft: bool) -> None:
     import music
     fps, size = (30, (960, 540)) if draft else (60, (W, H))
@@ -467,8 +480,7 @@ def cut(out: Path, draft: bool) -> None:
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out / "promo.mp4")], check=True)
     if not draft:
-        subprocess.run([*joined, "-vf", "fps=15,scale=960:-1:flags=lanczos", "-c:v", "libwebp_anim", "-quality", "60",
-                        "-compression_level", "5", "-loop", "0", "-an", str(out / "promo.webp")], check=True)
+        loop(joined, out / "promo.webp")
         cutter = Cutter(size)
         cutter.frame(POSTER_AT).save(out / "promo.jpg", quality=86, optimize=True, progressive=True)
     for p in parts:
