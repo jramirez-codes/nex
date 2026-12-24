@@ -9,7 +9,8 @@
 //! - `title`: the pane's label.
 //! - `input`: keys and mouse to bytes; `osc7`: the working directory a shell reports.
 //! - `snapshot`: a copy of the screen to draw; `search`: finding text in it.
-//! - `remote`: a pane on a `nex-host` session; `tests`: tests of the terminal as a whole.
+//! - `remote`: a pane on a `nex-host` session; `run`: running a note's code block in a shell.
+//! - `tests`: tests of the terminal as a whole.
 
 mod events;
 pub mod input;
@@ -19,13 +20,14 @@ pub use events::{ECHO_WAIT, EventProxy};
 pub use process::process_info_differs;
 #[cfg(unix)]
 pub mod remote;
+pub mod run;
 pub mod search;
 pub mod snapshot;
 mod spawn;
 mod title;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -61,55 +63,6 @@ impl Dimensions for GridSize {
 
 /// How long a restored command waits for its shell to be ready before it's typed anyway.
 const PENDING_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long queued code waits for a shell without bracketed paste before it's sent to it.
-const RUN_UNBRACKETED_AFTER: Duration = Duration::from_secs(2);
-
-/// How long queued code waits for a prompt before it's given up on.
-const RUN_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Code waiting to be run (see [`Terminal::queue_run`]).
-struct PendingRun {
-    code: String,
-    over_ssh: bool,
-    queued: Instant,
-}
-
-/// What to do about queued code now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RunStep {
-    Wait,
-    Send,
-    Drop,
-}
-
-/// What a shell is seen to be doing, for [`run_step`].
-#[derive(Clone, Copy, Debug)]
-struct RunState {
-    over_ssh: bool,
-    /// Bracketed paste is on: shells turn it on when their prompt takes input, and a
-    /// password prompt never does.
-    bracketed: bool,
-    in_remote_session: bool,
-    /// Something other than the shell holds the terminal.
-    busy: bool,
-    drawn: bool,
-    waited: Duration,
-}
-
-/// Whether queued code can be sent yet. Time running out only ever drops it: someone may be
-/// typing a password.
-fn run_step(s: RunState) -> RunStep {
-    // A shell that isn't in the `ssh` session is on this machine: it must never get the code.
-    if s.over_ssh && s.bracketed && !s.in_remote_session {
-        return RunStep::Drop;
-    }
-    if s.waited >= RUN_TIMEOUT {
-        return RunStep::Drop;
-    }
-    let ready = if s.over_ssh { s.bracketed } else { !s.busy && s.drawn && (s.bracketed || s.waited >= RUN_UNBRACKETED_AFTER) };
-    if ready { RunStep::Send } else { RunStep::Wait }
-}
 
 pub struct Terminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
@@ -153,10 +106,13 @@ pub struct Terminal {
     /// A restored command waiting to be typed into the shell once it is ready, and when it
     /// was queued (see [`Terminal::queue_command`]).
     pending_command: Option<(String, Instant)>,
-    /// Code waiting to be pasted into the shell and run.
-    pending_run: Option<PendingRun>,
-    /// Queued code was given up on (see [`Terminal::take_unsent`]).
-    unsent: bool,
+    /// Code waiting to be pasted into the shell and run (see [`run`]).
+    pending_run: Option<run::PendingRun>,
+    /// Why queued code was given up on (see [`Terminal::take_unsent`]).
+    unsent: Option<run::Unsent>,
+    /// A remote pane's connection to its session: how often it attached or detached, so odd
+    /// while attached.
+    link: Option<Arc<AtomicUsize>>,
     /// The foreground process's working directory, as of the last process poll.
     pub cwd: Option<PathBuf>,
     /// The directory the shell last reported with OSC 7 (see [`osc7`]).
@@ -260,6 +216,9 @@ impl Terminal {
         }
         self.last_input = Instant::now();
         self.awaiting_echo = true;
+        if !bytes.is_empty() {
+            self.typed();
+        }
         self.write(bytes);
     }
 
@@ -316,18 +275,6 @@ impl Terminal {
         self.pending_command = Some((line, Instant::now()));
     }
 
-    /// Paste `code` into the shell and press Enter once it is at its prompt, or give up on it
-    /// if it never gets to one (see [`Terminal::take_unsent`]).
-    /// `over_ssh`: the pane runs `ssh`, and only a shell on that host may get it.
-    pub fn queue_run(&mut self, code: String, over_ssh: bool) {
-        self.pending_run = Some(PendingRun { code, over_ssh, queued: Instant::now() });
-    }
-
-    /// Whether code queued with `queue_run` was given up on since the last call.
-    pub fn take_unsent(&mut self) -> bool {
-        std::mem::take(&mut self.unsent)
-    }
-
     /// Whether a queued command or code is still to be sent.
     pub fn has_pending_command(&self) -> bool {
         self.pending_command.is_some() || self.pending_run.is_some()
@@ -356,38 +303,6 @@ impl Terminal {
             && !self.exited
         {
             self.write(format!("{line}\r").into_bytes());
-        }
-    }
-
-    /// Paste and run the queued code if the shell is at its prompt (see [`run_step`]).
-    fn flush_run(&mut self) {
-        let Some(run) = &self.pending_run else { return };
-        let (over_ssh, waited) = (run.over_ssh, run.queued.elapsed());
-        if self.exited {
-            self.pending_run = None;
-            return;
-        }
-        self.refresh_process_info();
-        let state = RunState {
-            over_ssh,
-            bracketed: self.term.lock().mode().contains(term::TermMode::BRACKETED_PASTE),
-            in_remote_session: self.in_remote_session(),
-            busy: self.job.is_some(),
-            drawn: self.generation > 0,
-            waited,
-        };
-        match run_step(state) {
-            RunStep::Wait => {}
-            RunStep::Send => {
-                if let Some(run) = self.pending_run.take() {
-                    self.paste(&run.code);
-                    self.write(b"\r".to_vec());
-                }
-            }
-            RunStep::Drop => {
-                self.pending_run = None;
-                self.unsent = true;
-            }
         }
     }
 }

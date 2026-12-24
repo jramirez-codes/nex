@@ -146,7 +146,9 @@ impl Terminal {
             rows: size.lines as u16,
         };
         let pty = remote::open(start, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone())?;
+        let link = pty.link.clone();
         let mut t = Self::start(cfg, SpawnSpec { pty, scan, pid: 0, size, cell_px, cwd: None, remote: Some(remote) })?;
+        t.link = Some(link);
         t.process = "shell".into();
         t.rebuild_title();
         t.attach(ctx);
@@ -192,7 +194,8 @@ impl Terminal {
             job: None,
             pending_command: None,
             pending_run: None,
-            unsent: false,
+            unsent: None,
+            link: None,
             cwd,
             osc7,
             alert,

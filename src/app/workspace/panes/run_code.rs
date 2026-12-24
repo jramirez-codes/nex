@@ -3,6 +3,15 @@
 use crate::app::App;
 use crate::pane::PaneId;
 use crate::project_notes::Folder;
+use crate::terminal::run::script;
+
+impl Folder {
+    /// Whether a code block of a note in this folder can be run, so whether it gets a Run
+    /// button: not on Windows, whose shells don't take sh commands.
+    pub fn can_run_code(&self) -> bool {
+        cfg!(unix)
+    }
+}
 
 impl App {
     /// Run `code` (a code block of note pane `note`, whose Run button was pressed) in a terminal
@@ -11,17 +20,20 @@ impl App {
     pub(in crate::app) fn run_code_block(&mut self, ctx: &egui::Context, note: PaneId, code: String) {
         let Some(folder) = self.panes.note(note).map(|n| n.folder().clone()) else { return };
         let folder = self.linked(folder);
+        if !folder.can_run_code() {
+            self.toast_long(ctx, "Running code isn't supported on Windows.");
+            return;
+        }
         let tabs = self.tabs.len();
-        let Some(over_ssh) = self.open_run_tab(ctx, &folder) else { return };
+        let Some(on_host) = self.open_run_tab(ctx, &folder) else { return };
         let opened = (self.tabs.len() > tabs).then(|| self.focused_pane()).flatten();
         match opened.and_then(|p| self.panes.terminal_mut(p)) {
-            Some(t) => t.queue_run(code, over_ssh),
+            Some(t) => t.queue_run(code, on_host),
             None => self.toast_long(ctx, "Couldn't open a terminal to run it in."),
         }
     }
 
-    /// Open a tab with a shell in `folder`, on its machine. Returns whether that pane runs
-    /// `ssh`, or `None` if there is no way to get there (said in a toast).
+    /// Open a tab with a shell in `folder`, on its machine. Returns whether that is a host, or `None` if there is no way to get there (said in a toast).
     fn open_run_tab(&mut self, ctx: &egui::Context, folder: &Folder) -> Option<bool> {
         let Some(host) = folder.host() else {
             self.open_local_run_tab(ctx, folder)?;
@@ -29,20 +41,20 @@ impl App {
         };
         let dir = folder.dir.to_string_lossy().into_owned();
         if host.direct.is_some() {
+            // nex-host starts a shell in the home folder when `dir` is gone, so the pane
+            // runs a script that goes there itself.
+            self.launch.launch_next = Some(vec!["sh".into(), "-c".into(), script(&dir, false)]);
             self.next_remote_cwd = Some(dir);
             self.new_tab(ctx, None, None);
             self.next_remote_cwd = None;
-            return Some(false);
+            self.launch.launch_next = None;
+            return Some(true);
         }
         if self.connect.active {
             self.toast_long(ctx, "Can't run this: nex isn't connected to the note's host.");
             return None;
         }
-        if !cfg!(unix) {
-            self.toast_long(ctx, "Running code on an ssh host isn't supported here.");
-            return None;
-        }
-        let command = host.target.session_command(Some(&dir));
+        let command = host.target.script_command(&script(&dir, true));
         self.new_tab(ctx, None, Some(command));
         Some(true)
     }
