@@ -40,10 +40,10 @@ pub(super) struct Lens {
     /// Where it was drawn last.
     at: Option<Rect>,
     /// Where it is going, or rests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     to: Option<Rect>,
     /// What it is cut to.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     clip: Option<Rect>,
     /// The dialog's top left.
     origin: Vec2,
@@ -80,7 +80,7 @@ impl Lens {
             }
         };
         self.at = pick.map(|_| at.translate(-self.origin));
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         {
             self.to = pick.map(|_| to.translate(-self.origin));
             self.clip = Some(clip);
@@ -89,13 +89,13 @@ impl Lens {
     }
 
     /// Where the highlight is going, or rests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn target(&self) -> Option<Rect> {
         Some(self.to?.translate(self.origin))
     }
 
     /// The highlight as it was drawn last, cut to its clip.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn seen(&self) -> Option<Rect> {
         Some(self.at?.translate(self.origin).intersect(self.clip?))
     }
