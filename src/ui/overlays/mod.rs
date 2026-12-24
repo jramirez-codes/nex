@@ -13,6 +13,7 @@ pub mod callout;
 pub mod dropdown;
 pub mod edit_menu;
 pub mod notice;
+pub mod painted;
 pub mod sheet;
 #[cfg(test)]
 mod test_support;

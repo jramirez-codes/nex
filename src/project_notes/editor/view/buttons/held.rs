@@ -5,6 +5,7 @@ use egui::{Order, Pos2, Rect, Response, Ui, Vec2};
 
 use super::CALM;
 use crate::project_notes::editor::Editor;
+use crate::ui::overlays::painted;
 
 /// The presses that weren't a button's to take.
 #[derive(Default)]
@@ -47,16 +48,19 @@ fn points(r: Rect) -> impl Iterator<Item = Pos2> {
 
 impl Editor {
     /// Which buttons have something on top: a window over the note (a menu, a dialog, a popup)
-    /// anywhere on them, or whatever has the pointer there instead of the editor. One that just
+    /// anywhere on them, something painted there without one (a toast, see `painted`), or
+    /// whatever has the pointer there instead of the editor. One that just
     /// came free starts its calm time over, as does every one when the Reading bar comes or goes.
     pub(super) fn note_covered(&mut self, ui: &Ui, resp: &Response) {
         let now = ui.input(|i| i.time);
         let elsewhere = ui.input(|i| i.pointer.hover_pos()).filter(|_| !resp.hovered());
         let reading = self.reading().is_some();
         let turned = std::mem::replace(&mut self.buttons.held.reading, reading) != reading;
+        let painted = painted::rects(ui.ctx());
         for s in &mut self.buttons.shown {
             let windowed = points(s.rect).any(|p| ui.ctx().layer_id_at(p).is_some_and(|l| l != ui.layer_id() && l.order > Order::Background));
-            let covered = windowed || elsewhere.is_some_and(|p| s.rect.contains(p));
+            let under = painted.iter().any(|r| r.intersects(s.rect.shrink(1.0)));
+            let covered = windowed || under || elsewhere.is_some_and(|p| s.rect.contains(p));
             if turned || (s.covered && !covered) {
                 s.since = now;
             }

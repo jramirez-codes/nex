@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Shape, Vec2};
 
+use crate::app::animation::handoff::Handoff;
+use crate::app::connect::DrawnCard;
 use crate::app::ssh::hosts::direct_target;
 use crate::app::tests::notes::project::{FAKE_SSH, ask, until};
 use crate::app::tests::{TempDir, TestApp};
@@ -17,6 +19,7 @@ use crate::project_notes::store::Host;
 use crate::remote::SshTarget;
 use crate::remote::ssh::Server;
 use crate::remote::ssh::host::RemoteHost;
+use crate::ui::overlays::toast::Toast;
 
 /// A shell that has bracketed paste, as `sh` (dash) doesn't.
 const BASH: &str = "bash --norc --noprofile -i";
@@ -299,4 +302,62 @@ fn a_startup_file_that_changes_folder_stops_the_run() {
     run(&mut h, note, "touch ran");
     assert_eq!(why_not(&mut h), "its shell isn't in the note's folder.");
     assert!(!dir.path().join("ran").exists());
+}
+
+/// The Run button lowest in the window.
+fn lowest_run(h: &mut TestApp) -> egui::Pos2 {
+    let out = h.frame(Vec::new());
+    let runs = out.shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == "Run" && s.clip_rect.contains_rect(t.visual_bounding_rect()) => Some(t.visual_bounding_rect().center()),
+        _ => None,
+    });
+    runs.max_by(|a, b| a.y.total_cmp(&b.y)).expect("a Run button")
+}
+
+#[test]
+fn a_press_on_a_toast_over_a_run_button_runs_nothing() {
+    for touch in [false, true] {
+        let (mut h, agents) = window_running(BASH);
+        let blocks = "```sh\necho clicked > out.txt\n```\n".repeat(40);
+        let (_dir, _note) = h.open_new_note(agents, "run-code-toast", &blocks);
+        h.frames(30);
+        let at = lowest_run(&mut h);
+        let (tabs, ctx) = (h.app.tabs.len(), h.ctx.clone());
+        h.app.chrome.toast = Some(Toast::long(&ctx, "words ".repeat(120)));
+        h.frames(30);
+        let press = |h: &mut TestApp| if touch { h.tap(at) } else { h.click(at) };
+        press(&mut h);
+        h.frames(2);
+        assert_eq!(h.app.tabs.len(), tabs, "touch {touch}: the press went through the toast");
+        // It expires, and at once the button under it is pressed.
+        let mut later = h.input(Vec::new());
+        later.time = later.time.map(|t| t + 10.0);
+        h.frame_with(later);
+        assert!(h.app.chrome.toast.is_none(), "expired");
+        h.frames(1);
+        press(&mut h);
+        h.frames(2);
+        assert_eq!(h.app.tabs.len(), tabs, "touch {touch}: no calm time after the toast");
+        h.frames(30);
+        press(&mut h);
+        h.frames(2);
+        assert_eq!(h.app.tabs.len(), tabs + 1, "touch {touch}: an ordinary press on it then runs");
+    }
+}
+
+#[test]
+fn a_press_through_the_connect_animation_runs_nothing() {
+    let (mut h, agents) = window_running(BASH);
+    let (_dir, _note) = h.open_new_note(agents, "run-code-handoff", "```sh\necho clicked > out.txt\n```\n");
+    h.frames(30);
+    let at = lowest_run(&mut h);
+    let tabs = h.app.tabs.len();
+    let start = h.ctx.input(|i| i.time);
+    let drawn = DrawnCard { card: h.screen_rect(), dog: egui::Rect::ZERO, title: "", body: Vec::new() };
+    h.app.anim.handoff = Some(Handoff { start, drawn, sidebar: false, painted: 0 });
+    h.frames(3);
+    assert!(h.app.anim.handoff.is_some(), "still animating");
+    h.click(at);
+    h.frames(2);
+    assert_eq!(h.app.tabs.len(), tabs, "the animation covers it");
 }

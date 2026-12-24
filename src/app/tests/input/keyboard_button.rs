@@ -14,6 +14,7 @@ use crate::app::tests::TempDir;
 use crate::app::tests::{PHONE, STEP, TestApp, btn};
 use crate::pane::PaneKind;
 use crate::platform::ShortcutStyle;
+use crate::ui::overlays::painted;
 
 /// Frames with nothing happening for `secs`; whether the last asked for the keyboard.
 fn wait(s: &mut TestApp, secs: f64) -> bool {
@@ -432,4 +433,12 @@ fn a_tap_on_the_button_over_an_agents_card_is_the_buttons_not_the_cards() {
     // The same card, tapped away from the button, opens.
     tap_and_settle(&mut s, Pos2::new(60.0, c.y));
     assert!(s.app.panes.agents(id).unwrap().highlighted().is_none(), "the card was jumped to");
+}
+
+#[test]
+fn the_button_says_where_it_is_painted() {
+    let mut s = phone();
+    s.frames(2);
+    let rect = s.app.chrome.keyboard_button.rect.expect("the button");
+    s.pass(|_, ctx| assert!(painted::rects(ctx).iter().any(|r| r.contains(rect.center())), "gliding, it is not where its presses are claimed"));
 }
