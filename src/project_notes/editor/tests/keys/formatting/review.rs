@@ -10,30 +10,43 @@ use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::formatting::Mark;
 use crate::project_notes::editor::model::Pos;
 use crate::project_notes::editor::model::inline::{shown_col, spans};
+use crate::project_notes::editor::model::marking::line_constructs;
 
 const URL: &str = "http://new.example";
 
 #[test]
 fn a_links_text_reads_its_formatting() {
-    let read = |text: &str| spans(text).into_iter().map(|s| (s.text, s.bold, s.link)).collect::<Vec<_>>();
+    let read = |text: &str| spans(text).into_iter().map(|s| (s.text, s.bold, s.link.is_some())).collect::<Vec<_>>();
     let run = |text: &str, bold, link| (text.to_string(), bold, link);
     assert_eq!(read("[see **this**](u) x"), [run("see ", false, true), run("this", true, true), run(" x", false, false)]);
     // The markers inside are hidden too.
     assert_eq!(shown_col(&spans("[see **this**](u) x"), 17), 8);
     assert_eq!(read("[[1]](u)"), [run("[1]", false, true)]);
-    assert_eq!(read("[[a](u)](v)"), [run("[", false, false), run("a", false, true), run("](v)", false, false)]);
-    assert!(spans("[`a]`](u)").iter().any(|s| s.code && s.link));
-    assert!(spans("[a [b](u)").iter().all(|s| !s.link || s.text == "b"));
+    assert_eq!(read("[[a](u)](v)"), [run("[a](u)", false, true)], "links don't nest");
+    assert!(spans("[`a`](u)").iter().all(|s| s.code && s.link == Some((6, 7))));
+    assert!(spans("[a [b](u)").iter().all(|s| s.link.is_none() || s.text == "b"));
 }
 
 #[test]
 fn links_in_links_are_read_quickly() {
-    // Each level once took twice the time of the one inside it.
+    // Looked into level by level, each takes twice the time of the one inside it.
     let started = Instant::now();
     let text = format!("{}a{}", "[".repeat(200), "](u)".repeat(200));
-    let read = spans(&text);
+    assert!(!spans(&text).is_empty());
+    assert!(!line_constructs(&format!("[!{text}](v)"), 0).is_empty());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-    assert_eq!(read.iter().filter(|s| s.link).map(|s| s.text.as_str()).collect::<Vec<_>>(), ["a"]);
+}
+
+#[test]
+fn a_bare_address_is_never_cut() {
+    const AT: &str = "https://a.example/b";
+    for key in [Key::B, Key::I] {
+        press(key, "see https://a.exa|mple/b", "see https://a.exa|mple/b");
+        press(key, "see https://^a.example|/b", "see https://^a.example|/b");
+    }
+    twice(Key::B, &format!("see ^{AT}|"), &format!("see **^{AT}|**"), &format!("see ^{AT}|"));
+    press(Key::K, "see https://a.exa|mple/b now", &format!("see [{AT}](|) now"));
+    assert_eq!(pasted(&format!("^see {AT} now|"), URL), format!("[see {AT} now]({URL})|"));
 }
 
 #[test]

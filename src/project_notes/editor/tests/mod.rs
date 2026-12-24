@@ -8,6 +8,7 @@ mod code_blocks;
 mod editing;
 mod folding;
 mod keys;
+mod links;
 mod look;
 mod pointer;
 mod rig;

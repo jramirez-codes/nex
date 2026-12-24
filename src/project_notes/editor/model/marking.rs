@@ -329,7 +329,9 @@ fn link_over(line: &str, marker: usize, range: Range<usize>, address: &str) -> O
     let before = line_constructs(line, marker);
     let new_chars: Vec<char> = new.chars().collect();
     let (old_hidden, new_hidden) = (hidden(&before, chars.len()), hidden(&after, new_chars.len()));
-    let old = before.iter().map(|c| read(&chars, &old_hidden, c));
+    // A bare address in it is the link's text now, and no link of its own.
+    let inside = |c: &&Construct| c.kind == ConstructKind::Address && range.start <= c.all.start && c.all.end <= range.end;
+    let old = before.iter().filter(|c| !inside(c)).map(|c| read(&chars, &old_hidden, c));
     let others = after.iter().enumerate().filter(|(i, _)| *i != made).map(|(_, c)| read(&new_chars, &new_hidden, c));
     (old.eq(others) && keeps_kind(line, &new)).then_some(new)
 }
@@ -346,7 +348,8 @@ pub fn link(line: &str, marker: usize, range: Range<usize>, address: &str) -> Op
         let was = grown.clone();
         for c in &found {
             let overlaps = c.all.start < grown.end && grown.start < c.all.end;
-            let inside = c.content.start <= grown.start && grown.end <= c.content.end;
+            // An address is linked whole.
+            let inside = c.kind != ConstructKind::Address && c.content.start <= grown.start && grown.end <= c.content.end;
             if overlaps && !inside {
                 grown = grown.start.min(c.all.start)..grown.end.max(c.all.end);
             }

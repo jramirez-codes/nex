@@ -63,8 +63,9 @@ pub struct Touch {
     /// A mouse drag moved while its button was down.
     dragged: bool,
     /// A long press on empty space: where, in column coordinates, so the menu has a place
-    /// to point at though nothing is selected.
-    point: Option<Vec2>,
+    /// to point at though nothing is selected, and the edit count then: an edit ends it, as a
+    /// click does.
+    point: Option<(Vec2, u64)>,
     /// The selection (or that point) on screen as last painted, clipped to the editor.
     selection: Option<Rect>,
     /// The menu to ask the app for, taken by [`Editor::show`]'s output.
@@ -119,7 +120,7 @@ impl Editor {
         };
         let mut union = rects.into_iter().reduce(|a, b| a.union(b)).map(|r| r.translate(origin.to_vec2()));
         if union.is_none() && shown {
-            union = self.touch.point.map(|p| Rect::from_center_size(origin + p, Vec2::splat(2.0)));
+            union = self.touch.point.filter(|(_, edits)| *edits == self.edits).map(|(p, _)| Rect::from_center_size(origin + p, Vec2::splat(2.0)));
         }
         self.touch.selection = union.filter(|r| r.intersects(rect)).map(|r| r.intersect(rect));
     }
@@ -203,7 +204,7 @@ impl Editor {
         self.anchor = None;
         self.typing = false;
         self.pref_x = None;
-        self.touch.point = at;
+        self.touch.point = at.map(|at| (at, self.edits));
     }
 
     /// The held finger is at `at` (column coordinates; `pointer` on screen): once it has moved,
@@ -233,6 +234,13 @@ impl Editor {
         let dt = ui.input(|i| i.stable_dt).min(MAX_DT);
         self.scroll.by(depth.clamp(-2.0, 2.0) * SCROLL_SPEED * dt);
         ui.ctx().request_repaint();
+    }
+
+    /// A click or a tap: the menu of a long press on empty space is done with.
+    pub(super) fn clicked(&mut self) {
+        if self.drag != Drag::Held {
+            self.touch.point = None;
+        }
     }
 
     /// A mouse drag moved the caret.

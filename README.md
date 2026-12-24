@@ -300,7 +300,7 @@ ssh-mic = off        # no mic button in ssh panes
 - **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
   a foldable Notes group in the agent's card. A note opens in a tab of its own, as a pane
   that moves, splits and zooms like any other, with a live-preview editor (markdown renders as
-  you type; the line you're on shows its syntax). **Read** in the menu over selected text is a
+  you type; the line you're on shows its syntax). Ctrl+click (Cmd+click on macOS, a tap on a phone) opens a link. **Read** in the menu over selected text is a
   Reading aid: it lights up the words that matter one after another, at the speed you set. Agents
   keep their own notes with `nex-host note`. Agents on an ssh host get their notes too, read and
   saved through that host's nex-host.
@@ -350,7 +350,7 @@ ssh-mic = off        # no mic button in ssh panes
 - **Scrollback search.** `Ctrl+Shift+F` opens a floating search field that highlights every
   match and steps through them.
 - **Clickable links.** Ctrl+hover underlines URLs and OSC 8 hyperlinks, and Ctrl+click opens
-  them.
+  them. Links in project notes open the same way, or with a tap on a phone.
 - **Mouse everywhere.** Selection (word, line and block), SGR mouse reporting for TUIs,
   alternate-scroll for `less` and `man`, and bracketed paste.
 - **Simple config.** Ghostty-style `key = value` file that applies as soon as you save it.
@@ -747,7 +747,7 @@ Mouse actions (use Cmd instead of Ctrl on macOS):
 - Double-click selects a word, triple-click a line, and Alt+drag a block.
 - Hold Shift to select text inside apps that capture the mouse. Panes showing an agent need no
   Shift: a drag or a double or triple click selects, and a plain click still reaches the agent.
-- Ctrl+click opens a link.
+- Ctrl+click opens a link, in a terminal or a note.
 - Middle-click closes a tab, and dragging a tab reorders it.
 - Drag the gap between two panes to resize them.
 - Drag a pane by its header onto another pane to swap the two (`Esc` cancels). With

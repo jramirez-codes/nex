@@ -15,7 +15,8 @@ type Construct3 = (ConstructKind, String, String);
 /// Words with nothing that is inline syntax.
 const WORDS: [&str; 9] = ["one", "two", "über", "don't", "a_b", "x", ".", "->", "2"];
 /// Words that are some.
-const SYNTAX: [&str; 17] = [
+const SYNTAX: [&str; 18] = [
+    "https://a.example/b_c",
     "**bold**",
     "*it*",
     "__b__",
@@ -241,7 +242,9 @@ fn random_formatting_keeps_the_text_and_undoes() {
                     (read, now) = (reads(&typed_old), reads(&typed_new));
                 }
                 for (line, (old, new)) in read.iter().zip(now).enumerate() {
-                    let others = |r: &[Construct3]| r.iter().filter(|c| Some(c.0) != mark).cloned().collect::<Vec<_>>();
+                    // (A bare address linked is that link's text.)
+                    let counts = |c: &&Construct3| Some(c.0) != mark && (mark.is_some() || c.0 != ConstructKind::Address);
+                    let others = |r: &[Construct3]| r.iter().filter(counts).cloned().collect::<Vec<_>>();
                     let (old, mut new) = (others(old), others(&new));
                     // A link's press makes one more of them, and no other difference.
                     if mark.is_none() && new.len() == old.len() + 1 {
