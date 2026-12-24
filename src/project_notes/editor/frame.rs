@@ -5,7 +5,7 @@ use egui::{Painter, Rect, Sense, Ui};
 
 use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::reveal::Reveal;
-use crate::project_notes::editor::model::{self, Pos};
+use crate::project_notes::editor::model::{self, LineKind, Pos};
 use crate::project_notes::editor::view::{self, Arrows, Layout, LayoutKey};
 use crate::project_notes::editor::{Editor, EditorArgs, EditorOutput};
 use crate::ui::motion::scroll::ScrollView;
@@ -22,6 +22,12 @@ impl Editor {
         // A note being read is all rendered: there is no caret in it.
         let focused = focused && self.reading.is_none();
         let mut reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
+        let line = self.caret.line;
+        self.under_table = self.under_table.filter(|id| focused && self.anchor.is_none() && self.ids[line] == *id);
+        if self.under_table.is_some() && !kinds[line].is_table() {
+            let mut above = (0..line).rev().take_while(|&l| kinds[l].is_table());
+            reveal.tables.extend(above.find(|&l| kinds[l] == LineKind::TableHead));
+        }
         // Text stays still under a pointer that selects: what syntax shows changes on release. So does
         // whether a table is open, under any press: it moves the lines below.
         if self.drag != Drag::None
@@ -48,14 +54,44 @@ impl Editor {
             return;
         }
         let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights, key.can_run);
-        // A table is not as high open as closed: the caret, when it is on screen, stays where it was.
-        let turned = |k: &LayoutKey| (k.edits, k.zoom, k.width) == (key.edits, key.zoom, key.width) && k.reveal.tables != key.reveal.tables;
-        let was = self.view.as_ref().filter(|(k, _)| turned(k));
-        let dy = was.map(|(_, l)| l.caret_rect(self.caret.line, self.caret.col).min.y - self.scroll.pos);
+        let anchor = self.table_anchor(&key);
         self.view = Some((key, layout));
-        if let Some(dy) = dy.filter(|dy| (0.0..self.view_h).contains(dy)) {
-            self.keep_anchored(self.caret, dy);
+        self.view_ids.clone_from(&self.ids);
+        if let Some((pos, dy)) = anchor {
+            self.keep_anchored(pos, dy);
         }
+    }
+
+    /// A table is not as high open as closed. When the layout for `key` opens or closes one: the
+    /// char to keep in place, and where its row's top is below the top of the view. It is the
+    /// caret when that is on screen, else the char at the top of the view.
+    fn table_anchor(&self, key: &LayoutKey) -> Option<(Pos, f32)> {
+        let (last, lay) = self.view.as_ref()?;
+        let open = |k: &LayoutKey, ids: &[u64]| -> Vec<Option<u64>> { k.reveal.tables.iter().map(|&l| ids.get(l).copied()).collect() };
+        if (last.zoom, last.width) != (key.zoom, key.width) || open(last, &self.view_ids) == open(key, &self.ids) {
+            return None;
+        }
+        let dy = |p: Pos| lay.caret_rect(p.line, p.col).min.y - self.scroll.pos;
+        // An edit can have moved the caret in its line, or to a new one: then it is the start of
+        // its line, or of the nearest one above that was there before.
+        let caret = if last.edits == key.edits {
+            Some((self.caret, self.caret))
+        } else {
+            let was = |line: usize| self.view_ids.iter().position(|id| *id == self.ids[line]);
+            (0..=self.caret.line).rev().find_map(|line| {
+                let old = was(line)?;
+                // Pushed down by new lines alone (Enter at its start): the first of those is there now.
+                let pushed = old < line && (old..line).all(|l| was(l).is_none());
+                Some((Pos::new(old, 0), Pos::new(if pushed { old } else { line }, 0)))
+            })
+        };
+        if let Some((old, new)) = caret.filter(|(old, _)| (0.0..self.view_h).contains(&dy(*old))) {
+            return Some((new, dy(old)));
+        }
+        let top = lay.at(0.0, self.scroll.pos)?;
+        let id = self.view_ids.get(top.line)?;
+        let line = self.ids.iter().position(|i| i == id)?;
+        Some((Pos::new(line, top.col), dy(top)))
     }
 
     pub(super) fn layout(&self) -> Option<&Layout> {

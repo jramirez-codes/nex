@@ -10,6 +10,7 @@ use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{Pos, table};
 
 mod random;
+mod review;
 
 /// Lines 2 to 5 are the table.
 const NOTE: &str = "intro pear\n\n| name | qty |\n|------|-----|\n| apple | 3 |\n| pear | 12 |\n\nafter";

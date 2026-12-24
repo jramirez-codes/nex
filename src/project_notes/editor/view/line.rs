@@ -96,7 +96,7 @@ impl LineView {
 
     /// How far down from its top it draws: past its height for the header of a table shown row by
     /// row, whose cells are the first row's labels.
-    pub(super) fn reach(&self) -> f32 {
+    pub fn reach(&self) -> f32 {
         let cells = self.table.iter().flat_map(|t| &t.cells);
         cells.map(|c| c.at.y + c.galley.size().y).fold(self.height, f32::max)
     }

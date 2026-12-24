@@ -5,7 +5,7 @@ use std::ops::Range;
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::inline::{Construct, ConstructKind};
 use crate::project_notes::editor::model::marking::{self, Change, line_constructs, trimmed};
-use crate::project_notes::editor::model::{self, LineKind, Pos};
+use crate::project_notes::editor::model::{self, LineKind, Pos, table};
 use nex_host::notes::UNTITLED;
 
 /// What [`Editor::toggle_mark`] puts around text.
@@ -32,21 +32,58 @@ impl Mark {
     }
 }
 
-/// The part of one line [`Editor::toggle_mark`] works on, in chars.
+/// Text that takes marks by itself: a line, or a table's cell.
+struct Part {
+    /// Where it is in its line.
+    cols: Range<usize>,
+    text: String,
+    /// Where the inline text of `text` starts.
+    marker: usize,
+    /// How many chars at the start of `text` are not in the line.
+    lead: usize,
+}
+
+impl Part {
+    fn line(line: &str, marker: usize) -> Part {
+        Part { cols: 0..line.chars().count(), text: line.to_owned(), marker, lead: 0 }
+    }
+
+    /// The cells of a table's row.
+    fn cells(line: &str) -> Vec<Part> {
+        let part = |cols: Range<usize>| {
+            // Behind a `|`, so that a cell like `# x` or `- x` doesn't read as another kind of line.
+            let text = "| ".chars().chain(line.chars().skip(cols.start).take(cols.len())).collect();
+            Part { cols, text, marker: 2, lead: 2 }
+        };
+        table::cells(line).into_iter().map(part).collect()
+    }
+
+    /// The column in `text` of the line's column `col`, or of the nearest it has.
+    fn at(&self, col: usize) -> usize {
+        col.clamp(self.cols.start, self.cols.end) - self.cols.start + self.lead
+    }
+}
+
+/// What [`Editor::toggle_mark`] works on in one [`Part`], in columns of its text.
 struct Piece {
     line: usize,
+    part: Part,
     range: Range<usize>,
-    /// Where the line's inline text starts.
-    marker: usize,
     /// The constructs of the mark's kind that overlap it.
     same: Vec<Construct>,
 }
 
 impl Piece {
-    fn new(line: usize, range: Range<usize>, marker: usize, found: Vec<Construct>, kind: ConstructKind) -> Piece {
+    fn new(line: usize, part: Part, range: Range<usize>, found: Vec<Construct>, kind: ConstructKind) -> Piece {
         let same = found.into_iter().filter(|c| c.kind == kind && c.all.start < range.end && range.start < c.all.end);
-        Piece { line, marker, same: same.collect(), range }
+        Piece { line, part, same: same.collect(), range }
     }
+}
+
+/// Whether `cols` of `line` can't be a link's text for being in a table and not in one cell of it.
+fn parts_cells(line: &str, kind: LineKind, cols: Range<usize>) -> bool {
+    let within = |c: &Range<usize>| c.start <= cols.start && cols.end <= c.end;
+    kind == LineKind::TableRule || kind.is_table() && !cols.is_empty() && !table::cells(line).iter().any(within)
 }
 
 /// The word the caret at `col` is in or right after, not reaching before `from`.
@@ -82,17 +119,20 @@ impl Editor {
         let kinds = model::classify(&self.lines);
         let mut pieces = Vec::new();
         for (line, &kind) in kinds.iter().enumerate().take(last.line + 1).skip(first.line) {
-            if kind.is_code_block() || matches!(kind, LineKind::Rule | LineKind::Blank) {
+            if kind.is_code_block() || matches!(kind, LineKind::Rule | LineKind::TableRule | LineKind::Blank) {
                 continue;
             }
-            let marker = model::marker_len(&self.lines[line], kind);
-            let chars: Vec<char> = self.lines[line].chars().collect();
+            let text = &self.lines[line];
             let from = if line == first.line { first.col } else { 0 };
-            let to = if line == last.line { last.col } else { chars.len() };
-            let range = trimmed(&chars, from.max(marker)..to.max(marker));
-            if !range.is_empty() {
-                let found = line_constructs(&self.lines[line], marker);
-                pieces.push(Piece::new(line, range, marker, found, mark.kind()));
+            let to = if line == last.line { last.col } else { text.chars().count() };
+            let parts = if kind.is_table() { Part::cells(text) } else { vec![Part::line(text, model::marker_len(text, kind))] };
+            for part in parts {
+                let chars: Vec<char> = part.text.chars().collect();
+                let range = trimmed(&chars, part.at(from).max(part.marker)..part.at(to).max(part.marker));
+                if !range.is_empty() {
+                    let found = line_constructs(&part.text, part.marker);
+                    pieces.push(Piece::new(line, part, range, found, mark.kind()));
+                }
             }
         }
         self.toggle_pieces(mark, &pieces, true);
@@ -102,7 +142,7 @@ impl Editor {
     fn toggle_at_caret(&mut self, mark: Mark) {
         let line = self.caret.line;
         let kind = model::classify(&self.lines)[line];
-        if kind.is_code_block() {
+        if kind.is_code_block() || kind == LineKind::TableRule {
             return;
         }
         let marker = self.pair_marker(line, kind);
@@ -123,16 +163,19 @@ impl Editor {
         if self.remove_empty_pair(mark, marker, col) {
             return;
         }
-        let found = line_constructs(&self.lines[line], marker);
-        let around = found.iter().filter(|c| c.kind == mark.kind() && c.all.start <= col && col <= c.all.end);
-        if let Some(range) = around.min_by_key(|c| c.all.len()).map(|c| c.all.clone()) {
-            return self.toggle_pieces(mark, &[Piece::new(line, range, marker, found, mark.kind())], false);
-        }
-        match word(&chars, marker, col) {
-            Some(range) => self.toggle_pieces(mark, &[Piece::new(line, range, marker, found, mark.kind())], false),
+        let text = &self.lines[line];
+        let mut cells = if kind.is_table() { Part::cells(text) } else { Vec::new() }.into_iter();
+        let cell = cells.find(|p| p.cols.start <= col && col <= p.cols.end);
+        let part = cell.unwrap_or_else(|| Part::line(text, marker));
+        let (at, chars) = (part.at(col), part.text.chars().collect::<Vec<char>>());
+        let found = line_constructs(&part.text, part.marker);
+        let around = found.iter().filter(|c| c.kind == mark.kind() && c.all.start <= at && at <= c.all.end);
+        let around = around.min_by_key(|c| c.all.len()).map(|c| c.all.clone());
+        match around.or_else(|| word(&chars, part.marker, at)) {
+            Some(range) => self.toggle_pieces(mark, &[Piece::new(line, part, range, found, mark.kind())], false),
             None => {
                 let m = mark.markers()[0];
-                if marking::takes_pair(&self.lines[line], marker, col, m, m, mark.kind()) {
+                if marking::takes_pair(&part.text, part.marker, at, m, m, mark.kind()) {
                     self.splice(col..col, &format!("{m}{m}"), col + m.len());
                     self.pair = Some((self.edits, self.caret, mark));
                 }
@@ -155,14 +198,14 @@ impl Editor {
         let tried: Vec<(bool, Option<Change>)> = pieces
             .iter()
             .map(|p| {
-                let line = &self.lines[p.line];
-                let on = marking::mark(line, p.marker, p.range.clone(), &p.same, mark.kind(), mark.markers(), partly);
-                (marking::covered(line, p.marker, p.range.clone(), &p.same), on)
+                let (text, marker) = (&p.part.text, p.part.marker);
+                let on = marking::mark(text, marker, p.range.clone(), &p.same, mark.kind(), mark.markers(), partly);
+                (marking::covered(text, marker, p.range.clone(), &p.same), on)
             })
             .collect();
         // One that can't take the mark has no say.
         let off = tried.iter().any(|t| t.0) && tried.iter().all(|(marked, on)| *marked || on.is_none());
-        let mut changes: Vec<(usize, Change)> = pieces
+        let mut changes: Vec<(&Piece, Change)> = pieces
             .iter()
             .zip(tried)
             .filter_map(|(p, (marked, on))| {
@@ -170,27 +213,32 @@ impl Editor {
                     on
                 } else if marked {
                     // Past the constructs' ends, so that they come off whole.
-                    let range = if partly { p.range.clone() } else { 0..self.lines[p.line].chars().count() };
-                    marking::unmark(&self.lines[p.line], p.marker, range, &p.same, mark.kind(), mark.markers())
+                    let range = if partly { p.range.clone() } else { 0..p.part.text.chars().count() };
+                    marking::unmark(&p.part.text, p.part.marker, range, &p.same, mark.kind(), mark.markers())
                 } else {
                     None
                 };
-                change.map(|c| (p.line, c))
+                change.map(|c| (p, c))
             })
             .collect();
         // Markers selected in part can come out just as they went in.
-        changes.retain(|(line, c)| c.text != self.lines[*line]);
-        let (Some(first), Some(last)) = (changes.first().map(|c| c.0), changes.last().map(|c| c.0)) else { return };
+        changes.retain(|(p, c)| c.text != p.part.text);
+        let (Some(first), Some(last)) = (changes.first().map(|c| c.0.line), changes.last().map(|c| c.0.line)) else { return };
         self.show_lines(first..last + 1);
         self.checkpoint();
         self.typing = false;
-        for (line, change) in changes {
-            for pos in std::iter::once(&mut self.caret).chain(self.anchor.as_mut()) {
-                if pos.line == line {
-                    pos.col = change.moved(pos.col);
+        // The last first: the columns of the cells before it in its line stay right.
+        for (Piece { line, part, .. }, change) in changes.into_iter().rev() {
+            let (line, cols) = (*line, part.cols.clone());
+            let new: String = change.text.chars().skip(part.lead).collect();
+            for pos in std::iter::once(&mut self.caret).chain(self.anchor.as_mut()).filter(|p| p.line == line) {
+                if pos.col > cols.end {
+                    pos.col = pos.col - cols.len() + new.chars().count();
+                } else if pos.col >= cols.start {
+                    pos.col = cols.start + change.moved(part.at(pos.col)) - part.lead;
                 }
             }
-            self.lines[line] = change.text;
+            self.lines[line] = marking::replaced(&self.lines[line], cols, &new);
         }
         self.edited();
     }
@@ -239,7 +287,7 @@ impl Editor {
         let (first, last) = self.selection().unwrap_or((self.caret, self.caret));
         let line = self.caret.line;
         let kind = model::classify(&self.lines)[line];
-        if first.line != last.line || kind.is_code_block() {
+        if first.line != last.line || kind.is_code_block() || parts_cells(&self.lines[line], kind, first.col..last.col) {
             return;
         }
         let marker = self.pair_marker(line, kind);
@@ -308,7 +356,7 @@ impl Editor {
         }
         let line = first.line;
         let kind = model::classify(&self.lines)[line];
-        if kind.is_code_block() {
+        if kind.is_code_block() || parts_cells(&self.lines[line], kind, first.col..last.col) {
             return false;
         }
         let marker = model::marker_len(&self.lines[line], kind);

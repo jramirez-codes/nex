@@ -3,13 +3,13 @@
 
 use std::ops::Range;
 
-use egui::{Event, PointerButton, Pos2, Vec2};
+use egui::{Event, Key, PointerButton, Pos2, Vec2};
 
 use super::{boxes, chars, raw, rendered};
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{self, LineKind, Pos, table};
 use crate::project_notes::editor::tests::rules::random::Rng;
-use crate::project_notes::editor::tests::{NONE, Rig, layout_of};
+use crate::project_notes::editor::tests::{CTRL, NONE, Rig, layout_of};
 use crate::project_notes::editor::view::Hit;
 
 const CASES: u64 = 60;
@@ -147,10 +147,6 @@ fn check_hits(e: &Editor, at: &str) {
         }
         for l in t.clone() {
             let v = &lay.lines[l];
-            // A click on a label is one on the row under it.
-            if l == t.start && labelled(e, l) {
-                continue;
-            }
             for (c, cell) in v.table.as_ref().expect("rendered").cells.iter().enumerate() {
                 for (ch, r) in chars(cell.at, &cell.galley) {
                     if r.width() <= 0.0 {
@@ -176,7 +172,8 @@ fn check_click(rig: &mut Rig, e: &mut Editor, r: &mut Rng, at: &str) {
     let cells: Vec<(usize, usize, Range<usize>)> = tables(e)
         .into_iter()
         .flat_map(|t| t.clone().map(move |l| (t.clone(), l)))
-        .filter(|(t, l)| !(*l == t.start && labelled(e, *l)))
+        // (An empty header drawn in a row has no text to click.)
+        .filter(|(t, l)| !(*l == t.start && labelled(e, *l) && table::cells(&e.lines[*l]).iter().any(|c| c.is_empty())))
         .flat_map(|(t, l)| {
             let n = layout_of(e).lines[l].table.as_ref().map_or(0, |line| line.cells.len());
             (0..n).map(move |c| (l, c, t.clone()))
@@ -214,6 +211,42 @@ fn check_click(rig: &mut Rig, e: &mut Editor, r: &mut Rng, at: &str) {
     assert!(t.clone().all(|l| raw(e, l)), "the table {t:?} is not open after a click\n{at}");
 }
 
+/// The pane losing and getting the focus opens and closes tables: the text at the top of the view,
+/// or the caret when it is in view, stays.
+fn check_still(rig: &mut Rig, e: &mut Editor, r: &mut Rng, at: &str) {
+    let max = |e: &Editor| (layout_of(e).height - 600.0).max(0.0);
+    e.scroll.set(max(e) * r.below(100) as f32 / 100.0);
+    rig.frame(e, vec![]);
+    for _ in 0..2 {
+        let lay = layout_of(e);
+        let y = |e: &Editor, p: Pos| layout_of(e).caret_rect(p.line, p.col).min.y - e.scroll.pos;
+        let caret = Some(e.caret).filter(|c| (0.0..600.0).contains(&y(e, *c)));
+        let pos = caret.or_else(|| lay.at(0.0, e.scroll.pos)).expect("a line");
+        let was = y(e, pos);
+        rig.focused = !rig.focused;
+        rig.frame(e, vec![]);
+        // (Unless the note ends there.)
+        let held = e.scroll.pos <= 0.5 || e.scroll.pos >= max(e) - 0.5;
+        assert!(held || (y(e, pos) - was).abs() <= 1.0, "{pos:?} went from {was} to {}\n{at}", y(e, pos));
+    }
+}
+
+/// Bold over everything leaves every table the shape it had, and undo the text.
+fn check_bold(e: &mut Editor, at: &str) {
+    let shape = |e: &Editor| -> Vec<(LineKind, usize)> {
+        let kinds = model::classify(&e.lines);
+        kinds.into_iter().zip(&e.lines).filter(|(k, _)| k.is_table()).map(|(k, l)| (k, table::cells(l).len())).collect()
+    };
+    let (text, was) = (e.text(), shape(e));
+    e.select_all();
+    e.key(Key::B, CTRL);
+    assert_eq!(shape(e), was, "after bold: {}\n{at}", e.text());
+    if e.text() != text {
+        e.undo();
+    }
+    assert_eq!(e.text(), text, "bold undone\n{at}");
+}
+
 fn run(quarter: u64) {
     let mut rig = Rig::new();
     for case in 0..CASES {
@@ -245,7 +278,9 @@ fn run(quarter: u64) {
         check_raw_or_rendered(&e, rig.focused, &at);
         check_rendered(&e, &at);
         check_hits(&e, &at);
+        check_still(&mut rig, &mut e, &mut r, &at);
         check_click(&mut rig, &mut e, &mut r, &at);
+        check_bold(&mut e, &at);
     }
 }
 

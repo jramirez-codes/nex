@@ -117,7 +117,12 @@ pub struct Editor {
     edits: u64,
     /// The last frame's layout (also what Up and Down move through).
     view: Option<(LayoutKey, Layout)>,
+    /// The `ids` of the lines in `view`.
+    view_ids: Vec<u64>,
     view_h: f32,
+    /// The line Enter made right under a table: while the caret is on it the table stays open, for
+    /// another row.
+    under_table: Option<u64>,
     drag: Drag,
     /// The code blocks' syntax colours, kept per block.
     highlights: Highlights,
@@ -167,7 +172,9 @@ impl Editor {
             reveal_caret: false,
             edits: 0,
             view: None,
+            view_ids: Vec::new(),
             view_h: 600.0,
+            under_table: None,
             drag: Drag::None,
             highlights: Highlights::default(),
             buttons: ButtonState::default(),
