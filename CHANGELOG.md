@@ -76,6 +76,9 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- A new 30-second trailer, with music and captions, replaces the 10-second promo on the website
+  and in the README, and the other clips are re-recorded. One script films and edits it
+  (`tools/demo/trailer.py`), without a display.
 - The Files pane has the Agents pane's Liquid Glass, in list and grid view. The selected item
   is marked by a piece of accent-tinted glass that glides to the next one as the selection
   moves; when several are marked, each has still glass. The right-click menu (a long press on

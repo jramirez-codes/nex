@@ -315,6 +315,13 @@ Outside the Rust code:
 
 ## Demo recordings
 
-The GIFs in `site/public/demo/` are recordings of the real app: `tools/demo/record.py` plays the
-scenes in `tools/demo/scenes.py` (Hyprland), `tools/demo/make_gifs.py` cuts them into clips, and
-`tools/demo/promo.py` puts the promo clip on a backdrop (`--no-captions` makes the README's `hero.gif`).
+Everything in `site/public/demo/` is the real app, filmed and edited by the scripts in `tools/demo/`.
+They need no display: nex runs in a private headless sway session with a throwaway home and "server"
+(`session.py`), and gets its keys and pointer from `wayland.py`.
+
+- `trailer.py` makes the trailer (`promo.mp4`, `promo.webp` for the README, `promo.jpg`) in one command:
+  it builds nex, films the shots in `shots.py`, synthesizes the score (`music.py`) and cuts them together.
+  `--only SHOT` films one again; `--edit` only cuts.
+- `record.py` films the site's shorter clips (`scenes.py`), and `make_clips.py` cuts them.
+- `appstore.py` takes the App Store screenshots, on a headless output of a Hyprland session.
+- `python3 -m unittest discover -s tools/demo` tests the parts that need neither a GPU nor nex.

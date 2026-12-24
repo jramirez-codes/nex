@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A stand-in coding agent for the promo recording: it waits for a task to be typed in (as
+# A stand-in coding agent for the recordings: it waits for a task to be typed in (as
 # nex-host types one into any agent), "works" on it for a fixed time, printing a believable
 # transcript and keeping a spinner in its title, then reports with `nex-host done` and goes
 # idle for the next one. Every take comes out the same and nothing is billed or pushed.

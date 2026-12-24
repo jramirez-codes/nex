@@ -1,4 +1,4 @@
-# The promo's pipeline: a planner, three builders in parallel (each in a worktree of its
+# The demo pipeline: a planner, three builders in parallel (each in a worktree of its
 # own), then one merger taking their PRs first come, first served. Every stage runs
 # stub-agent instead of a real agent (setup.sh fills in @STUB@), so a take is the same each
 # time, costs nothing and pushes nothing. search is kind "codex" and export kind "pi", the rest

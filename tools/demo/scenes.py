@@ -2,7 +2,7 @@
 
 Every scene starts and ends on the same footing: a single tab, focused on a shell, so they
 can be reordered or recorded on their own. `d.mark` brackets the part that becomes the clip;
-make_gifs.py names each GIF after it.
+make_clips.py names each clip after it.
 """
 
 from pathlib import Path

@@ -438,12 +438,13 @@ def cut(out: Path, draft: bool) -> None:
     fps, size = (30, (960, 540)) if draft else (60, (W, H))
     total, share = round(DURATION * fps), fps // 2 * 3
     jobs = [(a, min(total, a + share), fps, size, str(TAKES / f"cut-{a:05}.mkv")) for a in range(0, total, share)]
+    score = TAKES / "score.wav"
     with ProcessPoolExecutor(WORKERS) as pool:
+        scored = pool.submit(music.render, score, DURATION, [c.start for c in STORY], FINALE)
         parts = list(pool.map(segment, jobs))
+        scored.result()
     listing = TAKES / "cut.txt"
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
-    score = TAKES / "score.wav"
-    music.render(score, DURATION, [c.start for c in STORY], FINALE)
     joined = ["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
     subprocess.run([*joined, "-i", str(score), "-c:v", "libx264", "-preset", "slow" if not draft else "fast",
                     "-crf", "21", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",

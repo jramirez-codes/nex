@@ -1,5 +1,5 @@
 #!/bin/sh
-# Make the promo's demo repository: pr-team's toy todo app, with the stub pipeline in
+# Make the demo repository: pr-team's toy todo app, with the stub pipeline in
 # .nex/pipelines/demo.toml. Run `nex-host pipe demo "add stats, search and export"` in it.
 # usage: setup.sh DIR
 set -eu

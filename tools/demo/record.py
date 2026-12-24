@@ -5,7 +5,7 @@
 usage: record.py [OUT_DIR]          default target/demo; DEMO_SCENES=splits,search for some
 
 Writes OUT_DIR/take.mkv and OUT_DIR/timeline.json (where each clip starts and ends).
-make_gifs.py turns them into site/public/demo. The trailer has its own script, trailer.py,
+make_clips.py turns them into site/public/demo. The trailer has its own script, trailer.py,
 which uses the Recorder and Driver here.
 """
 
