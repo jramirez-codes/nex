@@ -1,7 +1,8 @@
 //! The glass materials the UI kit draws with, by role, so every surface of one kind is the
 //! same glass: [`pill`] (tabs, toasts, menus, notices), [`pill_fallback`] (the flat pill where
 //! Liquid Glass can't draw), [`pane`] (a pane over the wallpaper), [`notice`] and [`sheet`]
-//! (dialogs), and [`agents_highlight`] (what's selected in the Agents, Files and Changes panes). Painting
+//! (dialogs), [`well`], [`pick`] and [`button`] (what is in a dialog), and
+//! [`agents_highlight`] (what's selected in the Agents, Files and Changes panes). Painting
 //! stays in `paint`, `notice` and `sheet`, and the Agents pane's own `paint`.
 
 use egui::Color32;
@@ -67,6 +68,47 @@ pub fn agents_highlight(accent: Color32, strength: f32) -> Material {
         opacity: s.min(1.0),
         ..Material::CLEAR
     }
+}
+
+/// A well in a dialog sheet, holding a list or a field: smoked glass, dark enough to stand
+/// apart from the sheet and to keep its text readable over a bright window.
+pub fn well() -> Material {
+    Material { blur: 3.0, body: 0.0, glow: 0.05, highlight: 0.04, rim: 0.5, shadow: 0.0, ..Material::CONTROL }.tinted(Color32::from_black_alpha(61))
+}
+
+/// The highlight on what is picked in a [`well`]: [`agents_highlight`] in `color`, raised off
+/// the dark glass by a stronger rim and more light along its top.
+pub fn pick(color: Color32) -> Material {
+    Material {
+        tint: color.gamma_multiply(0.42),
+        blur: 1.0,
+        highlight: 0.34,
+        rim: 1.0,
+        rim_width: 1.1,
+        rim_far: 0.6,
+        shadow: 0.0,
+        ..agents_highlight(color, 1.0)
+    }
+}
+
+/// A button in a dialog sheet: clear glass with more light in it than a [`well`], or, with
+/// `accent`, tinted for the button that acts, deep enough for white text on any accent.
+pub fn button(accent: Option<Color32>) -> Material {
+    let clear = Material { blur: 3.0, shadow: 0.08, ..Material::CONTROL };
+    match accent {
+        Some(accent) => Material { body: 0.0, highlight: 0.16, rim: 0.9, ..clear }.tinted(under_white(accent).gamma_multiply(0.8)),
+        None => Material { body: 0.12, ..clear }.tinted(Color32::TRANSPARENT),
+    }
+}
+
+/// `color`, darkened as far as white text on it needs (a contrast of 4.5).
+fn under_white(color: Color32) -> Color32 {
+    let contrast = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        1.05 / (0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05)
+    };
+    let darker = (0..=20).map(|i| crate::ui::theme::darken(color, 1.0 - 0.05 * i as f32));
+    darker.into_iter().find(|c| contrast(*c) >= 4.5).unwrap_or(Color32::BLACK)
 }
 
 #[cfg(test)]
