@@ -299,8 +299,10 @@ fn by_touch_a_tap_runs_once_and_a_drag_scrolls() {
     let (mut rig, mut e) = rig_on(&format!("{}```sh\nls\n```\n{}end", "line\n".repeat(8), "line\n".repeat(60)));
     rig.touch = true;
     e.set_caret(0, 0);
-    rig.frame(&mut e, vec![]);
-    rig.frame(&mut e, vec![]);
+    // (A press just after the note jumped there would not count.)
+    for _ in 0..4 {
+        rig.frame(&mut e, vec![]);
+    }
     let (run, _) = both(&e);
     rig.touch(&mut e, TouchPhase::Start, run);
     rig.touch(&mut e, TouchPhase::End, run);
@@ -316,4 +318,24 @@ fn by_touch_a_tap_runs_once_and_a_drag_scrolls() {
     rig.frame(&mut e, vec![]);
     assert_eq!(rig.ran, ["ls"]);
     assert!(e.scroll.pos > 50.0, "the view scrolled: {}", e.scroll.pos);
+}
+
+/// A shell block inside a list item, its fences indented with it.
+const IN_LIST: &str = "- item\n\n  ```sh\n  cat <<EOF\n    a\n  EOF\n  ```\nafter";
+const IN_LIST_CODE: &str = "cat <<EOF\n  a\nEOF";
+
+#[test]
+fn run_on_a_block_in_a_list_leaves_off_the_fences_indentation() {
+    let (mut rig, mut e) = rig_on(IN_LIST);
+    let (run, _) = both(&e);
+    rig.click(&mut e, run);
+    assert_eq!(rig.ran, [IN_LIST_CODE]);
+}
+
+#[test]
+fn copy_on_a_block_in_a_list_leaves_off_the_fences_indentation() {
+    let (mut rig, mut e) = rig_on(IN_LIST);
+    let (_, copy) = both(&e);
+    rig.click(&mut e, copy);
+    assert_eq!(rig.copied, [IN_LIST_CODE]);
 }

@@ -8,7 +8,7 @@ use crate::ui::theme::Theme;
 
 /// The editor alone in a window, and what it is shown with.
 pub(in crate::project_notes::editor) struct Rig {
-    pub(super) ctx: egui::Context,
+    pub(in crate::project_notes::editor) ctx: egui::Context,
     pub(super) time: f64,
     pub(in crate::project_notes::editor) width: f32,
     pub(in crate::project_notes::editor) focused: bool,
@@ -32,6 +32,8 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) copied: Vec<String>,
     /// Everything a Run button handed out so far.
     pub(in crate::project_notes::editor) ran: Vec<String>,
+    /// The Reading bar is drawn over the editor while it reads, as the note pane does.
+    pub(in crate::project_notes::editor) bar: bool,
 }
 
 impl Rig {
@@ -54,6 +56,7 @@ impl Rig {
             tinted: Vec::new(),
             copied: Vec::new(),
             ran: Vec::new(),
+            bar: false,
         }
     }
 
@@ -66,7 +69,7 @@ impl Rig {
             events,
             ..Default::default()
         };
-        let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
+        let (focused, zoom, touch, bar) = (self.focused, self.zoom, self.touch, self.bar);
         let (mut changed, mut menus) = (false, 0);
         let (theme, cover) = (&self.theme, self.cover);
         let out = self.ctx.run(input, |ctx| {
@@ -83,6 +86,11 @@ impl Rig {
                 changed |= out.changed;
                 menus += usize::from(out.menu.is_some());
                 self.ran.extend(out.run);
+                if let Some(state) = e.reading().filter(|_| bar)
+                    && let Some(cmd) = crate::project_notes::editor::reading::bar::show(ui, ui.painter(), rect, Id::new("bar"), state, None)
+                {
+                    e.reading_command(cmd);
+                }
             });
         });
         self.edited |= changed;
