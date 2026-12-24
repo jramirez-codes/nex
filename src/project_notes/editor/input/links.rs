@@ -23,8 +23,7 @@ impl Editor {
     /// What the link at `at` (column coordinates) opens.
     pub(in crate::project_notes::editor) fn link_under(&self, at: Vec2) -> Option<String> {
         let (line, cols) = self.layout()?.link_at(at)?;
-        let address: String = self.lines.get(line)?.chars().skip(cols.start).take(cols.len()).collect();
-        links::opens(&address)
+        links::opens_at(self.lines.get(line)?, cols)
     }
 
     /// The mouse over the text at `at`, its button `pressed` this frame: with Ctrl (Cmd) held, a

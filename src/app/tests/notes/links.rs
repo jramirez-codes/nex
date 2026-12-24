@@ -38,6 +38,14 @@ fn on(s: &mut TestApp, text: &str) -> Pos2 {
     drawn.unwrap_or_else(|| panic!("{text:?} isn't drawn"))
 }
 
+/// Hold a finger at `at` until it selects, lift it, and let the menu show.
+fn long_press(s: &mut TestApp, at: Pos2) {
+    s.touch(0, TouchPhase::Start, at);
+    s.frames(60);
+    s.touch(0, TouchPhase::End, at);
+    s.frames(30);
+}
+
 fn click(s: &mut TestApp, at: Pos2, modifiers: Modifiers) {
     for events in [vec![Event::PointerMoved(at)], vec![btn(at, true)], vec![btn(at, false)]] {
         let mut input = s.input(events);
@@ -83,10 +91,7 @@ fn a_tap_opens_a_notes_links_on_a_phone() {
 fn a_tap_on_a_link_with_the_edit_menu_up_only_closes_the_menu() {
     let (mut s, _dir, id) = note_window(PHONE);
     let last = on(&mut s, "Last line.");
-    s.touch(0, TouchPhase::Start, last);
-    s.frames(60);
-    s.touch(0, TouchPhase::End, last);
-    s.frames(30);
+    long_press(&mut s, last);
     assert!(s.app.edit_menu_rect().is_some(), "the menu shows");
 
     let link = on(&mut s, "the page");
@@ -98,6 +103,23 @@ fn a_tap_on_a_link_with_the_edit_menu_up_only_closes_the_menu() {
     assert_eq!(s.app.panes.note(id).unwrap().copy(), None, "nothing is left selected");
 
     let link = on(&mut s, "[the page](https://a.example/page)");
+    s.tap(link);
+    assert_eq!(opened(), ["https://a.example/page"]);
+}
+
+#[test]
+fn a_link_opens_after_the_menu_of_a_long_press_on_an_empty_place_is_closed() {
+    let (mut s, _dir, id) = note_window(PHONE);
+    let last = on(&mut s, "Last line.");
+    long_press(&mut s, last + Vec2::new(0.0, 150.0));
+    assert!(s.app.edit_menu_rect().is_some(), "the menu shows");
+    assert_eq!(s.app.panes.note(id).unwrap().copy(), None, "over nothing");
+
+    s.tap(last);
+    s.frames(60);
+    assert_eq!(s.app.edit_menu_items(), None);
+    assert!(opened().is_empty());
+    let link = on(&mut s, "the page");
     s.tap(link);
     assert_eq!(opened(), ["https://a.example/page"]);
 }

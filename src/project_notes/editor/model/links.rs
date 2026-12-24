@@ -40,7 +40,7 @@ fn destination(chars: &[char], from: usize, hi: usize) -> Option<(Range<usize>, 
     let skip_space = |from: usize| (from..hi).find(|&j| !chars[j].is_whitespace());
     let from = skip_space(from)?;
     let (address, rest) = if chars[from] == '<' {
-        let end = (from + 1..hi).find(|&j| chars[j] == '>')?;
+        let end = (from + 1..hi).find(|&j| matches!(chars[j], '<' | '>')).filter(|&j| chars[j] == '>')?;
         (from + 1..end, end + 1)
     } else {
         let mut depth = 0;
@@ -77,6 +77,12 @@ fn ends_address(c: char) -> bool {
         || matches!(c, '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff3d}' | '\u{ff5b}'..='\u{ff65}')
 }
 
+/// Whether the char at `j` is a hyphen or en dash inside a name (`Michelson–Morley`), which an
+/// address can hold. (An em dash goes between words of a sentence.)
+fn joins(chars: &[char], j: usize, hi: usize) -> bool {
+    matches!(chars[j], '\u{2010}'..='\u{2013}') && j + 1 < hi && chars[j - 1].is_alphanumeric() && chars[j + 1].is_alphanumeric()
+}
+
 /// Where the bare `https://` address that starts at `i` of `chars[..hi]` ends, if one does. The
 /// punctuation after an address in a sentence isn't its own, nor is a `**` or `~~`.
 pub fn bare_end(chars: &[char], i: usize, hi: usize) -> Option<usize> {
@@ -90,7 +96,7 @@ pub fn bare_end(chars: &[char], i: usize, hi: usize) -> Option<usize> {
         return None;
     }
     let marks = |j: usize| matches!(chars[j], '*' | '~') && j + 1 < hi && chars[j + 1] == chars[j];
-    let mut end = (from..hi).find(|&j| ends_address(chars[j]) || marks(j)).unwrap_or(hi);
+    let mut end = (from..hi).find(|&j| (ends_address(chars[j]) && !joins(chars, j, hi)) || marks(j)).unwrap_or(hi);
     if end < hi && chars[end] == '>' && chars[end - 1] == '-' {
         end -= 1; // the `-` of an arrow
     }
@@ -128,9 +134,20 @@ pub fn ends(chars: &[char]) -> Vec<usize> {
     out
 }
 
+/// What the link whose address is at `at` in `line` opens (see [`opens`]). In `<…>` an address can
+/// have spaces.
+pub fn opens_at(line: &str, at: Range<usize>) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let address: String = chars.get(at.clone())?.iter().collect();
+    if at.start > 0 && chars[at.start - 1] == '<' {
+        return opens(&address.trim().replace(char::is_whitespace, "%20"));
+    }
+    opens(&address)
+}
+
 /// What a link to `address` opens: the address without a `"title"` after it. `None` when it isn't
 /// one that opens (see [`OPENS`]).
-pub fn opens(address: &str) -> Option<String> {
+fn opens(address: &str) -> Option<String> {
     let address = address.split_whitespace().next()?;
     let known = |p: &str| address.len() > p.len() && address.get(..p.len()).is_some_and(|a| a.eq_ignore_ascii_case(p));
     OPENS.into_iter().any(known).then(|| address.to_owned())
@@ -165,6 +182,10 @@ mod tests {
             ("（https://a.example/b）", "https://a.example/b"),
             ("https://a.example/é/日本", "https://a.example/é/日本"),
             ("https://a.example/b**です", "https://a.example/b"),
+            ("https://a.example/Michelson–Morley_x", "https://a.example/Michelson–Morley_x"),
+            ("https://a.example/b – and", "https://a.example/b"),
+            ("https://a.example/b– and", "https://a.example/b"),
+            ("https://a.example/b—and", "https://a.example/b"),
         ] {
             assert_eq!(bare(text).as_deref(), Some(address), "{text:?}");
         }
@@ -189,12 +210,20 @@ mod tests {
             ("[a](<https://a.example/b>)", "a", "https://a.example/b", ""),
             ("[![i](https://a.example/i.svg)](https://a.example/run)!", "![i](https://a.example/i.svg)", "https://a.example/run", "!"),
             ("[a]() b", "a", "", " b"),
+            ("[a](<https://a.example/x) then [b](<https://b.example>) end", "a", "<https://a.example/x", " then [b](<https://b.example>) end"),
         ] {
             let chars: Vec<char> = text.chars().collect();
             let of = |r: Range<usize>| chars[r].iter().collect::<String>();
             let (l, a, end) = bracketed(&chars, 0, chars.len()).expect(text);
             assert_eq!((of(l).as_str(), of(a).as_str(), of(end..chars.len()).as_str()), (label, address, rest), "{text:?}");
         }
+    }
+
+    #[test]
+    fn an_address_in_angle_brackets_can_have_spaces() {
+        assert_eq!(opens_at("[a](<https://a.example/b c>)", 5..26).as_deref(), Some("https://a.example/b%20c"));
+        assert_eq!(opens_at("[a](https://a.example/b c)", 4..25).as_deref(), Some("https://a.example/b"));
+        assert_eq!(opens_at("[a](u)", 4..50), None);
     }
 
     #[test]

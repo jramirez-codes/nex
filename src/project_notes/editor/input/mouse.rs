@@ -90,6 +90,9 @@ impl Editor {
             self.link_press(ui, text.filter(|_| ptr.touching));
         }
         self.press_or_drag(ui, rect, resp, ptr);
+        if resp.clicked() {
+            self.clicked();
+        }
         let mut changed = false;
         if !self.link_tap(resp, ptr.screen) {
             let on = self.pressed.map(|(h, _)| h);

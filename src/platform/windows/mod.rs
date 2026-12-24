@@ -179,9 +179,10 @@ pub fn open_uri(uri: &std::ffi::OsStr) {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let uri: Vec<u16> = uri.encode_wide().chain([0]).collect();
-    let open: Vec<u16> = "open\0".encode_utf16().collect();
-    // SAFETY: both strings end in a NUL and outlive the call; the other pointers may be null.
-    unsafe { ShellExecuteW(0, open.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // (No verb: the default one, as a double click uses. The call can hold up the window for a
+    // moment while the app starts.)
+    // SAFETY: `uri` ends in a NUL and outlives the call; the other pointers may be null.
+    unsafe { ShellExecuteW(0, std::ptr::null(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
 }
 
 pub fn pty_options(

@@ -1,6 +1,6 @@
 //! Presses, drags and long presses, and what their release may do (rule 4).
 
-use egui::{Event, Modifiers, PointerButton, Pos2, TouchPhase, Vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{self, Pos};
@@ -36,6 +36,8 @@ struct Press {
     link: Option<String>,
     /// It only stops a fling, or closes the edit menu over a selection in sight.
     stops: bool,
+    /// It may close the menu of a long press that selected nothing.
+    menu: bool,
     caret: Pos,
     /// How many links had been opened.
     opened: usize,
@@ -95,6 +97,11 @@ impl Run {
         self.last = Some(between.to);
         let click = between.to == press.at && !between.held && !press.copies && between.reload.is_none();
         let opened = self.check_opened(&press, click);
+        if between.held && self.e.selection().is_none() {
+            self.empty_hold = Some(self.e.edits);
+        } else if click {
+            self.empty_hold = None;
+        }
         // Rule 4.
         if let Some(new) = between.reload {
             assert_eq!(self.e.text(), new, "a release changed a reloaded note");
@@ -112,8 +119,8 @@ impl Run {
         let opened = &self.rig.opened[press.opened..];
         let tapped = press.finger && click && !press.stops;
         let link = press.link.as_ref().filter(|_| !press.copies && (press.ctrl || tapped));
-        // A double tap takes the word: it may have opened the link or not.
-        let may_skip = !press.ctrl && press.repeats;
+        // A double tap takes the word, and a tap may only close a menu: it may have opened the link or not.
+        let may_skip = !press.ctrl && (press.repeats || press.menu);
         match link {
             Some(link) if !(may_skip && opened.is_empty()) => assert_eq!(opened, std::slice::from_ref(link), "a link's press"),
             _ => assert!(opened.is_empty(), "opened {opened:?}"),
@@ -124,6 +131,15 @@ impl Run {
             assert_eq!((self.e.caret, self.e.selection()), (press.caret, press.selected), "opening a link moved the caret");
         }
         any
+    }
+
+    /// Whether some of a selection is on screen.
+    fn selected_in_sight(&self) -> bool {
+        let Some((a, b)) = self.e.selection().filter(|_| self.rig.focused) else { return false };
+        let lay = self.e.layout().expect("laid out");
+        let all = lay.selection_rects(a, b).into_iter().reduce(|a, b| a.union(b));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.rig.width, 600.0));
+        all.is_some_and(|r| r.translate(Vec2::new(lay.left, -self.e.scroll.pos)).intersects(screen))
     }
 
     /// Press somewhere, and note what is there.
@@ -159,7 +175,8 @@ impl Run {
         let press = Press {
             ctrl,
             link,
-            stops: self.e.scroll.pan.flinging(&self.rig.ctx) || self.e.selection_rect().is_some(),
+            stops: self.e.scroll.pan.flinging(&self.rig.ctx) || self.selected_in_sight(),
+            menu: self.empty_hold == Some(self.e.edits),
             caret: self.e.caret,
             opened: self.rig.opened.len(),
             at,

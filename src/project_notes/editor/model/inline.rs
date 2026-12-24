@@ -165,7 +165,7 @@ fn strike(chars: &[char], links: &[usize], i: usize, hi: usize) -> Option<(Range
     if chars.get(i + 1) != Some(&'~') || i + 2 >= hi || chars[i + 2].is_whitespace() {
         return None;
     }
-    let mut from = i + 3;
+    let mut from = links[i + 2].max(i + 3);
     while let Some(j) = find_outside(chars, links, from, hi, &['~', '~']) {
         if !chars[j - 1].is_whitespace() {
             return Some((i + 2..j, j + 2));
@@ -183,7 +183,7 @@ fn emphasis(chars: &[char], links: &[usize], i: usize, hi: usize, style: Style) 
     }
     let closes = |j: usize, len: usize| -> bool { !(m == '_' && alnum(chars, j + len)) };
     if chars.get(i + 1) == Some(&m) && i + 2 < hi {
-        let mut from = i + 3;
+        let mut from = links[i + 2].max(i + 3);
         while let Some(mut j) = find_outside(chars, links, from, hi, &[m, m]) {
             while j + 2 < hi && chars[j + 2] == m {
                 j += 1; // `***`: the closing pair is the last two
@@ -198,7 +198,7 @@ fn emphasis(chars: &[char], links: &[usize], i: usize, hi: usize, style: Style) 
     if i + 1 >= hi || chars[i + 1].is_whitespace() || chars[i + 1] == m {
         return None;
     }
-    let mut from = i + 2;
+    let mut from = links[i + 1].max(i + 2);
     while let Some(j) = find_outside(chars, links, from, hi, &[m]) {
         let doubled = (j + 1 < hi && chars[j + 1] == m) || chars[j - 1] == m;
         if closes(j, 1) && !doubled && !chars[j - 1].is_whitespace() {
@@ -301,6 +301,16 @@ mod tests {
         assert_eq!(of("**see https://a.b/c_d_e**."), [pair("https://a.b/c_d_e", "https://a.b/c_d_e")]);
         assert_eq!(of("[https://a.b](https://c.d)"), [pair("https://a.b", "https://c.d")], "one link, not two");
         assert_eq!(of("_see https://a.b/x_/y_"), [pair("https://a.b/x_/y", "https://a.b/x_/y")], "emphasis doesn't cut it");
+        for (text, address) in [
+            ("_https://a.b/Rust_(film)_", "https://a.b/Rust_(film)"),
+            ("_https://a.b/x_/y_", "https://a.b/x_/y"),
+            ("*[a*b](https://a.b)*", "https://a.b"),
+            ("**[a**b](https://a.b)**", "https://a.b"),
+            ("~~[a~~b](https://a.b)~~", "https://a.b"),
+        ] {
+            assert_eq!(of(text).iter().map(|(_, a)| a.as_str()).collect::<Vec<_>>(), [address], "{text:?}");
+            assert!(spans(text).iter().all(|s| s.italic || s.bold || s.strike), "{text:?} is one piece");
+        }
         assert!(spans("_see https://a.b/x_/y_").iter().all(|s| s.italic));
         assert!(spans("**[t](https://a.b)**です")[0].bold);
         assert_eq!(of("[![b](https://c.d/b.svg)](https://c.d/run)"), [pair("!", "https://c.d/run"), pair("b", "https://c.d/run")], "a badge");
