@@ -232,7 +232,7 @@ fn random_formatting_keeps_the_text_and_undoes() {
                 let (mut read, mut now) = (read, reads(&e));
                 // An empty pair is judged with a letter typed in it: bare, its stars can
                 // pair with later ones until one is.
-                if let Some((typed_old, typed_new)) = typed_in_pair(&before, &e) {
+                if !selected && let Some((typed_old, typed_new)) = typed_in_pair(&before, &e) {
                     (read, now) = (reads(&typed_old), reads(&typed_new));
                 }
                 for (line, (old, new)) in read.iter().zip(now).enumerate() {
