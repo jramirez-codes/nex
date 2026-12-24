@@ -1,6 +1,6 @@
 //! A real egui context to show an editor in, a frame at a time, and what each frame painted.
 
-use egui::{Event, Id, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
+use egui::{Event, Id, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 
 use crate::project_notes::editor::tests::NONE;
 use crate::project_notes::editor::{Editor, EditorArgs};
@@ -30,6 +30,12 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(super) tinted: Vec<(egui::Color32, Rect)>,
     /// Everything put on the clipboard so far.
     pub(in crate::project_notes::editor) copied: Vec<String>,
+    /// The modifier keys held.
+    pub(in crate::project_notes::editor) modifiers: Modifiers,
+    /// The cursor the last frame asked for.
+    pub(in crate::project_notes::editor) cursor: egui::CursorIcon,
+    /// Every link opened so far.
+    pub(in crate::project_notes::editor) opened: Vec<String>,
 }
 
 impl Rig {
@@ -51,6 +57,9 @@ impl Rig {
             rects: Vec::new(),
             tinted: Vec::new(),
             copied: Vec::new(),
+            modifiers: NONE,
+            cursor: egui::CursorIcon::Default,
+            opened: Vec::new(),
         }
     }
 
@@ -61,10 +70,11 @@ impl Rig {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 600.0))),
             time: Some(self.time),
             events,
+            modifiers: self.modifiers,
             ..Default::default()
         };
         let (focused, zoom, touch) = (self.focused, self.zoom, self.touch);
-        let (mut changed, mut menus) = (false, 0);
+        let (mut changed, mut menus, mut opened) = (false, 0, Vec::new());
         let (theme, cover) = (&self.theme, self.cover);
         let out = self.ctx.run(input, |ctx| {
             if let Some(r) = cover {
@@ -79,10 +89,13 @@ impl Rig {
                 assert!(!out.blinks);
                 changed |= out.changed;
                 menus += usize::from(out.menu.is_some());
+                opened.extend(out.open);
             });
         });
         self.edited |= changed;
         self.menus += menus;
+        self.opened.append(&mut opened);
+        self.cursor = out.platform_output.cursor_icon;
         let mut texts = Vec::new();
         self.rects.clear();
         self.painted = out

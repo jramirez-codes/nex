@@ -9,17 +9,17 @@ use crate::project_notes::editor::tests::Rig;
 pub(super) const SCROLLBAR: f32 = 14.0;
 
 /// Random numbers (xorshift), the same for the same seed.
-pub(super) struct Rng(pub(super) u64);
+pub(in crate::project_notes::editor::tests) struct Rng(pub(in crate::project_notes::editor::tests) u64);
 
 impl Rng {
-    pub(super) fn below(&mut self, n: usize) -> usize {
+    pub(in crate::project_notes::editor::tests) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
     }
 
-    pub(super) fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+    pub(in crate::project_notes::editor::tests) fn pick<T: Copy>(&mut self, of: &[T]) -> T {
         of[self.below(of.len())]
     }
 }
@@ -45,7 +45,7 @@ const LINES: [&str; 28] = [
     "  - [x] t@",
     "1. n@",
     "  under@",
-    "p@",
+    "p@ https://a.example/@ end",
     "p@ **bold** -> [l](http://u.v/w) end",
     "same",
     "> q@",
@@ -91,6 +91,9 @@ pub(super) fn aim(r: &mut Rng, rig: &Rig, e: &Editor, last: Option<Pos2>) -> Pos
         spots.extend(lay.fold_dots(i).map(|a| a.center()));
         spots.extend(v.checkbox().map(|a| a.center()));
         spots.push(Pos2::new(v.x + 1.0, v.top + v.pitch / 2.0));
+        // (Few lines have one: they count for more.)
+        let links = v.spans.iter().filter(|s| s.link.is_some()).flat_map(|s| [s; 6]);
+        spots.extend(links.map(|s| lay.caret_rect(i, v.marker + s.src.start).center() + Vec2::new(2.0, 0.0)));
     }
     let on_screen: Vec<Pos2> = spots
         .iter()
