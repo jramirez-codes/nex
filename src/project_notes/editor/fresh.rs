@@ -3,30 +3,233 @@
 //! ones they are comes from the note's index ([`Editor::set_fresh`]); the ones read here go
 //! back there ([`Editor::take_read`]). Nothing of it is in the text.
 
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
 use egui::{Painter, Pos2, Rect, Ui};
-use nex_host::notes::FreshLine;
+use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
 use crate::ui::theme::Theme;
 
+/// Without input for this long (seconds) nobody is taken to be reading.
+const ATTENTION: f64 = 60.0;
+/// The most one frame adds to a line's time on screen (seconds).
+const MAX_STEP: f64 = 1.0;
+/// The time any block takes to be read, before its words (seconds).
+const BASE_TIME: f64 = 3.0;
+/// How fast words are read.
+const WORDS_PER_SECOND: f64 = 4.0;
+/// The longest a block takes to be read (seconds).
+const MAX_TIME: f64 = 30.0;
+/// The longest wait for the next frame while something is being read (seconds).
+const MAX_WAIT: f64 = 0.5;
+/// How long a read line's highlight takes to fade (seconds).
+const FADE: f64 = 0.4;
+/// How strong the highlight behind a line is.
+const FILL_ALPHA: f32 = 0.12;
+/// How strong the bar beside it is.
+const BAR_ALPHA: f32 = 0.7;
+/// How far left of the column the bar starts, and its width (at zoom 1).
+const BAR_OUT: f32 = 8.0;
+const BAR_WIDTH: f32 = 2.0;
+
+/// One highlighted line.
+struct Mark {
+    /// The line's text when it was marked: with other text it is no longer the agent's.
+    text: String,
+    /// How long it has been read so far (seconds).
+    on_screen: f64,
+}
+
+/// A read line whose highlight is going.
+struct Fading {
+    id: u64,
+    text: String,
+    since: f64,
+}
+
 /// The highlighted lines, and what has been read of them.
 #[derive(Default)]
-pub(super) struct Fresh {}
+pub(super) struct Fresh {
+    /// The marks, by line id.
+    marks: HashMap<u64, Mark>,
+    /// The lines read and not yet taken.
+    read: Vec<FreshLine>,
+    fading: Vec<Fading>,
+    /// The last frame's time, and the marked lines that were being read in it.
+    seen_at: f64,
+    reading: Vec<u64>,
+    /// The pane and its window had the keyboard in the last frame.
+    was_focused: bool,
+    /// When the user last did something in this pane.
+    acted_at: Option<f64>,
+}
+
+#[cfg(test)]
+impl Editor {
+    /// The texts of the marks, each of which has to be on its line.
+    pub(super) fn fresh_marks(&self) -> Vec<String> {
+        let on_its_line = |(id, mark): (&u64, &Mark)| {
+            let line = self.ids.iter().position(|i| i == id).expect("a mark on a line that is gone");
+            assert_eq!(self.lines[line], mark.text, "a mark on a changed line");
+            mark.text.clone()
+        };
+        self.fresh.marks.iter().map(on_its_line).collect()
+    }
+}
 
 impl Editor {
     /// Highlight `lines` of the text as it is now, in place of the ones highlighted before.
-    pub fn set_fresh(&mut self, _lines: &[FreshLine]) {
-        let _ = &self.fresh;
+    pub fn set_fresh(&mut self, lines: &[FreshLine]) {
+        let mut old = std::mem::take(&mut self.fresh.marks);
+        for f in lines {
+            let Some(text) = self.lines.get(f.line).filter(|l| line_hash(l) == f.hash) else { continue };
+            let id = self.ids[f.line];
+            let on_screen = old.remove(&id).filter(|m| m.text == *text).map_or(0.0, |m| m.on_screen);
+            self.fresh.marks.insert(id, Mark { text: text.clone(), on_screen });
+        }
+        let marks = &self.fresh.marks;
+        self.fresh.fading.retain(|f| !marks.contains_key(&f.id));
     }
 
     /// The lines read since the last call, for the note's index.
     pub fn take_read(&mut self) -> Vec<FreshLine> {
-        Vec::new()
+        std::mem::take(&mut self.fresh.read)
     }
 
     /// This frame of the reading of the highlighted lines (after it is laid out and scrolled).
-    pub(super) fn follow_fresh(&mut self, _ui: &Ui, _rect: Rect, _focused: bool, _animate: bool) {}
+    pub(super) fn follow_fresh(&mut self, ui: &Ui, rect: Rect, focused: bool, animate: bool) {
+        let (now, window, input) = ui.input(|i| (i.time, i.focused, !i.events.is_empty()));
+        let focused = focused && window;
+        let fresh = &mut self.fresh;
+        if focused && (input || !fresh.was_focused) {
+            fresh.acted_at = Some(now);
+        }
+        fresh.was_focused = focused;
+        let step = (now - fresh.seen_at).clamp(0.0, MAX_STEP);
+        fresh.seen_at = now;
+        let before = std::mem::take(&mut fresh.reading);
+        if fresh.marks.is_empty() && fresh.fading.is_empty() {
+            return;
+        }
+        let at = self.drop_changed();
+        let fresh = &mut self.fresh;
+        fresh.fading.retain(|f| now - f.since < FADE);
+        for id in before {
+            if let Some(mark) = fresh.marks.get_mut(&id) {
+                mark.on_screen += step;
+            }
+        }
+        let attentive = focused && fresh.acted_at.is_some_and(|t| now - t <= ATTENTION);
+        if let Some((_, lay)) = self.view.as_ref().filter(|_| attentive) {
+            let view = self.scroll.pos..self.scroll.pos + rect.height();
+            let mut current: Vec<(usize, u64)> = at
+                .iter()
+                .filter(|&(&line, _)| {
+                    lay.lines.get(line).is_some_and(|l| {
+                        let inside = (l.top + l.height).min(view.end) - l.top.max(view.start);
+                        !l.hidden && inside > 0.0 && inside >= 0.5 * l.height.min(rect.height())
+                    })
+                })
+                .map(|(&line, &id)| (line, id))
+                .collect();
+            current.sort_unstable();
+            let words: usize = current.iter().map(|&(line, _)| self.lines[line].split_whitespace().count()).sum();
+            let need = (BASE_TIME + words as f64 / WORDS_PER_SECOND).min(MAX_TIME);
+            let mut wait = f64::INFINITY;
+            let mut any_read = false;
+            for (line, id) in current {
+                let Some(mark) = fresh.marks.get(&id) else { continue };
+                // The steps are sums of floats: a hair short is there.
+                let left = need - mark.on_screen;
+                if left > 1e-6 {
+                    wait = wait.min(left);
+                    fresh.reading.push(id);
+                    continue;
+                }
+                let Some(mark) = fresh.marks.remove(&id) else { continue };
+                any_read = true;
+                fresh.read.push(FreshLine { line, hash: line_hash(&mark.text) });
+                if animate {
+                    fresh.fading.push(Fading { id, text: mark.text, since: now });
+                }
+            }
+            if any_read {
+                ui.ctx().request_repaint();
+            }
+            if wait.is_finite() {
+                ui.ctx().request_repaint_after(Duration::from_secs_f64(wait.min(MAX_WAIT)));
+            }
+        }
+        if !fresh.fading.is_empty() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Forget the highlights of lines that are gone or have other text now (the user edited
+    /// them: they're theirs). Gives where the marked lines are: line number to id.
+    fn drop_changed(&mut self) -> HashMap<usize, u64> {
+        let fresh = &mut self.fresh;
+        let mut at = HashMap::new();
+        let mut fading = HashSet::new();
+        for (line, (id, text)) in self.ids.iter().zip(&self.lines).enumerate() {
+            if fresh.marks.get(id).is_some_and(|m| m.text == *text) {
+                at.insert(line, *id);
+            }
+            if fresh.fading.iter().any(|f| f.id == *id && f.text == *text) {
+                fading.insert(*id);
+            }
+        }
+        let kept: HashSet<u64> = at.values().copied().collect();
+        fresh.marks.retain(|id, _| kept.contains(id));
+        fresh.fading.retain(|f| fading.contains(&f.id));
+        at
+    }
 
     /// The highlights, to go under the text.
-    pub(super) fn paint_fresh(&self, _p: &Painter, _origin: Pos2, _t: &Theme) {}
+    pub(super) fn paint_fresh(&self, p: &Painter, origin: Pos2, t: &Theme) {
+        let Some((_, lay)) = &self.view else { return };
+        if self.fresh.marks.is_empty() && self.fresh.fading.is_empty() {
+            return;
+        }
+        let now = p.ctx().input(|i| i.time);
+        // Runs of highlighted lines: top, bottom and how much of the highlight is left.
+        let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+        // Whether only blank and folded lines came since the last run.
+        let mut open = false;
+        for ((line, id), text) in lay.lines.iter().zip(&self.ids).zip(&self.lines) {
+            if line.hidden {
+                continue;
+            }
+            let strength = if self.fresh.marks.get(id).is_some_and(|m| m.text == *text) {
+                Some(1.0)
+            } else {
+                let fading = self.fresh.fading.iter().find(|f| f.id == *id && f.text == *text);
+                fading.map(|f| (1.0 - (now - f.since) / FADE) as f32).filter(|left| *left > 0.0)
+            };
+            let Some(strength) = strength else {
+                open &= text.trim().is_empty();
+                continue;
+            };
+            let bottom = line.top + line.height;
+            match runs.last_mut() {
+                Some(run) if open && run.2 == strength => run.1 = bottom,
+                _ => runs.push((line.top, bottom, strength)),
+            }
+            open = true;
+        }
+        let clip = p.clip_rect();
+        let bar_left = (origin.x - BAR_OUT * lay.zoom).max(clip.left());
+        for (top, bottom, strength) in runs {
+            let (top, bottom) = (origin.y + top, origin.y + bottom);
+            if bottom < clip.top() || top > clip.bottom() {
+                continue;
+            }
+            let column = Rect::from_min_max(Pos2::new(origin.x, top), Pos2::new(origin.x + lay.width, bottom));
+            p.rect_filled(column, 0.0, t.green.gamma_multiply(FILL_ALPHA * strength));
+            let bar = Rect::from_min_max(Pos2::new(bar_left, top), Pos2::new(bar_left + BAR_WIDTH * lay.zoom, bottom));
+            p.rect_filled(bar, 0.0, t.green.gamma_multiply(BAR_ALPHA * strength));
+        }
+    }
 }
