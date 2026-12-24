@@ -182,13 +182,33 @@ fn run(seed: u64) -> (usize, usize) {
     (rig.ran.len(), rig.copied.len())
 }
 
-#[test]
-fn the_buttons_rules_hold() {
+/// Every fourth seed, so the test binaries' runner can do the quarters side by side.
+fn quarter(q: u64) {
     let (mut ran, mut copied) = (0, 0);
-    for seed in 1..=SEEDS {
+    for seed in (1..=SEEDS).filter(|s| s % 4 == q) {
         let (r, c) = run(seed);
         ran += r;
         copied += c;
     }
-    assert!(ran > 20 && copied > 20, "too few clicks to prove anything: {ran} runs, {copied} copies");
+    assert!(ran > 5 && copied > 5, "too few clicks to prove anything: {ran} runs, {copied} copies");
+}
+
+#[test]
+fn the_buttons_rules_hold_1() {
+    quarter(0);
+}
+
+#[test]
+fn the_buttons_rules_hold_2() {
+    quarter(1);
+}
+
+#[test]
+fn the_buttons_rules_hold_3() {
+    quarter(2);
+}
+
+#[test]
+fn the_buttons_rules_hold_4() {
+    quarter(3);
 }
