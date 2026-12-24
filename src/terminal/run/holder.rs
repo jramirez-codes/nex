@@ -44,30 +44,54 @@ fn group(pid: u32) -> Option<u32> {
 }
 
 /// macOS doesn't say what a process reads, so a child in the shell's group counts by name.
+/// `child` is the pty's: `login`, or the shell itself.
 #[cfg(target_os = "macos")]
-pub(super) fn held(shell: u32) -> bool {
+pub(super) fn held(child: u32) -> bool {
+    // Where the shell or its group can't be told, something may be reading.
+    let Some((shell, info)) = shell_of(child).and_then(|shell| Some((shell, bsd_info(shell)?))) else { return true };
+    children(shell).into_iter().any(|pid| child_holds(pid, info.pbi_pgid))
+}
+
+/// The shell behind pty child `child`. Where it was started through `login`, which the kernel
+/// won't describe (it runs as root), that is `login`'s child: as `platform`'s process read
+/// finds it.
+#[cfg(target_os = "macos")]
+pub(super) fn shell_of(child: u32) -> Option<u32> {
+    if bsd_info(child).is_some() {
+        return Some(child);
+    }
+    children(child).first().map(|&pid| pid as u32)
+}
+
+#[cfg(target_os = "macos")]
+fn children(pid: u32) -> Vec<libc::c_int> {
     let mut pids = [0 as libc::c_int; 64];
     let size = size_of_val(&pids) as libc::c_int;
     // SAFETY: the buffer is valid for `size` bytes; the call returns how many pids it wrote.
-    let n = unsafe { libc::proc_listchildpids(shell as libc::c_int, pids.as_mut_ptr().cast(), size) };
-    pids.iter().take(n.max(0) as usize).any(|&pid| pid > 0 && child_holds(pid, shell))
+    let n = unsafe { libc::proc_listchildpids(pid as libc::c_int, pids.as_mut_ptr().cast(), size) };
+    pids.iter().take(n.max(0) as usize).copied().filter(|&pid| pid > 0).collect()
+}
+
+/// What the kernel says of process `pid`, if it will.
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is exactly `size` bytes; the kernel writes at most that many.
+    let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    // SAFETY: a full-size reply initialised the whole struct (and it started zeroed anyway).
+    (n == size).then(|| unsafe { info.assume_init() })
 }
 
 #[cfg(target_os = "macos")]
 fn child_holds(pid: libc::c_int, group: u32) -> bool {
     const HOLDERS: &[&str] = &["ssh", "mosh", "mosh-client", "tmux", "screen", "su", "sudo", "login", "docker", "podman", "kubectl"];
 
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: the buffer is exactly `size` bytes; the kernel writes at most that many.
-    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
-    if n != size {
+    let Some(info) = bsd_info(pid as u32) else {
         // One that has just ended doesn't count; another user's (`su`, `sudo`), which the
         // kernel won't describe, does.
         return std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
-    }
-    // SAFETY: a full-size reply initialised the whole struct (and it started zeroed anyway).
-    let info = unsafe { info.assume_init() };
+    };
     let name: Vec<u8> = info.pbi_comm.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
     // (A shell isn't one: at a prompt it has a group of its own, and one in this group is a
     // fork that an async prompt keeps.)

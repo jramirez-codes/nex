@@ -4,6 +4,8 @@
 
 mod folder;
 mod holder;
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -38,6 +40,11 @@ const STARTED: &str = "nex-run:started:";
 const MISSING: &str = "nex-run:missing";
 const UNKNOWN: &str = "nex-run:unknown-shell";
 
+/// The folder [`script`] reports (OSC 7, host `localhost`) to take back whatever was reported
+/// on the way there: it stands for no report. Sent in the stream, so what the shell reports
+/// later is later.
+const NO_REPORT: &str = "/nex-run";
+
 /// Programs whose prompt takes sh commands.
 const SHELLS: &[&str] = &["sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "yash", "tcsh", "csh"];
 
@@ -51,7 +58,10 @@ const SHELLS: &[&str] = &["sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "
 pub fn script(dir: &str, announce: bool) -> String {
     let (set, word) = folder::word(dir);
     let shells = SHELLS.join("|");
-    let started = if announce { format!("printf \"\\033]0;{STARTED}%s\\007\" \"$HOME\"; ") } else { String::new() };
+    let started = match announce {
+        true => format!("printf \"\\033]7;file://localhost{NO_REPORT}\\007\\033]0;{STARTED}%s\\007\" \"$HOME\"; "),
+        false => String::new(),
+    };
     let stop = |mark: &str, why: &str| format!("printf \"\\033]0;{mark}\\007\"; echo \"nex: {why}. Press Enter to close.\"; read -r _");
     let missing = stop(MISSING, "that folder can not be opened");
     let unknown = stop(UNKNOWN, "this login shell is not one Run knows");
@@ -90,6 +100,8 @@ pub(super) struct PendingRun {
     looked: Option<Instant>,
     /// Since when bracketed paste has been seen on (see [`SETTLED`]).
     bracketed_since: Option<Instant>,
+    /// When something was last found reading the terminal beside the shell.
+    held_at: Option<Instant>,
 }
 
 /// Why queued code wasn't run.
@@ -195,10 +207,12 @@ fn step(s: Seen) -> Step {
     }
     let place = if s.on_host { s.in_remote_session && (s.started || !s.over_ssh) } else { s.shell && !s.busy };
     if place && s.bracketed && s.link == Link::Up {
-        return match (s.held, s.in_folder) {
-            (true, _) => Step::Drop(Unsent::Held),
-            (_, false) => Step::Drop(Unsent::WrongFolder),
-            _ => Step::Send,
+        return match (s.in_folder, s.held) {
+            (false, _) => Step::Drop(Unsent::WrongFolder),
+            (true, false) => Step::Send,
+            // A prompt's helper ends by itself: waited for, as a job is.
+            (true, true) if s.waited >= RUN_TIMEOUT => Step::Drop(Unsent::Held),
+            (true, true) => Step::Wait,
         };
     }
     let (limit, why) = match could_show(s.link, s.over_ssh, s.started) {
@@ -233,6 +247,7 @@ impl Terminal {
             waited: Duration::ZERO,
             looked: None,
             bracketed_since: None,
+            held_at: None,
         });
     }
 
@@ -258,6 +273,8 @@ impl Terminal {
     pub(super) fn run_marker(&mut self, title: &str) -> bool {
         if let Some(run) = &mut self.pending_run {
             if let Some(home) = title.strip_prefix(STARTED) {
+                // A title from on the way here names no folder of this shell's.
+                self.title_dir = None;
                 run.started = true;
                 run.home = Some(home.to_string()).filter(|h| !h.is_empty());
             }
@@ -299,8 +316,12 @@ impl Terminal {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let in_remote_session = self.in_remote_session();
         let shell = SHELLS.contains(&self.process.trim_start_matches('-'));
-        let (remote, busy, exited, pid) = (self.remote.is_some(), self.job.is_some(), self.exited, self.foreground_pid());
-        let reported = self.remote_cwd();
+        let (remote, busy, exited, pid) = (self.remote.is_some(), self.job.is_some(), self.exited, self.pid);
+        // Both ways a shell says where it is, whatever host they name: once the host's shell
+        // has started, everything the pane says is from there.
+        let osc7 = self.osc7.lock().ok().and_then(|report| report.clone());
+        let osc7 = osc7.filter(|r| r.host != "localhost" || r.path != NO_REPORT).map(|r| r.path);
+        let reports = [osc7, self.title_dir.as_ref().map(|(_, dir)| dir.clone())];
         let Some(run) = &mut self.pending_run else { return };
         run.saw_ssh |= run.on_host && in_remote_session;
         let over_ssh = run.on_host && !remote;
@@ -316,10 +337,17 @@ impl Terminal {
         let bracketed = run.bracketed_since.is_some_and(|since| now.duration_since(since) >= SETTLED);
         // Asked only of a shell that would otherwise be sent to.
         let local_prompt = !run.on_host && bracketed && !busy && shell && !exited;
-        let held = local_prompt && holder::held(pid);
+        // Looking through the processes again only at the slower pace while one is there.
+        let held = local_prompt
+            && (run.held_at.is_some_and(|at| now.duration_since(at) < SLOW_LOOK) || {
+                let held = holder::held(pid);
+                run.held_at = held.then_some(now);
+                held
+            });
         let in_folder = if run.on_host {
             // A shell that reports nothing is taken to be where the script put it.
-            reported.is_none_or(|at| folder::same(&at, &run.folder.to_string_lossy(), run.home.as_deref()))
+            let folder = run.folder.to_string_lossy();
+            reports.iter().flatten().all(|at| folder::same(at, &folder, run.home.as_deref()))
         } else {
             local_prompt && cwd.is_some_and(|at| folder::same_here(&at, &run.folder))
         };

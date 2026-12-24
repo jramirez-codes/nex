@@ -32,7 +32,10 @@ fn queued_code_is_sent_only_to_a_prompt_in_the_right_place() {
     assert_eq!(step(Seen { shell: false, ..here }), Step::Drop(Unsent::NotAShell));
     assert_eq!(step(Seen { shell: false, bracketed: false, ..here }), Step::Wait);
     assert_eq!(step(Seen { exited: true, ..here }), Step::Drop(Unsent::Closed));
-    assert_eq!(step(Seen { held: true, ..here }), Step::Drop(Unsent::Held));
+    // Something reading beside the shell is waited for, as a job is.
+    assert_eq!(step(Seen { held: true, ..here }), Step::Wait);
+    assert_eq!(step(Seen { held: true, waited: RUN_TIMEOUT, ..here }), Step::Drop(Unsent::Held));
+    assert_eq!(step(Seen { held: true, in_folder: false, ..here }), Step::Drop(Unsent::WrongFolder));
     assert_eq!(step(Seen { in_folder: false, ..here }), Step::Drop(Unsent::WrongFolder));
     assert_eq!(step(Seen { busy: true, waited: RUN_TIMEOUT, ..here }), Step::Drop(Unsent::Busy));
 
@@ -87,7 +90,7 @@ fn the_script_starts_only_a_known_shell_and_only_in_its_folder() {
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let there = scripted(&dir.to_string_lossy(), &shell);
-    assert_eq!(there, format!("\x1b]0;nex-run:started:/home/user\x07{}\n", dir.canonicalize().unwrap().display()));
+    assert_eq!(there, format!("\x1b]7;file://localhost/nex-run\x07\x1b]0;nex-run:started:/home/user\x07{}\n", dir.canonicalize().unwrap().display()));
     for dir in [dir.to_string_lossy().into_owned(), "/".into(), "~".into()] {
         let script = super::script(&dir, true);
         assert!(!script.contains('\'') && !script.contains("\\\\"), "{script}");
@@ -248,6 +251,12 @@ mod programs {
         for (tag, body) in [("child", "cat"), ("dev-tty", "sleep 30 </dev/null 3</dev/tty")] {
             let mut s = StandIn::new(tag, "sh", &format!("{PROMPT}; {body}"));
             s.queue("echo hi", false);
+            s.until("found", |t| t.pending_run.as_ref().is_some_and(|r| r.held_at.is_some()));
+            assert_eq!(s.written(), "", "{body}");
+            assert!(s.t.has_pending_command(), "waited for: {body}");
+            // The rest of the wait.
+            let run = s.t.pending_run.as_mut().unwrap();
+            run.waited = RUN_TIMEOUT;
             s.pump(SOON);
             assert_eq!(s.written(), "", "{body}");
             assert_eq!(s.t.take_unsent(), Some(Unsent::Held), "{body}");
@@ -393,5 +402,93 @@ mod programs {
         s.pump(SOON);
         assert_eq!(s.t.take_unsent(), Some(Unsent::NoFolder));
         assert!(!s.written().contains("echo hi"));
+    }
+
+    /// A shell on a host that says where it is in `reports` once it has started, after
+    /// saying `before` while ssh was still on its way there.
+    fn host_shell(tag: &str, before: &str, reports: &str) -> StandIn {
+        let started = "printf '\\033]7;file://localhost/nex-run\\007\\033]0;nex-run:started:/home/user\\007'";
+        let body = format!("read x; printf '{before}'; {started}; printf '{reports}'; {PROMPT}");
+        let mut s = StandIn::new(tag, "ssh", &body);
+        s.queue("echo hi", true);
+        s.t.write(b"pw\r".to_vec());
+        s.pump(SOON);
+        s
+    }
+
+    fn osc7(host: &str, path: &std::path::Path) -> String {
+        format!("\\033]7;file://{host}{}\\007", path.display())
+    }
+
+    fn title(path: &std::path::Path) -> String {
+        format!("\\033]0;user@devbox: {}\\007", path.display())
+    }
+
+    #[test]
+    fn over_ssh_every_folder_the_host_reports_counts_whatever_host_it_names() {
+        let (here, there) = (std::env::current_dir().unwrap(), std::path::Path::new("/tmp"));
+        let own = crate::platform::hostname();
+        for (n, host) in ["", "localhost", own.as_str(), "devbox", "127.0.0.1"].into_iter().enumerate() {
+            let mut s = host_shell(&format!("any-{n}"), "", &osc7(host, there));
+            assert_eq!(s.t.take_unsent(), Some(Unsent::WrongFolder), "{host:?}");
+            assert!(!s.written().contains("echo hi"), "{host:?}");
+            let mut s = host_shell(&format!("any-here-{n}"), "", &osc7(host, &here));
+            assert_eq!(s.t.take_unsent(), None, "{host:?}");
+            assert!(s.written().contains("echo hi"), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn over_ssh_a_title_and_osc_7_must_both_name_the_folder() {
+        let (here, there) = (std::env::current_dir().unwrap(), std::path::Path::new("/tmp"));
+        for (n, reports) in [osc7("", &here) + &title(there), title(&here) + &osc7("", there), title(there)].into_iter().enumerate() {
+            let mut s = host_shell(&format!("both-{n}"), "", &reports);
+            assert_eq!(s.t.take_unsent(), Some(Unsent::WrongFolder), "{reports}");
+        }
+    }
+
+    #[test]
+    fn over_ssh_reports_from_before_the_shell_started_dont_count() {
+        let there = std::path::Path::new("/tmp");
+        for (n, before) in [osc7("", there), osc7("devbox", there), title(there)].into_iter().enumerate() {
+            let mut s = host_shell(&format!("before-{n}"), &before, "");
+            // The script resets what was reported before it.
+            assert_eq!(s.t.take_unsent(), None, "{before}");
+            assert!(s.written().contains("echo hi"), "{before}");
+        }
+    }
+
+    #[test]
+    fn a_connected_window_counts_a_report_naming_this_machine() {
+        let (here, there) = (std::env::current_dir().unwrap(), std::path::Path::new("/tmp"));
+        for (n, report) in [osc7("localhost", there) + &title(&here), osc7("", &here) + &title(there)].into_iter().enumerate() {
+            let link = Arc::new(AtomicUsize::new(1));
+            let mut s = StandIn::new(&format!("link-report-{n}"), "sh", &format!("read x; printf '{report}'; {PROMPT}"));
+            remote_pane(&mut s, &link);
+            s.queue("echo hi", true);
+            s.t.write(b"\r".to_vec());
+            s.pump(SOON);
+            assert_eq!(s.t.take_unsent(), Some(Unsent::WrongFolder), "{report}");
+        }
+    }
+
+    /// As prompts that read git's status do: a helper in the shell's group, with the terminal
+    /// as its input, that ends by itself.
+    #[test]
+    fn a_prompt_helper_that_ends_only_delays_the_run() {
+        let dir = std::env::temp_dir().join(format!("nex-run-helper-rc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rc = dir.join("rc");
+        std::fs::write(&rc, "PS1='$ '\nPROMPT_COMMAND='exec {f}< <(sleep 2)'\n").unwrap();
+        let (mut t, ctx, cfg) = started(&["bash", "--noprofile", "--rcfile", &rc.to_string_lossy(), "-i"]);
+        t.queue_run("echo hi".into(), false, &std::env::current_dir().unwrap());
+        let deadline = Instant::now() + SOON;
+        while t.has_pending_command() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            t.process_events(&ctx, &cfg);
+        }
+        assert_eq!(t.take_unsent(), None);
+        assert!(String::from_utf8_lossy(&t.written.lock().unwrap()).contains("echo hi"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
