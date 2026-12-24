@@ -36,7 +36,7 @@ mod tests;
 mod text;
 
 pub use deleting::{Identity, delete, delete_if, find_moved, moved_from};
-pub use fresh::{FreshLine, line_hash, seen};
+pub use fresh::{FreshLine, line_hash, seen, version};
 pub use listing::{find, list, read, read_with_note};
 pub use making::{create, create_keyed, remake, remake_keyed};
 pub use saving::{Saved, save, save_over};

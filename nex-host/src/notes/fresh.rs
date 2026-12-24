@@ -40,17 +40,28 @@ pub(super) struct Mark {
     of: usize,
 }
 
-/// A hash of a line's text, without its line end: the same in every build (FNV-1a, 64 bits),
-/// since the index keeps it.
+/// A hash of a line's text, without its line end: the same in every build, since the index
+/// keeps it.
 pub fn line_hash(line: &str) -> u64 {
-    line.trim_end_matches(['\r', '\n']).bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    hash(line.trim_end_matches(['\r', '\n']))
+}
+
+/// FNV-1a, 64 bits.
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Which text this is, for a change made to it only while it is still the note's
+/// (`nex-host note edit --base`).
+pub fn version(text: &str) -> String {
+    format!("{:016x}", hash(text))
 }
 
 /// The first id a save at `now` (unix ms) may give: above every one in `index`, and above those
 /// given before, also when they have been read and forgotten since.
 pub(super) fn first_id(index: &Index, now: u64) -> u64 {
     let last = index.notes.values().flat_map(|e| &e.unread).map(|m| m.id).max();
-    (now << 20).max(last.map_or(0, |id| id + 1))
+    (now << 20).max(last.unwrap_or(0).max(index.last_mark) + 1)
 }
 
 /// The most cells the table that matches two texts' lines may have; past it (some 2000 changed
@@ -60,74 +71,62 @@ const TABLE_LIMIT: usize = 4_000_000;
 /// The marks of `new`, which `by` saved over `old`, whose marks were `marks`; new ones get ids
 /// from `next_id` up.
 ///
-/// Where equal lines leave it open which of them went or stayed, there are never more marks
-/// than are certain: with one of two equal neighbours yours and one of them deleted, the one
-/// left isn't marked.
+/// Where equal lines leave it open which of them went or stayed, only one that is the agent's
+/// either way keeps its mark: with one of two equal neighbours yours and one of them deleted,
+/// the one left isn't marked. Of an agent's line put in next to an equal one, the later is
+/// taken to be the new one.
 pub(super) fn after_save(old: &str, new: &str, marks: &[Mark], by: &Author, next_id: u64) -> Vec<Mark> {
     let old_ids = by_line(old, marks);
     let old = lines_of(old);
     let new = lines_of(new);
-    // Matching from the start and from the end differ just where equal lines leave a choice.
-    let forward = matched(&old, &new);
-    let mut backward = matched(&reversed(&old), &reversed(&new));
-    backward.reverse();
-    let backward: Vec<Option<usize>> = backward.into_iter().map(|from| from.map(|i| old.len() - 1 - i)).collect();
-    let marked = |from: &[Option<usize>]| {
-        let mut n: HashMap<&str, usize> = HashMap::new();
-        for (from, text) in from.iter().zip(&new) {
-            *n.entry(text).or_default() += usize::from(from.is_some_and(|i| old_ids[i].is_some()));
-        }
-        n
-    };
-    let (ahead, behind) = (marked(&forward), marked(&backward));
-    let from: Vec<Option<usize>> = (0..new.len()).map(|j| if behind[new[j]] < ahead[new[j]] { backward[j] } else { forward[j] }).collect();
-    let mut ids: Vec<Option<u64>> = from.iter().map(|from| from.and_then(|i| old_ids[i])).collect();
-    if matches!(by, Author::Agent { .. }) {
-        let mut next = next_id..;
-        for ((id, from), text) in ids.iter_mut().zip(&from).zip(&new) {
-            if from.is_none() && !text.trim().is_empty() {
-                *id = next.next();
-            }
-        }
-    } else {
-        keep_moved(&old, &old_ids, &new, &from, &mut ids);
+    let by_agent = matches!(by, Author::Agent { .. });
+    let marked: Vec<bool> = old_ids.iter().map(Option::is_some).collect();
+    let mut next = next_id..;
+    let mut ids: Vec<Option<u64>> = Vec::with_capacity(new.len());
+    for ((from, sure), text) in matched(&old, &new, &marked, by_agent).into_iter().zip(&new) {
+        ids.push(match from {
+            Some(i) => old_ids[i].filter(|_| sure),
+            None if by_agent && !text.trim().is_empty() => next.next(),
+            None => None,
+        });
+    }
+    if !by_agent {
+        keep_moved(&old, &old_ids, &new, &mut ids);
     }
     marks_of(&new, &ids)
 }
 
-/// Your save: a marked line you moved, or moved a line of yours over, is still the agent's. For
-/// each text whose lines are all there still, or were all marked, the marks no line got go to
-/// the lines that came from nowhere.
-fn keep_moved(old: &[&str], old_ids: &[Option<u64>], new: &[&str], from: &[Option<usize>], ids: &mut [Option<u64>]) {
+/// Your save: a marked line you moved, or moved a line of yours over, is still the agent's. That
+/// is certain for a text whose lines were all marked, when there are no more of them now.
+fn keep_moved(old: &[&str], old_ids: &[Option<u64>], new: &[&str], ids: &mut [Option<u64>]) {
     let kept: HashSet<u64> = ids.iter().flatten().copied().collect();
-    let mut lost: HashMap<&str, VecDeque<u64>> = HashMap::new();
+    // For each text, its lines before less those now, and the marks no line has got.
+    let mut texts: HashMap<&str, (usize, VecDeque<u64>)> = HashMap::new();
+    let mut mine: HashSet<&str> = HashSet::new();
     for (text, id) in old.iter().zip(old_ids) {
-        if let Some(id) = id.filter(|id| !kept.contains(id)) {
-            lost.entry(text).or_default().push_back(id);
+        let Some(id) = id else {
+            mine.insert(text);
+            continue;
+        };
+        let (lines, lost) = texts.entry(text).or_default();
+        *lines += 1;
+        if !kept.contains(id) {
+            lost.push_back(*id);
         }
     }
-    if lost.is_empty() {
-        return;
+    let mut now: HashMap<&str, usize> = HashMap::new();
+    for text in new {
+        *now.entry(text).or_default() += 1;
     }
-    lost.retain(|text, _| {
-        let was = old.iter().zip(old_ids).filter(|(t, _)| *t == text);
-        let all_marked = was.clone().all(|(_, id)| id.is_some());
-        all_marked || was.count() == new.iter().filter(|t| *t == text).count()
-    });
-    for ((id, from), text) in ids.iter_mut().zip(from).zip(new) {
-        if from.is_none() {
-            *id = lost.get_mut(text).and_then(VecDeque::pop_front);
-        }
+    texts.retain(|text, (lines, _)| !mine.contains(text) && now.get(text).is_some_and(|n| n <= lines));
+    for (id, text) in ids.iter_mut().zip(new).filter(|(id, _)| id.is_none()) {
+        *id = texts.get_mut(text).and_then(|(_, lost)| lost.pop_front());
     }
 }
 
 /// `text`'s lines, without their line ends.
 fn lines_of(text: &str) -> Vec<&str> {
     text.lines().map(|l| l.trim_end_matches('\r')).collect()
-}
-
-fn reversed<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    lines.iter().rev().copied().collect()
 }
 
 /// The marks of the lines of a text that have an id in `ids`.
@@ -145,46 +144,89 @@ fn marks_of(lines: &[&str], ids: &[Option<u64>]) -> Vec<Mark> {
     marked.map(|(i, id)| Mark { id, hash: line_hash(lines[i]), nth: nth[i], of: of[lines[i]] }).collect()
 }
 
-/// For each line of `new`, the line of `old` it was, if the save left it alone: those of a
-/// longest common subsequence, the first ones where there is a choice.
-fn matched(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
-    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-    let mut from = vec![None; new.len()];
-    for (j, slot) in from.iter_mut().enumerate().take(start) {
-        *slot = Some(j);
+/// For each line of `new`, the line of `old` it was, if the save left it alone (those of a
+/// longest common subsequence), and whether it is the agent's whichever of those subsequences
+/// is taken: equal lines can leave a choice. `marked` are the agent's lines of `old`, and with
+/// `by_agent` a line that is new is one too.
+fn matched(old: &[&str], new: &[&str], marked: &[bool], by_agent: bool) -> Vec<(Option<usize>, bool)> {
+    let mut start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let mut end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    // Lines next to the part that changed can be any equal one in it, so they belong to it.
+    let changed: HashSet<&str> = old[start..old.len() - end].iter().chain(&new[start..new.len() - end]).copied().collect();
+    while end > 0 && changed.contains(old[old.len() - end]) {
+        end -= 1;
     }
-    for k in 1..=end {
-        from[new.len() - k] = Some(old.len() - k);
+    while start > 0 && changed.contains(old[start - 1]) {
+        start -= 1;
     }
+    let kept = |i: usize| (Some(i), marked[i]);
     let a = &old[start..old.len() - end];
     let b = &new[start..new.len() - end];
-    let middle = &mut from[start..new.len() - end];
+    let mut from: Vec<(Option<usize>, bool)> = (0..start).map(kept).collect();
     if a.len().saturating_mul(b.len()) > TABLE_LIMIT {
-        let mut unused: HashMap<&str, VecDeque<usize>> = HashMap::new();
-        for (i, text) in a.iter().enumerate() {
-            unused.entry(text).or_default().push_back(start + i);
-        }
-        for (slot, text) in middle.iter_mut().zip(b) {
-            *slot = unused.get_mut(text).and_then(VecDeque::pop_front);
-        }
-        return from;
+        from.extend(matched_in_order(a, b, &marked[start..], by_agent).into_iter().map(|(i, sure)| (i.map(|i| start + i), sure)));
+    } else {
+        from.extend(matched_by_table(a, b, &marked[start..], by_agent).into_iter().map(|(i, sure)| (i.map(|i| start + i), sure)));
     }
-    // `table[i * width + j]`: how long the common subsequence of `a[i..]` and `b[j..]` is.
+    from.extend((old.len() - end..old.len()).map(kept));
+    from
+}
+
+/// [`matched`] for texts too long for the table: equal lines in order.
+fn matched_in_order(a: &[&str], b: &[&str], marked: &[bool], by_agent: bool) -> Vec<(Option<usize>, bool)> {
+    let mut unused: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (i, text) in a.iter().enumerate() {
+        unused.entry(text).or_default().push_back(i);
+    }
+    let mut wanted: HashMap<&str, usize> = HashMap::new();
+    for text in b {
+        *wanted.entry(text).or_default() += 1;
+    }
+    // Sure where all of them are the agent's.
+    let sure: HashSet<&str> = unused
+        .iter()
+        .filter(|(text, lines)| {
+            let now = wanted.get(*text).copied().unwrap_or(0);
+            lines.iter().all(|i| marked[*i]) && (by_agent || now <= lines.len())
+        })
+        .map(|(text, _)| *text)
+        .collect();
+    b.iter().map(|text| (unused.get_mut(text).and_then(VecDeque::pop_front), sure.contains(text))).collect()
+}
+
+/// [`matched`], exactly.
+fn matched_by_table(a: &[&str], b: &[&str], marked: &[bool], by_agent: bool) -> Vec<(Option<usize>, bool)> {
     let width = b.len() + 1;
-    let mut table = vec![0u32; (a.len() + 1) * width];
+    let at = |i: usize, j: usize| i * width + j;
+    // How long the common subsequence of `a[i..]` and `b[j..]` is, and that of `a[..i]` and `b[..j]`.
+    let mut after = vec![0u32; (a.len() + 1) * width];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            table[i * width + j] =
-                if a[i] == b[j] { table[(i + 1) * width + j + 1] + 1 } else { table[(i + 1) * width + j].max(table[i * width + j + 1]) };
+            after[at(i, j)] = if a[i] == b[j] { after[at(i + 1, j + 1)] + 1 } else { after[at(i + 1, j)].max(after[at(i, j + 1)]) };
+        }
+    }
+    let mut before = vec![0u32; (a.len() + 1) * width];
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            before[at(i, j)] = if a[i - 1] == b[j - 1] { before[at(i - 1, j - 1)] + 1 } else { before[at(i - 1, j)].max(before[at(i, j - 1)]) };
+        }
+    }
+    let longest = after[0];
+    let mut from: Vec<(Option<usize>, bool)> = vec![(None, true); b.len()];
+    for i in 0..=a.len() {
+        for j in 0..b.len() {
+            // Some longest one has `b[j]` as `a[i]`, or leaves it out.
+            let is_it = i < a.len() && a[i] == b[j] && before[at(i, j)] + 1 + after[at(i + 1, j + 1)] == longest;
+            let is_new = before[at(i, j)] + after[at(i, j + 1)] == longest;
+            from[j].1 &= (!is_it || marked[i]) && (!is_new || by_agent);
         }
     }
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         if a[i] == b[j] {
-            middle[j] = Some(start + i);
+            from[j].0 = Some(i);
             (i, j) = (i + 1, j + 1);
-        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+        } else if after[at(i + 1, j)] >= after[at(i, j + 1)] {
             i += 1;
         } else {
             j += 1;
@@ -195,6 +237,8 @@ fn matched(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
 
 /// `marks` as they are in `text` now, which may have been changed outside nex since: a mark is
 /// on the same one of the lines with its text, and dropped when there are more or fewer of them.
+/// (An edit outside nex that takes out the agent's line and puts in an equal one of yours can't
+/// be told from one that moved it.)
 pub(super) fn settled(text: &str, marks: &[Mark]) -> Vec<FreshLine> {
     if marks.is_empty() {
         return Vec::new();

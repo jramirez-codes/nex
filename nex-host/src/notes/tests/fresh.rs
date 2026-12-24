@@ -72,8 +72,14 @@ fn of_equal_lines_only_the_agents_are_marked() {
     assert_eq!(after_mixed(&you, "x\nagent x follows"), [1], "the agent's was deleted");
     // Side by side it can't be told which one went: what's left isn't claimed to be the agent's.
     assert_eq!(after("x", &[(&agent(), "x\nx"), (&you, "x")]), [] as [usize; 0]);
-    // One of yours beside the agent's takes no mark away and gets none.
-    assert_eq!(after("t", &[(&agent(), "t\nx"), (&you, "t\nx\nx")]).len(), 1);
+    // Also with other changes above them.
+    assert_eq!(after("t\nx", &[(&agent(), "t\nx\nx"), (&agent(), "t\nnew\nx")]), [1]);
+    // Nor when you put one of yours beside the agent's.
+    assert_eq!(after("t", &[(&agent(), "t\nx"), (&you, "t\nx\nx")]), [] as [usize; 0]);
+    // The agent's, yours, the agent's: with the first or the last deleted, yours gets no mark.
+    let three = [(&agent(), "x\na\nx\nb\nx"), (&you, "x\nx\nx")];
+    assert_eq!(after("a\nx\nb", &three), [0, 2]);
+    assert_eq!(after("a\nx\nb", &[three[0], three[1], (&you, "x\nx")]), [] as [usize; 0]);
 }
 
 #[test]
@@ -174,7 +180,10 @@ fn an_id_is_never_given_twice() {
     for i in 0..20 {
         // Also when the clock goes back.
         save(&dir, "plan.md", &format!("# Plan\n{i}\nand {i}\n"), &agent(), 5_000_000 - i % 3).unwrap();
-        assert!(fresh(&dir, "plan.md").iter().all(|f| ids.insert(f.id)));
+        let new: Vec<u64> = fresh(&dir, "plan.md").iter().map(|f| f.id).collect();
+        assert!(new.iter().all(|id| ids.insert(*id)));
+        // Read, so nothing but the index's own count remembers them.
+        seen(&dir, &new).unwrap();
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -240,34 +249,98 @@ impl Random {
 /// Lines a history writes again and again.
 const COMMON: [&str; 3] = ["- [ ] test", "}", "same"];
 
+/// Which of [`COMMON`] a line is.
+fn common(line: &str) -> Option<usize> {
+    COMMON.iter().position(|c| *c == line)
+}
+
+/// Lines of a note: each one's text, and whether an agent wrote it and you haven't read it.
+type Lines = Vec<(String, bool)>;
+
+/// One to three changes of `lines` by `writer`: lines put in, taken out, replaced, and (not by an
+/// agent, whose moved line is a new one, and it's open which one moved) moved. How many of each of
+/// [`COMMON`] were put in, and whether anything moved.
+///
+/// Of one text, lines are only put in or only taken out: one replaced by an equal one is no
+/// change anybody could see.
+fn change(random: &mut Random, lines: &mut Lines, writer: Writer, written: &mut usize) -> ([usize; 3], bool) {
+    let (mut put, mut out, mut moved) = ([0; 3], [false; 3], false);
+    for _ in 0..=random.below(3) {
+        // The heading stays, so the note keeps its name.
+        let at = 1 + random.below(lines.len());
+        let kind = random.below(4);
+        if kind == 3 && writer != Writer::Agent {
+            if at < lines.len() {
+                let line = lines.remove(at);
+                lines.insert(1 + random.below(lines.len()), line);
+                moved = true;
+            }
+            continue;
+        }
+        if kind != 0 && at < lines.len() {
+            let which = common(&lines[at].0);
+            if which.is_none_or(|i| put[i] == 0) {
+                lines.remove(at);
+                if let Some(i) = which {
+                    out[i] = true;
+                }
+            }
+        }
+        if kind != 1 {
+            for i in 0..=random.below(3) {
+                *written += 1;
+                let line = match random.below(6) {
+                    // Blank lines too, each its own run of spaces.
+                    0 => " ".repeat(*written),
+                    1 | 2 => COMMON[random.below(3)].to_string(),
+                    _ => format!("line {written}"),
+                };
+                let line = if common(&line).is_some_and(|i| out[i]) { format!("line {written}") } else { line };
+                if let Some(i) = common(&line) {
+                    put[i] += 1;
+                }
+                lines.insert(at + i, (line, writer == Writer::Agent));
+            }
+        }
+    }
+    (put, moved)
+}
+
 /// Play the history `seed` of a note: in memory, or with `dir` on disk. After each step, of the
-/// lines with a text of their own just those an agent wrote that you haven't read are fresh;
-/// of those with a text in [`COMMON`], never more than an agent wrote and you haven't read.
+/// lines with a text of their own just those an agent wrote that you haven't read are fresh. Of
+/// those with a text in [`COMMON`] never more are, and no fewer wherever it is certain which
+/// ones are the agent's.
 fn history(seed: u64, dir: Option<&Path>) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    // Each line's text, and whether an agent wrote it and you haven't read it.
-    let mut lines = vec![("# Prop".to_string(), false)];
+    let mut lines: Lines = vec![("# Prop".to_string(), false)];
     let mut written = 0;
     let (mut text, mut kept) = (String::from("# Prop\n"), Vec::<Mark>::new());
     // Every id reported so far: told again now and then.
     let mut told: Vec<u64> = Vec::new();
-    // How many lines with each text of COMMON the last save left marked, less those read since.
-    // Edits outside nex are seen only as what they come to by the next read, so a mark hidden by
-    // one may be back after another, but never more than these.
-    let mut saved = [0usize; COMMON.len()];
+    // For each text of COMMON, how many lines had it at the last save, and how many of them that
+    // left marked, less those read since.
+    let mut saved = [(0usize, 0usize); COMMON.len()];
     if let Some(dir) = dir {
         create(dir, "Prop", "", &Author::You, now_ms()).unwrap();
         save(dir, "prop.md", &text, &Author::You, now_ms()).unwrap();
     }
     let mut got: Vec<FreshLine> = Vec::new();
+    let count = |lines: &Lines| -> [(usize, usize); 3] {
+        COMMON.map(|c| {
+            let of = lines.iter().filter(|(line, _)| line == c);
+            (of.clone().count(), of.filter(|(_, unread)| *unread).count())
+        })
+    };
     for step in 0..12 {
-        let mut by_save = false;
+        let before = count(&lines);
+        // Who saved, what was put in and whether something moved.
+        let mut by_save = None;
         if random.below(4) == 0 {
             for f in &got {
                 if random.below(2) == 0 {
                     told.push(f.id);
-                    if let Some(i) = COMMON.iter().position(|c| *c == lines[f.line].0) {
-                        saved[i] -= 1;
+                    if let Some(i) = common(&lines[f.line].0) {
+                        saved[i].1 -= 1;
                     }
                     lines[f.line].1 = false;
                 }
@@ -278,24 +351,7 @@ fn history(seed: u64, dir: Option<&Path>) {
             }
         } else {
             let writer = [Writer::Agent, Writer::You, Writer::Outside][random.below(3)];
-            // The heading stays, so the note keeps its name.
-            let at = 1 + random.below(lines.len());
-            let change = random.below(3);
-            let gone = (change != 0 && at < lines.len()).then(|| lines.remove(at).0);
-            if change != 1 {
-                for i in 0..=random.below(3) {
-                    written += 1;
-                    let line = match random.below(6) {
-                        // Blank lines too, each its own run of spaces.
-                        0 => " ".repeat(written),
-                        1 | 2 => COMMON[random.below(3)].to_string(),
-                        _ => format!("line {written}"),
-                    };
-                    // A line replaced by an equal one is no change anybody could see.
-                    let line = if gone.as_ref() == Some(&line) { format!("line {written}") } else { line };
-                    lines.insert(at + i, (line, writer == Writer::Agent));
-                }
-            }
+            let (put, moved) = change(&mut random, &mut lines, writer, &mut written);
             let new: String = lines.iter().map(|(line, _)| format!("{line}\n")).collect();
             let by = if writer == Writer::Agent { agent() } else { Author::You };
             match dir {
@@ -304,7 +360,9 @@ fn history(seed: u64, dir: Option<&Path>) {
                 None if writer == Writer::Outside => {}
                 None => kept = after_save(&text, &new, &kept, &by, (step + 1) * 1000),
             }
-            by_save = writer != Writer::Outside;
+            if writer != Writer::Outside {
+                by_save = Some((writer, put, moved));
+            }
             text = new;
         }
         got = match dir {
@@ -315,24 +373,36 @@ fn history(seed: u64, dir: Option<&Path>) {
             None => settled(&text, &kept),
         };
         let context = || format!("history {seed}, step {step}: {text:?}");
-        let own = |line: usize| !COMMON.contains(&lines[line].0.as_str());
+        let own = |line: usize| common(&lines[line].0).is_none();
         let expected: Vec<usize> = (0..lines.len()).filter(|&i| own(i) && lines[i].1 && !lines[i].0.trim().is_empty()).collect();
-        let (own_got, common_got): (Vec<usize>, Vec<usize>) = at(&got).into_iter().partition(|&i| own(i));
+        let own_got: Vec<usize> = at(&got).into_iter().filter(|&i| own(i)).collect();
         assert_eq!(own_got, expected, "{}", context());
-        for (common, saved) in COMMON.into_iter().zip(&mut saved) {
-            let marked = common_got.iter().filter(|&&i| lines[i].0 == common).count();
-            let unread = lines.iter().filter(|(line, unread)| line == common && *unread).count();
-            let most = if by_save { unread } else { *saved };
-            assert!(marked <= most, "{marked} of {most} {common:?}: {}", context());
-            if by_save {
-                *saved = marked;
+        let now = count(&lines);
+        for i in 0..COMMON.len() {
+            let marked = got.iter().filter(|f| lines[f.line].0 == COMMON[i]).count();
+            let ((had, had_unread), (n, unread)) = (before[i], now[i]);
+            let (least, most) = match by_save {
+                // Whatever it was, all of them are the agent's.
+                Some((Writer::Agent, ..)) if had_unread == had => (n, n),
+                Some((_, [..], false)) if n == had => (had_unread, had_unread),
+                Some((Writer::Agent, put, _)) => (put[i], unread),
+                Some((_, put, _)) if had_unread == had && put[i] == 0 => (n, n),
+                Some(_) => (0, unread),
+                // An edit outside nex hides the marks while there are more or fewer lines than
+                // the save left, and what was read is gone.
+                None if n == saved[i].0 => (saved[i].1, saved[i].1),
+                None => (0, 0),
+            };
+            assert!((least..=most).contains(&marked), "{marked} of {least} to {most} {:?}: {}", COMMON[i], context());
+            if by_save.is_some() {
+                saved[i] = (n, marked);
             }
         }
         assert!(got.iter().all(|f| !told.contains(&f.id) && line_hash(&lines[f.line].0) == f.hash), "{}", context());
         // From here the fresh lines are the truth for equal ones: which of them is which can't
         // be seen, and one that was dropped stays so.
         for (i, (line, unread)) in lines.iter_mut().enumerate() {
-            if COMMON.contains(&line.as_str()) {
+            if common(line).is_some() {
                 *unread = got.iter().any(|f| f.line == i);
             }
         }

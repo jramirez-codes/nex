@@ -23,11 +23,7 @@ use crate::util::Locked;
 fn login_shell() -> String {
     let shell = std::env::var("SHELL").unwrap_or_default();
     let base = shell.rsplit('/').next().unwrap_or("");
-    if matches!(base, "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "fish") && std::path::Path::new(&shell).exists() {
-        shell
-    } else {
-        "/bin/sh".into()
-    }
+    if crate::util::SHELLS.contains(&base) && std::path::Path::new(&shell).exists() { shell } else { "/bin/sh".into() }
 }
 
 /// Start `argv` in `cwd` under the login shell (which `exec`s it, so the program keeps the
@@ -45,7 +41,10 @@ pub fn spawn_in_pty(
     let mut cmd = command(argv, env);
     let path = path_with_own_dir(env);
     cmd.current_dir(cwd).stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave).envs(own_env).env("PATH", path);
-    for key in ["SSH_TTY", "TMUX", "TMUX_PANE", "STY"].into_iter().chain(PARENT_SESSION_VARS) {
+    // What the agent that started the daemon (or asked for this) set for its own commands: with
+    // it, what you type in the session would be taken for that agent's.
+    let agents = nex_host::clis::ALL.iter().map(|c| c.command_var());
+    for key in ["SSH_TTY", "TMUX", "TMUX_PANE", "STY"].into_iter().chain(PARENT_SESSION_VARS).chain(agents) {
         cmd.env_remove(key);
     }
     // SAFETY: the closure runs in the forked child before exec, and only calls setsid, ioctl
@@ -484,6 +483,18 @@ mod tests {
         let out = output(&["/usr/bin/env"], Some(&env));
         assert!(out.contains("KEEP_ME=yes"), "{out}");
         for key in PARENT_SESSION_VARS {
+            assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");
+        }
+    }
+
+    #[test]
+    fn a_session_is_not_run_by_the_agent_nex_host_was_started_from() {
+        let vars = || nex_host::clis::ALL.iter().map(|c| c.command_var());
+        assert!(vars().count() >= 3);
+        let env: Vec<(String, String)> = vars().chain(["KEEP_ME"]).map(|k| (k.to_string(), "1".to_string())).collect();
+        let out = output(&["/usr/bin/env"], Some(&env));
+        assert!(out.contains("KEEP_ME=1"), "{out}");
+        for key in vars() {
             assert!(!out.contains(&format!("{key}=")), "{key} leaked into: {out}");
         }
     }

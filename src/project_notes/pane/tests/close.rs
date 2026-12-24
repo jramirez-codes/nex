@@ -162,3 +162,13 @@ fn a_close_after_a_renaming_save_writes_to_the_new_name() {
     assert_eq!(notes::read(&dir, &renamed.file).expect("the file"), "# Better plan\nmore\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_report_of_what_was_read_holds_up_a_quit_for_a_moment_and_a_delete_not_at_all() {
+    spawn_report(|| std::thread::sleep(Duration::from_secs(8)));
+    let start = Instant::now();
+    assert!(wait_closes(&Folder::local(PathBuf::from("/tmp/demo-report")), Duration::from_secs(5)));
+    assert!(start.elapsed() < Duration::from_millis(500));
+    finish_closes(Duration::from_secs(10));
+    assert!(start.elapsed() >= Duration::from_secs(1) && start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+}

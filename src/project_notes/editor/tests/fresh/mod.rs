@@ -1,28 +1,12 @@
 //! The lines an agent changed: highlighted until they have been read.
 
-use std::collections::{HashMap, HashSet};
+mod random;
 
 use egui::{Color32, Event, Pos2, Vec2};
 use nex_host::notes::{FreshLine, line_hash};
 
-use super::{Rig, layout_of};
-use crate::project_notes::editor::Editor;
-
-/// Random numbers (xorshift), the same for the same seed.
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
-    }
-
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-        of[self.below(of.len())]
-    }
-}
+use crate::project_notes::editor::tests::{Rig, layout_of};
+use crate::project_notes::editor::{Editor, model::Pos};
 
 /// What the index would say of lines `at` of the editor's text.
 fn fresh(e: &Editor, at: &[usize]) -> Vec<FreshLine> {
@@ -284,6 +268,97 @@ fn a_line_taller_than_the_pane_is_read_once_all_of_it_was_on_screen() {
 }
 
 #[test]
+fn a_tall_line_peeking_in_isnt_being_read_and_slows_nothing() {
+    let mut rig = Rig::new();
+    rig.width = 400.0;
+    let short = "short\n".repeat(20);
+    let mut e = marked(&mut rig, &format!("{short}{}", "word ".repeat(1500)), &[0, 20]);
+    let (top, height) = (layout_of(&e).lines[20].top, layout_of(&e).lines[20].height);
+    // Its first rows, at the bottom.
+    e.scroll.set(top - 570.0);
+    watch(&mut rig, &mut e, 40.0);
+    e.take_read();
+    for i in 0..=(height / 500.0) as usize + 1 {
+        e.scroll.set(top + i as f32 * 500.0);
+        watch(&mut rig, &mut e, 0.2);
+    }
+    assert_eq!(e.take_read(), [] as [u64; 0], "skimmed in seconds");
+}
+
+#[test]
+fn a_short_line_above_a_peeking_tall_one_takes_its_own_time() {
+    let mut rig = Rig::new();
+    rig.width = 400.0;
+    let mut e = Editor::new(&format!("{}short\n{}", "\n".repeat(60), "word ".repeat(1500)));
+    rig.frame(&mut e, vec![]);
+    let tall = layout_of(&e).lines[61].top;
+    e.set_fresh(&fresh(&e, &[60, 61]));
+    e.scroll.set(tall - 580.0);
+    watch(&mut rig, &mut e, 4.0);
+    assert_eq!(e.take_read(), ids(&e, &[60]));
+}
+
+#[test]
+fn nothing_is_read_behind_a_dialog() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "one\ntwo", &[1]);
+    rig.dialog = true;
+    watch(&mut rig, &mut e, 10.0);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
+    rig.dialog = false;
+    watch(&mut rig, &mut e, 5.0);
+    assert_eq!(e.take_read(), ids(&e, &[1]));
+}
+
+#[test]
+fn a_slip_and_an_undo_leave_every_highlight() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "one\ntwo\nthree\ntwo", &[0, 1]);
+    e.select_all();
+    e.insert_text("x");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.fresh_marks(), [] as [String; 0]);
+    e.undo();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(highlighted(&rig, &e), [0, 1], "of two equal lines the same one");
+    e.redo();
+    rig.frame(&mut e, vec![]);
+    e.undo();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(highlighted(&rig, &e), [0, 1]);
+    assert_eq!(e.take_read_and_mine(), (vec![], vec![]));
+}
+
+#[test]
+fn a_marked_line_keeps_its_highlight_where_it_is_moved() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "mine\nagent\nend", &[1]);
+    e.set_caret(1, 0);
+    e.move_to(Pos::new(2, 0), true);
+    let cut = e.cut().unwrap();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.fresh_marks(), [] as [String; 0]);
+    e.set_caret(0, 0);
+    e.paste(&cut);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.text().as_str(), highlighted(&rig, &e)), ("agent\nmine\nend", vec![0]));
+    // An empty line put in above it pushes it down.
+    e.set_caret(0, 0);
+    e.enter();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(highlighted(&rig, &e), [1]);
+    e.undo();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(highlighted(&rig, &e), [0]);
+    assert_eq!(e.take_read_and_mine(), (vec![], vec![]));
+    // Pasted twice, one of them is the user's.
+    e.undo();
+    e.set_caret(0, 0);
+    e.paste(&cut.repeat(2));
+    assert_eq!(e.fresh_marks(), [] as [String; 0]);
+}
+
+#[test]
 fn typing_without_input_events_is_attention() {
     let mut rig = Rig::new();
     let mut e = Editor::new("mine\ntwo");
@@ -352,192 +427,24 @@ fn the_bar_keeps_clear_of_the_text_the_fold_arrows_and_the_markers() {
     }
 }
 
-/// One editor with marks beside one without, given the same steps.
-struct Twin {
-    rig: Rig,
-    e: Editor,
-    plain_rig: Rig,
-    plain: Editor,
-    /// The agent's lines that are still its own and unread.
-    unread: HashSet<String>,
-    /// Every text the agent wrote, by the id its line has in the index.
-    texts: HashMap<u64, String>,
-    /// How long each marked text has had the pane focused under it.
-    watched: HashMap<String, f64>,
-    returned: HashSet<String>,
-    written: usize,
-    last_time: f64,
-    was_focused: bool,
-}
-
-impl Twin {
-    /// A new note in the two windows, which are kept: making them is what costs.
-    fn new(mut rig: Rig, mut plain_rig: Rig) -> Twin {
-        let text = "# Mine\nmy own line";
-        rig.focused = true;
-        plain_rig.focused = true;
-        Twin {
-            last_time: rig.time,
-            rig,
-            e: Editor::new(text),
-            plain_rig,
-            plain: Editor::new(text),
-            unread: HashSet::new(),
-            texts: HashMap::new(),
-            watched: HashMap::new(),
-            returned: HashSet::new(),
-            written: 0,
-            was_focused: false,
-        }
-    }
-
-    fn both(&mut self, f: impl Fn(&mut Editor)) {
-        f(&mut self.e);
-        f(&mut self.plain);
-    }
-
-    /// A frame of each, `later` seconds on.
-    fn frame(&mut self, later: f64, events: Vec<Event>) {
-        self.rig.time += later;
-        self.plain_rig.time += later;
-        self.plain_rig.focused = self.rig.focused;
-        self.rig.frame(&mut self.e, events.clone());
-        self.plain_rig.frame(&mut self.plain, events);
-        let step = (self.rig.time - self.last_time).min(1.0);
-        self.last_time = self.rig.time;
-        if self.was_focused {
-            for seconds in self.watched.values_mut() {
-                *seconds += step;
-            }
-        }
-        self.was_focused = self.rig.focused;
-    }
-
-    /// The agent puts in and rewrites some lines, and the note is read again.
-    fn agent(&mut self, rng: &mut Rng) {
-        let mut lines = self.e.lines.clone();
-        for _ in 0..1 + rng.below(4) {
-            self.written += 1;
-            let n = self.written;
-            let marker = rng.pick(&["", "# ", "## ", "- ", "  - ", "- [ ] "]);
-            let line = format!("{marker}[{n}] some words {} [{n}]", "more ".repeat(rng.below(6)));
-            self.unread.insert(line.clone());
-            self.texts.insert(line_hash(&line), line.clone());
-            let at = rng.below(lines.len() + 1);
-            if at < lines.len() && rng.below(3) == 0 {
-                lines[at] = line;
-            } else {
-                lines.insert(at, line);
-            }
-        }
-        let text = lines.join("\n");
-        self.both(|e| e.set_text(&text));
-        self.unread.retain(|u| lines.contains(u));
-        let at: Vec<usize> = (0..lines.len()).filter(|&i| self.unread.contains(&lines[i])).collect();
-        self.e.set_fresh(&fresh(&self.e, &at));
-    }
-
-    fn check(&mut self, at: &str) {
-        let (read, mine) = self.e.take_read_and_mine();
-        for id in mine {
-            let line = &self.texts[&id];
-            assert!(self.unread.remove(line), "{at}: {line:?} wasn't the agent's unread line");
-            self.watched.remove(line);
-        }
-        for id in read {
-            let line = self.texts[&id].clone();
-            assert!(self.e.lines.contains(&line), "{at}: {line:?} is gone");
-            let seconds = self.watched.remove(&line).unwrap_or_else(|| panic!("{at}: {line:?} was not marked"));
-            assert!(seconds >= 3.0 - 1e-6, "{at}: {line:?} read in {seconds}");
-            assert!(self.returned.insert(line.clone()), "{at}: {line:?} returned twice");
-            self.unread.remove(&line);
-        }
-        let marks: Vec<String> = self.e.fresh_marks();
-        for line in &marks {
-            assert!(self.unread.contains(line), "{at}: {line:?} is marked and not the agent's unread line");
-            self.watched.entry(line.clone()).or_insert(0.0);
-        }
-        self.watched.retain(|line, _| marks.contains(line));
-        self.unread.retain(|u| self.e.lines.contains(u));
-        assert_eq!(self.e.text(), self.plain.text(), "{at}");
-        assert_eq!(self.e.caret(), self.plain.caret(), "{at}");
-    }
-
-    fn step(&mut self, rng: &mut Rng) {
-        let still = Pos2::new(200.0, 100.0);
-        match rng.below(12) {
-            0 => self.agent(rng),
-            1 => {
-                let text = rng.pick(&["u", " ", "me"]);
-                self.both(|e| e.insert_text(text));
-            }
-            2 => self.both(Editor::enter),
-            3 => self.both(|e| e.backspace(false)),
-            4 => self.both(Editor::undo),
-            5 => self.both(Editor::redo),
-            6 => {
-                let (line, col) = (rng.below(self.e.lines.len()), rng.pick(&[0, 3, 99]));
-                self.both(|e| e.set_caret(line, col));
-            }
-            7 => {
-                self.frame(0.0, vec![Event::PointerMoved(still)]);
-                let delta = Vec2::new(0.0, rng.pick(&[-300.0, -60.0, 60.0, 300.0]));
-                let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: Default::default() };
-                self.frame(0.0, vec![wheel]);
-            }
-            8 => {
-                let line = rng.below(self.e.lines.len());
-                self.both(|e| e.toggle_fold(line));
-            }
-            9 => self.rig.focused = rng.below(3) > 0,
-            _ => {
-                for _ in 0..1 + rng.below(8) {
-                    let events = if rng.below(4) > 0 { vec![Event::PointerMoved(still)] } else { vec![] };
-                    self.frame(0.9, events);
-                }
-            }
-        }
-        self.frame(0.0, vec![]);
-    }
-}
-
-/// Random work on 25 notes, those of quarter `n` (from 0) of the 100 seeds: whatever is done, only
-/// the agent's unread lines are marked.
-fn quarter(n: u64) {
-    let mut read = 0;
-    let mut rigs = (Rig::new(), Rig::new());
-    for seed in n * 25 + 1..=(n + 1) * 25 {
-        let mut rng = Rng(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
-        let mut twin = Twin::new(rigs.0, rigs.1);
-        twin.agent(&mut rng);
-        twin.frame(0.0, vec![]);
-        twin.check("start");
-        for step in 0..120 {
-            twin.step(&mut rng);
-            twin.check(&format!("seed {seed}, step {step}"));
-        }
-        read += twin.returned.len();
-        rigs = (twin.rig, twin.plain_rig);
-    }
-    assert!(read > 25, "only {read} lines were read: the steps don't reach that");
-}
-
 #[test]
-fn random_work_marks_only_the_agents_unread_lines_1() {
-    quarter(0);
-}
-
-#[test]
-fn random_work_marks_only_the_agents_unread_lines_2() {
-    quarter(1);
-}
-
-#[test]
-fn random_work_marks_only_the_agents_unread_lines_3() {
-    quarter(2);
-}
-
-#[test]
-fn random_work_marks_only_the_agents_unread_lines_4() {
-    quarter(3);
+fn the_bar_leaves_room_for_the_dots_of_a_folded_line() {
+    for width in [360.0, 800.0] {
+        for chars in 20..120 {
+            let mut rig = Rig::new();
+            rig.width = width;
+            let mut e = Editor::new(&format!("# {}\nbody\n# Next", "w".repeat(chars)));
+            e.set_caret(2, 0);
+            e.set_fresh(&fresh(&e, &[0]));
+            rig.frame(&mut e, vec![]);
+            e.toggle_fold(0);
+            rig.frame(&mut e, vec![]);
+            let lay = layout_of(&e);
+            let dots = lay.fold_dots(0).expect("dots").translate(Vec2::new(lay.left, -e.scroll.pos));
+            let color = rig.theme.green.gamma_multiply(0.7);
+            let bars = rig.filled.iter().filter(|(_, c)| *c == color).map(|(r, _)| *r);
+            assert!(bars.clone().count() > 0);
+            assert!(bars.clone().all(|b| !b.shrink(0.01).intersects(dots)), "{dots:?} {:?}", bars.collect::<Vec<_>>());
+        }
+    }
 }

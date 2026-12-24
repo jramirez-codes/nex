@@ -97,3 +97,31 @@ fn an_agents_edit_in_any_terminal_is_marked_and_yours_is_not() {
     assert_eq!(marked, ["by CLAUDECODE", "by CODEX_THREAD_ID", "by PI_CODING_AGENT"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_agents_change_never_wipes_out_what_you_wrote_meanwhile() {
+    let dir = nex_host::testing::tmp("note-cli-base");
+    let agent = |args: &[&str], stdin: &str| note_run_by(Some("CLAUDECODE"), &dir, args, stdin);
+    assert!(note(&dir, &["new", "Plan", "-"], "one\n").status.success());
+    let base = |shown: &Output| {
+        let said = err(shown);
+        said.split("--base ").nth(1).and_then(|s| s.split(' ').next()).unwrap_or_else(|| panic!("no version in {said:?}")).to_string()
+    };
+    let shown = agent(&["show", "plan"], "");
+    assert_eq!(out(&shown), "# Plan\n\none\n", "the text alone");
+    assert_eq!(err(&note(&dir, &["show", "plan"], "")), "", "nothing about it to you");
+
+    assert!(note(&dir, &["edit", "plan", "--append", "-"], "mine\n").status.success());
+    let old = base(&shown);
+    let refused = agent(&["edit", "plan", "--base", &old, "-"], "# Plan\n\n1\n");
+    assert!(!refused.status.success());
+    assert!(err(&refused).contains("has changed since you read it"), "{}", err(&refused));
+    assert_eq!(out(&note(&dir, &["show", "plan"], "")), "# Plan\n\none\nmine\n");
+
+    let new = base(&agent(&["show", "plan"], ""));
+    let saved = agent(&["edit", "plan", "--base", &new, "-"], "# Plan\n\n1\nmine\n");
+    assert!(saved.status.success(), "{}", err(&saved));
+    assert_eq!(out(&note(&dir, &["show", "plan"], "")), "# Plan\n\n1\nmine\n");
+    assert!(!agent(&["edit", "plan", "--append", "--base", &new, "-"], "x").status.success(), "one or the other");
+    let _ = std::fs::remove_dir_all(&dir);
+}

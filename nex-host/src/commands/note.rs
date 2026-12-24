@@ -1,23 +1,24 @@
 //! `note`: the project notes of the folder an agent works in (`.nex/notes`, see
 //! `nex_host::notes`): make, list, read and edit them.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use nex_host::clis::{self, Cli};
 use nex_host::notes::{self, Author, Identity, Note};
 use nex_host::proto::{SHELL_KIND, Session};
-use nex_host::util::now_ms;
+use nex_host::util::{SHELLS, now_ms};
 
 use crate::client;
 use crate::commands::args::Args;
 use crate::commands::{bad, me};
 
-const USAGE: &str = "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append] | rm NAME] [--cwd DIR]";
+const USAGE: &str =
+    "usage: nex-host note [ls | new TITLE [--file F | -] | show NAME | edit NAME [--file F | -] [--append | --base VERSION] | rm NAME] [--cwd DIR]";
 
 /// `note ls | new | show | edit | rm`, in the current folder (or `--cwd`).
 pub fn note(args: &[String]) -> io::Result<i32> {
-    let a = Args::parse(args, &["--file", "--cwd"], &["--json", "--append"])?;
+    let a = Args::parse(args, &["--file", "--cwd", "--base"], &["--json", "--append"])?;
     let dir = match a.value("--cwd") {
         Some(c) => nex_host::paths::expand_home(c),
         None => std::env::current_dir()?,
@@ -31,7 +32,13 @@ pub fn note(args: &[String]) -> io::Result<i32> {
         "new" => new(&dir, words, &a),
         "show" | "cat" if words.len() == 1 => {
             let found = named(&dir, &words[0])?;
-            print!("{}", notes::read(&dir, &found.file)?);
+            let text = notes::read(&dir, &found.file)?;
+            print!("{text}");
+            io::stdout().flush()?;
+            // Beside the text, so it's in no copy of it.
+            if matches!(author(), Author::Agent { .. }) {
+                eprintln!("\n(to change this note: nex-host note edit {} --base {} -)", found.file, notes::version(&text));
+            }
             Ok(0)
         }
         "edit" if !words.is_empty() => edit(&dir, words, &a),
@@ -49,14 +56,12 @@ fn author() -> Author {
     author_in(me().and_then(|id| client::session(&id)).as_ref(), clis::running_us(|var| std::env::var(var).ok()))
 }
 
-/// The shells: a session running one is yours, like one with no command of its own.
-const SHELLS: [&str; 7] = [SHELL_KIND, "sh", "bash", "zsh", "fish", "dash", "nu"];
-
 /// The author of what a command writes in nex-host session `session` (`None`: a terminal
 /// nex-host doesn't run), run by the agent CLI `cli` as far as its environment says. A session
 /// has an id whatever it runs, so in a shell's only an agent running there makes it an agent's.
+/// A session of any other program counts as an agent.
 fn author_in(session: Option<&Session>, cli: Option<Cli>) -> Author {
-    if let Some(s) = session.filter(|s| !SHELLS.contains(&s.kind.as_str())) {
+    if let Some(s) = session.filter(|s| s.kind != SHELL_KIND && s.kind != "nu" && !SHELLS.contains(&s.kind.as_str())) {
         return Author::Agent { name: s.name.clone(), cli: Some(s.kind.clone()) };
     }
     let in_shell = || clis::by_kind(session?.running.as_deref()?);
@@ -119,7 +124,23 @@ fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
         (before, Some(t)) if before.len() == 1 => (&before[0], t),
         _ => return Err(bad(USAGE)),
     };
+    if a.flag("--append") && a.value("--base").is_some() {
+        return Err(bad(USAGE));
+    }
     let found = named(dir, name)?;
+    if let Some(base) = a.value("--base") {
+        let old = notes::read(dir, &found.file)?;
+        if notes::version(&old) == base
+            && let notes::Saved::Written(note) = notes::save_over(dir, &found.file, &old, &new_text, &author(), now_ms())?
+        {
+            println!("Saved {}.", note.file);
+            return Ok(0);
+        }
+        return Err(io::Error::other(format!(
+            "{0} has changed since you read it, so nothing was saved. Read it again with `nex-host note show {0}` and make your change to what it says now",
+            found.file
+        )));
+    }
     if !a.flag("--append") {
         let saved = notes::save(dir, &found.file, &new_text, &author(), now_ms())?;
         println!("Saved {}.", saved.file);
@@ -202,6 +223,7 @@ mod tests {
     use nex_host::clis::{CLAUDE, CODEX};
     use nex_host::notes::{self, Author};
     use nex_host::proto::{SHELL_KIND, Session};
+    use nex_host::util::SHELLS;
 
     fn run(dir: &std::path::Path, words: &[&str]) -> std::io::Result<i32> {
         let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -283,7 +305,9 @@ mod tests {
     #[test]
     fn what_you_type_in_a_shell_nex_host_runs_is_yours() {
         assert_eq!(author_in(Some(&session(SHELL_KIND, None)), None), Author::You);
-        assert_eq!(author_in(Some(&session("zsh", None)), None), Author::You);
+        for shell in SHELLS.into_iter().chain(["nu"]) {
+            assert_eq!(author_in(Some(&session(shell, None)), None), Author::You, "{shell}");
+        }
         assert_eq!(author_in(None, None), Author::You, "a terminal of your own");
     }
 

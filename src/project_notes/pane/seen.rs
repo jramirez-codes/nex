@@ -9,7 +9,7 @@ use nex_host::notes::FreshLine;
 
 use crate::jobs::Job;
 use crate::project_notes::pane::NotePane;
-use crate::project_notes::pane::close::spawn_close;
+use crate::project_notes::pane::close::spawn_report;
 use crate::project_notes::pane::save::RETRY_AFTER;
 use crate::project_notes::store;
 
@@ -87,15 +87,15 @@ impl NotePane {
         }
     }
 
-    /// The pane closes: tell the index what it hasn't heard yet, on a thread the app waits for
-    /// when it quits. Tried once.
+    /// The pane closes: tell the index what it hasn't heard yet, on a thread the app gives a
+    /// moment when it quits. Tried once.
     pub(super) fn tell_seen_at_close(&mut self) {
         let mut ids = std::mem::take(&mut self.seen.waiting);
         ids.append(&mut self.seen.telling);
         ids.extend(self.editor.take_read());
         if !ids.is_empty() {
             let folder = self.folder.clone();
-            spawn_close(self.folder.clone(), move || {
+            spawn_report(move || {
                 let _ = store::seen(&folder, &ids);
             });
         }

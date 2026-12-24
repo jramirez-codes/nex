@@ -28,6 +28,8 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) rects: Vec<egui::Rect>,
     /// The same rects with their fills.
     pub(super) filled: Vec<(egui::Rect, egui::Color32)>,
+    /// A dialog is open over the window.
+    pub(super) dialog: bool,
     /// The editor is shown with animations on.
     pub(super) animate: bool,
     /// The last frame's recoloured text: the colour, and what it is clipped to.
@@ -55,6 +57,7 @@ impl Rig {
             rects: Vec::new(),
             filled: Vec::new(),
             animate: false,
+            dialog: false,
             tinted: Vec::new(),
             copied: Vec::new(),
         }
@@ -71,8 +74,11 @@ impl Rig {
         };
         let (focused, zoom, touch, animate) = (self.focused, self.zoom, self.touch, self.animate);
         let (mut changed, mut menus) = (false, 0);
-        let (theme, cover) = (&self.theme, self.cover);
+        let (theme, cover, dialog) = (&self.theme, self.cover, self.dialog);
         let out = self.ctx.run(input, |ctx| {
+            if dialog {
+                egui::Modal::new(Id::new("dialog")).show(ctx, |ui| ui.label("Sure?"));
+            }
             if let Some(r) = cover {
                 egui::Area::new(Id::new("cover")).order(egui::Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
                     ui.allocate_exact_size(r.size(), egui::Sense::click());

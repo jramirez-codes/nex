@@ -385,7 +385,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 | `nex-host read WHO [--lines N]`                 | An agent's screen as text                                       |
 | `nex-host ls`                                   | What's running                                                  |
 | `nex-host pipe NAME "TASK" [--bg]`, `pipe ls`   | Run a pipeline, or list the ones there are                      |
-| `nex-host note ls`, `note new TITLE`, `note show NAME`, `note edit NAME [-]`, `note rm NAME` | The folder's project notes, shown in the Agents pane |
+| `nex-host note ls`, `note new TITLE`, `note show NAME`, `note edit NAME [--append \| --base VERSION] [-]`, `note rm NAME` | The folder's project notes, shown in the Agents pane |
 | `nex-host worktree ls`, `worktree prune [--all] [--dry-run]` | The worktrees agents made; prune removes the unused, clean ones whose branch is merged |
 | `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code, Codex and Pi |
 | `nex-host savings [--json]`                     | symdex's token-savings dashboard (when symdex is installed, agents get it as an MCP server) |

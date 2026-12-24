@@ -36,6 +36,13 @@ pub(super) struct Index {
     pub(super) version: u32,
     #[serde(default)]
     pub(super) notes: BTreeMap<String, Entry>,
+    /// The highest id a [`Mark`] was given, 0 before the first: none is given twice.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) last_mark: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Make `dir`'s notes folder, with a [`GITIGNORE`] for nex's bookkeeping files unless it has

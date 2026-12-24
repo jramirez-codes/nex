@@ -3,10 +3,10 @@
 //! ones they are comes from the note's index ([`Editor::set_fresh`]); the ones read here go
 //! back there ([`Editor::take_read`]). Nothing of it is in the text.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
-use egui::{Painter, Pos2, Rect, Ui};
+use egui::{Painter, Pos2, Rangef, Rect, Ui};
 use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
@@ -31,8 +31,9 @@ const FADE: f64 = 0.4;
 const FILL_ALPHA: f32 = 0.12;
 /// How strong the bar beside it is.
 const BAR_ALPHA: f32 = 0.7;
-/// How far right of the column the bar is, and its width (at zoom 1): on that side nothing else
-/// is drawn, where the left margin has the fold arrows and the headings' markers.
+/// How far right of the column the bar is, and its width (at zoom 1): the left margin has the
+/// fold arrows and the headings' markers. A folded line's `…` can reach here; the bar leaves
+/// room for it.
 const BAR_OUT: f32 = 6.0;
 const BAR_WIDTH: f32 = 2.0;
 /// How much of a line's top or bottom may be cut off with the line still shown whole.
@@ -85,6 +86,13 @@ struct Fading {
 pub(super) struct Fresh {
     /// The marks, by line id.
     marks: HashMap<u64, Mark>,
+    /// The marks of lines the user took out, by the id the line had: an undo or a paste may bring
+    /// them back. Until then only a save says they are gone.
+    lost: Vec<(u64, Mark)>,
+    /// The text the marks were last [settled](Editor::settle_fresh) in: its edit count, and each
+    /// line's id and hash.
+    edits: u64,
+    then: HashMap<u64, u64>,
     /// The lines read, and those the user changed (theirs now), not yet taken: their ids in the
     /// index.
     read: Vec<u64>,
@@ -131,13 +139,17 @@ impl Editor {
             let mark = same.unwrap_or_else(|| Mark { index_id: f.id, text: text.clone(), on_screen: 0.0, shown: Vec::new() });
             self.fresh.marks.insert(id, mark);
         }
+        self.fresh.lost.clear();
+        self.fresh.edits = self.edits;
+        self.fresh.then = if self.fresh.marks.is_empty() { HashMap::new() } else { self.line_hashes() };
         let marks = &self.fresh.marks;
         self.fresh.fading.retain(|f| !marks.contains_key(&f.id));
     }
 
     /// The lines read since the last call, and those the user changed, by their ids in the
     /// note's index, which is to forget them. (A save takes away the changed ones too, but one
-    /// changed back before it leaves nothing to save.)
+    /// changed back before it leaves nothing to save.) Lines taken out aren't told: by the save
+    /// they may be back.
     pub fn take_read(&mut self) -> Vec<u64> {
         let mut read = std::mem::take(&mut self.fresh.read);
         read.append(&mut self.fresh.mine);
@@ -148,22 +160,76 @@ impl Editor {
     /// nothing about who changed them.
     pub(super) fn fresh_reloaded(&mut self) {
         let mine = self.fresh.mine.len();
-        self.drop_changed();
+        self.settle_fresh();
         self.fresh.mine.truncate(mine);
+        self.fresh.lost.clear();
     }
 
     /// The user changed the text.
     pub(super) fn fresh_edited(&mut self) {
         self.fresh.acted = true;
-        if !self.fresh.marks.is_empty() {
-            self.drop_changed();
+        self.settle_fresh();
+    }
+
+    fn line_hashes(&self) -> HashMap<u64, u64> {
+        self.ids.iter().copied().zip(self.lines.iter().map(|l| line_hash(l))).collect()
+    }
+
+    /// The text was edited: each mark stays with its line, and goes along when the line's text is
+    /// moved to a line that is new (cut and pasted, or pushed down by an Enter before it). One
+    /// whose text was changed is the user's now. One taken out may come back.
+    fn settle_fresh(&mut self) {
+        if self.fresh.edits == self.edits || (self.fresh.marks.is_empty() && self.fresh.lost.is_empty()) {
+            return;
+        }
+        self.fresh.edits = self.edits;
+        let now = self.line_hashes();
+        let then = std::mem::replace(&mut self.fresh.then, now);
+        let now = &self.fresh.then;
+        // A change that took lines out joined what was left of them: a line it changed wasn't
+        // edited for itself, and an undo brings it back.
+        let took_out = then.keys().any(|id| !now.contains_key(id));
+
+        let text_of: HashMap<u64, &str> = self.ids.iter().copied().zip(self.lines.iter().map(String::as_str)).collect();
+        let marked = std::mem::take(&mut self.fresh.marks).into_iter().map(|(id, mark)| (id, mark, true));
+        let lost = std::mem::take(&mut self.fresh.lost).into_iter().map(|(id, mark)| (id, mark, false));
+        let mut homeless: Vec<(u64, Mark, bool)> = Vec::new();
+        for (id, mark, was_marked) in marked.chain(lost) {
+            if text_of.get(&id) == Some(&mark.text.as_str()) && !self.fresh.marks.contains_key(&id) {
+                self.fresh.marks.insert(id, mark);
+            } else {
+                homeless.push((id, mark, was_marked));
+            }
+        }
+        if homeless.is_empty() {
+            return;
+        }
+        // The lines that got the text of one, unless there are more of them: some are the user's.
+        let mut places: HashMap<&str, Vec<u64>> = HashMap::new();
+        for (id, text) in self.ids.iter().zip(&self.lines) {
+            let new = then.get(id) != now.get(id) && !self.fresh.marks.contains_key(id);
+            if new && homeless.iter().any(|(_, mark, _)| mark.text == *text) {
+                places.entry(text).or_default().push(*id);
+            }
+        }
+        places.retain(|text, ids| ids.len() <= homeless.iter().filter(|(_, mark, _)| mark.text == **text).count());
+        for (id, mark, was_marked) in homeless {
+            let place = places.get_mut(mark.text.as_str()).filter(|ids| !ids.is_empty()).map(|ids| ids.remove(0));
+            if let Some(place) = place {
+                self.fresh.marks.insert(place, mark);
+            } else if was_marked && !took_out && now.contains_key(&id) {
+                self.fresh.mine.push(mark.index_id);
+            } else {
+                self.fresh.lost.push((id, mark));
+            }
         }
     }
 
     /// This frame of the reading of the highlighted lines (after it is laid out and scrolled).
     pub(super) fn follow_fresh(&mut self, ui: &Ui, rect: Rect, focused: bool, animate: bool) {
         let (now, window, input) = ui.input(|i| (i.time, i.focused, !i.events.is_empty()));
-        let focused = focused && window;
+        // Behind a dialog the pane keeps the focus, but nobody reads there.
+        let focused = focused && window && ui.ctx().memory(|m| m.top_modal_layer().is_none());
         let fresh = &mut self.fresh;
         let acted = std::mem::take(&mut fresh.acted);
         // Following the Reading aid is reading, with the hands off.
@@ -178,9 +244,11 @@ impl Editor {
         if fresh.marks.is_empty() && fresh.fading.is_empty() {
             return;
         }
-        let at = self.drop_changed();
+        self.settle_fresh();
+        let lines = &self.lines;
+        let line_of: HashMap<u64, usize> = self.ids.iter().enumerate().map(|(line, id)| (*id, line)).collect();
         let fresh = &mut self.fresh;
-        fresh.fading.retain(|f| now - f.since < FADE);
+        fresh.fading.retain(|f| now - f.since < FADE && line_of.get(&f.id).is_some_and(|line| lines[*line] == f.text));
         for id in before {
             if let Some(mark) = fresh.marks.get_mut(&id) {
                 mark.on_screen += step;
@@ -189,33 +257,39 @@ impl Editor {
         let attentive = focused && fresh.acted_at.is_some_and(|t| now - t <= ATTENTION);
         if let Some((_, lay)) = self.view.as_ref().filter(|_| attentive) {
             let view = self.scroll.pos..self.scroll.pos + rect.height();
-            let mut current: Vec<(usize, u64)> = Vec::new();
-            for (&line, &id) in &at {
+            // The marked lines on screen: whether each fills enough of it to be read now, and
+            // whether it is taller than all of it.
+            let mut on_screen: Vec<(usize, u64, bool, bool)> = Vec::new();
+            for (&id, mark) in &mut fresh.marks {
+                let Some(&line) = line_of.get(&id) else { continue };
                 let Some(l) = lay.lines.get(line).filter(|l| !l.hidden && l.height > 0.0) else { continue };
                 let (from, to) = (l.top.max(view.start), (l.top + l.height).min(view.end));
                 if to <= from {
                     continue;
                 }
-                if let Some(mark) = fresh.marks.get_mut(&id) {
-                    mark.show((from - l.top) / l.height, (to - l.top) / l.height);
-                }
-                // Of a line taller than the view any part will do: its end may be a single row.
-                if l.height > rect.height() || to - from >= 0.5 * l.height {
-                    current.push((line, id));
-                }
+                mark.show((from - l.top) / l.height, (to - l.top) / l.height);
+                on_screen.push((line, id, to - from >= 0.5 * l.height.min(rect.height()), l.height > rect.height()));
             }
-            current.sort_unstable();
-            let words: usize = current.iter().map(|&(line, _)| self.lines[line].split_whitespace().count()).sum();
-            let need = (BASE_TIME + words as f64 / WORDS_PER_SECOND).min(MAX_TIME);
+            on_screen.sort_unstable();
+            let words = |line: usize| lines[line].split_whitespace().count();
+            let time_for = |words: usize| (BASE_TIME + words as f64 / WORDS_PER_SECOND).min(MAX_TIME);
+            let need = time_for(on_screen.iter().filter(|(_, _, read, _)| *read).map(|(line, ..)| words(*line)).sum());
             let mut wait = f64::INFINITY;
             let mut any_read = false;
-            for (line, id) in current {
+            for (line, id, being_read, tall) in on_screen {
+                // Of a tall line that has had its time, the end may be all that was missing.
+                if !being_read && !tall {
+                    continue;
+                }
+                let need = if being_read { need } else { time_for(words(line)) };
                 let Some(mark) = fresh.marks.get(&id) else { continue };
                 // The steps are sums of floats: a hair short is there.
                 let left = need - mark.on_screen;
                 if left > 1e-6 {
-                    wait = wait.min(left);
-                    fresh.reading.push(id);
+                    if being_read {
+                        wait = wait.min(left);
+                        fresh.reading.push(id);
+                    }
                     continue;
                 }
                 if !mark.all_shown(lay.lines[line].height) {
@@ -240,33 +314,6 @@ impl Editor {
         }
     }
 
-    /// Forget the highlights of lines that are gone or have other text now (the user edited
-    /// them: they're theirs). Gives where the marked lines are: line number to id.
-    fn drop_changed(&mut self) -> HashMap<usize, u64> {
-        let fresh = &mut self.fresh;
-        let mut at = HashMap::new();
-        let mut fading = HashSet::new();
-        for (line, (id, text)) in self.ids.iter().zip(&self.lines).enumerate() {
-            if fresh.marks.get(id).is_some_and(|m| m.text == *text) {
-                at.insert(line, *id);
-            }
-            if fresh.fading.iter().any(|f| f.id == *id && f.text == *text) {
-                fading.insert(*id);
-            }
-        }
-        let kept: HashSet<u64> = at.values().copied().collect();
-        let mine = &mut fresh.mine;
-        fresh.marks.retain(|id, mark| {
-            let keep = kept.contains(id);
-            if !keep {
-                mine.push(mark.index_id);
-            }
-            keep
-        });
-        fresh.fading.retain(|f| fading.contains(&f.id));
-        at
-    }
-
     /// The highlights, to go under the text.
     pub(super) fn paint_fresh(&self, p: &Painter, origin: Pos2, t: &Theme) {
         let Some((_, lay)) = &self.view else { return };
@@ -278,7 +325,8 @@ impl Editor {
         let mut runs: Vec<(f32, f32, f32)> = Vec::new();
         // Whether only blank and folded lines came since the last run.
         let mut open = false;
-        for ((line, id), text) in lay.lines.iter().zip(&self.ids).zip(&self.lines) {
+        let mut dots: Vec<Rect> = Vec::new();
+        for (n, ((line, id), text)) in lay.lines.iter().zip(&self.ids).zip(&self.lines).enumerate() {
             if line.hidden {
                 continue;
             }
@@ -292,6 +340,7 @@ impl Editor {
                 open &= text.trim().is_empty();
                 continue;
             };
+            dots.extend(lay.fold_dots(n).map(|r| r.translate(origin.to_vec2())));
             let bottom = line.top + line.height;
             match runs.last_mut() {
                 Some(run) if open && run.2 == strength => run.1 = bottom,
@@ -309,7 +358,14 @@ impl Editor {
             let column = Rect::from_min_max(Pos2::new(origin.x, top), Pos2::new(origin.x + lay.width, bottom));
             p.rect_filled(column, 0.0, t.green.gamma_multiply(FILL_ALPHA * strength));
             let bar = Rect::from_min_max(Pos2::new(bar_left, top), Pos2::new(bar_left + BAR_WIDTH * lay.zoom, bottom));
-            p.rect_filled(bar, 0.0, t.green.gamma_multiply(BAR_ALPHA * strength));
+            let mut from = top;
+            for gap in dots.iter().filter(|r| r.intersects(bar)).map(|r| r.y_range()).chain([Rangef::point(bottom)]) {
+                if gap.min > from {
+                    let piece = Rect::from_x_y_ranges(bar.x_range(), from..=gap.min);
+                    p.rect_filled(piece, 0.0, t.green.gamma_multiply(BAR_ALPHA * strength));
+                }
+                from = from.max(gap.max);
+            }
         }
     }
 }

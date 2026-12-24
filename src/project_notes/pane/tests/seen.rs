@@ -7,6 +7,12 @@ use nex_host::notes::{FreshLine, line_hash};
 use crate::project_notes::pane::NotePaint;
 use crate::ui::theme::Theme;
 
+/// What is held for undo and the like.
+const SHORTCUT: Modifiers = match crate::platform::SHORTCUTS {
+    crate::platform::ShortcutStyle::Ctrl => Modifiers { ctrl: true, command: true, ..Modifiers::NONE },
+    crate::platform::ShortcutStyle::Cmd => Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE },
+};
+
 /// Draws a pane, at times of its own.
 struct Screen {
     ctx: egui::Context,
@@ -164,7 +170,7 @@ fn an_edit_undone_before_the_save_doesnt_bring_the_highlight_back() {
     assert!(screen.look(&mut pane, 0.5));
     pane.editor.set_caret(text.lines().count() - 1, 0);
     pane.insert_text("x");
-    assert!(pane.key(Key::Z, Modifiers::CTRL | Modifiers::COMMAND));
+    assert!(pane.key(Key::Z, SHORTCUT));
     assert_eq!(pane.text(), text);
     assert!(!screen.look(&mut pane, 0.5));
     wait(&ctx, &mut pane, |p| !p.unsaved() && fresh_of(&dir).is_empty());
@@ -223,4 +229,43 @@ fn a_host_too_old_to_be_told_isnt_asked_again() {
     told(&ctx, &mut pane, || Err(io::Error::new(io::ErrorKind::InvalidInput, "bad request: unknown op")));
     assert!(pane.seen.waiting.is_empty() && pane.seen.telling.is_empty());
     assert!(pane.seen.retry_at.is_none());
+}
+
+#[test]
+fn a_slip_and_an_undo_or_a_move_leave_the_highlight_through_the_save() {
+    let (ctx, dir, mut pane) = open_plan("fresh-slip");
+    let mut screen = Screen::new(&ctx);
+    let text = format!("{}the agent's\nand another\n", pane.text());
+    notes::save(&dir, "plan.md", &text, &agent(), now_ms()).unwrap();
+    reread(&ctx, &mut pane);
+    assert!(screen.look(&mut pane, 0.5));
+    let texts = |pane: &NotePane| -> Vec<String> { fresh_of(&dir).iter().map(|f| pane.text().lines().nth(f.line).unwrap().to_string()).collect() };
+
+    pane.select_all();
+    pane.insert_text("x");
+    screen.look(&mut pane, 0.2);
+    assert!(pane.key(Key::Z, SHORTCUT));
+    assert_eq!(pane.text(), text);
+    assert!(screen.look(&mut pane, 0.2));
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    reread(&ctx, &mut pane);
+    assert!(screen.look(&mut pane, 0.2));
+    assert_eq!(texts(&pane), ["the agent's", "and another"]);
+
+    // The first of them, cut and pasted above the user's own line.
+    let line = text.lines().position(|l| l == "the agent's").unwrap();
+    pane.editor.set_caret(line, 0);
+    for _ in 0.."the agent's\n".len() {
+        pane.key(Key::ArrowRight, Modifiers::SHIFT);
+    }
+    let cut = pane.cut().unwrap();
+    assert_eq!(cut, "the agent's\n");
+    pane.editor.set_caret(2, 0);
+    pane.paste(&cut);
+    assert!(screen.look(&mut pane, 0.2));
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    reread(&ctx, &mut pane);
+    assert!(pane.text().contains("the agent's\nfirst words\n"), "{}", pane.text());
+    assert_eq!(texts(&pane), ["the agent's", "and another"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

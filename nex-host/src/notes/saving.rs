@@ -80,6 +80,7 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         key: old.as_ref().and_then(|e| e.key.clone()),
         unread: after_save(&current, text, old.as_ref().map_or(&[][..], |e| &e.unread), by, first_id(&index, now)),
     };
+    index.last_mark = entry.unread.iter().map(|m| m.id).fold(index.last_mark, u64::max);
     index.notes.remove(file);
     let note = note_of(&new_file, text, Some(&entry), None);
     index.notes.insert(new_file, entry);
