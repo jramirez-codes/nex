@@ -24,6 +24,8 @@ struct Heredoc {
     delimiter: String,
     /// `<<-`: the closing line may be indented with tabs.
     strip_tabs: bool,
+    /// The delimiter was quoted: a `\` at a line's end joins nothing.
+    quoted: bool,
 }
 
 #[derive(Default)]
@@ -33,8 +35,12 @@ pub(super) struct Scanner {
     heredocs: Vec<Heredoc>,
     /// The lines now are the first heredoc's body.
     in_body: bool,
+    /// Body lines joined so far by a `\` at their ends.
+    split: Option<String>,
     /// The last line ended in an unescaped backslash; whether a space was before it.
     continued: Option<bool>,
+    /// Whether a command could start where that line ended.
+    command: bool,
     /// Open parentheses of a `((`, where `<<` is a shift.
     arithmetic: usize,
     open: Vec<Open>,
@@ -42,8 +48,9 @@ pub(super) struct Scanner {
     operator: bool,
     /// Met something this doesn't follow: everything from there on is kept as it is.
     pub(super) lost: bool,
-    /// Some of what was kept is, or may be, a comment, which zsh would run.
-    pub(super) comment_stays: bool,
+    /// The shell would not take what was kept as it reads: a comment that stays (zsh would
+    /// run it), or history expansion.
+    pub(super) refuse: bool,
 }
 
 impl Scanner {
@@ -68,8 +75,11 @@ impl Scanner {
             self.body(line);
             return line;
         }
+        // `^old^new` is history too.
+        let literal = matches!(self.quote, Some(Quote::Single | Quote::Ansi));
+        self.refuse |= !literal && line.trim_start().starts_with('^');
         if self.lost {
-            self.comment_stays |= may_comment(line);
+            self.refuse |= may_comment(line) || may_expand(line);
             return line;
         }
         let kept = self.code(line);
@@ -80,8 +90,21 @@ impl Scanner {
     /// A line of a heredoc's body, which may be the one that ends it.
     fn body(&mut self, line: &str) {
         let heredoc = &self.heredocs[0];
-        let end = if heredoc.strip_tabs { line.trim_start_matches('\t') } else { line };
-        if end == heredoc.delimiter {
+        if !heredoc.quoted && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1 {
+            let joined = self.split.get_or_insert_default();
+            joined.push_str(&line[..line.len() - 1]);
+            return;
+        }
+        let split = self.split.take();
+        let whole = split.as_ref().map_or_else(|| line.to_string(), |s| s.clone() + line);
+        let end = if heredoc.strip_tabs { whole.trim_start_matches('\t') } else { &whole };
+        if end != heredoc.delimiter {
+            return;
+        }
+        // A delimiter split over lines ends it in bash and zsh, but not in every sh.
+        if split.is_some() {
+            self.give_up(line);
+        } else {
             self.heredocs.remove(0);
             self.in_body = !self.heredocs.is_empty();
         }
@@ -92,7 +115,10 @@ impl Scanner {
         let joined = self.continued.take();
         let mut word_start = joined != Some(false);
         // Where a word here would name a command, or be a keyword.
-        let mut command = joined.is_none() && self.quote.is_none();
+        let mut command = match joined {
+            Some(_) => self.command,
+            None => self.quote.is_none(),
+        };
         // The end of the last escaped char, which trimming must not reach into.
         let mut escaped = 0;
         let mut i = 0;
@@ -100,7 +126,7 @@ impl Scanner {
             let (before, rest) = line.split_at(i);
             let mut step = c.len_utf8();
             let mut starts_word = false;
-            let was_command = command;
+            let (quote, was_command, was_operator) = (self.quote, command, self.operator);
             if self.quote.is_none() && !matches!(c, ' ' | '\t' | '#') {
                 command = false;
                 self.operator = false;
@@ -113,7 +139,13 @@ impl Scanner {
                         step += next.len_utf8();
                         escaped = i + step;
                     }
-                    None => self.continued = Some(word_start),
+                    // Half of `<<`, `&&` or `$(` here, the other half on the next line.
+                    None if quote.is_none() && cut_in_two(before) => self.give_up(rest),
+                    None => {
+                        self.continued = Some(word_start);
+                        // The `\` changes nothing about where the command stands.
+                        (command, self.operator) = (was_command, was_operator);
+                    }
                 },
                 (Some(Quote::Ansi), _) => {}
                 (_, '`') => step = self.step_over(rest, 1, '`'),
@@ -134,7 +166,7 @@ impl Scanner {
                     if self.arithmetic > 0 || before.ends_with(['(', ')']) {
                         self.give_up(rest);
                     } else if joined.is_some() {
-                        self.comment_stays = true;
+                        self.refuse = true;
                     } else {
                         let end = before.trim_end_matches([' ', '\t']).len();
                         return &line[..end.max(escaped)];
@@ -192,12 +224,21 @@ impl Scanner {
                 }
                 (None, _) => {}
             }
+            // `!` expands outside single quotes, wherever this step took it.
+            if !matches!(quote, Some(Quote::Single | Quote::Ansi)) && c != '\\' {
+                let taken = &line.as_bytes()[i..line.len().min(i + step)];
+                let double = matches!(quote, Some(Quote::Double));
+                for (k, _) in taken.iter().enumerate().filter(|(_, b)| **b == b'!') {
+                    self.refuse |= expands(line, i + k, double);
+                }
+            }
             if self.lost {
                 break;
             }
             word_start = starts_word;
             i += step;
         }
+        self.command = command;
         line
     }
 
@@ -253,8 +294,9 @@ impl Scanner {
     /// Stop following, at `rest` of a line.
     fn give_up(&mut self, rest: &str) {
         self.lost = true;
-        self.comment_stays |= may_comment(rest);
+        self.refuse |= may_comment(rest) || may_expand(rest);
         self.quote = None;
+        self.in_body = false;
         self.arithmetic = 0;
         self.heredocs.clear();
     }
@@ -264,11 +306,14 @@ impl Scanner {
         let strip_tabs = rest[2..].starts_with('-');
         let operator = 2 + usize::from(strip_tabs);
         let word = rest[operator..].trim_start_matches([' ', '\t']);
-        let (delimiter, len) = delimiter(word);
+        let Some((delimiter, len, quoted)) = delimiter(word) else {
+            self.give_up(rest);
+            return operator;
+        };
         if len == 0 || word.starts_with('#') {
             return operator;
         }
-        self.heredocs.push(Heredoc { delimiter, strip_tabs });
+        self.heredocs.push(Heredoc { delimiter, strip_tabs, quoted });
         rest.len() - word.len() + len
     }
 }
@@ -299,22 +344,73 @@ fn may_comment(text: &str) -> bool {
     })
 }
 
-/// The word `text` starts with, without its quotes and backslashes, and the bytes it takes.
-fn delimiter(text: &str) -> (String, usize) {
+/// Whether `before` ends in what a next line could make into another operator.
+fn cut_in_two(before: &str) -> bool {
+    before.ends_with(['<', '$']) || before.ends_with('&') && !before.ends_with("&&")
+}
+
+/// Whether the `!` at byte `at` of `line` is history expansion to an interactive bash or
+/// zsh, outside single quotes. The stricter of the two, where they differ.
+fn expands(line: &str, at: usize, double: bool) -> bool {
+    let (before, after) = (&line[..at], &line[at + 1..]);
+    match after.chars().next() {
+        None | Some(' ' | '\t' | '=' | '(' | ';' | '&' | '|') => false,
+        Some('"') if double => false,
+        // `$!}`, `${!name}` and `[!a-z]`.
+        Some('}') if before.ends_with('$') && !before.ends_with("$$") => false,
+        _ if before.ends_with("${") => !indirect(after),
+        _ if before.ends_with('[') => !negated_class(after),
+        _ => true,
+    }
+}
+
+/// Whether there is a `!` in `text` that may expand, going by no quotes.
+fn may_expand(text: &str) -> bool {
+    text.match_indices('!').any(|(i, _)| {
+        let escaped = (i - text[..i].trim_end_matches('\\').len()) % 2 == 1;
+        !escaped && expands(text, i, false)
+    })
+}
+
+/// A name and what may follow it in `${!name}`.
+fn indirect(after: &str) -> bool {
+    let rest = after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && rest.starts_with(['}', '[', '*', '@'])
+}
+
+/// The rest of a `[!...]` pattern that zsh finds no history for: nothing like `!1` or `!-2`.
+fn negated_class(after: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/');
+    after.starts_with("[:")
+        || after.split_once(']').is_some_and(|(class, _)| !class.starts_with(|c: char| c.is_ascii_digit() || c == '-') && class.chars().all(plain))
+}
+
+/// The word `text` starts with, without its quotes and backslashes, the bytes it takes, and
+/// whether it was quoted; `None` if it goes on past the line.
+fn delimiter(text: &str) -> Option<(String, usize, bool)> {
+    // `$'...'` is read differently from shell to shell.
+    if text.starts_with('$') {
+        return None;
+    }
     let mut word = String::new();
-    let mut quote = None;
+    let (mut quote, mut quoted) = (None, false);
     let mut chars = text.char_indices();
     while let Some((i, c)) = chars.next() {
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => word.push(c),
             None => match c {
-                '\'' | '"' => quote = Some(c),
-                '\\' => word.extend(chars.next().map(|(_, next)| next)),
-                ' ' | '\t' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => return (word, i),
+                '\'' | '"' => (quote, quoted) = (Some(c), true),
+                '\\' => {
+                    word.push(chars.next()?.1);
+                    quoted = true;
+                }
+                ' ' | '\t' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => {
+                    return Some((word, i, quoted));
+                }
                 _ => word.push(c),
             },
         }
     }
-    (word, text.len())
+    quote.is_none().then_some((word, text.len(), quoted))
 }

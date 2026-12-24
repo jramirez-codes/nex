@@ -2,10 +2,14 @@
 //! commands after the `$ ` prompts of a console session. Where that can't be told for sure,
 //! the block has no Run button.
 
+mod closed;
+#[cfg(test)]
+mod refusals;
 mod scanner;
 #[cfg(test)]
 mod tests;
 
+use crate::project_notes::editor::model::shell::closed::closed;
 use crate::project_notes::editor::model::shell::scanner::Scanner;
 
 /// The languages whose blocks can be run.
@@ -41,12 +45,14 @@ fn script(lines: &[String]) -> Option<Vec<&str>> {
             return None;
         }
         kept.push(scanner.line(line));
-        if scanner.comment_stays {
+        if scanner.refuse {
             return None;
         }
     }
     // Left open, the shell would take whatever is typed next as part of it.
-    (scanner.lost || !scanner.unfinished()).then_some(kept)
+    // What isn't followed must at least close what it opens.
+    let whole = if scanner.lost { closed(&kept) } else { !scanner.unfinished() };
+    whole.then_some(kept)
 }
 
 /// The commands of a session, each with its continuation lines: all of them or none.
@@ -61,7 +67,7 @@ fn session_commands(lines: &[String]) -> Option<Vec<&str>> {
         let mut command = vec![scanner.line(first)];
         // Whether the continuation lines have the `> ` prompt: all or none do.
         let mut prompted = None;
-        while scanner.unfinished() && !scanner.lost && !scanner.comment_stays {
+        while scanner.unfinished() && !scanner.lost && !scanner.refuse {
             let next = lines.next()?;
             if prompt(next).is_some() {
                 return None;
@@ -80,7 +86,7 @@ fn session_commands(lines: &[String]) -> Option<Vec<&str>> {
             let l = l.trim_start();
             l == ">" || l.starts_with("> ")
         });
-        if scanner.lost || scanner.comment_stays || more {
+        if scanner.lost || scanner.refuse || more {
             return None;
         }
         if command.len() > 1 || !blank(command[0]) {
@@ -117,11 +123,18 @@ fn printable(line: &str) -> String {
     line.chars().filter(|&c| c == '\t' || !c.is_control()).collect()
 }
 
-/// Bidi controls and characters of no width, which make text show as something else.
+/// Characters that make text show as something else: bidi controls, characters of no width,
+/// and blanks a shell takes for letters.
 fn hidden(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+        // Of no width, or turning the text around.
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{feff}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e007f}'
+        // Blank, but no blank to a shell.
+        | '\u{a0}' | '\u{115f}' | '\u{1160}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}'
+        | '\u{205f}' | '\u{2800}' | '\u{3000}' | '\u{3164}' | '\u{ffa0}')
 }
 
 fn blank(line: &str) -> bool {
