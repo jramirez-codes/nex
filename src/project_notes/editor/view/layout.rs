@@ -43,6 +43,9 @@ pub struct Layout {
     pub blocks: Vec<Rect>,
     /// The lines of each block's code (not its fences), by block: empty for a block with none.
     pub block_code: Vec<Range<usize>>,
+    /// What each block's Run button runs, by block: `None` for one that has no such button.
+    #[allow(dead_code)] // Until the Run button reads it.
+    pub block_run: Vec<Option<String>>,
     /// The zoom it was laid out at (1.0: the normal size); every size in it is scaled by it.
     pub zoom: f32,
     /// The column's width.
@@ -81,6 +84,7 @@ pub fn layout(
         views: Vec::with_capacity(lines.len()),
         blocks: Vec::new(),
         block_code: Vec::new(),
+        block_run: Vec::new(),
         y: TOP_PAD * zoom,
         below: 0.0,
     };
@@ -99,8 +103,8 @@ pub fn layout(
         i += 1;
     }
     hl.end_layout();
-    let Stack { views, left, blocks, block_code, y, below, .. } = stack;
-    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, block_code, zoom, width }
+    let Stack { views, left, blocks, block_code, block_run, y, below, .. } = stack;
+    Layout { lines: views, left, height: y + below + BOTTOM_PAD * zoom, blocks, block_code, block_run, zoom, width }
 }
 
 /// A layout being made: the lines so far, stacked from the top down.
@@ -124,6 +128,7 @@ struct Stack<'a> {
     /// The code blocks so far (see [`Layout`]).
     blocks: Vec<Rect>,
     block_code: Vec<Range<usize>>,
+    block_run: Vec<Option<String>>,
     /// Where the next line goes, and the space still owed above it by the last code block.
     y: f32,
     below: f32,
@@ -194,6 +199,7 @@ impl Stack<'_> {
             self.views.push(v);
         }
         self.blocks.push(Rect::from_min_max(Pos2::new(0.0, block_top), Pos2::new(self.width, self.y)));
+        self.block_run.push(model::runnable(lang, &code_text));
         self.block_code.push(code.first().map_or(span.start..span.start, |&a| a..code[code.len() - 1] + 1));
         self.below = CODE_GAP * zoom;
     }

@@ -45,18 +45,20 @@ pub struct NotePaint<'a> {
 }
 
 /// What painting a note pane asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoteAction {
     /// The back chevron was tapped.
     Back,
     /// Selecting ended: show the edit menu over the selection, in this style.
     Menu(crate::ui::overlays::edit_menu::MenuStyle),
+    /// A code block's Run button was pressed: run these commands in the note's folder.
+    Run(String),
 }
 
 impl NotePane {
     /// Draw the editor in `rect`, from the top, with the notice row above it only while there
     /// is something to say or a back chevron (see [`notice`](Self::notice)); `Some` when the
-    /// back chevron was tapped or the edit menu is asked for. The pane's card is already drawn,
+    /// back chevron was tapped, a Run button pressed or the edit menu is asked for. The pane's card is already drawn,
     /// and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
         if !self.loaded && self.error.is_none() {
@@ -103,7 +105,7 @@ impl NotePane {
                 Choice::Mine => self.keep_mine(ui.ctx()),
             }
         }
-        action.or(out.menu.map(NoteAction::Menu))
+        action.or(out.run.map(NoteAction::Run)).or(out.menu.map(NoteAction::Menu))
     }
 }
 

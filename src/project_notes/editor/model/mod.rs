@@ -5,15 +5,18 @@
 //! text, and the edits: inserting, deleting, Enter's list continuation, ticking a task). Then
 //! `words` (where words start and end), `inline` (`code`, bold, italic and links as styled spans,
 //! and the map from shown chars back to source columns), `reveal` (what raw syntax shows around
-//! the caret) and `fold` (what folds, and what is folded).
+//! the caret), `fold` (what folds, and what is folded) and `shell` (what a code block's Run
+//! button runs).
 
 pub mod fold;
 pub mod inline;
 mod kind;
 pub mod reveal;
+mod shell;
 mod text;
 mod words;
 
 pub use kind::{LineKind, block, classify, list_levels, marker_len, nesting, raw_lines};
+pub use shell::runnable;
 pub use text::{Pos, clamp, delete, enter, insert, join, line_len, lines_of, range_text, toggle_task};
 pub use words::{word_at, word_left, word_right};

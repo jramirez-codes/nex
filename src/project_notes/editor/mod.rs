@@ -64,12 +64,12 @@ pub struct EditorArgs<'a> {
     pub animate: bool,
     /// How big the text is drawn: 1.0 is the normal size (its pane's zoom).
     pub zoom: f32,
-    /// A finger is how this pane is used: the copy button always shows, faintly.
+    /// A finger is how this pane is used: the code blocks' buttons are easier to hit.
     pub touch: bool,
 }
 
 /// What a frame of the editor did.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditorOutput {
     /// The text changed this frame (a click ticked a checkbox).
     pub changed: bool,
@@ -77,6 +77,8 @@ pub struct EditorOutput {
     pub blinks: bool,
     /// Selecting ended: ask for the edit menu over the selection, in this style.
     pub menu: Option<MenuStyle>,
+    /// A code block's Run button was pressed: the commands to run.
+    pub run: Option<String>,
 }
 
 /// A live-preview editor over one markdown text (see the module docs).

@@ -169,6 +169,7 @@ impl App {
             match action {
                 Some(crate::project_notes::pane::NoteAction::Back) => app.pending.push(Action::GoBack),
                 Some(crate::project_notes::pane::NoteAction::Menu(style)) => app.open_edit_menu(id, style),
+                Some(crate::project_notes::pane::NoteAction::Run(code)) => app.pane_requests.push((id, PaneRequest::RunCode(code))),
                 None => {}
             }
         });
