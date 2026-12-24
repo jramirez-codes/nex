@@ -3,7 +3,7 @@
 
 The iPhone app is nex's own window on a phone: every pane works on an ssh host. `nex --remote`
 is the same thin client on a desktop, so this runs it at an iPhone's size (402 x 874 points,
-3x) on a throwaway headless Hyprland output, as record.py does, and connects it to a private
+3x) on a throwaway headless Hyprland output (see hypr.py), and connects it to a private
 sshd on this machine whose home is a throwaway folder: the demo todo repo with the stub
 pipeline (see agents/), an uncommitted change for the Changes pane, and a nex-host of its
 own. Your own ~/.ssh, ~/.nex and ~/.config/nex are left alone.
@@ -11,12 +11,11 @@ own. Your own ~/.ssh, ~/.nex and ~/.config/nex are left alone.
 Each scene in SHOTS drives the app with keys and takes one screenshot. A shot is nex's
 window under a drawn iPhone status bar (9:41) and over the home indicator, 1206 x 2622: the
 size App Store Connect's 6.3" slot takes, and uses for every iPhone. With captions (the
-default), that screen is set in a rounded frame on promo.py's dusk landscape under a
+default), that screen is set in a rounded frame on backdrop.py's dusk landscape under a
 headline; the plain screens are kept beside them.
 
 The iPhone app keeps the flat look (no see-through window, no Liquid Glass), so the config
-written here says `background-style = solid` and `glass = false`. Keys go in with wtype, as in
-record.py.
+written here says `background-style = solid` and `glass = false`. Keys go in with wtype.
 
 Besides OUT_DIR, the plain screens are written beside it (with the default OUT_DIR, into
 nex-ios/appstore/screenshots/): `6.3/`, the set to upload without captions (both Agents shots,
@@ -48,7 +47,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
 from devhost import Server  # noqa: E402
-from record import find_window, focus, hypr, hypr_json, send_key, send_text  # noqa: E402
+from hypr import find_window, focus, hypr, hypr_json, send_key, send_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 OUTPUT = "NEXSHOT"
@@ -101,7 +100,7 @@ class Phone:
 
 
 def add_output() -> tuple[int, int, int, int]:
-    """The headless output, to the right of the real monitors. As in record.py, the window
+    """The headless output, to the right of the real monitors. The window
     goes below every real monitor's height, where your pointer (which Hyprland draws on the
     headless output too) can't follow. Returns (workspace, x, y, top) in layout coordinates."""
     top = max((round(m["height"] / m["scale"]) for m in hypr_json("monitors")), default=0) + MARGIN
@@ -295,13 +294,13 @@ def captioned(shot: Image.Image, headline: str, backdrop: Image.Image) -> Image.
 
 
 def make_backdrop(image: str | None) -> Image.Image:
-    """promo.py's dusk landscape (or `image`), cropped to the screenshot's shape."""
+    """backdrop.py's dusk landscape (or `image`), cropped to the screenshot's shape."""
     from PIL import ImageOps
     size = (PT_W * SCALE, PT_H * SCALE)
     if image:
         return ImageOps.fit(Image.open(image).convert("RGB"), size, Image.LANCZOS)
-    import promo
-    land = promo.landscape().convert("RGB")
+    import backdrop
+    land = backdrop.landscape().convert("RGB")
     # The landscape is 16:9: take a phone-shaped slice around the sun's glow, then darken the
     # top a little so the headline reads.
     slice_w = round(land.height * size[0] / size[1])
