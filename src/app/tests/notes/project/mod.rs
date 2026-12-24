@@ -117,7 +117,7 @@ pub(super) fn open_with_unsaved_typing() -> (TestApp, TempDir, String, u64, u64)
     let (mut h, dir, file, agents) = window();
     let id = h.open_note(agents, dir.path(), file.clone());
     until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
-    h.app.panes.note_mut(id).unwrap().insert_text("typed just before the delete");
+    h.app.panes.note_mut(id).unwrap().insert_text(&format!("typed just before the delete {}", dir.path().display()));
     (h, dir, file, agents, id)
 }
 
@@ -125,6 +125,13 @@ pub(super) fn open_with_unsaved_typing() -> (TestApp, TempDir, String, u64, u64)
 pub(super) fn copies() -> Vec<std::path::PathBuf> {
     let dir = std::env::temp_dir().join(format!("nex-note-pane-state-{}", std::process::id())).join("unsaved-notes");
     std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+}
+
+/// The copies holding text typed by a test of folder `dir` ([`open_with_unsaved_typing`] puts
+/// its path in): tests in one process share the copies folder, so each counts only its own.
+pub(super) fn copies_of(dir: &TempDir) -> Vec<std::path::PathBuf> {
+    let mark = dir.path().display().to_string();
+    copies().into_iter().filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&mark))).collect()
 }
 
 /// Frames for a moment: what a job still running would do has happened.

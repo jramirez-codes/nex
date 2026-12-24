@@ -7,24 +7,27 @@ use std::time::{Duration, Instant};
 use nex_host::notes::{self, Author};
 use nex_host::util::now_ms;
 
-use crate::app::tests::notes::project::{ask, ask_delete, copies, identity, key, note_files, open_with_unsaved_typing, settle_jobs, until, window};
+use crate::app::tests::notes::project::{
+    ask, ask_delete, copies_of, identity, key, note_files, open_with_unsaved_typing, settle_jobs, until, window,
+};
 use crate::app::tests::{TempDir, TestApp};
 use crate::project_notes::Folder;
 use crate::session::PaneKind;
 
 /// Replaces the focused note's text with one under another title, which a save renames the
 /// file for.
-fn retitle(h: &mut TestApp, id: u64) {
+/// The text keeps `dir`'s path, for [`copies_of`].
+fn retitle(h: &mut TestApp, id: u64, dir: &TempDir) {
     let pane = h.app.panes.note_mut(id).unwrap();
     pane.select_all();
-    pane.insert_text("# Renamed\ntyped just before the delete\n");
+    pane.insert_text(&format!("# Renamed\ntyped just before the delete {}\n", dir.path().display()));
 }
 
 #[test]
 fn a_save_that_renamed_the_note_before_the_delete_doesnt_keep_it_alive() {
     let (mut h, dir, file, _agents, id) = open_with_unsaved_typing();
     let which = identity(dir.path(), &file);
-    retitle(&mut h, id);
+    retitle(&mut h, id, &dir);
     // The save of the retitling text starts and writes, its result not yet taken.
     h.frames(1);
     std::thread::sleep(Duration::from_millis(700));
@@ -36,7 +39,7 @@ fn a_save_that_renamed_the_note_before_the_delete_doesnt_keep_it_alive() {
     until(&mut h, "the renamed note is deleted", |_| note_files(&dir).is_empty());
     settle_jobs(&mut h);
     assert!(note_files(&dir).is_empty(), "{:?}", note_files(&dir));
-    assert!(copies().is_empty(), "the copy goes once it's deleted: {:?}", copies());
+    assert!(copies_of(&dir).is_empty(), "the copy goes once it's deleted: {:?}", copies_of(&dir));
 }
 
 /// Waits, without a frame, until `file` has been renamed.
@@ -51,7 +54,7 @@ fn until_saved_elsewhere(dir: &TempDir, file: &str) {
 #[test]
 fn a_note_renamed_while_the_alert_is_up_is_still_deleted() {
     let (mut h, dir, file, agents, id) = open_with_unsaved_typing();
-    retitle(&mut h, id);
+    retitle(&mut h, id, &dir);
     ask_delete(&mut h, agents, Folder::local(dir.path().to_path_buf()), &file);
     until(&mut h, "the save renames the note", |h| h.app.panes.note(id).is_some_and(|p| p.file() != file && !p.unsaved()));
     key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);

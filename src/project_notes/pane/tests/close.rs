@@ -51,8 +51,19 @@ fn a_crlf_note_opened_and_closed_is_not_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `ssh` (found through `PATH`) and the close reports are the whole process's, and `cargo test`
+/// runs the tests in one: tests that close a remote note or read the reports take turns, with an
+/// `ssh` that fails at once.
+#[cfg(unix)]
+fn alone(name: &str) -> crate::project_notes::store::fake_ssh::FakeSsh {
+    crate::project_notes::store::fake_ssh::FakeSsh::new(name, "exit 255\n")
+}
+#[cfg(not(unix))]
+fn alone(_: &str) {}
+
 #[test]
 fn text_typed_into_a_pane_that_never_loaded_is_kept_on_close() {
+    let _alone = alone("never-loaded");
     let ctx = egui::Context::default();
     let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
     pane.insert_text("lost? ");
@@ -82,6 +93,7 @@ fn copies_of_one_title_never_share_a_file() {
 
 #[test]
 fn a_copy_kept_first_goes_once_the_text_is_written() {
+    let _alone = alone("copy-done");
     let (folder, copies) = (temp_dir("copy-done"), temp_dir("copy-done-copies"));
     let made = notes::create(&folder, "Plan", "", &Author::You, now_ms()).expect("the note is made");
     let base = notes::read(&folder, &made.file).expect("the file");
@@ -102,6 +114,7 @@ fn a_copy_kept_first_goes_once_the_text_is_written() {
 
 #[test]
 fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
+    let _alone = alone("cant-write");
     let dir = temp_dir("copies");
     let mut close = close_of(remote_folder(), "", "", "# Plan\nwords\n");
     close.conflict = true;
@@ -141,6 +154,7 @@ fn finish_closes_waits_for_the_threads_but_not_forever() {
 
 #[test]
 fn closing_a_remote_note_doesnt_wait_on_the_frame() {
+    let _alone = alone("remote-close");
     let ctx = egui::Context::default();
     let mut pane = NotePane::open(&ctx, remote_folder(), "plan.md".into());
     pane.loaded_from(Ok(("# Plan\n".into(), None)));
@@ -148,6 +162,9 @@ fn closing_a_remote_note_doesnt_wait_on_the_frame() {
     let start = Instant::now();
     drop(pane);
     assert!(start.elapsed() < Duration::from_millis(200), "{:?}", start.elapsed());
+    // Its close runs on: it ends, and its report goes, before the next test's turn.
+    assert!(wait_closes(&remote_folder(), Duration::from_secs(10)));
+    drop(take_close_reports());
 }
 
 #[test]
