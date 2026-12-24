@@ -143,8 +143,8 @@ impl Editor {
     }
 
     /// Where a block goes when it moves up: over one line in sight, or, for an item, over the
-    /// whole item above it, so it neither adopts nor loses a sub-bullet. A fenced block is gone
-    /// over whole.
+    /// whole item above it, so it neither adopts nor loses a sub-bullet. A fenced block or table
+    /// is gone over whole.
     fn before_previous(&self, kinds: &[LineKind], hidden: &[bool], block: Range<usize>, indent: Option<usize>) -> usize {
         let start = block.start;
         let shown = |mut line: usize| {
@@ -164,8 +164,10 @@ impl Editor {
                         break;
                     }
                 }
-                // Code is as far in as it was typed, which says nothing of the items around it.
-                if !matches!(kinds[line], LineKind::Blank | LineKind::Code) && width <= indent {
+                // Code is as far in as it was typed, which says nothing of the items around it,
+                // and so are a table's lines below its first.
+                let typed = matches!(kinds[line], LineKind::Blank | LineKind::Code | LineKind::TableRule | LineKind::TableRow);
+                if !typed && width <= indent {
                     break;
                 }
             }
@@ -173,8 +175,8 @@ impl Editor {
         fence_passed(kinds, block, dest).map_or(dest, |r| shown(r.start))
     }
 
-    /// Where the lines a block moves down past stop: one line, a whole fenced block, or the whole
-    /// item below an item, and everything a fold hides there.
+    /// Where the lines a block moves down past stop: one line, a whole fenced block or table, or
+    /// the whole item below an item, and everything a fold hides there.
     fn past_next(&self, kinds: &[LineKind], hidden: &[bool], block: Range<usize>, indent: Option<usize>) -> usize {
         let end = block.end;
         let item = kinds[end].is_list() && indent == Some(indent_of(&self.lines[end]));
@@ -187,10 +189,11 @@ impl Editor {
     }
 }
 
-/// The fenced block `line` is in, when `block` moving past that line has to go past all of it: a
-/// block inside it would leave its sub-bullets behind. One that starts in code goes line by line.
+/// The fenced block or table `line` is in, when `block` moving past that line has to go past all
+/// of it: a block inside it would leave its sub-bullets behind, or split the table. One that
+/// starts in code goes line by line, as does a row within its own table.
 fn fence_passed(kinds: &[LineKind], block: Range<usize>, line: usize) -> Option<Range<usize>> {
-    if kinds[block.start] == LineKind::Code || !kinds[line].is_code_block() {
+    if kinds[block.start] == LineKind::Code || !(kinds[line].is_code_block() || kinds[line].is_table()) {
         return None;
     }
     let fenced = model::block(kinds, line);

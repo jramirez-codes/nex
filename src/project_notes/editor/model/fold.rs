@@ -20,8 +20,8 @@ pub fn fold_range(lines: &[String], kinds: &[LineKind], line: usize) -> Option<R
                 if kinds[i] == LineKind::Blank {
                     i += 1;
                 } else if indent_of(&lines[i]) > indent {
-                    // A fenced block comes whole, however its code is indented.
-                    i = if kinds[i] == LineKind::Fence { model::block(kinds, i).end } else { i + 1 };
+                    // A fenced block or table comes whole, however its later lines are indented.
+                    i = if matches!(kinds[i], LineKind::Fence | LineKind::TableHead) { model::block(kinds, i).end } else { i + 1 };
                     end = i;
                 } else {
                     break;
@@ -350,6 +350,16 @@ mod tests {
     #[test]
     fn an_indented_code_block_comes_whole() {
         assert_eq!(range("- a\n  ```\ncode\n\n  ```\n- b", 0), Some(1..5));
+    }
+
+    #[test]
+    fn an_indented_table_comes_whole() {
+        let text = "- a\n  | x |\n|---|\n| y |\n- b";
+        assert_eq!(range(text, 0), Some(1..4));
+        let (lines, kinds) = doc(text);
+        for line in 0..=lines.len() {
+            assert_eq!(foldable(&lines, &kinds, line), fold_range(&lines, &kinds, line).is_some(), "line {line}");
+        }
     }
 
     #[test]

@@ -230,7 +230,8 @@ fn nest(open: &mut Vec<usize>, line: &str, kind: LineKind) -> usize {
             open.push(indent);
             open.len() - 1
         }
-        LineKind::Blank | LineKind::Code => 0,
+        // A table's first line alone says whether the list ends.
+        LineKind::Blank | LineKind::Code | LineKind::TableRule | LineKind::TableRow => 0,
         // Text at the edge ends the list; indented text belongs to an item.
         _ => {
             if !line.starts_with([' ', '\t']) {
@@ -373,6 +374,7 @@ mod tests {
         assert_eq!(levels("- a\n   - b\n  - c"), [0, 1, 1]);
         assert_eq!(levels("- a\n\n  - b\n  text\n  - c"), [0, 0, 1, 0, 1]);
         assert_eq!(levels("- a\ntext\n  - b"), [0, 0, 0]);
+        assert_eq!(levels("- a\n  | x |\n|---|\n| y |\n  - b"), [0, 0, 0, 0, 1]);
     }
 
     #[test]

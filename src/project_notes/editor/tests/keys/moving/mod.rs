@@ -257,6 +257,24 @@ fn an_item_goes_past_a_whole_fenced_block() {
 }
 
 #[test]
+fn a_line_goes_past_a_whole_table() {
+    let (text, after) = ("z\n| x |\n|---|\n| y |\nw", "| x |\n|---|\n| y |\nz\nw");
+    moves(text, 0, down, after, 3);
+    moves(after, 3, up, text, 0);
+    // Rows left of the items around them don't end them.
+    moves("- a\n  | x |\n|---|\n- b", 3, up, "- b\n- a\n  | x |\n|---|", 0);
+}
+
+#[test]
+fn a_row_moves_a_line_at_a_time() {
+    let (text, after) = ("| h |\n|---|\n| a |\n| b |", "| h |\n|---|\n| b |\n| a |");
+    moves(text, 2, down, after, 3);
+    moves(after, 3, up, text, 2);
+    // Out of the table's end.
+    moves("| h |\n|---|\n| a |\nz", 2, down, "| h |\n|---|\nz\n| a |", 3);
+}
+
+#[test]
 fn nothing_goes_down_past_an_unclosed_fence() {
     for text in ["- a\n  - a1\n```\nx", "p\n```\nx", "- a\n```", "- a\n- b\n  ```\n  x"] {
         for end in ["", "\n"] {
