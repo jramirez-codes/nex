@@ -125,3 +125,31 @@ fn typing_before_the_text_is_in_is_kept() {
     assert!(pane.unsaved());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The editor's command key: Ctrl, Cmd on macOS.
+const COMMAND: Modifiers = match crate::platform::SHORTCUTS {
+    crate::platform::ShortcutStyle::Ctrl => Modifiers { ctrl: true, command: true, ..Modifiers::NONE },
+    crate::platform::ShortcutStyle::Cmd => Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE },
+};
+
+#[test]
+fn escape_closes_a_search_opened_before_the_text_is_in() {
+    let ctx = egui::Context::default();
+    let dir = temp_dir("early-find");
+    let made = notes::create(&dir, "Plan", "body\n", &Author::You, now_ms()).expect("the note is made");
+    let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file);
+    assert!(!pane.key(Key::Escape, Modifiers::NONE), "nothing to close");
+    assert!(pane.key(Key::F, COMMAND));
+    assert!(pane.finding());
+    pane.insert_text("query");
+    assert!(pane.key(Key::Escape, Modifiers::NONE));
+    assert!(!pane.finding());
+    assert!(!pane.key(Key::Escape, Modifiers::NONE));
+    pane.insert_text("late ");
+    assert_eq!(pane.early_text().as_deref(), Some("late "));
+    wait(&ctx, &mut pane, |p| p.loaded);
+    let text = pane.text();
+    assert!(text.contains("late ") && !text.contains("query") && text.contains("body"), "{text:?}");
+    assert!(!pane.finding());
+    let _ = std::fs::remove_dir_all(&dir);
+}

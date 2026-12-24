@@ -72,6 +72,18 @@ All notable changes to nex are documented here. The format follows
   and nothing edits the note meanwhile. On a phone the round keyboard button plays and pauses,
   and dragging it does what the arrow keys do, until the reading is closed. Folded text is
   skipped and stays folded.
+- Find in a note: Ctrl+F (Cmd+F on macOS) opens the terminal's search field over the note. Every
+  match is highlighted, Enter and Shift+Enter go to the next and the previous one, a match in a
+  folded section opens the fold while it is the current one, and Esc closes the field with the
+  match selected. On a light background the field, in terminals too, is now light.
+- Formatting keys in notes (Cmd on macOS): Ctrl+B and Ctrl+I make the selection or the caret's
+  word bold or italic, and take it off again, only the selected part of it when part is
+  selected; Ctrl+K makes it a link; Ctrl+Enter ticks or unticks the checkboxes on the selected
+  lines. A URL pasted over selected text makes that text
+  a link.
+- Alt+Up and Alt+Down (Option on macOS) move the line or the selected lines of a note. A list
+  item takes its sub-bullets with it, and a folded line what it hides; a folded heading goes past
+  whole sections.
 - Delete a note from the Agents pane: click the ⋮ on its row (or right-click the row) and pick
   **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
   an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an

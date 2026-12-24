@@ -110,8 +110,8 @@ pub struct PaintOptions<'a> {
     pub link: Option<&'a Match>,
 }
 
-const MATCH_BG: Color32 = Color32::from_rgb(0x8a, 0x6d, 0x2c);
-const CURRENT_MATCH_BG: Color32 = Color32::from_rgb(0xff, 0x9e, 0x3d);
+pub const MATCH_BG: Color32 = Color32::from_rgb(0x8a, 0x6d, 0x2c);
+pub const CURRENT_MATCH_BG: Color32 = Color32::from_rgb(0xff, 0x9e, 0x3d);
 
 /// Everything a pane's terminal shapes depend on, apart from the cells, which only change
 /// along with `generation` (or the view: scrolling and selection). When nothing here has

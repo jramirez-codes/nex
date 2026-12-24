@@ -311,7 +311,8 @@ fn random_lines_give_sound_links() {
             code += usize::from(s.code);
             let Some((a, b)) = s.link else { continue };
             assert!(a <= b && b <= chars.len(), "{line:?}: link {a}..{b}");
-            assert!(!s.code, "{line:?}: a link in code");
+            // Code can be a link's text, but an address in code is none.
+            assert!(!s.code || a >= s.src.end, "{line:?}: a link in code");
             // The range of `[text](address)` doesn't hold the text.
             if a > s.src.start || s.src.end > b {
                 bracketed += 1;

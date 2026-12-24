@@ -161,7 +161,12 @@ impl App {
             let selected = self.panes.note(id).is_some_and(|n| n.has_selection());
             // As for a terminal: desktops can't be asked what the clipboard holds.
             let paste = style == MenuStyle::Mouse || crate::platform::clipboard_text().is_some();
-            return (note_menu_items(selected, paste), None);
+            let mut items = note_menu_items(selected, paste);
+            // A note isn't edited while its search field is open.
+            if self.panes.note(id).is_some_and(|n| n.finding()) {
+                items.retain(|i| *i != MenuItem::Cut);
+            }
+            return (items, None);
         }
         let selected = self.panes.terminal(id).and_then(|t| t.selection_text()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let open = selected.as_deref().and_then(|s| self.openable(id, s));

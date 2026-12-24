@@ -97,6 +97,13 @@ fn the_editor_wants_only_its_own_combinations() {
     assert!(!Editor::wants(Key::ArrowDown, m(true, false, false)), "Ctrl+Down");
     assert!(!Editor::wants(Key::Tab, m(true, false, false)), "Ctrl+Tab");
     assert!(!Editor::wants(Key::A, m(true, false, true)), "Ctrl+Shift+A");
+    assert!(!Editor::wants(Key::Enter, m(true, false, true)), "Ctrl+Shift+Enter: zoom the pane");
+    assert!(!Editor::wants(Key::F, m(true, false, true)), "Ctrl+Shift+F");
+    assert!(Editor::wants(Key::ArrowUp, m(false, true, false)), "Alt+Up: move the line");
+    for key in [Key::F, Key::B, Key::I, Key::K, Key::Enter] {
+        assert!(Editor::wants(key, super::CTRL), "Ctrl+{key:?}");
+        assert!(key == Key::Enter || !Editor::wants(key, Modifiers::NONE), "{key:?} types");
+    }
     if SHORTCUTS == ShortcutStyle::Ctrl {
         assert!(Editor::wants(Key::ArrowLeft, m(true, false, true)), "Ctrl+Shift+Left: a word");
         assert!(Editor::wants(Key::Home, m(true, false, false)), "Ctrl+Home");

@@ -4,11 +4,12 @@
 use crate::project_notes::pane::notice::{Choice, NOTICE_FOR};
 use std::time::{Duration, Instant};
 
-use egui::{Id, Painter, Pos2, Rect, Ui};
+use egui::{Id, Painter, Pos2, Rect, Sense, Ui};
 
 use crate::pane::PaneId;
 use crate::project_notes::editor::{EditorArgs, reading};
 use crate::project_notes::pane::NotePane;
+use crate::ui::search_bar::{SEARCH_ROOM, search_bar};
 use crate::ui::theme::Theme;
 
 /// How often the pane repaints for its caret to blink.
@@ -76,8 +77,20 @@ impl NotePane {
             if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
         let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::motion::glide::animations(ui.ctx());
-        let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
+        // The search field has a strip of its own above the text: it covers none of it, and a
+        // press there isn't the text's.
+        let mut text = body;
+        if self.editor.finding() {
+            text.min.y += SEARCH_ROOM;
+            let strip = Rect::from_min_max(body.min, Pos2::new(body.right(), text.top()));
+            ui.interact(strip, Id::new(("note-find", pane)), Sense::click_and_drag());
+        }
+        let out = self.editor.show(ui, painter, text, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
+        if let Some(field) = self.editor.find_field() {
+            // Steady, like the note's own caret.
+            search_bar(painter, body, body.top(), field, theme, focused);
+        }
         if let Some(state) = self.editor.reading()
             && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, round)
         {
