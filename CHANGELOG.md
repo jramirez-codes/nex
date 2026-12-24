@@ -53,6 +53,10 @@ All notable changes to nex are documented here. The format follows
   A heading takes its size from the first `#`. Headings and list items with something under
   them fold: click the arrow that shows beside them on hover (always, on a phone), and again,
   or the `…`, to open them.
+- Links in notes open: Ctrl+click (Cmd+click on macOS) one, as in the terminal, or tap it on a
+  phone. That goes for `[text](address)` links and for bare `https://` addresses, which are now
+  drawn as links too. A plain click still places the caret, links in code stay plain text, and
+  only web (`https`, `http`) and `mailto` addresses open.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
 - A Reading aid for notes: select text and pick **Read** in the menu over it. The words that
