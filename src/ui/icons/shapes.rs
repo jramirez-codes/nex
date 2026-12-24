@@ -48,6 +48,34 @@ pub fn icon_folder(p: &Painter, r: Rect, c: Color32) {
     p.rect_filled(flap, 2, Color32::from_white_alpha(28));
 }
 
+/// "New folder": a folder's outline, its tab upper left, with a plus in its middle.
+pub fn icon_folder_new(p: &Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.4_f32, c);
+    let r = r.shrink(0.7);
+    // Where the body starts under the tab, and where the tab's slope leaves it.
+    let shoulder = r.top() + r.height() * 0.2;
+    let tab = r.left() + r.width() * 0.38;
+    const RADIUS: f32 = 2.0;
+    let corners = [
+        (Pos2::new(r.right() - RADIUS, shoulder + RADIUS), -std::f32::consts::FRAC_PI_2),
+        (Pos2::new(r.right() - RADIUS, r.bottom() - RADIUS), 0.0),
+        (Pos2::new(r.left() + RADIUS, r.bottom() - RADIUS), std::f32::consts::FRAC_PI_2),
+        (Pos2::new(r.left() + RADIUS, r.top() + RADIUS), std::f32::consts::PI),
+    ];
+    let mut path: Vec<Pos2> = vec![Pos2::new(tab, r.top()), Pos2::new(tab + r.width() * 0.14, shoulder)];
+    for (centre, start) in corners {
+        for i in 0..=4 {
+            let a = start + std::f32::consts::FRAC_PI_2 * i as f32 / 4.0;
+            path.push(centre + RADIUS * Vec2::new(a.cos(), a.sin()));
+        }
+    }
+    p.add(Shape::closed_line(path, s));
+    let m = Pos2::new(r.center().x, (shoulder + r.bottom()) / 2.0);
+    let arm = r.height() * 0.22;
+    p.line_segment([m - Vec2::new(arm, 0.0), m + Vec2::new(arm, 0.0)], s);
+    p.line_segment([m - Vec2::new(0.0, arm), m + Vec2::new(0.0, arm)], s);
+}
+
 /// An outlined page with a folded top-right corner.
 pub fn icon_file(p: &Painter, r: Rect, c: Color32) {
     let w = r.height() * 0.78;

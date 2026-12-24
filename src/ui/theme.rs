@@ -94,6 +94,19 @@ pub fn darken(c: Color32, f: f32) -> Color32 {
     Color32::from_rgba_unmultiplied((c.r() as f32 * f) as u8, (c.g() as f32 * f) as u8, (c.b() as f32 * f) as u8, c.a())
 }
 
+/// The contrast text needs to be read with ease.
+pub const READABLE: f32 = 4.5;
+
+/// The contrast between two opaque colors, from 1 to 21, as WCAG measures it.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
 /// A palette color nudged toward white, so it reads as a calm UI tint rather than a
 /// saturated terminal color.
 fn soften(c: Color32) -> Color32 {
