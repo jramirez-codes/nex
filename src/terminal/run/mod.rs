@@ -27,6 +27,11 @@ const RUN_STEP: Duration = Duration::from_secs(1);
 const SLOW_AFTER: Duration = Duration::from_secs(5);
 const SLOW_LOOK: Duration = Duration::from_millis(500);
 
+/// How long bracketed paste has to have been on before it counts as a prompt. The terminal's
+/// mode is read ahead of the titles still queued from before it, and bash turns the mode on
+/// before it writes the prompt, which may name the folder.
+const SETTLED: Duration = Duration::from_millis(200);
+
 /// Window titles [`script`] sends, read by [`Terminal::run_marker`].
 const MARK: &str = "nex-run:";
 const STARTED: &str = "nex-run:started:";
@@ -83,6 +88,8 @@ pub(super) struct PendingRun {
     could_show: bool,
     waited: Duration,
     looked: Option<Instant>,
+    /// Since when bracketed paste has been seen on (see [`SETTLED`]).
+    bracketed_since: Option<Instant>,
 }
 
 /// Why queued code wasn't run.
@@ -225,6 +232,7 @@ impl Terminal {
             could_show: false,
             waited: Duration::ZERO,
             looked: None,
+            bracketed_since: None,
         });
     }
 
@@ -304,6 +312,8 @@ impl Terminal {
             run.waited += now.duration_since(looked).min(RUN_STEP);
         }
         run.looked = Some(now);
+        run.bracketed_since = if bracketed { run.bracketed_since.or(Some(now)) } else { None };
+        let bracketed = run.bracketed_since.is_some_and(|since| now.duration_since(since) >= SETTLED);
         // Asked only of a shell that would otherwise be sent to.
         let local_prompt = !run.on_host && bracketed && !busy && shell && !exited;
         let held = local_prompt && holder::held(pid);

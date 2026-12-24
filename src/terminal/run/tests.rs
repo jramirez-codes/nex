@@ -323,6 +323,17 @@ mod programs {
         assert!(!s.written().contains("echo hi"));
     }
 
+    /// What names the folder may still be on its way when bracketed paste is first seen on.
+    #[test]
+    fn code_isnt_sent_at_the_first_sight_of_bracketed_paste() {
+        let mut s = StandIn::new("settle", "sh", PROMPT);
+        s.queue("echo hi", false);
+        // (Never seen if the look that sets it sends the code.)
+        s.until("the first sight", |t| t.pending_run.as_ref().is_some_and(|r| r.bracketed_since.is_some()));
+        s.pump(SOON);
+        assert_eq!(s.written(), "\x1b[200~echo hi\x1b[201~\r");
+    }
+
     #[test]
     fn code_for_a_host_never_reaches_a_shell_here() {
         let mut s = StandIn::new("after-ssh", "sh", PROMPT);
