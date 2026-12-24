@@ -12,7 +12,7 @@ background = #1f1b1e
 foreground = #d9d4dd
 cursor-color = #e8e3ec
 selection-background = #4a4048
-accent = #6ca8ff             # the highlight: the Agents pane's selection glass, Viewing, Tab N, and the like
+accent = #6ca8ff             # the highlight: what's selected in the Agents, Files and Changes panes, Viewing, Tab N, and the like
 # selection-foreground = #ffffff
 
 # palette = 0=#2b2830
@@ -30,7 +30,7 @@ accent = #6ca8ff             # the highlight: the Agents pane's selection glass,
 # wallpaper through; solid just paints over it.
 background-style = wallpaper
 background-opacity = 0.90   # solid: the window's opacity; wallpaper: how strong the panes' tint is
-glass = true                # Liquid Glass panes, tabs, toasts, the keyboard button and dialogs; false draws them flat
+glass = true                # Liquid Glass panes, tabs, toasts, selections, floating bars, the keyboard button and dialogs; false draws them flat
 unfocused-split-opacity = 0.90
 window-padding = 10
 # Defaults depend on the OS: Linux draws nex's own title bar and buttons (decorations off,

@@ -287,8 +287,9 @@ ssh-mic = off        # no mic button in ssh panes
   `Ctrl+G` again closes it.
 - **Glass over your wallpaper.** On desktops and Android the window is see-through: your
   wallpaper shows behind it (blurred by the OS where it can), panes are frosted glass, and
-  the tab pill, toasts, sidebar pill, keyboard button and dialogs are Liquid Glass that bends
-  and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
+  the tab pill, toasts, sidebar pill, keyboard button, dialogs, what's selected in the
+  Agents, Files and Changes panes, and the bars floating over Files and Changes are Liquid
+  Glass that bends and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
   opaque window, and `glass = false` draws everything flat.
 - **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
   Agents pane: pipelines first, then the agents that need you, are working, are done or idle, each
@@ -646,7 +647,7 @@ window-controls = false                      # hide the close / minimize / maxim
 copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
 selection-menu = false                       # no edit menu over a terminal selection
-accent = #6ca8ff                             # the highlight: Agents pane glass, explorer selection, buttons
+accent = #6ca8ff                             # the highlight: what's selected in Agents, Files and Changes, buttons
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell
 animations = false                           # turn off pane and tab animations

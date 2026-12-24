@@ -1,6 +1,9 @@
 //! The Changes pane's diff column: the selected file's header and its hunks, syntax
 //! colored.
 //!
+//! The header is a pill of Liquid Glass floating over the diff, which scrolls under it. The
+//! diff's lines and hunk cards stay plain.
+//!
 //! Start here, at `GitDiff::diff_column`: it draws the column and places the hunks.
 //!
 //! - `cards`: the frames around the lines (hunk cards, the added/removed share bar)
@@ -17,7 +20,9 @@ pub(crate) use lines::token_color;
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
+use egui::epaint::Shadow;
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
 
 use crate::git_diff::git::diff::{FileDiff, Hunk};
 use crate::git_diff::git::status::{FileChange, Snapshot};
@@ -26,18 +31,20 @@ use crate::git_diff::view::{
 };
 use crate::git_diff::{Column, GitDiff, Sel};
 use crate::ui::icons::file_icons::{file_glyph, paint_glyph};
-use crate::ui::theme::{HAIRLINE, HOVER, Theme};
+use crate::ui::theme::{HOVER, Theme, white_alpha};
 use crate::ui::widgets::{HoverShape, IconButton};
 use crate::ui::{icons, surfaces::paint};
 use cards::{hunk_card, share_bar};
 use lines::{LinesCtx, hunk_lines};
 
-/// How far the diff scrolls before the header's shadow is at full strength.
-const SHADOW_FADE_IN: f32 = 24.0;
-/// The header shadow's height, in one-point lines.
-const SHADOW_LINES: u8 = 6;
-/// The opacity of the shadow's darkest line.
-const SHADOW_ALPHA: f32 = 28.0;
+/// The gap between the floating header and the column's top and sides.
+const HEADER_MARGIN: Vec2 = Vec2::new(8.0, 6.0);
+/// The floating header's corner radius.
+const HEADER_RADIUS: u8 = 12;
+/// How strongly the header's glass is tinted with the card's color, of 255.
+const HEADER_TINT: u8 = 225;
+/// The least room, from the header's icon to its change badge, that the badge shows with.
+const BADGE_ROOM: f32 = 104.0;
 /// The added/removed share bar in the header.
 const SHARE_BAR: Vec2 = Vec2::new(44.0, 5.0);
 /// The width over which a name or folder too long for the header fades out.
@@ -55,13 +62,11 @@ impl GitDiff {
             message(p, area, c, Glyph::File, "No File Selected", "");
             return;
         };
-        let header = Rect::from_min_size(area.min, Vec2::new(area.width(), FILE_HEADER_H));
-        let view = Rect::from_min_max(Pos2::new(area.left(), header.bottom()), area.max);
+        self.diff_or_status(f, p, area, &file);
 
-        self.diff_or_status(f, p, view, &file);
-
-        // The sticky header goes on top, casting a shadow once the diff scrolls under it.
-        self.header_background(p, header, c);
+        // The header floats on top: the glass after the diff, its contents after the glass.
+        let header = header_rect(area);
+        header_surface(p, header, c);
         let mut x = header.left() + SIDE;
         let cy = header.center().y;
         if back {
@@ -72,17 +77,17 @@ impl GitDiff {
     }
 
     /// The file's diff, or why there isn't one to show (yet).
-    fn diff_or_status(&mut self, f: &Frame, p: &Painter, view: Rect, file: &FileChange) {
+    fn diff_or_status(&mut self, f: &Frame, p: &Painter, area: Rect, file: &FileChange) {
         let c = f.theme;
         let diff = self.diff.as_ref().filter(|(s, _)| *s == Sel::of(file)).map(|(_, d)| Arc::clone(d));
         if let Some(arc) = &diff
             && let Ok(d) = arc.as_ref()
         {
-            self.diff_body(f, p, view, d, Arc::as_ptr(arc) as usize, self.diff_gen);
+            self.diff_body(f, p, area, d, Arc::as_ptr(arc) as usize, self.diff_gen);
         } else {
             self.view.hunk_tops.clear();
             match diff.as_deref() {
-                Some(Err(e)) => message(p, view, c, Glyph::Warning, "Couldn't Load the Diff", e),
+                Some(Err(e)) => message(p, below_header(area), c, Glyph::Warning, "Couldn't Load the Diff", e),
                 _ => {
                     // Usually only a frame or two; a spinner only if it takes a while.
                     if self.diff_job.running() {
@@ -91,20 +96,6 @@ impl GitDiff {
                 }
             }
         }
-    }
-
-    /// The header's fill, its shadow over a scrolled diff and the hairline under it.
-    fn header_background(&self, p: &Painter, header: Rect, c: &Theme) {
-        p.rect_filled(header, 0, opaque(c.card));
-        let scrolled = (self.diff_scroll.pos / SHADOW_FADE_IN).clamp(0.0, 1.0);
-        if scrolled > 0.0 {
-            for k in 0..SHADOW_LINES {
-                let y = header.bottom() + f32::from(k);
-                let a = (SHADOW_ALPHA * scrolled * (1.0 - f32::from(k) / f32::from(SHADOW_LINES))) as u8;
-                p.line_segment([Pos2::new(header.left(), y), Pos2::new(header.right(), y)], Stroke::new(1.0_f32, Color32::from_black_alpha(a)));
-            }
-        }
-        p.line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0_f32, HAIRLINE));
     }
 
     /// The narrow screen's way back to the file list, at `x`; returns where the header goes on.
@@ -132,12 +123,13 @@ impl GitDiff {
         let mut p = p.with_clip_rect(view.intersect(f.clip));
         p.multiply_opacity(fade);
 
+        let below = below_header(view);
         if d.binary {
-            message(&p, view, c, Glyph::File, "Binary File", "Its contents can't be shown as text.");
+            message(&p, below, c, Glyph::File, "Binary File", "Its contents can't be shown as text.");
             return;
         }
         if d.hunks.is_empty() {
-            message(&p, view, c, Glyph::File, "No Content Changes", "Only the file's mode or name changed.");
+            message(&p, below, c, Glyph::File, "No Content Changes", "Only the file's mode or name changed.");
             return;
         }
         self.view.lines.sync(diff_gen, d, f.code, c);
@@ -163,7 +155,8 @@ impl GitDiff {
                 c.text_dim,
             );
         }
-        self.diff_scroll.scrollbar(ui, &p, view, f.id("diff-bar"), l.content_h);
+        // The track starts under the header, with the same range as the whole view's.
+        self.diff_scroll.scrollbar(ui, &p, below, f.id("diff-bar"), l.content_h - FILE_HEADER_H);
     }
 
     /// Measure the diff, place its hunk cards and apply this frame's scrolling (the wheel,
@@ -177,7 +170,7 @@ impl GitDiff {
         let char_w = p.layout_no_wrap("0".into(), code.clone(), f.theme.text).size().x;
         let num_w = p.layout_no_wrap("0".into(), small.clone(), f.theme.text).size().x;
         self.view.line_height = line_h;
-        self.view.diff_view_height = view.height();
+        self.view.diff_view_height = (view.height() - FILE_HEADER_H).max(0.0);
 
         // Gutter: old and new line numbers, wide enough for the biggest.
         let biggest = d.hunks.iter().map(|h| (h.old_start + h.old_len).max(h.new_start + h.new_len)).max().unwrap_or(1);
@@ -203,7 +196,8 @@ impl GitDiff {
         };
 
         // Positions of every hunk card, in content coordinates.
-        let mut y = 0.0;
+        // The view's top part is under the header, so they start below it.
+        let mut y = FILE_HEADER_H;
         for h in &d.hunks {
             y += HUNK_GAP;
             l.tops.push(y);
@@ -211,7 +205,7 @@ impl GitDiff {
         }
         l.content_h = y + HUNK_GAP + if d.truncated { TRUNCATED_NOTE_H } else { 0.0 };
         self.view.hunk_tops.clear();
-        self.view.hunk_tops.extend(l.tops.iter().map(|t| t - HUNK_GAP));
+        self.view.hunk_tops.extend(l.tops.iter().map(|t| t - HUNK_GAP - FILE_HEADER_H));
 
         // Scrolling: sideways with the wheel here; the rest is the ScrollView's.
         if ui.rect_contains_pointer(view) && !ui.input(|i| i.modifiers.command) {
@@ -235,10 +229,43 @@ impl GitDiff {
         l.sx = self.diff_scroll_x;
         l.origin = view.top() - self.diff_scroll.pos;
         // The background colorer works from the topmost hunk on screen down.
-        let first_visible = l.tops.iter().zip(&d.hunks).position(|(&t, h)| l.origin + t + l.card_height(h) >= view.top());
+        let first_visible = l.tops.iter().zip(&d.hunks).position(|(&t, h)| l.origin + t + l.card_height(h) >= view.top() + FILE_HEADER_H);
         self.color_focus.store(first_visible.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
         l
     }
+}
+
+/// Where the header floats, in the diff column `area`.
+pub(super) fn header_rect(area: Rect) -> Rect {
+    Rect::from_min_max(area.min + HEADER_MARGIN, Pos2::new(area.right() - HEADER_MARGIN.x, area.top() + FILE_HEADER_H - 2.0))
+}
+
+/// The header's glass: the Files pane's action bar's, tinted with the card's color and without
+/// its own glow, so that it is as dark as the card. It is the same over every backdrop (a pill is
+/// lighter over a solid one or one the OS blurs), so the badge and the red and green counts stay
+/// readable over whatever scrolls under them.
+pub(super) fn header_material(c: &Theme) -> Material {
+    let [r, g, b, _] = opaque(c.card).to_array();
+    let tint = Color32::from_rgba_unmultiplied(r, g, b, HEADER_TINT);
+    Material { body: 0.0, glow: 0.0, highlight_height: 0.3, ..Material::CONTROL.tinted(tint) }
+}
+
+/// The header's glass ([`header_material`]). Where glass can't draw, the card's color, opaque: the
+/// flat pill's lighter grey would dim the badge and the counts.
+fn header_surface(p: &Painter, r: Rect, c: &Theme) {
+    if egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, f32::from(HEADER_RADIUS), &header_material(c));
+        return;
+    }
+    let shadow = Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(90) };
+    p.add(shadow.as_shape(r, HEADER_RADIUS));
+    p.rect_filled(r, HEADER_RADIUS, opaque(c.card));
+    p.rect_stroke(r, HEADER_RADIUS, Stroke::new(1.0_f32, white_alpha(24)), StrokeKind::Inside);
+}
+
+/// The part of the diff column `area` that the header doesn't take.
+fn below_header(area: Rect) -> Rect {
+    area.with_min_y(area.top() + FILE_HEADER_H)
 }
 
 /// The header's right side: the change kind and the line counts with their share bar.
@@ -250,12 +277,12 @@ fn header_changes(p: &Painter, header: Rect, x: f32, file: &FileChange, c: &Them
         let bar = Rect::from_min_size(Pos2::new(right - SHARE_BAR.x, cy - SHARE_BAR.y / 2.0), SHARE_BAR);
         share_bar(p, bar, added, removed, c);
         right = bar.left() - 10.0;
-        right = counts_text(p, Pos2::new(right, cy), added, removed, 11.5, c, false) - 10.0;
+        right = counts_text(p, Pos2::new(right, cy), added, removed, 11.5, c) - 10.0;
     }
     let color = change_color(file.change, c);
     let kind = p.layout_no_wrap(file.change.describe().to_string(), FontId::proportional(11.0), color);
     let pill = Rect::from_min_size(Pos2::new(right - kind.size().x - 16.0, cy - 10.0), Vec2::new(kind.size().x + 16.0, 20.0));
-    if pill.left() > x + 120.0 {
+    if pill.left() > x + BADGE_ROOM {
         p.rect_filled(pill, 10, color.gamma_multiply(0.14));
         p.galley(Pos2::new(pill.left() + 8.0, cy - kind.size().y / 2.0), kind, color);
         right = pill.left() - 12.0;
