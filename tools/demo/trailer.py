@@ -43,7 +43,7 @@ DURATION = 30.0
 INTRO, FINALE = 2.5, 27.0            # the title card's end, the end card's start
 BASE_W, BASE_Y = 1368, 48            # the window at rest: its width and top on the 1080p canvas
 SLIDE = 0.7                          # seconds a cut takes: one window pushes the other out
-WORKERS = max(1, (os.cpu_count() or 2) // 4)  # each also keeps a few ffmpeg threads busy
+WORKERS = int(os.environ.get("DEMO_WORKERS", "2"))  # each takes two cores and about 1.5 GB
 
 
 @dataclass
@@ -462,7 +462,7 @@ def cut(out: Path, draft: bool) -> None:
     listing = TAKES / "cut.txt"
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
     joined = ["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
-    subprocess.run([*joined, "-i", str(score), "-c:v", "libx264", "-preset", "slow" if not draft else "fast",
+    subprocess.run([*joined, "-i", str(score), "-c:v", "libx264", "-preset", "slow" if not draft else "fast", "-threads", "4",
                     "-crf", "21", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out / "promo.mp4")], check=True)
