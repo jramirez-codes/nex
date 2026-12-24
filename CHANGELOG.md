@@ -89,6 +89,12 @@ All notable changes to nex are documented here. The format follows
   glass pill with the list scrolling under it, the type-to-find pill and the path bar's
   current folder are glass, and the folder a drag would drop into lights up with an accent rim.
 
+- The Changes pane has the same Liquid Glass. The selected file is marked by accent-tinted
+  glass that glides to the next one (fainter while the keys scroll the diff), the picked
+  filter (All, Changes, Staged) is glass too, and the file's header is a glass pill the diff
+  scrolls under. The selected file keeps its colored change badge and line counts. The diff's
+  lines stay on their plain background. `glass = false` and iOS get a flat look.
+
 - In a pane showing an agent (local or over ssh), a mouse drag or double or triple click
   selects text and shows the edit menu without holding Shift, though the agent takes the
   mouse; a plain click still reaches it.
