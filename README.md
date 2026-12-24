@@ -300,7 +300,7 @@ ssh-mic = off        # no mic button in ssh panes
 - **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
   a foldable Notes group in the agent's card. A note opens in a tab of its own, as a pane
   that moves, splits and zooms like any other, with a live-preview editor (markdown renders as
-  you type; the line you're on shows its syntax). Ctrl+click (a tap on a phone) opens a link. **Read** in the menu over selected text is a
+  you type; the line you're on shows its syntax). Ctrl+click (Cmd+click on macOS, a tap on a phone) opens a link. **Read** in the menu over selected text is a
   Reading aid: it lights up the words that matter one after another, at the speed you set. Agents
   keep their own notes with `nex-host note`. Agents on an ssh host get their notes too, read and
   saved through that host's nex-host.
@@ -350,7 +350,7 @@ ssh-mic = off        # no mic button in ssh panes
 - **Scrollback search.** `Ctrl+Shift+F` opens a floating search field that highlights every
   match and steps through them.
 - **Clickable links.** Ctrl+hover underlines URLs and OSC 8 hyperlinks, and Ctrl+click opens
-  them.
+  them. Links in project notes open the same way, or with a tap on a phone.
 - **Mouse everywhere.** Selection (word, line and block), SGR mouse reporting for TUIs,
   alternate-scroll for `less` and `man`, and bracketed paste.
 - **Simple config.** Ghostty-style `key = value` file that applies as soon as you save it.

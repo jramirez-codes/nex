@@ -51,7 +51,8 @@ impl Editor {
     }
 
     /// Draw the editor into `rect` (scrolling inside it) and handle the mouse there: clicks
-    /// place the caret, a click on a checkbox ticks it.
+    /// place the caret, a click on a checkbox ticks it, and Ctrl+click or a tap opens a link
+    /// ([`EditorOutput::open`]).
     pub fn show(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: EditorArgs) -> EditorOutput {
         let _ = args.animate; // the scroll's easing follows the app's setting itself
         let t = args.theme;

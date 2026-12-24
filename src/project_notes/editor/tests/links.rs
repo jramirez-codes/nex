@@ -143,6 +143,53 @@ fn a_quick_tap_on_a_link_after_one_elsewhere_opens_it_and_a_double_tap_opens_it_
 }
 
 #[test]
+fn a_tap_within_one_frame_opens_a_link() {
+    let mut rig = Rig::new();
+    rig.touch = true;
+    let (mut e, _) = laid_out(&mut rig, NOTE, 2);
+    let pos = spot(&e, 1, 9);
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos, force: None };
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+    let (down, up) = (touch(TouchPhase::Start), touch(TouchPhase::End));
+    rig.frame(&mut e, vec![down, Event::PointerMoved(pos), button(true), up, button(false), Event::PointerGone]);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(rig.opened, [BARE]);
+    assert_eq!(e.caret(), (2, 0));
+}
+
+#[test]
+fn a_tap_with_a_selection_in_sight_only_ends_it() {
+    let mut rig = Rig::new();
+    rig.touch = true;
+    let (mut e, _) = laid_out(&mut rig, NOTE, 2);
+    e.select_line();
+    rig.frame(&mut e, vec![]);
+    let at = spot(&e, 1, 9);
+    tap(&mut rig, &mut e, at);
+    assert!(rig.opened.is_empty(), "{:?}", rig.opened);
+    assert_eq!(e.selection(), None);
+    // The next one opens it.
+    let at = spot(&e, 1, 9);
+    tap(&mut rig, &mut e, at);
+    assert_eq!(rig.opened, [BARE]);
+}
+
+#[test]
+fn the_hand_shows_over_a_link_while_ctrl_is_held_and_through_the_click() {
+    let mut rig = Rig::new();
+    let (mut e, _) = laid_out(&mut rig, NOTE, 2);
+    let at = spot(&e, 1, 9);
+    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: CTRL };
+    rig.frame(&mut e, vec![Event::PointerMoved(at)]);
+    assert_eq!(rig.cursor, egui::CursorIcon::Text);
+    rig.modifiers = CTRL;
+    for events in [vec![], vec![press(true)], vec![], vec![press(false)]] {
+        rig.frame(&mut e, events);
+        assert_eq!(rig.cursor, egui::CursorIcon::PointingHand);
+    }
+}
+
+#[test]
 fn a_tap_on_plain_text_places_the_caret() {
     let mut rig = Rig::new();
     rig.touch = true;

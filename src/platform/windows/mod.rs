@@ -171,15 +171,17 @@ pub fn file_manager_service(_window_args: &[String]) -> Result<(), String> {
 /// System notifications aren't sent on Windows yet (they need a toast through WinRT).
 pub fn notify(_title: &str, _body: &str) {}
 
-/// Open a URI with its default app.
+/// Open a URI with its default app. Not through `cmd /C start`: `cmd` would run what follows an
+/// `&` in the address.
 pub fn open_uri(uri: &std::ffi::OsStr) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(uri)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let uri: Vec<u16> = uri.encode_wide().chain([0]).collect();
+    let open: Vec<u16> = "open\0".encode_utf16().collect();
+    // SAFETY: both strings end in a NUL and outlive the call; the other pointers may be null.
+    unsafe { ShellExecuteW(0, open.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
 }
 
 pub fn pty_options(

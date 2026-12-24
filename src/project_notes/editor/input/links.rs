@@ -32,6 +32,9 @@ impl Editor {
     /// release: it moves no caret and selects nothing.
     pub(super) fn link_click(&mut self, ui: &Ui, resp: &Response, at: Option<Vec2>, pressed: bool) -> bool {
         if self.drag == Drag::Link && !pressed {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
             return true;
         }
         let idle = pressed || self.drag == Drag::None;
@@ -49,10 +52,11 @@ impl Editor {
     }
 
     /// A finger went down on the text at `at` (`None`: on something else, or it was the mouse).
-    /// Remember the link there, unless the press only stops a fling.
+    /// Remember the link there, unless the press only stops a fling, or closes the edit menu over a
+    /// selection in sight.
     pub(super) fn link_press(&mut self, ui: &Ui, at: Option<Vec2>) {
-        let still = !self.scroll.pan.flinging(ui.ctx());
-        self.links.pressed = at.filter(|_| still).and_then(|a| self.link_under(a));
+        let free = !self.scroll.pan.flinging(ui.ctx()) && self.selection_rect().is_none();
+        self.links.pressed = at.filter(|_| free).and_then(|a| self.link_under(a));
     }
 
     /// Open the link that was tapped, if this frame ends a tap (at `screen`) on one; the caret then

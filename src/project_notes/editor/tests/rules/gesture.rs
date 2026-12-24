@@ -34,8 +34,8 @@ struct Press {
     ctrl: bool,
     /// What the link under it opens, when it is on text.
     link: Option<String>,
-    /// It stops a fling.
-    flinging: bool,
+    /// It only stops a fling, or closes the edit menu over a selection in sight.
+    stops: bool,
     caret: Pos,
     /// How many links had been opened.
     opened: usize,
@@ -110,7 +110,7 @@ impl Run {
     /// and for nothing else; then the caret, selection and text stay. Whether it opened one.
     fn check_opened(&mut self, press: &Press, click: bool) -> bool {
         let opened = &self.rig.opened[press.opened..];
-        let tapped = press.finger && click && !press.flinging;
+        let tapped = press.finger && click && !press.stops;
         let link = press.link.as_ref().filter(|_| !press.copies && (press.ctrl || tapped));
         // A double tap takes the word: it may have opened the link or not.
         let may_skip = !press.ctrl && press.repeats;
@@ -159,7 +159,7 @@ impl Run {
         let press = Press {
             ctrl,
             link,
-            flinging: self.e.scroll.pan.flinging(&self.rig.ctx),
+            stops: self.e.scroll.pan.flinging(&self.rig.ctx) || self.e.selection_rect().is_some(),
             caret: self.e.caret,
             opened: self.rig.opened.len(),
             at,

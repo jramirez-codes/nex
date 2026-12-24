@@ -46,7 +46,8 @@ struct Style {
 pub fn spans(text: &str) -> Vec<Span> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
-    parse(&chars, 0, chars.len(), Style::default(), &mut out);
+    let links = links::ends(&chars);
+    parse(&chars, &links, 0, chars.len(), Style::default(), &mut out);
     out
 }
 
@@ -102,7 +103,23 @@ fn find(chars: &[char], from: usize, hi: usize, needle: &[char]) -> Option<usize
     (from..hi.saturating_sub(needle.len() - 1)).find(|&j| chars[j..j + needle.len()] == *needle)
 }
 
-fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>) {
+/// The next `needle` in `chars[from..hi]` that isn't inside a link (`links` is [`links::ends`]).
+fn find_outside(chars: &[char], links: &[usize], from: usize, hi: usize, needle: &[char]) -> Option<usize> {
+    let mut i = from;
+    while i + needle.len() <= hi {
+        if links[i] > i {
+            i = links[i];
+        } else if chars[i..i + needle.len()] == *needle {
+            return Some(i);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// `links` is [`links::ends`]: where the link starting at each char ends.
+fn parse(chars: &[char], links: &[usize], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>) {
     let mut run = lo;
     let mut i = lo;
     while i < hi {
@@ -110,10 +127,16 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
         // What this char starts, if anything: (content range, end of the construct, style).
         let found = match c {
             '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1, Style { code: true, ..style }, false)),
-            '[' => links::bracketed(chars, i, hi).map(|(t, a, end)| (t, end, Style { link: Some((a.start, a.end)), ..style }, true)),
-            'h' | 'H' => links::bare_end(chars, i, hi).map(|end| (i..end, end, Style { link: Some((i, end)), ..style }, true)),
-            '*' | '_' => emphasis(chars, i, hi, style),
-            '~' => strike(chars, i, hi).map(|(t, end)| (t, end, Style { strike: true, ..style }, false)),
+            '[' => links::bracketed(chars, i, hi).map(|(t, a, end)| {
+                // An image in a link's text (a badge) is part of that link.
+                let image = chars[t.start] == '!' && chars[t.clone()].contains(&'[');
+                (t, end, Style { link: style.link.or(Some((a.start, a.end))), ..style }, !image)
+            }),
+            'h' | 'H' if style.link.is_none() => {
+                links::bare_end(chars, i, hi).map(|end| (i..end, end, Style { link: Some((i, end)), ..style }, true))
+            }
+            '*' | '_' => emphasis(chars, links, i, hi, style),
+            '~' => strike(chars, links, i, hi).map(|(t, end)| (t, end, Style { strike: true, ..style }, false)),
             _ => None,
         };
         let Some((content, end, inner, plain)) = found else {
@@ -129,7 +152,7 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
         } else if plain {
             push_text(out, chars, content, inner);
         } else {
-            parse(chars, content.start, content.end, inner, out);
+            parse(chars, links, content.start, content.end, inner, out);
         }
         i = end;
         run = end;
@@ -138,12 +161,12 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
 }
 
 /// `~~struck~~` at `i`: the content's range and where the construct ends.
-fn strike(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
+fn strike(chars: &[char], links: &[usize], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
     if chars.get(i + 1) != Some(&'~') || i + 2 >= hi || chars[i + 2].is_whitespace() {
         return None;
     }
     let mut from = i + 3;
-    while let Some(j) = find(chars, from, hi, &['~', '~']) {
+    while let Some(j) = find_outside(chars, links, from, hi, &['~', '~']) {
         if !chars[j - 1].is_whitespace() {
             return Some((i + 2..j, j + 2));
         }
@@ -153,7 +176,7 @@ fn strike(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> 
 }
 
 /// `**bold**` or `*italic*` (or the `_` forms) at `i`.
-fn emphasis(chars: &[char], i: usize, hi: usize, style: Style) -> Option<(Range<usize>, usize, Style, bool)> {
+fn emphasis(chars: &[char], links: &[usize], i: usize, hi: usize, style: Style) -> Option<(Range<usize>, usize, Style, bool)> {
     let m = chars[i];
     if m == '_' && i > 0 && alnum(chars, i - 1) {
         return None; // an `_` inside a word
@@ -161,7 +184,7 @@ fn emphasis(chars: &[char], i: usize, hi: usize, style: Style) -> Option<(Range<
     let closes = |j: usize, len: usize| -> bool { !(m == '_' && alnum(chars, j + len)) };
     if chars.get(i + 1) == Some(&m) && i + 2 < hi {
         let mut from = i + 3;
-        while let Some(mut j) = find(chars, from, hi, &[m, m]) {
+        while let Some(mut j) = find_outside(chars, links, from, hi, &[m, m]) {
             while j + 2 < hi && chars[j + 2] == m {
                 j += 1; // `***`: the closing pair is the last two
             }
@@ -176,7 +199,7 @@ fn emphasis(chars: &[char], i: usize, hi: usize, style: Style) -> Option<(Range<
         return None;
     }
     let mut from = i + 2;
-    while let Some(j) = find(chars, from, hi, &[m]) {
+    while let Some(j) = find_outside(chars, links, from, hi, &[m]) {
         let doubled = (j + 1 < hi && chars[j + 1] == m) || chars[j - 1] == m;
         if closes(j, 1) && !doubled && !chars[j - 1].is_whitespace() {
             return Some((i + 1..j, j + 1, Style { italic: true, ..style }, false));
@@ -277,6 +300,12 @@ mod tests {
         assert_eq!(of("[t](a(b) x"), [pair("t", "a(b")], "brackets that don't pair up");
         assert_eq!(of("**see https://a.b/c_d_e**."), [pair("https://a.b/c_d_e", "https://a.b/c_d_e")]);
         assert_eq!(of("[https://a.b](https://c.d)"), [pair("https://a.b", "https://c.d")], "one link, not two");
+        assert_eq!(of("_see https://a.b/x_/y_"), [pair("https://a.b/x_/y", "https://a.b/x_/y")], "emphasis doesn't cut it");
+        assert!(spans("_see https://a.b/x_/y_").iter().all(|s| s.italic));
+        assert!(spans("**[t](https://a.b)**です")[0].bold);
+        assert_eq!(of("[![b](https://c.d/b.svg)](https://c.d/run)"), [pair("!", "https://c.d/run"), pair("b", "https://c.d/run")], "a badge");
+        let two = of("[a](https://a.b/x(y) and [b](https://c.d) too)");
+        assert_eq!(two, [pair("a", "https://a.b/x(y"), pair("b", "https://c.d")]);
         assert!(of("`https://a.b` `[t](https://a.b)`").is_empty(), "code stays plain");
     }
 

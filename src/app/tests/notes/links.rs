@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use egui::{Event, Modifiers, Pos2, Shape, Vec2};
+use egui::{Event, Modifiers, Pos2, Shape, TouchPhase, Vec2};
 
 use crate::app::tests::{DESKTOP, PHONE, TempDir, TestApp, btn, quiet_shell};
 use crate::pane::PaneId;
@@ -77,4 +77,27 @@ fn a_tap_opens_a_notes_links_on_a_phone() {
     s.tap(at);
     assert!(opened().is_empty());
     assert_eq!(s.app.panes.note(id).unwrap().text(), format!("# Plan\n\n{NOTE}"), "nothing was edited");
+}
+
+#[test]
+fn a_tap_on_a_link_with_the_edit_menu_up_only_closes_the_menu() {
+    let (mut s, _dir, id) = note_window(PHONE);
+    let last = on(&mut s, "Last line.");
+    s.touch(0, TouchPhase::Start, last);
+    s.frames(60);
+    s.touch(0, TouchPhase::End, last);
+    s.frames(30);
+    assert!(s.app.edit_menu_rect().is_some(), "the menu shows");
+
+    let link = on(&mut s, "the page");
+    assert!(!s.app.edit_menu_rect().unwrap().contains(link), "the link is clear of the menu");
+    s.tap(link);
+    s.frames(60);
+    assert!(opened().is_empty());
+    assert_eq!(s.app.edit_menu_items(), None);
+    assert_eq!(s.app.panes.note(id).unwrap().copy(), None, "nothing is left selected");
+
+    let link = on(&mut s, "[the page](https://a.example/page)");
+    s.tap(link);
+    assert_eq!(opened(), ["https://a.example/page"]);
 }

@@ -56,6 +56,11 @@ struct Pointer {
     touching: bool,
 }
 
+/// Whether a finger is on the screen, or was in this frame: a quick tap can come and go in one.
+fn touched(i: &egui::InputState) -> bool {
+    i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. }))
+}
+
 impl Editor {
     /// The mouse (and finger) for this frame: a press places the caret (or catches a checkbox), moving
     /// with it down selects, a double-click selects a word, a click on a box ticks it. A
@@ -104,7 +109,7 @@ impl Editor {
     /// Read the pointer. Where the last click on a fold arrow was, it is still on that arrow.
     fn pointer(&mut self, ui: &Ui, rect: Rect, resp: &Response, left: f32) -> Pointer {
         let (pointer, pressed, down, shift, touching) = ui.input(|i| {
-            (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, i.any_touches())
+            (i.pointer.interact_pos(), i.pointer.button_pressed(PointerButton::Primary), i.pointer.primary_down(), i.modifiers.shift, touched(i))
         });
         // A tap's release has no pointer left on some frames: the response kept where it was.
         let screen = resp.interact_pointer_pos().or(pointer);

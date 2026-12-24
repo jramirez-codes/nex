@@ -32,6 +32,8 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) copied: Vec<String>,
     /// The modifier keys held.
     pub(in crate::project_notes::editor) modifiers: Modifiers,
+    /// The cursor the last frame asked for.
+    pub(in crate::project_notes::editor) cursor: egui::CursorIcon,
     /// Every link opened so far.
     pub(in crate::project_notes::editor) opened: Vec<String>,
 }
@@ -56,6 +58,7 @@ impl Rig {
             tinted: Vec::new(),
             copied: Vec::new(),
             modifiers: NONE,
+            cursor: egui::CursorIcon::Default,
             opened: Vec::new(),
         }
     }
@@ -92,6 +95,7 @@ impl Rig {
         self.edited |= changed;
         self.menus += menus;
         self.opened.append(&mut opened);
+        self.cursor = out.platform_output.cursor_icon;
         let mut texts = Vec::new();
         self.rects.clear();
         self.painted = out

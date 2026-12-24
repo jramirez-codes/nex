@@ -58,7 +58,7 @@ pub enum NoteAction {
 impl NotePane {
     /// Draw the editor in `rect`, from the top, with the notice row above it only while there
     /// is something to say or a back chevron (see [`notice`](Self::notice)); `Some` when the
-    /// back chevron was tapped or the edit menu is asked for. The pane's card is already drawn,
+    /// back chevron was tapped, a link was opened or the edit menu is asked for. The pane's card is already drawn,
     /// and nothing goes under the editor.
     pub fn paint(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: NotePaint) -> Option<NoteAction> {
         if !self.loaded && self.error.is_none() {
