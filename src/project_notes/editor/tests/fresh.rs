@@ -378,11 +378,12 @@ impl Twin {
     }
 }
 
-#[test]
-fn random_work_marks_only_the_agents_unread_lines() {
+/// Random work on 25 notes, those of quarter `n` (from 0) of the 100 seeds: whatever is done, only
+/// the agent's unread lines are marked.
+fn quarter(n: u64) {
     let mut read = 0;
     let mut rigs = (Rig::new(), Rig::new());
-    for seed in 1..=100 {
+    for seed in n * 25 + 1..=(n + 1) * 25 {
         let mut rng = Rng(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
         let mut twin = Twin::new(rigs.0, rigs.1);
         twin.agent(&mut rng);
@@ -395,5 +396,25 @@ fn random_work_marks_only_the_agents_unread_lines() {
         read += twin.returned.len();
         rigs = (twin.rig, twin.plain_rig);
     }
-    assert!(read > 100, "only {read} lines were read: the steps don't reach that");
+    assert!(read > 25, "only {read} lines were read: the steps don't reach that");
+}
+
+#[test]
+fn random_work_marks_only_the_agents_unread_lines_1() {
+    quarter(0);
+}
+
+#[test]
+fn random_work_marks_only_the_agents_unread_lines_2() {
+    quarter(1);
+}
+
+#[test]
+fn random_work_marks_only_the_agents_unread_lines_3() {
+    quarter(2);
+}
+
+#[test]
+fn random_work_marks_only_the_agents_unread_lines_4() {
+    quarter(3);
 }
