@@ -1,273 +1,257 @@
 #!/usr/bin/env python3
-"""Record a scripted session of the real nex app, for the website's GIFs.
+"""Record the site's and README's demo clips: the real nex, in a headless session of its own
+(session.py), driven by the scenes in scenes.py.
 
-nex runs on a throwaway headless Hyprland output, so your own screen and windows are left
-alone. Keystrokes go in through `wtype`, frames come out of `grim` and are piped into ffmpeg
-at a steady frame rate. The window is nex as it comes: see-through, with Liquid Glass, over
-promo.py's dusk landscape (a swaybg on the output). The scenes themselves live in scenes.py;
-each one leaves a marker in the timeline so make_gifs.py can cut the take into clips.
+usage: record.py [OUT_DIR]          default target/demo; DEMO_SCENES=splits,search for some
 
-Scenes, in order (each becomes a clip of the same name):
-  tour, splits, explorer, search   local panes, in this repo
-  agents   the stub pipeline starts over ssh, Ctrl+Shift+A opens the Agents pane, the team
-           opens and Enter jumps into one of its helpers
-  ssh      ssh devbox, a split right on the same host and folder, Files (Ctrl+E) with a
-           file's Properties and its Download, then Changes (Ctrl+G) on the host
-  promo    every built-in in one pass (also cut as `hero`); last, since it doesn't tidy up
-
-nex runs with a throwaway HOME, config and state, in a clean clone of origin/main, so none of
-your own files, sessions or agents show. agents, ssh and promo run on a "server": devhost.py's
-private sshd on this machine, reached as `ssh devbox` through an ssh_config of its own, with a
-throwaway home, the demo todo repo, nex-host and stub agents. Your ~/.ssh is not touched.
-
-Needs Hyprland, grim, ffmpeg, wtype, swaybg, /usr/sbin/sshd, ssh-keygen, Pillow, the
-x86_64-unknown-linux-musl Rust target, plus the programs the scenes run (git, btop, nvim, tree).
-Usage: tools/demo/record.py [OUT_DIR]   (default: target/demo)
-       DEMO_SCENES=search,explorer tools/demo/record.py   records only those scenes
-Then:  tools/demo/make_gifs.py, tools/demo/promo.py
+Writes OUT_DIR/take.mkv and OUT_DIR/timeline.json (where each clip starts and ends).
+make_clips.py turns them into site/public/demo. The trailer has its own script, trailer.py,
+which uses the Recorder and Driver here.
 """
 
 import json
 import os
-import shutil
+import queue
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from devhost import Server  # noqa: E402
+import backdrop
+import session
+from session import REPO, Session
 
-REPO = Path(__file__).resolve().parents[2]
-OUTPUT = "NEXREC"
-W, H = 1440, 900  # window size, in pixels: big enough for btop in half the window
-# Pane animations last 0.12–0.18 s, so frames have to come often to show them: one grim
-# takes ~30 ms, and a few running side by side reach ~47 fps.
-OUT_W, OUT_MARGIN = 1920, 60  # the headless output's width, and the room around the window
-FPS = 50
-GRABBERS = 3
-HOST_TRIPLE = "x86_64-unknown-linux-musl"  # the "server" is this machine
-
-
-def hypr(*args: str) -> str:
-    return subprocess.run(["hyprctl", *args], check=True, capture_output=True, text=True).stdout
-
-
-def hypr_json(*args: str):
-    return json.loads(hypr("-j", *args))
-
-
-def send_key(window: str, key: str, mods: str = "") -> None:
-    """Press `key` (with Hyprland-style `mods`, e.g. CTRL_SHIFT) in the focused window, which
-    should be `window` (an `address:0x…`). One wtype process per call: each uploads a keymap of
-    its own, and the first key after that is lost unless a pause comes before it."""
-    focus(window)
-    held = [m.lower() for m in mods.split("_") if m]
-    args = ["wtype", "-s", "120"]
-    for m in held:
-        args += ["-M", m]
-    args += ["-k", key]
-    for m in reversed(held):
-        args += ["-m", m]
-    subprocess.run(args, check=True)
-
-
-def send_text(window: str, text: str, enter: bool) -> None:
-    """Type `text` into `window` (focused first) in one wtype call (one process a character drops
-    keys), then Return if `enter`. Quote with ' rather than ": nex reads a key egui has no
-    name for by its place on the keyboard, and wtype's made-up keymap can put " on Backspace."""
-    focus(window)
-    args = ["wtype", "-s", "120", "-d", "55", text]
-    if enter:
-        args += ["-s", "250", "-k", "Return"]
-    subprocess.run(args, check=True)
-
-
-def focus(window: str) -> None:
-    """Focus `window` (an `address:0x…`) and make sure it has the focus: wtype types into
-    whatever window does, so a key sent while another one had it would land there. Stops the
-    take if it can't."""
-    want = window.removeprefix("address:")
-    for _ in range(10):
-        hypr("dispatch", "focuswindow", window)
-        if (hypr_json("activewindow") or {}).get("address") == want:
-            return
-        time.sleep(0.1)
-    raise SystemExit(f"couldn't focus nex's window ({want}): stopping rather than typing into another window")
+FPS = 60
+CLIP_SIZE = (1440, 900)
 
 
 class Recorder:
-    """Grabs the window with several grim processes at once and feeds ffmpeg a constant FPS
-    stream of the newest frame, repeating it when no newer one has arrived in time."""
+    """Films the window: every new frame it shows goes into `out`, and the second it was shown
+    into `times`. An encoder that can't keep up (a busy machine) so never shifts the picture
+    against the marks: play frame n from times[n] until times[n + 1], not at the file's rate."""
 
-    def __init__(self, geometry: str, out: Path):
-        self.geometry = geometry
-        self.latest: bytes | None = None
-        self.latest_at = 0.0  # when the newest frame's grab started
-        self.grabs = 0
-        self.lock = threading.Lock()
+    def __init__(self, s: Session, out: Path):
+        self.camera = s.camera()
+        self.times: list[float] = []
+        self.last = b""                          # the newest frame
         self.stop = threading.Event()
+        self.queue: queue.Queue[bytes | None] = queue.Queue(maxsize=60)
         self.ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-y", "-f", "image2pipe", "-c:v", "ppm",
-             "-framerate", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast",
-             "-crf", "8", "-pix_fmt", "yuv444p", str(out)],
-            stdin=subprocess.PIPE,
-        )
-        self.threads = [threading.Thread(target=self._grab) for _ in range(GRABBERS)]
-        self.threads.append(threading.Thread(target=self._emit))
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", self.camera.pix_fmt,
+             "-s", f"{self.camera.width}x{self.camera.height}", "-framerate", str(FPS), "-i", "-",
+             # A keyframe twice a second, so an edit can start anywhere quickly.
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-g", str(FPS // 2),
+             "-pix_fmt", "yuv444p", str(out)], stdin=subprocess.PIPE)
+        self.errors: list[BaseException] = []    # from the threads, raised by check()
+        self.film = threading.Thread(target=self._film, daemon=True)
+        self.encode = threading.Thread(target=self._encode, daemon=True)
         self.t0 = 0.0
 
     def start(self) -> None:
-        self.latest = self._shot()
         self.t0 = time.monotonic()
-        for t in self.threads:
-            t.start()
+        self.times.append(0.0)
+        self.last = self.camera.frame()
+        self.queue.put(self.last)
+        self.film.start()
+        self.encode.start()
 
     def now(self) -> float:
         """Seconds since the first frame."""
         return time.monotonic() - self.t0
 
+    def check(self) -> None:
+        """Raise what went wrong in a thread, if anything did."""
+        if self.errors:
+            raise RuntimeError(f"the recording failed: {self.errors[0]!r}") from self.errors[0]
+
     def finish(self) -> None:
+        """Write what is left and stop. Raises if any of the take was lost."""
+        seconds = self.now()
         self.stop.set()
-        for t in self.threads:
-            t.join()
-        self.ffmpeg.stdin.close()
-        self.ffmpeg.wait()
-        print(f"grabbed {self.grabs / self.now():.0f} frames/s for a {FPS} fps recording")
+        self.film.join(timeout=0.5)              # it may be waiting for a change that never comes
+        self._put(None)
+        self.encode.join()
+        try:
+            self.ffmpeg.stdin.close()
+        except OSError as e:                     # it is gone, with frames still to write
+            self.errors.append(e)
+        if code := self.ffmpeg.wait():
+            self.errors.append(RuntimeError(f"ffmpeg exited with {code}"))
+        print(f"  {len(self.times)} new frames in {seconds:.1f} s")
+        self.check()
 
-    def _shot(self) -> bytes:
-        return subprocess.run(["grim", "-t", "ppm", "-g", self.geometry, "-"],
-                              check=True, capture_output=True).stdout
+    def _put(self, frame: bytes | None) -> bool:
+        """Queue a frame, for as long as there is an encoder to take it."""
+        while self.encode.is_alive():
+            try:
+                self.queue.put(frame, timeout=0.2)
+                return True
+            except queue.Full:
+                if frame is not None and self.stop.is_set():
+                    break
+        return False
 
-    def _grab(self) -> None:
-        while not self.stop.is_set():
-            at = time.monotonic()
-            frame = self._shot()
-            with self.lock:  # grabs finish out of order; keep the one that started last
-                self.grabs += 1
-                if at > self.latest_at:
-                    self.latest, self.latest_at = frame, at
+    def _film(self) -> None:
+        try:
+            while True:
+                frame = self.camera.frame(changed=True)
+                if self.stop.is_set():
+                    return
+                now = round(self.now(), 4)
+                if not self._put(frame):
+                    return
+                self.times.append(now)
+                self.last = frame
+        except Exception as e:                   # noqa: BLE001 - whatever it is, check() raises it
+            if not self.stop.is_set():
+                self.errors.append(e)
 
-    def _emit(self) -> None:
-        n = 0
-        while not self.stop.is_set():
-            due = self.t0 + n / FPS
-            delay = due - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            self.ffmpeg.stdin.write(self.latest)
-            n += 1
+    def _encode(self) -> None:
+        try:
+            while (frame := self.queue.get()) is not None:
+                self.ffmpeg.stdin.write(frame)
+        except OSError as e:
+            self.errors.append(e)
+
+
+def steady(take: Path, times: list[float], size: tuple[int, int], end: float, out: Path) -> None:
+    """The take at a constant FPS, each frame held for as long as it was on screen."""
+    pipe = {"stdout": subprocess.PIPE}
+    read = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", str(take), "-f", "rawvideo",
+                             "-pix_fmt", "yuv444p", "-"], **pipe)
+    write = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv444p",
+                              "-s", f"{size[0]}x{size[1]}", "-framerate", str(FPS), "-i", "-", "-c:v", "libx264",
+                              "-preset", "ultrafast", "-crf", "8", "-g", str(FPS // 2), str(out)],
+                             stdin=subprocess.PIPE)
+    frame, at, whole = b"", 0, size[0] * size[1] * 3
+    try:
+        for n in range(int(end * FPS)):
+            while at < len(times) and times[at] <= n / FPS:
+                frame, at = read.stdout.read(whole), at + 1
+                if len(frame) < whole:
+                    raise SystemExit(f"{take} ends at frame {at - 1} of {len(times)}")
+            write.stdin.write(frame)
+        write.stdin.close()
+        if code := write.wait():
+            raise SystemExit(f"ffmpeg exited with {code} writing {out}")
+    finally:
+        for proc in (read, write):               # the reader may have frames left past `end`
+            proc.kill()
+            proc.wait()
 
 
 class Driver:
-    """What scenes use to drive nex: keys, typing, waiting and timeline markers, plus the
-    "server" and the local repo they run in."""
+    """What scenes use to drive nex: keys, typing, the pointer, waiting and timeline markers,
+    plus the "server" and the local repo they run in."""
 
-    def __init__(self, window: str, recorder: Recorder, server: Server, repo: Path):
-        self.window = window
-        self.rec = recorder
-        self.server = server
-        self.repo = repo
+    def __init__(self, s: Session, recorder: Recorder):
+        self.session, self.rec = s, recorder
+        self.server, self.repo = s.server, s.repo
         self.marks: list[dict] = []
+        self.pointer: list[tuple] = []           # (time, x, y, pressed), for drawing it in the edit
+        self.at = (s.width - 2.0, s.height - 2.0)
         self.extra_panes = 0  # panes a scene opened beyond the first, for its cleanup
 
+    def check(self) -> None:
+        """Stop the take as soon as nex, sway or the recording has failed."""
+        self.session.check()
+        self.rec.check()
+
     def key(self, key: str, mods: str = "", after: float = 0.25) -> None:
-        send_key(self.window, key, mods)
+        self.check()
+        self.session.input.key(key, mods)
         time.sleep(after)
 
-    def type(self, text: str, enter: bool = True, after: float = 0.4) -> None:
-        send_text(self.window, text, enter)
+    def type(self, text: str, enter: bool = True, after: float = 0.4, delay: float = 0.045) -> None:
+        self.check()
+        self.session.input.type(text, delay)
+        if enter:
+            time.sleep(0.2)
+            self.session.input.key("Return")
         time.sleep(after)
 
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    def wait_until(self, ready, what: str, most: float = 30.0) -> None:
+        t0 = time.monotonic()
+        while not ready():
+            self.check()
+            if time.monotonic() - t0 > most:
+                raise SystemExit(f"{what}: not after {most:.0f} s")
+            time.sleep(1 / 60)
+
+    def prompts(self, home: Path | None = None) -> int:
+        """How many prompts the server's shells have shown, or those of another `home` (each
+        shell's PROMPT_COMMAND writes a line for one)."""
+        file = (home or self.server.home) / ".demo-prompts"
+        return len(file.read_text()) if file.exists() else 0
+
+    def wait_for_prompt(self, shown: int, after: float = 0.4, home: Path | None = None) -> None:
+        """Until the server's shells (or those of `home`) have shown more than `shown` prompts."""
+        self.wait_until(lambda: self.prompts(home) > shown, "a prompt here" if home else "a prompt on the server")
+        time.sleep(after)
+
+    def log_in(self, after: float = 0.6, delay: float = 0.045) -> None:
+        """`ssh devbox`, until its prompt is there."""
+        shown = self.prompts()
+        self.type("ssh devbox", after=0, delay=delay)
+        self.wait_for_prompt(shown, after)
+
+    def wait_for_host(self) -> None:
+        """Until nex has put its nex-host on the server and it answers."""
+        nex_host = self.server.home / ".nex" / "bin" / "nex-host"
+        env = {"HOME": str(self.server.home), "PATH": "/usr/bin:/bin"}
+        self.wait_until(lambda: nex_host.exists() and not subprocess.run(
+            [nex_host, "ls"], env=env, capture_output=True).returncode, "nex-host on the server")
+
+    def wait_for_agents(self, *names: str) -> None:
+        """Until the stand-in agents `names` are at work (they leave a file saying so)."""
+        files = [self.server.home / f".demo-working-{n}" for n in names]
+        self.wait_until(lambda: all(f.exists() for f in files), f"agents at work: {', '.join(names)}")
+
+    def pixel(self, x: float, y: float) -> tuple[int, ...]:
+        camera = self.rec.camera
+        scale = camera.width / self.session.width
+        at = (int(y * scale) * camera.width + int(x * scale)) * 4
+        return tuple(self.rec.last[at:at + 3])
+
+    def wait_for_change(self, x: float, y: float, most: float = 10.0) -> None:
+        """Until the pixel at (x, y) takes on another color: for what comes when it comes."""
+        before = self.pixel(x, y)
+        self.wait_until(lambda: max(abs(a - b) for a, b in zip(before, self.pixel(x, y))) >= 12,
+                        f"a change at ({x}, {y})", most)
+
+    def _point(self, x: float, y: float, down: bool) -> None:
+        self.at = (x, y)
+        self.pointer.append((round(self.rec.now(), 3), round(x, 1), round(y, 1), down))
+
+    def glide(self, x: float, y: float, seconds: float = 0.7) -> None:
+        """The pointer to (x, y), easing in and out, on a slight arc as a hand moves it."""
+        (x0, y0), t0 = self.at, time.monotonic()
+        while (k := (time.monotonic() - t0) / seconds) < 1:
+            e = k * k * k * (k * (6 * k - 15) + 10)
+            bend = 0.06 * 4 * e * (1 - e)
+            px, py = x0 + (x - x0) * e - (y - y0) * bend, y0 + (y - y0) * e + (x - x0) * bend
+            self.session.input.move(px, py)
+            self._point(px, py, False)
+            time.sleep(1 / 90)
+        self.session.input.move(x, y)
+        self._point(x, y, False)
+
+    def click(self, after: float = 0.4) -> None:
+        self._point(*self.at, True)
+        self.session.input.button(True)
+        time.sleep(0.09)
+        self.session.input.button(False)
+        self._point(*self.at, False)
+        time.sleep(after)
+
     def mark(self, name: str, event: str) -> None:
-        """`event` is "start" or "end" of the clip called `name`."""
+        """`event` is "start" or "end" of the clip called `name`, or anything an edit needs."""
         self.marks.append({"clip": name, "event": event, "t": round(self.rec.now(), 3)})
         print(f"  {self.rec.now():6.2f}s  {event:5} {name}", flush=True)
-
-
-def clone_repo(home: Path) -> Path:
-    """A clean clone of origin/main with no remote, as `home`/nex: what the local scenes work
-    in, so prompts say `main` and git log shows no other branches."""
-    repo = home / "nex"
-    head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "origin/main"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO), str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-B", "main", head], check=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
-    return repo
-
-
-def write_config(tmp: Path, ssh_config: Path) -> None:
-    """A throwaway home and nex config (yours are left alone), and a bash with a tidy prompt,
-    starting in the clone, whose `ssh` knows the "server"."""
-    (tmp / "home").mkdir()
-    (tmp / "home" / ".gitconfig").write_text("[user]\n\tname = demo\n\temail = demo@example.com\n")
-    (tmp / "nex").mkdir()
-    (tmp / "nex" / "config").write_text(
-        "font-size = 14\n"
-        "adjust-cell-height = 12%\n"
-        "window-decorations = false\n"
-        "cursor-style-blink = false\n"
-        "tab-animation = glide\n"
-        # The promo's ssh pane: don't stop to offer the claude/codex shim (a dialog mid-take).
-        "ssh-agent-shim = off\n"
-        f"command = bash --rcfile {tmp}/rc\n"
-    )
-    # As if nex had already been let share ssh connections: else a split over ssh stops to
-    # offer it. Only nex reads this; ssh uses the ssh_config the alias below names.
-    (tmp / "home" / ".ssh").mkdir()
-    (tmp / "home" / ".ssh" / "config").write_text("# Added by nex: (demo, so it doesn't ask)\n")
-    # btop's process box would show this machine's users, and its net box the LAN address.
-    (tmp / "btop").mkdir()
-    (tmp / "btop" / "btop.conf").write_text('shown_boxes = "cpu mem"\ntheme_background = false\n')
-    (tmp / "rc").write_text(
-        # Only the first shell (started from your home) moves to the repo; later ones keep the
-        # folder nex opened them in, e.g. a shell split off a file explorer.
-        '[ "$PWD" = "$HOME" ] && cd "$HOME/nex"\n'
-        "export HISTFILE=/dev/null\n"
-        f"alias ssh='ssh -F {ssh_config}'\n"
-        r"PS1='\[\e[1;35m\]nex\[\e[0m\] \[\e[2m\]on\[\e[0m\] \[\e[36m\] $(git branch --show-current)"
-        r"\[\e[0m\] \[\e[1;32m\]❯\[\e[0m\] '" "\n"
-        "clear\n"
-    )
-
-
-def add_output() -> tuple[int, int, int, int]:
-    """Create the headless output to the right of the real monitors (so they keep their
-    positions). Returns (workspace, x, y, top): the output's place in the layout, and how
-    far down it the window has to start.
-
-    Hyprland draws your pointer on the headless output too, at the spot it has on your own
-    monitor. So the output is taller than any real monitor and the window goes below their
-    height, where the pointer can't follow."""
-    top = max((round(m["height"] / m["scale"]) for m in hypr_json("monitors")), default=0) + OUT_MARGIN
-    hypr("output", "create", "headless", OUTPUT)
-    hypr("keyword", "monitor", f"{OUTPUT},{OUT_W}x{top + H + OUT_MARGIN}@60,auto-right,1")
-    time.sleep(1.0)
-    for m in hypr_json("monitors"):
-        if m["name"] == OUTPUT:
-            if m["height"] < top + H:
-                raise SystemExit(f"the headless output came up {m['width']}x{m['height']}, too short "
-                                 f"to keep the window below your pointer's reach ({top + H} needed)")
-            return m["activeWorkspace"]["id"], m["x"], m["y"], top
-    raise SystemExit("headless output never appeared")
-
-
-def find_window(marker: str) -> dict | None:
-    """The client whose process was started with our config dir in its environment."""
-    for c in hypr_json("clients"):
-        try:
-            env = Path(f"/proc/{c['pid']}/environ").read_bytes()
-        except OSError:
-            continue
-        if marker.encode() in env:
-            return c
-    return None
 
 
 def main() -> None:
@@ -275,66 +259,16 @@ def main() -> None:
 
     out_dir = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / "target" / "demo").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["cargo", "build", "--release", "-q", "--manifest-path", str(REPO / "Cargo.toml")],
-                   check=True)
-    # The nex-host this nex installs on the "server" when the one there is older: a release
-    # build only looks for it beside itself or in NEX_HOST_DIR, and without it the Agents
-    # pane has nothing to talk to.
-    subprocess.run(["cargo", "build", "--release", "-q", "-p", "nex-host", "--target", HOST_TRIPLE,
-                    "--manifest-path", str(REPO / "Cargo.toml")], check=True)
-
     only = [s for s in os.environ.get("DEMO_SCENES", "").split(",") if s]
-    tmp = Path(tempfile.mkdtemp(prefix="nex-demo-"))
-    wall = tmp / "wall.png"
-    server = Server(tmp / "devhost")
-    warps = hypr_json("getoption", "cursor:no_warps")["int"]
-    made_output = False
-    window = None
-    try:
-        server.start()
-        write_config(tmp, server.ssh_config(tmp / "ssh"))
-        repo = clone_repo(tmp / "home")
-        subprocess.run([sys.executable, str(REPO / "tools/demo/promo.py"), "--still", str(wall)], check=True)
-        ws, mon_x, mon_y, top = add_output()
-        made_output = True
-        hypr("dispatch", "exec", f"swaybg -o {OUTPUT} -i {wall} -m fill")
-        # Focusing the window would warp your pointer onto the hidden output (and into the
-        # frames). Keep it where it is until we are done.
-        hypr("keyword", "cursor:no_warps", "true")
-        time.sleep(1.0)
-        # On the headless output, in layout coordinates: a `move` rule is absolute, and a
-        # window left over your own monitor is drawn there (and under your windows).
-        x, y = mon_x + (OUT_W - W) // 2, mon_y + top
-        rules = f"workspace {ws} silent; float; size {W} {H}; move {x} {y}"
-        # Its own state folder too: your saved session and remembered ssh hosts (whose
-        # agents would show in the Agents pane) are left out of the take, and alone.
-        (tmp / "state").mkdir()
-        (tmp / "host").mkdir()
-        shutil.copy(REPO / "target" / HOST_TRIPLE / "release" / "nex-host", tmp / "host" / f"nex-host-{HOST_TRIPLE}")
-        cmd = (f"env -C {tmp}/home -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME={tmp}/home XDG_CONFIG_HOME={tmp} "
-               f"XDG_STATE_HOME={tmp}/state NEX_HOST_DIR={tmp}/host {REPO}/target/release/nex")
-        hypr("dispatch", "exec", f"[{rules}] {cmd}")
-        client = None
-        for _ in range(50):
-            client = find_window(f"XDG_CONFIG_HOME={tmp}")
-            if client:
-                break
-            time.sleep(0.2)
-        if not client:
-            raise SystemExit("nex window never appeared")
-        window = f"address:{client['address']}"
-        time.sleep(1.5)  # first shell and prompt
-        client = find_window(f"XDG_CONFIG_HOME={tmp}")
-        cx, cy = client["at"]
-        if not (mon_x <= cx <= mon_x + OUT_W - W and cy >= mon_y + top):
-            raise SystemExit(f"nex is at {cx},{cy}, not at {x},{y} on the headless output: "
-                             "the take would show your own screen or pointer")
-        geometry = f"{cx},{cy} {W}x{H}"
-        focus(window)
-
-        rec = Recorder(geometry, out_dir / "take.mkv")
-        drv = Driver(window, rec, server, repo)
-        print(f"recording {geometry} → {out_dir / 'take.mkv'}")
+    session.check()
+    session.build()
+    wall = out_dir / "wall.png"
+    backdrop.wallpaper(CLIP_SIZE).save(wall)
+    with Session(*CLIP_SIZE, 1, wall) as s:
+        filmed = out_dir / "filmed.mkv"
+        rec = Recorder(s, filmed)
+        drv = Driver(s, rec)
+        print(f"recording → {out_dir / 'take.mkv'}")
         rec.start()
         try:
             for scene in SCENES:
@@ -342,18 +276,14 @@ def main() -> None:
                     scene(drv)
         finally:
             rec.finish()
-            (out_dir / "timeline.json").write_text(json.dumps(drv.marks, indent=2))
-        hypr("dispatch", "closewindow", window)
-    finally:
-        time.sleep(0.5)
-        if window:  # still open if a scene failed
-            subprocess.run(["hyprctl", "dispatch", "closewindow", window], capture_output=True)
-        subprocess.run(["pkill", "-f", str(wall)], capture_output=True)
-        if made_output:
-            hypr("output", "remove", OUTPUT)
-        hypr("keyword", "cursor:no_warps", str(warps))
-        server.stop()
-        shutil.rmtree(tmp, ignore_errors=True)
+        s.check()
+    # Only a whole take replaces the last one, so make_clips.py never gets half of one.
+    whole = out_dir / "take.part.mkv"
+    steady(filmed, rec.times, CLIP_SIZE, drv.marks[-1]["t"] + 0.5, whole)
+    filmed.unlink()
+    (out_dir / "timeline.json").unlink(missing_ok=True)
+    whole.replace(out_dir / "take.mkv")
+    (out_dir / "timeline.json").write_text(json.dumps(drv.marks, indent=2))
     print(f"done: {out_dir / 'take.mkv'}, {out_dir / 'timeline.json'}")
 
 

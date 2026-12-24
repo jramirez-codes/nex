@@ -4,7 +4,7 @@
  * that is only an icon gives itself an aria-label.
  */
 export type IconName = 'github' | 'download' | 'apple' | 'linux' | 'android' | 'terminal' | 'copy'
-  | 'agents' | 'features' | 'install' | 'faq'
+  | 'agents' | 'features' | 'install' | 'faq' | 'sound-on' | 'sound-off'
 
 const PATHS: Record<IconName, JSX.Element> = {
   github: (
@@ -81,6 +81,19 @@ const PATHS: Record<IconName, JSX.Element> = {
       <circle cx="12" cy="12" r="9" />
       <path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6" />
       <path d="M12 17.2h.01" strokeWidth="2.4" />
+    </g>
+  ),
+  'sound-on': (
+    <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M11 5 6.5 9H3.5v6h3L11 19Z" />
+      <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
+      <path d="M18.5 6.2a8.4 8.4 0 0 1 0 11.6" />
+    </g>
+  ),
+  'sound-off': (
+    <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M11 5 6.5 9H3.5v6h3L11 19Z" />
+      <path d="m15.5 9.5 5 5M20.5 9.5l-5 5" />
     </g>
   ),
 }

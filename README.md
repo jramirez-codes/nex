@@ -42,7 +42,8 @@
 </p>
 
 <p align="center">
-  <img src="site/public/demo/promo.gif" alt="nex, see-through over a dusk-landscape wallpaper, on an ssh host called devbox: a pipeline of agents starts and the Agents pane is narrowed and pinned beside it; new tabs on the same server show a git diff and a file explorer, then the pipeline's team opens, with Claude Code, Codex and Pi stages, a piece of glass glides down its cards, and one agent is jumped into in its own tab" width="900">
+  <a href="https://jramirez-codes.github.io/nex/"><img src="site/public/demo/promo.webp" alt="The nex trailer: panes split beside nvim and btop, scrollback search lights up every match, a file explorer and a git diff open beside the shell, a split over ssh lands on the same server and folder, a pipeline of Claude Code, Codex and Pi agents works through its stages in the Agents pane, and a note in a folder lights up the lines an agent changed, then runs its commands in a new tab" width="900"></a>
+  <br><sub><a href="https://jramirez-codes.github.io/nex/">Watch it with sound</a></sub>
 </p>
 
 ## About
@@ -366,15 +367,15 @@ ssh-mic = off        # no mic button in ssh panes
 - **Simple config.** Ghostty-style `key = value` file that applies as soon as you save it.
 
 <p align="center">
-  <img src="site/public/demo/splits.gif" alt="nex terminal splitting a tab right and down beside nvim, zooming the nvim pane, then resizing and equalizing the splits" width="900">
+  <img src="site/public/demo/splits.webp" alt="nex terminal splitting a tab right and down beside nvim, zooming the nvim pane, then resizing and equalizing the splits" width="900">
 </p>
 
 <p align="center">
-  <img src="site/public/demo/explorer.gif" alt="nex terminal opening a built-in file explorer split, selecting three files, switching to grid view, and splitting a terminal off the explorer" width="900">
+  <img src="site/public/demo/explorer.webp" alt="nex terminal opening a built-in file explorer split, selecting three files, switching to grid view, and splitting a terminal off the explorer" width="900">
 </p>
 
 <p align="center">
-  <img src="site/public/demo/search.gif" alt="nex terminal scrollback search highlighting every match and stepping through them" width="900">
+  <img src="site/public/demo/search.webp" alt="nex terminal scrollback search highlighting every match and stepping through them" width="900">
 </p>
 
 ## nex-host and pipelines

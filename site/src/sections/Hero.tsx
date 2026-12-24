@@ -35,11 +35,13 @@ export default function Hero() {
       <ScrollScale className="hero-stage">
         <div className="media">
           <DemoVideo
-            name="hero"
-            label="nex over ssh, see-through over a wallpaper: a pipeline of agents starts and the Agents pane is narrowed and pinned beside it; new tabs on the same server show a git diff and a file explorer, then the run's team opens, a piece of glass glides down its cards and one agent is jumped into in its own tab"
+            name="promo"
+            label="The nex trailer: terminals split, a file explorer and a git diff open beside them, a split over ssh lands on the same server, a team of agents works through a pipeline in the Agents pane, and a project note shows what an agent changed and runs its commands in a new tab"
             width={1200}
-            height={750}
+            height={675}
             eager
+            sound
+            small="promo-720"
           />
         </div>
       </ScrollScale>

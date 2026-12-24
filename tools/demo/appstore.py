@@ -3,7 +3,7 @@
 
 The iPhone app is nex's own window on a phone: every pane works on an ssh host. `nex --remote`
 is the same thin client on a desktop, so this runs it at an iPhone's size (402 x 874 points,
-3x) on a throwaway headless Hyprland output, as record.py does, and connects it to a private
+3x) on a throwaway headless Hyprland output and connects it to a private
 sshd on this machine whose home is a throwaway folder: the demo todo repo with the stub
 pipeline (see agents/), an uncommitted change for the Changes pane, and a nex-host of its
 own. Your own ~/.ssh, ~/.nex and ~/.config/nex are left alone.
@@ -11,12 +11,11 @@ own. Your own ~/.ssh, ~/.nex and ~/.config/nex are left alone.
 Each scene in SHOTS drives the app with keys and takes one screenshot. A shot is nex's
 window under a drawn iPhone status bar (9:41) and over the home indicator, 1206 x 2622: the
 size App Store Connect's 6.3" slot takes, and uses for every iPhone. With captions (the
-default), that screen is set in a rounded frame on promo.py's dusk landscape under a
+default), that screen is set in a rounded frame on backdrop.py's dusk landscape under a
 headline; the plain screens are kept beside them.
 
 The iPhone app keeps the flat look (no see-through window, no Liquid Glass), so the config
-written here says `background-style = solid` and `glass = false`. Keys go in with wtype, as in
-record.py.
+written here says `background-style = solid` and `glass = false`. Keys go in with wtype.
 
 Besides OUT_DIR, the plain screens are written beside it (with the default OUT_DIR, into
 nex-ios/appstore/screenshots/): `6.3/`, the set to upload without captions (both Agents shots,
@@ -36,6 +35,7 @@ plus 6.3/ and source/ as above.
 
 import argparse
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -48,7 +48,6 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
 from devhost import Server  # noqa: E402
-from record import find_window, focus, hypr, hypr_json, send_key, send_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 OUTPUT = "NEXSHOT"
@@ -68,6 +67,67 @@ FONT = "/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf"
 TASK = "add stats, search and export"
 
 CTRL_SHIFT, CTRL_ALT = "CTRL_SHIFT", "CTRL_ALT"
+
+
+# ── the window, in your own Hyprland session ─────────────────────────────────────────────────
+
+def hypr(*args: str) -> str:
+    return subprocess.run(["hyprctl", *args], check=True, capture_output=True, text=True).stdout
+
+
+def hypr_json(*args: str):
+    return json.loads(hypr("-j", *args))
+
+
+def send_key(window: str, key: str, mods: str = "") -> None:
+    """Press `key` (with Hyprland-style `mods`, e.g. CTRL_SHIFT) in the focused window, which
+    should be `window` (an `address:0x…`). One wtype process per call: each uploads a keymap of
+    its own, and the first key after that is lost unless a pause comes before it."""
+    focus(window)
+    held = [m.lower() for m in mods.split("_") if m]
+    args = ["wtype", "-s", "120"]
+    for m in held:
+        args += ["-M", m]
+    args += ["-k", key]
+    for m in reversed(held):
+        args += ["-m", m]
+    subprocess.run(args, check=True)
+
+
+def send_text(window: str, text: str, enter: bool) -> None:
+    """Type `text` into `window` (focused first) in one wtype call (one process a character drops
+    keys), then Return if `enter`. Quote with ' rather than ": nex reads a key egui has no
+    name for by its place on the keyboard, and wtype's made-up keymap can put " on Backspace."""
+    focus(window)
+    args = ["wtype", "-s", "120", "-d", "55", text]
+    if enter:
+        args += ["-s", "250", "-k", "Return"]
+    subprocess.run(args, check=True)
+
+
+def focus(window: str) -> None:
+    """Focus `window` (an `address:0x…`) and make sure it has the focus: wtype types into
+    whatever window does, so a key sent while another one had it would land there. Stops the
+    take if it can't."""
+    want = window.removeprefix("address:")
+    for _ in range(10):
+        hypr("dispatch", "focuswindow", window)
+        if (hypr_json("activewindow") or {}).get("address") == want:
+            return
+        time.sleep(0.1)
+    raise SystemExit(f"couldn't focus nex's window ({want}): stopping rather than typing into another window")
+
+
+def find_window(marker: str) -> dict | None:
+    """The client whose process was started with our config dir in its environment."""
+    for c in hypr_json("clients"):
+        try:
+            env = Path(f"/proc/{c['pid']}/environ").read_bytes()
+        except OSError:
+            continue
+        if marker.encode() in env:
+            return c
+    return None
 
 
 # ── the phone: nex on a headless output, driven with keys ───────────────────────────────────
@@ -101,7 +161,7 @@ class Phone:
 
 
 def add_output() -> tuple[int, int, int, int]:
-    """The headless output, to the right of the real monitors. As in record.py, the window
+    """The headless output, to the right of the real monitors. The window
     goes below every real monitor's height, where your pointer (which Hyprland draws on the
     headless output too) can't follow. Returns (workspace, x, y, top) in layout coordinates."""
     top = max((round(m["height"] / m["scale"]) for m in hypr_json("monitors")), default=0) + MARGIN
@@ -295,13 +355,13 @@ def captioned(shot: Image.Image, headline: str, backdrop: Image.Image) -> Image.
 
 
 def make_backdrop(image: str | None) -> Image.Image:
-    """promo.py's dusk landscape (or `image`), cropped to the screenshot's shape."""
+    """backdrop.py's dusk landscape (or `image`), cropped to the screenshot's shape."""
     from PIL import ImageOps
     size = (PT_W * SCALE, PT_H * SCALE)
     if image:
         return ImageOps.fit(Image.open(image).convert("RGB"), size, Image.LANCZOS)
-    import promo
-    land = promo.landscape().convert("RGB")
+    import backdrop
+    land = backdrop.landscape().convert("RGB")
     # The landscape is 16:9: take a phone-shaped slice around the sun's glow, then darken the
     # top a little so the headline reads.
     slice_w = round(land.height * size[0] / size[1])
