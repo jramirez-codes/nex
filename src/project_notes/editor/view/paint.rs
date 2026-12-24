@@ -1,6 +1,7 @@
 //! Painting a [`Layout`]: the code blocks' backgrounds, the selection, each line's text with what
-//! stands for its marker, the fold arrows and the caret.
+//! stands for its marker, a table's cells and lines, the fold arrows and the caret.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use egui::epaint::{StrokeKind, TextShape};
@@ -9,7 +10,7 @@ use egui::{Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, V
 
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::layout::Layout;
-use crate::project_notes::editor::view::line::LineView;
+use crate::project_notes::editor::view::line::{LineView, glyph_rects};
 use crate::project_notes::editor::view::sizes::*;
 use crate::project_notes::editor::view::text::{ascent, font, format, look, measure};
 use crate::ui::theme::Theme;
@@ -53,13 +54,27 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             }
         }
     };
-    for (i, v) in lay.lines.iter().enumerate().filter(|(_, v)| !v.hidden && shown(v.top, v.height)) {
+    for (i, v) in lay.lines.iter().enumerate().filter(|(_, v)| !v.hidden && shown(v.top, v.reach())) {
         let text_at = origin + Vec2::new(v.x, v.top);
         paint_guides(p, v, origin, t);
-        for r in &v.codes {
-            for rect in v.glyph_rects(r.start, r.end) {
-                let rect = rect.translate(text_at.to_vec2()).expand2(Vec2::new(INLINE_CODE_PAD, INLINE_CODE_PAD_Y) * v.zoom);
+        // The backgrounds of the inline code in `g`.
+        let codes = |at: Pos2, g: &Galley, codes: &[Range<usize>]| {
+            for rect in codes.iter().flat_map(|r| glyph_rects(g, r.start, r.end)) {
+                let rect = rect.translate(at.to_vec2()).expand2(Vec2::new(INLINE_CODE_PAD, INLINE_CODE_PAD_Y) * v.zoom);
                 p.rect_filled(rect, INLINE_CODE_RADIUS * v.zoom, Color32::from_white_alpha(INLINE_CODE_ALPHA));
+            }
+        };
+        if let Some(g) = &v.galley {
+            codes(text_at, g, &v.codes);
+        }
+        if let Some(line) = &v.table {
+            line.paint_lines(p, text_at, t, v.zoom);
+            for (at, g) in &line.labels {
+                p.galley(text_at + *at, g.clone(), t.text_dim);
+            }
+            for c in &line.cells {
+                codes(text_at + c.at, &c.galley, &c.codes);
+                text(text_at + c.at, &c.galley);
             }
         }
         let arrow = lay.fold_arrow(i).and_then(|r| {

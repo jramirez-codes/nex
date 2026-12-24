@@ -20,7 +20,7 @@ pub struct Span {
     pub strike: bool,
     /// Where `text` is in the source, in chars.
     pub src: Range<usize>,
-    /// `->`, shown as one `→`: `text` is shorter than `src`.
+    /// `->`, shown as one `→` (or, in a table, `\|` as one `|`): `text` is shorter than `src`.
     pub arrow: bool,
 }
 

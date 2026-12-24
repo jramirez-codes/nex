@@ -1,7 +1,8 @@
 //! What of a note's raw syntax is shown: Obsidian's live preview shows it only where the caret
 //! touches it. A line's marker (`## `, `- [ ] `, `> `) hangs left of its text, so showing it
 //! moves nothing; inline syntax (`**`, a link's address) shows only for the piece of text the
-//! caret is in or beside, so a caret that only passes a line moves nothing either.
+//! caret is in or beside, so a caret that only passes a line moves nothing either. A code block or
+//! a table the caret is in shows its source whole.
 
 use std::ops::Range;
 
@@ -19,6 +20,8 @@ pub struct Reveal {
     pub first_marker: bool,
     /// The line and the source columns whose inline syntax shows.
     pub inline: Option<(usize, Range<usize>)>,
+    /// The tables shown as their source, by their header's line.
+    pub tables: Vec<usize>,
 }
 
 impl Reveal {
@@ -30,7 +33,8 @@ impl Reveal {
         let from = selection.map_or(caret, |(a, _)| a);
         let marker = |line: usize| model::marker_len(&lines[line], kinds[line]);
         let first_marker = from.col < marker(from.line);
-        let inline = (!kinds[caret.line].is_code_block() && kinds[caret.line] != LineKind::Rule)
+        let whole = |kind: LineKind| kind.is_code_block() || kind.is_table() || kind == LineKind::Rule;
+        let inline = (!whole(kinds[caret.line]))
             .then(|| {
                 let marker = marker(caret.line);
                 let content: String = lines[caret.line].chars().skip(marker).collect();
@@ -38,7 +42,8 @@ impl Reveal {
                 Some((caret.line, at.start + marker..at.end + marker))
             })
             .flatten();
-        Reveal { lines: shown, first_marker, inline }
+        let tables = shown.clone().filter(|&l| kinds[l] == LineKind::TableHead).collect();
+        Reveal { lines: shown, first_marker, inline, tables }
     }
 
     /// Whether `line`, of `kind`, shows its marker (or, for a rule or a fence, its source).
@@ -136,7 +141,7 @@ mod tests {
 
     #[test]
     fn code_and_rules_have_no_inline_syntax() {
-        assert_eq!(at("```\n**a**\n```", 1, 2), Reveal { lines: 0..3, first_marker: false, inline: None });
+        assert_eq!(at("```\n**a**\n```", 1, 2), Reveal { lines: 0..3, ..Reveal::default() });
         assert_eq!(at("***", 0, 1).inline, None);
     }
 }

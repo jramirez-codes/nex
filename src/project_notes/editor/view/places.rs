@@ -7,9 +7,10 @@ use std::ops::Range;
 use egui::text::CCursor;
 use egui::{Galley, Pos2, Rect, Vec2};
 
+use crate::project_notes::editor::model::inline::Span;
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::layout::Layout;
-use crate::project_notes::editor::view::line::LineView;
+use crate::project_notes::editor::view::line::{LineView, idx_rects};
 use crate::project_notes::editor::view::sizes::*;
 
 /// What a point is on.
@@ -42,6 +43,24 @@ fn row_of(rows: &[(usize, usize, f32)], idx: usize) -> usize {
     rows.iter().rposition(|(start, _, _)| *start <= idx).unwrap_or(0)
 }
 
+/// The address of the link that is at `at` in `g`, the text of `spans`: its place among theirs.
+fn link_in(g: &Galley, spans: &[Span], at: Pos2) -> Option<(usize, usize)> {
+    let under = |a: usize, b: usize| idx_rects(g, a, b).iter().any(|r| r.contains(at));
+    let mut idx = 0;
+    for s in spans {
+        let (from, n) = (idx, s.text.chars().count());
+        idx += n;
+        if !under(from, idx) {
+            continue;
+        }
+        return s.link.or_else(|| {
+            let col = s.src.start + (0..n).find(|k| under(from + k, from + k + 1))?;
+            spans.iter().filter_map(|s| s.link).find(|(a, b)| (*a..*b).contains(&col))
+        });
+    }
+    None
+}
+
 impl Layout {
     /// The nearest line that takes room, to a point at `y`.
     fn line_near(&self, y: f32) -> Option<usize> {
@@ -67,22 +86,13 @@ impl Layout {
         let line = self.line_near(pos.y)?;
         let v = &self.lines[line];
         let at = (pos - Vec2::new(v.x, v.top)).to_pos2();
-        let under = |a: usize, b: usize| v.idx_rects(a, b).iter().any(|r| r.contains(at));
-        let mut idx = 0;
-        // (Code has no spans, so no links.)
-        for s in &v.spans {
-            let (from, n) = (idx, s.text.chars().count());
-            idx += n;
-            if !under(from, idx) {
-                continue;
-            }
-            let (a, b) = s.link.or_else(|| {
-                let col = s.src.start + (0..n).find(|k| under(from + k, from + k + 1))?;
-                v.spans.iter().filter_map(|s| s.link).find(|(a, b)| (*a..*b).contains(&col))
-            })?;
-            return Some((line, v.marker + a..v.marker + b));
+        if let Some(cell) = v.table.as_ref().and_then(|t| t.cell_near(at)) {
+            let (a, b) = link_in(&cell.galley, &cell.spans, at - cell.at)?;
+            return Some((line, cell.cols.start + a..cell.cols.start + b));
         }
-        None
+        // (Code and a raw table have no spans, so no links.)
+        let (a, b) = link_in(v.galley.as_ref()?, &v.spans, at)?;
+        Some((line, v.marker + a..v.marker + b))
     }
 
     /// The column in `line` at the point `pos` (column coordinates).
@@ -94,6 +104,9 @@ impl Layout {
             && pos.y < v.top + v.pitch
         {
             return g.cursor_from_pos(Vec2::new(pos.x - left, g.size().y / 2.0)).index.min(v.marker);
+        }
+        if let Some(col) = v.table.as_ref().and_then(|t| t.col_at((pos - Vec2::new(v.x, v.top)).to_pos2())) {
+            return col;
         }
         match &v.galley {
             Some(g) => v.idx_to_col(g.cursor_from_pos(pos - Vec2::new(v.x, v.top)).index),
@@ -223,6 +236,9 @@ impl Layout {
         {
             return Rect::from_min_max(Pos2::new(x, v.top), Pos2::new(x, v.top + v.pitch));
         }
+        if let Some(r) = v.table.as_ref().and_then(|t| t.caret_rect(col, v.pitch)) {
+            return r.translate(Vec2::new(v.x, v.top));
+        }
         match &v.galley {
             Some(g) => {
                 let r = g.pos_from_cursor(CCursor { index: v.col_to_idx(col), prefer_next_row: true });
@@ -306,7 +322,9 @@ impl Layout {
             {
                 out.push(Rect::from_min_max(Pos2::new(x0, v.top), Pos2::new(x1, v.top + v.pitch)));
             }
-            out.extend(v.idx_rects(v.col_to_idx(from), v.col_to_idx(to)).into_iter().map(|r| r.translate(off)));
+            let text = v.galley.iter().flat_map(|g| idx_rects(g, v.col_to_idx(from), v.col_to_idx(to)));
+            let cells = v.table.iter().flat_map(|t| t.rects(from, to));
+            out.extend(text.chain(cells).map(|r| r.translate(off)));
             if goes_on {
                 let end = self.caret_rect(line, v.len);
                 out.push(Rect::from_min_max(end.min, Pos2::new(end.min.x + LINE_END_STUB, end.max.y)));

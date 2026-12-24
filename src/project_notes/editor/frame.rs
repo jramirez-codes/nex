@@ -22,11 +22,15 @@ impl Editor {
         // A note being read is all rendered: there is no caret in it.
         let focused = focused && self.reading.is_none();
         let mut reveal = Reveal::new(&self.lines, &kinds, self.caret, self.selection(), focused);
-        // Text stays still under a pointer that selects: what syntax shows changes on release.
-        if matches!(self.drag, Drag::Text | Drag::Held)
+        // Text stays still under a pointer that selects: what syntax shows changes on release. So does
+        // whether a table is open, under any press: it moves the lines below.
+        if self.drag != Drag::None
             && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits)
         {
-            reveal.inline = last.reveal.inline.clone();
+            if matches!(self.drag, Drag::Text | Drag::Held) {
+                reveal.inline = last.reveal.inline.clone();
+            }
+            reveal.tables = last.reveal.tables.clone();
         }
         let key = LayoutKey {
             edits: self.edits,
@@ -44,7 +48,14 @@ impl Editor {
             return;
         }
         let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights, key.can_run);
+        // A table is not as high open as closed: the caret, when it is on screen, stays where it was.
+        let turned = |k: &LayoutKey| (k.edits, k.zoom, k.width) == (key.edits, key.zoom, key.width) && k.reveal.tables != key.reveal.tables;
+        let was = self.view.as_ref().filter(|(k, _)| turned(k));
+        let dy = was.map(|(_, l)| l.caret_rect(self.caret.line, self.caret.col).min.y - self.scroll.pos);
         self.view = Some((key, layout));
+        if let Some(dy) = dy.filter(|dy| (0.0..self.view_h).contains(dy)) {
+            self.keep_anchored(self.caret, dy);
+        }
     }
 
     pub(super) fn layout(&self) -> Option<&Layout> {
@@ -63,7 +74,7 @@ impl Editor {
         let anchor = self.zoom_anchor(ui, rect, zoom);
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         if let Some((pos, dy)) = anchor {
-            self.keep_anchored(rect, pos, dy);
+            self.keep_anchored(pos, dy);
         }
         let run = self.block_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
@@ -125,11 +136,11 @@ impl Editor {
         Some((pos, lay.caret_rect(pos.line, pos.col).min.y - self.scroll.pos))
     }
 
-    /// Scroll so that `pos` sits `dy` below the top of `rect` again, in the new layout.
-    fn keep_anchored(&mut self, rect: Rect, pos: Pos, dy: f32) {
+    /// Scroll so that `pos` sits `dy` below the top of the view again, in the new layout.
+    fn keep_anchored(&mut self, pos: Pos, dy: f32) {
         let Some((_, lay)) = &self.view else { return };
         let top = lay.caret_rect(pos.line, pos.col).min.y;
-        let max = ScrollView::max_offset(lay.height, rect.height());
+        let max = ScrollView::max_offset(lay.height, self.view_h);
         self.scroll.set((top - dy).clamp(0.0, max));
     }
 }
