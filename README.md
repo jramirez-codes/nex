@@ -42,7 +42,7 @@
 </p>
 
 <p align="center">
-  <a href="https://jramirez-codes.github.io/nex/"><img src="site/public/demo/promo.webp" alt="The nex trailer: panes split beside nvim and btop, scrollback search lights up every match, a file explorer and a git diff open beside the shell, a split over ssh lands on the same server and folder, a pipeline of Claude Code, Codex and Pi agents works through its stages in the Agents pane, and an agent updates a project note while it is open" width="900"></a>
+  <a href="https://jramirez-codes.github.io/nex/"><img src="site/public/demo/promo.webp" alt="The nex trailer: panes split beside nvim and btop, scrollback search lights up every match, a file explorer and a git diff open beside the shell, a split over ssh lands on the same server and folder, a pipeline of Claude Code, Codex and Pi agents works through its stages in the Agents pane, and a note in a folder lights up the lines an agent changed, then runs its commands in a new tab" width="900"></a>
   <br><sub><a href="https://jramirez-codes.github.io/nex/">Watch it with sound</a></sub>
 </p>
 

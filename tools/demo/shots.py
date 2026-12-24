@@ -157,8 +157,9 @@ PLANS = {  # the last one edited is listed first
     "Stats": "\n- [x] Count what is done and what is left\n",
     "Release 0.3": RELEASE,
 }
-# Where the notes shot points: a folder and a note in the Agents pane, and the note's Run button.
-FOLDER_ROW, NOTE_ROW, RUN_BUTTON = (970, 263), (980, 309), (682, 390)
+# Where the notes shot points: a folder and a note in the Agents pane, the note's Run button,
+# and an empty spot of a line the agent changes.
+FOLDER_ROW, NOTE_ROW, RUN_BUTTON, EDITED_LINE = (970, 263), (980, 309), (682, 390), (620, 232)
 
 
 def notes(d) -> None:
@@ -201,8 +202,9 @@ def notes(d) -> None:
     d.click(after=1.2)
     d.mark("notes", "open")
     (home / ".demo-go").touch()
-    d.wait(3.0)
+    d.wait_for_change(*EDITED_LINE)  # nex asks the server for changes every few seconds
     d.mark("notes", "edited")
+    d.wait(1.3)
     d.glide(*RUN_BUTTON, 0.8)
     d.mark("notes", "run")
     d.click(after=3.5)

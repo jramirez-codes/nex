@@ -34,6 +34,7 @@ class Recorder:
     def __init__(self, s: Session, out: Path):
         self.camera = s.camera()
         self.times: list[float] = []
+        self.last = b""                          # the newest frame
         self.stop = threading.Event()
         self.queue: queue.Queue[bytes | None] = queue.Queue(maxsize=60)
         self.ffmpeg = subprocess.Popen(
@@ -73,6 +74,7 @@ class Recorder:
             if self.stop.is_set():
                 return
             self.times.append(round(self.now(), 4))
+            self.last = frame
             self.queue.put(frame)
 
     def _encode(self) -> None:
@@ -125,6 +127,20 @@ class Driver:
 
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
+
+    def pixel(self, x: float, y: float) -> tuple[int, ...]:
+        camera = self.rec.camera
+        scale = camera.width / self.session.width
+        at = (int(y * scale) * camera.width + int(x * scale)) * 4
+        return tuple(self.rec.last[at:at + 3])
+
+    def wait_for_change(self, x: float, y: float, most: float = 10.0) -> None:
+        """Until the pixel at (x, y) takes on another color: for what comes when it comes."""
+        before, t0 = self.pixel(x, y), time.monotonic()
+        while max(abs(a - b) for a, b in zip(before, self.pixel(x, y))) < 12:
+            if time.monotonic() - t0 > most:
+                raise SystemExit(f"nothing changed at ({x}, {y}) in {most} s")
+            time.sleep(1 / 60)
 
     def _point(self, x: float, y: float, down: bool) -> None:
         self.at = (x, y)

@@ -36,7 +36,7 @@ export default function Hero() {
         <div className="media">
           <DemoVideo
             name="promo"
-            label="The nex trailer: terminals split, a file explorer and a git diff open beside them, a split over ssh lands on the same server, a team of agents works through a pipeline in the Agents pane, and a project note is edited beside them"
+            label="The nex trailer: terminals split, a file explorer and a git diff open beside them, a split over ssh lands on the same server, a team of agents works through a pipeline in the Agents pane, and a project note shows what an agent changed and runs its commands in a new tab"
             width={1200}
             height={675}
             eager
