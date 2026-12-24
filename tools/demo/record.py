@@ -182,14 +182,15 @@ class Driver:
                 raise SystemExit(f"{what}: not after {most:.0f} s")
             time.sleep(1 / 60)
 
-    def prompts(self) -> int:
-        """How many prompts the server's shells have shown (devhost.py writes a line for each)."""
-        file = self.server.home / ".demo-prompts"
+    def prompts(self, home: Path | None = None) -> int:
+        """How many prompts the server's shells have shown, or those of another `home` (each
+        shell's PROMPT_COMMAND writes a line for one)."""
+        file = (home or self.server.home) / ".demo-prompts"
         return len(file.read_text()) if file.exists() else 0
 
-    def wait_for_prompt(self, shown: int, after: float = 0.4) -> None:
-        """Until the server's shells have shown more than `shown` prompts."""
-        self.wait_until(lambda: self.prompts() > shown, "a prompt on the server")
+    def wait_for_prompt(self, shown: int, after: float = 0.4, home: Path | None = None) -> None:
+        """Until the server's shells (or those of `home`) have shown more than `shown` prompts."""
+        self.wait_until(lambda: self.prompts(home) > shown, "a prompt here" if home else "a prompt on the server")
         time.sleep(after)
 
     def log_in(self, after: float = 0.6, delay: float = 0.045) -> None:

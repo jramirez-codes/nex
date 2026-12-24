@@ -108,8 +108,13 @@ def leave_ssh(d, panes: int) -> None:
     panes the tab has besides that one."""
     for _ in range(panes + 1):
         d.key("Left", CTRL_ALT, after=0.2)
-    d.key("C", "CTRL", after=0.4)
-    d.type("exit", after=1.0)
+    shown = d.prompts()
+    d.key("C", "CTRL", after=0)
+    d.wait_for_prompt(shown)                     # a pipeline takes a moment to stop
+    local = d.session.tmp / "home"
+    shown = d.prompts(local)
+    d.type("exit", after=0)
+    d.wait_for_prompt(shown, after=0.5, home=local)
     d.extra_panes = panes
     close_others(d)
 
@@ -130,11 +135,12 @@ def agents(d) -> None:
     d.key("Down", after=0.4)                     # onto the run
     d.key("space", after=1.0)                    # open its team
     d.wait_for_agents("stats", "search", "export")
-    d.wait(1.0)                                  # the builders at work; soon export asks: orange
-    for k in ("Down", "Down", "Down", "Down", "Up", "Up"):
-        d.key(k, after=0.7)                      # the glass glides from card to card
-    d.key("Return", after=2.0)                   # ...and into that agent, in a new tab
-    d.key("1", "ALT", after=2.0)                 # back: the tab switch glides the glass too
+    d.wait(0.8)
+    # All of this before the export agent asks its question, which moves the rows.
+    for _ in range(3):
+        d.key("Down", after=0.55)                # the glass glides from card to card
+    d.key("Return", after=2.6)                   # ...and into that agent, in a new tab
+    d.key("1", "ALT", after=3.0)                 # back: export has asked, so the run is orange
     d.mark("agents", "end")
     d.key("2", "ALT", after=0.6)
     d.key("W", CTRL_SHIFT, after=0.8)            # close the helper's tab (the agent runs on)
