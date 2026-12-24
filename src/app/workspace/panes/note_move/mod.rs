@@ -20,7 +20,7 @@ use nex_host::proto::BAD_REQUEST;
 use crate::app::App;
 use crate::app::workspace::panes::note_move::dialog::NoteMove;
 use crate::app::workspace::panes::note_move::lens::Lens;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(in crate::app) use crate::app::workspace::panes::note_move::pick::Pick;
 use crate::pane::{PaneId, PaneKind};
 use crate::project_notes::pane::{Handover, NotePane};
@@ -82,19 +82,19 @@ impl NoteMoves {
     }
 
     /// What the dialog has picked.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::app) fn picked(&self) -> Option<Pick> {
         self.asking.as_ref()?.pick.clone()
     }
 
     /// Where the dialog's highlight is going, or rests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::app) fn highlight(&self) -> Option<egui::Rect> {
         self.asking.as_ref()?.lens.target()
     }
 
     /// What the dialog says is wrong with the name typed.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::app) fn error(&self) -> Option<&str> {
         self.asking.as_ref()?.error.as_deref()
     }
