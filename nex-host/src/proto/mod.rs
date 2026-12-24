@@ -99,8 +99,10 @@ pub use status::{BUSY_WINDOW_MS, status, title_mark};
 /// one, rather than nex taking its quiet for a lost connection. 5: the daemon serves a
 /// folder's project notes, `note_list`, `note_read`, `note_make` and `note_save`; an older
 /// daemon answers them `bad request`, and nex shows no notes for that host. 6: the daemon
-/// deletes a note, `note_delete`; an older daemon answers it `bad request`.)
-pub const PROTOCOL: u32 = 6;
+/// deletes a note, `note_delete`; an older daemon answers it `bad request`. 7: a note's lines
+/// an agent changed that you haven't read: `note_read` answers with them in the note's
+/// `fresh`, and `note_seen` takes away the ones read; an older daemon sends none.)
+pub const PROTOCOL: u32 = 7;
 /// The `nex-host` version, which nex compares to its own to decide whether to reinstall.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often `watch` resends the session list when nothing has changed.

@@ -50,6 +50,12 @@ pub fn by_kind(kind: &str) -> Option<Cli> {
     ALL.iter().copied().find(|c| c.kind() == kind)
 }
 
+/// The CLI whose agent runs a command with the environment `var` reads, wherever it runs (a
+/// nex-host session, a plain terminal): by its [`AgentCli::command_var`].
+pub fn running_us(var: impl Fn(&str) -> Option<String>) -> Option<Cli> {
+    ALL.iter().copied().find(|c| var(c.command_var()).is_some_and(|v| !v.is_empty()))
+}
+
 /// The CLI `argv` runs (directly or under node / bun), if any.
 pub fn detect(argv: &[String]) -> Option<Cli> {
     ALL.iter().copied().find(|c| c.program_len(argv).is_some())
@@ -122,6 +128,10 @@ pub trait AgentCli: Sync {
     /// user's home it is otherwise (`.claude`).
     fn home_var(&self) -> &'static str;
     fn home_folder(&self) -> &'static str;
+
+    /// The variable it sets for every command it runs, so one can tell it's run by an agent.
+    /// See [`running_us`].
+    fn command_var(&self) -> &'static str;
 
     /// How many leading words of `argv` are this program: itself (1) or `node <script>` (2).
     /// `None` if `argv` doesn't run it.

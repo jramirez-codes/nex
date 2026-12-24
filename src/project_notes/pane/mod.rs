@@ -31,6 +31,7 @@
 //!
 //! - `load`: the first read, re-reads, and input that came before the text.
 //! - `save`: the save cycle and conflicts.
+//! - `seen`: the lines an agent changed, highlighted until they're read.
 //! - `input`: keys, typing, the clipboard, the selection and the Reading aid.
 //! - `paint`: drawing the pane.
 //! - `notice`: the notice row.
@@ -49,6 +50,7 @@ mod load;
 mod notice;
 mod paint;
 mod save;
+mod seen;
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +61,7 @@ pub use paint::{NoteAction, NotePaint};
 
 use crate::project_notes::pane::load::{Early, Reread};
 use crate::project_notes::pane::save::Done;
+use crate::project_notes::pane::seen::Seen;
 use std::io;
 use std::path::Path;
 use std::time::Instant;
@@ -117,6 +120,8 @@ pub struct NotePane {
     load: Job<io::Result<(String, Option<Note>)>>,
     save: Job<io::Result<Done>>,
     reread: Job<(u64, Reread)>,
+    /// What was read of the lines an agent changed, on its way to the index.
+    seen: Seen,
     /// Keys, typing and pastes that came before the text was in, played into it once it is.
     early: Vec<Early>,
 }
@@ -147,6 +152,7 @@ impl NotePane {
             load: Job::new(),
             save: Job::new(),
             reread: Job::new(),
+            seen: Seen::default(),
             early: Vec::new(),
         }
     }

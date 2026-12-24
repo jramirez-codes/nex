@@ -108,6 +108,7 @@ pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<Stri
             edited_at: 0,
             checked: 0,
             boxes: 0,
+            fresh: Vec::new(),
         };
         match moved_from(&old, listed) {
             Some(note) => note.file,

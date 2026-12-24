@@ -1,5 +1,6 @@
 //! Today's lines, byte for byte: the value behind each line of the fixture files.
 
+use crate::notes::Note;
 use crate::proto::*;
 
 use super::{fixtures, full_note, full_session, payload, session, value};
@@ -96,6 +97,7 @@ fn note_requests() -> Vec<(&'static str, Request)> {
                 text: "# Plan\n\n- [x] one\n".into(),
             },
         ),
+        ("request note seen", Request::NoteSeen { dir: "/home/user/project".into(), ids: vec![1783012130078720000] }),
         ("request note delete", Request::NoteDelete { dir: "/home/user/project".into(), file: "plan.md".into(), identity: None }),
         (
             "request note delete identity",
@@ -146,7 +148,7 @@ pub(super) fn responses() -> Vec<(&'static str, Response)> {
         ("response received", Response::ok().with_messages(vec![msg.clone()])),
         ("response received a batch", Response::ok().with_messages(vec![msg, second])),
         ("response screen", Response::ok().with_id("a1b2c3d4").with_text("$ cargo test\nok")),
-        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 6)")),
+        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 7)")),
         ("response sessions full", listed(full_session())),
         ("response sessions minimal", listed(session())),
         ("response sessions sleeping", listed(Session { status: Status::Sleeping, ..session() })),
@@ -184,6 +186,18 @@ pub(super) fn responses() -> Vec<(&'static str, Response)> {
         ),
         ("response note", Response { ok: true, text: Some("# Plan\n".into()), note: Some(full_note()), ..Response::default() }),
         (
+            "response note fresh",
+            Response {
+                ok: true,
+                text: Some("# Plan\n\n- [x] one\n".into()),
+                note: Some(Note {
+                    fresh: vec![crate::notes::FreshLine { line: 2, hash: crate::notes::line_hash("- [x] one"), id: 1783012130078720000 }],
+                    ..full_note()
+                }),
+                ..Response::default()
+            },
+        ),
+        (
             "response note changed",
             Response { ok: true, changed: true, text: Some("# Plan\n\n- [x] one\n".into()), note: Some(full_note()), ..Response::default() },
         ),
@@ -210,25 +224,49 @@ fn pinned(fixtures: &[(String, String)], requests: &[(&'static str, Request)], r
     }
 }
 
-#[test]
-fn protocol_5_lines_are_pinned() {
-    // Protocol 5 as it was: today's values but for its version line, without the delete or the mail.
+/// Requests and responses, each under its fixture's name.
+type Named = (Vec<(&'static str, Request)>, Vec<(&'static str, Response)>);
+
+/// Protocol 6 as it was: today's values but for its version line, without the fresh lines.
+fn protocol_6() -> Named {
     let mut requests = requests();
-    requests.retain(|(n, _)| !n.starts_with("request note delete"));
+    requests.retain(|(n, _)| *n != "request note seen");
     let mut responses = responses();
-    responses.retain(|(n, _)| *n != "response sessions with mail");
-    for (name, response) in &mut responses {
+    responses.retain(|(n, _)| *n != "response note fresh");
+    version(&mut responses, 6);
+    (requests, responses)
+}
+
+/// Make the version line among `responses` the one `protocol` sent.
+fn version(responses: &mut [(&'static str, Response)], protocol: u32) {
+    for (name, response) in responses {
         if *name == "response version" {
-            *response = Response::ok().with_text("nex-host 0.20.0 (protocol 5)");
+            *response = Response::ok().with_text(format!("nex-host 0.20.0 (protocol {protocol})"));
         }
     }
+}
+
+#[test]
+fn protocol_5_lines_are_pinned() {
+    // Protocol 5 as it was: protocol 6 without the delete or the mail.
+    let (mut requests, mut responses) = protocol_6();
+    requests.retain(|(n, _)| !n.starts_with("request note delete"));
+    responses.retain(|(n, _)| *n != "response sessions with mail");
+    version(&mut responses, 5);
     let fixtures = fixtures(include_str!("../fixtures/protocol-5.jsonl"));
     pinned(&fixtures, &requests, &responses);
 }
 
 #[test]
 fn protocol_6_lines_are_pinned() {
-    assert_eq!(PROTOCOL, 6);
+    let (requests, responses) = protocol_6();
     let fixtures = fixtures(include_str!("../fixtures/protocol-6.jsonl"));
+    pinned(&fixtures, &requests, &responses);
+}
+
+#[test]
+fn protocol_7_lines_are_pinned() {
+    assert_eq!(PROTOCOL, 7);
+    let fixtures = fixtures(include_str!("../fixtures/protocol-7.jsonl"));
     pinned(&fixtures, &requests(), &responses());
 }
