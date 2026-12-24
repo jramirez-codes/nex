@@ -33,7 +33,8 @@ impl App {
         }
     }
 
-    /// Open a tab with a shell in `folder`, on its machine. Returns whether that is a host, or `None` if there is no way to get there (said in a toast).
+    /// Open a tab with a shell in `folder`, on its machine. Returns whether that is a host, or
+    /// `None` if there is no way to get there (said in a toast).
     fn open_run_tab(&mut self, ctx: &egui::Context, folder: &Folder) -> Option<bool> {
         let Some(host) = folder.host() else {
             self.open_local_run_tab(ctx, folder)?;
