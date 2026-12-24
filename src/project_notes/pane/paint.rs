@@ -9,6 +9,7 @@ use egui::{Id, Painter, Pos2, Rect, Ui};
 use crate::pane::PaneId;
 use crate::project_notes::editor::{EditorArgs, reading};
 use crate::project_notes::pane::NotePane;
+use crate::ui::search_bar::search_bar;
 use crate::ui::theme::Theme;
 
 /// How often the pane repaints for its caret to blink.
@@ -76,6 +77,10 @@ impl NotePane {
         let animate = crate::ui::motion::glide::animations(ui.ctx());
         let out = self.editor.show(ui, painter, body, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
+        if let Some(field) = self.editor.find_field() {
+            // Steady, like the note's own caret.
+            search_bar(painter, body, body.top(), field, theme, focused);
+        }
         if let Some(state) = self.editor.reading()
             && let Some(cmd) = reading::bar::show(ui, painter, body, Id::new(("note-reading", pane)), state, round)
         {

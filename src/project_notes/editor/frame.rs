@@ -13,6 +13,8 @@ use crate::ui::theme::Theme;
 
 /// The space kept above and below the caret when it is scrolled into view.
 const CARET_MARGIN: f32 = 12.0;
+/// The space kept above the caret while the search field is open, so a match isn't under it.
+const FIND_MARGIN: f32 = 44.0;
 
 impl Editor {
     /// Lay out for this frame, unless last frame's layout still fits.
@@ -66,12 +68,14 @@ impl Editor {
         }
         self.copy_buttons(ui, rect, args.touch, &resp);
         let changed = self.mouse(ui, rect, &resp);
+        self.refresh_find();
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         let room = self.follow_reading(ui, rect);
         let Some((_, lay)) = &self.view else { return EditorOutput::default() };
         let reveal = std::mem::take(&mut self.reveal_caret).then(|| {
             let r = lay.caret_rect(self.caret.line, self.caret.col);
-            r.min.y - CARET_MARGIN..r.max.y + CARET_MARGIN
+            let above = if self.find.is_some() { FIND_MARGIN } else { CARET_MARGIN };
+            r.min.y - above..r.max.y + CARET_MARGIN
         });
         // A zoom keeps its anchor in place, and a pinch's fingers scroll nothing.
         let reveal = reveal.filter(|_| anchor.is_none());
@@ -82,9 +86,16 @@ impl Editor {
         let origin = egui::Pos2::new(rect.left() + lay.left, rect.top() - self.scroll.pos);
         let editing = args.focused && self.reading.is_none();
         let selection = if editing { self.selection() } else { None };
-        let caret = editing.then_some(self.caret);
+        // The search field has the caret while it is open.
+        let caret = (editing && self.find.is_none()).then_some(self.caret);
         self.paint_reading_marks(&p, origin, t);
-        view::paint(&p, lay, origin, t, selection, caret, Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() });
+        let current = self.paint_matches(&p, lay, origin, t, selection);
+        let (text_theme, selection) = match &current {
+            Some((theme, found)) => (theme, Some(*found)),
+            None => (t, selection),
+        };
+        let arrows = Arrows { hover: self.hover_line, touch: args.touch && self.reading.is_none() };
+        view::paint(&p, lay, origin, text_theme, selection, caret, arrows);
         self.paint_reading_word(&p, origin, t);
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);

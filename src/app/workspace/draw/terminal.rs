@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use alacritty_terminal::selection::SelectionRange;
 use egui::emath::TSTransform;
-use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Ui, Vec2};
 
 use crate::app::App;
 use crate::app::workspace::draw::frame::BLINK_INTERVAL;
@@ -17,7 +17,8 @@ use crate::render::cursor::CursorState;
 use crate::render::{self, CellMetrics, FrameKey, PaintOptions};
 use crate::terminal::search::Search;
 use crate::terminal::{GridSize, Terminal};
-use crate::ui::theme::{ERROR, Theme};
+use crate::ui::search_bar::{SearchField, search_bar};
+use crate::ui::theme::Theme;
 
 /// How long a pane's border flashes after the terminal bell.
 const BELL_FLASH: Duration = Duration::from_millis(200);
@@ -36,50 +37,6 @@ const BADGE_PADDING: Vec2 = Vec2::new(12.0, 6.0);
 const BADGE_ROUNDING: u8 = 6;
 /// How dark the badge's box is (alpha of black).
 const BADGE_ALPHA: u8 = 140;
-/// The search field's width (less on a narrow card).
-const SEARCH_WIDTH: f32 = 300.0;
-/// The search field's height.
-const SEARCH_HEIGHT: f32 = 30.0;
-/// The search field's distance from the card's sides.
-const SEARCH_INSET: f32 = 12.0;
-/// How far below the content's top the search field sits.
-const SEARCH_TOP: f32 = 4.0;
-/// The search field's corner radius.
-const SEARCH_ROUNDING: u8 = 8;
-/// The search field's background.
-const SEARCH_FILL: Color32 = Color32::from_rgb(0x2a, 0x27, 0x30);
-/// The text size in the search field.
-const SEARCH_FONT: f32 = 12.5;
-/// How far below the search field its shadow falls.
-const SEARCH_SHADOW_DROP: f32 = 2.0;
-/// How dark the search field's shadow is (alpha of black).
-const SEARCH_SHADOW_ALPHA: u8 = 80;
-/// How bright the search field's border is (alpha of white).
-const SEARCH_BORDER_ALPHA: u8 = 40;
-/// The magnifier's lens: its center, from the field's left edge and above its middle.
-const MAGNIFIER_AT: Vec2 = Vec2::new(16.0, -1.0);
-/// The radius of the magnifier's lens.
-const MAGNIFIER_RADIUS: f32 = 4.5;
-/// The width of the magnifier's lines.
-const MAGNIFIER_STROKE: f32 = 1.4;
-/// Where the magnifier's handle starts and ends, down and right of the lens's center.
-const MAGNIFIER_HANDLE: (f32, f32) = (3.2, 6.5);
-/// Where the query starts, from the field's left edge (past the magnifier).
-const SEARCH_TEXT_LEFT: f32 = 30.0;
-/// The gap between the match count and the field's right edge.
-const SEARCH_COUNT_RIGHT: f32 = 10.0;
-/// The gap between the query and the match count.
-const SEARCH_COUNT_GAP: f32 = 8.0;
-/// The room kept after a query too long for the field, for its caret.
-const SEARCH_TEXT_END: f32 = 3.0;
-/// How much the "Search…" placeholder is faded.
-const SEARCH_PLACEHOLDER_FADE: f32 = 0.7;
-/// The gap between the query's last letter and the caret.
-const CARET_GAP: f32 = 1.0;
-/// Half the caret's height.
-const CARET_HALF_HEIGHT: f32 = 7.0;
-/// The caret's width.
-const CARET_STROKE: f32 = 1.2;
 
 /// Where a terminal pane's content goes, and the cell size it is laid out with.
 struct Placement {
@@ -145,7 +102,8 @@ impl App {
         }
         paint_contents(painter, &mut self.frame, pane, &at, shapes, CursorState { focused, visible }, bg_alpha);
         if let Some(s) = search {
-            search_bar(painter, pane.card, content_top, s, theme, !caret_blinks || blink_on);
+            let field = SearchField { query: &s.query, index: s.index, count: s.matches.len() };
+            search_bar(painter, pane.card, content_top, field, theme, !caret_blinks || blink_on);
         }
         self.dim_unfocused(painter, pane);
 
@@ -267,48 +225,6 @@ fn scrollback_badge(painter: &Painter, card: Rect, top: f32, offset: usize, them
     let r = Rect::from_min_size(Pos2::new(card.right() - galley.size().x - BADGE_INSET, top + BADGE_TOP), galley.size() + BADGE_PADDING);
     painter.rect_filled(r, BADGE_ROUNDING, Color32::from_black_alpha(BADGE_ALPHA));
     painter.galley(r.min + BADGE_PADDING * 0.5, galley, theme.text);
-}
-
-/// Ghostty-style floating search field in the top-right of the pane.
-fn search_bar(painter: &Painter, card: Rect, top: f32, s: &Search, theme: &Theme, caret_on: bool) {
-    let w = SEARCH_WIDTH.min(card.width() - 2.0 * SEARCH_INSET);
-    let r = Rect::from_min_size(Pos2::new(card.right() - w - SEARCH_INSET, top + SEARCH_TOP), Vec2::new(w, SEARCH_HEIGHT));
-    painter.rect_filled(r.translate(Vec2::new(0.0, SEARCH_SHADOW_DROP)), SEARCH_ROUNDING, Color32::from_black_alpha(SEARCH_SHADOW_ALPHA));
-    painter.rect_filled(r, SEARCH_ROUNDING, SEARCH_FILL);
-    painter.rect_stroke(r, SEARCH_ROUNDING, Stroke::new(1.0_f32, Color32::from_white_alpha(SEARCH_BORDER_ALPHA)), StrokeKind::Inside);
-
-    // Magnifier icon.
-    let c = Pos2::new(r.left(), r.center().y) + MAGNIFIER_AT;
-    painter.circle_stroke(c, MAGNIFIER_RADIUS, Stroke::new(MAGNIFIER_STROKE, theme.text_dim));
-    let (from, to) = MAGNIFIER_HANDLE;
-    painter.line_segment([c + Vec2::splat(from), c + Vec2::splat(to)], Stroke::new(MAGNIFIER_STROKE, theme.text_dim));
-
-    let count = match (s.query.is_empty(), s.index) {
-        (true, _) => String::new(),
-        (false, Some(i)) => format!("{}/{}", i + 1, s.matches.len()),
-        (false, None) => "0/0".into(),
-    };
-    let font = FontId::proportional(SEARCH_FONT);
-    let count_galley = painter.layout_no_wrap(count, font.clone(), theme.text_dim);
-    let count_x = r.right() - SEARCH_COUNT_RIGHT - count_galley.size().x;
-    painter.galley(Pos2::new(count_x, r.center().y - count_galley.size().y / 2.0), count_galley, theme.text_dim);
-
-    let text_rect = Rect::from_min_max(Pos2::new(r.left() + SEARCH_TEXT_LEFT, r.top()), Pos2::new(count_x - SEARCH_COUNT_GAP, r.bottom()));
-    let clip = painter.with_clip_rect(text_rect);
-    let (text, color) = if s.query.is_empty() {
-        ("Search…".to_string(), theme.text_dim.gamma_multiply(SEARCH_PLACEHOLDER_FADE))
-    } else {
-        (s.query.clone(), if s.matches.is_empty() { ERROR } else { theme.text })
-    };
-    let galley = painter.layout_no_wrap(text, font, color);
-    // Keep the end of long queries visible.
-    let tx = text_rect.left().min(text_rect.right() - galley.size().x - SEARCH_TEXT_END);
-    let caret_x = if s.query.is_empty() { text_rect.left() } else { tx + galley.size().x + CARET_GAP };
-    clip.galley(Pos2::new(tx, r.center().y - galley.size().y / 2.0), galley, color);
-    if caret_on {
-        let (top, bottom) = (r.center().y - CARET_HALF_HEIGHT, r.center().y + CARET_HALF_HEIGHT);
-        clip.line_segment([Pos2::new(caret_x, top), Pos2::new(caret_x, bottom)], Stroke::new(CARET_STROKE, theme.text));
-    }
 }
 
 #[cfg(test)]
