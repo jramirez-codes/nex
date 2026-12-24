@@ -139,8 +139,9 @@ fn longest_word(g: &Galley) -> f32 {
     longest
 }
 
-/// Move the rows of a cell `width` wide to their side of it.
-fn align(g: &mut Arc<Galley>, side: table::Align, width: f32) {
+/// Move the rows of a cell `width` wide to their side of it, by whole pixels (of which a point has
+/// `ppp`): between two, text is blurred.
+fn align(g: &mut Arc<Galley>, side: table::Align, width: f32, ppp: f32) {
     let part = match side {
         table::Align::Left => return,
         table::Align::Center => 0.5,
@@ -151,7 +152,7 @@ fn align(g: &mut Arc<Galley>, side: table::Align, width: f32) {
         // Without the space a wrapped row ends in.
         let last = row.glyphs.iter().rev().find(|c| !c.chr.is_whitespace());
         let text = last.map_or(0.0, |c| c.pos.x + c.advance_width);
-        row.pos.x = ((width - text) * part).max(0.0);
+        row.pos.x = ((width - text) * part * ppp).floor().max(0.0) / ppp;
     }
     g.rect.max.x = g.rect.max.x.max(width);
     g.mesh_bounds.max.x = g.mesh_bounds.max.x.max(width);
@@ -239,7 +240,7 @@ impl Table<'_> {
             let mut cells: Vec<Cell> = (0..self.cells[n].len()).map(|c| self.cell(n, c, &l, widths[c])).collect();
             let height = cells.iter().map(|c| c.galley.size().y).fold(l.lh, f32::max) + 2.0 * pad_y;
             for (c, cell) in cells.iter_mut().enumerate() {
-                align(&mut cell.galley, self.aligns.get(c).copied().unwrap_or_default(), widths[c]);
+                align(&mut cell.galley, self.aligns.get(c).copied().unwrap_or_default(), widths[c], self.p.pixels_per_point());
                 cell.at = Vec2::new(edges[c] + pad, pad_y);
                 cell.area = Rect::from_min_max(Pos2::new(edges[c], 0.0), Pos2::new(edges[c + 1], height));
             }
