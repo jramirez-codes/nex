@@ -294,6 +294,96 @@ fn a_folded_item_that_takes_in_a_line_opens_until_undone() {
 }
 
 #[test]
+fn an_item_holding_an_open_fence_stays_in_the_note() {
+    stays(at("- a\n  ```\n  x\n", 0), down);
+    stays(at("p\n- a\n  ```\n  x\n", 1), up);
+}
+
+#[test]
+fn nothing_goes_up_above_a_line_that_would_become_code() {
+    stays(at("- p\n- a\n  ```\n  x", 1), up);
+}
+
+#[test]
+fn a_blank_line_moved_last_keeps_being_a_line() {
+    for line in [(2, up as fn(&mut Editor)), (1, down)] {
+        let mut e = at("a\n\nb", line.0);
+        (line.1)(&mut e);
+        assert_eq!(e.text(), "a\nb\n\n");
+        undo(&mut e);
+        assert_eq!(e.text(), "a\n\nb");
+    }
+    let mut e = at("a\n\nb", 2);
+    up(&mut e);
+    down(&mut e);
+    assert_eq!(e.text(), "a\n\nb\n");
+}
+
+#[test]
+fn a_folded_heading_goes_past_the_hidden_headings_of_a_section() {
+    let text = "## a\nx\n# b\ny\n## c\nz";
+    let mut e = folded(text, 0, 0);
+    e.toggle_fold(2);
+    down(&mut e);
+    assert_eq!(e.text(), "# b\ny\n## c\nz\n## a\nx");
+    // At the end it is under `# b`, which opens to keep it in sight.
+    assert_eq!(e.hidden_lines(), [false, false, false, false, false, true]);
+    undo(&mut e);
+    assert_eq!(e.text(), text);
+    assert_eq!(e.hidden_lines(), [false, true, false, true, true, true]);
+}
+
+#[test]
+fn folded_headings_of_one_level_both_stay_folded() {
+    let (text, after) = ("# a\nx\n# b\ny\n## c\nz", "# b\ny\n## c\nz\n# a\nx");
+    let mut e = folded(text, 0, 0);
+    e.toggle_fold(2);
+    down(&mut e);
+    assert_eq!(e.text(), after);
+    assert_eq!(e.hidden_lines(), [false, true, true, true, false, true]);
+    up(&mut e);
+    assert_eq!(e.text(), text);
+    assert_eq!(e.hidden_lines(), [false, true, false, true, true, true]);
+}
+
+#[test]
+fn a_folded_item_that_a_line_left_takes_in_the_next_until_undone() {
+    let text = "p\n- b\n  a\n# d\n    x";
+    let mut e = folded(text, 1, 3);
+    up(&mut e);
+    assert_eq!(e.text(), "p\n# d\n- b\n  a\n    x");
+    // `# d` ended what was under `- b`: without it, `x` is under it too.
+    assert_eq!(e.hidden_lines(), [false; 5]);
+    undo(&mut e);
+    assert_eq!(e.text(), text);
+    assert_eq!(e.hidden_lines(), [false, false, true, false, false]);
+}
+
+#[test]
+fn a_folded_heading_whose_end_left_takes_in_what_follows_until_undone() {
+    let text = "### h\n    x\n# g\n\t- [ ] t\ny";
+    let mut e = folded(text, 0, 2);
+    select(&mut e, (2, 0), (3, 1));
+    up(&mut e);
+    assert_eq!(e.text(), "# g\n\t- [ ] t\n### h\n    x\ny");
+    // `# g` ended the section of `### h`: without it, `y` is in it too.
+    assert_eq!(e.hidden_lines(), [false; 5]);
+    undo(&mut e);
+    assert_eq!(e.text(), text);
+    assert_eq!(e.hidden_lines(), [false, true, false, false, false]);
+}
+
+#[test]
+fn a_selection_left_wholly_under_a_fold_opens_it() {
+    let mut e = folded("y\n# k\nz\n# g\n", 1, 0);
+    select(&mut e, (2, 1), (3, 0));
+    down(&mut e);
+    assert_eq!(e.text(), "y\n# g\n# k\nz\n");
+    assert_eq!((e.anchor, e.caret), (Some(Pos::new(3, 1)), Pos::new(4, 0)));
+    assert_eq!(e.hidden_lines(), [false; 5]);
+}
+
+#[test]
 fn the_empty_line_after_a_final_newline_stays_last() {
     for (line, key) in [(1, down as fn(&mut Editor)), (2, up), (2, down)] {
         stays(at("a\nb\n", line), key);

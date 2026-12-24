@@ -3,29 +3,40 @@
 use egui::Key;
 
 use super::super::super::{CTRL, rules::Rng};
-use super::{down, undo, up};
+use super::{ALT, down, undo, up};
 use crate::project_notes::editor::Editor;
-use crate::project_notes::editor::model::fold::fold_range;
+use crate::project_notes::editor::model::fold::{fold_range, indent_of};
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 
-/// A random note of distinct lines, its fenced blocks closed; half of them end in a newline.
+/// A random note: fenced blocks closed and left open, under bullets too; half of them end in a
+/// newline, and some in blank lines.
 fn note(rng: &mut Rng) -> String {
     let mut lines: Vec<String> = Vec::new();
     for i in 0..2 + rng.below(10) {
         let pad = rng.pick(&["", "  ", "    ", "\t"]);
         let level = rng.pick(&["#", "##", "###"]);
-        match rng.below(12) {
+        match rng.below(14) {
             0 => lines.push(format!("{level} h{i}")),
             // Neighbouring headings with a body.
             1 => lines.extend([format!("{level} g{i}"), format!("y{i}"), format!("{level} k{i}"), format!("z{i}")]),
             2 | 3 => lines.push(format!("{pad}- b{i}")),
             4 => lines.push(format!("{pad}- [ ] t{i}")),
             5 => lines.push(format!("{pad}{i}. n{i}")),
-            // Blank lines told apart by their spaces.
-            6 => lines.push(" ".repeat(i + 1)),
+            // Empty lines, and blank ones told apart by their spaces.
+            6 => lines.push(" ".repeat(rng.pick(&[0, i + 1]))),
             7 => lines.extend([format!("{pad}```f{i}"), format!("- c{i}"), format!("# d{i}"), format!("{pad}```e{i}")]),
+            // A block still being typed under a bullet.
+            8 if rng.below(3) == 0 => lines.extend([format!("- o{i}"), format!("  ```f{i}"), format!("  c{i}")]),
+            // A section with a deeper one after it, to fold and move past one another.
+            9 => lines.extend([format!("## a{i}"), format!("x{i}"), format!("# v{i}"), format!("## w{i}"), format!("u{i}")]),
             _ => lines.push(format!("{pad}x{i}")),
         }
+    }
+    if rng.below(8) == 0 {
+        lines.extend(["- last".to_string(), "  ```".to_string(), "  code".to_string()]);
+    }
+    for _ in 0..rng.pick(&[0, 0, 0, 1, 2]) {
+        lines.push(String::new());
     }
     let end = rng.pick(&["", "\n"]);
     lines.join("\n") + end
@@ -39,7 +50,12 @@ fn random_pos(rng: &mut Rng, e: &Editor) -> Pos {
 /// Folds, a caret and maybe a selection, at random.
 fn stir(rng: &mut Rng, e: &mut Editor) {
     match rng.below(4) {
-        0 => e.toggle_fold(rng.below(e.lines.len())),
+        0 => {
+            // Headings more often than chance would.
+            let headings: Vec<usize> = (0..e.lines.len()).filter(|&i| e.lines[i].starts_with('#')).collect();
+            let line = if headings.is_empty() || rng.below(2) == 0 { rng.below(e.lines.len()) } else { rng.pick(&headings) };
+            e.toggle_fold(line);
+        }
         1 => {
             e.caret = random_pos(rng, e);
             e.anchor = None;
@@ -84,7 +100,19 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
     assert!(!newline || e.lines.last().is_some_and(String::is_empty), "the final newline went: {context}");
     let new_ids = e.ids.clone();
     let now = |i: usize| new_ids.iter().position(|id| *id == ids[i]).unwrap_or_else(|| panic!("lost a line: {context}"));
-    assert_eq!(e.lines.len(), lines.len(), "{context}");
+    // Without a final newline, a blank line moved last gets one after it.
+    let added = e.lines.len() - lines.len();
+    if !newline {
+        assert_eq!(added == 1, e.lines.last().is_some_and(String::is_empty), "a blank line became the newline: {context}");
+    }
+    assert!(added <= usize::from(!newline), "{context}");
+    // Unless it starts in code, a move leaves every line code or not as it was.
+    let new_kinds = model::classify(&e.lines);
+    if !kinds[block.start].is_code_block() {
+        for i in 0..lines.len() {
+            assert_eq!(new_kinds[now(i)].is_code_block(), kinds[i].is_code_block(), "line {i} changed: {context}");
+        }
+    }
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(&e.lines[now(i)], line, "{context}");
     }
@@ -108,7 +136,6 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
     assert!(outside.is_sorted(), "other lines changed places: {context}");
     let after = in_sight(e);
     // Only a fold on a line that was code may come back and hide what was in sight.
-    let new_kinds = model::classify(&e.lines);
     let back: Vec<u64> = (0..e.lines.len())
         .filter(|&f| e.folds.is_folded(f) && ids.iter().position(|id| *id == e.ids[f]).is_some_and(|was| kinds[was] == LineKind::Code))
         .flat_map(|f| fold_range(&e.lines, &new_kinds, f).into_iter().flatten())
@@ -121,6 +148,15 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
         assert_eq!(e.ids[e.caret.line], ids[caret.line], "{context}");
         assert!(after.contains(&e.ids[e.caret.line]), "{context}");
     }
+    // Going past whole sections, it lands before a heading that was in sight, or at the end.
+    let whole = block.clone().any(|i| {
+        let section = || fold_range(&lines, &kinds, i).is_some_and(|r| r.end.min(len) == block.end);
+        matches!(kinds[i], LineKind::Heading(_)) && folded.contains(&ids[i]) && section()
+    });
+    let next = now(block.end - 1) + 1;
+    if whole && next < len {
+        assert!(seen.contains(&e.ids[next]), "it landed before a hidden line: {context}");
+    }
     // Folded headings and items in the block stay folded over the same lines, and no item loses
     // a sub-bullet. A line that was code has no say in either.
     let under = |lines: &[String], ids: &[u64], kinds: &[LineKind], i: usize| -> Vec<u64> {
@@ -128,24 +164,61 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
         range.map(|j| ids[j]).collect()
     };
     let folds = e.folded_ids();
-    // Lines taken from inside a fenced block, or one fence of its two, change what is code.
-    let fences = block.clone().filter(|&i| kinds[i] == LineKind::Fence).count();
-    let splits = model::block(&kinds, block.start).start < block.start || fences % 2 == 1;
-    for i in block.clone().filter(|&i| !splits && kinds[i] != LineKind::Code) {
+    // A block from inside code goes line by line, whatever that makes of its items.
+    let from_code = kinds[block.start].is_code_block();
+    for i in block.clone().filter(|&i| !from_code && kinds[i] != LineKind::Code) {
         let (was, is) = (under(&lines, &ids, &kinds, i), under(&e.lines, &e.ids, &new_kinds, now(i)));
-        // A list item that lands above a line further in takes that line after its own, and
-        // opens to keep it in sight.
-        let took = kinds[i].is_list() && is.len() > was.len() && is.starts_with(&was);
-        if folded.contains(&ids[i]) && new_kinds[now(i)] != LineKind::Code && !took {
-            assert!(folds.contains(&ids[i]), "a block's fold opened: {context}");
-            assert_eq!(is, was, "a fold took other lines: {context}");
-        }
-        if kinds[i].is_list() {
-            let bullets = block.clone().filter(|&j| kinds[j].is_list() && was.contains(&ids[j]));
-            for j in bullets {
-                assert!(is.contains(&ids[j]), "an item lost a sub-bullet: {context}");
+        // (An item's lines end before the blank ones after them.)
+        let ends_block = (i + 1 + was.len()..block.end).all(|j| kinds[j] == LineKind::Blank);
+        // A folded list item that ends the block takes in the lines further in that it lands
+        // above, and opens to keep them in sight.
+        let further = |id: &u64| {
+            let at = e.ids.iter().position(|x| x == id).unwrap_or(0);
+            // (A fenced block comes whole, however its code is indented.)
+            let within = e.lines[at].trim().is_empty() || new_kinds[at].is_code_block();
+            // Blank lines may be the block's own last ones: they are in once a line after them is.
+            let after = at > now(block.end - 1) || e.lines[at].trim().is_empty();
+            !was.contains(id) && after && (within || indent_of(&e.lines[at]) > indent_of(&lines[i]))
+        };
+        let took = ends_block && kinds[i].is_list() && is.len() > was.len() && is.starts_with(&was) && is[was.len()..].iter().all(further);
+        if folded.contains(&ids[i]) {
+            // The editor never leaves a whole selection out of sight: one the move put all
+            // under the fold, not all under it before, opens it.
+            let shut = anchor.is_some_and(|a| {
+                let both = |a: Pos, b: Pos, r: Option<std::ops::Range<usize>>| r.is_some_and(|r| r.contains(&a.line) && r.contains(&b.line));
+                let after = e.anchor.is_some_and(|x| both(x, e.caret, fold_range(&e.lines, &new_kinds, now(i))));
+                after && !both(a, caret, fold_range(&lines, &kinds, i))
+            });
+            if !took && !shut {
+                assert!(folds.contains(&ids[i]), "a block's fold opened: {context}");
+                assert_eq!(is, was, "a fold took other lines: {context}");
+            }
+        } else if kinds[i].is_list() {
+            if ends_block {
+                assert!(is.starts_with(&was), "an item lost a line: {context}");
+            } else {
+                assert_eq!(is, was, "an item's lines changed: {context}");
             }
         }
+    }
+    // A fold outside the block opens only when the block landed in what it hides.
+    for i in (0..len).filter(|i| !block.contains(i) && folded.contains(&ids[*i]) && kinds[*i] != LineKind::Code) {
+        let (was, is) = (under(&lines, &ids, &kinds, i), under(&e.lines, &e.ids, &new_kinds, now(i)));
+        let landed = is.contains(&ids[block.start]);
+        // Or when the block left from right after it, holding what ended it (any line for a list
+        // item, a heading of its level or higher for a heading), and it gained only the lines
+        // that came right after the block.
+        let end = i + 1 + was.len();
+        let ended = match (kinds[i], kinds[block.start]) {
+            (LineKind::Heading(level), LineKind::Heading(n)) => n <= level,
+            (kind, _) => kind.is_list(),
+        };
+        let cut = ended && end <= block.start && (end..block.start).all(|j| kinds[j] == LineKind::Blank);
+        let text = |id: &u64| ids.iter().position(|x| x == id).filter(|&j| kinds[j] != LineKind::Blank);
+        let gained: Vec<usize> = is.iter().skip(was.len()).filter_map(text).collect();
+        let next = (block.end..len).filter(|&j| kinds[j] != LineKind::Blank).take(gained.len());
+        let left = cut && is.len() > was.len() && is.starts_with(&was) && gained.iter().copied().eq(next);
+        assert!(new_kinds[now(i)] == LineKind::Code || folds.contains(&ids[i]) || landed || left, "another fold opened: {context}");
     }
     // A fold that waits in code for its fence may be lost on the way.
     let held = |of: &[u64]| -> Vec<u64> {
@@ -159,8 +232,26 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
     assert_eq!((&e.lines, &e.ids, e.caret, e.anchor), (&lines, &ids, caret, anchor), "{context}");
     assert_eq!(held(&e.folded_ids()), held(&folded), "undo left the folds otherwise: {context}");
     assert!(e.key(Key::Y, CTRL));
+    // As after the move itself, a fold over the whole selection opens.
+    in_sight(e);
     assert_eq!(held(&e.folded_ids()), held(&folds), "redo left the folds otherwise: {context}");
     assert_eq!((&e.lines, e.caret, e.anchor), (&moved.0, moved.1, moved.2), "{context}");
+    // One line past plain text and back again is the text as it was.
+    let plain = |i: usize| kinds[i] == LineKind::Paragraph && indent_of(&lines[i]) == 0;
+    let down = now(block.start) == block.start + 1 && plain(block.end);
+    let up = block.start > 0 && now(block.start) == block.start - 1 && plain(block.start - 1);
+    if down || up {
+        let passed = ids[if down { block.end } else { block.start - 1 }];
+        let (at, edits) = (e.ids.iter().position(|id| *id == passed), e.edits);
+        e.key(if down { Key::ArrowUp } else { Key::ArrowDown }, ALT);
+        let back = e.ids.iter().position(|id| *id == passed);
+        if e.edits != edits && at.zip(back).is_some_and(|(a, b)| a.abs_diff(b) == block.len()) {
+            assert_eq!(&e.lines[..lines.len()], &lines[..], "there and back: {context}");
+        }
+        if e.edits != edits {
+            undo(e);
+        }
+    }
 }
 
 #[test]
