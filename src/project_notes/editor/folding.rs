@@ -36,6 +36,30 @@ impl Editor {
         }
     }
 
+    /// The ids of the folded lines, for [`refold`](Self::refold).
+    pub(super) fn folded_ids(&mut self) -> Vec<u64> {
+        if self.folds.is_empty() {
+            return Vec::new();
+        }
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, &self.ids, self.edits);
+        (0..self.lines.len()).filter(|l| self.folds.is_folded(*l)).map(|l| self.ids[l]).collect()
+    }
+
+    /// Fold the lines with these ids again, those still there that aren't folded.
+    pub(super) fn refold(&mut self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let kinds = model::classify(&self.lines);
+        self.folds.sync(&self.lines, &kinds, &self.ids, self.edits);
+        for line in 0..self.lines.len() {
+            if ids.contains(&self.ids[line]) && !self.folds.is_folded(line) {
+                self.folds.toggle(&self.lines, &kinds, &self.ids, self.edits, line);
+            }
+        }
+    }
+
     /// Which lines the folds hide now.
     pub(super) fn hidden_lines(&mut self) -> Vec<bool> {
         if self.folds.is_empty() {
