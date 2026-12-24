@@ -457,20 +457,24 @@ mod tests {
         }
     }
 
-    /// Everything `argv` prints in a pty, run with `env` (or the daemon's own environment).
+    /// Everything `argv` prints in a pty, run with `env` (or the daemon's own environment). What is
+    /// still unread when a pty's last program ends can be lost (macOS), so a shell around it says
+    /// when it is done and stays until that has been read.
     fn output(argv: &[&str], env: Option<&[(String, String)]>) -> String {
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        const DONE: &[u8] = b"<all printed>";
+        let script = "\"$@\"; printf '<all %s>' printed; read -r _";
+        let argv: Vec<String> = ["/bin/sh", "-c", script, "sh"].iter().chain(argv).map(|s| s.to_string()).collect();
         let (mut master, mut child) = spawn_in_pty(&argv, env, std::path::Path::new("/"), 200, 50, HashMap::new()).unwrap();
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
-        // The pty reads EIO once the program has ended and closed its side.
-        while let Ok(n) = master.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
+        while !out.ends_with(DONE) {
+            let n = master.read(&mut buf).unwrap_or(0);
+            assert!(n > 0, "ended early, after: {}", String::from_utf8_lossy(&out));
             out.extend_from_slice(&buf[..n]);
         }
+        master.write_all(b"\n").unwrap();
         child.wait().unwrap();
+        out.truncate(out.len() - DONE.len());
         String::from_utf8_lossy(&out).into_owned()
     }
 

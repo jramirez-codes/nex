@@ -84,6 +84,9 @@ fn a_line_taken_out_comes_back_as_yours_once_it_was_read_changed_or_long_gone() 
     let gone = after_save("mine\nx", "mine", &was, &Author::You, now, 6);
     let back = |gone: &Unread, later: u64| after_save("mine", "mine\nx", gone, &Author::You, now + later, 7).marks.len();
     assert_eq!((back(&gone, 60_000), back(&gone, 11 * 60_000)), (1, 0));
+    // The clock was set back: a little, or an hour.
+    let earlier = |by: u64| after_save("mine", "mine\nx", &gone, &Author::You, now - by, 7).marks.len();
+    assert_eq!((earlier(1_000), earlier(60 * 60_000)), (1, 0));
     let mut told = gone.clone();
     told.forget(&[5]);
     assert_eq!(back(&told, 60_000), 0);

@@ -136,6 +136,7 @@ fn the_commands_told_to_an_agent_work_in_any_folder_and_for_any_name() {
     }
     let odd = "it's $(touch ran).md";
     std::fs::write(nex_host::notes::notes_dir(&other).join(odd), "# Odd\n").unwrap();
+    std::fs::write(nex_host::notes::notes_dir(&other).join("--x.md"), "# Dashes\n").unwrap();
     let cwd = other.to_str().unwrap();
     let run = |command: &str, stdin: &str| {
         let bin = Path::new(env!("CARGO_BIN_EXE_nex-host")).parent().unwrap();
@@ -154,7 +155,7 @@ fn the_commands_told_to_an_agent_work_in_any_folder_and_for_any_name() {
         child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         child.wait_with_output().unwrap()
     };
-    for (name, title) in [("plan", "# Plan"), (odd, "# Odd")] {
+    for (name, title) in [("plan", "# Plan"), (odd, "# Odd"), ("dashes", "# Dashes")] {
         let shown = note_run_by(Some("CLAUDECODE"), &dir, &["show", name, "--cwd", cwd], "");
         let said = err(&shown);
         let edit = said.trim().strip_prefix("(to change this note: ").and_then(|s| s.strip_suffix(')')).unwrap_or_else(|| panic!("{said:?}"));

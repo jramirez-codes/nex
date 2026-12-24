@@ -18,7 +18,10 @@ const USAGE: &str =
 
 /// `note ls | new | show | edit | rm`, in the current folder (or `--cwd`).
 pub fn note(args: &[String]) -> io::Result<i32> {
-    let a = Args::parse(args, &["--file", "--cwd", "--base"], &["--json", "--append"])?;
+    let mut a = Args::parse(args, &["--file", "--cwd", "--base"], &["--json", "--append"])?;
+    // After a lone `--`, a name that looks like an option.
+    let rest = std::mem::take(&mut a.rest);
+    a.words.extend(rest);
     let dir = match a.value("--cwd") {
         Some(c) => nex_host::paths::expand_home(c),
         None => std::env::current_dir()?,
@@ -37,7 +40,7 @@ pub fn note(args: &[String]) -> io::Result<i32> {
             io::stdout().flush()?;
             // Beside the text, so it's in no copy of it.
             if matches!(author(), Author::Agent { .. }) {
-                eprintln!("\n(to change this note: {} --base {} -)", command("edit", &found.file, &a), notes::version(&text));
+                eprintln!("\n(to change this note: {} -)", command("edit", &found.file, &a, Some(&notes::version(&text))));
             }
             Ok(0)
         }
@@ -119,11 +122,13 @@ fn new(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
     Ok(0)
 }
 
-/// The command that does `what` to note `file`, in the folder `a` was given, for a shell. A note's
-/// file can have any name: a cloned repository can bring one.
-fn command(what: &str, file: &str, a: &Args) -> String {
-    let cwd = a.value("--cwd").map(|c| format!(" --cwd {}", shell_quote(c, false))).unwrap_or_default();
-    format!("nex-host note {what} {}{cwd}", shell_quote(file, false))
+/// The command that does `what` to note `file`, in the folder `a` was given and with `--base base`,
+/// for a shell. A note's file can have any name: a cloned repository can bring one.
+fn command(what: &str, file: &str, a: &Args, base: Option<&str>) -> String {
+    let option = |name: &str, value: Option<&str>| value.map(|v| format!(" {name} {}", shell_quote(v, false))).unwrap_or_default();
+    let options = option("--cwd", a.value("--cwd")) + &option("--base", base);
+    let file = shell_quote(file, false);
+    if file.starts_with('-') { format!("nex-host note {what}{options} -- {file}") } else { format!("nex-host note {what} {file}{options}") }
 }
 
 fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
@@ -146,7 +151,7 @@ fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
         return Err(io::Error::other(format!(
             "{} has changed since you read it, so nothing was saved. Read it again with `{}` and make your change to what it says now",
             found.file,
-            command("show", &found.file, a)
+            command("show", &found.file, a, None)
         )));
     }
     if !a.flag("--append") {

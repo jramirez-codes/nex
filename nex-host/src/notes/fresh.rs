@@ -63,6 +63,9 @@ struct Lost {
 /// How long a line you took out can come back with its mark (ms). After that, one with its text is
 /// taken to be one you wrote.
 const LOST_FOR: u64 = 10 * 60 * 1000;
+/// How far ahead (ms) one may have been lost, by clocks that differ a little. Further, the clock was
+/// set back since, and how long ago it was can't be told.
+const LOST_AHEAD: u64 = 60 * 1000;
 
 impl Unread {
     pub(super) fn is_empty(&self) -> bool {
@@ -135,7 +138,7 @@ pub(super) fn after_save(old: &str, new: &str, unread: &Unread, by: &Author, now
             None => None,
         });
     }
-    let mut lost: Vec<Lost> = unread.lost.iter().filter(|l| now.saturating_sub(l.at) < LOST_FOR).copied().collect();
+    let mut lost: Vec<Lost> = unread.lost.iter().filter(|l| l.at <= now + LOST_AHEAD && now.saturating_sub(l.at) < LOST_FOR).copied().collect();
     if !by_agent {
         let kept: HashSet<u64> = ids.iter().flatten().copied().collect();
         let mine: HashSet<u64> = old.iter().zip(&old_ids).filter(|(_, id)| id.is_none()).map(|(text, _)| line_hash(text)).collect();
