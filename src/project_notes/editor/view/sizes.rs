@@ -109,7 +109,7 @@ pub(super) const COPY_CLEAR: f32 = 4.0;
 pub(super) const RUN_WIDTH: f32 = 52.0;
 pub(super) const BUTTON_GAP: f32 = 6.0;
 /// The fold arrows' alpha on a touch screen, where they are always shown.
-pub(super) const COPY_TOUCH_ALPHA: f32 = 0.45;
+pub(super) const ARROW_TOUCH_ALPHA: f32 = 0.45;
 /// A blockquote's bar width.
 pub(super) const QUOTE_BAR: f32 = 2.0;
 /// A blockquote's text indent, as a multiple of the body font.
