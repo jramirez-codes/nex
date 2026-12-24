@@ -183,7 +183,7 @@ impl Layout {
 
     /// Where a press is on the Copy button of `block`: by finger it is larger, but only to the
     /// middle of the gap to a Run button.
-    pub(super) fn copy_hit(&self, block: usize, touch: bool) -> Rect {
+    pub(in crate::project_notes::editor) fn copy_hit(&self, block: usize, touch: bool) -> Rect {
         let button = self.copy_button(block);
         if !touch {
             return button;
@@ -196,7 +196,7 @@ impl Layout {
     }
 
     /// [`copy_hit`](Self::copy_hit) for the Run button.
-    pub(super) fn run_hit(&self, block: usize, touch: bool) -> Option<Rect> {
+    pub(in crate::project_notes::editor) fn run_hit(&self, block: usize, touch: bool) -> Option<Rect> {
         let button = self.run_button(block)?;
         if !touch {
             return Some(button);

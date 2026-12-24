@@ -41,7 +41,7 @@ struct Press {
     caret: Pos,
     /// How many links had been opened.
     opened: usize,
-    /// It is on a code block's Copy button, which takes its own clicks.
+    /// It is on a code block's Copy or Run button, which take their own clicks.
     copies: bool,
     /// The line that the run of clicks it goes on with started on.
     first: Option<usize>,
@@ -164,7 +164,10 @@ impl Run {
             }
         });
         let hit = same.as_ref().map(|a| Hit::Fold(a.line)).or(lay.hit(point));
-        let copies = lay.block_code.iter().enumerate().any(|(b, c)| !c.is_empty() && lay.copy_button(b).expand(2.0).contains(point.to_pos2()));
+        let touch = self.rig.touch;
+        let on = |r: egui::Rect| r.expand(2.0).contains(point.to_pos2());
+        let copies =
+            lay.block_code.iter().enumerate().any(|(b, c)| !c.is_empty() && (on(lay.copy_hit(b, touch)) || lay.run_hit(b, touch).is_some_and(on)));
         let repeats = self.first.is_some_and(|(p, ..)| p.distance(at) <= SAME_PLACE);
         let first = self.first.filter(|(_, _, edits)| repeats && *edits == self.e.edits);
         self.first = first.or(match hit {
