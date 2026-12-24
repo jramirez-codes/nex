@@ -144,6 +144,7 @@ impl App {
         self.window_resize_edges(&ctx, full);
         self.sharing_dialog(&ctx, &theme);
         self.agent_dialog(&ctx, &theme);
+        self.note_move_dialog(&ctx, &theme);
         self.paint_toast(&ctx, area, &theme);
     }
 

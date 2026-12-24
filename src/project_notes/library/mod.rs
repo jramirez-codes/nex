@@ -17,6 +17,7 @@
 
 mod deleting;
 mod listing;
+mod moving;
 
 use std::collections::HashMap;
 use std::io;
@@ -55,6 +56,8 @@ pub struct Library {
     deleting: Jobs<(String, io::Result<()>), Deleting>,
     /// The notes those deletes are for.
     going: Vec<Going>,
+    /// The moves to another folder under way.
+    moving: Jobs<std::io::Result<Note>, moving::Moving>,
 }
 
 impl Library {

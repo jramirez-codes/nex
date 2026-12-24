@@ -1,0 +1,291 @@
+//! Moving a note to another folder: the dialog, and the open pane going with the note.
+
+use std::time::{Duration, Instant};
+
+use egui::{Event, Key, Modifiers, Pos2, Shape};
+use nex_host::notes::{self, Author, Note};
+use nex_host::proto::Response;
+use nex_host::util::now_ms;
+
+use super::*;
+use crate::project_notes::store::Host;
+use crate::remote::SshTarget;
+
+/// `Move` on the row of `file` in the local folder `dir`.
+fn ask_move(h: &mut TestApp, agents: u64, dir: &std::path::Path, file: &str) {
+    let request = crate::agents::Request::MoveNote {
+        folder: Folder::local(dir.to_path_buf()),
+        file: file.into(),
+        title: "Plan".into(),
+        identity: identity(dir, file),
+    };
+    ask(h, agents, request);
+}
+
+/// Type `name` in the dialog's field and press Enter.
+fn name_folder(h: &mut TestApp, name: &str) {
+    assert!(h.app.note_move.asking(), "the dialog is up");
+    h.frame(vec![Event::Text(name.into())]);
+    key(h, Key::Enter, Modifiers::NONE);
+}
+
+/// Where a text reading `what` is drawn.
+fn drawn_at(h: &mut TestApp, what: &str) -> Pos2 {
+    fn find(shape: &Shape, what: &str) -> Option<Pos2> {
+        match shape {
+            Shape::Text(t) if t.galley.text() == what => Some(t.visual_bounding_rect().center()),
+            Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, what)),
+            _ => None,
+        }
+    }
+    h.frames(3);
+    let out = h.frame(Vec::new());
+    out.shapes.iter().find_map(|s| find(&s.shape, what)).unwrap_or_else(|| panic!("{what} isn't drawn"))
+}
+
+/// The folder's notes, by file name.
+fn files(dir: &TempDir) -> Vec<String> {
+    let mut files: Vec<String> = notes::list(dir.path()).unwrap().into_iter().map(|n| n.file).collect();
+    files.sort();
+    files
+}
+
+fn text_of(dir: &TempDir, file: &str) -> String {
+    std::fs::read_to_string(notes::notes_dir(dir.path()).join(file)).unwrap_or_default()
+}
+
+fn toast(h: &TestApp) -> String {
+    h.app.chrome.toast.as_ref().map(|t| t.text().to_string()).unwrap_or_default()
+}
+
+/// The folder's lock, which holds a move back.
+fn hold_lock(dir: &std::path::Path) -> std::fs::File {
+    let path = notes::notes_dir(dir).join(".lock");
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(path).unwrap();
+    assert!(nex_host::sys::try_lock(&file));
+    file
+}
+
+/// Until no move is left and pane `id` has nothing to write.
+fn until_moved(h: &mut TestApp, id: u64) {
+    until(h, "the move and the save after it", |h| {
+        let pane = h.app.panes.note(id).unwrap();
+        !h.app.note_move.busy() && !pane.unsaved() && pane.settled()
+    });
+}
+
+#[test]
+fn a_typed_folder_moves_the_note_and_no_key_reaches_the_pane() {
+    let (mut h, dir, file, agents) = window();
+    let id = h.open_note(agents, dir.path(), file.clone());
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    let text = h.app.panes.note(id).unwrap().text();
+    ask_move(&mut h, agents, dir.path(), &file);
+    name_folder(&mut h, " Plans / Q1/");
+    assert!(!h.app.note_move.asking(), "the dialog is gone");
+    let moved = format!("Plans/Q1/{file}");
+    until(&mut h, "the move", |h| !h.app.note_move.busy());
+    assert_eq!(files(&dir), std::slice::from_ref(&moved));
+    let listed = h.app.project_notes.notes(&Folder::local(dir.path().to_path_buf())).unwrap();
+    assert!(listed.iter().any(|n| n.file == moved), "{listed:?}");
+    assert_eq!(h.app.panes.note(id).unwrap().file(), moved);
+    assert_eq!(h.app.panes.note(id).unwrap().text(), text, "nothing was typed into it");
+    let session = h.app.snapshot_session().unwrap().to_json();
+    assert!(session.contains(&moved), "{session}");
+}
+
+#[test]
+fn a_click_on_a_folder_or_the_top_moves_the_note_there() {
+    let (mut h, dir, file, agents) = window();
+    let folder = Folder::local(dir.path().to_path_buf());
+    let other = notes::create(dir.path(), "Other", "x\n", &Author::You, now_ms()).map(|n| n.file).unwrap();
+    notes::move_if(dir.path(), &other, &identity(dir.path(), &other), "ideas").unwrap();
+
+    for (from, row, to) in [(file.clone(), "ideas", format!("ideas/{file}")), (format!("ideas/{file}"), "Notes (no folder)", file.clone())] {
+        h.app.project_notes.set(folder.clone(), notes::list(dir.path()).unwrap());
+        ask_move(&mut h, agents, dir.path(), &from);
+        let at = drawn_at(&mut h, row);
+        h.click(at);
+        until(&mut h, "the move", |h| !h.app.note_move.asking() && !h.app.note_move.busy());
+        assert!(files(&dir).contains(&to), "{:?}", files(&dir));
+    }
+}
+
+#[test]
+fn escape_and_an_unusable_name_move_nothing() {
+    let (mut h, dir, file, agents) = window();
+    ask_move(&mut h, agents, dir.path(), &file);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(!h.app.note_move.asking());
+
+    ask_move(&mut h, agents, dir.path(), &file);
+    name_folder(&mut h, "../x");
+    assert!(h.app.note_move.asking(), "the dialog stays");
+    drawn_at(&mut h, "A folder's name can't start with a dot");
+    settle_jobs(&mut h);
+    assert_eq!(files(&dir), [file]);
+}
+
+#[test]
+fn unsaved_typing_goes_with_the_note_also_when_it_retitles_it() {
+    for retitle in [false, true] {
+        let (mut h, dir, file, agents, id) = open_with_unsaved_typing();
+        if retitle {
+            let pane = h.app.panes.note_mut(id).unwrap();
+            pane.select_all();
+            pane.insert_text("# Renamed\ntyped just before the delete\n");
+        }
+        ask_move(&mut h, agents, dir.path(), &file);
+        name_folder(&mut h, "plans");
+        until_moved(&mut h, id);
+        settle_jobs(&mut h);
+        let now = h.app.panes.note(id).unwrap().file().to_string();
+        assert_eq!(files(&dir), std::slice::from_ref(&now), "exactly one note");
+        assert!(now.starts_with("plans/"), "{now}");
+        assert_eq!(now.contains("renamed"), retitle, "{now}");
+        assert!(text_of(&dir, &now).contains("typed just before the delete"));
+        assert!(note_files(&dir).is_empty(), "none remade at the old place: {:?}", note_files(&dir));
+    }
+}
+
+#[test]
+fn a_note_written_by_hand_moves_with_its_typing() {
+    let (mut h, dir, _file, agents) = window();
+    std::fs::write(notes::notes_dir(dir.path()).join("hand.md"), "# Hand\nwritten\n").unwrap();
+    let id = h.open_note(agents, dir.path(), "hand.md".into());
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    h.app.panes.note_mut(id).unwrap().insert_text("typed ");
+    ask_move(&mut h, agents, dir.path(), "hand.md");
+    name_folder(&mut h, "plans");
+    until_moved(&mut h, id);
+    assert_eq!(h.app.panes.note(id).unwrap().file(), "plans/hand.md");
+    assert!(text_of(&dir, "plans/hand.md").contains("typed "));
+    assert!(!notes::notes_dir(dir.path()).join("hand.md").exists());
+    assert_eq!(files(&dir).len(), 2);
+}
+
+#[test]
+fn typing_while_the_move_waits_is_kept_and_a_second_move_is_refused() {
+    let (mut h, dir, file, agents, id) = open_with_unsaved_typing();
+    until(&mut h, "the first save", |h| !h.app.panes.note(id).unwrap().unsaved());
+    let held = hold_lock(dir.path());
+    ask_move(&mut h, agents, dir.path(), &file);
+    name_folder(&mut h, "plans");
+    h.app.panes.note_mut(id).unwrap().insert_text("typed during the move ");
+    ask_move(&mut h, agents, dir.path(), &file);
+    assert!(!h.app.note_move.asking());
+    assert!(toast(&h).contains("still being moved"), "{}", toast(&h));
+    std::thread::sleep(Duration::from_millis(700));
+    settle_jobs(&mut h);
+    assert!(!text_of(&dir, &file).contains("typed during the move"), "no save while it moves");
+    drop(held);
+    until_moved(&mut h, id);
+    let moved = format!("plans/{file}");
+    assert!(text_of(&dir, &moved).contains("typed during the move"));
+    assert_eq!(files(&dir), [moved]);
+}
+
+#[test]
+fn a_failed_move_is_said_and_the_pane_saves_again() {
+    let (mut h, dir, file, agents) = window();
+    let id = h.open_note(agents, dir.path(), file.clone());
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    ask_move(&mut h, agents, dir.path(), &file);
+    notes::delete(dir.path(), &file).unwrap();
+    name_folder(&mut h, "plans");
+    until(&mut h, "the toast", |h| toast(h).contains("renamed or is already gone"));
+    h.app.panes.note_mut(id).unwrap().insert_text("typed after ");
+    until(&mut h, "the save", |_| notes::list(dir.path()).unwrap().iter().any(|n| text_of(&dir, &n.file).contains("typed after")));
+}
+
+#[test]
+fn a_hosts_note_is_moved_through_its_host_and_its_errors_are_said() {
+    let (log, answer) = fake_ssh("move");
+    let (mut h, _dir, _file, agents) = window();
+    let target = SshTarget { opts: vec![], destination: "example-host.invalid".into() };
+    let folder = Folder::remote(Host { target, direct: None }, std::path::PathBuf::from("/home/user/project"));
+    std::fs::write(log.parent().unwrap().join("list"), listing("/home/user/project", vec![remote_note("plan.md")])).unwrap();
+    let reply = |r: &Response| std::fs::write(&answer, format!("{}\n", serde_json::to_string(r).unwrap())).unwrap();
+    let go = |h: &mut TestApp| {
+        let identity = Identity::of(&remote_note("plan.md"));
+        let request = crate::agents::Request::MoveNote { folder: folder.clone(), file: "plan.md".into(), title: "Plan".into(), identity };
+        ask(h, agents, request);
+        name_folder(h, "plans");
+        until(h, "the answer", |h| !h.app.note_move.busy());
+    };
+
+    let moved = Note { file: "plans/plan.md".into(), ..remote_note("plan.md") };
+    reply(&Response { ok: true, note: Some(moved), ..Response::default() });
+    go(&mut h);
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("note_move") && sent.contains("\"folder\":\"plans\""), "{sent}");
+    assert!(h.app.chrome.toast.is_none(), "it worked: {}", toast(&h));
+
+    reply(&Response::error("bad request: unknown op"));
+    go(&mut h);
+    let said = toast(&h);
+    assert!(said.contains("too old") && said.contains("example-host"), "{said}");
+
+    reply(&Response::error("plans isn't a folder"));
+    go(&mut h);
+    assert_eq!(toast(&h), "Couldn't move the note: plans isn't a folder");
+}
+
+#[test]
+fn any_order_of_typing_retitling_and_moving_leaves_one_note() {
+    // Most of a run is waiting for saves to be due, so a few run at once.
+    std::thread::scope(|scope| {
+        for first in 0..4u64 {
+            scope.spawn(move || (first..12).step_by(4).for_each(random_run));
+        }
+    });
+}
+
+fn random_run(seed: u64) {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
+    };
+    let (mut h, dir, file, agents) = window();
+    let id = h.open_note(agents, dir.path(), file);
+    until(&mut h, "the note's text", |h| !h.app.panes.note(id).unwrap().text().is_empty());
+    for step in 0..25 {
+        match below(4) {
+            0 => h.app.panes.note_mut(id).unwrap().insert_text(&format!("w{step} ")),
+            1 => {
+                let pane = h.app.panes.note_mut(id).unwrap();
+                pane.select_all();
+                pane.insert_text(&format!("# Title {}\nstep {step}\n", below(3)));
+            }
+            2 => {
+                // A save may rename the note between the listing and the ask.
+                if let Some(note) = notes::list(dir.path()).unwrap().first() {
+                    let folder = Folder::local(dir.path().to_path_buf());
+                    let (file, identity) = (note.file.clone(), Identity::of(note));
+                    ask(&mut h, agents, crate::agents::Request::MoveNote { folder, file, title: "T".into(), identity });
+                    if h.app.note_move.asking() {
+                        name_folder(&mut h, ["/", "a", "a/b", "c"][below(4) as usize]);
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Now and then long enough for a save to be due.
+        let pause = if below(24) == 0 { 650 } else { below(20) };
+        let end = Instant::now() + Duration::from_millis(pause);
+        while Instant::now() < end {
+            h.frames(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    until_moved(&mut h, id);
+    settle_jobs(&mut h);
+    until_moved(&mut h, id);
+    let pane = h.app.panes.note(id).unwrap();
+    let (now, text) = (pane.file().to_string(), pane.text());
+    assert_eq!(files(&dir), std::slice::from_ref(&now), "seed {seed}");
+    assert_eq!(text_of(&dir, &now), text, "seed {seed}");
+}

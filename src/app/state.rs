@@ -62,6 +62,8 @@ pub struct App {
     /// The local agents' folders' project notes, for the Agents pane (see
     /// `workspace/panes/notes.rs`).
     pub(in crate::app) project_notes: crate::project_notes::Library,
+    /// Notes being moved to another folder, and the dialog that asks where.
+    pub(in crate::app) note_move: workspace::panes::note_move::NoteMoves,
     /// Restoring the last session and keeping the session file (see `restore/`).
     pub(in crate::app) session: restore::SessionState,
     /// The host every pane works on, where this window is a thin client (Android,
@@ -125,6 +127,7 @@ impl App {
             dnd: crate::platform::Dnd::new(cc),
             ssh: ssh::SshState::default(),
             project_notes: crate::project_notes::Library::new(),
+            note_move: Default::default(),
             session: restore::SessionState::new(session, save_session, session_lock),
             connect: connect::Connect::new(remote_window, remote_arg.as_deref()),
             next_remote_cwd: None,

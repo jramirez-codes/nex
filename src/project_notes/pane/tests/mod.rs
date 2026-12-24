@@ -1,11 +1,13 @@
 //! Tests of the notes pane: `layout` (where things go), `load` (getting the text in), `save`,
-//! `close`, `delete` and `identity` (which note a pane shows). The fixtures they share are here.
+//! `close`, `delete`, `identity` (which note a pane shows) and `moving` (to another folder).
+//! The fixtures they share are here.
 
 mod close;
 mod delete;
 mod identity;
 mod layout;
 mod load;
+mod moving;
 mod save;
 
 use std::io;
