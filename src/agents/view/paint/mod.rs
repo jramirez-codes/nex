@@ -3,7 +3,7 @@
 //!
 //! These paint, each one thing where `layout` put it:
 //!
-//! - `badge`: a row's avatar and status badge, a running pipeline's a liquid blob.
+//! - `badge`: a row's avatar and status badge, a liquid blob on an agent whose pipeline run works.
 //! - `card`: a team's glass card, the glass on what's highlighted, a member's highlight.
 //! - `colors`: the status colors, and the section headers.
 //! - `lines`: a row's lines of text.

@@ -3,7 +3,8 @@
 //! the piece you're after.
 //!
 //! - `balls`: the balls running along the connectors, one for each message.
-//! - `comet`: what one looks like: a glow, and the ball with its tail in one shape.
+//! - `blobs`: how each liquid blob badge moves, eased when its count of agents changes.
+//! - `comet`: what a ball looks like: a glow, and the ball with its tail in one shape.
 //! - `glass`: the selection's glass gliding to the selected card, and the jump it's held on.
 //! - `motion_state`: where every row, header and connector is on its way to.
 //! - `notes`: the host notices over the list: swipes, closes, drawing.
@@ -12,6 +13,7 @@
 //! - `viewing`: what's on screen, how a row shows it, and the teams that opens.
 
 pub(in crate::agents::view) mod balls;
+pub(in crate::agents::view) mod blobs;
 mod comet;
 pub(in crate::agents::view) mod glass;
 pub(in crate::agents::view) mod motion_state;
@@ -31,6 +33,7 @@ use crate::agents::view::paint::connectors::{Connectors, team_connectors};
 use crate::agents::view::paint::titles::Titles;
 use crate::agents::view::rows::{NoteRow, Rows};
 use crate::agents::view::state::balls::Balls;
+use crate::agents::view::state::blobs::Blobs;
 use crate::agents::view::state::glass::{Glass, Jump};
 use crate::agents::view::state::motion_state::Motion;
 use crate::agents::view::state::notes::Swipe;
@@ -88,6 +91,8 @@ pub(in crate::agents) struct ViewState {
     pub(in crate::agents) drawn_notes: Vec<(NoticeKey, Rect, Rect)>,
     /// The breathing badges' clock, kept still while the window isn't focused.
     pub(in crate::agents::view) pulse: Pulse,
+    /// How the liquid blob badges move, on that clock.
+    pub(in crate::agents::view) blobs: Blobs,
     /// The selection's glass, gliding to the next card or row when the selection moves.
     /// `None` while nothing is selected.
     pub(in crate::agents::view) glass: Option<Glass>,
@@ -130,6 +135,7 @@ impl ViewState {
             inset: 0.0,
             drawn_notes: Vec::new(),
             pulse: Pulse::default(),
+            blobs: Blobs::default(),
             glass: None,
             pressed: None,
             focus: None,

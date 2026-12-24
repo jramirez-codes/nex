@@ -45,6 +45,7 @@ pub(super) fn rows_of(sections: Vec<(Section, Vec<Vec<Spec>>)>) -> Rows {
                     linked,
                     last,
                     badge: Badge::Idle,
+                    blob: None,
                     name: format!("a{pane}"),
                     // Something for line 2, so a top agent row is full height.
                     task: Some(format!("task {pane}")),

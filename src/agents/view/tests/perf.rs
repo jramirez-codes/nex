@@ -12,7 +12,7 @@ use egui::Painter;
 
 /// Paints `pane` showing `agents` in an 800×600 window at `time`, with the window `focused` or
 /// not: the shapes drawn and how soon egui was asked for the next frame.
-fn frame_at(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: f64, focused: bool) -> (Vec<String>, Duration) {
+pub(super) fn frame_at(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: f64, focused: bool) -> (Vec<String>, Duration) {
     let theme = Theme::from_config(&crate::config::Config::default());
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),

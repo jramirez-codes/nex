@@ -164,6 +164,8 @@ impl AgentsPane {
         if remade {
             self.remade(&rows);
         }
+        let drawn = &self.view.motion.rows;
+        self.view.blobs.update(&rows, f.pulse, f.animate, |key| drawn.get(&key).is_some());
         // A member coming into view opens its team, so its row is there to be marked.
         if self.view.viewing != *viewing {
             let was = std::mem::replace(&mut self.view.viewing, viewing.clone());

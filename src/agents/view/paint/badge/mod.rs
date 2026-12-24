@@ -1,5 +1,5 @@
-//! A row's avatar and the status badge on its corner: a working pipeline's is a liquid blob
-//! (`blob`).
+//! A row's avatar and the status badge on its corner: an agent's is a liquid blob (`blob`)
+//! while a run it started works.
 
 mod blob;
 
@@ -14,6 +14,7 @@ use crate::agents::model::{AgentKind, Status, tile_phase};
 use crate::agents::view::Frame;
 use crate::agents::view::layout::Placed;
 use crate::agents::view::rows::{Badge, Row, RowKind};
+use crate::agents::view::state::blobs::Liquid;
 use crate::ui::icons;
 use crate::ui::theme::white_alpha;
 
@@ -25,9 +26,9 @@ pub(in crate::agents::view) fn run_phase(row: &Row, animate: bool, time: f64) ->
     tile_phase(AgentKind::Pipeline, status, animate, time)
 }
 
-/// The row's avatar, with its status badge on the corner; a working pipeline's is the liquid
-/// blob while animations are on.
-pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
+/// The row's avatar, with its status badge on the corner; an agent's is the liquid blob,
+/// where `liquid` has it, while a run it started works and animations are on.
+pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row, liquid: Option<&Liquid>) {
     let a = placed.avatar;
     // A pipeline's tile, top-level or nested under the agent that started it, moves while
     // its run works.
@@ -37,12 +38,13 @@ pub(super) fn avatar(f: &Frame, p: &Painter, placed: &Placed, row: &Row) {
         icons::app_tile(p, a, row.agent.kind.process(), row.agent.mark.as_deref(), None);
     }
     let size = if row.kind == RowKind::Sub { 12.0 } else { 14.0 };
-    if f.animate && row.agent.kind == AgentKind::Pipeline && row.badge == Badge::Working {
-        blob::blob(p, badge_at(a), size, f.pulse);
-    } else {
-        let breath =
-            if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.pulse / 2.4).cos() as f32 } else { 1.0 };
-        badge(p, badge_at(a), size, row.badge, breath);
+    match liquid {
+        Some(l) if f.animate => blob::blob(p, badge_at(a), size, row.badge, l),
+        _ => {
+            let breath =
+                if f.animate && row.badge == Badge::Working { 0.675 + 0.325 * (std::f64::consts::TAU * f.pulse / 2.4).cos() as f32 } else { 1.0 };
+            badge(p, badge_at(a), size, row.badge, breath);
+        }
     }
 }
 
@@ -73,17 +75,25 @@ pub(in crate::agents::view) fn badge(p: &Painter, at: Pos2, size: f32, kind: Bad
         Badge::Queued => {
             p.circle_stroke(at, r - 0.7, Stroke::new(1.4_f32, white_alpha(128)));
         }
-        Badge::Done => {
+        Badge::Done | Badge::Failed => {
             p.circle_filled(at, r, color);
-            icons::check(p, at + Vec2::new(0.0, -0.2), r / 5.0, Stroke::new((r * 0.3).max(1.1), BADGE_INK), 1.0);
         }
+    }
+    glyph(p, at, r, kind);
+}
+
+/// The glyph on a badge's disc of radius `r` centred on `at`: a check for done, an × for
+/// failed, nothing for the rest.
+fn glyph(p: &Painter, at: Pos2, r: f32, kind: Badge) {
+    match kind {
+        Badge::Done => icons::check(p, at + Vec2::new(0.0, -0.2), r / 5.0, Stroke::new((r * 0.3).max(1.1), BADGE_INK), 1.0),
         Badge::Failed => {
-            p.circle_filled(at, r, color);
             let d = r * 0.45;
             let stroke = Stroke::new((r * 0.3).max(1.1), BADGE_INK);
             p.line_segment([at + Vec2::new(-d, -d), at + Vec2::new(d, d)], stroke);
             p.line_segment([at + Vec2::new(-d, d), at + Vec2::new(d, -d)], stroke);
         }
+        _ => {}
     }
 }
 
