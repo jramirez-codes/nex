@@ -95,7 +95,8 @@ impl Editor {
                     if d.copied {
                         icons::icon_tick(p, glyph, color);
                     } else {
-                        icons::icon_copy(p, glyph, color);
+                        // The selection menu's Copy glyph, so both copy buttons look alike.
+                        icons::icon_edit(p, glyph, color, icons::EditGlyph::Copy);
                     }
                 }
                 Button::Run => {

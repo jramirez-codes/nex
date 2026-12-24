@@ -1,5 +1,5 @@
 //! Icons drawn as vector shapes, scaled to their rect: folders, files and notes, chevrons, list and
-//! grid, copy and check marks, the keyboard. Those the icon font has are in
+//! grid, check marks, the keyboard. Those the icon font has are in
 //! [codicons](crate::ui::icons::codicons).
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
@@ -183,17 +183,6 @@ pub fn icon_grid(p: &Painter, r: Rect, c: Color32) {
         let min = r.min + Vec2::new(x * (cell + gap), y * (cell + gap));
         p.rect_stroke(Rect::from_min_size(min, Vec2::splat(cell)), 1.5, Stroke::new(1.2_f32, c), StrokeKind::Inside);
     }
-}
-
-/// Two overlapping rounded squares (copy): the front one whole, the back one only where
-/// the front doesn't cover it.
-pub fn icon_copy(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let o = r.center() - Vec2::splat(s / 2.0);
-    let at = |x: f32, y: f32| o + Vec2::new(x, y) * s;
-    let stroke = Stroke::new(1.3_f32, c);
-    p.rect_stroke(Rect::from_min_max(at(0.0, 0.32), at(0.68, 1.0)), 1.5, stroke, StrokeKind::Inside);
-    p.add(Shape::line(vec![at(0.32, 0.32), at(0.32, 0.0), at(1.0, 0.0), at(1.0, 0.68), at(0.68, 0.68)], stroke));
 }
 
 /// A check mark alone (copied).
