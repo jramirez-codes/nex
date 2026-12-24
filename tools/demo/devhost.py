@@ -141,7 +141,7 @@ class Server:
         (self.home / ".gitconfig").write_text("[user]\n\tname = demo\n\temail = demo@example.com\n")
         (self.home / ".bashrc").write_text(
             f'cd "{self.repo}" 2>/dev/null\n'
-            'export HISTFILE=/dev/null PATH="$HOME/.nex/bin:$PATH"\n'
+            'export LANG=C.UTF-8 HISTFILE=/dev/null PATH="$HOME/.nex/bin:$PATH"\n'
             # Say where it is (OSC 7), so tabs and splits opened from it start in the same
             # folder. As a host other than this machine's name: nex takes a report naming this
             # machine for a local shell's, and this "server" is this machine.

@@ -6,6 +6,7 @@ before its "start" is setup and never shown. Coordinates are the window's logica
 (trailer.WINDOW).
 """
 
+import json
 import subprocess
 
 from scenes import CTRL_ALT, CTRL_SHIFT, folders_before
@@ -136,7 +137,7 @@ def agents(d) -> None:
     d.mark("agents", "end")
 
 
-NOTE = """Stats, search and export, one PR each.
+RELEASE = """Stats, search and export, one PR each.
 
 - [x] `stats` command
 - [ ] `search` command
@@ -151,33 +152,60 @@ python3 -m app.cli ls
 """
 
 
+PLANS = {  # the last one edited is listed first
+    "Export": "\n- [ ] One row for each todo\n",
+    "Stats": "\n- [x] Count what is done and what is left\n",
+    "Release 0.3": RELEASE,
+}
+# Where the notes shot points: a folder and a note in the Agents pane, and the note's Run button.
+FOLDER_ROW, NOTE_ROW, RUN_BUTTON = (970, 263), (980, 309), (682, 390)
+
+
 def notes(d) -> None:
-    """The project's note, open beside the agent that keeps it: the agent ticks a box and adds
-    a line while it is on screen."""
+    """The project's notes, in folders, beside the agent that keeps them: it ticks a box and adds
+    a line, which light up, and the note's Run button runs the tests in a new tab."""
     home = d.server.home
     claude = home / ".demo-bin" / "claude"
     claude.write_text(f"#!/bin/sh\nexec {d.server.repo}/.nex/stub-agent notes 1\n")
     claude.chmod(0o755)
     ssh_in(d)
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
-    for args in (["new", "Release 0.3"], ["edit", "release-0-3.md", "--append", "-"]):
-        subprocess.run([home / ".nex/bin/nex-host", "note", *args], cwd=d.server.repo, env=env, check=True,
-                       input=NOTE, text=True, capture_output=True)
+    folder = d.server.repo / ".nex" / "notes"
+    for title, text in PLANS.items():
+        for args in (["new", title], ["edit", title, "--append", "-"]):
+            subprocess.run([home / ".nex/bin/nex-host", "note", *args], cwd=d.server.repo, env=env, check=True,
+                           input=text, text=True, capture_output=True)
+    (folder / "plans").mkdir()  # `nex-host note` has no command that makes a folder
+    index = json.loads((folder / "index.json").read_text())
+    for name in [n for n in index["notes"]]:
+        (folder / name).rename(folder / "plans" / name)
+        index["notes"][f"plans/{name}"] = index["notes"].pop(name)
+    (folder / "index.json").write_text(json.dumps(index))
     d.type("nex-host run --name release -- claude", after=1.2)
     d.key("A", CTRL_SHIFT, after=0.8)
     for _ in range(3):
         d.key("Right", "CTRL_SHIFT_ALT", after=0.08)
     d.key("P", CTRL_SHIFT, after=0.5)
     d.key("Down", after=0.3)
-    d.key("space", after=0.8)
+    d.key("space", after=1.2)
+    d.glide(*FOLDER_ROW, 0.3)
+    d.click(after=0.8)  # the folder starts out open
+    d.glide(FOLDER_ROW[0] - 300, FOLDER_ROW[1] + 300, 0.3)
+    d.wait(1.0)
     d.mark("notes", "start")
-    d.wait(0.4)
-    d.key("Down", after=0.25)
-    d.key("Down", after=0.35)
-    d.key("Return", after=1.2)
+    d.wait(0.2)
+    d.glide(*FOLDER_ROW, 0.7)
+    d.click(after=0.7)
+    d.mark("notes", "folder")
+    d.glide(*NOTE_ROW, 0.5)
+    d.click(after=1.2)
     d.mark("notes", "open")
     (home / ".demo-go").touch()
     d.wait(3.0)
+    d.mark("notes", "edited")
+    d.glide(*RUN_BUTTON, 0.8)
+    d.mark("notes", "run")
+    d.click(after=3.5)
     d.mark("notes", "end")
 
 

@@ -69,10 +69,10 @@ if [ "$role" = notes ]; then
     until [ -e "$HOME/.demo-go" ]; do sleep 0.1; done
     say ""
     work "Release 0.3" "$(step "Read ${cyan}release-0-3.md${off}")"
-    note=$(nex-host note show release-0-3.md)
+    note=$(nex-host note show plans/release-0-3.md)
     note=${note/"- [ ] \`search\`"/"- [x] \`search\`"}
     note=${note/"to CSV"/"to CSV, quoting only when needed"$'\n'"- [ ] Say so in the README"}
-    printf '%s\n' "$note" | nex-host note edit release-0-3.md - >/dev/null
+    printf '%s\n' "$note" | nex-host note edit plans/release-0-3.md - >/dev/null
     step "Update ${cyan}release-0-3.md${off} ${green}+3${off} ${red}-2${off}"
     title "✳ Release 0.3"; prompt
     sleep 600; exit 0
