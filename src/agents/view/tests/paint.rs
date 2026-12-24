@@ -20,6 +20,7 @@ pub(super) fn bare(agent: Agent, kind: RowKind, badge: Badge) -> Row {
         linked: false,
         last: false,
         badge,
+        blob: None,
         name: "Nova".into(),
         task: None,
         meta: Vec::new(),
