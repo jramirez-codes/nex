@@ -11,6 +11,7 @@ which uses the Recorder and Driver here.
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -22,66 +23,81 @@ import session
 from session import REPO, Session
 
 FPS = 60
-GRABBERS = 4
 CLIP_SIZE = (1440, 900)
 
 
 class Recorder:
-    """Grabs the window with several grim processes at once and feeds ffmpeg a constant FPS
-    stream of the newest frame, repeating it when no newer one has arrived in time."""
+    """Films the window: every new frame it shows goes into `out`, and the second it was shown
+    into `times`. An encoder that can't keep up (a busy machine) so never shifts the picture
+    against the marks: play frame n from times[n] until times[n + 1], not at the file's rate."""
 
     def __init__(self, s: Session, out: Path):
-        self.session = s
-        self.latest: bytes = b""
-        self.latest_at = 0.0  # when the newest frame's grab started
-        self.grabs = 0
-        self.lock = threading.Lock()
+        self.camera = s.camera()
+        self.times: list[float] = []
         self.stop = threading.Event()
+        self.queue: queue.Queue[bytes | None] = queue.Queue(maxsize=60)
         self.ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-y", "-f", "image2pipe", "-c:v", "ppm",
-             "-framerate", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast",
-             "-crf", "8", "-pix_fmt", "yuv444p", str(out)],
-            stdin=subprocess.PIPE,
-        )
-        self.threads = [threading.Thread(target=self._grab) for _ in range(GRABBERS)]
-        self.threads.append(threading.Thread(target=self._emit))
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", self.camera.pix_fmt,
+             "-s", f"{self.camera.width}x{self.camera.height}", "-framerate", str(FPS), "-i", "-",
+             # A keyframe twice a second, so an edit can start anywhere quickly.
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-g", str(FPS // 2),
+             "-pix_fmt", "yuv444p", str(out)], stdin=subprocess.PIPE)
+        self.film = threading.Thread(target=self._film, daemon=True)
+        self.encode = threading.Thread(target=self._encode)
         self.t0 = 0.0
 
     def start(self) -> None:
-        self.latest = self.session.grab()
         self.t0 = time.monotonic()
-        for t in self.threads:
-            t.start()
+        self.times.append(0.0)
+        self.queue.put(self.camera.frame())
+        self.film.start()
+        self.encode.start()
 
     def now(self) -> float:
         """Seconds since the first frame."""
         return time.monotonic() - self.t0
 
     def finish(self) -> None:
+        seconds = self.now()
         self.stop.set()
-        for t in self.threads:
-            t.join()
+        self.film.join(timeout=0.5)              # it may be waiting for a change that never comes
+        self.queue.put(None)
+        self.encode.join()
         self.ffmpeg.stdin.close()
         self.ffmpeg.wait()
-        print(f"  grabbed {self.grabs / self.now():.0f} frames/s for a {FPS} fps recording")
+        print(f"  {len(self.times)} new frames in {seconds:.1f} s")
 
-    def _grab(self) -> None:
-        while not self.stop.is_set():
-            at = time.monotonic()
-            frame = self.session.grab()
-            with self.lock:  # grabs finish out of order; keep the one that started last
-                self.grabs += 1
-                if at > self.latest_at:
-                    self.latest, self.latest_at = frame, at
+    def _film(self) -> None:
+        while True:
+            frame = self.camera.frame(changed=True)
+            if self.stop.is_set():
+                return
+            self.times.append(round(self.now(), 4))
+            self.queue.put(frame)
 
-    def _emit(self) -> None:
-        n = 0
-        while not self.stop.is_set():
-            delay = self.t0 + n / FPS - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            self.ffmpeg.stdin.write(self.latest)
-            n += 1
+    def _encode(self) -> None:
+        while (frame := self.queue.get()) is not None:
+            self.ffmpeg.stdin.write(frame)
+
+
+def steady(take: Path, times: list[float], size: tuple[int, int], end: float, out: Path) -> None:
+    """The take at a constant FPS, each frame held for as long as it was on screen."""
+    pipe = {"stdout": subprocess.PIPE}
+    read = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", str(take), "-f", "rawvideo",
+                             "-pix_fmt", "yuv444p", "-"], **pipe)
+    write = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv444p",
+                              "-s", f"{size[0]}x{size[1]}", "-framerate", str(FPS), "-i", "-", "-c:v", "libx264",
+                              "-preset", "ultrafast", "-crf", "8", "-g", str(FPS // 2), str(out)],
+                             stdin=subprocess.PIPE)
+    frame, at = b"", 0
+    for n in range(int(end * FPS)):
+        while at < len(times) and times[at] <= n / FPS:
+            frame, at = read.stdout.read(size[0] * size[1] * 3) or frame, at + 1
+        write.stdin.write(frame)
+    write.stdin.close()
+    write.wait()
+    read.kill()
+    read.wait()
 
 
 class Driver:
@@ -151,7 +167,8 @@ def main() -> None:
     wall = out_dir / "wall.png"
     backdrop.wallpaper(CLIP_SIZE).save(wall)
     with Session(*CLIP_SIZE, 1, wall) as s:
-        rec = Recorder(s, out_dir / "take.mkv")
+        filmed = out_dir / "filmed.mkv"
+        rec = Recorder(s, filmed)
         drv = Driver(s, rec)
         print(f"recording → {out_dir / 'take.mkv'}")
         rec.start()
@@ -162,6 +179,8 @@ def main() -> None:
         finally:
             rec.finish()
             (out_dir / "timeline.json").write_text(json.dumps(drv.marks, indent=2))
+    steady(filmed, rec.times, CLIP_SIZE, drv.marks[-1]["t"] + 0.5, out_dir / "take.mkv")
+    filmed.unlink()
     print(f"done: {out_dir / 'take.mkv'}, {out_dir / 'timeline.json'}")
 
 

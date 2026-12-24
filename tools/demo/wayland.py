@@ -1,12 +1,16 @@
-"""A virtual keyboard and mouse for a headless Wayland compositor (sway), in plain Python.
+"""A virtual keyboard and mouse for, and a camera on, a headless Wayland compositor (sway), in
+plain Python: just enough of the Wayland wire protocol for three wlroots ones.
 
-It speaks just enough of the Wayland wire protocol to use the two wlroots-style protocols
-wtype and wlrctl use (zwp_virtual_keyboard_v1, zwlr_virtual_pointer_v1). Unlike a wtype
-process per key, one keyboard with a real US keymap stays plugged in for the whole take: the
-window keeps its focus (nex pauses some animations without it), no first key is lost, and
-every character is on the key nex expects.
+`Input` (zwp_virtual_keyboard_v1, zwlr_virtual_pointer_v1): unlike a wtype process per key, one
+keyboard with a real US keymap stays plugged in for the whole take. The window keeps its focus
+(nex pauses some animations without it), no first key is lost, and every character is on the
+key nex expects.
+
+`Camera` (zwlr_screencopy_v1): each new frame the output shows, straight into shared memory. A
+grim process per frame manages about half of a 2400x1500 window's 60 frames a second.
 """
 
+import mmap
 import os
 import socket
 import struct
@@ -45,35 +49,26 @@ def _string(s: str) -> bytes:
     return struct.pack("=I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
 
 
-class Input:
-    """The devices, plugged in at the compositor listening on `display` (a socket's path)."""
+class Connection:
+    """A client of the compositor listening on `display` (a socket's path), with `names` bound,
+    each at its version."""
 
-    def __init__(self, display: str, width: int, height: int):
-        self.size = (width, height)
+    def __init__(self, display: str, names: dict[str, int]):
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(5)
         self.sock.connect(display)
-        self.t0 = time.monotonic()
         self.next_id = 2
         self.buf = b""
         registry = self._new()
         self._send(1, 1, struct.pack("=I", registry))              # wl_display.get_registry
         found = self._globals(registry)
-        ids = {}
-        for name in ("wl_seat", "zwp_virtual_keyboard_manager_v1", "zwlr_virtual_pointer_manager_v1"):
+        self.ids = {}
+        for name, version in names.items():
             if name not in found:
                 raise SystemExit(f"the compositor has no {name}: use sway")
-            ids[name] = self._new()
+            self.ids[name] = self._new()
             self._send(registry, 0, struct.pack("=I", found[name]) + _string(name)
-                       + struct.pack("=II", 1, ids[name]))         # wl_registry.bind
-        self.kb, self.ptr = self._new(), self._new()
-        self._send(ids["zwp_virtual_keyboard_manager_v1"], 0, struct.pack("=II", ids["wl_seat"], self.kb))
-        self._send(ids["zwlr_virtual_pointer_manager_v1"], 0, struct.pack("=II", ids["wl_seat"], self.ptr))
-        fd = os.memfd_create("keymap")
-        os.write(fd, KEYMAP)
-        self._send(self.kb, 0, struct.pack("=II", 1, len(KEYMAP)), fd)  # .keymap, xkb_v1
-        os.close(fd)
-        self._sync()
+                       + struct.pack("=II", version, self.ids[name]))  # wl_registry.bind
 
     def _new(self) -> int:
         self.next_id += 1
@@ -86,10 +81,8 @@ class Input:
         else:
             socket.send_fds(self.sock, [msg], [fd])
 
-    def _events(self):
-        """Every event up to the answer to a wl_display.sync sent now."""
-        done = self._new()
-        self._send(1, 0, struct.pack("=I", done))
+    def _read(self):
+        """Every event as it comes: (object, opcode, arguments)."""
         while True:
             while len(self.buf) < 8 or len(self.buf) < struct.unpack_from("=I", self.buf, 4)[0] >> 16:
                 data = self.sock.recv(65536)
@@ -98,11 +91,18 @@ class Input:
                 self.buf += data
             obj, word = struct.unpack_from("=II", self.buf)
             body, self.buf = self.buf[8:word >> 16], self.buf[word >> 16:]
-            if obj == done:
-                return
             if obj == 1 and word & 0xFFFF == 0:                    # wl_display.error
                 raise SystemExit(f"wayland error: {body[12:].decode(errors='replace')}")
             yield obj, word & 0xFFFF, body
+
+    def _events(self):
+        """Every event up to the answer to a wl_display.sync sent now."""
+        done = self._new()
+        self._send(1, 0, struct.pack("=I", done))
+        for event in self._read():
+            if event[0] == done:
+                return
+            yield event
 
     def _sync(self) -> None:
         for _ in self._events():
@@ -115,6 +115,28 @@ class Input:
                 name, n = struct.unpack_from("=II", body)
                 found[body[8:8 + n - 1].decode()] = name
         return found
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+class Input(Connection):
+    """The keyboard and mouse, plugged in for as long as this lives."""
+
+    def __init__(self, display: str, width: int, height: int):
+        super().__init__(display, {"wl_seat": 1, "zwp_virtual_keyboard_manager_v1": 1,
+                                   "zwlr_virtual_pointer_manager_v1": 1})
+        self.size = (width, height)
+        self.t0 = time.monotonic()
+        self.kb, self.ptr = self._new(), self._new()
+        seat = self.ids["wl_seat"]
+        self._send(self.ids["zwp_virtual_keyboard_manager_v1"], 0, struct.pack("=II", seat, self.kb))
+        self._send(self.ids["zwlr_virtual_pointer_manager_v1"], 0, struct.pack("=II", seat, self.ptr))
+        fd = os.memfd_create("keymap")
+        os.write(fd, KEYMAP)
+        self._send(self.kb, 0, struct.pack("=II", 1, len(KEYMAP)), fd)  # .keymap, xkb_v1
+        os.close(fd)
+        self._sync()
 
     def _ms(self) -> int:
         return int((time.monotonic() - self.t0) * 1000)
@@ -165,5 +187,45 @@ class Input:
         self._send(self.ptr, 4)
         self._sync()
 
-    def close(self) -> None:
-        self.sock.close()
+
+class Camera(Connection):
+    """Frames of the compositor's only output, without the pointer."""
+
+    PIX_FMT = {1: "bgr0", 0x34324258: "rgb0"}    # wl_shm's XRGB8888 and XBGR8888, as ffmpeg calls them
+
+    def __init__(self, display: str):
+        super().__init__(display, {"wl_shm": 1, "wl_output": 1, "zwlr_screencopy_manager_v1": 2})
+        self.memory: mmap.mmap | None = None
+        self.buffer = 0
+        self.frame()                             # sets width, height and pix_fmt
+        self.sock.settimeout(None)               # frame(changed=True) waits as long as it takes
+
+    def frame(self, changed: bool = False) -> bytes:
+        """The output now, or, with `changed`, as soon as it differs from the last frame."""
+        shot = self._new()
+        self._send(self.ids["zwlr_screencopy_manager_v1"], 0, struct.pack("=IiI", shot, 0, self.ids["wl_output"]))
+        for obj, opcode, body in self._read():
+            if obj != shot:
+                continue
+            if opcode == 0:                      # .buffer: what to copy into
+                if self.memory is None:
+                    self._allocate(*struct.unpack("=IIII", body))
+                self._send(shot, 2 if changed else 0, struct.pack("=I", self.buffer))
+            elif opcode == 2:                    # .ready
+                break
+            elif opcode == 3:
+                raise RuntimeError("the compositor couldn't copy a frame")
+        self._send(shot, 1)                      # .destroy
+        return self.memory[:]
+
+    def _allocate(self, fmt: int, width: int, height: int, stride: int) -> None:
+        if fmt not in self.PIX_FMT or stride != width * 4:
+            raise SystemExit(f"unexpected screen format {fmt:#x}, {stride} bytes for {width} pixels")
+        self.width, self.height, self.pix_fmt = width, height, self.PIX_FMT[fmt]
+        fd = os.memfd_create("frame")
+        os.ftruncate(fd, stride * height)
+        self.memory = mmap.mmap(fd, stride * height)
+        pool, self.buffer = self._new(), self._new()
+        self._send(self.ids["wl_shm"], 0, struct.pack("=Ii", pool, stride * height), fd)
+        self._send(pool, 0, struct.pack("=IiiiiI", self.buffer, 0, width, height, stride, fmt))
+        os.close(fd)

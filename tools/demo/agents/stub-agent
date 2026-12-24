@@ -5,6 +5,8 @@
 # idle for the next one. Every take comes out the same and nothing is billed or pushed.
 #
 # usage: stub-agent ROLE [SECONDS]     ROLE: plan, stats, search, export, review, merge
+#        stub-agent notes              keeps the project note "release": edits it once the file
+#                                      ~/.demo-go is there, which is how a scene gives the cue
 set -u
 role=${1:?usage: stub-agent ROLE [SECONDS]}
 secs=${2:-${STUB_SECS:-6}}
@@ -60,6 +62,21 @@ stty -echo 2>/dev/null
 summary() {
     tr '\n' ' ' <<<"$task" | sed -E 's/.*kind="task">[[:space:]]*//; s/[[:space:]]*\(You are .*//; s/[[:space:]]*<how-to-reply>.*//; s/[[:space:]]*<\/nex-message>.*//' | cut -c1-90
 }
+
+if [ "$role" = notes ]; then
+    clear; say "${bold}${violet}✻${off} ${bold}claude${off} ${dim}· $(basename "$PWD")${off}"; say ""
+    title "✳ Release 0.3"; say "${dim}❯${off} Keep the release note up to date"; prompt
+    until [ -e "$HOME/.demo-go" ]; do sleep 0.1; done
+    say ""
+    work "Release 0.3" "$(step "Read ${cyan}release-0-3.md${off}")"
+    note=$(nex-host note show release-0-3.md)
+    note=${note/"- [ ] \`search\`"/"- [x] \`search\`"}
+    note=${note/"to CSV"/"to CSV, quoting only when needed"$'\n'"- [ ] Say so in the README"}
+    printf '%s\n' "$note" | nex-host note edit release-0-3.md - >/dev/null
+    step "Update ${cyan}release-0-3.md${off} ${green}+3${off} ${red}-2${off}"
+    title "✳ Release 0.3"; prompt
+    sleep 600; exit 0
+fi
 
 clear; banner; title "✳ $role"; prompt
 while read_task; do

@@ -5,9 +5,9 @@ headless output at 60 Hz (set explicitly: without a refresh rate animations get 
 second) and nex filling it. Nothing of yours is read, changed or shown, and it needs no
 display: it works over ssh and beside your own desktop.
 
-Needs sway, swaybg, grim and /usr/sbin/sshd (`apt install sway swaybg grim openssh-server`),
-and a GPU you may use (the `render` group). When you aren't in that group, DEMO_PREFIX is a
-command to run sway and nex through, for example
+Needs sway, swaybg and /usr/sbin/sshd (`apt install sway swaybg openssh-server`), and a GPU you
+may use (the `render` group). When you aren't in that group, DEMO_PREFIX is a command to run
+sway and nex through, for example
 DEMO_PREFIX="sudo -n setpriv --reuid=1000 --regid=1000 --groups=1000,$(getent group render | cut -d: -f3)".
 """
 
@@ -15,6 +15,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ import time
 from pathlib import Path
 
 from devhost import Server
-from wayinput import Input
+from wayland import Camera, Input
 
 REPO = Path(__file__).resolve().parents[2]
 HOST_TRIPLE = "x86_64-unknown-linux-musl"
@@ -51,7 +52,9 @@ def clone_repo(home: Path) -> Path:
 def write_config(tmp: Path, ssh_config: Path, font_size: float) -> None:
     """A throwaway home and nex config, and a bash with a tidy prompt, starting in the clone,
     whose `ssh` knows the "server"."""
-    (tmp / "home" / ".gitconfig").write_text("[user]\n\tname = demo\n\temail = demo@example.com\n")
+    (tmp / "home" / ".gitconfig").write_text(
+        "[user]\n\tname = demo\n\temail = demo@example.com\n"
+        "[alias]\n\tshort = log --format='%C(yellow)%h%C(reset) %<(44,trunc)%s'\n")
     (tmp / "nex").mkdir()
     (tmp / "nex" / "config").write_text(
         f"font-size = {font_size}\n"
@@ -105,6 +108,8 @@ class Session:
                                 cwd=self.tmp / "home", stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
 
     def __enter__(self) -> "Session":
+        # A killed script cleans up too: nothing it started outlives it.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
         try:
             self._start()
         except BaseException:
@@ -159,10 +164,8 @@ class Session:
             nodes += node.get("nodes", []) + node.get("floating_nodes", [])
         return None
 
-    def grab(self, kind: str = "ppm") -> bytes:
-        """The window now, as an image file's bytes (without the pointer)."""
-        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.run_dir), "WAYLAND_DISPLAY": self.display.name}
-        return subprocess.run(["grim", "-t", kind, "-"], check=True, capture_output=True, env=env).stdout
+    def camera(self) -> Camera:
+        return Camera(str(self.display))
 
     def __exit__(self, *_exc) -> None:
         if self.input:
