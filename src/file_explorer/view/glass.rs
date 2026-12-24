@@ -7,7 +7,7 @@ use egui::{Color32, Painter, Rect, Stroke, StrokeKind};
 
 use crate::file_explorer::view::items::ItemState;
 use crate::ui::surfaces::glass::agents_highlight;
-use crate::ui::surfaces::paint::glass_pill;
+use crate::ui::surfaces::paint::{floating_fill, glass_floating, glass_highlight, glass_pill};
 use crate::ui::theme::Theme;
 
 /// The corner radius of a row's or tile's background.
@@ -28,17 +28,9 @@ pub(super) fn still_highlight(p: &Painter, r: Rect, accent: Color32, look: Look)
 }
 
 fn draw(p: &Painter, r: Rect, radius: f32, accent: Color32, strength: f32, look: Look) {
-    if strength <= 0.01 {
-        return;
-    }
-    if !egui_glass::is_active(p.ctx()) {
-        p.rect_filled(r, radius, accent.gamma_multiply((0.25 * strength).min(0.36)));
-        return;
-    }
-    let material = agents_highlight(accent, strength);
     match look {
-        Look::Sampled => egui_glass::paint(p, r, radius, &material),
-        Look::Panel => egui_glass::panel(p, r, radius, &material),
+        Look::Panel if egui_glass::is_active(p.ctx()) => egui_glass::panel(p, r, radius, &agents_highlight(accent, strength)),
+        _ => glass_highlight(p, r, radius, accent, strength),
     }
 }
 
@@ -65,17 +57,13 @@ pub(super) fn drop_target(p: &Painter, r: Rect, radius: f32, accent: Color32) {
 /// A pill (or menu) floating over the listing: the tabs' and toasts' glass. Without glass its
 /// fill is opaque, so the names under it don't show through its own text.
 pub(super) fn floating(p: &Painter, r: Rect, radius: f32, c: &Theme) {
-    if egui_glass::is_active(p.ctx()) {
-        glass_pill(p, r, whole(radius));
-    } else {
-        floating_solid(p, r, radius, c);
-    }
+    glass_floating(p, r, whole(radius), c);
 }
 
 /// [`floating`] with an opaque fill, for what may lie over other text drawn as bright as its
 /// own (a submenu over its menu, in a narrow window).
 pub(super) fn floating_solid(p: &Painter, r: Rect, radius: f32, c: &Theme) {
-    p.rect_filled(r, whole(radius), c.card.gamma_multiply(2.0).to_opaque());
+    p.rect_filled(r, whole(radius), floating_fill(c));
     glass_pill(p, r, whole(radius));
 }
 

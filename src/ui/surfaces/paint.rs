@@ -11,6 +11,7 @@ use egui_glass::Material;
 
 use crate::ui::surfaces::backdrop::Backdrop;
 use crate::ui::surfaces::glass;
+use crate::ui::theme::Theme;
 
 pub const UI_BOLD: &str = "ui-bold";
 
@@ -41,6 +42,34 @@ pub fn tab_track(p: &Painter, r: Rect, bg: Color32, opacity: f32) {
 pub fn glass_pill(p: &Painter, r: Rect, radius: u8) {
     let mat = if egui_glass::is_active(p.ctx()) { glass::pill(Backdrop::get(p.ctx())) } else { glass::pill_fallback() };
     egui_glass::paint(p, r, radius as f32, &mat);
+}
+
+/// `accent`-tinted glass marking what's selected in `r`, `strength` strong (1 at rest), as in
+/// the Agents, Files and Changes panes. Where glass can't draw, a translucent accent fill.
+pub fn glass_highlight(p: &Painter, r: Rect, radius: f32, accent: Color32, strength: f32) {
+    if strength <= 0.01 {
+        return;
+    }
+    if egui_glass::is_active(p.ctx()) {
+        egui_glass::paint(p, r, radius, &glass::agents_highlight(accent, strength));
+    } else {
+        p.rect_filled(r, radius, accent.gamma_multiply((0.25 * strength).min(0.36)));
+    }
+}
+
+/// [`glass_pill`] for what floats over a pane's scrolling content (the Files pane's action bar,
+/// the Changes pane's file header). Without glass its fill is opaque, so the text under it
+/// doesn't show through its own.
+pub fn glass_floating(p: &Painter, r: Rect, radius: u8, c: &Theme) {
+    if !egui_glass::is_active(p.ctx()) {
+        p.rect_filled(r, radius, floating_fill(c));
+    }
+    glass_pill(p, r, radius);
+}
+
+/// The opaque fill of what floats over other text ([`glass_floating`] without glass).
+pub fn floating_fill(c: &Theme) -> Color32 {
+    c.card.gamma_multiply(2.0).to_opaque()
 }
 
 /// The glass of a pane over the wallpaper: [`glass::pane`], under the name its callers use.

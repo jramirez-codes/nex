@@ -22,6 +22,8 @@ use crate::git_diff::{Column, GitDiff};
 
 pub(crate) mod diff;
 pub(in crate::git_diff) mod list;
+#[cfg(test)]
+mod tests;
 mod toolbar;
 
 const TOOLBAR_H: f32 = 42.0;
