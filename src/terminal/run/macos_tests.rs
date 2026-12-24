@@ -22,7 +22,7 @@ impl Pane {
         let cfg = Config::default();
         let ctx = egui::Context::default();
         let size = GridSize { cols: 80, lines: 24 };
-        let t = Terminal::spawn(1, &cfg, command, None, size, (8, 16), &ctx).unwrap();
+        let t = Terminal::spawn(1, &cfg, command, None, size, (8, 16), &ctx).expect("a terminal");
         Pane { t, ctx, cfg }
     }
 
