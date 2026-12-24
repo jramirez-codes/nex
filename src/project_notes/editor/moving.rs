@@ -22,37 +22,43 @@ impl Editor {
         let level = self.folded_level(&kinds, block.clone(), len);
         let Range { start, end } = block;
         let sections = if len < self.lines.len() { self.folded_sections(len) } else { Vec::new() };
-        // Where the block starts afterwards.
-        let to = if down {
+        // The lines that change places (`span`, turned left by `by`), and where the block
+        // starts afterwards.
+        let (span, by, to) = if down {
             if end == len {
                 return;
             }
             let after = match level {
-                Some(n) => (end + 1..len).find(|&p| ends_section(kinds[p], n)).unwrap_or(len),
+                // A heading out of sight is in a folded section, which is gone past whole.
+                Some(n) => (end + 1..len).find(|&p| !hidden[p] && ends_section(kinds[p], n)).unwrap_or(len),
                 None => self.past_next(&kinds, &hidden, start..end, indent).min(len),
             };
-            // Past a fence nothing closes it would be code, its items no items any more.
-            if kinds[start] != LineKind::Code && (end..after).any(|p| opens_unclosed(&kinds, p)) {
-                return;
-            }
-            self.checkpoint_folds();
-            self.lines[start..after].rotate_right(after - end);
-            self.ids[start..after].rotate_right(after - end);
-            start + (after - end)
+            (start..after, end - start, start + after - end)
         } else {
             if start == 0 {
                 return;
             }
             let dest = match level {
-                Some(n) => (0..start).rev().find(|&p| ends_section(kinds[p], n)),
+                Some(n) => (0..start).rev().find(|&p| !hidden[p] && ends_section(kinds[p], n)),
                 None => Some(self.before_previous(&kinds, &hidden, start..end, indent)),
             };
             let Some(dest) = dest else { return };
-            self.checkpoint_folds();
-            self.lines[dest..end].rotate_left(start - dest);
-            self.ids[dest..end].rotate_left(start - dest);
-            dest
+            (dest..end, start - dest, dest)
         };
+        // A block from outside code leaves what is code as it is: a move past a fence nothing
+        // closes would swallow lines, and items would be items no more.
+        if !kinds[start].is_code_block() && self.changes_code(&kinds, span.clone(), by) {
+            return;
+        }
+        self.checkpoint_folds();
+        self.lines[span.clone()].rotate_left(by);
+        self.ids[span].rotate_left(by);
+        // A blank line moved last would read as the final newline: give it one of its own.
+        if len == self.lines.len() && self.lines.last().is_some_and(String::is_empty) {
+            self.last_id += 1;
+            self.lines.push(String::new());
+            self.ids.push(self.last_id);
+        }
         let lines = &self.lines;
         // Past the last line is where a selection ending at column 0 lands when its lines move to
         // the bottom: the end of that line, not its start, keeps them selected.
@@ -73,6 +79,15 @@ impl Editor {
         };
         let again: Vec<u64> = sections.iter().filter_map(kept).collect();
         self.refold(&again);
+    }
+
+    /// Whether turning `span` left by `by` would make any line code, or no longer code.
+    fn changes_code(&self, kinds: &[LineKind], span: Range<usize>, by: usize) -> bool {
+        let mut lines = self.lines.clone();
+        lines[span.clone()].rotate_left(by);
+        let mut were: Vec<bool> = kinds.iter().map(|k| k.is_code_block()).collect();
+        were[span].rotate_left(by);
+        model::classify(&lines).iter().map(|k| k.is_code_block()).ne(were)
     }
 
     /// The ids of the lines folding `line` hides, the empty one from `len` on aside.
@@ -108,6 +123,8 @@ impl Editor {
         while end < len && hidden[end] {
             end += 1;
         }
+        // An item holding a fence nothing closes reaches the text's end, the empty line too.
+        let end = end.min(len);
         let items = (start..end).filter(|&i| kinds[i].is_list());
         let indent = items.map(|i| indent_of(&self.lines[i])).min().filter(|_| kinds[start].is_list());
         (start..end, indent)
@@ -176,15 +193,6 @@ fn fence_passed(kinds: &[LineKind], block: Range<usize>, line: usize) -> Option<
     }
     let fenced = model::block(kinds, line);
     (fenced.end <= block.start || fenced.start >= block.end).then_some(fenced)
-}
-
-/// Whether `line` is a fence opening a block that no fence closes.
-fn opens_unclosed(kinds: &[LineKind], line: usize) -> bool {
-    if kinds[line] != LineKind::Fence {
-        return false;
-    }
-    let fenced = model::block(kinds, line);
-    fenced.start == line && (fenced.len() == 1 || kinds[fenced.end - 1] != LineKind::Fence)
 }
 
 /// Whether a line of `kind` ends the section under a folded heading of `level`.
