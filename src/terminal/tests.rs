@@ -247,3 +247,129 @@ fn measure_keystroke_to_frame_latency() {
     eprintln!("keystroke -> frame, after:  {}", stats(&mut after));
     eprintln!("echo within {ECHO_WAIT:?}: {in_time} of {keys} keystrokes");
 }
+
+#[test]
+fn queued_code_is_sent_only_to_a_prompt_in_the_right_place() {
+    use super::{RunState, RunStep, run_step};
+    use std::time::Duration;
+
+    let here = RunState { over_ssh: false, bracketed: true, in_remote_session: false, busy: false, drawn: true, waited: Duration::ZERO };
+    let secs = Duration::from_secs;
+    assert_eq!(run_step(here), RunStep::Send);
+    assert_eq!(run_step(RunState { busy: true, ..here }), RunStep::Wait);
+    assert_eq!(run_step(RunState { drawn: false, ..here }), RunStep::Wait);
+    // A shell without bracketed paste.
+    let plain = RunState { bracketed: false, ..here };
+    assert_eq!(run_step(plain), RunStep::Wait);
+    assert_eq!(run_step(RunState { waited: Duration::from_millis(1999), ..plain }), RunStep::Wait);
+    assert_eq!(run_step(RunState { waited: secs(2), ..plain }), RunStep::Send);
+    assert_eq!(run_step(RunState { waited: secs(2), busy: true, ..plain }), RunStep::Wait);
+    assert_eq!(run_step(RunState { waited: secs(2), drawn: false, ..plain }), RunStep::Wait);
+    // Time running out never sends.
+    assert_eq!(run_step(RunState { waited: secs(60), ..here }), RunStep::Drop);
+    assert_eq!(run_step(RunState { waited: secs(60), ..plain }), RunStep::Drop);
+    assert_eq!(run_step(RunState { waited: secs(60), busy: true, ..plain }), RunStep::Drop);
+
+    let ssh = RunState { over_ssh: true, in_remote_session: true, ..here };
+    assert_eq!(run_step(ssh), RunStep::Send);
+    // The `ssh` job holds the terminal, which is as it should be.
+    assert_eq!(run_step(RunState { busy: true, ..ssh }), RunStep::Send);
+    assert_eq!(run_step(RunState { in_remote_session: false, ..ssh }), RunStep::Drop);
+    assert_eq!(run_step(RunState { bracketed: false, waited: secs(59), ..ssh }), RunStep::Wait);
+    assert_eq!(run_step(RunState { bracketed: false, in_remote_session: false, ..ssh }), RunStep::Wait);
+    assert_eq!(run_step(RunState { bracketed: false, waited: secs(60), ..ssh }), RunStep::Drop);
+}
+
+/// A terminal running a `sh` script called `file` that does `body` and then waits, with the
+/// script's folder (to remove).
+#[cfg(unix)]
+fn stand_in(tag: &str, file: &str, body: &str) -> (std::path::PathBuf, super::Terminal, egui::Context, crate::config::Config) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("nex-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join(file);
+    std::fs::write(&script, format!("#!/bin/sh\n{body}\nsleep 30\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (t, ctx, cfg) = started(&[&script.to_string_lossy()]);
+    (dir, t, ctx, cfg)
+}
+
+/// Handle the terminal's events until `done`, or for `time`.
+#[cfg(unix)]
+fn pump(
+    t: &mut super::Terminal,
+    ctx: &egui::Context,
+    cfg: &crate::config::Config,
+    time: std::time::Duration,
+    done: impl Fn(&super::Terminal) -> bool,
+) {
+    let deadline = std::time::Instant::now() + time;
+    while !done(t) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        t.process_events(ctx, cfg);
+    }
+}
+
+#[cfg(unix)]
+fn written(t: &super::Terminal) -> String {
+    String::from_utf8_lossy(&t.written.lock().unwrap()).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_code_is_pasted_and_entered_once_at_a_prompt() {
+    use std::time::Duration;
+    let (dir, mut t, ctx, cfg) = stand_in("run-prompt", "shell", "printf '\\033[?2004h$ '");
+    t.queue_run("echo one\necho two".into(), false);
+    assert!(t.has_pending_command());
+    pump(&mut t, &ctx, &cfg, Duration::from_secs(10), |t| !t.has_pending_command());
+    let sent = "\x1b[200~echo one\recho two\x1b[201~\r";
+    assert_eq!(written(&t), sent);
+    pump(&mut t, &ctx, &cfg, Duration::from_millis(300), |_| false);
+    assert_eq!(written(&t), sent, "sent once");
+    assert!(!t.take_unsent());
+    drop(t);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_code_waits_a_while_for_bracketed_paste() {
+    use std::time::Duration;
+    let (dir, mut t, ctx, cfg) = stand_in("run-plain", "shell", "printf '$ '");
+    t.queue_run("echo hi".into(), false);
+    pump(&mut t, &ctx, &cfg, Duration::from_millis(500), |_| false);
+    assert_eq!(written(&t), "", "not due yet");
+    assert!(t.has_pending_command());
+    pump(&mut t, &ctx, &cfg, Duration::from_secs(10), |t| !t.has_pending_command());
+    assert_eq!(written(&t), "echo hi\r");
+    drop(t);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_code_for_a_host_goes_to_ssh() {
+    use std::time::Duration;
+    let (dir, mut t, ctx, cfg) = stand_in("run-ssh", "ssh", "printf '\\033[?2004h$ '");
+    t.queue_run("echo hi".into(), true);
+    pump(&mut t, &ctx, &cfg, Duration::from_secs(10), |t| !t.has_pending_command());
+    assert_eq!(written(&t), "\x1b[200~echo hi\x1b[201~\r");
+    assert!(!t.take_unsent());
+    drop(t);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_code_for_a_host_never_reaches_a_shell_here() {
+    use std::time::Duration;
+    let (dir, mut t, ctx, cfg) = stand_in("run-after-ssh", "shell", "printf '\\033[?2004h$ '");
+    t.queue_run("echo hi".into(), true);
+    pump(&mut t, &ctx, &cfg, Duration::from_secs(10), |t| !t.has_pending_command());
+    assert_eq!(written(&t), "");
+    assert!(t.take_unsent());
+    assert!(!t.take_unsent(), "said once");
+    drop(t);
+    let _ = std::fs::remove_dir_all(dir);
+}

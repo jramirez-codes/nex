@@ -5,6 +5,7 @@
 //! - `delete`: deleting a note, the plain cases.
 //! - `delete_races`: a delete racing a save, a rename, a listing or another note.
 //! - `delete_remote`: deleting a note on an ssh host.
+//! - `run_code`: running a note's code block.
 //!
 //! The helpers here are the ones more than one of these files uses.
 
@@ -13,6 +14,8 @@ mod delete_races;
 #[cfg(target_os = "linux")]
 mod delete_remote;
 mod open;
+#[cfg(unix)]
+mod run_code;
 mod typing;
 
 use std::time::{Duration, Instant};

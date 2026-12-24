@@ -191,6 +191,8 @@ impl Terminal {
             process_argv: Vec::new(),
             job: None,
             pending_command: None,
+            pending_run: None,
+            unsent: false,
             cwd,
             osc7,
             alert,
