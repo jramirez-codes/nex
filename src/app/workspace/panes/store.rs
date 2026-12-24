@@ -115,7 +115,7 @@ impl Pane {
         match self {
             Pane::Explorer(b) => b.escape_closes(),
             Pane::Diff(d) => d.escape_closes(),
-            Pane::Note(n) => n.reading().is_some(),
+            Pane::Note(n) => n.reading().is_some() || n.finding(),
             Pane::Terminal(_) | Pane::Agents(_) => false,
         }
     }

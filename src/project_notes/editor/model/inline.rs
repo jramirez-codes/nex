@@ -118,41 +118,109 @@ fn find_outside(chars: &[char], links: &[usize], from: usize, hi: usize, needle:
     None
 }
 
-/// `links` is [`links::ends`]: where the link starting at each char ends.
+/// What a [`Construct`] is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConstructKind {
+    Bold,
+    Italic,
+    Code,
+    Link,
+    /// A bare `https://` address: a link that is all content, with no markers.
+    Address,
+    Strike,
+}
+
+/// One closed piece of inline syntax, in chars.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Construct {
+    pub kind: ConstructKind,
+    /// Its markers included.
+    pub all: Range<usize>,
+    pub content: Range<usize>,
+}
+
+/// Every construct [`spans`] reads in `text`, nested ones after their outer one.
+pub fn constructs(text: &str) -> Vec<Construct> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let links = links::ends(&chars);
+    collect(&chars, &links, 0, chars.len(), false, &mut out);
+    out
+}
+
+/// The constructs of `chars[lo..hi]`, going into what [`parse`] goes into.
+fn collect(chars: &[char], links: &[usize], lo: usize, hi: usize, in_link: bool, out: &mut Vec<Construct>) {
+    let mut i = lo;
+    while i < hi {
+        match next(chars, links, i, hi, in_link) {
+            Ok(Found { content, end, kind, .. }) => {
+                out.push(Construct { kind, all: i..end, content: content.clone() });
+                if !matches!(kind, ConstructKind::Code | ConstructKind::Address) {
+                    collect(chars, links, content.start, content.end, in_link || kind == ConstructKind::Link, out);
+                }
+                i = end;
+            }
+            Err(after) => i = after,
+        }
+    }
+}
+
+/// The construct [`next`] found.
+struct Found {
+    content: Range<usize>,
+    end: usize,
+    kind: ConstructKind,
+    /// Where a link's address is.
+    address: Option<(usize, usize)>,
+}
+
+/// The construct starting at `i`, or else where to look next. Shared by [`parse`] and
+/// [`constructs`], so they can't disagree. `links` is [`links::ends`]: where the link starting at
+/// each char ends. `in_link` is within a link's text, where only an image (a badge) is one more.
+fn next(chars: &[char], links: &[usize], i: usize, hi: usize, in_link: bool) -> Result<Found, usize> {
+    let c = chars[i];
+    let of = |kind| move |(content, end)| Found { content, end, kind, address: None };
+    let found = match c {
+        '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1)).map(of(ConstructKind::Code)),
+        '[' if !in_link || (i > 0 && chars[i - 1] == '!') => {
+            links::bracketed(chars, i, hi).map(|(content, a, end)| Found { content, end, kind: ConstructKind::Link, address: Some((a.start, a.end)) })
+        }
+        // (In a link's text it is that link's, and still no place for emphasis.)
+        'h' | 'H' => links::bare_end(chars, i, hi).map(|end| Found { content: i..end, end, kind: ConstructKind::Address, address: Some((i, end)) }),
+        '*' | '_' => emphasis(chars, links, i, hi, Style::default())
+            .map(|(t, end, style, _)| of(if style.bold { ConstructKind::Bold } else { ConstructKind::Italic })((t, end))),
+        '~' => strike(chars, links, i, hi).map(of(ConstructKind::Strike)),
+        _ => None,
+    };
+    // An unclosed `**` stays plain, both chars.
+    let pair = (c == '*' || c == '_') && i + 1 < hi && chars[i + 1] == c;
+    found.ok_or(i + if pair { 2 } else { 1 })
+}
+
 fn parse(chars: &[char], links: &[usize], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>) {
     let mut run = lo;
     let mut i = lo;
     while i < hi {
-        let c = chars[i];
-        // What this char starts, if anything: (content range, end of the construct, style).
-        let found = match c {
-            '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1, Style { code: true, ..style }, false)),
-            '[' => links::bracketed(chars, i, hi).map(|(t, a, end)| {
-                // An image in a link's text (a badge) is part of that link.
-                let image = chars[t.start] == '!' && chars[t.clone()].contains(&'[');
-                (t, end, Style { link: style.link.or(Some((a.start, a.end))), ..style }, !image)
-            }),
-            'h' | 'H' if style.link.is_none() => {
-                links::bare_end(chars, i, hi).map(|end| (i..end, end, Style { link: Some((i, end)), ..style }, true))
+        let Found { content, end, kind, address } = match next(chars, links, i, hi, style.link.is_some()) {
+            Ok(found) => found,
+            Err(after) => {
+                i = after;
+                continue;
             }
-            '*' | '_' => emphasis(chars, links, i, hi, style),
-            '~' => strike(chars, links, i, hi).map(|(t, end)| (t, end, Style { strike: true, ..style }, false)),
-            _ => None,
         };
-        let Some((content, end, inner, plain)) = found else {
-            if (c == '*' || c == '_') && i + 1 < hi && chars[i + 1] == c {
-                i += 1; // an unclosed `**` stays plain, both chars
-            }
-            i += 1;
-            continue;
+        let inner = match kind {
+            ConstructKind::Bold => Style { bold: true, ..style },
+            ConstructKind::Italic => Style { italic: true, ..style },
+            ConstructKind::Code => Style { code: true, ..style },
+            // An image in a link's text is part of that link.
+            ConstructKind::Link | ConstructKind::Address => Style { link: style.link.or(address), ..style },
+            ConstructKind::Strike => Style { strike: true, ..style },
         };
         push_text(out, chars, run..i, style);
-        if inner.code {
-            push(out, chars, content, inner);
-        } else if plain {
-            push_text(out, chars, content, inner);
-        } else {
-            parse(chars, links, content.start, content.end, inner, out);
+        match kind {
+            ConstructKind::Code => push(out, chars, content, inner),
+            ConstructKind::Address => push_text(out, chars, content, inner),
+            _ => parse(chars, links, content.start, content.end, inner, out),
         }
         i = end;
         run = end;
@@ -350,6 +418,22 @@ mod tests {
         assert!(spans("~~->~~").iter().any(|s| s.arrow && s.strike));
         let s = spans("[a->b](u->v)");
         assert_eq!(s.iter().map(|s| (s.text.as_str(), s.link.is_some())).collect::<Vec<_>>(), [("a", true), ("→", true), ("b", true)]);
+    }
+
+    #[test]
+    fn constructs_with_their_nesting() {
+        use ConstructKind::*;
+        let found = |t: &str| constructs(t).into_iter().map(|c| (c.kind, c.all, c.content)).collect::<Vec<_>>();
+        assert_eq!(found("a **b *c*** d"), [(Bold, 2..11, 4..9), (Italic, 6..9, 7..8)]);
+        assert_eq!(found("~~__x__~~"), [(Strike, 0..9, 2..7), (Bold, 2..7, 4..5)]);
+        assert_eq!(found("***x***"), [(Bold, 0..7, 2..5), (Italic, 2..5, 3..4)]);
+        assert_eq!(found("`**x**` [*y*](u)"), [(Code, 0..7, 1..6), (Link, 8..16, 9..12), (Italic, 9..12, 10..11)], "code is not gone into");
+        assert_eq!(found("**https://a.b/c_d** x"), [(Bold, 0..19, 2..17), (Address, 2..17, 2..17)]);
+        assert_eq!(found("[https://a.b](u)"), [(Link, 0..16, 1..12), (Address, 1..12, 1..12)]);
+        assert_eq!(found("ä *ö*"), [(Italic, 2..5, 3..4)]);
+        for t in ["**x", "****", "snake_case_name", "a ** b"] {
+            assert!(found(t).is_empty(), "{t:?}");
+        }
     }
 
     #[test]

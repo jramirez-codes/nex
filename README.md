@@ -703,7 +703,7 @@ new windows never restore, nor does a second `nex` while one is already running.
 
 ## Keybindings
 
-nex follows Ghostty's defaults on each OS. Both tables live in
+nex follows Ghostty's defaults on each OS. This table's keys live in
 [`src/app/input/keymap.rs`](src/app/input/keymap.rs).
 
 | Action                 | Linux                                                 | macOS                                           |
@@ -730,6 +730,19 @@ nex follows Ghostty's defaults on each OS. Both tables live in
 | Share mic over ssh     | `Ctrl+Shift+M`                                        | `Cmd+Shift+M`                                   |
 | Reload config          | `Ctrl+Shift+,`                                        | `Cmd+Shift+,`                                   |
 | Quit                   | `Ctrl+Shift+Q`                                        | `Cmd+Q`                                         |
+
+In a project note these keys are the note's (`Editor::wants` in
+[`src/project_notes/editor/input/keyboard.rs`](src/project_notes/editor/input/keyboard.rs)), also
+where the table above gives them another use: on macOS, `Cmd+F` and `Cmd+K` search the scrollback
+and clear the screen only outside a note.
+
+| Action                       | Linux                                          | macOS                                         |
+| ---------------------------- | ---------------------------------------------- | --------------------------------------------- |
+| Find in the note             | `Ctrl+F`, then `Enter` / `Shift+Enter`, `Esc`  | `Cmd+F`, then `Enter` / `Shift+Enter`, `Esc`  |
+| Bold / italic (again: off)   | `Ctrl+B` / `Ctrl+I`                            | `Cmd+B` / `Cmd+I`                             |
+| Link                         | `Ctrl+K`, or paste a URL over selected text    | `Cmd+K`, or paste a URL over selected text    |
+| Tick or untick a checkbox    | `Ctrl+Enter`                                   | `Cmd+Enter`                                   |
+| Move the line or selection   | `Alt+Up` / `Alt+Down`                          | `Option+Up` / `Option+Down`                   |
 
 On macOS, `Ctrl+C` and other Ctrl keys always go to the shell, and Option types accented
 characters as usual (it isn't sent as Alt/Meta).

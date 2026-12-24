@@ -13,6 +13,7 @@ mod indent;
 pub mod inline;
 mod kind;
 pub mod links;
+pub mod marking;
 pub mod reveal;
 mod shell;
 mod text;

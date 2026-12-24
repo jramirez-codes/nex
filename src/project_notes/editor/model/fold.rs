@@ -58,7 +58,7 @@ fn ends_section(kind: LineKind, level: u8) -> bool {
 }
 
 /// The width of a line's leading white space, a tab counting as 4.
-fn indent_of(line: &str) -> usize {
+pub fn indent_of(line: &str) -> usize {
     line.chars()
         .map_while(|c| match c {
             ' ' => Some(1),

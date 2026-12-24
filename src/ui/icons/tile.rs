@@ -49,7 +49,7 @@ pub fn tile_color(process: &str) -> Color32 {
     }
 }
 
-fn is_light(c: Color32) -> bool {
+pub(crate) fn is_light(c: Color32) -> bool {
     (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000 > 170
 }
 
