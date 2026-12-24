@@ -4,7 +4,8 @@ use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use super::index::{Entry, load_index};
+use super::folders::{MAX_DEPTH, join, split};
+use super::index::{Entry, Index, load_index};
 use super::text::{checkboxes, title_of};
 use super::{Note, check_name, notes_dir};
 
@@ -20,7 +21,8 @@ pub(super) fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
 /// edit made outside nex (none: trust the entry).
 pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Option<u64>) -> Note {
     let (checked, boxes) = checkboxes(text);
-    let stem = file.strip_suffix(".md").unwrap_or(file);
+    let name = split(file).1;
+    let stem = name.strip_suffix(".md").unwrap_or(name);
     let fallback = mtime.unwrap_or(0);
     let title = title_of(text).or_else(|| entry.map(|e| e.title.clone())).unwrap_or_else(|| stem.to_string());
     let (started_by, started_at, edited_by, edited_at) = match entry {
@@ -31,27 +33,43 @@ pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Opti
     Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes }
 }
 
-/// Every note in `dir`, the latest edited first. A folder with no notes folder has none.
+/// Add the notes in `folder` of the notes folder `root` (`depth` folders down) to `notes`, and
+/// those in its folders. Hidden folders and links are left out; a folder in it that can't be
+/// read has no notes.
+fn list_in(root: &Path, folder: &str, depth: usize, index: &Index, notes: &mut Vec<Note>) -> io::Result<()> {
+    for item in std::fs::read_dir(root.join(folder))? {
+        let Ok(item) = item else { continue };
+        let Ok(name) = item.file_name().into_string() else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = item.metadata() else { continue };
+        let file = join(folder, &name);
+        if meta.is_dir() {
+            // Only folders whose notes can be named (see `check_name`).
+            if depth < MAX_DEPTH && !name.contains("..") {
+                let _ = list_in(root, &file, depth + 1, index, notes);
+            }
+            continue;
+        }
+        if !meta.is_file() || !name.ends_with(".md") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
+        notes.push(note_of(&file, &text, index.notes.get(&file), Some(mtime_ms(&meta))));
+    }
+    Ok(())
+}
+
+/// Every note in `dir`, in any folder, the latest edited first. A folder with no notes folder
+/// has none.
 pub fn list(dir: &Path) -> io::Result<Vec<Note>> {
     let folder = notes_dir(dir);
     if !folder.exists() {
         return Ok(Vec::new());
     }
-    let index = load_index(dir);
     let mut notes = Vec::new();
-    for item in std::fs::read_dir(&folder)? {
-        let Ok(item) = item else { continue };
-        let Ok(name) = item.file_name().into_string() else { continue };
-        if name.starts_with('.') || !name.ends_with(".md") {
-            continue;
-        }
-        let Ok(meta) = item.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
-        notes.push(note_of(&name, &text, index.notes.get(&name), Some(mtime_ms(&meta))));
-    }
+    list_in(&folder, "", 0, &load_index(dir), &mut notes)?;
     notes.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| a.file.cmp(&b.file)));
     Ok(notes)
 }
@@ -62,8 +80,8 @@ pub fn read(dir: &Path, file: &str) -> io::Result<String> {
     std::fs::read_to_string(notes_dir(dir).join(file))
 }
 
-/// The note `name` names: its file name, its file's stem, or its title (case ignored), in
-/// that order.
+/// The note `name` names: its file (`plans/alpha.md`), that without `.md`, its file's name
+/// without its folder (`alpha.md`, `alpha`), or its title (case ignored), in that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
     let mut notes = list(dir)?;
     let stem = name.strip_suffix(".md").unwrap_or(name);
@@ -71,6 +89,7 @@ pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
         .iter()
         .position(|n| n.file == name)
         .or_else(|| notes.iter().position(|n| n.file.strip_suffix(".md") == Some(stem)))
+        .or_else(|| notes.iter().position(|n| split(&n.file).1.strip_suffix(".md") == Some(stem)))
         .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)));
     Ok(at.map(|i| notes.swap_remove(i)))
 }

@@ -66,6 +66,9 @@ pub enum Request {
     /// `Delete` on a note row: delete note `file` of `folder` (after asking), `title` being
     /// what the row calls it and `identity` which note it showed.
     DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
+    /// `Move to folder…` on a note row: ask which folder, then move note `file` of `folder`
+    /// there. The fields are [`Request::DeleteNote`]'s.
+    MoveNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
 }
 
 /// Something the keys can be on.

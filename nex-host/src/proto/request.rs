@@ -224,6 +224,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity: Option<crate::notes::Identity>,
     },
+    /// `notes::move_if(dir, file, identity, folder)`: move that note into `folder` of the notes
+    /// folder (empty: its top), made if it isn't there. Answered with the `note`, under its file
+    /// name now; a note that isn't there is an error starting [`NO_SUCH_NOTE`]. A daemon from
+    /// before protocol 7 answers `bad request`.
+    NoteMove {
+        dir: String,
+        file: String,
+        folder: String,
+        identity: crate::notes::Identity,
+    },
 }
 
 /// How the daemon's answer to a note request about a file that isn't there starts: the

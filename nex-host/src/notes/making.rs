@@ -3,26 +3,33 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use super::folders::join;
 use super::index::{Entry, Index, ensure_dir, load_index, lock, store_index};
 use super::listing::note_of;
 use super::text::{slug, title_of, title_of_leading};
 use super::{Author, Note, UNTITLED, notes_dir};
 
-/// Write a new file for `slug` under the first free name, never over anything.
-pub(super) fn write_new(dir: &Path, index: &Index, slug: &str, text: &str) -> io::Result<String> {
-    let folder = notes_dir(dir);
+/// Write a new file `file` holding `text`, never over anything: `false`, and nothing written,
+/// when the name is taken.
+pub(super) fn write_named(dir: &Path, index: &Index, file: &str, text: &str) -> io::Result<bool> {
+    if index.notes.contains_key(file) {
+        return Ok(false);
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(notes_dir(dir).join(file)) {
+        Ok(mut f) => f.write_all(text.as_bytes()).map(|()| true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write a new file for `slug` in `folder` (empty: the top) under the first free name, never
+/// over anything.
+pub(super) fn write_new(dir: &Path, index: &Index, folder: &str, slug: &str, text: &str) -> io::Result<String> {
     for n in 1.. {
         let name = if n == 1 { format!("{slug}.md") } else { format!("{slug}-{n}.md") };
-        if index.notes.contains_key(&name) {
-            continue;
-        }
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(&name)) {
-            Ok(mut f) => {
-                f.write_all(text.as_bytes())?;
-                return Ok(name);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        let file = join(folder, &name);
+        if write_named(dir, index, &file, text)? {
+            return Ok(file);
         }
     }
     unreachable!("an unbounded loop returns or fails")
@@ -77,7 +84,7 @@ fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64, key: Optio
             }
         }
     }
-    let file = write_new(dir, &index, &slug(&title), text)?;
+    let file = write_new(dir, &index, "", &slug(&title), text)?;
     let entry =
         Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now, key: key.map(String::from) };
     let note = note_of(&file, text, Some(&entry), None);

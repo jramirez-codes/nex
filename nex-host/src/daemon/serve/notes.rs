@@ -66,3 +66,12 @@ pub(super) fn note_save(dir: &str, file: &str, base: &str, text: &str) -> Respon
         Err(e) => note_failure(&e),
     }
 }
+
+/// Move note `identity`, last seen as `file`, into `folder` of `dir`'s notes folder: answered
+/// with the note, under its file name now.
+pub(super) fn note_move(dir: &str, file: &str, folder: &str, identity: &notes::Identity) -> Response {
+    match notes::move_if(&expand_home(dir), file, identity, folder) {
+        Ok(note) => Response { ok: true, note: Some(note), ..Response::default() },
+        Err(e) => note_failure(&e),
+    }
+}

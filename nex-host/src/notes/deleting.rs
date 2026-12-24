@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::folders::{split, tidy};
 use super::index::{load_index, lock, store_index};
 use super::listing::list;
 use super::{Author, Note, check_name, notes_dir};
@@ -55,6 +56,9 @@ fn remove_locked(dir: &Path, file: &str) -> io::Result<()> {
     if index.notes.remove(file).is_some() {
         let _ = store_index(dir, &mut index);
     }
+    if gone {
+        tidy(dir, split(file).0);
+    }
     if gone { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))) }
 }
 
@@ -93,28 +97,32 @@ pub fn delete_if(dir: &Path, file: &str, identity: &Identity) -> io::Result<Stri
         return Err(missing());
     }
     let _lock = lock(dir)?;
-    let listed = list(dir)?;
-    let named = listed.iter().find(|n| n.file == file);
-    let name = if named.is_some_and(|n| identity.is(n)) {
-        file.to_string()
-    } else {
-        let unrecorded = named.is_some() && identity.started_by.is_none();
-        let old = Note {
-            file: file.to_string(),
-            title: String::new(),
-            started_by: identity.started_by.clone(),
-            started_at: identity.started_at,
-            edited_by: None,
-            edited_at: 0,
-            checked: 0,
-            boxes: 0,
-        };
-        match moved_from(&old, listed) {
-            Some(note) => note.file,
-            None if unrecorded => return Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
-            None => return Err(missing()),
-        }
-    };
+    let name = locate(file, identity, list(dir)?)?.file;
     remove_locked(dir, &name)?;
     Ok(name)
+}
+
+/// The one of `listed` that is the note `identity`, last seen as `file`: under that name, else
+/// where it is now (see [`moved_from`]). The errors are [`delete_if`]'s.
+pub(super) fn locate(file: &str, identity: &Identity, listed: Vec<Note>) -> io::Result<Note> {
+    let named = listed.iter().find(|n| n.file == file);
+    if let Some(note) = named.filter(|n| identity.is(n)) {
+        return Ok(note.clone());
+    }
+    let unrecorded = named.is_some() && identity.started_by.is_none();
+    let old = Note {
+        file: file.to_string(),
+        title: String::new(),
+        started_by: identity.started_by.clone(),
+        started_at: identity.started_at,
+        edited_by: None,
+        edited_at: 0,
+        checked: 0,
+        boxes: 0,
+    };
+    match moved_from(&old, listed) {
+        Some(note) => Ok(note),
+        None if unrecorded => Err(io::Error::other("it changed since you asked, and nothing records which note it is")),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}"))),
+    }
 }

@@ -3,6 +3,7 @@
 use std::io;
 use std::path::Path;
 
+use super::folders::{join, split};
 use super::index::{Entry, ensure_dir, load_index, lock, store_index, tmp_name};
 use super::listing::{mtime_ms, note_of};
 use super::making::write_new;
@@ -10,12 +11,12 @@ use super::text::{slug, title_of};
 use super::{Author, Note, check_name, notes_dir};
 
 /// Whether `stem` is `slug`'s file stem: the slug itself, or with a `-N` after it.
-fn is_stem_of(stem: &str, slug: &str) -> bool {
+pub(super) fn is_stem_of(stem: &str, slug: &str) -> bool {
     stem == slug || stem.strip_prefix(slug).and_then(|r| r.strip_prefix('-')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `file` with its `-N` suffix removed: the stem a heading-less note's title falls back to.
-fn base_stem(file: &str) -> String {
+pub(super) fn base_stem(file: &str) -> String {
     let stem = file.strip_suffix(".md").unwrap_or(file);
     match stem.rsplit_once('-') {
         Some((left, n)) if !left.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => left.to_string(),
@@ -56,17 +57,18 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         let note = note_of(file, &current, old.as_ref(), mtime);
         return Ok(Saved::Changed { text: current, note });
     }
-    let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| base_stem(file));
-    let stem = file.strip_suffix(".md").unwrap_or(file);
+    let (inside, name) = split(file);
+    let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| base_stem(name));
+    let stem = name.strip_suffix(".md").unwrap_or(name);
     let new_file = if is_stem_of(stem, &slug(&title)) {
-        let tmp = folder.join(tmp_name(file));
+        let tmp = folder.join(join(inside, &tmp_name(name)));
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;
         file.to_string()
     } else {
-        let name = write_new(dir, &index, &slug(&title), text)?;
+        let name = write_new(dir, &index, inside, &slug(&title), text)?;
         std::fs::remove_file(&path)?;
         name
     };
