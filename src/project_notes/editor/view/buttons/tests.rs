@@ -299,8 +299,10 @@ fn by_touch_a_tap_runs_once_and_a_drag_scrolls() {
     let (mut rig, mut e) = rig_on(&format!("{}```sh\nls\n```\n{}end", "line\n".repeat(8), "line\n".repeat(60)));
     rig.touch = true;
     e.set_caret(0, 0);
-    rig.frame(&mut e, vec![]);
-    rig.frame(&mut e, vec![]);
+    // (A press just after the note jumped there would not count.)
+    for _ in 0..4 {
+        rig.frame(&mut e, vec![]);
+    }
     let (run, _) = both(&e);
     rig.touch(&mut e, TouchPhase::Start, run);
     rig.touch(&mut e, TouchPhase::End, run);

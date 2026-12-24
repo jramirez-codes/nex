@@ -1,7 +1,7 @@
 //! A property test: random notes, pointer, keys and changes, and after every frame the things
 //! that must hold of the Run and Copy buttons.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::tests::Rig;
@@ -30,7 +30,9 @@ impl Rng {
 /// A note of a few blocks (shell, rust, unnamed, empty) with text between.
 fn note(rng: &mut Rng) -> String {
     let mut out = vec!["start".to_owned()];
-    for _ in 0..1 + rng.below(4) {
+    // Sometimes long enough to scroll.
+    let blocks = if rng.below(3) == 0 { 12 } else { 1 + rng.below(4) };
+    for _ in 0..blocks {
         out.push(format!("```{}", rng.pick(&["sh", "sh", "rust", ""])));
         for _ in 0..rng.below(4) {
             out.push(rng.pick(&["ls", "make test", "echo a long line that has to wrap in a narrow pane, and then some more"]).to_owned());
@@ -92,6 +94,7 @@ fn check_drawn(rig: &Rig, e: &Editor, say: &str) {
         }
         let (copy, run) = (lay.copy_button(i), lay.run_button(i));
         for r in [Some(copy), run].into_iter().flatten() {
+            assert!(lay.blocks[i].contains_rect(r), "block {i}: a button outside it. {say}");
             assert!(!lay.covers_text(i, r), "block {i}: a button over text. {say}");
             let r = r.translate(origin(e));
             if pane(rig).contains_rect(r) {
@@ -110,6 +113,32 @@ fn check_drawn(rig: &Rig, e: &Editor, say: &str) {
 struct Down {
     on: (usize, Button),
     run: Option<String>,
+    /// The note was scrolling then.
+    moving: bool,
+}
+
+/// Start the note scrolling: by a key's easing, a wheel, or a finger's fling.
+fn scroll(rng: &mut Rng, rig: &mut Rig, e: &mut Editor, pointer: Pos2) {
+    let up = rng.below(2) == 0;
+    match rng.below(3) {
+        0 => e.scroll.ease_to(if up { e.scroll.pos + 400.0 } else { e.scroll.pos - 400.0 }),
+        1 => {
+            let delta = Vec2::new(0.0, if up { -4.0 } else { 4.0 });
+            let wheel = Event::MouseWheel { unit: MouseWheelUnit::Line, delta, modifiers: Modifiers::NONE };
+            rig.frame(e, vec![Event::PointerMoved(pointer), wheel]);
+        }
+        _ => {
+            let (was, mut at) = (rig.touch, Pos2::new(rig.width / 2.0, if up { 500.0 } else { 100.0 }));
+            rig.touch = true;
+            rig.touch(e, TouchPhase::Start, at);
+            for _ in 0..4 {
+                at.y += if up { -75.0 } else { 75.0 };
+                rig.touch(e, TouchPhase::Move, at);
+            }
+            rig.touch(e, TouchPhase::End, at);
+            rig.touch = was;
+        }
+    }
 }
 
 /// One seed; how many times Run and Copy did something.
@@ -123,7 +152,7 @@ fn run(seed: u64) -> (usize, usize) {
     let mut pointer = Pos2::new(1.0, 1.0);
     for step in 0..STEPS {
         let say = format!("seed {seed}, step {step}");
-        let choice = rng.below(12);
+        let choice = rng.below(14);
         match choice {
             5 => {
                 let key = rng.pick(&[Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Backspace]);
@@ -131,21 +160,40 @@ fn run(seed: u64) -> (usize, usize) {
             }
             6 => e.insert_text(rng.pick(&["a", " ", "`", "\n"])),
             7 => e.set_text(&note(&mut rng)),
-            8 => rig.zoom = rng.pick(&[0.7, 1.0, 1.5, 2.0]),
-            9 => rig.width = rng.pick(&[360.0, 500.0, 800.0]),
+            8 => rig.zoom = rng.pick(&[0.7, 1.0, 1.5, 2.0, 3.0]),
+            9 => rig.width = rng.pick(&[200.0, 300.0, 360.0, 500.0, 800.0]),
             10 => rig.touch = !rig.touch,
             _ => {}
         }
-        // Lay out what changed (and finish any scroll), so that what is under the pointer is known.
+        // Lay out what changed, so that what is under the pointer is known.
         rig.frame(&mut e, vec![]);
         check_drawn(&rig, &e, &say);
-        let press = down.is_none() && choice <= 4;
+        if choice == 12 && down.is_none() {
+            // A double click: at most one run.
+            pointer = spot(&mut rng, &rig, &e);
+            let ran = rig.ran.len();
+            rig.click(&mut e, pointer);
+            rig.click(&mut e, pointer);
+            assert!(rig.ran.len() - ran <= 1, "a double click ran twice. {say}");
+            check_drawn(&rig, &e, &say);
+            continue;
+        }
+        if choice == 13 {
+            scroll(&mut rng, &mut rig, &mut e, pointer);
+        }
+        let press = down.is_none() && (choice <= 4 || choice == 13);
         let release = down.is_some() && choice <= 3;
         let mut landed = None;
         if press {
             pointer = spot(&mut rng, &rig, &e);
+            let was = e.scroll.pos;
             rig.frame(&mut e, vec![Event::PointerMoved(pointer)]);
-            landed = under(&rig, &e, pointer).map(|on| Down { on, run: layout(&e).block_run[on.0].clone() });
+            let moving = e.scroll.pos != was || (e.scroll.target - e.scroll.pos).abs() >= 0.5 || e.scroll.pan.flinging(&rig.ctx);
+            // (The scroll may have taken the button from under the pointer picked before it.)
+            if moving {
+                pointer = spot(&mut rng, &rig, &e);
+            }
+            landed = under(&rig, &e, pointer).map(|on| Down { on, run: layout(&e).block_run[on.0].clone(), moving });
         } else if release && rng.below(4) == 0 {
             pointer = spot(&mut rng, &rig, &e);
         } else if choice == 4 || choice == 11 {
@@ -165,6 +213,7 @@ fn run(seed: u64) -> (usize, usize) {
             let (on, runs) = now.as_ref().expect("Run without a release");
             let was = down.as_ref().and_then(Option::as_ref).expect("Run without a press on a button");
             assert_eq!(was.on.1, Button::Run, "{say}");
+            assert!(!was.moving, "Run from a press on a scrolling note. {say}");
             assert_eq!(*on, Some(was.on), "{say}");
             assert_eq!(rig.ran.last(), was.run.as_ref(), "{say}");
             assert_eq!(rig.ran.last(), runs[was.on.0].as_ref(), "{say}");

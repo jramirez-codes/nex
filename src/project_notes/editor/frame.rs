@@ -36,13 +36,14 @@ impl Editor {
             ppp: p.ctx().pixels_per_point().to_bits(),
             colors: [t.text, t.text_bright, t.text_dim, t.accent, t.green, t.red, t.yellow, t.blue, t.magenta, t.cyan],
             zoom: zoom.to_bits(),
+            can_run: self.buttons.can_run(),
         };
         // Code colours that have arrived since the last layout are shown by a new one.
         let arrived = self.highlights.poll();
         if !arrived && self.view.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights);
+        let layout = view::layout(p, &self.lines, &kinds, &key.reveal, &self.folds, t, width, zoom, &mut self.highlights, key.can_run);
         self.view = Some((key, layout));
     }
 

@@ -30,6 +30,8 @@ pub struct LayoutKey {
     pub colors: [Color32; 10],
     /// The zoom's bits (`f32::to_bits`).
     pub zoom: u32,
+    /// Whether shell blocks have a Run button.
+    pub can_run: bool,
 }
 
 /// All the lines, laid out.
@@ -63,6 +65,7 @@ pub fn layout(
     pane_w: f32,
     zoom: f32,
     hl: &mut Highlights,
+    can_run: bool,
 ) -> Layout {
     let side = if pane_w < NARROW { SIDE_NARROW } else { SIDE };
     let width = (pane_w - 2.0 * side).clamp(MIN_COL, MAX_COL * zoom);
@@ -77,6 +80,9 @@ pub fn layout(
         zoom,
         left: ((pane_w - width) / 2.0).max(0.0),
         width,
+        // By the wider margin, so that it only grows with the pane (see `NARROW`).
+        least: (pane_w - 2.0 * SIDE).clamp(MIN_COL, MAX_COL * zoom),
+        can_run,
         folded_away: folds.hidden(lines, kinds),
         step: level_step(p, kinds, &levels, width, zoom),
         levels,
@@ -118,6 +124,9 @@ struct Stack<'a> {
     /// The column's left edge in the pane, and its width.
     left: f32,
     width: f32,
+    /// The column's width with the wide margin, by which the buttons are placed.
+    least: f32,
+    can_run: bool,
     /// By line: whether it is folded away, and how deep in its list it is.
     folded_away: Vec<bool>,
     levels: Vec<usize>,
@@ -174,9 +183,19 @@ impl Stack<'_> {
         let lang = lines[span.start].trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
         let code_text: Vec<String> = code.iter().map(|&n| lines[n].clone()).collect();
         let colors = hl.colors(self.p.ctx(), lang, &code_text, t);
-        let run = model::runnable(lang, &code_text);
+        // No Run where the two buttons don't fit side by side.
+        let fits = self.least >= (RUN_WIDTH + BUTTON_GAP + COPY_SIZE + 2.0 * COPY_INSET) * zoom;
+        let run = model::runnable(lang, &code_text).filter(|_| self.can_run && fits);
+        // The room the first two rows leave the buttons, or a row of their own above the code
+        // where that would leave the code too little.
+        let run_room = if run.is_some() { RUN_WIDTH + BUTTON_GAP } else { 0.0 };
+        let room = (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + COPY_CLEAR + run_room) * zoom;
+        let own_row = !code.is_empty() && self.least - 2.0 * CODE_PAD * zoom - room < CODE_BESIDE * zoom;
         self.y += self.below + CODE_GAP * zoom;
         let block_top = self.y;
+        if own_row {
+            self.y += (COPY_INSET + COPY_SIZE + COPY_CLEAR) * zoom;
+        }
         for n in span.clone() {
             if self.folded_away[n] {
                 self.push_hidden(n);
@@ -186,9 +205,8 @@ impl Stack<'_> {
             let mut v = LineView { raw: open, x: text_x(self.p, kinds[n], 0.0, zoom), height: l.lh, ..self.blank(n) };
             let line_colors = colors.as_ref().and_then(|c| code.binary_search(&n).ok().and_then(|k| c.get(k)));
             // The block's first two rows clear the buttons in its corner.
-            let beside = n - span.start < 2 && !code.is_empty();
-            let run_room = if run.is_some() { RUN_WIDTH + BUTTON_GAP } else { 0.0 };
-            let room = if beside { (COPY_SIZE + 2.0 * COPY_INSET - CODE_PAD + COPY_CLEAR + run_room) * zoom } else { 0.0 };
+            let beside = !own_row && n - span.start < 2 && !code.is_empty();
+            let room = if beside { room } else { 0.0 };
             let b = build(kinds[n], &lines[n], 0..0, &l, t, self.width - 2.0 * CODE_PAD * zoom - room, line_colors);
             if !b.job.is_empty() {
                 let g = self.p.layout_job(b.job);
