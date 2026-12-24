@@ -88,6 +88,14 @@ All notable changes to nex are documented here. The format follows
   **Delete** from the glass menu, or press Delete on it. After you confirm, its file goes, and
   an open pane of it closes without writing it back. nex-host (protocol 6) deletes notes on an
   ssh host; an older one says it can't.
+- Note folders: the Notes group shows the folders under `.nex/notes/` as rows that open and close
+  with a click, one inside another as on disk, each with how many notes it holds. **Move to
+  folder…** in a note's ⋮ menu moves it into one, or into a new one you type (`plans/q1` makes a
+  folder in a folder); a pane that has the note open follows it. A folder is removed when its last
+  note leaves, and one with no notes isn't shown. `nex-host note ls`, `show`, `edit` and `rm` take
+  a note in a folder by its path (`plans/alpha.md`) or a bare name; folders can share a bare name,
+  and then `edit` and `rm` refuse it. nex-host (protocol 8) lists and moves them on an ssh host; an
+  older one shows only the notes at the top and says it can't move them.
 - See what an agent changed in a note: the lines it added or changed with `nex-host note edit`
   are highlighted, with a green bar beside them, until you've read them, which is once they have
   been on screen in the focused note for as long as reading them takes. That also goes for a note

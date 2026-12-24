@@ -34,13 +34,17 @@ pub fn note(args: &[String]) -> io::Result<i32> {
         "ls" | "list" if words.is_empty() => ls(&dir, a.flag("--json")),
         "new" => new(&dir, words, &a),
         "show" | "cat" if words.len() == 1 => {
-            let found = named(&dir, &words[0])?;
+            let name = &words[0];
+            let found = named(&dir, name)?;
             let text = notes::read(&dir, &found.file)?;
             print!("{text}");
             io::stdout().flush()?;
-            // Beside the text, so it's in no copy of it.
+            // Beside the text, so it's in no copy of it. Which note it is: the command names it to
+            // an agent; anyone else is told when they gave less than its path.
             if matches!(author(), Author::Agent { .. }) {
                 eprintln!("\n(to change this note: {} -)", command("edit", &found.file, &a, Some(&notes::version(&text))));
+            } else if found.file != *name && found.file != format!("{name}.md") {
+                eprintln!("{}", found.file);
             }
             Ok(0)
         }
@@ -78,15 +82,23 @@ fn named(dir: &Path, name: &str) -> io::Result<Note> {
     notes::find(dir, name)?.ok_or_else(|| bad(format!("no note \"{name}\" in {} (nex-host note ls lists them)", nex_host::paths::tilde(dir))))
 }
 
-/// The one note `name` names, for a command that can't be undone: a file name or
-/// stem picks exactly one, a title that more than one note has is refused, naming their files.
+/// The one note `name` names, for a command that can't be undone: a file's name with `.md`, or
+/// its path, picks exactly one; a bare name (also when one of them is at the top) or a title
+/// that more than one note has is refused, naming their files.
 fn named_once(dir: &Path, name: &str) -> io::Result<Note> {
     let found = named(dir, name)?;
-    let stem = name.strip_suffix(".md").unwrap_or(name);
-    if found.file == name || found.file.strip_suffix(".md") == Some(stem) {
+    if found.file == name || (name.contains('/') && found.file.strip_suffix(".md") == Some(name)) {
         return Ok(found);
     }
-    let same: Vec<String> = notes::list(dir)?.into_iter().filter(|n| n.title.eq_ignore_ascii_case(name)).map(|n| n.file).collect();
+    let listed = notes::list(dir)?;
+    let same: Vec<String> = listed.iter().filter(|n| notes::split(&n.file).1.strip_suffix(".md") == Some(name)).map(|n| n.file.clone()).collect();
+    if same.len() > 1 {
+        return Err(bad(format!("{} notes are called \"{name}\" ({}); name one by its folder and file", same.len(), same.join(", "))));
+    }
+    if !same.is_empty() {
+        return Ok(found);
+    }
+    let same: Vec<String> = listed.into_iter().filter(|n| n.title.eq_ignore_ascii_case(name)).map(|n| n.file).collect();
     if same.len() > 1 {
         return Err(bad(format!("{} notes are titled \"{name}\" ({}); name one by its file", same.len(), same.join(", "))));
     }
@@ -139,7 +151,7 @@ fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
     if a.flag("--append") && a.value("--base").is_some() {
         return Err(bad(USAGE));
     }
-    let found = named(dir, name)?;
+    let found = named_once(dir, name)?;
     if let Some(base) = a.value("--base") {
         let old = notes::read(dir, &found.file)?;
         if notes::version(&old) == base
@@ -299,6 +311,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(run(&dir, &["rm", "nope"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty folder to keep notes in.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nex-note-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A note called `title`, moved into `folder`.
+    fn filed(dir: &std::path::Path, title: &str, folder: &str, now: u64) -> notes::Note {
+        let made = notes::create(dir, title, "", &notes::Author::You, now).unwrap();
+        notes::move_if(dir, &made.file, &notes::Identity::of(&made), folder).unwrap()
+    }
+
+    fn files(dir: &std::path::Path) -> Vec<String> {
+        let mut files: Vec<String> = notes::list(dir).unwrap().into_iter().map(|n| n.file).collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_note_in_a_folder_is_named_by_path_or_name() {
+        let dir = scratch("folder");
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "# Alpha\n\nmore\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        for (i, name) in ["plans/alpha.md", "plans/alpha", "alpha"].into_iter().enumerate() {
+            assert_eq!(filed(&dir, "Alpha", "plans", i as u64 + 1).file, "plans/alpha.md");
+            assert_eq!(run(&dir, &["show", name]).unwrap(), 0, "{name}");
+            assert_eq!(run(&dir, &["edit", name, "--file", &body]).unwrap(), 0, "{name}");
+            assert_eq!(notes::read(&dir, "plans/alpha.md").unwrap(), "# Alpha\n\nmore\n", "{name}");
+            assert_eq!(run(&dir, &["rm", name]).unwrap(), 0, "{name}");
+            assert!(files(&dir).is_empty(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rm_of_a_name_in_two_folders_fails_and_a_path_picks_one() {
+        let dir = scratch("folders-twice");
+        filed(&dir, "Alpha", "plans", 1);
+        filed(&dir, "Alpha", "work", 2);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "replaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        for args in [&["rm", "alpha"][..], &["edit", "alpha", "--file", &body], &["edit", "alpha", "--append", "--file", &body]] {
+            let err = run(&dir, args).unwrap_err().to_string();
+            assert!(err.contains("2 notes are called") && err.contains("plans/alpha.md") && err.contains("work/alpha.md"), "{err}");
+        }
+        assert_eq!(files(&dir), ["plans/alpha.md", "work/alpha.md"], "nothing deleted");
+        for file in files(&dir) {
+            assert_eq!(notes::read(&dir, &file).unwrap(), "# Alpha\n", "{file}");
+        }
+        assert_eq!(run(&dir, &["rm", "plans/alpha"]).unwrap(), 0);
+        assert_eq!(files(&dir), ["work/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bare_name_shared_with_a_note_at_the_top_is_refused() {
+        let dir = scratch("folders-and-top");
+        filed(&dir, "Alpha", "plans", 1);
+        notes::create(&dir, "Alpha", "", &notes::Author::You, 2).unwrap();
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "# Alpha\n\nreplaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        // Twice: a first one that worked would leave the second a single note to take.
+        for args in [&["rm", "alpha"][..], &["rm", "alpha"], &["edit", "alpha", "--file", &body]] {
+            let err = run(&dir, args).unwrap_err().to_string();
+            assert!(
+                err.contains("2 notes are called") && err.contains("(alpha.md, plans/alpha.md)") | err.contains("(plans/alpha.md, alpha.md)"),
+                "{err}"
+            );
+        }
+        assert_eq!(files(&dir), ["alpha.md", "plans/alpha.md"], "nothing deleted");
+        // With `.md` it is the one at the top.
+        assert_eq!(run(&dir, &["edit", "alpha.md", "--file", &body]).unwrap(), 0);
+        assert_eq!(notes::read(&dir, "plans/alpha.md").unwrap(), "# Alpha\n");
+        assert_eq!(run(&dir, &["rm", "alpha.md"]).unwrap(), 0);
+        assert_eq!(files(&dir), ["plans/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_with_md_never_reaches_into_a_folder() {
+        let dir = scratch("folder-md");
+        filed(&dir, "Plan", "archive", 1);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "replaced\n").unwrap();
+        let body = body.to_string_lossy().into_owned();
+        let err = run(&dir, &["edit", "plan.md", "--file", &body]).unwrap_err().to_string();
+        assert!(err.contains("no note"), "{err}");
+        assert_eq!(notes::read(&dir, "archive/plan.md").unwrap(), "# Plan\n");
+        // Deleted twice by the same name: the second finds nothing.
+        filed(&dir, "Alpha", "plans", 2);
+        notes::create(&dir, "Alpha", "", &notes::Author::You, 3).unwrap();
+        assert_eq!(run(&dir, &["rm", "alpha.md"]).unwrap(), 0);
+        let err = run(&dir, &["rm", "alpha.md"]).unwrap_err().to_string();
+        assert!(err.contains("no note"), "{err}");
+        assert_eq!(files(&dir), ["archive/plan.md", "plans/alpha.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_with_a_new_title_keeps_the_note_in_its_folder() {
+        let dir = scratch("folder-retitle");
+        filed(&dir, "Alpha", "plans", 1);
+        let body = dir.join("body.txt");
+        std::fs::write(&body, "# Beta\n").unwrap();
+        assert_eq!(run(&dir, &["edit", "plans/alpha", "--file", &body.to_string_lossy()]).unwrap(), 0);
+        assert_eq!(files(&dir), ["plans/beta.md"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

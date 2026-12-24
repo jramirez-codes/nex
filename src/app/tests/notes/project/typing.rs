@@ -58,7 +58,7 @@ fn an_app_shortcut_the_editor_doesnt_use_still_runs() {
 fn quitting_closes_the_note_panes_and_their_text_is_written() {
     let (mut h, dir, id) = typed_note("on quit ");
     let file = h.app.panes.note(id).unwrap().file().to_string();
-    h.app.finish_notes_on_exit();
+    h.app.finish_notes_on_exit(std::time::Duration::from_secs(10));
     assert!(!h.app.panes.has(PaneKind::Note));
     let text = notes::read(dir.path(), &file).expect("the note");
     assert!(text.contains("on quit "), "{text:?}");

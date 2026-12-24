@@ -107,6 +107,15 @@ fn note_requests() -> Vec<(&'static str, Request)> {
                 identity: Some(crate::notes::Identity { started_at: 1700000000000, started_by: Some(crate::notes::Author::You) }),
             },
         ),
+        (
+            "request note move",
+            Request::NoteMove {
+                dir: "/home/user/project".into(),
+                file: "plan.md".into(),
+                folder: "plans/q1".into(),
+                identity: crate::notes::Identity { started_at: 1700000000000, started_by: Some(crate::notes::Author::You) },
+            },
+        ),
     ]
 }
 
@@ -148,7 +157,7 @@ pub(super) fn responses() -> Vec<(&'static str, Response)> {
         ("response received", Response::ok().with_messages(vec![msg.clone()])),
         ("response received a batch", Response::ok().with_messages(vec![msg, second])),
         ("response screen", Response::ok().with_id("a1b2c3d4").with_text("$ cargo test\nok")),
-        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 7)")),
+        ("response version", Response::ok().with_text("nex-host 0.20.0 (protocol 8)")),
         ("response sessions full", listed(full_session())),
         ("response sessions minimal", listed(session())),
         ("response sessions sleeping", listed(Session { status: Status::Sleeping, ..session() })),
@@ -227,11 +236,18 @@ fn pinned(fixtures: &[(String, String)], requests: &[(&'static str, Request)], r
 /// Requests and responses, each under its fixture's name.
 type Named = (Vec<(&'static str, Request)>, Vec<(&'static str, Response)>);
 
-/// Protocol 6 as it was: today's values but for its version line, without the fresh lines.
+/// Protocol 7 as it was: today's values but for its version line, without the move.
+fn protocol_7() -> Named {
+    let (mut requests, mut responses) = (requests(), responses());
+    requests.retain(|(n, _)| *n != "request note move");
+    version(&mut responses, 7);
+    (requests, responses)
+}
+
+/// Protocol 6 as it was: protocol 7 without the fresh lines.
 fn protocol_6() -> Named {
-    let mut requests = requests();
+    let (mut requests, mut responses) = protocol_7();
     requests.retain(|(n, _)| *n != "request note seen");
-    let mut responses = responses();
     responses.retain(|(n, _)| *n != "response note fresh");
     version(&mut responses, 6);
     (requests, responses)
@@ -266,7 +282,14 @@ fn protocol_6_lines_are_pinned() {
 
 #[test]
 fn protocol_7_lines_are_pinned() {
-    assert_eq!(PROTOCOL, 7);
+    let (requests, responses) = protocol_7();
     let fixtures = fixtures(include_str!("../fixtures/protocol-7.jsonl"));
+    pinned(&fixtures, &requests, &responses);
+}
+
+#[test]
+fn protocol_8_lines_are_pinned() {
+    assert_eq!(PROTOCOL, 8);
+    let fixtures = fixtures(include_str!("../fixtures/protocol-8.jsonl"));
     pinned(&fixtures, &requests(), &responses());
 }

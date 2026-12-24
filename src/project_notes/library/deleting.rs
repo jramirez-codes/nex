@@ -10,8 +10,8 @@ use crate::project_notes::library::Library;
 use crate::project_notes::pane::{self, Doomed};
 use crate::project_notes::store::{self, Folder, Identity};
 
-/// How long a delete waits for closed panes' last writes into its folder.
-const CLOSES_WAIT: Duration = Duration::from_secs(60);
+/// How long a delete or a move waits for closed panes' last writes into its folder.
+pub(super) const CLOSES_WAIT: Duration = Duration::from_secs(60);
 
 /// How often [`finish_deletes`](Library::finish_deletes) looks whether the deletes are done.
 const DELETE_POLL: Duration = Duration::from_millis(10);
@@ -72,13 +72,15 @@ impl Library {
         });
     }
 
-    /// Wait until every delete under way has finished, or `limit` has passed: for the app's
-    /// quit. How they went is dropped; a failed one's copies stay, and the next run says so.
+    /// Wait until every delete and move under way has finished, or `limit` has passed: for
+    /// the app's quit. How they went is dropped; a failed delete's copies stay, and the next
+    /// run says so.
     pub fn finish_deletes(&mut self, limit: Duration) {
         let deadline = Instant::now() + limit;
         loop {
             self.deleting.poll();
-            if self.deleting.is_empty() || Instant::now() >= deadline {
+            self.moving.poll();
+            if (self.deleting.is_empty() && self.moving.is_empty()) || Instant::now() >= deadline {
                 return;
             }
             std::thread::sleep(DELETE_POLL);

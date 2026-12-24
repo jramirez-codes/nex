@@ -5,6 +5,9 @@
 //! - `layout`: where the rows go.
 //! - `folding`: open, folded, clicks, glass and sliding.
 //! - `menu`: the ⋮ menu, right click, long touch and delete.
+//! - `folders`: folders of notes, and moving a note to one.
+//! - `moving`: the selection follows a moved note.
+//! - `depth`: the indent of nested folders.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -23,9 +26,12 @@ use crate::ui::theme::Theme;
 use crate::ui::widgets::PaneFrame;
 use std::time::Instant;
 
+mod depth;
+mod folders;
 mod folding;
 mod layout;
 mod menu;
+mod moving;
 mod rows;
 
 const DIR: &str = "/tmp/demo";

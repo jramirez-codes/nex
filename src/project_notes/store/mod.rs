@@ -142,6 +142,19 @@ pub fn delete(folder: &Folder, file: &str, identity: &Identity) -> io::Result<St
     }
 }
 
+/// Move the note `identity` of `folder`, last seen as `file`, into `to`, a folder inside the
+/// notes folder (empty: its top), on the machine it's on (`notes::move_if`): the note, under its
+/// file name now. Errors as [`delete`]'s, and `InvalidInput` for a name that can't be a folder's.
+pub fn move_to(folder: &Folder, file: &str, identity: &Identity, to: &str) -> io::Result<Note> {
+    match &folder.place {
+        Place::Local => notes::move_if(&folder.dir, file, identity, to),
+        Place::Host(host) => {
+            let request = Request::NoteMove { dir: dir_text(folder), file: file.to_string(), folder: to.to_string(), identity: identity.clone() };
+            ask(host, request)?.note.ok_or_else(|| io::Error::other("the host's answer has no note"))
+        }
+    }
+}
+
 /// You have read the lines `ids` (`FreshLine::id`) of notes in `folder`, which an agent changed:
 /// they are highlighted no more (`notes::seen`). A host whose nex-host is too old to know the request is `InvalidInput`.
 pub fn seen(folder: &Folder, ids: &[u64]) -> io::Result<()> {

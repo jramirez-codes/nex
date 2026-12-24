@@ -4,8 +4,8 @@
 //! row, then its members depth first), with each row's words, badge, place in its team's
 //! tree, a pipeline's steps and an agent's links to the pipelines it started, and the
 //! header's counts; a standalone agent's card, local or on an ssh host, also holds its folder's
-//! project notes (a Notes row, a row per note and `+ New note`, after the card's members), even
-//! when the folder has none yet. A frame only reads it: what changes on its own (the time in a
+//! project notes (a Notes row, its folders and notes, and `+ New note`, after the card's members),
+//! even when the folder has none yet. A frame only reads it: what changes on its own (the time in a
 //! state, what's on screen, the pointer) is worked out as it's drawn.
 //!
 //! The types are here ([`Rows`] and what's in it): start with them.
@@ -13,10 +13,12 @@
 //! - `blob`: which rows' badges are the liquid blob, and how many agents are at work under each.
 //! - `build`: the rows from the list of agents and the notes.
 //! - `describe`: what a row says: names, badges, steps, meta, the header's counts.
+//! - `notes`: a card's Notes group, its folders nested as on disk.
 
 mod blob;
 mod build;
 mod describe;
+mod notes;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -24,6 +26,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 pub(in crate::agents::view) use describe::host_tilde;
+pub(in crate::agents::view) use notes::note_key;
 
 use crate::agents::model::{Agent, AgentKey, Source, Status};
 use crate::project_notes::Folder;
@@ -78,7 +81,9 @@ pub(super) enum RowKind {
     Sub,
     /// The "Notes" row of an agent's card: its folder's notes, folding on a click.
     NotesGroup,
-    /// One project note, under the Notes row.
+    /// A folder of notes, under the Notes row or a folder it is in.
+    NoteFolder,
+    /// One project note, under the Notes row or a folder.
     Note,
     /// `+ New note`, the last row of a Notes group.
     NewNote,
@@ -87,7 +92,7 @@ pub(super) enum RowKind {
 impl RowKind {
     /// Whether it is one of the Notes group's rows.
     pub(super) fn is_note(self) -> bool {
-        matches!(self, RowKind::NotesGroup | RowKind::Note | RowKind::NewNote)
+        matches!(self, RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote)
     }
 }
 
@@ -123,6 +128,9 @@ pub(in crate::agents) struct NoteRow {
 pub(in crate::agents) enum NoteItem {
     /// The Notes row, over `count` notes.
     Group { count: usize },
+    /// A folder of notes: its path in the notes folder (`plans/q1`), and how many notes are in
+    /// it at any depth.
+    Folder { path: String, count: usize },
     /// A note: its file, when it was last edited (unix ms) for its age, and which note it is
     /// (for a delete, which must not hit another that has taken the file's name since).
     Note { file: String, edited_at: u64, identity: Identity },
@@ -268,8 +276,7 @@ impl Rows {
         row.notes_folder()
     }
 
-    /// The row of the agent with key `key`.
-    #[cfg(test)]
+    /// The row with key `key`.
     pub(super) fn find(&self, key: AgentKey) -> Option<usize> {
         self.index.get(&key).copied()
     }

@@ -171,8 +171,8 @@ pub(in crate::agents::view) fn row(f: &Frame, p: &Painter, placed: &Placed, row:
     hits
 }
 
-/// A Notes group's row (Notes, a note, `+ New note`): its tile, its name and meta line, and on
-/// the right the Notes row's chevron or a note's ⋮ (more) button. Highlighted as a member is;
+/// A Notes group's row (Notes, a folder, a note, `+ New note`): its tile, its name and meta
+/// line, and on the right the Notes row's or a folder's chevron or a note's ⋮ (more) button. Highlighted as a member is;
 /// no badge.
 fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, look: &RowLook) -> RowHits {
     let c = f.theme;
@@ -192,10 +192,10 @@ fn note_row(f: &Frame, p: &Painter, placed: &Placed, row: &Row, m: &Metrics, loo
             p.rect_filled(a, 6.0, Color32::from_gray(58));
             let ink = c.text.gamma_multiply(0.85);
             let glyph = a.shrink(6.0);
-            if kind == RowKind::NotesGroup {
-                icons::icon_note_stack(p, glyph, ink);
-            } else {
-                icons::icon_note_page(p, glyph, ink);
+            match kind {
+                RowKind::NotesGroup => icons::icon_note_stack(p, glyph, ink),
+                RowKind::NoteFolder => icons::icon_folder(p, glyph, ink),
+                _ => icons::icon_note_page(p, glyph, ink),
             }
         }
     }

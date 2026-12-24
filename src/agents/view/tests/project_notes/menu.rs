@@ -56,7 +56,8 @@ fn more_at(pane: &AgentsPane, key: AgentKey) -> Pos2 {
 
 /// The Delete item of the menu under the ⋮ at `more`, clicked.
 fn click_delete(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: &Library, time: &mut f64, more: Pos2, viewing: &Viewing) {
-    click_at(ctx, pane, agents, lib, time, more + Vec2::new(-50.0, 35.0), viewing);
+    // The second item, under `Move to folder…`, for a mouse's rows or a finger's.
+    click_at(ctx, pane, agents, lib, time, more + Vec2::new(-50.0, 70.0), viewing);
 }
 
 fn title_of(pane: &AgentsPane, key: AgentKey) -> String {
