@@ -74,6 +74,8 @@ pub(super) struct Built {
     pub(super) job: LayoutJob,
     pub(super) spans: Vec<Span>,
     pub(super) codes: Vec<Range<usize>>,
+    /// Galley char ranges of links, to underline (see `paint`).
+    pub(super) links: Vec<Range<usize>>,
     pub(super) marker: usize,
 }
 
@@ -82,7 +84,7 @@ pub(super) fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, 
     let mut job = LayoutJob { wrap: TextWrapping::wrap_at_width(wrap), ..LayoutJob::default() };
     job.break_on_newline = false;
     let chars: Vec<char> = text.chars().collect();
-    let mut out = Built { job, spans: Vec::new(), codes: Vec::new(), marker: 0 };
+    let mut out = Built { job, spans: Vec::new(), codes: Vec::new(), links: Vec::new(), marker: 0 };
     let slice = |a: usize, b: usize| -> String { chars[a..b].iter().collect() };
     if kind.is_code_block() {
         append_code(&mut out.job, &chars, l, colors);
@@ -105,9 +107,6 @@ pub(super) fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, 
     let span_format = |s: &Span| {
         let color = if s.link.is_some() { t.accent } else { l.color };
         let mut f = format(l, font(l, s.bold, s.code), color, s.italic);
-        if s.link.is_some() {
-            f.underline = Stroke::new(1.0, t.accent);
-        }
         if l.strike {
             f.strikethrough = Stroke::new(STRIKE, t.text_dim);
         } else if s.strike {
@@ -141,6 +140,9 @@ pub(super) fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, 
         let n = s.text.chars().count();
         if s.code {
             out.codes.push(idx..idx + n);
+        }
+        if s.link.is_some() {
+            out.links.push(idx..idx + n);
         }
         idx += n;
         out.job.append(&s.text, 0.0, format);

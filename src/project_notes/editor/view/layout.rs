@@ -171,6 +171,7 @@ impl Stack<'_> {
             marker: 0,
             len: self.lines[n].chars().count(),
             codes: Vec::new(),
+            links: Vec::new(),
             pitch: look(self.kinds[n], self.t, self.zoom).lh,
             zoom: self.zoom,
         }
@@ -271,7 +272,7 @@ impl Stack<'_> {
         let space = if kind.is_list() { LIST_SPACE * zoom } else { 0.0 };
         self.y += self.below + self.space_above(i) + space;
         self.below = 0.0;
-        let mut v = LineView { raw, x, height: l.lh, space, spans: b.spans, marker: b.marker, codes: b.codes, ..self.blank(i) };
+        let mut v = LineView { raw, x, height: l.lh, space, spans: b.spans, marker: b.marker, codes: b.codes, links: b.links, ..self.blank(i) };
         let has_marker = heading || kind.is_list() || kind == LineKind::Quote;
         if has_marker && v.marker > 0 && (shows || heading && v.marker == v.len) {
             let marker: String = text.chars().take(v.marker).collect();

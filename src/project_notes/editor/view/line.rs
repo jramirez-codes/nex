@@ -54,6 +54,8 @@ pub struct LineView {
     pub len: usize,
     /// Galley char ranges of inline code, to put a background behind.
     pub codes: Vec<Range<usize>>,
+    /// Galley char ranges of links, to underline.
+    pub links: Vec<Range<usize>>,
     /// The height of the first row.
     pub pitch: f32,
     /// The zoom it was laid out at.
@@ -126,6 +128,17 @@ pub(super) fn glyph_rects(g: &Galley, a: usize, b: usize) -> Vec<Rect> {
         Rect::from_min_max(Pos2::new(x(chars.start), top), Pos2::new(x(chars.end), top + first.font_impl_height))
     };
     rows_over(g, a, b).into_iter().map(glyphs).collect()
+}
+
+/// Where to underline chars `a..b` of `g`'s text (relative to `g`), one per row: from the left of
+/// the first char to the right of the last, and the y of their baseline. egui's own underline
+/// goes at the bottom of the row, which a note's tall lines put far below the letters.
+pub(super) fn baselines(g: &Galley, a: usize, b: usize) -> Vec<(f32, f32, f32)> {
+    let under = |(r, chars): (&PlacedRow, Range<usize>)| {
+        let x = |i: usize| r.pos.x + r.x_offset(i);
+        (x(chars.start), x(chars.end), r.min_y() + r.glyphs[chars.start].pos.y)
+    };
+    rows_over(g, a, b).into_iter().map(under).collect()
 }
 
 /// Rects (relative to `g`) over chars `a..b` of its text.

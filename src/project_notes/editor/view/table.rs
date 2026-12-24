@@ -25,6 +25,8 @@ pub struct Cell {
     pub spans: Vec<Span>,
     /// Galley char ranges of inline code.
     pub codes: Vec<Range<usize>>,
+    /// Galley char ranges of links, to underline.
+    pub links: Vec<Range<usize>>,
     /// The columns of its text in the source line.
     pub cols: Range<usize>,
     /// Its place in the grid: a click there is the cell's.
@@ -215,7 +217,7 @@ impl Table<'_> {
             let drop = ascent(self.p, font(l, false, false)) - ascent(self.p, font(l, false, true));
             lower(&mut galley, &b.codes, drop);
         }
-        Cell { at: Vec2::ZERO, galley, spans: b.spans, codes: b.codes, cols, area: Rect::NOTHING }
+        Cell { at: Vec2::ZERO, galley, spans: b.spans, codes: b.codes, links: b.links, cols, area: Rect::NOTHING }
     }
 
     /// The line of dashes: the rule under the header.
