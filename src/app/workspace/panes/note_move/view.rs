@@ -331,6 +331,7 @@ fn field(ui: &mut Ui, inks: Inks, sizes: Sizes, ask: &mut NoteMove, rect: Rect) 
     let height = ui.fonts_mut(|f| f.row_height(&font));
     let text = Rect::from_x_y_ranges(rect.left() + 44.0..=rect.right() - 16.0 - room, y - height / 2.0..=y + height / 2.0);
     let before = ask.name.clone();
+    ui.visuals_mut().text_cursor.stroke.color = full;
     let edit = TextEdit::singleline(&mut ask.name)
         .id(id)
         .font(font)
