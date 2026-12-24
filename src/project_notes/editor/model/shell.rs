@@ -91,6 +91,8 @@ struct Scanner {
     in_body: bool,
     /// The last line ended in an unescaped backslash.
     continued: bool,
+    /// Inside `((` and `))`, where `<<` is a shift.
+    arithmetic: bool,
     /// Met nesting this doesn't follow: keep everything from here on as it is.
     verbatim: bool,
 }
@@ -98,7 +100,7 @@ struct Scanner {
 impl Scanner {
     /// Whether the next line belongs to the command so far.
     fn unfinished(&self) -> bool {
-        self.continued || self.quote.is_some() || !self.heredocs.is_empty()
+        self.continued || self.quote.is_some() || self.arithmetic || !self.heredocs.is_empty()
     }
 
     /// Go past a line; what of it is to be run, if anything.
@@ -116,7 +118,8 @@ impl Scanner {
         if self.verbatim {
             self.continued = ends_in_backslash(line);
         }
-        self.in_body = !self.heredocs.is_empty() && self.quote.is_none() && !self.continued;
+        let open = self.quote.is_some() || self.arithmetic || self.continued;
+        self.in_body = !self.heredocs.is_empty() && !open;
         (quoted || !blank(kept)).then_some(kept)
     }
 
@@ -166,6 +169,15 @@ impl Scanner {
                     let before = line[..i].trim_end_matches([' ', '\t']).len();
                     return &line[..before.max(escaped)];
                 }
+                (None, '(') if rest.starts_with("((") => {
+                    self.arithmetic = true;
+                    step = 2;
+                }
+                (None, ')') if self.arithmetic && rest.starts_with("))") => {
+                    self.arithmetic = false;
+                    step = 2;
+                }
+                (None, '<') if self.arithmetic => {}
                 (None, '<') if rest.starts_with("<<<") => step = 3,
                 (None, '<') if rest.starts_with("<<") => step = self.open_heredoc(rest),
                 (None, ' ' | '\t' | ';') => starts_word = true,
@@ -183,6 +195,7 @@ impl Scanner {
     fn give_up(&mut self) {
         self.verbatim = true;
         self.quote = None;
+        self.arithmetic = false;
         self.heredocs.clear();
     }
 
@@ -291,6 +304,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shift_in_arithmetic_opens_no_heredoc() {
+        for command in ["echo $((1<<2))", "echo $((1 << n))", "((x <<= 2))"] {
+            let text = format!("$ {command}\n4\n$ ls");
+            becomes("console", &text, &format!("{command}\nls"));
+        }
+        becomes("console", "$ echo $((1 +\n> 1<<n))\n2", "echo $((1 +\n1<<n))");
+        becomes("sh", "echo $((1<<2))\n# c\nls", "echo $((1<<2))\nls");
+        kept("sh", "(cat <<EOF\n# a\nEOF\n)");
+        kept("sh", "((n<<=1)); cat <<EOF\n# a\nEOF");
+    }
+
+    #[test]
     fn a_quoted_string_over_lines_is_kept() {
         kept("sh", "echo \"a # b\n\n# c\" 'd\n#e'");
     }
@@ -342,9 +367,9 @@ mod tests {
 
     #[test]
     fn any_block_gives_clean_commands() {
-        const FRAGMENTS: [&str; 24] = [
+        const FRAGMENTS: [&str; 26] = [
             "'", "\"", "#", " ", "<<EOF", "<<-", "EOF", "\\", "$ ", "> ", "$(", "${", "`", "$'", "ls", "a", ";", "é", "日本", "\t", "\u{1b}", "\r",
-            "\u{85}", "<<<",
+            "\u{85}", "<<<", "((", "))",
         ];
         const LANGS: [&str; 7] = ["sh", "bash", "zsh", "console", "Console", "rust", ""];
         for seed in 1..=2000u64 {
