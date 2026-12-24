@@ -463,7 +463,7 @@ def cut(out: Path, draft: bool) -> None:
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
     joined = ["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
     subprocess.run([*joined, "-i", str(score), "-c:v", "libx264", "-preset", "slow" if not draft else "fast", "-threads", "4",
-                    "-crf", "21", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                    "-crf", "24", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out / "promo.mp4")], check=True)
     if not draft:
