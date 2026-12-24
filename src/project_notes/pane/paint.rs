@@ -87,6 +87,7 @@ impl NotePane {
         }
         let out = self.editor.show(ui, painter, text, EditorArgs { id: Id::new(("note-editor", pane)), theme, focused, animate, zoom, touch: back });
         self.note_changes();
+        self.note_read(ui.ctx());
         if let Some(field) = self.editor.find_field() {
             // Steady, like the note's own caret.
             search_bar(painter, body, body.top(), field, theme, focused);

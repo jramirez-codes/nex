@@ -33,10 +33,27 @@ pub fn take_close_reports() -> Vec<String> {
     std::mem::take(&mut *CLOSE_REPORTS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// The longest the app's quit waits for [`REPORTS`].
+const REPORT_WAIT: Duration = Duration::from_millis(1500);
+
+/// The threads that tell the index what was read in panes closed since. Nothing is lost with
+/// one but a highlight that shows again, so quitting waits only a moment for them, and nothing
+/// else does.
+static REPORTS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Run `work`, which tells the index what was read, on a thread of its own.
+pub(super) fn spawn_report(work: impl FnOnce() + Send + 'static) {
+    let Ok(handle) = std::thread::Builder::new().name("nex-note-seen".into()).spawn(work) else { return };
+    let mut reports = REPORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    reports.retain(|h| !h.is_finished());
+    reports.push(handle);
+}
+
 /// Wait until every close thread has finished, or `limit` has passed: for the app's quit,
 /// after it dropped its note panes.
 pub fn finish_closes(limit: Duration) {
     let end = Instant::now() + limit;
+    let reports_end = end.min(Instant::now() + REPORT_WAIT);
     loop {
         let (done, left) = {
             let mut closes = CLOSES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -47,7 +64,8 @@ pub fn finish_closes(limit: Duration) {
         for (_, handle) in done {
             let _ = handle.join();
         }
-        if left == 0 || Instant::now() >= end {
+        let telling = Instant::now() < reports_end && REPORTS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|h| !h.is_finished());
+        if (left == 0 && !telling) || Instant::now() >= end {
             return;
         }
         std::thread::sleep(CLOSE_POLL);
@@ -232,6 +250,7 @@ impl Drop for NotePane {
     /// write), and that copy is removed once the host has the text: quitting while the host
     /// doesn't answer loses nothing.
     fn drop(&mut self) {
+        self.tell_seen_at_close();
         if !self.loaded {
             if let Some(mut close) = self.early_close() {
                 close.copy_first(copies_dir().as_deref());

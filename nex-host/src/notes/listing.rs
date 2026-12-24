@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use super::fresh::settled;
 use super::index::{Entry, load_index};
 use super::text::{checkboxes, title_of};
 use super::{Note, check_name, notes_dir};
@@ -28,7 +29,7 @@ pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Opti
         Some(e) => (e.started_by.clone(), e.started_at, None, fallback),
         None => (None, fallback, None, fallback),
     };
-    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes }
+    Note { file: file.to_string(), title, started_by, started_at, edited_by, edited_at, checked, boxes, fresh: Vec::new() }
 }
 
 /// Every note in `dir`, the latest edited first. A folder with no notes folder has none.
@@ -73,4 +74,17 @@ pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
         .or_else(|| notes.iter().position(|n| n.file.strip_suffix(".md") == Some(stem)))
         .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)));
     Ok(at.map(|i| notes.swap_remove(i)))
+}
+
+/// Note `file`'s text, and its metadata (`None` when it isn't listed) with the lines of that
+/// text you haven't read ([`Note::fresh`]).
+pub fn read_with_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note>)> {
+    let text = read(dir, file)?;
+    let mut note = find(dir, file)?;
+    if let Some(note) = note.as_mut().filter(|n| n.file == file)
+        && let Some(entry) = load_index(dir).notes.get(file)
+    {
+        note.fresh = settled(&text, &entry.unread.marks);
+    }
+    Ok((text, note))
 }

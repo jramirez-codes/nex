@@ -92,6 +92,7 @@ fn full_note() -> Note {
         edited_at: 5_000,
         checked: 1,
         boxes: 3,
+        fresh: Vec::new(),
     }
 }
 

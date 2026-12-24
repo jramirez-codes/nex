@@ -97,6 +97,11 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// It is going on by itself.
+    pub(super) fn playing(&self) -> bool {
+        self.playing
+    }
+
     fn command(&mut self, cmd: ReadCommand) {
         match cmd {
             ReadCommand::PlayPause => {

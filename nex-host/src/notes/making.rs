@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use super::fresh::Unread;
 use super::index::{Entry, Index, ensure_dir, load_index, lock, store_index};
 use super::listing::note_of;
 use super::text::{slug, title_of, title_of_leading};
@@ -78,8 +79,15 @@ fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64, key: Optio
         }
     }
     let file = write_new(dir, &index, &slug(&title), text)?;
-    let entry =
-        Entry { title, started_by: Some(by.clone()), started_at: now, edited_by: Some(by.clone()), edited_at: now, key: key.map(String::from) };
+    let entry = Entry {
+        title,
+        started_by: Some(by.clone()),
+        started_at: now,
+        edited_by: Some(by.clone()),
+        edited_at: now,
+        key: key.map(String::from),
+        unread: Unread::default(),
+    };
     let note = note_of(&file, text, Some(&entry), None);
     index.notes.insert(file, entry);
     store_index(dir, &mut index)?;

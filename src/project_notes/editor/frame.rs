@@ -54,7 +54,6 @@ impl Editor {
     /// place the caret, a click on a checkbox ticks it, and Ctrl+click or a tap opens a link
     /// ([`EditorOutput::open`]).
     pub fn show(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: EditorArgs) -> EditorOutput {
-        let _ = args.animate; // the scroll's easing follows the app's setting itself
         let t = args.theme;
         let zoom = args.zoom;
         let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
@@ -86,6 +85,7 @@ impl Editor {
         let selection = if editing { self.selection() } else { None };
         // The search field has the caret while it is open.
         let caret = (editing && self.find.is_none()).then_some(self.caret);
+        self.paint_fresh(&p, origin, t);
         self.paint_reading_marks(&p, origin, t);
         let current = self.paint_matches(&p, lay, origin, t, selection);
         let (text_theme, selection) = match &current {
@@ -98,6 +98,7 @@ impl Editor {
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
+        self.follow_fresh(ui, rect, args.focused, args.animate);
         EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), open: self.links.open.take() }
     }
 

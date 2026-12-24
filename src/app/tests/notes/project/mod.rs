@@ -77,6 +77,7 @@ pub(super) fn remote_note(file: &str) -> notes::Note {
         edited_at: 6,
         checked: 0,
         boxes: 0,
+        fresh: Vec::new(),
     }
 }
 
@@ -122,25 +123,4 @@ pub(super) fn settle_jobs(h: &mut TestApp) {
 /// Records the request; a listing is answered with the line in `list` when there is one,
 /// anything else with `answer`'s.
 #[cfg(target_os = "linux")]
-pub(super) const FAKE_SSH: &str = "#!/bin/sh\nread -r line\necho \"$line\" >> \"$FAKE_LOG\"\ncase \"$line\" in *note_list*) [ -f \"$FAKE_LIST\" ] && exec cat \"$FAKE_LIST\";; esac\ncat \"$FAKE_ANSWER\"\n";
-
-/// A stand-in `ssh` that records what it is sent and answers with the line in `answer`.
-/// Changes `PATH` (every test of nextest runs in a process of its own).
-#[cfg(target_os = "linux")]
-pub(super) fn fake_ssh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!("nex-app-{name}-{}", std::process::id()));
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let (log, answer) = (root.join("log"), root.join("answer"));
-    std::fs::write(bin.join("ssh"), FAKE_SSH).unwrap();
-    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the test's own process, before it starts anything that reads the environment.
-    unsafe {
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
-        std::env::set_var("FAKE_LOG", &log);
-        std::env::set_var("FAKE_ANSWER", &answer);
-        std::env::set_var("FAKE_LIST", root.join("list"));
-    }
-    (log, answer)
-}
+pub(super) const FAKE_SSH: &str = "read -r line\necho \"$line\" >> \"$here/log\"\ncase \"$line\" in *note_list*) [ -f \"$here/list\" ] && exec cat \"$here/list\";; esac\ncat \"$here/answer\"\n";

@@ -18,6 +18,7 @@
 //!   Nothing there draws;
 //! - `view/`: laying lines out as galleys, painting them, and where a char is;
 //! - `reading/`: the Reading aid;
+//! - `fresh`: the lines an agent changed, highlighted until they're read;
 //! - `tests/`: the whole editor, through a real egui context.
 //!
 //! The pane around it (saving, which keys reach it) is `project_notes::pane`.
@@ -32,6 +33,7 @@ mod find;
 mod folding;
 mod formatting;
 mod frame;
+mod fresh;
 mod input;
 mod model;
 mod moving;
@@ -46,6 +48,7 @@ pub use input::touch::take_gesture_claim;
 use egui::Id;
 
 use crate::project_notes::editor::find::Find;
+use crate::project_notes::editor::fresh::Fresh;
 use crate::project_notes::editor::input::links::Links;
 use crate::project_notes::editor::input::mouse::{Drag, FoldClick};
 use crate::project_notes::editor::input::touch::Touch;
@@ -132,6 +135,8 @@ pub struct Editor {
     fold_click: Option<FoldClick>,
     /// The Reading aid, while it runs (see `reading`).
     reading: Option<Reading>,
+    /// The lines an agent changed that haven't been read yet (see `fresh`).
+    fresh: Fresh,
     /// The search of the note, while its field is open (see `find`).
     find: Option<Find>,
     /// The empty pair of markers just put in: the edit count and caret then, and the mark (see
@@ -170,6 +175,7 @@ impl Editor {
             pressed: None,
             fold_click: None,
             reading: None,
+            fresh: Fresh::default(),
             find: None,
             pair: None,
             links: Links::default(),
@@ -200,6 +206,7 @@ impl Editor {
         self.redo.clear();
         self.typing = false;
         self.edits += 1;
+        self.fresh_reloaded();
         self.after_reload(found);
     }
 
@@ -253,6 +260,7 @@ impl Editor {
         self.typing = false;
         self.reveal_caret = true;
         self.pref_x = None;
+        self.fresh.acted = true;
     }
 
     fn end(&self) -> Pos {
