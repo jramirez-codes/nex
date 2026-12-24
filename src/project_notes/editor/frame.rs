@@ -89,7 +89,7 @@ impl Editor {
         self.paint_copy_buttons(&p, origin, t);
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
-        EditorOutput { changed, blinks: false, menu: self.touch.menu.take() }
+        EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), open: self.links.open.take() }
     }
 
     /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top

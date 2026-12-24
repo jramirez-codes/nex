@@ -45,12 +45,14 @@ pub struct NotePaint<'a> {
 }
 
 /// What painting a note pane asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoteAction {
     /// The back chevron was tapped.
     Back,
     /// Selecting ended: show the edit menu over the selection, in this style.
     Menu(crate::ui::overlays::edit_menu::MenuStyle),
+    /// A link was clicked or tapped: open its address.
+    Open(String),
 }
 
 impl NotePane {
@@ -103,7 +105,7 @@ impl NotePane {
                 Choice::Mine => self.keep_mine(ui.ctx()),
             }
         }
-        action.or(out.menu.map(NoteAction::Menu))
+        action.or(out.open.map(NoteAction::Open)).or(out.menu.map(NoteAction::Menu))
     }
 }
 

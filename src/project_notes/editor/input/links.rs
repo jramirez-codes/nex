@@ -1,0 +1,65 @@
+//! Opening links: Ctrl+click (Cmd+click on macOS), as in the terminal, or a finger's tap. A plain
+//! click is the editor's, and places the caret.
+
+use egui::{CursorIcon, Response, Ui, Vec2};
+
+use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::input::mouse::Drag;
+use crate::project_notes::editor::model::links;
+
+/// What opening links keeps between frames.
+#[derive(Default)]
+pub struct Links {
+    /// The address of the link the finger went down on.
+    pressed: Option<String>,
+    /// The address to open, taken by [`Editor::show`]'s output.
+    pub open: Option<String>,
+}
+
+impl Editor {
+    /// What the link at `at` (column coordinates) opens.
+    pub(in crate::project_notes::editor) fn link_under(&self, at: Vec2) -> Option<String> {
+        let (line, cols) = self.layout()?.link_at(at)?;
+        let address: String = self.lines.get(line)?.chars().skip(cols.start).take(cols.len()).collect();
+        links::opens(&address)
+    }
+
+    /// The mouse over the text at `at`, its button `pressed` this frame: with Ctrl (Cmd) held, a
+    /// link shows the hand and a press opens it. True when the press is a link's, up to its
+    /// release: it moves no caret and selects nothing.
+    pub(super) fn link_click(&mut self, ui: &Ui, resp: &Response, at: Option<Vec2>, pressed: bool) -> bool {
+        if self.drag == Drag::Link && !pressed {
+            return true;
+        }
+        let idle = pressed || self.drag == Drag::None;
+        if !idle || !resp.hovered() || !ui.input(|i| i.modifiers.command && !i.any_touches()) {
+            return false;
+        }
+        let Some(address) = at.and_then(|a| self.link_under(a)) else { return false };
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if pressed {
+            self.links.open = Some(address);
+            self.drag = Drag::Link;
+            self.pressed = None;
+        }
+        pressed
+    }
+
+    /// A finger went down on the text at `at` (`None`: on something else, or it was the mouse).
+    /// Remember the link there, unless the press only stops a fling.
+    pub(super) fn link_press(&mut self, ui: &Ui, at: Option<Vec2>) {
+        let still = !self.scroll.pan.flinging(ui.ctx());
+        self.links.pressed = at.filter(|_| still).and_then(|a| self.link_under(a));
+    }
+
+    /// Open the link that was tapped, if this frame ends a tap on one; the caret then stays where
+    /// it is. (A double tap still takes the word.)
+    pub(super) fn link_tap(&mut self, resp: &Response) -> bool {
+        let once = resp.clicked() && !resp.double_clicked() && !resp.triple_clicked();
+        if !once || self.drag != Drag::Finger || self.pressed.is_none() {
+            return false;
+        }
+        self.links.open = self.links.pressed.take();
+        self.links.open.is_some()
+    }
+}

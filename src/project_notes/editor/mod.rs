@@ -11,7 +11,7 @@
 //!
 //! - `editing` (changing the text at the caret), `undo` (its steps) and `folding` (folds and the
 //!   caret);
-//! - `input/`: the keys, the mouse and the finger;
+//! - `input/`: the keys, the mouse and the finger, and opening links;
 //! - `model/`: the document as lines, what kind each is, what folds and what raw syntax shows.
 //!   Nothing there draws;
 //! - `view/`: laying lines out as galleys, painting them, and where a char is;
@@ -40,6 +40,7 @@ pub use input::touch::take_gesture_claim;
 
 use egui::Id;
 
+use crate::project_notes::editor::input::links::Links;
 use crate::project_notes::editor::input::mouse::{Drag, FoldClick};
 use crate::project_notes::editor::input::touch::Touch;
 use crate::project_notes::editor::model::Pos;
@@ -69,7 +70,7 @@ pub struct EditorArgs<'a> {
 }
 
 /// What a frame of the editor did.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditorOutput {
     /// The text changed this frame (a click ticked a checkbox).
     pub changed: bool,
@@ -77,6 +78,8 @@ pub struct EditorOutput {
     pub blinks: bool,
     /// Selecting ended: ask for the edit menu over the selection, in this style.
     pub menu: Option<MenuStyle>,
+    /// A link was clicked or tapped: the address to open.
+    pub open: Option<String>,
 }
 
 /// A live-preview editor over one markdown text (see the module docs).
@@ -123,6 +126,8 @@ pub struct Editor {
     fold_click: Option<FoldClick>,
     /// The Reading aid, while it runs (see `reading`).
     reading: Option<Reading>,
+    /// The link pressed, and the one to open (see `input::links`).
+    links: Links,
 }
 
 impl Editor {
@@ -154,6 +159,7 @@ impl Editor {
             pressed: None,
             fold_click: None,
             reading: None,
+            links: Links::default(),
         }
     }
 

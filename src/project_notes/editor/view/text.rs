@@ -102,9 +102,9 @@ pub(super) fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, 
     // The revealed source columns, in the content's own.
     let shown = reveal.start.saturating_sub(marker)..reveal.end.saturating_sub(marker);
     let span_format = |s: &Span| {
-        let color = if s.link { t.accent } else { l.color };
+        let color = if s.link.is_some() { t.accent } else { l.color };
         let mut f = format(l, font(l, s.bold, s.code), color, s.italic);
-        if s.link {
+        if s.link.is_some() {
             f.underline = Stroke::new(1.0, t.accent);
         }
         if l.strike {
@@ -122,7 +122,7 @@ pub(super) fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, 
         }
         let text = slice(marker + a, marker + b);
         out.job.append(&text, 0.0, dim.clone());
-        out.spans.push(Span { text, bold: false, italic: false, code: false, link: false, strike: false, src: a..b, arrow: false });
+        out.spans.push(Span { text, bold: false, italic: false, code: false, link: None, strike: false, src: a..b, arrow: false });
         b - a
     };
     // The source read so far, and the galley's chars.

@@ -22,6 +22,8 @@ pub enum Drag {
     Finger,
     /// The finger's long press already took the word under it.
     Held,
+    /// It opened a link: the rest of the press does nothing.
+    Link,
 }
 
 /// A click on a fold arrow. Clicked again in the same place, it is the same arrow's, though a
@@ -72,8 +74,18 @@ impl Editor {
         let ptr = self.pointer(ui, rect, resp, left);
         self.hover(ui, resp, ptr.hit);
         self.pressed = self.pressed.filter(|(_, edits)| *edits == self.edits);
+        let text = ptr.at.filter(|_| matches!(ptr.hit, Some(Hit::Text(_))));
+        if self.link_click(ui, resp, text, ptr.pressed && !ptr.touching) {
+            if !ptr.down {
+                self.drag = Drag::None;
+            }
+            return false;
+        }
+        if ptr.pressed && resp.hovered() {
+            self.link_press(ui, text.filter(|_| ptr.touching));
+        }
         self.press_or_drag(ui, rect, resp, ptr);
-        let on = self.pressed.map(|(h, _)| h);
+        let on = if self.link_tap(resp) { None } else { self.pressed.map(|(h, _)| h) };
         self.click_text(resp, ptr.hit, on);
         self.clicks(resp, ptr.hit, ptr.touching);
         let changed = self.click_marks(rect, resp, ptr.screen, on);

@@ -1,7 +1,9 @@
-//! Inline markdown: `code`, **bold**, *italic* and [links](url) parsed into styled spans, and
-//! the map between the rendered (shown) chars and the source's columns.
+//! Inline markdown: `code`, **bold**, *italic*, [links](url) and bare `https://` addresses
+//! parsed into styled spans, and the map between the rendered (shown) chars and the source's columns.
 
 use std::ops::Range;
+
+use crate::project_notes::editor::model::links;
 
 /// A run of shown text in one style.
 #[derive(Clone, Debug, PartialEq)]
@@ -11,7 +13,9 @@ pub struct Span {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
-    pub link: bool,
+    /// Part of a link: where its address starts and ends in the source. A bare address is its
+    /// own text.
+    pub link: Option<(usize, usize)>,
     /// `~~struck through~~`.
     pub strike: bool,
     /// Where `text` is in the source, in chars.
@@ -34,7 +38,7 @@ struct Style {
     bold: bool,
     italic: bool,
     code: bool,
-    link: bool,
+    link: Option<(usize, usize)>,
     strike: bool,
 }
 
@@ -106,7 +110,8 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
         // What this char starts, if anything: (content range, end of the construct, style).
         let found = match c {
             '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1, Style { code: true, ..style }, false)),
-            '[' => link(chars, i, hi).map(|(t, end)| (t, end, Style { link: true, ..style }, true)),
+            '[' => links::bracketed(chars, i, hi).map(|(t, a, end)| (t, end, Style { link: Some((a.start, a.end)), ..style }, true)),
+            'h' | 'H' => links::bare_end(chars, i, hi).map(|end| (i..end, end, Style { link: Some((i, end)), ..style }, true)),
             '*' | '_' => emphasis(chars, i, hi, style),
             '~' => strike(chars, i, hi).map(|(t, end)| (t, end, Style { strike: true, ..style }, false)),
             _ => None,
@@ -130,16 +135,6 @@ fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>
         run = end;
     }
     push_text(out, chars, run..hi, style);
-}
-
-/// `[text](url)` at `i`: the text's range and where the link ends.
-fn link(chars: &[char], i: usize, hi: usize) -> Option<(Range<usize>, usize)> {
-    let close = find(chars, i + 1, hi, &[']'])?;
-    if close == i + 1 || chars.get(close + 1) != Some(&'(') {
-        return None;
-    }
-    let end = find(chars, close + 2, hi, &[')'])?;
-    Some((i + 1..close, end + 1))
 }
 
 /// `~~struck~~` at `i`: the content's range and where the construct ends.
@@ -231,7 +226,7 @@ mod tests {
     use super::*;
 
     fn flat(spans: &[Span]) -> Vec<(&str, bool, bool, bool, bool)> {
-        spans.iter().map(|s| (s.text.as_str(), s.bold, s.italic, s.code, s.link)).collect()
+        spans.iter().map(|s| (s.text.as_str(), s.bold, s.italic, s.code, s.link.is_some())).collect()
     }
 
     #[test]
@@ -271,6 +266,21 @@ mod tests {
     }
 
     #[test]
+    fn links_know_their_address() {
+        let of = |text: &str| {
+            let chars: Vec<char> = text.chars().collect();
+            let link = |s: &Span| s.link.map(|(a, b)| (s.text.clone(), chars[a..b].iter().collect::<String>()));
+            spans(text).iter().filter_map(link).collect::<Vec<_>>()
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(of("é [t](https://a.b/c_(d)) x"), [pair("t", "https://a.b/c_(d)")]);
+        assert_eq!(of("[t](a(b) x"), [pair("t", "a(b")], "brackets that don't pair up");
+        assert_eq!(of("**see https://a.b/c_d_e**."), [pair("https://a.b/c_d_e", "https://a.b/c_d_e")]);
+        assert_eq!(of("[https://a.b](https://c.d)"), [pair("https://a.b", "https://c.d")], "one link, not two");
+        assert!(of("`https://a.b` `[t](https://a.b)`").is_empty(), "code stays plain");
+    }
+
+    #[test]
     fn what_does_not_close_is_plain() {
         for t in ["**x", "*x", "`x", "[x](y", "[x] (y)", "snake_case_name", "2 * 3 * 4", "a ** b", "``", "[](u)"] {
             let s = spans(t);
@@ -300,7 +310,7 @@ mod tests {
         assert!(spans("**a->b**").iter().any(|s| s.arrow && s.bold));
         assert!(spans("~~->~~").iter().any(|s| s.arrow && s.strike));
         let s = spans("[a->b](u->v)");
-        assert_eq!(s.iter().map(|s| (s.text.as_str(), s.link)).collect::<Vec<_>>(), [("a", true), ("→", true), ("b", true)]);
+        assert_eq!(s.iter().map(|s| (s.text.as_str(), s.link.is_some())).collect::<Vec<_>>(), [("a", true), ("→", true), ("b", true)]);
     }
 
     #[test]
