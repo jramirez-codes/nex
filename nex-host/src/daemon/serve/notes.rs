@@ -1,13 +1,13 @@
 //! Answers about notes: list, read, make, delete and save the notes of a folder.
 
-use nex_host::notes::{self, Author, FreshLine, Saved};
+use nex_host::notes::{self, Author, Saved};
 use nex_host::paths::expand_home;
 use nex_host::proto::{NoteFolder, Response, note_failure};
 use nex_host::util::now_ms;
 
-/// You have read `lines` of note `file`, which an agent changed.
-pub(super) fn note_seen(dir: &str, file: &str, lines: &[FreshLine]) -> Response {
-    match notes::seen(&expand_home(dir), file, lines) {
+/// You have read the lines `ids`, which an agent changed.
+pub(super) fn note_seen(dir: &str, ids: &[u64]) -> Response {
+    match notes::seen(&expand_home(dir), ids) {
         Ok(()) => Response::ok(),
         Err(e) => note_failure(&e),
     }
@@ -27,9 +27,7 @@ pub(super) fn note_list(dirs: Vec<String>) -> Response {
 
 /// Note `file`'s text and metadata.
 pub(super) fn note_read(dir: &str, file: &str) -> Response {
-    let dir = expand_home(dir);
-    let found = notes::read(&dir, file).and_then(|text| Ok((text, notes::find(&dir, file)?)));
-    match found {
+    match notes::read_with_note(&expand_home(dir), file) {
         Ok((text, note)) => Response { ok: true, text: Some(text), note, ..Response::default() },
         Err(e) => note_failure(&e),
     }

@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Author, FreshLine, GITIGNORE, INDEX, notes_dir};
+use super::fresh::Mark;
+use super::{Author, GITIGNORE, INDEX, notes_dir};
 
 /// What [`ensure_dir`] writes to [`GITIGNORE`]: nex's files, never the notes.
 const GITIGNORE_TEXT: &str = "# nex's bookkeeping; the notes (*.md) are yours to commit.\n.lock\nindex.json\n.*.tmp\n";
@@ -25,7 +26,7 @@ pub(super) struct Entry {
     pub(super) key: Option<String>,
     /// The lines agents changed that you haven't read yet, as of the last save or `seen`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) fresh: Vec<FreshLine>,
+    pub(super) unread: Vec<Mark>,
 }
 
 /// The sidecar's contents.

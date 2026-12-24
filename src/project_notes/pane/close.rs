@@ -232,6 +232,7 @@ impl Drop for NotePane {
     /// write), and that copy is removed once the host has the text: quitting while the host
     /// doesn't answer loses nothing.
     fn drop(&mut self) {
+        self.tell_seen_at_close();
         if !self.loaded {
             if let Some(mut close) = self.early_close() {
                 close.copy_first(copies_dir().as_deref());

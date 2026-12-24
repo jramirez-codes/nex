@@ -10,6 +10,7 @@ use egui::{Painter, Pos2, Rect, Ui};
 use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::reading::Reading;
 use crate::ui::theme::Theme;
 
 /// Without input for this long (seconds) nobody is taken to be reading.
@@ -30,16 +31,46 @@ const FADE: f64 = 0.4;
 const FILL_ALPHA: f32 = 0.12;
 /// How strong the bar beside it is.
 const BAR_ALPHA: f32 = 0.7;
-/// How far left of the column the bar starts, and its width (at zoom 1).
-const BAR_OUT: f32 = 8.0;
+/// How far right of the column the bar is, and its width (at zoom 1): on that side nothing else
+/// is drawn, where the left margin has the fold arrows and the headings' markers.
+const BAR_OUT: f32 = 6.0;
 const BAR_WIDTH: f32 = 2.0;
+/// How much of a line's top or bottom may be cut off with the line still shown whole.
+const CUT: f32 = 2.0;
 
 /// One highlighted line.
 struct Mark {
+    /// What the note's index knows it by ([`FreshLine::id`]).
+    index_id: u64,
     /// The line's text when it was marked: with other text it is no longer the agent's.
     text: String,
     /// How long it has been read so far (seconds).
     on_screen: f64,
+    /// The parts of the line that have been on screen, as fractions of its height, in order
+    /// and apart.
+    shown: Vec<(f32, f32)>,
+}
+
+impl Mark {
+    /// The part of the line from `from` to `to` is on screen.
+    fn show(&mut self, from: f32, to: f32) {
+        let mut all = (from, to);
+        self.shown.retain(|&(a, b)| {
+            let apart = b < all.0 || a > all.1;
+            if !apart {
+                all = (all.0.min(a), all.1.max(b));
+            }
+            apart
+        });
+        self.shown.push(all);
+        self.shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    /// Whether all of the line, `height` tall, has been on screen.
+    fn all_shown(&self, height: f32) -> bool {
+        let cut = CUT / height.max(1.0);
+        matches!(self.shown[..], [(from, to)] if from <= cut && to >= 1.0 - cut)
+    }
 }
 
 /// A read line whose highlight is going.
@@ -54,8 +85,10 @@ struct Fading {
 pub(super) struct Fresh {
     /// The marks, by line id.
     marks: HashMap<u64, Mark>,
-    /// The lines read and not yet taken.
-    read: Vec<FreshLine>,
+    /// The lines read, and those the user changed (theirs now), not yet taken: their ids in the
+    /// index.
+    read: Vec<u64>,
+    mine: Vec<u64>,
     fading: Vec<Fading>,
     /// The last frame's time, and the marked lines that were being read in it.
     seen_at: f64,
@@ -64,6 +97,9 @@ pub(super) struct Fresh {
     was_focused: bool,
     /// When the user last did something in this pane.
     acted_at: Option<f64>,
+    /// They edited or moved the caret since the last frame, which a phone's keyboard does without
+    /// an input event.
+    pub(super) acted: bool,
 }
 
 #[cfg(test)]
@@ -77,6 +113,11 @@ impl Editor {
         };
         self.fresh.marks.iter().map(on_its_line).collect()
     }
+
+    /// [`take_read`](Self::take_read), what was read apart from what the user changed.
+    pub(super) fn take_read_and_mine(&mut self) -> (Vec<u64>, Vec<u64>) {
+        (std::mem::take(&mut self.fresh.read), std::mem::take(&mut self.fresh.mine))
+    }
 }
 
 impl Editor {
@@ -86,16 +127,37 @@ impl Editor {
         for f in lines {
             let Some(text) = self.lines.get(f.line).filter(|l| line_hash(l) == f.hash) else { continue };
             let id = self.ids[f.line];
-            let on_screen = old.remove(&id).filter(|m| m.text == *text).map_or(0.0, |m| m.on_screen);
-            self.fresh.marks.insert(id, Mark { text: text.clone(), on_screen });
+            let same = old.remove(&id).filter(|m| m.index_id == f.id && m.text == *text);
+            let mark = same.unwrap_or_else(|| Mark { index_id: f.id, text: text.clone(), on_screen: 0.0, shown: Vec::new() });
+            self.fresh.marks.insert(id, mark);
         }
         let marks = &self.fresh.marks;
         self.fresh.fading.retain(|f| !marks.contains_key(&f.id));
     }
 
-    /// The lines read since the last call, for the note's index.
-    pub fn take_read(&mut self) -> Vec<FreshLine> {
-        std::mem::take(&mut self.fresh.read)
+    /// The lines read since the last call, and those the user changed, by their ids in the
+    /// note's index, which is to forget them. (A save takes away the changed ones too, but one
+    /// changed back before it leaves nothing to save.)
+    pub fn take_read(&mut self) -> Vec<u64> {
+        let mut read = std::mem::take(&mut self.fresh.read);
+        read.append(&mut self.fresh.mine);
+        read
+    }
+
+    /// The text was replaced by the file's: highlights of lines that aren't in it go, which says
+    /// nothing about who changed them.
+    pub(super) fn fresh_reloaded(&mut self) {
+        let mine = self.fresh.mine.len();
+        self.drop_changed();
+        self.fresh.mine.truncate(mine);
+    }
+
+    /// The user changed the text.
+    pub(super) fn fresh_edited(&mut self) {
+        self.fresh.acted = true;
+        if !self.fresh.marks.is_empty() {
+            self.drop_changed();
+        }
     }
 
     /// This frame of the reading of the highlighted lines (after it is laid out and scrolled).
@@ -103,7 +165,10 @@ impl Editor {
         let (now, window, input) = ui.input(|i| (i.time, i.focused, !i.events.is_empty()));
         let focused = focused && window;
         let fresh = &mut self.fresh;
-        if focused && (input || !fresh.was_focused) {
+        let acted = std::mem::take(&mut fresh.acted);
+        // Following the Reading aid is reading, with the hands off.
+        let following = self.reading.as_ref().is_some_and(Reading::playing);
+        if focused && (input || acted || following || !fresh.was_focused) {
             fresh.acted_at = Some(now);
         }
         fresh.was_focused = focused;
@@ -124,16 +189,21 @@ impl Editor {
         let attentive = focused && fresh.acted_at.is_some_and(|t| now - t <= ATTENTION);
         if let Some((_, lay)) = self.view.as_ref().filter(|_| attentive) {
             let view = self.scroll.pos..self.scroll.pos + rect.height();
-            let mut current: Vec<(usize, u64)> = at
-                .iter()
-                .filter(|&(&line, _)| {
-                    lay.lines.get(line).is_some_and(|l| {
-                        let inside = (l.top + l.height).min(view.end) - l.top.max(view.start);
-                        !l.hidden && inside > 0.0 && inside >= 0.5 * l.height.min(rect.height())
-                    })
-                })
-                .map(|(&line, &id)| (line, id))
-                .collect();
+            let mut current: Vec<(usize, u64)> = Vec::new();
+            for (&line, &id) in &at {
+                let Some(l) = lay.lines.get(line).filter(|l| !l.hidden && l.height > 0.0) else { continue };
+                let (from, to) = (l.top.max(view.start), (l.top + l.height).min(view.end));
+                if to <= from {
+                    continue;
+                }
+                if let Some(mark) = fresh.marks.get_mut(&id) {
+                    mark.show((from - l.top) / l.height, (to - l.top) / l.height);
+                }
+                // Of a line taller than the view any part will do: its end may be a single row.
+                if l.height > rect.height() || to - from >= 0.5 * l.height {
+                    current.push((line, id));
+                }
+            }
             current.sort_unstable();
             let words: usize = current.iter().map(|&(line, _)| self.lines[line].split_whitespace().count()).sum();
             let need = (BASE_TIME + words as f64 / WORDS_PER_SECOND).min(MAX_TIME);
@@ -148,9 +218,12 @@ impl Editor {
                     fresh.reading.push(id);
                     continue;
                 }
+                if !mark.all_shown(lay.lines[line].height) {
+                    continue;
+                }
                 let Some(mark) = fresh.marks.remove(&id) else { continue };
                 any_read = true;
-                fresh.read.push(FreshLine { line, hash: line_hash(&mark.text) });
+                fresh.read.push(mark.index_id);
                 if animate {
                     fresh.fading.push(Fading { id, text: mark.text, since: now });
                 }
@@ -182,7 +255,14 @@ impl Editor {
             }
         }
         let kept: HashSet<u64> = at.values().copied().collect();
-        fresh.marks.retain(|id, _| kept.contains(id));
+        let mine = &mut fresh.mine;
+        fresh.marks.retain(|id, mark| {
+            let keep = kept.contains(id);
+            if !keep {
+                mine.push(mark.index_id);
+            }
+            keep
+        });
         fresh.fading.retain(|f| fading.contains(&f.id));
         at
     }
@@ -220,7 +300,7 @@ impl Editor {
             open = true;
         }
         let clip = p.clip_rect();
-        let bar_left = (origin.x - BAR_OUT * lay.zoom).max(clip.left());
+        let bar_left = (origin.x + lay.width + BAR_OUT * lay.zoom).min(clip.right() - BAR_WIDTH * lay.zoom);
         for (top, bottom, strength) in runs {
             let (top, bottom) = (origin.y + top, origin.y + bottom);
             if bottom < clip.top() || top > clip.bottom() {

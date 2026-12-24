@@ -38,6 +38,10 @@ impl AgentCli for Codex {
         "CODEX_HOME"
     }
 
+    fn command_var(&self) -> &'static str {
+        "CODEX_THREAD_ID"
+    }
+
     fn home_folder(&self) -> &'static str {
         ".codex"
     }

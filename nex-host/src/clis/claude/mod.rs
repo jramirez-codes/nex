@@ -52,6 +52,10 @@ impl AgentCli for ClaudeCode {
         "CLAUDE_CONFIG_DIR"
     }
 
+    fn command_var(&self) -> &'static str {
+        "CLAUDECODE"
+    }
+
     fn home_folder(&self) -> &'static str {
         ".claude"
     }

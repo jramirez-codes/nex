@@ -74,7 +74,13 @@ All notable changes to nex are documented here. The format follows
   been on screen in the focused note for as long as reading them takes. That also goes for a note
   that was closed at the time, and for notes on an ssh host (nex-host protocol 7; with an older
   one nothing is highlighted). Your own edits never are, and the note's file isn't touched: which
-  lines are unread is kept in `index.json`.
+  lines are unread is kept in `index.json`. `nex-host note` now knows an agent (Claude Code, Codex
+  or Pi) in any terminal, and what you type yourself in a shell nex-host runs is yours; the
+  agents' manual tells them to change notes with it. Not highlighted: an agent's edit of the
+  `.md` file itself, or one it makes over its own `ssh`. A command you run from inside an agent
+  (Claude Code's `!`) counts as the agent's, and so does one in a nex that an agent started. When
+  more than about 2000 lines change at once, moved lines aren't marked, and an older nex or
+  nex-host that saves any note in a folder drops the folder's highlights.
 - `nex-host note new "TITLE" [--file F | -]`, `note ls`, `note show NAME`,
   `note edit NAME [--file F | -] [--append]` and `note rm NAME` let agents keep notes for the
   folder they work in, recorded under their name.

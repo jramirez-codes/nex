@@ -186,6 +186,7 @@ impl Editor {
         self.redo.clear();
         self.typing = false;
         self.edits += 1;
+        self.fresh_reloaded();
     }
 
     /// Put the caret at the end of the first line (a new note's title) and select that
@@ -238,6 +239,7 @@ impl Editor {
         self.typing = false;
         self.reveal_caret = true;
         self.pref_x = None;
+        self.fresh.acted = true;
     }
 
     fn end(&self) -> Pos {

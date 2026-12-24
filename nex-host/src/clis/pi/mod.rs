@@ -28,6 +28,10 @@ impl AgentCli for Pi {
         "PI_CODING_AGENT_DIR"
     }
 
+    fn command_var(&self) -> &'static str {
+        "PI_CODING_AGENT"
+    }
+
     fn home_folder(&self) -> &'static str {
         ".pi/agent"
     }

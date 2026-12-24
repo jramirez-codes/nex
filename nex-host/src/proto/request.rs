@@ -224,13 +224,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity: Option<crate::notes::Identity>,
     },
-    /// `notes::seen(dir, file, lines)`: you have read these lines an agent changed (a note's
-    /// `fresh`, which `note_read` answers with). Answered `ok`, also when the note is gone. A
-    /// daemon from before protocol 7 answers `bad request`, and sends no `fresh` either.
+    /// `notes::seen(dir, ids)`: you have read these lines an agent changed, by their `id` in a
+    /// note's `fresh` (which `note_read` answers with). Answered `ok`, also for an id nothing has
+    /// any more. A daemon from before protocol 7 answers `bad request`, and sends no `fresh`.
     NoteSeen {
         dir: String,
-        file: String,
-        lines: Vec<crate::notes::FreshLine>,
+        ids: Vec<u64>,
     },
 }
 

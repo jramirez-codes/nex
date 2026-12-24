@@ -64,7 +64,7 @@ pub fn read(dir: &Path, file: &str) -> io::Result<String> {
 }
 
 /// The note `name` names: its file name, its file's stem, or its title (case ignored), in
-/// that order. With the lines of it you haven't read ([`Note::fresh`]).
+/// that order.
 pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
     let mut notes = list(dir)?;
     let stem = name.strip_suffix(".md").unwrap_or(name);
@@ -73,9 +73,18 @@ pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
         .position(|n| n.file == name)
         .or_else(|| notes.iter().position(|n| n.file.strip_suffix(".md") == Some(stem)))
         .or_else(|| notes.iter().position(|n| n.title.eq_ignore_ascii_case(name)));
-    let Some(mut note) = at.map(|i| notes.swap_remove(i)) else { return Ok(None) };
-    if let Some(entry) = load_index(dir).notes.get(&note.file).filter(|e| !e.fresh.is_empty()) {
-        note.fresh = read(dir, &note.file).map(|text| settled(&text, &entry.fresh)).unwrap_or_default();
+    Ok(at.map(|i| notes.swap_remove(i)))
+}
+
+/// Note `file`'s text, and its metadata (`None` when it isn't listed) with the lines of that
+/// text you haven't read ([`Note::fresh`]).
+pub fn read_with_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note>)> {
+    let text = read(dir, file)?;
+    let mut note = find(dir, file)?;
+    if let Some(note) = note.as_mut().filter(|n| n.file == file)
+        && let Some(entry) = load_index(dir).notes.get(file)
+    {
+        note.fresh = settled(&text, &entry.unread);
     }
-    Ok(Some(note))
+    Ok((text, note))
 }

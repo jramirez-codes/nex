@@ -4,7 +4,9 @@
 use std::io::{self, Read};
 use std::path::Path;
 
+use nex_host::clis::{self, Cli};
 use nex_host::notes::{self, Author, Identity, Note};
+use nex_host::proto::{SHELL_KIND, Session};
 use nex_host::util::now_ms;
 
 use crate::client;
@@ -42,12 +44,25 @@ pub fn note(args: &[String]) -> io::Result<i32> {
     }
 }
 
-/// Who's running this: the agent it's in, or someone at a shell.
+/// Who's running this: an agent, or you at a shell.
 fn author() -> Author {
-    let Some(id) = me() else { return Author::You };
-    match client::session(&id) {
-        Some(s) => Author::Agent { name: s.name, cli: Some(s.kind) },
-        None => Author::Agent { name: id, cli: None },
+    author_in(me().and_then(|id| client::session(&id)).as_ref(), clis::running_us(|var| std::env::var(var).ok()))
+}
+
+/// The shells: a session running one is yours, like one with no command of its own.
+const SHELLS: [&str; 7] = [SHELL_KIND, "sh", "bash", "zsh", "fish", "dash", "nu"];
+
+/// The author of what a command writes in nex-host session `session` (`None`: a terminal
+/// nex-host doesn't run), run by the agent CLI `cli` as far as its environment says. A session
+/// has an id whatever it runs, so in a shell's only an agent running there makes it an agent's.
+fn author_in(session: Option<&Session>, cli: Option<Cli>) -> Author {
+    if let Some(s) = session.filter(|s| !SHELLS.contains(&s.kind.as_str())) {
+        return Author::Agent { name: s.name.clone(), cli: Some(s.kind.clone()) };
+    }
+    let in_shell = || clis::by_kind(session?.running.as_deref()?);
+    match cli.or_else(in_shell) {
+        Some(cli) => Author::Agent { name: cli.label().to_string(), cli: Some(cli.kind().to_string()) },
+        None => Author::You,
     }
 }
 
@@ -183,8 +198,10 @@ fn age(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{age, named_once, note, remove};
-    use nex_host::notes;
+    use super::{age, author_in, named_once, note, remove};
+    use nex_host::clis::{CLAUDE, CODEX};
+    use nex_host::notes::{self, Author};
+    use nex_host::proto::{SHELL_KIND, Session};
 
     fn run(dir: &std::path::Path, words: &[&str]) -> std::io::Result<i32> {
         let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -248,6 +265,36 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(run(&dir, &["rm", "nope"]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session of `kind`, with `running` typed at its prompt.
+    fn session(kind: &str, running: Option<&str>) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "id": "a1b2c3d4", "kind": kind, "name": "builder", "cwd": "/", "argv": [], "pid": 1, "started": 0,
+            "last_output": 0, "last_input": 0, "status": "idle", "running": running,
+        }))
+        .unwrap()
+    }
+
+    fn agent(name: &str, kind: &str) -> Author {
+        Author::Agent { name: name.into(), cli: Some(kind.into()) }
+    }
+
+    #[test]
+    fn what_you_type_in_a_shell_nex_host_runs_is_yours() {
+        assert_eq!(author_in(Some(&session(SHELL_KIND, None)), None), Author::You);
+        assert_eq!(author_in(Some(&session("zsh", None)), None), Author::You);
+        assert_eq!(author_in(None, None), Author::You, "a terminal of your own");
+    }
+
+    #[test]
+    fn an_agent_is_the_author_wherever_it_runs() {
+        assert_eq!(author_in(Some(&session("claude", None)), Some(CLAUDE)), agent("builder", "claude"));
+        assert_eq!(author_in(Some(&session("gemini", None)), None), agent("builder", "gemini"), "one nex-host has no tell for");
+        // Typed at a shell's prompt, or in a terminal nex-host doesn't run.
+        assert_eq!(author_in(Some(&session(SHELL_KIND, None)), Some(CLAUDE)), agent("Claude Code", "claude"));
+        assert_eq!(author_in(Some(&session(SHELL_KIND, Some("codex"))), None), agent("Codex", "codex"));
+        assert_eq!(author_in(None, Some(CODEX)), agent("Codex", "codex"));
     }
 
     #[test]

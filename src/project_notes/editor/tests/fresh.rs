@@ -26,7 +26,13 @@ impl Rng {
 
 /// What the index would say of lines `at` of the editor's text.
 fn fresh(e: &Editor, at: &[usize]) -> Vec<FreshLine> {
-    at.iter().map(|&line| FreshLine { line, hash: line_hash(&e.lines[line]) }).collect()
+    let hash = |line: usize| line_hash(&e.lines[line]);
+    at.iter().map(|&line| FreshLine { line, hash: hash(line), id: hash(line) }).collect()
+}
+
+/// The ids [`fresh`] gives lines `at`.
+fn ids(e: &Editor, at: &[usize]) -> Vec<u64> {
+    fresh(e, at).iter().map(|f| f.id).collect()
 }
 
 /// An editor on `text` with lines `at` marked, after two frames.
@@ -72,8 +78,8 @@ fn marked_lines_are_highlighted_and_the_text_is_left_alone() {
     let mut e = Editor::new(text);
     e.set_caret(3, 1);
     let mut lines = fresh(&e, &[2, 4]);
-    lines.push(FreshLine { line: 3, hash: line_hash("something else") });
-    lines.push(FreshLine { line: 99, hash: line_hash("two") });
+    lines.push(FreshLine { line: 3, hash: line_hash("something else"), id: 1 });
+    lines.push(FreshLine { line: 99, hash: line_hash("two"), id: 2 });
     e.set_fresh(&lines);
     rig.frame(&mut e, vec![]);
     rig.frame(&mut e, vec![]);
@@ -97,12 +103,12 @@ fn a_line_read_in_a_focused_pane_goes_and_is_reported_once() {
     let mut e = marked(&mut rig, "# Title\none two", &[1]);
     watch(&mut rig, &mut e, 3.0);
     assert_eq!(highlighted(&rig, &e), [1]);
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
     watch(&mut rig, &mut e, 1.0);
     assert_eq!(highlighted(&rig, &e), [] as [usize; 0]);
-    assert_eq!(e.take_read(), fresh(&e, &[1]));
+    assert_eq!(e.take_read(), ids(&e, &[1]));
     watch(&mut rig, &mut e, 5.0);
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
 }
 
 #[test]
@@ -111,7 +117,7 @@ fn nothing_is_read_in_an_unfocused_pane() {
     rig.focused = false;
     let mut e = marked(&mut rig, "one", &[0]);
     watch(&mut rig, &mut e, 10.0);
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
     assert_eq!(highlighted(&rig, &e), [0]);
 }
 
@@ -121,10 +127,10 @@ fn a_line_scrolled_out_of_view_is_read_once_scrolled_to() {
     let text: Vec<String> = (0..80).map(|i| format!("line {i}")).collect();
     let mut e = marked(&mut rig, &text.join("\n"), &[70]);
     watch(&mut rig, &mut e, 10.0);
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
     e.set_caret(70, 0);
     watch(&mut rig, &mut e, 6.0);
-    assert_eq!(e.take_read(), fresh(&e, &[70]));
+    assert_eq!(e.take_read(), ids(&e, &[70]));
 }
 
 #[test]
@@ -134,10 +140,10 @@ fn a_folded_away_line_is_not_read() {
     e.toggle_fold(0);
     e.set_fresh(&fresh(&e, &[1]));
     watch(&mut rig, &mut e, 10.0);
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
     e.toggle_fold(0);
     watch(&mut rig, &mut e, 5.0);
-    assert_eq!(e.take_read(), fresh(&e, &[1]));
+    assert_eq!(e.take_read(), ids(&e, &[1]));
 }
 
 #[test]
@@ -150,25 +156,25 @@ fn someone_who_walked_away_reads_nothing_until_they_are_back() {
     for _ in 0..200 {
         rig.frame(&mut e, vec![]);
     }
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
     watch(&mut rig, &mut e, 5.0);
-    assert_eq!(e.take_read(), fresh(&e, &[0]));
+    assert_eq!(e.take_read(), ids(&e, &[0]));
 }
 
 #[test]
 fn typing_on_a_marked_line_makes_it_the_users_even_after_undo() {
     let mut rig = Rig::new();
     let mut e = marked(&mut rig, "one\ntwo", &[1]);
+    let was = ids(&e, &[1]);
     e.set_caret(1, 3);
     e.insert_text("!");
-    rig.frame(&mut e, vec![]);
-    assert_eq!(highlighted(&rig, &e), [] as [usize; 0]);
     e.undo();
     rig.frame(&mut e, vec![]);
     assert_eq!(e.text(), "one\ntwo");
     assert_eq!(highlighted(&rig, &e), [] as [usize; 0]);
     watch(&mut rig, &mut e, 10.0);
-    assert_eq!(e.take_read(), []);
+    // With nothing left to save, only this tells the index.
+    assert_eq!(e.take_read_and_mine(), (vec![], was));
 }
 
 #[test]
@@ -177,11 +183,15 @@ fn ticking_a_marked_task_ends_its_highlight() {
     let mut e = marked(&mut rig, "one\n- [ ] task", &[1]);
     let lay = layout_of(&e);
     let at = lay.lines[1].checkbox().expect("a checkbox").center() + Vec2::new(lay.left, -e.scroll.pos);
+    let was = ids(&e, &[1]);
     rig.click(&mut e, at);
     assert_eq!(e.text(), "one\n- [x] task");
     assert_eq!(highlighted(&rig, &e), [] as [usize; 0]);
+    watch(&mut rig, &mut e, 1.0);
+    rig.click(&mut e, at);
+    assert_eq!(e.text(), "one\n- [ ] task");
     watch(&mut rig, &mut e, 10.0);
-    assert_eq!(e.take_read(), []);
+    assert_eq!(e.take_read_and_mine(), (vec![], was));
 }
 
 #[test]
@@ -204,7 +214,7 @@ fn a_re_read_keeps_the_time_already_read() {
     e.set_text("above\none two");
     e.set_fresh(&fresh(&e, &[1]));
     watch(&mut rig, &mut e, 1.2);
-    assert_eq!(e.take_read(), fresh(&e, &[1]));
+    assert_eq!(e.take_read(), ids(&e, &[1]));
 }
 
 #[test]
@@ -213,7 +223,7 @@ fn a_long_block_takes_longer_but_thirty_seconds_at_most() {
         let mut rig = Rig::new();
         let mut e = marked(&mut rig, &vec!["a"; words].join(" "), &[0]);
         watch(&mut rig, &mut e, before);
-        assert_eq!(e.take_read(), [], "{words} words");
+        assert_eq!(e.take_read(), [] as [u64; 0], "{words} words");
         watch(&mut rig, &mut e, after);
         assert_eq!(e.take_read().len(), 1, "{words} words");
     }
@@ -239,6 +249,109 @@ fn a_read_line_fades_with_animations_on() {
     assert_eq!(fills(&rig, &e), []);
 }
 
+#[test]
+fn a_reload_that_drops_a_line_says_nothing_of_it() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "one\ntwo", &[1]);
+    e.set_text("one");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.take_read_and_mine(), (vec![], vec![]));
+}
+
+#[test]
+fn a_line_taller_than_the_pane_is_read_once_all_of_it_was_on_screen() {
+    let mut rig = Rig::new();
+    rig.width = 400.0;
+    let mut e = marked(&mut rig, &"word ".repeat(1500), &[0]);
+    let height = layout_of(&e).lines[0].height;
+    assert!(height > 1800.0, "{height}");
+    watch(&mut rig, &mut e, 40.0);
+    assert_eq!(e.take_read(), [] as [u64; 0], "its first screen");
+    // Its end, with the middle passed over.
+    e.scroll.set(height);
+    watch(&mut rig, &mut e, 5.0);
+    assert_eq!(e.take_read(), [] as [u64; 0]);
+    assert_eq!(fills(&rig, &e).len(), 1, "still highlighted");
+    for i in 1.. {
+        let at = i as f32 * 500.0;
+        if at > height {
+            break;
+        }
+        e.scroll.set(at);
+        watch(&mut rig, &mut e, 0.2);
+    }
+    assert_eq!(e.take_read(), ids(&e, &[0]));
+}
+
+#[test]
+fn typing_without_input_events_is_attention() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("mine\ntwo");
+    rig.frame(&mut e, vec![]);
+    rig.time += 61.0;
+    e.set_fresh(&fresh(&e, &[1]));
+    e.set_caret(0, 4);
+    e.insert_text("x");
+    for _ in 0..100 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(e.take_read(), ids(&e, &[1]));
+}
+
+#[test]
+fn a_reload_is_not_attention() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new("mine\ntwo");
+    rig.frame(&mut e, vec![]);
+    rig.time += 61.0;
+    e.set_text("mine\ntwo\nthree");
+    e.set_fresh(&fresh(&e, &[2]));
+    for _ in 0..200 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(e.take_read(), [] as [u64; 0]);
+}
+
+#[test]
+fn following_the_reading_aid_is_attention() {
+    let mut rig = Rig::new();
+    let line = "several longer words about nothing worth remembering afterwards anyway";
+    let mut e = Editor::new(&vec![line; 150].join("\n"));
+    rig.frame(&mut e, vec![]);
+    e.select_all();
+    assert!(e.start_reading());
+    let hands_off = |rig: &mut Rig, e: &mut Editor, frames: usize| {
+        for _ in 0..frames {
+            rig.time += 0.2;
+            rig.frame(e, vec![]);
+        }
+    };
+    hands_off(&mut rig, &mut e, 300);
+    assert!(e.reading().is_some_and(|r| r.playing), "75 seconds on");
+    e.set_fresh(&fresh(&e, &(0..150).collect::<Vec<_>>()));
+    hands_off(&mut rig, &mut e, 160);
+    assert!(!e.take_read().is_empty());
+}
+
+#[test]
+fn the_bar_keeps_clear_of_the_text_the_fold_arrows_and_the_markers() {
+    for (width, zoom) in [(800.0, 1.0), (360.0, 1.0), (360.0, 2.0)] {
+        let mut rig = Rig::new();
+        (rig.width, rig.zoom, rig.touch) = (width, zoom, true);
+        let mut e = Editor::new("# One\ntext\n- a\n  - b");
+        e.set_caret(1, 0);
+        e.set_fresh(&fresh(&e, &[0, 1, 2, 3]));
+        rig.frame(&mut e, vec![]);
+        rig.frame(&mut e, vec![]);
+        let color = rig.theme.green.gamma_multiply(0.7);
+        let bars: Vec<egui::Rect> = rig.filled.iter().filter(|(_, c)| *c == color).map(|(r, _)| *r).collect();
+        assert_eq!(bars.len(), 1);
+        let lay = layout_of(&e);
+        assert!(lay.fold_arrow(0).is_some());
+        assert!(bars[0].left() >= lay.left + lay.width && bars[0].right() <= width, "{bars:?} at {width}, zoom {zoom}");
+    }
+}
+
 /// One editor with marks beside one without, given the same steps.
 struct Twin {
     rig: Rig,
@@ -247,6 +360,8 @@ struct Twin {
     plain: Editor,
     /// The agent's lines that are still its own and unread.
     unread: HashSet<String>,
+    /// Every text the agent wrote, by the id its line has in the index.
+    texts: HashMap<u64, String>,
     /// How long each marked text has had the pane focused under it.
     watched: HashMap<String, f64>,
     returned: HashSet<String>,
@@ -268,6 +383,7 @@ impl Twin {
             plain_rig,
             plain: Editor::new(text),
             unread: HashSet::new(),
+            texts: HashMap::new(),
             watched: HashMap::new(),
             returned: HashSet::new(),
             written: 0,
@@ -306,6 +422,7 @@ impl Twin {
             let marker = rng.pick(&["", "# ", "## ", "- ", "  - ", "- [ ] "]);
             let line = format!("{marker}[{n}] some words {} [{n}]", "more ".repeat(rng.below(6)));
             self.unread.insert(line.clone());
+            self.texts.insert(line_hash(&line), line.clone());
             let at = rng.below(lines.len() + 1);
             if at < lines.len() && rng.below(3) == 0 {
                 lines[at] = line;
@@ -321,9 +438,15 @@ impl Twin {
     }
 
     fn check(&mut self, at: &str) {
-        for f in self.e.take_read() {
-            let line = self.e.lines[f.line].clone();
-            assert_eq!(line_hash(&line), f.hash, "{at}");
+        let (read, mine) = self.e.take_read_and_mine();
+        for id in mine {
+            let line = &self.texts[&id];
+            assert!(self.unread.remove(line), "{at}: {line:?} wasn't the agent's unread line");
+            self.watched.remove(line);
+        }
+        for id in read {
+            let line = self.texts[&id].clone();
+            assert!(self.e.lines.contains(&line), "{at}: {line:?} is gone");
             let seconds = self.watched.remove(&line).unwrap_or_else(|| panic!("{at}: {line:?} was not marked"));
             assert!(seconds >= 3.0 - 1e-6, "{at}: {line:?} read in {seconds}");
             assert!(self.returned.insert(line.clone()), "{at}: {line:?} returned twice");

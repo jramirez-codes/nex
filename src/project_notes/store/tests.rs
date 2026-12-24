@@ -249,7 +249,7 @@ fn folders_on_the_same_host_are_equal_however_it_is_reached() {
 fn a_hosts_note_brings_its_fresh_lines_and_what_was_read_goes_back() {
     let (root, log, answer) = fake_ssh("seen");
     let folder = Folder::remote(host("example-host.invalid"), PathBuf::from("/home/user/project"));
-    let line = FreshLine { line: 1, hash: notes::line_hash("theirs") };
+    let line = notes::FreshLine { line: 1, hash: notes::line_hash("theirs"), id: 77_001 };
     let mut fresh = note("plan.md");
     fresh.fresh = vec![line];
     let read_answer = Response { ok: true, text: Some("# Plan\ntheirs\n".into()), note: Some(fresh), ..Response::default() };
@@ -257,11 +257,11 @@ fn a_hosts_note_brings_its_fresh_lines_and_what_was_read_goes_back() {
     assert_eq!(read(&folder, "plan.md").unwrap().1.expect("the note").fresh, [line]);
 
     std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::ok()).unwrap())).unwrap();
-    seen(&folder, "plan.md", &[line]).unwrap();
+    seen(&folder, &[line.id]).unwrap();
     let sent = std::fs::read_to_string(&log).unwrap();
-    assert!(sent.contains("note_seen") && sent.contains(&line.hash.to_string()), "sent: {sent}");
+    assert!(sent.contains("note_seen") && sent.contains("77001"), "sent: {sent}");
 
     std::fs::write(&answer, format!("{}\n", serde_json::to_string(&Response::error("bad request: unknown op")).unwrap())).unwrap();
-    assert_eq!(seen(&folder, "plan.md", &[line]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(seen(&folder, &[line.id]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     let _ = std::fs::remove_dir_all(&root);
 }

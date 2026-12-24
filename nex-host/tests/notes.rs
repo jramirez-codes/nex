@@ -10,11 +10,21 @@ use std::process::{Command, Output, Stdio};
 
 /// `nex-host note ARGS` in `dir`, with `stdin` as its input.
 fn note(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    note_run_by(None, dir, args, stdin)
+}
+
+/// The same, run by an agent whose CLI sets the variable `agent` (`None`: by you), whatever runs
+/// the tests.
+fn note_run_by(agent: Option<&str>, dir: &Path, args: &[&str], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nex-host"))
         .arg("note")
         .args(args)
         .current_dir(dir)
         .env_remove("NEX_AGENT_ID")
+        .env_remove("CLAUDECODE")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("PI_CODING_AGENT")
+        .envs(agent.map(|var| (var, "1")))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -68,5 +78,22 @@ fn notes_are_made_listed_read_and_edited() {
     let bogus = note(&dir, &["bogus"], "");
     assert!(!bogus.status.success());
     assert!(err(&bogus).contains("usage: nex-host note"), "{}", err(&bogus));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_agents_edit_in_any_terminal_is_marked_and_yours_is_not() {
+    let dir = nex_host::testing::tmp("note-cli-fresh");
+    assert!(note(&dir, &["new", "Plan"], "").status.success());
+    assert!(note(&dir, &["edit", "plan", "--append", "-"], "mine\n").status.success());
+    for (i, var) in ["CLAUDECODE", "CODEX_THREAD_ID", "PI_CODING_AGENT"].into_iter().enumerate() {
+        let text = format!("by {var}\n");
+        assert!(note_run_by(Some(var), &dir, &["edit", "plan", "--append", "-"], &text).status.success());
+        assert!(note(&dir, &["edit", "plan", "--append", "-"], &format!("mine {i}\n")).status.success());
+    }
+    let (text, note) = nex_host::notes::read_with_note(&dir, "plan.md").unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let marked: Vec<&str> = note.unwrap().fresh.iter().map(|f| lines[f.line]).collect();
+    assert_eq!(marked, ["by CLAUDECODE", "by CODEX_THREAD_ID", "by PI_CODING_AGENT"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

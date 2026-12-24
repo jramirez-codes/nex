@@ -97,14 +97,7 @@ fn note_requests() -> Vec<(&'static str, Request)> {
                 text: "# Plan\n\n- [x] one\n".into(),
             },
         ),
-        (
-            "request note seen",
-            Request::NoteSeen {
-                dir: "/home/user/project".into(),
-                file: "plan.md".into(),
-                lines: vec![crate::notes::FreshLine { line: 2, hash: crate::notes::line_hash("- [x] one") }],
-            },
-        ),
+        ("request note seen", Request::NoteSeen { dir: "/home/user/project".into(), ids: vec![1783012130078720000] }),
         ("request note delete", Request::NoteDelete { dir: "/home/user/project".into(), file: "plan.md".into(), identity: None }),
         (
             "request note delete identity",
@@ -197,7 +190,10 @@ pub(super) fn responses() -> Vec<(&'static str, Response)> {
             Response {
                 ok: true,
                 text: Some("# Plan\n\n- [x] one\n".into()),
-                note: Some(Note { fresh: vec![crate::notes::FreshLine { line: 2, hash: crate::notes::line_hash("- [x] one") }], ..full_note() }),
+                note: Some(Note {
+                    fresh: vec![crate::notes::FreshLine { line: 2, hash: crate::notes::line_hash("- [x] one"), id: 1783012130078720000 }],
+                    ..full_note()
+                }),
                 ..Response::default()
             },
         ),

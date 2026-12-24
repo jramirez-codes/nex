@@ -40,6 +40,7 @@ impl Editor {
         debug_assert_eq!(self.lines.len(), self.ids.len());
         self.reveal_caret = true;
         self.pref_x = None;
+        self.fresh_edited();
     }
 
     fn restore(&mut self, s: Snap) {

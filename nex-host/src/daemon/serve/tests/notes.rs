@@ -172,8 +172,8 @@ fn an_agents_edit_is_fresh_until_seen() {
     notes::save(&folder.0, "plan.md", "# Plan\n\none\ntwo\n", &by, nex_host::util::now_ms()).unwrap();
 
     let lines = answer(&state, read(&dir, "plan.md")).note.unwrap().fresh;
-    assert_eq!(lines, [notes::FreshLine { line: 3, hash: notes::line_hash("two") }]);
-    let seen = answer(&state, Request::NoteSeen { dir: dir.clone(), file: "plan.md".into(), lines });
+    assert_eq!(lines.iter().map(|l| (l.line, l.hash)).collect::<Vec<_>>(), [(3, notes::line_hash("two"))]);
+    let seen = answer(&state, Request::NoteSeen { dir: dir.clone(), ids: vec![lines[0].id] });
     assert!(seen.ok, "{seen:?}");
     assert!(answer(&state, read(&dir, "plan.md")).note.unwrap().fresh.is_empty());
 }

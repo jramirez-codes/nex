@@ -26,7 +26,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nex_host::notes::{self, FreshLine, Saved};
+use nex_host::notes::{self, Saved};
 use nex_host::proto::Request;
 use nex_host::util::now_ms;
 
@@ -58,13 +58,11 @@ pub fn list_on(host: &Host, dirs: &[PathBuf]) -> io::Result<Vec<(PathBuf, io::Re
     folders_of(dirs, response)
 }
 
-/// Note `file`'s text, and its metadata (`None` when it isn't listed).
+/// Note `file`'s text, and its metadata (`None` when it isn't listed), with the lines of that
+/// text an agent changed that you haven't read (`notes::read_with_note`).
 pub fn read(folder: &Folder, file: &str) -> io::Result<(String, Option<Note>)> {
     match &folder.place {
-        Place::Local => {
-            let text = notes::read(&folder.dir, file)?;
-            Ok((text, notes::find(&folder.dir, file)?))
-        }
+        Place::Local => notes::read_with_note(&folder.dir, file),
         Place::Host(host) => {
             let request = Request::NoteRead { dir: dir_text(folder), file: file.to_string() };
             let response = ask(host, request)?;
@@ -144,13 +142,13 @@ pub fn delete(folder: &Folder, file: &str, identity: &Identity) -> io::Result<St
     }
 }
 
-/// You have read `lines` of note `file`, which an agent changed: they are highlighted no more
-/// (`notes::seen`). A host whose nex-host is too old to know the request is `InvalidInput`.
-pub fn seen(folder: &Folder, file: &str, lines: &[FreshLine]) -> io::Result<()> {
+/// You have read the lines `ids` (`FreshLine::id`) of notes in `folder`, which an agent changed:
+/// they are highlighted no more (`notes::seen`). A host whose nex-host is too old to know the request is `InvalidInput`.
+pub fn seen(folder: &Folder, ids: &[u64]) -> io::Result<()> {
     match &folder.place {
-        Place::Local => notes::seen(&folder.dir, file, lines),
+        Place::Local => notes::seen(&folder.dir, ids),
         Place::Host(host) => {
-            ask(host, Request::NoteSeen { dir: dir_text(folder), file: file.to_string(), lines: lines.to_vec() })?;
+            ask(host, Request::NoteSeen { dir: dir_text(folder), ids: ids.to_vec() })?;
             Ok(())
         }
     }

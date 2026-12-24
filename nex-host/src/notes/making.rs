@@ -85,7 +85,7 @@ fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64, key: Optio
         edited_by: Some(by.clone()),
         edited_at: now,
         key: key.map(String::from),
-        fresh: Vec::new(),
+        unread: Vec::new(),
     };
     let note = note_of(&file, text, Some(&entry), None);
     index.notes.insert(file, entry);
