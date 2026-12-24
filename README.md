@@ -726,6 +726,16 @@ nex follows Ghostty's defaults on each OS. Both tables live in
 | Reload config          | `Ctrl+Shift+,`                                        | `Cmd+Shift+,`                                   |
 | Quit                   | `Ctrl+Shift+Q`                                        | `Cmd+Q`                                         |
 
+In a project note:
+
+| Action                       | Linux                                          | macOS                                         |
+| ---------------------------- | ---------------------------------------------- | --------------------------------------------- |
+| Find in the note             | `Ctrl+F`, then `Enter` / `Shift+Enter`, `Esc`  | `Cmd+F`, then `Enter` / `Shift+Enter`, `Esc`  |
+| Bold / italic (again: off)   | `Ctrl+B` / `Ctrl+I`                            | `Cmd+B` / `Cmd+I`                             |
+| Link                         | `Ctrl+K`, or paste a URL over selected text    | `Cmd+K`, or paste a URL over selected text    |
+| Tick or untick a checkbox    | `Ctrl+Enter`                                   | `Cmd+Enter`                                   |
+| Move the line or selection   | `Alt+Up` / `Alt+Down`                          | `Option+Up` / `Option+Down`                   |
+
 On macOS, `Ctrl+C` and other Ctrl keys always go to the shell, and Option types accented
 characters as usual (it isn't sent as Alt/Meta).
 

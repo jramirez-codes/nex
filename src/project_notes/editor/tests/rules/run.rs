@@ -74,7 +74,7 @@ impl Run {
     /// One key; whether it can edit.
     fn key(&mut self) -> bool {
         const MOVES: [Key; 8] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown];
-        const EDITS: [(Key, Modifiers); 14] = [
+        const EDITS: [(Key, Modifiers); 19] = [
             (Key::Backspace, NONE),
             (Key::Backspace, NONE),
             (Key::Backspace, NONE),
@@ -89,6 +89,11 @@ impl Run {
             (Key::Z, COMMAND),
             (Key::Z, COMMAND),
             (Key::Z, COMMAND_SHIFT),
+            (Key::ArrowUp, ALT),
+            (Key::ArrowDown, ALT),
+            (Key::B, COMMAND),
+            (Key::I, COMMAND),
+            (Key::Enter, COMMAND),
         ];
         if self.r.below(2) == 0 {
             let (key, mods) = if self.r.below(12) == 0 {
@@ -103,7 +108,8 @@ impl Run {
                 let on = matches!(key, Key::ArrowRight | Key::ArrowDown | Key::End | Key::PageDown);
                 assert!(if on { self.e.caret >= caret } else { self.e.caret <= caret }, "{key:?} took {caret:?} to {:?}", self.e.caret);
             }
-            return false;
+            // Alt with Up or Down moves lines.
+            return mods == ALT && matches!(key, Key::ArrowUp | Key::ArrowDown);
         }
         let (key, mods) = self.r.pick(&EDITS);
         self.say(&format!("{key:?} {mods:?}"));
