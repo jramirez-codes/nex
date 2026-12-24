@@ -7,7 +7,7 @@ use std::path::Path;
 use nex_host::clis::{self, Cli};
 use nex_host::notes::{self, Author, Identity, Note};
 use nex_host::proto::{SHELL_KIND, Session};
-use nex_host::util::{SHELLS, now_ms};
+use nex_host::util::{SHELLS, now_ms, shell_quote};
 
 use crate::client;
 use crate::commands::args::Args;
@@ -37,7 +37,7 @@ pub fn note(args: &[String]) -> io::Result<i32> {
             io::stdout().flush()?;
             // Beside the text, so it's in no copy of it.
             if matches!(author(), Author::Agent { .. }) {
-                eprintln!("\n(to change this note: nex-host note edit {} --base {} -)", found.file, notes::version(&text));
+                eprintln!("\n(to change this note: {} --base {} -)", command("edit", &found.file, &a), notes::version(&text));
             }
             Ok(0)
         }
@@ -119,6 +119,13 @@ fn new(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
     Ok(0)
 }
 
+/// The command that does `what` to note `file`, in the folder `a` was given, for a shell. A note's
+/// file can have any name: a cloned repository can bring one.
+fn command(what: &str, file: &str, a: &Args) -> String {
+    let cwd = a.value("--cwd").map(|c| format!(" --cwd {}", shell_quote(c, false))).unwrap_or_default();
+    format!("nex-host note {what} {}{cwd}", shell_quote(file, false))
+}
+
 fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
     let (name, new_text) = match body(words, a)? {
         (before, Some(t)) if before.len() == 1 => (&before[0], t),
@@ -137,8 +144,9 @@ fn edit(dir: &Path, words: &[String], a: &Args) -> io::Result<i32> {
             return Ok(0);
         }
         return Err(io::Error::other(format!(
-            "{0} has changed since you read it, so nothing was saved. Read it again with `nex-host note show {0}` and make your change to what it says now",
-            found.file
+            "{} has changed since you read it, so nothing was saved. Read it again with `{}` and make your change to what it says now",
+            found.file,
+            command("show", &found.file, a)
         )));
     }
     if !a.flag("--append") {

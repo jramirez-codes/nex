@@ -8,7 +8,7 @@ use nex_host::proto::{NoteFolder, Response};
 
 use super::*;
 use crate::project_notes::store::ask::{STUCK, STUCK_FOR, checked, is_stuck, with_timeout};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use crate::project_notes::store::fake_ssh::{FakeSsh, RECORD};
 use crate::remote::SshTarget;
 

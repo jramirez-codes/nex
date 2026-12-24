@@ -84,7 +84,7 @@ pub fn read_with_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note
     if let Some(note) = note.as_mut().filter(|n| n.file == file)
         && let Some(entry) = load_index(dir).notes.get(file)
     {
-        note.fresh = settled(&text, &entry.unread);
+        note.fresh = settled(&text, &entry.unread.marks);
     }
     Ok((text, note))
 }

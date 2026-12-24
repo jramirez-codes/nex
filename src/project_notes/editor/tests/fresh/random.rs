@@ -41,6 +41,8 @@ struct Twin {
     /// those is the agent's can't be told for sure.
     clip: Option<String>,
     doubled: HashSet<String>,
+    /// The lines whose own text the last step changed.
+    changed: HashSet<String>,
     returned: HashSet<String>,
     written: usize,
     last_time: f64,
@@ -64,6 +66,7 @@ impl Twin {
             watched: HashMap::new(),
             clip: None,
             doubled: HashSet::new(),
+            changed: HashSet::new(),
             returned: HashSet::new(),
             written: 0,
             was_focused: false,
@@ -123,6 +126,7 @@ impl Twin {
         for id in mine {
             let line = &self.texts[&id];
             assert!(self.unread.remove(line), "{at}: {line:?} wasn't the agent's unread line");
+            assert!(self.changed.contains(line), "{at}: {line:?} was reported as the user's, who didn't change it");
             self.watched.remove(line);
         }
         for id in read {
@@ -148,14 +152,25 @@ impl Twin {
 
     fn step(&mut self, rng: &mut Rng) {
         let still = Pos2::new(200.0, 100.0);
-        match rng.below(15) {
+        let before: Vec<(u64, String)> = self.e.ids.iter().copied().zip(self.e.lines.iter().cloned()).collect();
+        // Whether the step edits lines for themselves: an undo, or what takes whole lines out,
+        // doesn't.
+        let mut edits = false;
+        match rng.below(16) {
             0 => self.agent(rng),
             1 => {
+                edits = true;
                 let text = rng.pick(&["u", " ", "me"]);
                 self.both(|e| e.insert_text(text));
             }
-            2 => self.both(Editor::enter),
-            3 => self.both(|e| e.backspace(false)),
+            2 => {
+                edits = true;
+                self.both(Editor::enter);
+            }
+            3 => {
+                edits = true;
+                self.both(|e| e.backspace(false));
+            }
             4 => self.both(Editor::undo),
             5 => self.both(Editor::redo),
             6 => {
@@ -177,6 +192,7 @@ impl Twin {
                 // A slip: everything, or some lines, selected and typed over or cut.
                 let (from, to) = (rng.below(self.e.lines.len()), rng.below(self.e.lines.len()));
                 let all = rng.below(3) == 0;
+                edits = !all && from == to;
                 self.both(|e| {
                     if all {
                         e.select_all();
@@ -196,10 +212,31 @@ impl Twin {
                 }
             }
             11 => {
+                edits = true;
                 if let Some(clip) = self.clip.clone() {
                     let there = clip.lines().filter(|l| self.e.lines.iter().any(|m| m == l));
                     self.doubled.extend(there.map(str::to_string));
                     self.both(|e| e.paste(&clip));
+                }
+            }
+            12 => {
+                // Within one line, all of it or a part, typed over or cut, and maybe undone.
+                let line = rng.below(self.e.lines.len());
+                let len = self.e.lines[line].chars().count();
+                let (from, to) = if rng.below(2) == 0 { (0, len) } else { (rng.below(len + 1), rng.below(len + 1)) };
+                edits = from.min(to) > 0 || from.max(to) < len;
+                self.both(|e| {
+                    e.set_caret(line, from);
+                    e.move_to(Pos::new(line, to), true);
+                });
+                if rng.below(2) == 0 {
+                    self.both(|e| e.insert_text("x"));
+                } else {
+                    self.plain.cut();
+                    self.clip = self.e.cut().or(self.clip.take());
+                }
+                if rng.below(2) == 0 && from != to {
+                    self.both(Editor::undo);
                 }
             }
             _ => {
@@ -210,6 +247,14 @@ impl Twin {
             }
         }
         self.frame(0.0, vec![]);
+        let touched = |(id, text): &(u64, String)| edits && self.selected_or_changed(*id, text);
+        self.changed = before.iter().filter(|line| touched(line)).map(|(_, text)| text.clone()).collect();
+    }
+
+    /// Whether line `id`, which had `text`, was changed: also when an undo changed it back.
+    fn selected_or_changed(&self, id: u64, text: &str) -> bool {
+        self.e.ids.iter().position(|i| *i == id).is_none_or(|line| self.e.lines[line] != text)
+            || self.e.caret.line < self.e.ids.len() && self.e.ids[self.e.caret.line] == id
     }
 }
 

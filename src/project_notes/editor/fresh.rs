@@ -3,13 +3,14 @@
 //! ones they are comes from the note's index ([`Editor::set_fresh`]); the ones read here go
 //! back there ([`Editor::take_read`]). Nothing of it is in the text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use egui::{Painter, Pos2, Rangef, Rect, Ui};
 use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::reading::Reading;
 use crate::ui::theme::Theme;
 
@@ -93,6 +94,13 @@ pub(super) struct Fresh {
     /// line's id and hash.
     edits: u64,
     then: HashMap<u64, u64>,
+    /// The user's own lines (id and hash) that went or were changed since the marks were set:
+    /// one that an undo brings back is still theirs.
+    gone: HashSet<(u64, u64)>,
+    /// The lines whose whole text the edit under way takes out, and whether it is an undo or a
+    /// redo: neither changes a line of the agent's into one of the user's.
+    taken: HashSet<u64>,
+    pub(super) undoing: bool,
     /// The lines read, and those the user changed (theirs now), not yet taken: their ids in the
     /// index.
     read: Vec<u64>,
@@ -140,6 +148,7 @@ impl Editor {
             self.fresh.marks.insert(id, mark);
         }
         self.fresh.lost.clear();
+        self.fresh.gone.clear();
         self.fresh.edits = self.edits;
         self.fresh.then = if self.fresh.marks.is_empty() { HashMap::new() } else { self.line_hashes() };
         let marks = &self.fresh.marks;
@@ -163,12 +172,28 @@ impl Editor {
         self.settle_fresh();
         self.fresh.mine.truncate(mine);
         self.fresh.lost.clear();
+        self.fresh.gone.clear();
     }
 
     /// The user changed the text.
     pub(super) fn fresh_edited(&mut self) {
         self.fresh.acted = true;
         self.settle_fresh();
+        self.fresh.taken.clear();
+        self.fresh.undoing = false;
+    }
+
+    /// The user is about to take `a..b` out of the text.
+    pub(super) fn fresh_taken_out(&mut self, a: Pos, b: Pos) {
+        if self.fresh.marks.is_empty() {
+            return;
+        }
+        for line in a.line..=b.line {
+            let whole = (line > a.line || a.col == 0) && (line < b.line || b.col >= model::line_len(&self.lines, line));
+            if whole {
+                self.fresh.taken.insert(self.ids[line]);
+            }
+        }
     }
 
     fn line_hashes(&self) -> HashMap<u64, u64> {
@@ -190,6 +215,13 @@ impl Editor {
         // edited for itself, and an undo brings it back.
         let took_out = then.keys().any(|id| !now.contains_key(id));
 
+        for (id, hash) in &then {
+            let was_marked = self.fresh.marks.get(id).is_some_and(|m| line_hash(&m.text) == *hash);
+            if !was_marked && now.get(id) != Some(hash) {
+                self.fresh.gone.insert((*id, *hash));
+            }
+        }
+
         let text_of: HashMap<u64, &str> = self.ids.iter().copied().zip(self.lines.iter().map(String::as_str)).collect();
         let marked = std::mem::take(&mut self.fresh.marks).into_iter().map(|(id, mark)| (id, mark, true));
         let lost = std::mem::take(&mut self.fresh.lost).into_iter().map(|(id, mark)| (id, mark, false));
@@ -208,7 +240,8 @@ impl Editor {
         let mut places: HashMap<&str, Vec<u64>> = HashMap::new();
         for (id, text) in self.ids.iter().zip(&self.lines) {
             let new = then.get(id) != now.get(id) && !self.fresh.marks.contains_key(id);
-            if new && homeless.iter().any(|(_, mark, _)| mark.text == *text) {
+            let back = self.fresh.gone.contains(&(*id, now[id]));
+            if new && !back && homeless.iter().any(|(_, mark, _)| mark.text == *text) {
                 places.entry(text).or_default().push(*id);
             }
         }
@@ -217,7 +250,7 @@ impl Editor {
             let place = places.get_mut(mark.text.as_str()).filter(|ids| !ids.is_empty()).map(|ids| ids.remove(0));
             if let Some(place) = place {
                 self.fresh.marks.insert(place, mark);
-            } else if was_marked && !took_out && now.contains_key(&id) {
+            } else if was_marked && !took_out && !self.fresh.undoing && !self.fresh.taken.contains(&id) && now.contains_key(&id) {
                 self.fresh.mine.push(mark.index_id);
             } else {
                 self.fresh.lost.push((id, mark));

@@ -125,3 +125,50 @@ fn an_agents_change_never_wipes_out_what_you_wrote_meanwhile() {
     assert!(!agent(&["edit", "plan", "--append", "--base", &new, "-"], "x").status.success(), "one or the other");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The command `note show` and a refused `note edit` print can be run as it is, in a shell.
+#[test]
+#[cfg(unix)]
+fn the_commands_told_to_an_agent_work_in_any_folder_and_for_any_name() {
+    let (dir, other) = (nex_host::testing::tmp("note-cli-quote"), nex_host::testing::tmp("note cli other"));
+    for dir in [&dir, &other] {
+        assert!(note(dir, &["new", "Plan"], "").status.success());
+    }
+    let odd = "it's $(touch ran).md";
+    std::fs::write(nex_host::notes::notes_dir(&other).join(odd), "# Odd\n").unwrap();
+    let cwd = other.to_str().unwrap();
+    let run = |command: &str, stdin: &str| {
+        let bin = Path::new(env!("CARGO_BIN_EXE_nex-host")).parent().unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let mut child = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(&dir)
+            .env("PATH", path)
+            .env_remove("NEX_AGENT_ID")
+            .env("CLAUDECODE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (name, title) in [("plan", "# Plan"), (odd, "# Odd")] {
+        let shown = note_run_by(Some("CLAUDECODE"), &dir, &["show", name, "--cwd", cwd], "");
+        let said = err(&shown);
+        let edit = said.trim().strip_prefix("(to change this note: ").and_then(|s| s.strip_suffix(')')).unwrap_or_else(|| panic!("{said:?}"));
+        // With another version it is refused, and says how to read the note.
+        let version = edit.split("--base ").nth(1).and_then(|s| s.split(' ').next()).unwrap();
+        let refused = err(&run(&edit.replace(version, "0"), "x"));
+        let show = refused.split('`').nth(1).unwrap_or_else(|| panic!("{refused:?}"));
+        assert_eq!(out(&run(show, "")), out(&shown), "{show}");
+        let saved = run(edit, &format!("{title}\nnew\n"));
+        assert!(saved.status.success(), "{edit}: {}", err(&saved));
+    }
+    assert_eq!(out(&note(&dir, &["show", "plan"], "")), "# Plan\n", "the note of that name here");
+    assert!(!dir.join("ran").exists());
+    for dir in [&dir, &other] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

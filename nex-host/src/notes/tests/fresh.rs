@@ -1,6 +1,6 @@
 //! Tests of the lines agents changed that you haven't read.
 
-use super::super::fresh::{Mark, after_save, settled};
+use super::super::fresh::{Unread, after_save, settled};
 use super::*;
 
 /// The fresh lines of the note `file`, as a read of it answers them.
@@ -15,12 +15,13 @@ fn at(fresh: &[FreshLine]) -> Vec<usize> {
 
 /// The fresh lines after `saves` (who, the text) over `base`, yours.
 fn after(base: &str, saves: &[(&Author, &str)]) -> Vec<usize> {
-    let (mut text, mut marks): (&str, Vec<Mark>) = (base, Vec::new());
+    let (mut text, mut unread) = (base, Unread::default());
     for (i, (by, new)) in saves.iter().enumerate() {
-        marks = after_save(text, new, &marks, by, (i as u64 + 1) * 1000);
+        let now = (i as u64 + 1) * 1000;
+        unread = after_save(text, new, &unread, by, now, now);
         text = new;
     }
-    at(&settled(text, &marks))
+    at(&settled(text, &unread.marks))
 }
 
 /// A folder with your note `plan.md` holding `text`.
@@ -60,6 +61,47 @@ fn a_line_moved_in_your_save_keeps_its_mark() {
     assert_eq!(after("t\nb", &[(&agent(), "t\na\nb"), (&you, "t\nb\na")]), [2]);
     assert_eq!(after("t\nb", &[(&agent(), "t\nb\na"), (&you, "t\na\nb")]), [1]);
     assert_eq!(after("t\nb\nc", &[(&agent(), "t\na\na\nb\nc"), (&you, "t\nb\nc\na\na")]), [3, 4]);
+}
+
+#[test]
+fn a_line_taken_out_by_one_save_and_back_in_a_later_one_keeps_its_mark() {
+    let you = Author::You;
+    let agents = (&agent(), "mine\nx\ny\nx");
+    // A slip that was saved before the undo; a cut that was saved before the paste.
+    assert_eq!(after("mine", &[agents, (&you, "z"), (&you, "mine\nx\ny\nx")]), [1, 2, 3]);
+    assert_eq!(after("mine", &[agents, (&you, "mine\nx\nx"), (&you, "mine too\nx\nx"), (&you, "y\nmine too\nx\nx")]), [0, 2, 3]);
+    // Also with an agent's save in between.
+    assert_eq!(after("mine", &[agents, (&you, "mine"), (&agent(), "mine\nz"), (&you, "mine\nz\ny")]), [1, 2]);
+    // More of them than there were: some are yours. And one of yours with that text was there.
+    assert_eq!(after("mine", &[agents, (&you, "mine"), (&you, "mine\ny\ny")]), [] as [usize; 0]);
+    assert_eq!(after("mine\ny", &[(&agent(), "y\nmine\ny"), (&you, "mine"), (&you, "y\nmine")]), [] as [usize; 0]);
+}
+
+#[test]
+fn a_line_taken_out_comes_back_as_yours_once_it_was_read_changed_or_long_gone() {
+    let now = 1_000_000_000;
+    let was = after_save("mine", "mine\nx", &Unread::default(), &agent(), now, 5);
+    let gone = after_save("mine\nx", "mine", &was, &Author::You, now, 6);
+    let back = |gone: &Unread, later: u64| after_save("mine", "mine\nx", gone, &Author::You, now + later, 7).marks.len();
+    assert_eq!((back(&gone, 60_000), back(&gone, 11 * 60_000)), (1, 0));
+    let mut told = gone.clone();
+    told.forget(&[5]);
+    assert_eq!(back(&told, 60_000), 0);
+
+    // The same on disk, across a rename.
+    let dir = plan("fresh-back", "# Plan\n");
+    for (text, by) in [("# Plan\none\ntwo\n", agent()), ("# Plan\n", Author::You)] {
+        save(&dir, "plan.md", text, &by, now_ms()).unwrap();
+    }
+    save(&dir, "plan.md", "# Roadmap\n", &Author::You, now_ms()).unwrap();
+    save(&dir, "roadmap.md", "# Roadmap\none\ntwo\n", &Author::You, now_ms()).unwrap();
+    let both = fresh(&dir, "roadmap.md");
+    assert_eq!(at(&both), [1, 2]);
+    save(&dir, "roadmap.md", "# Roadmap\n", &Author::You, now_ms()).unwrap();
+    seen(&dir, &[both[0].id]).unwrap();
+    save(&dir, "roadmap.md", "# Roadmap\none\ntwo\n", &Author::You, now_ms()).unwrap();
+    assert_eq!(at(&fresh(&dir, "roadmap.md")), [2]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -117,7 +159,7 @@ fn an_edit_outside_nex_moves_and_drops_marks_and_makes_none() {
 
 #[test]
 fn an_edit_outside_nex_never_puts_a_mark_on_an_equal_line_of_yours() {
-    let marks = after_save("t\nx\nb", "t\nx\nb\nx", &[], &agent(), 1);
+    let marks = after_save("t\nx\nb", "t\nx\nb\nx", &Unread::default(), &agent(), 1, 1).marks;
     assert_eq!(at(&settled("t\nx\nb\nx", &marks)), [3]);
     assert_eq!(at(&settled("new\nt\nx\nb\nx", &marks)), [4], "both are there still: the second one");
     assert!(settled("t\nx\nb", &marks).is_empty(), "one is gone, and which can't be told");
@@ -314,7 +356,7 @@ fn history(seed: u64, dir: Option<&Path>) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut lines: Lines = vec![("# Prop".to_string(), false)];
     let mut written = 0;
-    let (mut text, mut kept) = (String::from("# Prop\n"), Vec::<Mark>::new());
+    let (mut text, mut kept) = (String::from("# Prop\n"), Unread::default());
     // Every id reported so far: told again now and then.
     let mut told: Vec<u64> = Vec::new();
     // For each text of COMMON, how many lines had it at the last save, and how many of them that
@@ -325,6 +367,8 @@ fn history(seed: u64, dir: Option<&Path>) {
         save(dir, "prop.md", &text, &Author::You, now_ms()).unwrap();
     }
     let mut got: Vec<FreshLine> = Vec::new();
+    // The lines before the last save, when that was yours: for an undo of it.
+    let mut undo: Option<Lines> = None;
     let count = |lines: &Lines| -> [(usize, usize); 3] {
         COMMON.map(|c| {
             let of = lines.iter().filter(|(line, _)| line == c);
@@ -335,6 +379,11 @@ fn history(seed: u64, dir: Option<&Path>) {
         let before = count(&lines);
         // Who saved, what was put in and whether something moved.
         let mut by_save = None;
+        // Marks that went with lines you took out: a line of yours equal to one gets it.
+        let lost = match dir {
+            Some(dir) => load_index(dir).notes.get("prop.md").map(|e| e.unread.clone()).unwrap_or_default().lost_hashes(),
+            None => kept.lost_hashes(),
+        };
         if random.below(4) == 0 {
             for f in &got {
                 if random.below(2) == 0 {
@@ -343,25 +392,41 @@ fn history(seed: u64, dir: Option<&Path>) {
                         saved[i].1 -= 1;
                     }
                     lines[f.line].1 = false;
+                    let text = &lines[f.line].0;
+                    for line in undo.iter_mut().flatten().filter(|(line, _)| line == text && common(line).is_none()) {
+                        line.1 = false;
+                    }
                 }
             }
             match dir {
                 Some(dir) => seen(dir, &told).unwrap(),
-                None => kept.retain(|m| !told.contains(&m.id)),
+                None => kept.forget(&told),
             }
         } else {
             let writer = [Writer::Agent, Writer::You, Writer::Outside][random.below(3)];
-            let (put, moved) = change(&mut random, &mut lines, writer, &mut written);
+            let was = lines.clone();
+            let undone = undo.take().filter(|_| writer == Writer::You && random.below(2) == 0);
+            let is_undo = undone.is_some();
+            let (put, moved) = match undone {
+                Some(before) => {
+                    lines = before;
+                    ([0; 3], true)
+                }
+                None => change(&mut random, &mut lines, writer, &mut written),
+            };
+            if writer == Writer::You && !is_undo {
+                undo = Some(was);
+            }
             let new: String = lines.iter().map(|(line, _)| format!("{line}\n")).collect();
             let by = if writer == Writer::Agent { agent() } else { Author::You };
             match dir {
                 Some(dir) if writer == Writer::Outside => write(dir, "prop.md", &new),
                 Some(dir) => drop(save(dir, "prop.md", &new, &by, now_ms()).unwrap()),
                 None if writer == Writer::Outside => {}
-                None => kept = after_save(&text, &new, &kept, &by, (step + 1) * 1000),
+                None => kept = after_save(&text, &new, &kept, &by, (step + 1) * 1000, (step + 1) * 1000),
             }
             if writer != Writer::Outside {
-                by_save = Some((writer, put, moved));
+                by_save = Some((writer, put, moved, is_undo));
             }
             text = new;
         }
@@ -370,7 +435,7 @@ fn history(seed: u64, dir: Option<&Path>) {
                 assert_eq!(read(dir, "prop.md").unwrap(), text, "history {seed}, step {step}");
                 fresh(dir, "prop.md")
             }
-            None => settled(&text, &kept),
+            None => settled(&text, &kept.marks),
         };
         let context = || format!("history {seed}, step {step}: {text:?}");
         let own = |line: usize| common(&lines[line].0).is_none();
@@ -384,10 +449,12 @@ fn history(seed: u64, dir: Option<&Path>) {
             let (least, most) = match by_save {
                 // Whatever it was, all of them are the agent's.
                 Some((Writer::Agent, ..)) if had_unread == had => (n, n),
-                Some((_, [..], false)) if n == had => (had_unread, had_unread),
-                Some((Writer::Agent, put, _)) => (put[i], unread),
-                Some((_, put, _)) if had_unread == had && put[i] == 0 => (n, n),
-                Some(_) => (0, unread),
+                Some((_, _, false, _)) if n == had => (had_unread, had_unread),
+                Some((Writer::Agent, put, ..)) => (put[i], unread),
+                Some((_, put, _, false)) if had_unread == had && put[i] == 0 => (n, n),
+                // Yours moved to where the agent's was taken out looks like yours taken out.
+                Some((_, _, true, _)) => (0, had_unread + lost.iter().filter(|hash| **hash == line_hash(COMMON[i])).count()),
+                Some(_) => (0, unread + lost.iter().filter(|hash| **hash == line_hash(COMMON[i])).count()),
                 // An edit outside nex hides the marks while there are more or fewer lines than
                 // the save left, and what was read is gone.
                 None if n == saved[i].0 => (saved[i].1, saved[i].1),

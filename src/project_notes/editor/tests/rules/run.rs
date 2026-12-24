@@ -39,9 +39,11 @@ pub(super) struct Run {
     pub(super) n: usize,
     pub(super) last: Option<Pos2>,
     /// Where a run of clicks started, and on which line: a double click takes the word it first
-    /// pressed, though the note scrolled between.
-    pub(super) first: Option<(Pos2, usize)>,
+    /// pressed, though the note scrolled between. An edit (the count then is kept) ends the run.
+    pub(super) first: Option<(Pos2, usize, u64)>,
     pub(super) arrow: Option<Arrow>,
+    /// The edit count at a long press that selected nothing, until a click: its menu can be up.
+    pub(super) empty_hold: Option<u64>,
     /// The next press is where the last one was.
     pub(super) again: bool,
 }
@@ -68,7 +70,7 @@ impl Run {
             }
         }
         settle(&mut rig, &mut e);
-        Run { r, rig, e, n, last: None, first: None, arrow: None, again: false }
+        Run { r, rig, e, n, last: None, first: None, arrow: None, empty_hold: None, again: false }
     }
 
     /// One key; whether it can edit.

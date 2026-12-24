@@ -171,7 +171,7 @@ fn dir_text(folder: &Folder) -> String {
     folder.dir.to_string_lossy().into_owned()
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 pub mod fake_ssh;
 #[cfg(test)]
 mod tests;

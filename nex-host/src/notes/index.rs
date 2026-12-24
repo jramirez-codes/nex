@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::fresh::Mark;
+use super::fresh::Unread;
 use super::{Author, GITIGNORE, INDEX, notes_dir};
 
 /// What [`ensure_dir`] writes to [`GITIGNORE`]: nex's files, never the notes.
@@ -25,8 +25,8 @@ pub(super) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) key: Option<String>,
     /// The lines agents changed that you haven't read yet, as of the last save or `seen`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) unread: Vec<Mark>,
+    #[serde(default, skip_serializing_if = "Unread::is_empty")]
+    pub(super) unread: Unread,
 }
 
 /// The sidecar's contents.
@@ -36,7 +36,7 @@ pub(super) struct Index {
     pub(super) version: u32,
     #[serde(default)]
     pub(super) notes: BTreeMap<String, Entry>,
-    /// The highest id a [`Mark`] was given, 0 before the first: none is given twice.
+    /// The highest id a [`Mark`](super::fresh::Mark) was given, 0 before the first: none is given twice.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) last_mark: u64,
 }

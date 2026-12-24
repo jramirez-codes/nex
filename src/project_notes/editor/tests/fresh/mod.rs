@@ -330,6 +330,67 @@ fn a_slip_and_an_undo_leave_every_highlight() {
 }
 
 #[test]
+fn a_line_taken_out_without_its_newline_isnt_the_users() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "mine\nagent\nend\n", &[1]);
+    let whole = |e: &mut Editor| {
+        e.set_caret(1, 0);
+        e.move_to(Pos::new(1, 5), true);
+    };
+    // Typed over, and undone.
+    whole(&mut e);
+    e.insert_text("x");
+    e.insert_text("y");
+    rig.frame(&mut e, vec![]);
+    assert_eq!(e.fresh_marks(), [] as [String; 0]);
+    e.undo();
+    assert_eq!(e.text(), "mine\nagent\nend\n");
+    assert_eq!(e.fresh_marks(), ["agent"]);
+    e.redo();
+    e.undo();
+    assert_eq!(e.fresh_marks(), ["agent"]);
+    // Cut, and pasted on the empty last line; and all of that undone.
+    whole(&mut e);
+    let cut = e.cut().unwrap();
+    e.set_caret(3, 0);
+    e.paste(&cut);
+    rig.frame(&mut e, vec![]);
+    assert_eq!((e.text().as_str(), highlighted(&rig, &e)), ("mine\n\nend\nagent", vec![3]));
+    e.undo();
+    assert_eq!(e.fresh_marks(), [] as [String; 0]);
+    e.undo();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(highlighted(&rig, &e), [1]);
+    assert_eq!(e.take_read_and_mine(), (vec![], vec![]));
+    // Part of it is a change of the line itself.
+    let was = ids(&e, &[1]);
+    e.set_caret(1, 1);
+    e.move_to(Pos::new(1, 5), true);
+    e.cut();
+    e.undo();
+    assert_eq!(e.take_read_and_mine(), (vec![], was));
+}
+
+#[test]
+fn an_undo_never_puts_a_highlight_on_an_equal_line_of_the_users() {
+    let mut rig = Rig::new();
+    let mut e = marked(&mut rig, "same\nmid\nsame", &[0]);
+    let delete = |e: &mut Editor, from: Pos, to: Pos| {
+        e.set_caret(from.line, from.col);
+        e.move_to(to, true);
+        e.cut();
+    };
+    delete(&mut e, Pos::new(0, 0), Pos::new(1, 0));
+    delete(&mut e, Pos::new(0, 3), Pos::new(1, 4));
+    assert_eq!(e.text(), "mid");
+    e.undo();
+    assert_eq!((e.text().as_str(), e.fresh_marks().len()), ("mid\nsame", 0));
+    e.undo();
+    rig.frame(&mut e, vec![]);
+    assert_eq!(highlighted(&rig, &e), [0]);
+}
+
+#[test]
 fn a_marked_line_keeps_its_highlight_where_it_is_moved() {
     let mut rig = Rig::new();
     let mut e = marked(&mut rig, "mine\nagent\nend", &[1]);

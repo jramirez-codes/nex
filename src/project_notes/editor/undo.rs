@@ -49,6 +49,7 @@ impl Editor {
         self.caret = s.caret;
         self.anchor = s.anchor;
         self.typing = false;
+        self.fresh.undoing = true;
         self.edited();
     }
 

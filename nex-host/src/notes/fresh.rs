@@ -40,6 +40,51 @@ pub(super) struct Mark {
     of: usize,
 }
 
+/// The unread lines of a note.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Unread {
+    pub(super) marks: Vec<Mark>,
+    /// Those a save of yours left without their line. nex saves moments after a change, so a line
+    /// cut, or typed over by mistake, can be back in a later save.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lost: Vec<Lost>,
+}
+
+/// A mark whose line you took out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Lost {
+    id: u64,
+    /// Its text's [`line_hash`].
+    hash: u64,
+    /// When (unix ms).
+    at: u64,
+}
+
+/// How long a line you took out can come back with its mark (ms). After that, one with its text is
+/// taken to be one you wrote.
+const LOST_FOR: u64 = 10 * 60 * 1000;
+
+impl Unread {
+    pub(super) fn is_empty(&self) -> bool {
+        self.marks.is_empty() && self.lost.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lost_hashes(&self) -> Vec<u64> {
+        self.lost.iter().map(|l| l.hash).collect()
+    }
+
+    fn has_any(&self, ids: &[u64]) -> bool {
+        self.marks.iter().map(|m| m.id).chain(self.lost.iter().map(|l| l.id)).any(|id| ids.contains(&id))
+    }
+
+    /// The marks `ids` were read, or their lines are yours now.
+    pub(super) fn forget(&mut self, ids: &[u64]) {
+        self.marks.retain(|m| !ids.contains(&m.id));
+        self.lost.retain(|l| !ids.contains(&l.id));
+    }
+}
+
 /// A hash of a line's text, without its line end: the same in every build, since the index
 /// keeps it.
 pub fn line_hash(line: &str) -> u64 {
@@ -60,7 +105,7 @@ pub fn version(text: &str) -> String {
 /// The first id a save at `now` (unix ms) may give: above every one in `index`, and above those
 /// given before, also when they have been read and forgotten since.
 pub(super) fn first_id(index: &Index, now: u64) -> u64 {
-    let last = index.notes.values().flat_map(|e| &e.unread).map(|m| m.id).max();
+    let last = index.notes.values().flat_map(|e| &e.unread.marks).map(|m| m.id).max();
     (now << 20).max(last.unwrap_or(0).max(index.last_mark) + 1)
 }
 
@@ -68,15 +113,15 @@ pub(super) fn first_id(index: &Index, now: u64) -> u64 {
 /// lines on each side) equal lines are matched in order instead.
 const TABLE_LIMIT: usize = 4_000_000;
 
-/// The marks of `new`, which `by` saved over `old`, whose marks were `marks`; new ones get ids
-/// from `next_id` up.
+/// The unread lines of `new`, which `by` saved over `old` at `now` (unix ms), whose unread ones
+/// were `unread`; new marks get ids from `next_id` up.
 ///
 /// Where equal lines leave it open which of them went or stayed, only one that is the agent's
 /// either way keeps its mark: with one of two equal neighbours yours and one of them deleted,
 /// the one left isn't marked. Of an agent's line put in next to an equal one, the later is
 /// taken to be the new one.
-pub(super) fn after_save(old: &str, new: &str, marks: &[Mark], by: &Author, next_id: u64) -> Vec<Mark> {
-    let old_ids = by_line(old, marks);
+pub(super) fn after_save(old: &str, new: &str, unread: &Unread, by: &Author, now: u64, next_id: u64) -> Unread {
+    let old_ids = by_line(old, &unread.marks);
     let old = lines_of(old);
     let new = lines_of(new);
     let by_agent = matches!(by, Author::Agent { .. });
@@ -90,38 +135,39 @@ pub(super) fn after_save(old: &str, new: &str, marks: &[Mark], by: &Author, next
             None => None,
         });
     }
+    let mut lost: Vec<Lost> = unread.lost.iter().filter(|l| now.saturating_sub(l.at) < LOST_FOR).copied().collect();
     if !by_agent {
-        keep_moved(&old, &old_ids, &new, &mut ids);
+        let kept: HashSet<u64> = ids.iter().flatten().copied().collect();
+        let mine: HashSet<u64> = old.iter().zip(&old_ids).filter(|(_, id)| id.is_none()).map(|(text, _)| line_hash(text)).collect();
+        // With an equal line of yours, it couldn't be told which of them comes back.
+        lost.retain(|l| !mine.contains(&l.hash));
+        let gone = old.iter().zip(&old_ids).filter_map(|(text, id)| Some((text, (*id)?))).filter(|(_, id)| !kept.contains(id));
+        lost.extend(gone.map(|(text, id)| Lost { id, hash: line_hash(text), at: now }).filter(|l| !mine.contains(&l.hash)));
+        bring_back(&new, &mut ids, &mut lost);
     }
-    marks_of(&new, &ids)
+    // Only while all lines with its text are the agent's can one that comes back be told to be so.
+    let mine: HashSet<u64> = new.iter().zip(&ids).filter(|(_, id)| id.is_none()).map(|(text, _)| line_hash(text)).collect();
+    lost.retain(|l| !mine.contains(&l.hash));
+    Unread { marks: marks_of(&new, &ids), lost }
 }
 
-/// Your save: a marked line you moved, or moved a line of yours over, is still the agent's. That
-/// is certain for a text whose lines were all marked, when there are no more of them now.
-fn keep_moved(old: &[&str], old_ids: &[Option<u64>], new: &[&str], ids: &mut [Option<u64>]) {
-    let kept: HashSet<u64> = ids.iter().flatten().copied().collect();
-    // For each text, its lines before less those now, and the marks no line has got.
-    let mut texts: HashMap<&str, (usize, VecDeque<u64>)> = HashMap::new();
-    let mut mine: HashSet<&str> = HashSet::new();
-    for (text, id) in old.iter().zip(old_ids) {
-        let Some(id) = id else {
-            mine.insert(text);
-            continue;
-        };
-        let (lines, lost) = texts.entry(text).or_default();
-        *lines += 1;
-        if !kept.contains(id) {
-            lost.push_back(*id);
-        }
+/// Your save: a marked line you moved, moved a line of yours over, or put back is still the
+/// agent's, and gets its mark from `lost`, which has only those of texts whose lines were all
+/// marked. That is certain unless more of them have come than were lost.
+fn bring_back(new: &[&str], ids: &mut [Option<u64>], lost: &mut Vec<Lost>) {
+    let mut now: HashMap<u64, usize> = HashMap::new();
+    for (text, id) in new.iter().zip(ids.iter()) {
+        *now.entry(line_hash(text)).or_default() += usize::from(id.is_none());
     }
-    let mut now: HashMap<&str, usize> = HashMap::new();
-    for text in new {
-        *now.entry(text).or_default() += 1;
+    let mut back: HashMap<u64, VecDeque<u64>> = HashMap::new();
+    for l in lost.iter() {
+        back.entry(l.hash).or_default().push_back(l.id);
     }
-    texts.retain(|text, (lines, _)| !mine.contains(text) && now.get(text).is_some_and(|n| n <= lines));
+    back.retain(|hash, ids| now.get(hash).is_some_and(|n| *n <= ids.len()));
     for (id, text) in ids.iter_mut().zip(new).filter(|(id, _)| id.is_none()) {
-        *id = texts.get_mut(text).and_then(|(_, lost)| lost.pop_front());
+        *id = back.get_mut(&line_hash(text)).and_then(VecDeque::pop_front);
     }
+    lost.retain(|l| !ids.contains(&Some(l.id)));
 }
 
 /// `text`'s lines, without their line ends.
@@ -266,7 +312,7 @@ fn by_line(text: &str, marks: &[Mark]) -> Vec<Option<u64>> {
 /// their notes' files are called by now. Only the index is written. An id nothing has (read
 /// already, or its line was changed) is no error, and neither is a folder without notes.
 pub fn seen(dir: &Path, ids: &[u64]) -> io::Result<()> {
-    let has_any = |index: &Index| index.notes.values().flat_map(|e| &e.unread).any(|m| ids.contains(&m.id));
+    let has_any = |index: &Index| index.notes.values().any(|e| e.unread.has_any(ids));
     // Looked at before locking, which would leave a lock file behind.
     if !notes_dir(dir).is_dir() || !has_any(&load_index(dir)) {
         return Ok(());
@@ -277,7 +323,7 @@ pub fn seen(dir: &Path, ids: &[u64]) -> io::Result<()> {
         return Ok(());
     }
     for entry in index.notes.values_mut() {
-        entry.unread.retain(|m| !ids.contains(&m.id));
+        entry.unread.forget(ids);
     }
     store_index(dir, &mut index)
 }

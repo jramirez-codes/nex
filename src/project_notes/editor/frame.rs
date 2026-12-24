@@ -51,7 +51,8 @@ impl Editor {
     }
 
     /// Draw the editor into `rect` (scrolling inside it) and handle the mouse there: clicks
-    /// place the caret, a click on a checkbox ticks it.
+    /// place the caret, a click on a checkbox ticks it, and Ctrl+click or a tap opens a link
+    /// ([`EditorOutput::open`]).
     pub fn show(&mut self, ui: &Ui, painter: &Painter, rect: Rect, args: EditorArgs) -> EditorOutput {
         let t = args.theme;
         let zoom = args.zoom;
@@ -90,7 +91,7 @@ impl Editor {
         self.scroll.scrollbar(ui, &p, rect, args.id.with("scrollbar"), lay.height + room);
         self.note_selection_rect(rect, origin, args.focused);
         self.follow_fresh(ui, rect, args.focused, args.animate);
-        EditorOutput { changed, blinks: false, menu: self.touch.menu.take() }
+        EditorOutput { changed, blinks: false, menu: self.touch.menu.take(), open: self.links.open.take() }
     }
 
     /// When `zoom` differs from the last layout's: the char to keep in place and where its row's top

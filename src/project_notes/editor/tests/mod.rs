@@ -9,6 +9,7 @@ mod code_blocks;
 mod editing;
 mod folding;
 mod fresh;
+mod links;
 mod look;
 mod pointer;
 mod rig;

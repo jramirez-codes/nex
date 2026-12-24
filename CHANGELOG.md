@@ -54,6 +54,12 @@ All notable changes to nex are documented here. The format follows
   A heading takes its size from the first `#`. Headings and list items with something under
   them fold: click the arrow that shows beside them on hover (always, on a phone), and again,
   or the `…`, to open them.
+- Links in notes open: Ctrl+click (Cmd+click on macOS) one, as in the terminal, or tap it on a
+  phone. That goes for `[text](address)` links and for bare `https://` addresses, which are now
+  drawn as links too. A plain click still places the caret, links in code stay plain text, and
+  only web (`https`, `http`) and `mailto` addresses open.
+- On Windows, links open without going through `cmd`, which cut an address at an `&` and ran what
+  followed it.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
 - A Reading aid for notes: select text and pick **Read** in the menu over it. The words that
@@ -81,7 +87,8 @@ All notable changes to nex are documented here. The format follows
   command you run from inside an agent (Claude Code's `!`) counts as the agent's, and so does one
   in a nex window that an agent started, or in a nex-host session of any program but a shell. When
   more than about 2000 lines change at once, moved lines aren't marked, and an older nex or
-  nex-host that saves any note in a folder drops the folder's highlights.
+  nex-host that saves any note in a folder drops the folder's highlights. A line you take out keeps its highlight
+  if it is back within ten minutes.
 - `nex-host note edit NAME --base VERSION` saves only if the note is still the one that was read, so
   an agent can't wipe out what you typed meanwhile. `note show` tells an agent the version, and the
   agents' manual says to use it.

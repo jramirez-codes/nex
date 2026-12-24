@@ -34,6 +34,7 @@ impl Editor {
     /// the first is gone from its start.
     fn take_out(&mut self, a: Pos, b: Pos) {
         let (a, b) = (model::clamp(&self.lines, a.min(b)), model::clamp(&self.lines, a.max(b)));
+        self.fresh_taken_out(a, b);
         self.ids.drain(if a.col == 0 { a.line..b.line } else { a.line + 1..b.line + 1 });
         model::delete(&mut self.lines, a, b);
     }

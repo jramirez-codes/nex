@@ -269,3 +269,24 @@ fn a_slip_and_an_undo_or_a_move_leave_the_highlight_through_the_save() {
     assert_eq!(texts(&pane), ["the agent's", "and another"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_undo_after_the_save_brings_the_highlights_back() {
+    let (ctx, dir, mut pane) = open_plan("fresh-late-undo");
+    let mut screen = Screen::new(&ctx);
+    let text = format!("{}the agent's\n", pane.text());
+    notes::save(&dir, "plan.md", &text, &agent(), now_ms()).unwrap();
+    reread(&ctx, &mut pane);
+    assert!(screen.look(&mut pane, 0.5));
+    pane.select_all();
+    pane.insert_text("x");
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    reread(&ctx, &mut pane);
+    assert!(!screen.look(&mut pane, 0.2));
+    assert!(pane.key(Key::Z, SHORTCUT));
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    reread(&ctx, &mut pane);
+    assert_eq!(pane.text(), text);
+    assert!(screen.look(&mut pane, 0.2));
+    let _ = std::fs::remove_dir_all(&dir);
+}

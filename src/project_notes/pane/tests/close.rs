@@ -121,14 +121,19 @@ fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `finish_closes` waits for every close thread of the process, and `cargo test` runs the tests in
+/// one: those that time it take turns.
+static QUITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn finish_closes_waits_for_the_threads_but_not_forever() {
+    let _alone = QUITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(100)));
     let start = Instant::now();
     finish_closes(Duration::from_secs(2));
     assert!(start.elapsed() >= Duration::from_millis(90) && start.elapsed() < Duration::from_secs(2));
     assert!(CLOSES.lock().unwrap().is_empty());
-    spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_secs(5)));
+    spawn_close(Folder::local(PathBuf::from("/tmp/demo")), || std::thread::sleep(Duration::from_millis(1500)));
     let start = Instant::now();
     finish_closes(Duration::from_millis(100));
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -165,6 +170,7 @@ fn a_close_after_a_renaming_save_writes_to_the_new_name() {
 
 #[test]
 fn a_report_of_what_was_read_holds_up_a_quit_for_a_moment_and_a_delete_not_at_all() {
+    let _alone = QUITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     spawn_report(|| std::thread::sleep(Duration::from_secs(8)));
     let start = Instant::now();
     assert!(wait_closes(&Folder::local(PathBuf::from("/tmp/demo-report")), Duration::from_secs(5)));
