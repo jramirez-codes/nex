@@ -2,36 +2,57 @@
 //! is sent only to a shell at a bracketed-paste prompt, in the right place, with nothing typed
 //! there; otherwise it is dropped and [`Unsent`] says why.
 
+mod folder;
+mod holder;
+
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::term::TermMode;
 
+use crate::platform;
 use crate::terminal::Terminal;
 
 /// How long a terminal that could be at its prompt is waited for before giving up.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The most one look adds to that wait: time with no frames (a hidden window) doesn't count.
-const RUN_STEP: Duration = Duration::from_millis(500);
+/// How long a host is waited for to give a shell at all: logging in may take typing.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The most one look adds to a wait: time with no frames (a hidden window) doesn't count.
+const RUN_STEP: Duration = Duration::from_secs(1);
+
+/// After this long, a waiting run is looked at only every [`SLOW_LOOK`].
+const SLOW_AFTER: Duration = Duration::from_secs(5);
+const SLOW_LOOK: Duration = Duration::from_millis(500);
 
 /// Window titles [`script`] sends, read by [`Terminal::run_marker`].
 const MARK: &str = "nex-run:";
-const STARTED: &str = "nex-run:started";
+const STARTED: &str = "nex-run:started:";
 const MISSING: &str = "nex-run:missing";
+const UNKNOWN: &str = "nex-run:unknown-shell";
 
 /// Programs whose prompt takes sh commands.
 const SHELLS: &[&str] = &["sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "yash", "tcsh", "csh"];
 
 /// The `sh` script that starts a login shell in `dir` of a host, and never one anywhere else:
-/// a shell that falls back to the home folder would run the code there. `announce`: send
-/// [`STARTED`] first, so that what is typed before it (an ssh password) is told apart.
+/// a shell that falls back to the home folder would run the code there, and one that isn't in
+/// [`SHELLS`] would read it as something else. `announce`: send [`STARTED`] and the home
+/// folder first, so that what is typed before it (an ssh password) is told apart.
+///
+/// It holds no single quote and no doubled backslash, so that quoted once more it reads the
+/// same to every login shell, fish and csh included.
 pub fn script(dir: &str, announce: bool) -> String {
-    let word = crate::remote::cd_word(dir);
-    let started = if announce { format!("printf \"\\033]0;{STARTED}\\007\"; ") } else { String::new() };
+    let (set, word) = folder::word(dir);
+    let shells = SHELLS.join("|");
+    let started = if announce { format!("printf \"\\033]0;{STARTED}%s\\007\" \"$HOME\"; ") } else { String::new() };
+    let stop = |mark: &str, why: &str| format!("printf \"\\033]0;{mark}\\007\"; echo \"nex: {why}. Press Enter to close.\"; read -r _");
+    let missing = stop(MISSING, "that folder can not be opened");
+    let unknown = stop(UNKNOWN, "this login shell is not one Run knows");
     format!(
-        "if cd -- {word} 2>/dev/null; then {started}exec \"${{SHELL:-/bin/sh}}\" -l; fi; \
-         printf \"\\033]0;{MISSING}\\007\"; echo \"nex: that folder can not be opened. Press Enter to close.\"; read -r _"
+        "{set}if cd -- {word} 2>/dev/null; then s=\"${{SHELL:-/bin/sh}}\"; case \"${{s##*/}}\" in \
+         {shells}) {started}exec \"$s\" -l;; *) {unknown};; esac; else {missing}; fi"
     )
 }
 
@@ -44,15 +65,22 @@ pub fn is_run_command(argv: &[String]) -> bool {
 /// Code waiting to be run.
 pub(super) struct PendingRun {
     code: String,
+    /// The note's folder, on the machine the code is for.
+    folder: PathBuf,
     /// For a shell on a host, which only [`script`]'s folder will do for.
     on_host: bool,
     /// [`STARTED`] arrived.
     started: bool,
+    /// The home folder it named.
+    home: Option<String>,
     /// [`MISSING`] arrived.
     missing: bool,
+    /// [`UNKNOWN`] arrived.
+    unknown_shell: bool,
     /// `ssh` was seen in the foreground.
     saw_ssh: bool,
-    /// How long it has waited while a prompt could have shown, and the last look that counted.
+    /// A prompt could have shown at the last look: `waited` is of that, else of getting there.
+    could_show: bool,
     waited: Duration,
     looked: Option<Instant>,
 }
@@ -61,7 +89,12 @@ pub(super) struct PendingRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsent {
     NoPrompt,
+    NoLogin,
+    Busy,
+    Held,
     NotAShell,
+    UnknownShell,
+    WrongFolder,
     NoFolder,
     SshEnded,
     Disconnected,
@@ -74,7 +107,12 @@ impl Unsent {
     pub fn message(self) -> &'static str {
         match self {
             Unsent::NoPrompt => "Didn't run the code block: no prompt with bracketed paste showed up (shells such as dash don't have it).",
-            Unsent::NotAShell => "Didn't run the code block: its terminal isn't at a shell on this machine.",
+            Unsent::NoLogin => "Didn't run the code block: no shell on the host was reached in time.",
+            Unsent::Busy => "Didn't run the code block: another program kept running in its terminal.",
+            Unsent::Held => "Didn't run the code block: another program is reading its terminal.",
+            Unsent::NotAShell => "Didn't run the code block: the program in its terminal isn't a shell Run knows.",
+            Unsent::UnknownShell => "Didn't run the code block: the host's login shell isn't one Run knows.",
+            Unsent::WrongFolder => "Didn't run the code block: its shell isn't in the note's folder.",
             Unsent::NoFolder => "Didn't run the code block: the note's folder couldn't be opened on its host.",
             Unsent::SshEnded => "Didn't run the code block: ssh ended before it could run.",
             Unsent::Disconnected => "Didn't run the code block: the connection to the host dropped.",
@@ -101,6 +139,7 @@ struct Seen {
     on_host: bool,
     started: bool,
     missing: bool,
+    unknown_shell: bool,
     exited: bool,
     link: Link,
     /// Bracketed paste is on: shells turn it on when their prompt takes input, and a
@@ -110,6 +149,10 @@ struct Seen {
     saw_ssh: bool,
     /// The foreground program is one of [`SHELLS`].
     shell: bool,
+    /// Something the shell started reads the terminal beside it.
+    held: bool,
+    /// The shell is in the note's folder, as far as can be told.
+    in_folder: bool,
     /// Something other than the shell holds the terminal.
     busy: bool,
     waited: Duration,
@@ -127,6 +170,9 @@ fn step(s: Seen) -> Step {
     if s.missing {
         return Step::Drop(Unsent::NoFolder);
     }
+    if s.unknown_shell {
+        return Step::Drop(Unsent::UnknownShell);
+    }
     if s.exited {
         return Step::Drop(Unsent::Closed);
     }
@@ -142,18 +188,52 @@ fn step(s: Seen) -> Step {
     }
     let place = if s.on_host { s.in_remote_session && (s.started || !s.over_ssh) } else { s.shell && !s.busy };
     if place && s.bracketed && s.link == Link::Up {
-        return Step::Send;
+        return match (s.held, s.in_folder) {
+            (true, _) => Step::Drop(Unsent::Held),
+            (_, false) => Step::Drop(Unsent::WrongFolder),
+            _ => Step::Send,
+        };
     }
-    if s.waited >= RUN_TIMEOUT { Step::Drop(Unsent::NoPrompt) } else { Step::Wait }
+    let (limit, why) = match could_show(s.link, s.over_ssh, s.started) {
+        false => (LOGIN_TIMEOUT, Unsent::NoLogin),
+        true if s.busy && !s.on_host => (RUN_TIMEOUT, Unsent::Busy),
+        true => (RUN_TIMEOUT, Unsent::NoPrompt),
+    };
+    if s.waited >= limit { Step::Drop(why) } else { Step::Wait }
+}
+
+/// Whether a prompt could show: not while ssh or the host is still being logged in to.
+fn could_show(link: Link, over_ssh: bool, started: bool) -> bool {
+    link == Link::Up && (!over_ssh || started)
 }
 
 impl Terminal {
-    /// Paste `code` into the shell and press Enter once it is at its prompt, or give up on it
-    /// (see [`Terminal::take_unsent`]).
+    /// Paste `code` into the shell and press Enter once it is at its prompt in `folder`, or
+    /// give up on it (see [`Terminal::take_unsent`]).
     /// `on_host`: the pane runs a [`script`] on a host, over `ssh` or as a remote pane, and
     /// only that shell may get the code.
-    pub fn queue_run(&mut self, code: String, on_host: bool) {
-        self.pending_run = Some(PendingRun { code, on_host, started: false, missing: false, saw_ssh: false, waited: Duration::ZERO, looked: None });
+    pub fn queue_run(&mut self, code: String, on_host: bool, folder: &Path) {
+        self.pending_run = Some(PendingRun {
+            code,
+            folder: folder.to_path_buf(),
+            on_host,
+            started: false,
+            home: None,
+            missing: false,
+            unknown_shell: false,
+            saw_ssh: false,
+            could_show: false,
+            waited: Duration::ZERO,
+            looked: None,
+        });
+    }
+
+    /// How soon to look at what is queued again: `soon`, or less often for a long wait.
+    pub fn pending_interval(&self, soon: Duration) -> Duration {
+        match &self.pending_run {
+            Some(run) if run.waited > SLOW_AFTER => SLOW_LOOK,
+            _ => soon,
+        }
     }
 
     /// Why code queued with `queue_run` was given up on, if it was since the last call.
@@ -169,8 +249,12 @@ impl Terminal {
     /// Whether `title` is one of [`script`]'s, noting what it says.
     pub(super) fn run_marker(&mut self, title: &str) -> bool {
         if let Some(run) = &mut self.pending_run {
-            run.started |= title == STARTED;
+            if let Some(home) = title.strip_prefix(STARTED) {
+                run.started = true;
+                run.home = Some(home.to_string()).filter(|h| !h.is_empty());
+            }
             run.missing |= title == MISSING;
+            run.unknown_shell |= title == UNKNOWN;
         }
         title.starts_with(MARK)
     }
@@ -187,11 +271,17 @@ impl Terminal {
 
     /// Paste and run the queued code if the terminal is ready for it (see [`step`]).
     pub(super) fn flush_run(&mut self) {
-        if self.pending_run.is_none() {
+        let Some(run) = &self.pending_run else { return };
+        // A long wait doesn't read the process on every frame.
+        if !self.exited && run.waited > SLOW_AFTER && run.looked.is_some_and(|at| at.elapsed() < SLOW_LOOK) {
             return;
         }
-        if !self.exited {
-            self.refresh_process_info();
+        // The folder as read now: the one kept from earlier reads stays when a read fails.
+        let mut cwd = None;
+        if !self.exited && self.remote.is_none() {
+            let info = platform::proc_info(self.pid);
+            cwd.clone_from(&info.cwd);
+            self.apply_process_info(info);
         }
         let link = match self.link.as_ref().map(|changes| changes.load(Ordering::Relaxed)) {
             None | Some(1) => Link::Up,
@@ -201,29 +291,42 @@ impl Terminal {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let in_remote_session = self.in_remote_session();
         let shell = SHELLS.contains(&self.process.trim_start_matches('-'));
-        let (remote, busy, drawn, exited) = (self.remote.is_some(), self.job.is_some(), self.generation > 0, self.exited);
+        let (remote, busy, exited, pid) = (self.remote.is_some(), self.job.is_some(), self.exited, self.foreground_pid());
+        let reported = self.remote_cwd();
         let Some(run) = &mut self.pending_run else { return };
         run.saw_ssh |= run.on_host && in_remote_session;
         let over_ssh = run.on_host && !remote;
-        // Count the wait only while a prompt could show: not while ssh or the host is still
-        // being logged in to, or a program runs.
-        let could_show = link == Link::Up && if run.on_host { run.started || !over_ssh } else { drawn && !busy };
         let now = Instant::now();
-        if could_show && let Some(looked) = run.looked {
+        let could = could_show(link, over_ssh, run.started);
+        if could != run.could_show {
+            (run.could_show, run.waited) = (could, Duration::ZERO);
+        } else if let Some(looked) = run.looked {
             run.waited += now.duration_since(looked).min(RUN_STEP);
         }
-        run.looked = could_show.then_some(now);
+        run.looked = Some(now);
+        // Asked only of a shell that would otherwise be sent to.
+        let local_prompt = !run.on_host && bracketed && !busy && shell && !exited;
+        let held = local_prompt && holder::held(pid);
+        let in_folder = if run.on_host {
+            // A shell that reports nothing is taken to be where the script put it.
+            reported.is_none_or(|at| folder::same(&at, &run.folder.to_string_lossy(), run.home.as_deref()))
+        } else {
+            local_prompt && cwd.is_some_and(|at| folder::same_here(&at, &run.folder))
+        };
         let seen = Seen {
             over_ssh,
             on_host: run.on_host,
             started: run.started,
             missing: run.missing,
+            unknown_shell: run.unknown_shell,
             exited,
             link,
             bracketed,
             in_remote_session,
             saw_ssh: run.saw_ssh,
             shell,
+            held,
+            in_folder,
             busy,
             waited: run.waited,
         };

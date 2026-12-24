@@ -175,7 +175,7 @@ impl App {
             }
             if t.has_pending_command() {
                 // Hidden panes may not repaint on output: keep checking until it's typed.
-                ctx.request_repaint_after(PENDING_COMMAND_INTERVAL);
+                ctx.request_repaint_after(t.pending_interval(PENDING_COMMAND_INTERVAL));
             }
         }
         if let Some(why) = unsent {
