@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::agents::group::{Board, Group, board};
 use crate::agents::model::{Agent, AgentKey, Agents};
 use crate::agents::view::paint::text;
+use crate::agents::view::rows::blob::blob;
 use crate::agents::view::rows::describe::{
     agent_meta, badge_of, distinct, header_counts, host_tilde, in_review, pipeline_badge, pipeline_meta, run_badge, stage_badge, step_bar, top_lines,
 };
@@ -47,7 +48,7 @@ impl Rows {
         }
 
         rows.index = rows.rows.iter().enumerate().map(|(i, r)| (r.key(), i)).collect();
-        rows.breathes = rows.rows.iter().any(|r| r.badge == Badge::Working && r.note.is_none());
+        rows.breathes = rows.rows.iter().any(|r| r.blob.is_some() || (r.badge == Badge::Working && r.note.is_none()));
         // In review: as many as the runs themselves say, not the stages marked for them.
         let review = board.pipelines.iter().map(|g| text::in_review(&g.lead)).sum();
         rows.counts = header_counts(agents, review);
@@ -63,6 +64,7 @@ impl Rows {
         let in_stage = |a: &Agent| stage_badge(a, &reviewing);
         let steps = if g.is_pipeline() { step_bar(g, &in_stage) } else { Vec::new() };
         let lead = &g.lead;
+        let branches = g.branches();
         let (name, task) = top_lines(lead);
         self.rows.push(Row {
             agent: Arc::clone(lead),
@@ -73,13 +75,14 @@ impl Rows {
             linked: false,
             last: false,
             badge: if g.is_pipeline() { pipeline_badge(g) } else { badge_of(lead.status) },
+            blob: blob(board, g, &branches, None),
             name,
             task,
             meta: if g.is_pipeline() { pipeline_meta(lead, board.origins.get(&lead.pane)) } else { agent_meta(lead, true) },
             steps,
             note: None,
         });
-        for (m, b) in g.members.iter().zip(g.branches()) {
+        for (i, (m, b)) in g.members.iter().zip(&branches).enumerate() {
             let a = &m.agent;
             let stage = g.is_pipeline() && m.depth == 1 && !a.team.sub;
             let badge = match board.runs.get(&a.pane) {
@@ -103,6 +106,7 @@ impl Rows {
                 linked: b.linked,
                 last: b.last,
                 badge,
+                blob: blob(board, g, &branches, Some(i)),
                 name,
                 task,
                 meta: agent_meta(a, false),
@@ -144,6 +148,7 @@ impl Rows {
             linked: level > 0,
             last,
             badge: Badge::Idle,
+            blob: None,
             name,
             task: None,
             meta,

@@ -13,6 +13,7 @@
 //! - `build`: the rows from the list of agents and the notes.
 //! - `describe`: what a row says: names, badges, steps, meta, the header's counts.
 
+mod blob;
 mod build;
 mod describe;
 
@@ -163,6 +164,10 @@ pub(super) struct Row {
     /// Its connector ends here (`└`) ([`Branch::last`](crate::agents::group::Branch::last)).
     pub(super) last: bool,
     pub(super) badge: Badge,
+    /// While a pipeline run it started is working: how many agents are at work under it (in
+    /// those runs, and its own sub-agents). Its badge is then the liquid blob. `None` on a
+    /// pipeline, on anything inside one, and on an agent with no run at work.
+    pub(super) blob: Option<usize>,
     /// Line 1, bold: an agent's name, a stage's or helper's session name, a sub-agent's type.
     pub(super) name: String,
     /// Line 2 (a desktop sub row's: after its name on line 1): what it's on; a pipeline's,
@@ -242,7 +247,8 @@ pub(super) struct Rows {
     /// The header's counts, non-zero ones only, in this order: `(NeedsYou, "2 need you")`,
     /// `(Working, "7 working")`, `(InReview, "1 in review")`. Agents only, not pipelines.
     pub(super) counts: Vec<(Badge, String)>,
-    /// Whether anything in the list moves while nothing changes (a working badge breathes).
+    /// Whether anything in the list moves while nothing changes (a working badge breathes, a blob
+    /// morphs).
     pub(super) breathes: bool,
     /// Each row's index, by its agent's key.
     pub(super) index: HashMap<AgentKey, usize>,
