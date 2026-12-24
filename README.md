@@ -302,9 +302,11 @@ ssh-mic = off        # no mic button in ssh panes
   that moves, splits and zooms like any other, with a live-preview editor (markdown renders as
   you type; the line you're on shows its syntax). **Read** in the menu over selected text is a
   Reading aid: it lights up the words that matter one after another, at the speed you set.
-  Code blocks have a Copy button, and shell blocks (`sh`, `bash`, `zsh`, `console`) a **Run** button
-  that runs them in a terminal in a new tab, in the note's folder. Agents keep their own notes with `nex-host note`. Agents on an ssh host get their notes too, read and
-  saved through that host's nex-host.
+  Code blocks have a Copy button, and shell blocks (`sh`, `bash`, `zsh`, `console`) a **Run**
+  button that runs them in a terminal in a new tab, in the note's folder (not on Windows; the
+  shell needs bracketed paste, as zsh, fish and bash 5.1 have). Agents keep their own notes with
+  `nex-host note`. Agents on an ssh host get their notes too, read and saved through that host's
+  nex-host.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
   pane, such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many
   panes as you like; each keeps its own place and size in every tab.

@@ -106,6 +106,7 @@ src/
 │   ├── osc7.rs           PTY wrapper that picks up OSC 7 (the shell's working directory)
 │   ├── remote.rs         a pane whose shell is a nex-host session on a host nex connects
 │   │                     to itself (the Android app, `--remote`)
+│   ├── run/              a note's code block: when its shell may be sent it, and why not
 │   ├── search.rs         scrollback search, URL and OSC 8 link detection
 │   └── snapshot.rs       copy of the visible screen, taken under the lock
 ├── render/           drawing the terminal grid
