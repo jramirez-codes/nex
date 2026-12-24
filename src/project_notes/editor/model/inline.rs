@@ -98,30 +98,89 @@ fn find(chars: &[char], from: usize, hi: usize, needle: &[char]) -> Option<usize
     (from..hi.saturating_sub(needle.len() - 1)).find(|&j| chars[j..j + needle.len()] == *needle)
 }
 
+/// What a [`Construct`] is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConstructKind {
+    Bold,
+    Italic,
+    Code,
+    Link,
+    Strike,
+}
+
+/// One closed piece of inline syntax, in chars.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Construct {
+    pub kind: ConstructKind,
+    /// Its markers included.
+    pub all: Range<usize>,
+    pub content: Range<usize>,
+}
+
+/// Every construct [`spans`] reads in `text`, nested ones after their outer one.
+pub fn constructs(text: &str) -> Vec<Construct> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    collect(&chars, 0, chars.len(), &mut out);
+    out
+}
+
+/// The constructs of `chars[lo..hi]`, going into what [`parse`] goes into.
+fn collect(chars: &[char], lo: usize, hi: usize, out: &mut Vec<Construct>) {
+    let mut i = lo;
+    while i < hi {
+        match next(chars, i, hi) {
+            Ok((content, end, kind)) => {
+                out.push(Construct { kind, all: i..end, content: content.clone() });
+                if !matches!(kind, ConstructKind::Code | ConstructKind::Link) {
+                    collect(chars, content.start, content.end, out);
+                }
+                i = end;
+            }
+            Err(after) => i = after,
+        }
+    }
+}
+
+/// The construct starting at `i` (its content, its end, its kind), or else where to look
+/// next. Shared by [`parse`] and [`constructs`], so they can't disagree.
+fn next(chars: &[char], i: usize, hi: usize) -> Result<(Range<usize>, usize, ConstructKind), usize> {
+    let c = chars[i];
+    let found = match c {
+        '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1, ConstructKind::Code)),
+        '[' => link(chars, i, hi).map(|(t, end)| (t, end, ConstructKind::Link)),
+        '*' | '_' => emphasis(chars, i, hi, Style::default())
+            .map(|(t, end, style, _)| (t, end, if style.bold { ConstructKind::Bold } else { ConstructKind::Italic })),
+        '~' => strike(chars, i, hi).map(|(t, end)| (t, end, ConstructKind::Strike)),
+        _ => None,
+    };
+    // An unclosed `**` stays plain, both chars.
+    let pair = (c == '*' || c == '_') && i + 1 < hi && chars[i + 1] == c;
+    found.ok_or(i + if pair { 2 } else { 1 })
+}
+
 fn parse(chars: &[char], lo: usize, hi: usize, style: Style, out: &mut Vec<Span>) {
     let mut run = lo;
     let mut i = lo;
     while i < hi {
-        let c = chars[i];
-        // What this char starts, if anything: (content range, end of the construct, style).
-        let found = match c {
-            '`' => find(chars, i + 1, hi, &['`']).filter(|&j| j > i + 1).map(|j| (i + 1..j, j + 1, Style { code: true, ..style }, false)),
-            '[' => link(chars, i, hi).map(|(t, end)| (t, end, Style { link: true, ..style }, true)),
-            '*' | '_' => emphasis(chars, i, hi, style),
-            '~' => strike(chars, i, hi).map(|(t, end)| (t, end, Style { strike: true, ..style }, false)),
-            _ => None,
-        };
-        let Some((content, end, inner, plain)) = found else {
-            if (c == '*' || c == '_') && i + 1 < hi && chars[i + 1] == c {
-                i += 1; // an unclosed `**` stays plain, both chars
+        let (content, end, kind) = match next(chars, i, hi) {
+            Ok(found) => found,
+            Err(after) => {
+                i = after;
+                continue;
             }
-            i += 1;
-            continue;
+        };
+        let inner = match kind {
+            ConstructKind::Bold => Style { bold: true, ..style },
+            ConstructKind::Italic => Style { italic: true, ..style },
+            ConstructKind::Code => Style { code: true, ..style },
+            ConstructKind::Link => Style { link: true, ..style },
+            ConstructKind::Strike => Style { strike: true, ..style },
         };
         push_text(out, chars, run..i, style);
         if inner.code {
             push(out, chars, content, inner);
-        } else if plain {
+        } else if kind == ConstructKind::Link {
             push_text(out, chars, content, inner);
         } else {
             parse(chars, content.start, content.end, inner, out);
@@ -301,6 +360,20 @@ mod tests {
         assert!(spans("~~->~~").iter().any(|s| s.arrow && s.strike));
         let s = spans("[a->b](u->v)");
         assert_eq!(s.iter().map(|s| (s.text.as_str(), s.link)).collect::<Vec<_>>(), [("a", true), ("→", true), ("b", true)]);
+    }
+
+    #[test]
+    fn constructs_with_their_nesting() {
+        use ConstructKind::*;
+        let found = |t: &str| constructs(t).into_iter().map(|c| (c.kind, c.all, c.content)).collect::<Vec<_>>();
+        assert_eq!(found("a **b *c*** d"), [(Bold, 2..11, 4..9), (Italic, 6..9, 7..8)]);
+        assert_eq!(found("~~__x__~~"), [(Strike, 0..9, 2..7), (Bold, 2..7, 4..5)]);
+        assert_eq!(found("***x***"), [(Bold, 0..7, 2..5), (Italic, 2..5, 3..4)]);
+        assert_eq!(found("`**x**` [*y*](u)"), [(Code, 0..7, 1..6), (Link, 8..16, 9..12)], "code and links are not gone into");
+        assert_eq!(found("ä *ö*"), [(Italic, 2..5, 3..4)]);
+        for t in ["**x", "****", "snake_case_name", "a ** b"] {
+            assert!(found(t).is_empty(), "{t:?}");
+        }
     }
 
     #[test]
