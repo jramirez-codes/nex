@@ -296,12 +296,13 @@ impl Editor {
             for (&id, mark) in &mut fresh.marks {
                 let Some(&line) = line_of.get(&id) else { continue };
                 let Some(l) = lay.lines.get(line).filter(|l| !l.hidden && l.height > 0.0) else { continue };
-                let (from, to) = (l.top.max(view.start), (l.top + l.height).min(view.end));
+                let height = l.reach();
+                let (from, to) = (l.top.max(view.start), (l.top + height).min(view.end));
                 if to <= from {
                     continue;
                 }
-                mark.show((from - l.top) / l.height, (to - l.top) / l.height);
-                on_screen.push((line, id, to - from >= 0.5 * l.height.min(rect.height()), l.height > rect.height()));
+                mark.show((from - l.top) / height, (to - l.top) / height);
+                on_screen.push((line, id, to - from >= 0.5 * height.min(rect.height()), height > rect.height()));
             }
             on_screen.sort_unstable();
             let words = |line: usize| lines[line].split_whitespace().count();
@@ -325,7 +326,7 @@ impl Editor {
                     }
                     continue;
                 }
-                if !mark.all_shown(lay.lines[line].height) {
+                if !mark.all_shown(lay.lines[line].reach()) {
                     continue;
                 }
                 let Some(mark) = fresh.marks.remove(&id) else { continue };
@@ -374,10 +375,13 @@ impl Editor {
                 continue;
             };
             dots.extend(lay.fold_dots(n).map(|r| r.translate(origin.to_vec2())));
-            let bottom = line.top + line.height;
+            let bottom = line.top + line.reach();
+            // A table's header can reach over its first row, which isn't to be filled twice.
+            let top = runs.last().map_or(line.top, |run| run.1.max(line.top));
             match runs.last_mut() {
-                Some(run) if open && run.2 == strength => run.1 = bottom,
-                _ => runs.push((line.top, bottom, strength)),
+                Some(run) if open && run.2 == strength => run.1 = run.1.max(bottom),
+                _ if bottom > top => runs.push((top, bottom, strength)),
+                _ => {}
             }
             open = true;
         }

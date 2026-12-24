@@ -54,6 +54,11 @@ All notable changes to nex are documented here. The format follows
   A heading takes its size from the first `#`. Headings and list items with something under
   them fold: click the arrow that shows beside them on hover (always, on a phone), and again,
   or the `…`, to open them.
+- Tables in notes show as tables: a header with a line of dashes under it, then the rows, as on
+  GitHub, with aligned columns, and bold, code and links in the cells. With the caret in it a
+  table shows its markdown, whole. In a narrow pane the text wraps inside the columns, and where
+  even that would be cramped (many columns, a phone) each row shows by itself, every cell under
+  its column's header, so nothing is cut off or needs scrolling sideways.
 - Links in notes open: Ctrl+click (Cmd+click on macOS) one, as in the terminal, or tap it on a
   phone. That goes for `[text](address)` links and for bare `https://` addresses, which are now
   drawn as links too. A plain click still places the caret, links in code stay plain text, and

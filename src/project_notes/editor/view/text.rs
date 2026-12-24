@@ -38,6 +38,7 @@ pub(super) fn look(kind: LineKind, t: &Theme, zoom: f32) -> Look {
         LineKind::Task { checked: true, .. } => Look { color: t.text_dim, strike: true, ..para },
         LineKind::Code => Look { size: code, mono: true, lh: code * BODY_LINE, ..para },
         LineKind::Fence => Look { size: code, mono: true, color: t.text_dim, lh: code * BODY_LINE, ..para },
+        LineKind::TableHead => Look { weight: TABLE_HEAD_WEIGHT, ..para },
         _ => para,
     }
 }
@@ -127,7 +128,9 @@ pub(super) fn build(kind: LineKind, text: &str, reveal: Range<usize>, l: &Look, 
     };
     // The source read so far, and the galley's chars.
     let (mut at, mut idx) = (0, 0);
-    for mut s in inline::spans(&content) {
+    let spans = inline::spans(&content);
+    let spans = if kind.is_table() { model::table::unescape_pipes(spans) } else { spans };
+    for mut s in spans {
         idx += syntax(&mut out, at..s.src.start);
         at = s.src.end;
         let format = span_format(&s);

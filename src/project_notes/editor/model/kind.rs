@@ -1,6 +1,8 @@
-//! What kind of line each line is, read off its start and the code fences around it; and what
-//! follows from the kinds: how long a line's marker is, how deep a list item is nested, which
-//! lines are one code block, which lines show their source.
+//! What kind of line each line is, read off its start and the code fences or table around it; and
+//! what follows from the kinds: how long a line's marker is, how deep a list item is nested, which
+//! lines are one code block or table (`table` reads the cells), which lines show their source.
+
+pub mod table;
 
 use std::ops::Range;
 
@@ -29,6 +31,12 @@ pub enum LineKind {
     Fence,
     /// A line inside a fence.
     Code,
+    /// A table's header.
+    TableHead,
+    /// The line of dashes under a table's header.
+    TableRule,
+    /// A row of a table's body.
+    TableRow,
 }
 
 impl LineKind {
@@ -40,6 +48,11 @@ impl LineKind {
     /// A line of a fenced code block, its fences included.
     pub fn is_code_block(self) -> bool {
         matches!(self, LineKind::Fence | LineKind::Code)
+    }
+
+    /// A line of a table.
+    pub fn is_table(self) -> bool {
+        matches!(self, LineKind::TableHead | LineKind::TableRule | LineKind::TableRow)
     }
 }
 
@@ -101,22 +114,30 @@ fn fence(line: &str) -> bool {
     t.starts_with("```") || t.starts_with("~~~")
 }
 
-/// The kind of each line. Fences toggle; an unclosed fence runs to the end.
+/// The kind of each line. Fences toggle; an unclosed fence runs to the end. A table starts at a
+/// header with its dashes under it, and goes on while plain lines have a `|`.
 pub fn classify(lines: &[String]) -> Vec<LineKind> {
     let mut in_fence = false;
-    lines
-        .iter()
-        .map(|l| {
-            if fence(l) {
-                in_fence = !in_fence;
-                return LineKind::Fence;
+    let mut kinds: Vec<LineKind> = Vec::with_capacity(lines.len());
+    for (i, l) in lines.iter().enumerate() {
+        let above = kinds.last().copied();
+        kinds.push(if fence(l) {
+            in_fence = !in_fence;
+            LineKind::Fence
+        } else if in_fence {
+            LineKind::Code
+        } else if above == Some(LineKind::TableHead) {
+            LineKind::TableRule
+        } else {
+            let heads = |next: &String| table::heads(l, next) && kind_of(next) == LineKind::Paragraph;
+            match kind_of(l) {
+                LineKind::Paragraph if above.is_some_and(LineKind::is_table) && table::piped(l) => LineKind::TableRow,
+                LineKind::Paragraph if lines.get(i + 1).is_some_and(heads) => LineKind::TableHead,
+                kind => kind,
             }
-            if in_fence {
-                return LineKind::Code;
-            }
-            kind_of(l)
-        })
-        .collect()
+        });
+    }
+    kinds
 }
 
 /// Three or more of one of `-`, `*`, `_` and nothing but spaces besides.
@@ -209,7 +230,8 @@ fn nest(open: &mut Vec<usize>, line: &str, kind: LineKind) -> usize {
             open.push(indent);
             open.len() - 1
         }
-        LineKind::Blank | LineKind::Code => 0,
+        // A table's first line alone says whether the list ends.
+        LineKind::Blank | LineKind::Code | LineKind::TableRule | LineKind::TableRow => 0,
         // Text at the edge ends the list; indented text belongs to an item.
         _ => {
             if !line.starts_with([' ', '\t']) {
@@ -220,9 +242,14 @@ fn nest(open: &mut Vec<usize>, line: &str, kind: LineKind) -> usize {
     }
 }
 
-/// The lines of the block holding `line`: a whole fenced code block (its fences and code) is
-/// one block; every other line is its own.
+/// The lines of the block holding `line`: a whole fenced code block (its fences and code) or a
+/// whole table is one block; every other line is its own.
 pub fn block(kinds: &[LineKind], line: usize) -> Range<usize> {
+    if kinds.get(line).is_some_and(|k| k.is_table()) {
+        let start = kinds[..=line].iter().rposition(|k| *k == LineKind::TableHead).unwrap_or(line);
+        let rest = kinds[start + 1..].iter().take_while(|k| matches!(k, LineKind::TableRule | LineKind::TableRow));
+        return start..start + 1 + rest.count();
+    }
     if !kinds.get(line).is_some_and(|k| k.is_code_block()) {
         return line..line + 1;
     }
@@ -250,7 +277,7 @@ pub fn block(kinds: &[LineKind], line: usize) -> Range<usize> {
 }
 
 /// The lines shown raw while `focused`: the caret's line, or with a selection every line from its
-/// first to its last. A fenced code block the caret or selection touches is raw as a whole.
+/// first to its last. A fenced code block or table the caret or selection touches is raw as a whole.
 pub fn raw_lines(kinds: &[LineKind], caret_line: usize, selection: Option<(usize, usize)>, focused: bool) -> Range<usize> {
     if !focused || kinds.is_empty() {
         return 0..0;
@@ -296,6 +323,28 @@ mod tests {
     }
 
     #[test]
+    fn classifying_tables() {
+        use LineKind::*;
+        let k = |t: &str| classify(&lines_of(t));
+        assert_eq!(k("a\n| a | b |\n|---|---|\n| 1 | 2 |\n\n| x |"), [Paragraph, TableHead, TableRule, TableRow, Blank, Paragraph]);
+        assert_eq!(k("a | b\n--- | ---\nc | d\ntext"), [TableHead, TableRule, TableRow, Paragraph], "a row needs a pipe");
+        assert_eq!(k("| a | b |\n|---|"), [Paragraph, Paragraph], "not a cell of dashes for each");
+        assert_eq!(k("| a |\n---"), [Paragraph, Rule]);
+        assert_eq!(k("| a |\n|---|\n| b |\n|---|\n| c |"), [TableHead, TableRule, TableRow, TableRow, TableRow], "one table");
+        assert_eq!(k("| a |\n|---|\n- b | c\n| d |"), [TableHead, TableRule, Bullet { indent: 0 }, Paragraph]);
+        assert_eq!(k("```\n| a |\n|---|\n```"), [Fence, Code, Code, Fence]);
+        assert_eq!(k("| a |\n|---|\n```\n| b |\n```"), [TableHead, TableRule, Fence, Code, Fence]);
+        assert_eq!(k("- a | b\n--- | ---"), [Bullet { indent: 0 }, Paragraph], "a list item heads no table");
+        let kinds = k("x\n| a |\n|---|\n| b |\ny\n| a |\n|---|");
+        for i in 1..4 {
+            assert_eq!(block(&kinds, i), 1..4, "line {i}");
+        }
+        assert_eq!(block(&kinds, 4), 4..5);
+        assert_eq!(block(&kinds, 6), 5..7);
+        assert_eq!(raw_lines(&kinds, 2, None, true), 1..4);
+    }
+
+    #[test]
     fn marker_lengths() {
         let len = |t: &str| marker_len(t, kind_of(t));
         assert_eq!(len("## Title"), 3);
@@ -325,6 +374,7 @@ mod tests {
         assert_eq!(levels("- a\n   - b\n  - c"), [0, 1, 1]);
         assert_eq!(levels("- a\n\n  - b\n  text\n  - c"), [0, 0, 1, 0, 1]);
         assert_eq!(levels("- a\ntext\n  - b"), [0, 0, 0]);
+        assert_eq!(levels("- a\n  | x |\n|---|\n| y |\n  - b"), [0, 0, 0, 0, 1]);
     }
 
     #[test]

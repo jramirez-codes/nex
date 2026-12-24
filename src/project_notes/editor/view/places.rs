@@ -7,9 +7,10 @@ use std::ops::Range;
 use egui::text::CCursor;
 use egui::{Galley, Pos2, Rect, Vec2};
 
+use crate::project_notes::editor::model::inline::Span;
 use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::layout::Layout;
-use crate::project_notes::editor::view::line::LineView;
+use crate::project_notes::editor::view::line::{LineView, idx_rects};
 use crate::project_notes::editor::view::sizes::*;
 
 /// What a point is on.
@@ -42,9 +43,37 @@ fn row_of(rows: &[(usize, usize, f32)], idx: usize) -> usize {
     rows.iter().rposition(|(start, _, _)| *start <= idx).unwrap_or(0)
 }
 
+/// The address of the link that is at `at` in `g`, the text of `spans`: its place among theirs.
+fn link_in(g: &Galley, spans: &[Span], at: Pos2) -> Option<(usize, usize)> {
+    let under = |a: usize, b: usize| idx_rects(g, a, b).iter().any(|r| r.contains(at));
+    let mut idx = 0;
+    for s in spans {
+        let (from, n) = (idx, s.text.chars().count());
+        idx += n;
+        if !under(from, idx) {
+            continue;
+        }
+        return s.link.or_else(|| {
+            let col = s.src.start + (0..n).find(|k| under(from + k, from + k + 1))?;
+            spans.iter().filter_map(|s| s.link).find(|(a, b)| (*a..*b).contains(&col))
+        });
+    }
+    None
+}
+
 impl Layout {
-    /// The nearest line that takes room, to a point at `y`.
-    fn line_near(&self, y: f32) -> Option<usize> {
+    /// The nearest line that takes room, to the point `pos` (column coordinates).
+    fn line_near(&self, pos: Vec2) -> Option<usize> {
+        // The header's cells of a table shown row by row are among the first row's.
+        let on_head = |v: &LineView| {
+            let at = pos.to_pos2() - Vec2::new(v.x, v.top);
+            let mut cells = v.table.iter().flat_map(|t| &t.cells);
+            v.kind == LineKind::TableHead && !v.hidden && cells.any(|c| Rect::from_min_size(c.at.to_pos2(), c.galley.size()).contains(at))
+        };
+        if let Some(head) = self.lines.iter().position(on_head) {
+            return Some(head);
+        }
+        let y = pos.y;
         // In the row a code block gives its buttons, above its text: its first code line.
         let mut blocks = self.blocks.iter().zip(&self.block_code).filter(|(_, code)| !code.is_empty());
         if let Some((_, code)) = blocks.find(|(b, code)| y >= b.top() && y < self.lines[code.start - 1].top) {
@@ -64,25 +93,16 @@ impl Layout {
     /// The link whose text, or address where that shows, is under `pos` (column coordinates): its
     /// line and the columns of its address.
     pub fn link_at(&self, pos: Vec2) -> Option<(usize, Range<usize>)> {
-        let line = self.line_near(pos.y)?;
+        let line = self.line_near(pos)?;
         let v = &self.lines[line];
         let at = (pos - Vec2::new(v.x, v.top)).to_pos2();
-        let under = |a: usize, b: usize| v.idx_rects(a, b).iter().any(|r| r.contains(at));
-        let mut idx = 0;
-        // (Code has no spans, so no links.)
-        for s in &v.spans {
-            let (from, n) = (idx, s.text.chars().count());
-            idx += n;
-            if !under(from, idx) {
-                continue;
-            }
-            let (a, b) = s.link.or_else(|| {
-                let col = s.src.start + (0..n).find(|k| under(from + k, from + k + 1))?;
-                v.spans.iter().filter_map(|s| s.link).find(|(a, b)| (*a..*b).contains(&col))
-            })?;
-            return Some((line, v.marker + a..v.marker + b));
+        if let Some(cell) = v.table.as_ref().and_then(|t| t.cell_near(at)) {
+            let (a, b) = link_in(&cell.galley, &cell.spans, at - cell.at)?;
+            return Some((line, cell.cols.start + a..cell.cols.start + b));
         }
-        None
+        // (Code and a raw table have no spans, so no links.)
+        let (a, b) = link_in(v.galley.as_ref()?, &v.spans, at)?;
+        Some((line, v.marker + a..v.marker + b))
     }
 
     /// The column in `line` at the point `pos` (column coordinates).
@@ -94,6 +114,9 @@ impl Layout {
             && pos.y < v.top + v.pitch
         {
             return g.cursor_from_pos(Vec2::new(pos.x - left, g.size().y / 2.0)).index.min(v.marker);
+        }
+        if let Some(col) = v.table.as_ref().and_then(|t| t.col_at((pos - Vec2::new(v.x, v.top)).to_pos2())) {
+            return col;
         }
         match &v.galley {
             Some(g) => v.idx_to_col(g.cursor_from_pos(pos - Vec2::new(v.x, v.top)).index),
@@ -155,7 +178,7 @@ impl Layout {
                 return Some(Hit::Dots(i));
             }
         }
-        let line = self.line_near(pos.y)?;
+        let line = self.line_near(pos)?;
         Some(Hit::Text(Pos::new(line, self.col_at(line, pos))))
     }
 
@@ -223,6 +246,9 @@ impl Layout {
         {
             return Rect::from_min_max(Pos2::new(x, v.top), Pos2::new(x, v.top + v.pitch));
         }
+        if let Some(r) = v.table.as_ref().and_then(|t| t.caret_rect(col, v.pitch)) {
+            return r.translate(Vec2::new(v.x, v.top));
+        }
         match &v.galley {
             Some(g) => {
                 let r = g.pos_from_cursor(CCursor { index: v.col_to_idx(col), prefer_next_row: true });
@@ -236,9 +262,15 @@ impl Layout {
     }
 
     /// Where a char at the start of the first row of `line` and one on its last row are,
-    /// in y: for entering a line from above or below.
-    fn edge_y(&self, line: usize, last: bool) -> f32 {
+    /// in y: for entering a line from above or below. In a table's line, those of the cell at `x`.
+    fn edge_y(&self, line: usize, last: bool, x: f32) -> f32 {
         let v = &self.lines[line];
+        let edge = Pos2::new(x - v.x, if last { v.height } else { 0.0 });
+        if let Some(c) = v.table.as_ref().and_then(|t| t.cell_near(edge)) {
+            let r = rows(&c.galley);
+            let row = if last { r.last() } else { r.first() };
+            return v.top + c.at.y + row.map_or(v.pitch / 2.0, |r| r.2);
+        }
         match &v.galley {
             Some(g) => {
                 let r = rows(g);
@@ -265,13 +297,13 @@ impl Layout {
         } else {
             (from.line + 1..self.lines.len()).find(|i| !self.lines[*i].hidden)?
         };
-        let at = Vec2::new(x, self.edge_y(next, dir < 0));
+        let at = Vec2::new(x, self.edge_y(next, dir < 0, x));
         Some(Pos::new(next, self.col_at(next, at)))
     }
 
     /// The char nearest `x` (column coordinates) at content height `y`.
     pub fn at(&self, x: f32, y: f32) -> Option<Pos> {
-        let line = self.line_near(y)?;
+        let line = self.line_near(Vec2::new(x, y))?;
         Some(Pos::new(line, self.col_at(line, Vec2::new(x, y))))
     }
 
@@ -306,7 +338,9 @@ impl Layout {
             {
                 out.push(Rect::from_min_max(Pos2::new(x0, v.top), Pos2::new(x1, v.top + v.pitch)));
             }
-            out.extend(v.idx_rects(v.col_to_idx(from), v.col_to_idx(to)).into_iter().map(|r| r.translate(off)));
+            let text = v.galley.iter().flat_map(|g| idx_rects(g, v.col_to_idx(from), v.col_to_idx(to)));
+            let cells = v.table.iter().flat_map(|t| t.rects(from, to));
+            out.extend(text.chain(cells).map(|r| r.translate(off)));
             if goes_on {
                 let end = self.caret_rect(line, v.len);
                 out.push(Rect::from_min_max(end.min, Pos2::new(end.min.x + LINE_END_STUB, end.max.y)));

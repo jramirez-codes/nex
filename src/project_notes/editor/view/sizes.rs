@@ -112,6 +112,20 @@ pub(super) const BUTTON_GAP: f32 = 6.0;
 pub(super) const CODE_BESIDE: f32 = 120.0;
 /// The fold arrows' alpha on a touch screen, where they are always shown.
 pub(super) const ARROW_TOUCH_ALPHA: f32 = 0.45;
+/// A table cell's padding left and right, and above and below.
+pub(super) const TABLE_PAD: f32 = 8.0;
+pub(super) const TABLE_PAD_Y: f32 = 4.0;
+/// The weight of a table's header.
+pub(super) const TABLE_HEAD_WEIGHT: u16 = 600;
+/// A table's column is never narrower than its longest word, up to so many times the body font: a
+/// longer one is broken.
+pub(super) const TABLE_WORD: f32 = 9.0;
+/// Nor, when it has that much text, than this many times the body font.
+pub(super) const TABLE_LEAST: f32 = 3.0;
+/// The headers' font in a table shown row by row, as a multiple of the body font.
+pub(super) const TABLE_LABEL: f32 = 0.8;
+/// The opacity of a table's lines; the one under its header is a rule's.
+pub(super) const TABLE_LINE_ALPHA: f32 = 0.22;
 /// A blockquote's bar width.
 pub(super) const QUOTE_BAR: f32 = 2.0;
 /// A blockquote's text indent, as a multiple of the body font.

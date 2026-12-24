@@ -1,13 +1,14 @@
 //! The selection as the words of a reading.
 //!
 //! Hidden lines, code blocks, rules and blank lines are skipped, and so is markdown syntax: list,
-//! heading and quote markers, emphasis marks and link addresses. Filler words (articles,
-//! pronouns, auxiliaries, prepositions and the like) and lone punctuation stay in the text but
-//! the reading does not stop on them.
+//! heading and quote markers, emphasis marks, link addresses and a table's pipes and dashes.
+//! Filler words (articles, pronouns, auxiliaries, prepositions and the like) and lone punctuation
+//! stay in the text but the reading does not stop on them.
 
 use std::ops::Range;
 
-use crate::project_notes::editor::model::inline::spans;
+use crate::project_notes::editor::model::inline::{Span, spans};
+use crate::project_notes::editor::model::table::{self, unescape_pipes};
 use crate::project_notes::editor::model::{LineKind, Pos, marker_len};
 
 /// Words passed over. Negatives (not, no, never, without, nor, don't, can't…) are left out on
@@ -135,7 +136,7 @@ fn tokens(lines: &[String], kinds: &[LineKind], from: Pos, to: Pos, hidden: impl
     // The last line with words to show: its number, kind, and whether it may run on into the next.
     let mut before: Option<(usize, LineKind, bool)> = None;
     for (line, (source, &kind)) in lines.iter().zip(kinds).enumerate().take(to.line + 1).skip(from.line) {
-        if hidden(line) || matches!(kind, LineKind::Fence | LineKind::Code | LineKind::Rule | LineKind::Blank) {
+        if hidden(line) || matches!(kind, LineKind::Fence | LineKind::Code | LineKind::Rule | LineKind::TableRule | LineKind::Blank) {
             continue;
         }
         let shown = shown(source, kind);
@@ -169,14 +170,31 @@ fn tokens(lines: &[String], kinds: &[LineKind], from: Pos, to: Pos, hidden: impl
 
 /// The chars a line shows, each with the source chars it stands for.
 fn shown(line: &str, kind: LineKind) -> Vec<(char, Range<usize>)> {
-    let marker = marker_len(line, kind);
-    let text: String = line.chars().skip(marker).collect();
     let mut out = Vec::new();
-    for span in spans(&text) {
-        for (i, c) in span.text.chars().enumerate() {
-            let src = if span.arrow { span.src.clone() } else { span.src.start + i..span.src.start + i + 1 };
-            out.push((c, marker + src.start..marker + src.end));
+    // Adds the chars of `spans`, whose columns count from `at`.
+    let add = |out: &mut Vec<(char, Range<usize>)>, spans: Vec<Span>, at: usize| {
+        for span in spans {
+            for (i, c) in span.text.chars().enumerate() {
+                let src = if span.arrow { span.src.clone() } else { span.src.start + i..span.src.start + i + 1 };
+                out.push((c, at + src.start..at + src.end));
+            }
         }
+    };
+    if !kind.is_table() {
+        let marker = marker_len(line, kind);
+        let text: String = line.chars().skip(marker).collect();
+        add(&mut out, spans(&text), marker);
+        return out;
+    }
+    let mut end = None;
+    for cell in table::cells(line).into_iter().filter(|c| !c.is_empty()) {
+        // A space between cells keeps their words apart.
+        if let Some(at) = end {
+            out.push((' ', at..at));
+        }
+        let text: String = line.chars().skip(cell.start).take(cell.len()).collect();
+        add(&mut out, unescape_pipes(spans(&text)), cell.start);
+        end = Some(cell.end);
     }
     out
 }
@@ -285,6 +303,16 @@ mod tests {
         assert!(script_in("one   two", Pos::new(0, 3), Pos::new(0, 6), |_| false).is_none());
         assert!(script_in("— | ...", ALL.0, ALL.1, |_| false).is_none());
         assert_eq!(all("One. — \nTwo"), ["One.", "Two"]);
+    }
+
+    #[test]
+    fn a_table_is_read_cell_by_cell() {
+        let text = "|Name|Done|\n|---|---|\n| x\\|y **bo**ld |  | z |\n|a|b|";
+        assert_eq!(all(text), ["Name", "Done", "x\\|y", "bo**ld", "z", "a", "b"]);
+        let s = script(text);
+        let cols: Vec<_> = s.words.iter().map(|w| (w.line, w.cols.clone())).collect();
+        assert_eq!(cols, [(0, 1..5), (0, 6..10), (2, 2..6), (2, 9..15), (2, 21..22), (3, 1..2), (3, 3..4)]);
+        assert_eq!(s.sentences.len(), 3);
     }
 
     #[test]

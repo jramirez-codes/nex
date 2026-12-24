@@ -133,6 +133,7 @@ impl Editor {
         let above = col == 0 || kind.is_list() && col <= model::marker_len(&self.lines[from], kind);
         self.caret = model::enter(&mut self.lines, self.caret);
         self.number_new(from, before, above);
+        self.under_table = (kind.is_table() && !above).then(|| self.ids[self.caret.line]);
         self.typing = false;
         self.edited();
         self.show_lines(from..self.caret.line);

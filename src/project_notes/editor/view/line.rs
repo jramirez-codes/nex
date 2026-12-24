@@ -11,13 +11,14 @@ use egui::{Galley, Pos2, Rect, Vec2};
 use crate::project_notes::editor::model::LineKind;
 use crate::project_notes::editor::model::inline::{self, Span};
 use crate::project_notes::editor::view::sizes::*;
+use crate::project_notes::editor::view::table::TableLine;
 use crate::project_notes::editor::view::text::end_x;
 
 /// One line, laid out. Positions are in the column's own coordinates: x from its left edge,
 /// y from the top of the content.
 pub struct LineView {
     pub kind: LineKind,
-    /// Its galley is its source: a line of an open code block, or a rule that shows it.
+    /// Its galley is its source: a line of an open code block or table, or a rule that shows it.
     pub raw: bool,
     /// Takes no room (folded away).
     pub hidden: bool,
@@ -27,6 +28,8 @@ pub struct LineView {
     /// Left of the text.
     pub x: f32,
     pub galley: Option<Arc<Galley>>,
+    /// The cells of a table's line; it has no galley of its own then. `None` while it is raw.
+    pub table: Option<TableLine>,
     /// The line's source marker, only while it is shown: it ends where the text starts.
     pub lead: Option<Arc<Galley>>,
     /// The marker gives its place to the fold arrow while that shows: the margin has no room for
@@ -91,36 +94,45 @@ impl LineView {
         })
     }
 
-    /// The rows of the galley that chars `a..b` are on, each with which of its own chars those are.
-    fn rows_over(&self, a: usize, b: usize) -> Vec<(&PlacedRow, Range<usize>)> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        for r in self.galley.iter().flat_map(|g| &g.rows) {
-            let (s, e) = (a.max(start), b.min(start + r.glyphs.len()));
-            if s < e {
-                out.push((r, s - start..e - start));
-            }
-            start += r.char_count_including_newline();
+    /// How far down from its top it draws: past its height for the header of a table shown row by
+    /// row, whose cells are the first row's labels.
+    pub fn reach(&self) -> f32 {
+        let cells = self.table.iter().flat_map(|t| &t.cells);
+        cells.map(|c| c.at.y + c.galley.size().y).fold(self.height, f32::max)
+    }
+}
+
+/// The rows of `g` that chars `a..b` are on, each with which of its own chars those are.
+fn rows_over(g: &Galley, a: usize, b: usize) -> Vec<(&PlacedRow, Range<usize>)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for r in &g.rows {
+        let (s, e) = (a.max(start), b.min(start + r.glyphs.len()));
+        if s < e {
+            out.push((r, s - start..e - start));
         }
-        out
+        start += r.char_count_including_newline();
     }
+    out
+}
 
-    /// Rects (relative to the galley) around the glyphs of chars `a..b`, row by row: their
-    /// font's box, from its ascent to its descent.
-    pub(super) fn glyph_rects(&self, a: usize, b: usize) -> Vec<Rect> {
-        let glyphs = |(r, chars): (&PlacedRow, Range<usize>)| {
-            let first = &r.glyphs[chars.start];
-            let top = r.min_y() + first.pos.y - first.font_impl_ascent;
-            Rect::from_min_max(Pos2::new(r.x_offset(chars.start), top), Pos2::new(r.x_offset(chars.end), top + first.font_impl_height))
-        };
-        self.rows_over(a, b).into_iter().map(glyphs).collect()
-    }
+/// Rects (relative to `g`) around the glyphs of its chars `a..b`, row by row: their font's box,
+/// from its ascent to its descent.
+pub(super) fn glyph_rects(g: &Galley, a: usize, b: usize) -> Vec<Rect> {
+    let glyphs = |(r, chars): (&PlacedRow, Range<usize>)| {
+        let first = &r.glyphs[chars.start];
+        let top = r.min_y() + first.pos.y - first.font_impl_ascent;
+        let x = |i: usize| r.pos.x + r.x_offset(i);
+        Rect::from_min_max(Pos2::new(x(chars.start), top), Pos2::new(x(chars.end), top + first.font_impl_height))
+    };
+    rows_over(g, a, b).into_iter().map(glyphs).collect()
+}
 
-    /// Rects (relative to the galley) over chars `a..b` of the galley's text.
-    pub(super) fn idx_rects(&self, a: usize, b: usize) -> Vec<Rect> {
-        let row = |(r, chars): (&PlacedRow, Range<usize>)| {
-            Rect::from_min_max(Pos2::new(r.x_offset(chars.start), r.min_y()), Pos2::new(r.x_offset(chars.end), r.max_y()))
-        };
-        self.rows_over(a, b).into_iter().map(row).collect()
-    }
+/// Rects (relative to `g`) over chars `a..b` of its text.
+pub(super) fn idx_rects(g: &Galley, a: usize, b: usize) -> Vec<Rect> {
+    let row = |(r, chars): (&PlacedRow, Range<usize>)| {
+        let x = |i: usize| r.pos.x + r.x_offset(i);
+        Rect::from_min_max(Pos2::new(x(chars.start), r.min_y()), Pos2::new(x(chars.end), r.max_y()))
+    };
+    rows_over(g, a, b).into_iter().map(row).collect()
 }

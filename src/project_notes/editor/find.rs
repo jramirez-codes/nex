@@ -291,7 +291,7 @@ impl Editor {
         // Long notes have many matches: only those on screen are measured.
         for &(start, end) in &find.matches {
             let Some(line) = lay.lines.get(start.line) else { continue };
-            if origin.y + line.top + line.height < clip.top() || origin.y + line.top > clip.bottom() {
+            if origin.y + line.top + line.reach() < clip.top() || origin.y + line.top > clip.bottom() {
                 continue;
             }
             if as_selection == Some((start, end)) {

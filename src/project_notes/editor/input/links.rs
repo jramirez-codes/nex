@@ -22,8 +22,11 @@ pub struct Links {
 impl Editor {
     /// What the link at `at` (column coordinates) opens.
     pub(in crate::project_notes::editor) fn link_under(&self, at: Vec2) -> Option<String> {
-        let (line, cols) = self.layout()?.link_at(at)?;
-        links::opens_at(self.lines.get(line)?, cols)
+        let lay = self.layout()?;
+        let (line, cols) = lay.link_at(at)?;
+        let address = links::opens_at(self.lines.get(line)?, cols)?;
+        // In a cell, a `|` is written `\|`.
+        Some(if lay.lines[line].table.is_some() { address.replace("\\|", "|") } else { address })
     }
 
     /// The mouse over the text at `at`, its button `pressed` this frame: with Ctrl (Cmd) held, a

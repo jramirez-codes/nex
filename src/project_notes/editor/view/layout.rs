@@ -13,6 +13,7 @@ use crate::project_notes::editor::model::{self, LineKind};
 use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::line::LineView;
 use crate::project_notes::editor::view::sizes::*;
+use crate::project_notes::editor::view::table;
 use crate::project_notes::editor::view::text::{Look, ascent, build, end_x, font, format, look, lower, measure};
 use crate::ui::theme::Theme;
 
@@ -102,6 +103,11 @@ pub fn layout(
             i = span.end;
             stack.push_code_block(span, hl);
             continue;
+        } else if kinds[i].is_table() {
+            let span = model::block(kinds, i);
+            i = span.end;
+            stack.push_table(span);
+            continue;
         } else {
             stack.push_line(i);
         }
@@ -137,7 +143,7 @@ struct Stack<'a> {
     blocks: Vec<Rect>,
     block_code: Vec<Range<usize>>,
     block_run: Vec<Option<String>>,
-    /// Where the next line goes, and the space still owed above it by the last code block.
+    /// Where the next line goes, and the space still owed above it by the last code block or table.
     y: f32,
     below: f32,
 }
@@ -153,6 +159,7 @@ impl Stack<'_> {
             height: 0.0,
             x: 0.0,
             galley: None,
+            table: None,
             lead: None,
             lead_yields: false,
             level: self.levels[n],
@@ -227,7 +234,30 @@ impl Stack<'_> {
         self.below = CODE_GAP * zoom;
     }
 
-    /// Any line but code's.
+    /// The table of the lines `span` (folds hide it whole or not at all): its source, in the code's
+    /// font, while the caret is in it.
+    fn push_table(&mut self, span: Range<usize>) {
+        let (p, t, zoom) = (self.p, self.t, self.zoom);
+        self.y += self.below + CODE_GAP * zoom;
+        self.below = CODE_GAP * zoom;
+        if self.reveal.tables.contains(&span.start) {
+            let l = look(LineKind::Code, t, zoom);
+            for n in span {
+                let g = p.layout_job(build(LineKind::Code, &self.lines[n], 0..0, &l, t, self.width, None).job);
+                let v = LineView { raw: true, height: g.size().y.max(l.lh), galley: Some(g), pitch: l.lh, ..self.blank(n) };
+                self.y += v.height;
+                self.views.push(v);
+            }
+            return;
+        }
+        for (n, line) in span.clone().zip(table::lay_out(p, &self.lines[span], t, self.width, zoom)) {
+            let v = LineView { height: line.height, table: Some(line), ..self.blank(n) };
+            self.y += v.height;
+            self.views.push(v);
+        }
+    }
+
+    /// Any line but code's or a table's.
     fn push_line(&mut self, i: usize) {
         let (p, t, zoom) = (self.p, self.t, self.zoom);
         let (kind, text) = (self.kinds[i], &self.lines[i]);
@@ -321,6 +351,7 @@ fn text_x(p: &Painter, kind: LineKind, base: f32, zoom: f32) -> f32 {
         LineKind::Quote => QUOTE_INDENT * BODY_FONT * zoom,
         LineKind::Code | LineKind::Fence => CODE_PAD * zoom,
         LineKind::Blank | LineKind::Paragraph | LineKind::Heading(_) | LineKind::Rule => 0.0,
+        LineKind::TableHead | LineKind::TableRule | LineKind::TableRow => 0.0,
     }
 }
 

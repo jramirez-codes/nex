@@ -15,7 +15,7 @@ fn note(rng: &mut Rng) -> String {
     for i in 0..2 + rng.below(10) {
         let pad = rng.pick(&["", "  ", "    ", "\t"]);
         let level = rng.pick(&["#", "##", "###"]);
-        match rng.below(14) {
+        match rng.below(15) {
             0 => lines.push(format!("{level} h{i}")),
             // Neighbouring headings with a body.
             1 => lines.extend([format!("{level} g{i}"), format!("y{i}"), format!("{level} k{i}"), format!("z{i}")]),
@@ -29,6 +29,14 @@ fn note(rng: &mut Rng) -> String {
             8 if rng.below(3) == 0 => lines.extend([format!("- o{i}"), format!("  ```f{i}"), format!("  c{i}")]),
             // A section with a deeper one after it, to fold and move past one another.
             9 => lines.extend([format!("## a{i}"), format!("x{i}"), format!("# v{i}"), format!("## w{i}"), format!("u{i}")]),
+            // A table, its rows not always as far in as its header.
+            14 => {
+                lines.push(format!("{pad}| h{i} |"));
+                lines.push(format!("{}|---|", rng.pick(&[pad, ""])));
+                for row in 0..1 + rng.below(2) {
+                    lines.push(format!("{}| r{i}.{row} |", rng.pick(&[pad, ""])));
+                }
+            }
             _ => lines.push(format!("{pad}x{i}")),
         }
     }
@@ -175,8 +183,8 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
         // above, and opens to keep them in sight.
         let further = |id: &u64| {
             let at = e.ids.iter().position(|x| x == id).unwrap_or(0);
-            // (A fenced block comes whole, however its code is indented.)
-            let within = e.lines[at].trim().is_empty() || new_kinds[at].is_code_block();
+            // (A fenced block or table comes whole, however its later lines are indented.)
+            let within = e.lines[at].trim().is_empty() || new_kinds[at].is_code_block() || new_kinds[at].is_table();
             // Blank lines may be the block's own last ones: they are in once a line after them is.
             let after = at > now(block.end - 1) || e.lines[at].trim().is_empty();
             !was.contains(id) && after && (within || indent_of(&e.lines[at]) > indent_of(&lines[i]))
@@ -243,6 +251,10 @@ fn check(e: &mut Editor, key: fn(&mut Editor), context: &str) {
     let up = block.start > 0 && now(block.start) == block.start - 1 && plain(block.start - 1);
     if down || up {
         let passed = ids[if down { block.end } else { block.start - 1 }];
+        // It may have made a table with the dashes it landed on, and the way back is past all of it.
+        if model::classify(&e.lines).iter().zip(&e.ids).any(|(kind, id)| *id == passed && kind.is_table()) {
+            return;
+        }
         let (at, edits) = (e.ids.iter().position(|id| *id == passed), e.edits);
         e.key(if down { Key::ArrowUp } else { Key::ArrowDown }, ALT);
         let back = e.ids.iter().position(|id| *id == passed);

@@ -311,11 +311,17 @@ impl Editor {
     pub(super) fn paint_reading_word(&self, p: &Painter, origin: Pos2, t: &Theme) {
         let (Some(r), Some((_, lay))) = (&self.reading, &self.view) else { return };
         let w = &r.script.words[r.current];
-        let Some((v, galley)) = lay.lines.get(w.line).and_then(|v| v.galley.as_ref().map(|g| (v, g))) else { return };
+        let Some(v) = lay.lines.get(w.line) else { return };
         let color = ink_on(t.accent);
         for rect in marks(lay, w, origin) {
-            let text = TextShape::new(origin + Vec2::new(v.x, v.top), galley.clone(), color).with_override_text_color(color);
-            p.with_clip_rect(rect.intersect(p.clip_rect())).add(text);
+            let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
+            let cells = v.table.iter().flat_map(|t| &t.cells).map(|c| (c.at, &c.galley));
+            for (at, galley) in v.galley.iter().map(|g| (Vec2::ZERO, g)).chain(cells) {
+                let at = origin + Vec2::new(v.x, v.top) + at;
+                if Rect::from_min_size(at, galley.size()).intersects(rect) {
+                    p.add(TextShape::new(at, galley.clone(), color).with_override_text_color(color));
+                }
+            }
         }
     }
 }
