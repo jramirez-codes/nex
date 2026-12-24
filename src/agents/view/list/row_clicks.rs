@@ -9,6 +9,8 @@ use crate::agents::view::list::{List, Shown};
 use crate::agents::view::paint::RowHits;
 use crate::agents::view::rows::NoteItem;
 use crate::agents::{AgentsPane, Request};
+use crate::project_notes::Folder;
+use crate::project_notes::store::Identity;
 use crate::ui::icons;
 use crate::ui::overlays::dropdown::{DropdownItem, dropdown, dropdown_id};
 
@@ -16,10 +18,16 @@ impl AgentsPane {
     /// What `Delete` on row `key` asks for when it is a note's: delete that note, the row's
     /// name being its title. `None` for any other row.
     pub(in crate::agents) fn delete_note_request(&self, key: AgentKey) -> Option<Request> {
+        let (folder, file, title, identity) = self.note_of(key)?;
+        Some(Request::DeleteNote { folder, file, title, identity })
+    }
+
+    /// The note on row `key`, if it is a note's: its folder, file, title and which note it is.
+    fn note_of(&self, key: AgentKey) -> Option<(Folder, String, String, Identity)> {
         let note = self.view.note_rows.get(&key)?;
         let NoteItem::Note { file, identity, .. } = &note.item else { return None };
         let title = self.view.rows.as_ref()?.rows.iter().find(|r| r.key() == key).map(|r| r.name.clone())?;
-        Some(Request::DeleteNote { folder: note.folder.clone(), file: file.clone(), title, identity: identity.clone() })
+        Some((note.folder.clone(), file.clone(), title, identity.clone()))
     }
 
     /// The clicks and hovers inside a row, over its own click (`hit`): the later one takes it.
@@ -41,7 +49,7 @@ impl AgentsPane {
         }
     }
 
-    /// The chevron at `c`: folds its team, or the Notes group.
+    /// The chevron at `c`: folds its team, the Notes group or a folder of notes.
     fn chevron_click(&mut self, l: &List, shown: &Shown, c: Rect) {
         let key = shown.key;
         let Some(resp) = l.h.interact(c, ("chevron", key)) else { return };
@@ -57,7 +65,7 @@ impl AgentsPane {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
-    /// A note's ⋮ at `more`: its glass menu deletes the note. A mouse right-click on the row
+    /// A note's ⋮ at `more`: its glass menu moves or deletes the note. A mouse right-click on the row
     /// (`hit`) opens it too; a finger's long press (which egui also calls a right click) opens
     /// nothing.
     fn note_menu(&mut self, l: &List, key: AgentKey, more: Rect, hit: Option<&Response>) {
@@ -75,8 +83,14 @@ impl AgentsPane {
             ui.ctx().request_repaint();
         }
         let delete = DropdownItem { label: "Delete", icon: icons::icon_trash, danger: true };
-        if dropdown(&button, &[delete]).is_some() {
-            self.requests.extend(self.delete_note_request(key));
+        let to_folder = DropdownItem { label: "Move to folder…", icon: icons::icon_folder, danger: false };
+        match dropdown(&button, &[to_folder, delete]) {
+            Some(0) => {
+                let request = self.note_of(key).map(|(folder, file, title, identity)| Request::MoveNote { folder, file, title, identity });
+                self.requests.extend(request);
+            }
+            Some(_) => self.requests.extend(self.delete_note_request(key)),
+            None => {}
         }
         button.on_hover_cursor(egui::CursorIcon::PointingHand);
     }

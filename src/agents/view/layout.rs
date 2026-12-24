@@ -41,8 +41,8 @@ pub(super) fn text_lines(row: &Row, m: &Metrics, long: bool) -> usize {
     let task = row.task.is_some() as usize;
     match row.kind {
         RowKind::Agent => 1 + task.max(long as usize) + 1,
-        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote if m.narrow => 1 + task + 1,
-        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => 2,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote if m.narrow => 1 + task + 1,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote => 2,
         RowKind::Pipeline => 2,
     }
 }
@@ -194,7 +194,9 @@ pub(super) fn row_height(row: &Row, m: &Metrics, long: bool) -> f32 {
     match row.kind {
         RowKind::Pipeline => m.pipeline_h,
         RowKind::Agent => 2.0 * m.agent_pad + text_lines(row, m, long) as f32 * m.pitch,
-        RowKind::Sub | RowKind::NotesGroup | RowKind::Note | RowKind::NewNote => 2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch,
+        RowKind::Sub | RowKind::NotesGroup | RowKind::NoteFolder | RowKind::Note | RowKind::NewNote => {
+            2.0 * m.sub_pad + text_lines(row, m, long) as f32 * m.pitch
+        }
     }
 }
 
@@ -235,8 +237,15 @@ pub(super) fn layout_titled(rows: &Rows, width: f32, open: &HashSet<AgentKey>, l
                 team.notes..(team.notes + 1).min(team.rows.end)
             };
             let before = placed.len();
+            // Rows inside a closed folder, at any depth: parents come before children.
+            let mut hidden = HashSet::new();
             for i in std::iter::once(team.rows.start).chain(members).chain(notes) {
                 let row = &rows.rows[i];
+                let shut = |p: usize| rows.rows[p].kind == RowKind::NoteFolder && !open.contains(&rows.rows[p].key());
+                if row.parent.is_some_and(|p| hidden.contains(&p) || shut(p)) {
+                    hidden.insert(i);
+                    continue;
+                }
                 let h = row_height(row, &m, long.contains(&row.key()));
                 let rect = Rect::from_min_size(Pos2::new(m.side, y), Vec2::new(row_w, h));
                 let level = row.level.min(m.cap);
