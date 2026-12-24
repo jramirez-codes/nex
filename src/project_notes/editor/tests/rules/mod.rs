@@ -4,7 +4,9 @@
 //! 2. only a click on an arrow or dots, or putting the caret or changed text inside a fold, changes
 //!    what is folded;
 //! 3. what was typed is drawn;
-//! 4. a release never acts on a line other than the one pressed.
+//! 4. a release never acts on a line other than the one pressed;
+//! 5. a link opens once for a Ctrl+press on it or one finger tap on it, and for nothing else; then
+//!    the caret, selection and text stay.
 //!
 //! The same seeds run each time. `NOTE_RULE_SEEDS=2000` runs more of them, and
 //! `NOTE_RULE_SEED=17` only that one, printing its steps.
@@ -14,7 +16,7 @@
 
 mod checks;
 mod gesture;
-mod random;
+pub(super) mod random;
 mod run;
 
 use crate::project_notes::editor::tests::rules::checks::State;
@@ -24,7 +26,8 @@ use crate::project_notes::editor::tests::rules::run::Run;
 const SEEDS: u64 = 160;
 const STEPS: usize = 24;
 
-fn run(seed: u64) {
+/// Do things to the note of `seed`; how many links that opened.
+fn run(seed: u64) -> usize {
     // (Shown only when the seed fails.)
     let mut run = Run::new(seed);
     eprintln!(
@@ -38,6 +41,7 @@ fn run(seed: u64) {
     for _ in 0..STEPS {
         run.step();
     }
+    run.rig.opened.len()
 }
 
 /// A quarter of the seeds, so the quarters run beside each other.
@@ -49,9 +53,11 @@ fn quarter(q: u64) {
         }
         return;
     }
-    for seed in (0..number("NOTE_RULE_SEEDS").unwrap_or(SEEDS)).filter(|s| s % 4 == q) {
-        run(seed);
-    }
+    let seeds = number("NOTE_RULE_SEEDS").unwrap_or(SEEDS);
+    let opened: usize = (0..seeds).filter(|s| s % 4 == q).map(run).sum();
+    eprintln!("{opened} links opened");
+    // (A few seeds can go without.)
+    assert!(opened > 0 || seeds < SEEDS, "no link was opened, so rule 5 checked nothing");
 }
 
 #[test]

@@ -1,13 +1,13 @@
 //! Presses, drags and long presses, and what their release may do (rule 4).
 
-use egui::{Event, Modifiers, PointerButton, Pos2, TouchPhase, Vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::tests::rules::checks::{Allowed, State, check};
 use crate::project_notes::editor::tests::rules::random::{SCROLLBAR, aim, reloaded};
 use crate::project_notes::editor::tests::rules::run::Run;
-use crate::project_notes::editor::tests::{NONE, Rig, SHIFT};
+use crate::project_notes::editor::tests::{CTRL, NONE, Rig};
 use crate::project_notes::editor::view::Hit;
 
 /// How near the last click a press is in the same place (points).
@@ -30,10 +30,23 @@ struct Press {
     hit: Option<Hit>,
     finger: bool,
     mods: Modifiers,
+    /// Ctrl (Cmd) is held for it.
+    ctrl: bool,
+    /// What the link under it opens, when it is on text.
+    link: Option<String>,
+    /// It only stops a fling, or closes the edit menu over a selection in sight.
+    stops: bool,
+    /// It may close the menu of a long press that selected nothing.
+    menu: bool,
+    caret: Pos,
+    /// How many links had been opened.
+    opened: usize,
     /// It is on a code block's Copy button, which takes its own clicks.
     copies: bool,
     /// The line that the run of clicks it goes on with started on.
     first: Option<usize>,
+    /// It is where the last run of clicks was, so it can be a double click.
+    repeats: bool,
     /// It is below all the text, whose last line in sight is `last_shown`.
     below: bool,
     last_shown: usize,
@@ -80,7 +93,15 @@ impl Run {
             self.rig.frame(&mut self.e, vec![button(between.to, false, press.mods)]);
         }
         self.rig.frame(&mut self.e, vec![]);
+        self.rig.modifiers = NONE;
         self.last = Some(between.to);
+        let click = between.to == press.at && !between.held && !press.copies && between.reload.is_none();
+        let opened = self.check_opened(&press, click);
+        if between.held && self.e.selection().is_none() {
+            self.empty_hold = Some(self.e.edits);
+        } else if click {
+            self.empty_hold = None;
+        }
         // Rule 4.
         if let Some(new) = between.reload {
             assert_eq!(self.e.text(), new, "a release changed a reloaded note");
@@ -89,8 +110,36 @@ impl Run {
             }
             return check(&self.e, was, Allowed::Edit);
         }
-        let click = between.to == press.at && !between.held && !press.copies;
-        self.check_release(was, &press, click, between.held, at_press);
+        self.check_release(was, &press, click, between.held, at_press, opened);
+    }
+
+    /// Check what `press` opened: a link opens once for a Ctrl+press on it or one finger tap on it,
+    /// and for nothing else; then the caret, selection and text stay. Whether it opened one.
+    fn check_opened(&mut self, press: &Press, click: bool) -> bool {
+        let opened = &self.rig.opened[press.opened..];
+        let tapped = press.finger && click && !press.stops;
+        let link = press.link.as_ref().filter(|_| !press.copies && (press.ctrl || tapped));
+        // A double tap takes the word, and a tap may only close a menu: it may have opened the link or not.
+        let may_skip = !press.ctrl && (press.repeats || press.menu);
+        match link {
+            Some(link) if !(may_skip && opened.is_empty()) => assert_eq!(opened, std::slice::from_ref(link), "a link's press"),
+            _ => assert!(opened.is_empty(), "opened {opened:?}"),
+        }
+        let any = !opened.is_empty();
+        // (A reload has its own rule.)
+        if any && self.e.text() == press.text {
+            assert_eq!((self.e.caret, self.e.selection()), (press.caret, press.selected), "opening a link moved the caret");
+        }
+        any
+    }
+
+    /// Whether some of a selection is on screen.
+    fn selected_in_sight(&self) -> bool {
+        let Some((a, b)) = self.e.selection().filter(|_| self.rig.focused) else { return false };
+        let lay = self.e.layout().expect("laid out");
+        let all = lay.selection_rects(a, b).into_iter().reduce(|a, b| a.union(b));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.rig.width, 600.0));
+        all.is_some_and(|r| r.translate(Vec2::new(lay.left, -self.e.scroll.pos)).intersects(screen))
     }
 
     /// Press somewhere, and note what is there.
@@ -100,7 +149,9 @@ impl Run {
             Some(at) => at,
             None => aim(&mut self.r, &self.rig, &self.e, self.last),
         };
-        let mods = if shift { SHIFT } else { NONE };
+        let ctrl = !finger && self.r.below(4) == 0;
+        let held = if ctrl { CTRL } else { NONE };
+        let mods = Modifiers { shift, ..held };
         if !finger {
             self.rig.frame(&mut self.e, vec![Event::PointerMoved(at)]);
         }
@@ -114,25 +165,35 @@ impl Run {
         });
         let hit = same.as_ref().map(|a| Hit::Fold(a.line)).or(lay.hit(point));
         let copies = lay.block_code.iter().enumerate().any(|(b, c)| !c.is_empty() && lay.copy_button(b).expand(2.0).contains(point.to_pos2()));
-        let first = self.first.filter(|(p, _)| p.distance(at) <= SAME_PLACE);
+        let repeats = self.first.is_some_and(|(p, ..)| p.distance(at) <= SAME_PLACE);
+        let first = self.first.filter(|(_, _, edits)| repeats && *edits == self.e.edits);
         self.first = first.or(match hit {
-            Some(Hit::Text(p)) => Some((at, p.line)),
+            Some(Hit::Text(p)) => Some((at, p.line, self.e.edits)),
             _ => None,
         });
+        let link = self.e.link_under(point).filter(|_| matches!(hit, Some(Hit::Text(_))));
         let press = Press {
+            ctrl,
+            link,
+            stops: self.e.scroll.pan.flinging(&self.rig.ctx) || self.selected_in_sight(),
+            menu: self.empty_hold == Some(self.e.edits),
+            caret: self.e.caret,
+            opened: self.rig.opened.len(),
             at,
             hit,
             finger,
             mods,
             copies,
-            first: first.map(|(_, line)| line),
+            first: first.map(|(_, line, _)| line),
+            repeats,
             below: lay.lines.iter().all(|v| v.hidden || v.top + v.height < point.y),
             last_shown: was.hidden.iter().rposition(|h| !h).unwrap_or(0),
             text: self.e.text(),
             selected: self.e.selection(),
             menus: self.rig.menus,
         };
-        self.say(&format!("press {hit:?} at {at:?}, kind {kind}, finger {finger}, shift {shift}"));
+        self.say(&format!("press {hit:?} at {at:?}, kind {kind}, finger {finger}, shift {shift}, ctrl {ctrl}"));
+        self.rig.modifiers = held;
         if finger {
             self.rig.touch(&mut self.e, TouchPhase::Start, at);
         } else {
@@ -183,7 +244,7 @@ impl Run {
 
     /// Check what the release of `press` did, `click` being whether the two made one. `at_press` is
     /// where the line pressed was.
-    fn check_release(&mut self, was: &State, press: &Press, click: bool, held: bool, at_press: (f32, f32, f32)) {
+    fn check_release(&mut self, was: &State, press: &Press, click: bool, held: bool, at_press: (f32, f32, f32), opened: bool) {
         let hit = press.hit;
         if click && matches!(hit, Some(Hit::Box(_) | Hit::Fold(_) | Hit::Dots(_))) {
             let now = self.e.selection();
@@ -206,7 +267,7 @@ impl Run {
             _ => {
                 assert_eq!(self.e.text(), press.text, "it edits nothing");
                 check(&self.e, was, Allowed::None);
-                if let (Some(Hit::Text(p)), true) = (hit, click) {
+                if let (Some(Hit::Text(p)), true, false) = (hit, click, opened) {
                     let line = self.e.caret.line;
                     assert!(line == p.line || press.first == Some(line), "line {} was pressed, the caret is in {line}", p.line);
                 }

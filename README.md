@@ -287,8 +287,9 @@ ssh-mic = off        # no mic button in ssh panes
   `Ctrl+G` again closes it.
 - **Glass over your wallpaper.** On desktops and Android the window is see-through: your
   wallpaper shows behind it (blurred by the OS where it can), panes are frosted glass, and
-  the tab pill, toasts, sidebar pill, keyboard button and dialogs are Liquid Glass that bends
-  and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
+  the tab pill, toasts, sidebar pill, keyboard button, dialogs, what's selected in the
+  Agents, Files and Changes panes, and the bars floating over Files and Changes are Liquid
+  Glass that bends and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
   opaque window, and `glass = false` draws everything flat.
 - **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
   Agents pane: pipelines first, then the agents that need you, are working, are done or idle, each
@@ -300,12 +301,12 @@ ssh-mic = off        # no mic button in ssh panes
 - **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
   a foldable Notes group in the agent's card. A note opens in a tab of its own, as a pane
   that moves, splits and zooms like any other, with a live-preview editor (markdown renders as
-  you type; the line you're on shows its syntax). **Read** in the menu over selected text is a
-  Reading aid: it lights up the words that matter one after another, at the speed you set.
-  Code blocks have a Copy button, and shell blocks (`sh`, `bash`, `zsh`, `console`) a **Run**
-  button that runs them in a terminal in a new tab, in the note's folder (not on Windows; it
-  needs zsh, fish, bash 5.1 or later, or another common shell with bracketed paste, so not nu or
-  dash). Agents keep their own notes with
+  you type; the line you're on shows its syntax). Ctrl+click (Cmd+click on macOS, a tap on a
+  phone) opens a link. **Read** in the menu over selected text is a Reading aid: it lights up the
+  words that matter one after another, at the speed you set. Code blocks have a Copy button, and
+  shell blocks (`sh`, `bash`, `zsh`, `console`) a **Run** button that runs them in a terminal in
+  a new tab, in the note's folder (not on Windows; it needs zsh, fish, bash 5.1 or later, or
+  another common shell with bracketed paste, so not nu or dash). Agents keep their own notes with
   `nex-host note`. Agents on an ssh host get their notes too, read and saved through that host's
   nex-host.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
@@ -354,7 +355,7 @@ ssh-mic = off        # no mic button in ssh panes
 - **Scrollback search.** `Ctrl+Shift+F` opens a floating search field that highlights every
   match and steps through them.
 - **Clickable links.** Ctrl+hover underlines URLs and OSC 8 hyperlinks, and Ctrl+click opens
-  them.
+  them. Links in project notes open the same way, or with a tap on a phone.
 - **Mouse everywhere.** Selection (word, line and block), SGR mouse reporting for TUIs,
   alternate-scroll for `less` and `man`, and bracketed paste.
 - **Simple config.** Ghostty-style `key = value` file that applies as soon as you save it.
@@ -649,7 +650,7 @@ window-controls = false                      # hide the close / minimize / maxim
 copy-on-select = false                       # true | false | clipboard (same as true)
 clipboard-toasts = false                     # no "Copied …" / "Pasted …" toasts
 selection-menu = false                       # no edit menu over a terminal selection
-accent = #6ca8ff                             # the highlight: Agents pane glass, explorer selection, buttons
+accent = #6ca8ff                             # the highlight: what's selected in Agents, Files and Changes, buttons
 ssh-upload = false                           # type local paths for drops into an ssh pane
 ssh-follow = false                           # splits of an ssh pane open a local shell
 animations = false                           # turn off pane and tab animations
@@ -738,7 +739,7 @@ Mouse actions (use Cmd instead of Ctrl on macOS):
 - Double-click selects a word, triple-click a line, and Alt+drag a block.
 - Hold Shift to select text inside apps that capture the mouse. Panes showing an agent need no
   Shift: a drag or a double or triple click selects, and a plain click still reaches the agent.
-- Ctrl+click opens a link.
+- Ctrl+click opens a link, in a terminal or a note.
 - Middle-click closes a tab, and dragging a tab reorders it.
 - Drag the gap between two panes to resize them.
 - Drag a pane by its header onto another pane to swap the two (`Esc` cancels). With
@@ -788,7 +789,7 @@ The header counts what needs you, what's working and what's in review.
 Each agent is a card, like a message in Mail: the agent's tile with its status as a small badge on
 the corner (working, needs you, in review, done, failed, idle), its whole title with its role (as
 `nex-host ls` gives it) and its age, its task (orange when it needs you), and its kind, folder or
-worktree, and tab. While a pipeline run it started is working, an agent's badge is a liquid blob in
+worktree, and tab. Until a pipeline run it started has ended, an agent's badge is a liquid blob in
 its own status color that keeps changing shape, livelier the more agents are at work under it (a
 still disc with `animations = false`). A pipeline's card shows the run as one segmented progress bar, a segment per
 stage grouped under its steps, such as `Plan ✓  Build 1 of 3 in  Merge`; a finished run says how it
@@ -826,7 +827,8 @@ from the files it keeps beside each conversation
 
 On an open card, each message between an agent and one it started runs along the connector joining
 them as a small glowing ball: down when the parent writes to the child, up when the child writes
-back. Its color says what it is: the accent for a task or a note, orange for a question, green for
+back. Between two agents under the same parent it goes back along the sender's arm, then up or down
+their shared line and out to the receiver. Its color says what it is: the accent for a task or a note, orange for a question, green for
 an answer or a finished task, purple for a report that asks for changes, red for one that failed. A
 sub-agent gets one down as it starts and one up as it finishes. Closed cards show none, and
 `animations = false` turns them off. Agents on an ssh host need a nex-host there that reports its

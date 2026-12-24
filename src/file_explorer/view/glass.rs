@@ -7,7 +7,7 @@ use egui::{Color32, Painter, Rect, Stroke, StrokeKind};
 
 use crate::file_explorer::view::items::ItemState;
 use crate::ui::surfaces::glass::agents_highlight;
-use crate::ui::surfaces::paint::glass_pill;
+use crate::ui::surfaces::paint::{glass_highlight, glass_pill};
 use crate::ui::theme::Theme;
 
 /// The corner radius of a row's or tile's background.
@@ -28,17 +28,9 @@ pub(super) fn still_highlight(p: &Painter, r: Rect, accent: Color32, look: Look)
 }
 
 fn draw(p: &Painter, r: Rect, radius: f32, accent: Color32, strength: f32, look: Look) {
-    if strength <= 0.01 {
-        return;
-    }
-    if !egui_glass::is_active(p.ctx()) {
-        p.rect_filled(r, radius, accent.gamma_multiply((0.25 * strength).min(0.36)));
-        return;
-    }
-    let material = agents_highlight(accent, strength);
     match look {
-        Look::Sampled => egui_glass::paint(p, r, radius, &material),
-        Look::Panel => egui_glass::panel(p, r, radius, &material),
+        Look::Panel if egui_glass::is_active(p.ctx()) => egui_glass::panel(p, r, radius, &agents_highlight(accent, strength)),
+        _ => glass_highlight(p, r, radius, accent, strength),
     }
 }
 

@@ -1,6 +1,8 @@
-//! Where things are in a [`Layout`]: the char at a point, the caret's bar, a selection's rects, the
-//! fold arrows and code block buttons, and how the caret moves by visual rows. All in the column's own
-//! coordinates.
+//! Where things are in a [`Layout`]: the char or link at a point, the caret's bar, a selection's rects,
+//! the fold arrows and code block buttons, and how the caret moves by visual rows. All in the column's
+//! own coordinates.
+
+use std::ops::Range;
 
 use egui::text::CCursor;
 use egui::{Galley, Pos2, Rect, Vec2};
@@ -57,6 +59,30 @@ impl Layout {
             }
         }
         best.map(|(i, _)| i)
+    }
+
+    /// The link whose text, or address where that shows, is under `pos` (column coordinates): its
+    /// line and the columns of its address.
+    pub fn link_at(&self, pos: Vec2) -> Option<(usize, Range<usize>)> {
+        let line = self.line_near(pos.y)?;
+        let v = &self.lines[line];
+        let at = (pos - Vec2::new(v.x, v.top)).to_pos2();
+        let under = |a: usize, b: usize| v.idx_rects(a, b).iter().any(|r| r.contains(at));
+        let mut idx = 0;
+        // (Code has no spans, so no links.)
+        for s in &v.spans {
+            let (from, n) = (idx, s.text.chars().count());
+            idx += n;
+            if !under(from, idx) {
+                continue;
+            }
+            let (a, b) = s.link.or_else(|| {
+                let col = s.src.start + (0..n).find(|k| under(from + k, from + k + 1))?;
+                v.spans.iter().filter_map(|s| s.link).find(|(a, b)| (*a..*b).contains(&col))
+            })?;
+            return Some((line, v.marker + a..v.marker + b));
+        }
+        None
     }
 
     /// The column in `line` at the point `pos` (column coordinates).

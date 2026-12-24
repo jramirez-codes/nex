@@ -48,11 +48,11 @@ pub(in crate::agents::view) struct Finish {
 /// approved`, failed.
 pub(in crate::agents::view) fn finish(event: &str) -> Option<Finish> {
     let mark = event.trim_start().chars().next()?;
-    let rest = event.trim_start().trim_start_matches(['\u{2713}', '\u{2717}']).trim_start();
-    // A run that stopped part way (`✗ stopped: <why>`) failed; its own words say why.
-    if rest.starts_with("stopped:") {
+    // A run that stopped part way failed; its own words say why.
+    if is_stopped(event) {
         return Some(Finish { ok: false, words: event.trim().to_string() });
     }
+    let rest = event.trim_start().trim_start_matches(['\u{2713}', '\u{2717}']).trim_start();
     let summary = rest.strip_prefix("finished.")?.trim();
     let mut said = vec!["Finished".to_string()];
     let mut failed = mark == '\u{2717}';
@@ -85,6 +85,32 @@ pub(in crate::agents::view) fn counts(pipeline: &Agent) -> &str {
 /// its [`counts`], 0 when it says none.
 pub(in crate::agents::view) fn in_review(pipeline: &Agent) -> usize {
     counts(pipeline).split('\u{00b7}').find_map(|part| part.trim().strip_suffix(" in review")?.trim().parse().ok()).unwrap_or(0)
+}
+
+/// Whether a pipeline's run goes on, as its title says; `None` with no title to go by. One that
+/// stopped doesn't, whatever its last counts. A queue's counts say it otherwise, as its event
+/// can't: it says `finished.` once per batch, and a late report can take that one's place. A run
+/// without a queue goes on until it says `finished.`.
+pub(in crate::agents::view) fn goes_on(pipeline: &Agent) -> Option<bool> {
+    let (counts, event) = nex_host::proto::split_pipeline_title(pipeline.task.as_deref()?);
+    if is_stopped(event) {
+        return Some(false);
+    }
+    let queue = counts.split('\u{00b7}').filter_map(|part| {
+        let (n, what) = part.trim().split_once(' ')?;
+        n.parse::<usize>().ok()?;
+        match what {
+            "building" | "in review" | "sent back" => Some(true),
+            "merged" | "failed" => Some(false),
+            _ => None,
+        }
+    });
+    Some(queue.reduce(|a, b| a || b).unwrap_or_else(|| finish(event).is_none()))
+}
+
+/// Whether `event` says a run stopped part way: `✗ stopped: <why>`.
+fn is_stopped(event: &str) -> bool {
+    event.trim_start().trim_start_matches(['\u{2713}', '\u{2717}']).trim_start().starts_with("stopped:")
 }
 
 /// The last part of the folder an agent works in (`nex`, or a worktree's own folder), so

@@ -4,14 +4,15 @@
 //! Start with `kind` (what each line is: a heading, a task, code, …) and `text` (places in the
 //! text, and the edits: inserting, deleting, Enter's list continuation, ticking a task). Then
 //! `words` (where words start and end), `inline` (`code`, bold, italic and links as styled spans,
-//! and the map from shown chars back to source columns), `reveal` (what raw syntax shows around
-//! the caret), `fold` (what folds, and what is folded) and `shell` (what a code block's Run
-//! button runs).
+//! and the map from shown chars back to source columns), `links` (where a link's address is, and
+//! which open), `reveal` (what raw syntax shows around the caret), `fold` (what folds, and what is
+//! folded) and `shell` (what a code block's Run button runs).
 
 pub mod fold;
 mod indent;
 pub mod inline;
 mod kind;
+pub mod links;
 pub mod reveal;
 mod shell;
 mod text;

@@ -98,8 +98,9 @@ wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Windows 11's Acrylic behind the window (see src/platform/windows/backdrop.rs); winit's version.
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls"] }
+# Windows 11's Acrylic behind the window (see src/platform/windows/backdrop.rs) and opening links;
+# winit's version.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
