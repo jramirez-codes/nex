@@ -1,6 +1,6 @@
 //! Moving into a taken name, tidying after a move that failed, and undoing one.
 
-use super::folders::{by_hand, files, move_note, tree};
+use super::folders::{by_hand, move_note, tree};
 use super::*;
 
 #[test]
@@ -69,7 +69,7 @@ fn a_move_that_cant_write(name: &str, locked: &str) {
         assert_eq!(std::fs::read_to_string(notes_dir(&dir).join(INDEX)).unwrap(), index);
         assert_eq!(read(&dir, "a/plan.md").unwrap(), "# Plan\n\nbody");
         assert_eq!(list(&dir).unwrap().remove(0).started_by, Some(agent()));
-        assert_eq!(files(&dir), ["a/plan.md"]);
+        assert_eq!(super::folders::files(&dir), ["a/plan.md"]);
     }
     mode(0o755);
     let _ = std::fs::remove_dir_all(&dir);
