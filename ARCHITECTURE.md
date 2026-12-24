@@ -83,7 +83,8 @@ src/
 │   ├── workspace/        opening, moving and closing panes, and the binary split tree +
 │   │   │                 directional focus (layout.rs)
 │   │   ├── tabs/             a tab, the set of them, Back to the previous tab (history.rs)
-│   │   ├── panes/            the pane store (store.rs), pane drag, sticky panes, note panes
+│   │   ├── panes/            the pane store (store.rs), pane drag, sticky panes, note panes,
+│   │   │                     running a note's code block (run_code.rs)
 │   │   ├── draw/             drawing the shown tab's panes, their headers and cell metrics
 │   │   └── agents/           which agents run where (tracking.rs); opening Agents panes and
 │   │                         tabs, jumping to an agent (mod.rs)

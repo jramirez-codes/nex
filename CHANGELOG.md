@@ -55,6 +55,12 @@ All notable changes to nex are documented here. The format follows
   or the `…`, to open them.
 - Zoom a note pane's text with Ctrl/Cmd `+`, `-` and `0`, or pinch on a phone, as a terminal's
   font zooms; each note pane keeps its own zoom.
+- Run a note's shell commands: a code block marked `sh`, `bash`, `zsh` or `console` has a **Run**
+  button left of Copy. It opens a terminal in a new tab, in the note's folder (on the note's ssh
+  host, when it has one), and pastes the commands into your shell there, so output, prompts and
+  history work as usual; each press opens another tab. Comments are left out, and of a `console`
+  block only the lines after a `$ ` run, never its output. Nothing runs unless you press the
+  button. Both buttons are Liquid Glass and always visible, not only on hover.
 - A Reading aid for notes: select text and pick **Read** in the menu over it. The words that
   matter light up one after another where they are, the next one faintly, held longer on long
   words and at punctuation; filler words are passed over (never a "not" or a "without"), and
