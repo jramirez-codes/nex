@@ -18,8 +18,9 @@ use crate::ui::theme::Theme;
 /// The pane's height.
 const HEIGHT: f32 = 600.0;
 
-/// A Changes pane in a window of its own. It never runs git: whatever file is selected gets
-/// [`diff`] at once.
+/// A Changes pane in a window of its own. A new pane and each new selection start git in the
+/// temp folder, as they do in the app, but what it answers is dropped: whatever file is selected
+/// gets `diff` at once.
 struct Harness {
     ctx: egui::Context,
     g: GitDiff,
@@ -27,12 +28,21 @@ struct Harness {
     /// What the last frame drew, in paint order (nested shapes flattened), with its clip.
     shapes: Vec<(Rect, Shape)>,
     time: f64,
+    /// The last frame asked for another one at once.
+    moving: bool,
     width: f32,
+    height: f32,
+    /// The diff every file has.
+    diff: Result<FileDiff, String>,
 }
 
 impl Harness {
     /// A pane `width` wide with three staged and nine unstaged files, the first one selected.
     fn new(width: f32) -> Self {
+        Self::with_height(width, HEIGHT)
+    }
+
+    fn with_height(width: f32, height: f32) -> Self {
         let ctx = egui::Context::default();
         let config = crate::config::Config::default();
         crate::render::fonts::install(&ctx, &config);
@@ -42,7 +52,8 @@ impl Harness {
             Snapshot { root: std::env::temp_dir(), branch: "main".into(), ahead: 0, behind: 0, staged: files(true, 3), unstaged: files(false, 9) };
         g.selected = snap.staged.first().map(Sel::of);
         g.status = Some(Arc::new(Status::Ready(snap)));
-        let mut h = Self { ctx, g, theme: Theme::from_config(&config), shapes: Vec::new(), time: 0.0, width };
+        let mut h =
+            Self { ctx, g, theme: Theme::from_config(&config), shapes: Vec::new(), time: 0.0, moving: false, width, height, diff: Ok(diff()) };
         h.settle();
         h
     }
@@ -53,12 +64,12 @@ impl Harness {
         // The jobs a click or a new pane started would bring in this folder's real status.
         (self.g.status_job, self.g.diff_job) = (Job::new(), Job::new());
         if self.g.diff.as_ref().map(|(sel, _)| sel) != self.g.selected.as_ref() {
-            self.g.diff = self.g.selected.clone().map(|sel| (sel, Arc::new(Ok(diff()))));
+            self.g.diff = self.g.selected.clone().map(|sel| (sel, Arc::new(self.diff.clone())));
             self.g.diff_gen += 1;
             self.g.diff_scroll.set(0.0);
         }
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, HEIGHT))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, self.height))),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -70,13 +81,29 @@ impl Harness {
                 g.paint_with(super::PaintArgs { ui, painter, rect, pane: 1, focused: true, corner: 0, theme, code_size: 13.0 });
             });
         });
+        self.moving = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
         self.shapes.clear();
         out.shapes.iter().for_each(|s| flatten(s.clip_rect, &s.shape, &mut self.shapes));
     }
 
-    /// Frames until every glide has landed.
+    /// Give every file `diff`, the selected one too.
+    fn show(&mut self, diff: Result<FileDiff, String>) {
+        self.diff = diff;
+        self.g.diff = None;
+        self.frame(vec![]);
+    }
+
+    /// Frames until every glide has landed: two in a row that ask for no other.
     fn settle(&mut self) {
-        (0..40).for_each(|_| self.frame(vec![]));
+        let mut still = 0;
+        for _ in 0..120 {
+            self.frame(vec![]);
+            still = if self.moving { 0 } else { still + 1 };
+            if still == 2 {
+                return;
+            }
+        }
+        panic!("still moving after two seconds");
     }
 
     fn click(&mut self, at: Pos2) {

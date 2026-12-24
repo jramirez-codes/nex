@@ -1,11 +1,13 @@
 //! The Changes pane's Liquid Glass: the selected file, the filter's pill and the floating file
-//! header. Tests have no GL, so glass is its flat fallback; that is how it's found here.
+//! header. Tests have no GL, so glass is its flat fallback; that is how it's found here. Of the
+//! real glass only the header's material is checked.
 
 use egui::epaint::TextShape;
-use egui::{Color32, Key, Pos2, Rect, Shape, Vec2};
+use egui::{Color32, Event, Key, Pos2, Rect, Shape, Vec2};
 
 use super::{HEIGHT, Harness};
-use crate::git_diff::view::diff::header_rect;
+use crate::git_diff::git::diff::FileDiff;
+use crate::git_diff::view::diff::{header_material, header_rect};
 use crate::git_diff::view::{FILE_HEADER_H, HUNK_CAPTION_H, HUNK_GAP, HUNK_PAD_BOTTOM, NARROW, ROW_H, SIDE, TOOLBAR_H, opaque, sidebar_width};
 use crate::git_diff::{Column, Sel};
 use crate::ui::theme::white_alpha;
@@ -130,6 +132,103 @@ fn clicking_another_row_glides_the_glass_there() {
 }
 
 #[test]
+fn a_tint_marks_the_new_row_until_the_glass_gets_there() {
+    let mut h = Harness::new(900.0);
+    let ys = rows(&h);
+    let tints = |h: &Harness, y: f32| {
+        let row = row_rect(h, y);
+        let marks = |r: &egui::epaint::RectShape| near(r.rect, row) && r.fill.a() > 0 && r.fill.r() == r.fill.a();
+        h.shapes.iter().filter_map(|(_, s)| if let Shape::Rect(r) = s { marks(r).then_some(r.fill.a()) } else { None }).collect::<Vec<_>>()
+    };
+    assert!(tints(&h, ys[0]).is_empty());
+
+    // Far off, the row is marked in full; the next row a little less as the glass comes over it.
+    h.click(Pos2::new(40.0, ys[8]));
+    h.g.focus = Column::List;
+    h.frame(vec![Event::PointerGone]);
+    assert_eq!(tints(&h, ys[8]), [26]);
+    h.settle();
+    assert!(tints(&h, ys[8]).is_empty());
+    h.key(Key::ArrowUp);
+    h.frame(vec![]);
+    let on_the_way = tints(&h, ys[7]);
+    assert!(on_the_way.len() == 1 && (1..26).contains(&on_the_way[0]), "{on_the_way:?}");
+}
+
+#[test]
+fn no_glass_is_drawn_for_a_row_scrolled_out_of_the_list() {
+    let mut h = Harness::with_height(900.0, 260.0);
+    assert_eq!(list_glass(&h).len(), 1);
+    h.wheel(Pos2::new(40.0, 150.0), -2000.0);
+    h.settle();
+    assert!(h.g.list_scroll.pos > ROW_H * 3.0);
+    assert!(list_glass(&h).is_empty(), "{:?}", list_glass(&h));
+}
+
+#[test]
+fn the_headers_glass_is_tinted_with_the_card_over_any_backdrop() {
+    let h = Harness::new(900.0);
+    let glass = header_material(&h.theme);
+    assert_eq!((glass.body, glass.glow), (0.0, 0.0), "a glow would lighten it");
+    let (tint, card) = (glass.tint.to_srgba_unmultiplied(), opaque(h.theme.card));
+    assert!(tint[3] >= 220, "{tint:?}");
+    for (t, c) in tint.into_iter().zip([card.r(), card.g(), card.b()]) {
+        assert!(t.abs_diff(c) <= 2, "{tint:?} is not {card:?}");
+    }
+}
+
+/// Whether the header shows what changed ("Added") for the first file, in a narrow pane.
+fn shows_the_badge(width: f32) -> bool {
+    let mut h = Harness::new(width);
+    let y = rows(&h)[1];
+    h.click(Pos2::new(40.0, y));
+    h.settle();
+    let header = header_rect(area(&h));
+    texts(&h).any(|(t, r)| t.galley.text() == "Added" && header.contains(r.center()))
+}
+
+#[test]
+fn the_badge_shows_down_to_a_phones_width() {
+    assert!(shows_the_badge(360.0));
+    assert!(!shows_the_badge(300.0));
+}
+
+#[test]
+fn the_scrollbar_runs_from_the_header_to_the_bottom() {
+    let mut h = Harness::new(900.0);
+    let column = area(&h);
+    let thumb = |h: &Harness| {
+        let at_edge = |r: &Rect| (r.right() - (column.right() - 3.0)).abs() < 0.5 && r.width() < 10.0;
+        h.shapes.iter().rev().find_map(|(_, s)| if let Shape::Rect(r) = s { at_edge(&r.rect).then_some(r.rect) } else { None }).expect("a thumb")
+    };
+    h.wheel(column.center(), 0.0);
+    (0..20).for_each(|_| h.frame(vec![]));
+    assert!((thumb(&h).top() - (column.top() + FILE_HEADER_H + 4.0)).abs() < 0.5, "{:?}", thumb(&h));
+    h.key(Key::End);
+    h.settle();
+    assert!((thumb(&h).bottom() - (HEIGHT - 4.0)).abs() < 0.5, "{:?}", thumb(&h));
+}
+
+#[test]
+fn messages_are_centered_below_the_header() {
+    let mut h = Harness::new(900.0);
+    let below = area(&h).with_min_y(area(&h).top() + FILE_HEADER_H);
+    let y = below.center().y - (below.height() * 0.06).min(30.0) + 6.0;
+    let kinds = [
+        (Ok(FileDiff { binary: true, ..Default::default() }), "Binary File"),
+        (Ok(FileDiff::default()), "No Content Changes"),
+        (Err("the index is locked".to_string()), "Couldn't Load the Diff"),
+    ];
+    for (diff, title) in kinds {
+        h.show(diff);
+        h.settle();
+        let at = texts(&h).find(|(t, _)| t.galley.text() == title).expect(title).1.center();
+        assert!((at.y - y).abs() < 1.0 && (at.x - below.center().x).abs() < 1.0, "{title}: {at:?}, not at {y}");
+        assert_eq!(headers(&h).len(), 1, "{title}");
+    }
+}
+
+#[test]
 fn the_filters_glass_is_on_the_picked_segment() {
     let mut h = Harness::new(900.0);
     let pill = glass_at(&h, 1.0, true);
@@ -243,6 +342,19 @@ fn only_the_header_is_glass_in_the_diff_column() {
     for tint in [h.theme.green, h.theme.red] {
         assert!(!filled(&h, tint.gamma_multiply(0.11)).is_empty());
     }
+    // Up to the last line, whatever is taller than a line or a caption is a plain hunk card,
+    // and nothing has the soft shadow that glass and its flat look have.
+    let last_line = h.shapes.iter().rposition(|(_, s)| is_line_tint(&h, s)).unwrap();
+    for (_, s) in &h.shapes[..=last_line] {
+        if let Shape::Rect(r) = s
+            && r.rect.center().x > column.left()
+            && r.rect.top() > TOOLBAR_H
+        {
+            assert_eq!(r.blur_width, 0.0, "a shadow behind the lines: {:?}", r.rect);
+            let card = r.fill == white_alpha(5) || r.fill == Color32::TRANSPARENT;
+            assert!(card || r.rect.height() <= HUNK_CAPTION_H, "{:?} is filled {:?}", r.rect, r.fill);
+        }
+    }
 }
 
 #[test]
@@ -296,7 +408,7 @@ const KEYS: [Key; 18] = [
 ];
 
 fn random_step(h: &mut Harness, rng: &mut Random) {
-    match rng.below(10) {
+    match rng.below(12) {
         0..=3 => h.key(KEYS[rng.below(KEYS.len() as u64) as usize]),
         4 | 5 => {
             let column = area(h);
@@ -311,9 +423,25 @@ fn random_step(h: &mut Harness, rng: &mut Random) {
             let ys = rows(h);
             if !ys.is_empty() {
                 h.click(Pos2::new(40.0, ys[rng.below(ys.len() as u64) as usize]));
+                // The list was drawn before it took the click.
+                h.frame(vec![]);
             }
         }
         8 => {
+            let name = ["STAGED", "CHANGES"][rng.below(2) as usize];
+            let at = texts(h).find(|(t, r)| t.galley.text() == name && r.top() > TOOLBAR_H).map(|(_, r)| r.center());
+            if let Some(at) = at {
+                h.click(at);
+                h.frame(vec![]);
+            }
+        }
+        9 => h.show(match rng.below(6) {
+            0 => Err("the index is locked".to_string()),
+            1 => Ok(FileDiff { binary: true, ..Default::default() }),
+            2 => Ok(FileDiff::default()),
+            _ => Ok(super::diff()),
+        }),
+        10 => {
             h.width = 420.0 + rng.below(681) as f32;
             h.frame(vec![]);
         }
@@ -323,8 +451,12 @@ fn random_step(h: &mut Harness, rng: &mut Random) {
 
 /// What holds after any step, the pane's columns at rest.
 fn check(h: &Harness, at: &str) {
-    assert!(list_glass(h).len() <= 1, "{at}: {:?}", list_glass(h));
-    assert!(glass_at(h, 1.0, true).len() <= 1, "{at}: {:?}", glass_at(h, 1.0, true));
+    // The list has the glass whenever it shows the selected file (every row fits).
+    let listed = h.g.selected.as_ref().is_some_and(|s| h.g.visible_files().contains(s));
+    let marked = listed && !(narrow(h) && h.g.show_detail);
+    assert_eq!(list_glass(h).len(), usize::from(marked), "{at}: {:?}", list_glass(h));
+    let filter = usize::from(h.width >= 420.0);
+    assert_eq!(glass_at(h, 1.0, true).len(), filter, "{at}: {:?}", glass_at(h, 1.0, true));
 
     let column = area(h);
     let showing = h.g.selected.is_some() && (!narrow(h) || h.g.show_detail);

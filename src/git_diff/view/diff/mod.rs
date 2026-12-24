@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use egui::epaint::Shadow;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui_glass::Material;
 
 use crate::git_diff::git::diff::{FileDiff, Hunk};
 use crate::git_diff::git::status::{FileChange, Snapshot};
@@ -40,6 +41,10 @@ use lines::{LinesCtx, hunk_lines};
 const HEADER_MARGIN: Vec2 = Vec2::new(8.0, 6.0);
 /// The floating header's corner radius.
 const HEADER_RADIUS: u8 = 12;
+/// How strongly the header's glass is tinted with the card's color, of 255.
+const HEADER_TINT: u8 = 225;
+/// The least room, from the header's icon to its change badge, that the badge shows with.
+const BADGE_ROOM: f32 = 104.0;
 /// The added/removed share bar in the header.
 const SHARE_BAR: Vec2 = Vec2::new(44.0, 5.0);
 /// The width over which a name or folder too long for the header fades out.
@@ -235,11 +240,21 @@ pub(super) fn header_rect(area: Rect) -> Rect {
     Rect::from_min_max(area.min + HEADER_MARGIN, Pos2::new(area.right() - HEADER_MARGIN.x, area.top() + FILE_HEADER_H - 2.0))
 }
 
-/// The header's glass, the Files pane's action bar's. Where glass can't draw, the pane's own dark
-/// color, opaque: the flat pill's lighter grey would dim the badge and the red and green counts.
+/// The header's glass: the Files pane's action bar's, tinted with the card's color and without
+/// its own glow, so that it is as dark as the card. It is the same over every backdrop (a pill is
+/// lighter over a solid one or one the OS blurs), so the badge and the red and green counts stay
+/// readable over whatever scrolls under them.
+pub(super) fn header_material(c: &Theme) -> Material {
+    let [r, g, b, _] = opaque(c.card).to_array();
+    let tint = Color32::from_rgba_unmultiplied(r, g, b, HEADER_TINT);
+    Material { body: 0.0, glow: 0.0, highlight_height: 0.3, ..Material::CONTROL.tinted(tint) }
+}
+
+/// The header's glass ([`header_material`]). Where glass can't draw, the card's color, opaque: the
+/// flat pill's lighter grey would dim the badge and the counts.
 fn header_surface(p: &Painter, r: Rect, c: &Theme) {
     if egui_glass::is_active(p.ctx()) {
-        paint::glass_pill(p, r, HEADER_RADIUS);
+        egui_glass::paint(p, r, f32::from(HEADER_RADIUS), &header_material(c));
         return;
     }
     let shadow = Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(90) };
@@ -267,7 +282,7 @@ fn header_changes(p: &Painter, header: Rect, x: f32, file: &FileChange, c: &Them
     let color = change_color(file.change, c);
     let kind = p.layout_no_wrap(file.change.describe().to_string(), FontId::proportional(11.0), color);
     let pill = Rect::from_min_size(Pos2::new(right - kind.size().x - 16.0, cy - 10.0), Vec2::new(kind.size().x + 16.0, 20.0));
-    if pill.left() > x + 120.0 {
+    if pill.left() > x + BADGE_ROOM {
         p.rect_filled(pill, 10, color.gamma_multiply(0.14));
         p.galley(Pos2::new(pill.left() + 8.0, cy - kind.size().y / 2.0), kind, color);
         right = pill.left() - 12.0;

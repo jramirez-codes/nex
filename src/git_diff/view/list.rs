@@ -19,6 +19,9 @@ use crate::ui::widgets::PaneFrame;
 const ROW_RADIUS: f32 = 8.0;
 /// How strong the selection's glass is while the keys drive the diff or another pane.
 const UNFOCUSED: f32 = 0.4;
+/// The tint (white, its alpha) that marks the selected row until the glass gets there, as the
+/// Files pane's listing does it.
+const ARRIVING: u8 = 26;
 
 impl GitDiff {
     /// The sidebar: Staged and Changes sections, one row per file.
@@ -44,9 +47,17 @@ impl GitDiff {
         let active = f.focused && self.focus == Column::List;
         if let Some(sy) = sel_y {
             let gy = self.view.sel.value(ctx, sy);
-            let r = Rect::from_min_size(Pos2::new(area.left() + 6.0, top + gy + 1.0), Vec2::new(area.width() - 12.0, ROW_H - 2.0));
-            let strength = if active { 1.0 } else { UNFOCUSED };
-            paint::glass_highlight(&clip, r, ROW_RADIUS, c.accent, strength);
+            let at = |y: f32| Rect::from_min_size(Pos2::new(area.left() + 6.0, top + y + 1.0), Vec2::new(area.width() - 12.0, ROW_H - 2.0));
+            // Holding an arrow key moves the selection faster than the glass follows.
+            let missing = ((gy - sy).abs() / (ROW_H - 2.0)).min(1.0);
+            if missing > 0.0 {
+                clip.rect_filled(at(sy), ROW_RADIUS, white_alpha(ARRIVING).gamma_multiply(missing));
+            }
+            // Glass captures and blurs what's behind it: not for a row scrolled out of the list.
+            if at(gy).intersects(clip.clip_rect()) {
+                let strength = if active { 1.0 } else { UNFOCUSED };
+                paint::glass_highlight(&clip, at(gy), ROW_RADIUS, c.accent, strength);
+            }
         }
 
         let mut clicked: Option<Sel> = None;
