@@ -289,7 +289,7 @@ fn field(ui: &mut Ui, theme: &Theme, sizes: Sizes, ask: &mut NoteMove, rect: Rec
     if ask.typing {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let font = FontId::proportional(sizes.text);
+    let font = if picked { bold(sizes.text) } else { FontId::proportional(sizes.text) };
     let height = ui.fonts_mut(|f| f.row_height(&font));
     let text = Rect::from_x_y_ranges(rect.left() + 44.0..=rect.right() - 16.0 - room, y - height / 2.0..=y + height / 2.0);
     let edit = TextEdit::singleline(&mut ask.name)
