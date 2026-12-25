@@ -98,7 +98,14 @@ impl Editor {
         } else {
             Pos::new(line, col - 1)
         };
-        self.delete_range(to, self.caret);
+        // An empty block's opening fence takes its closing one along.
+        let next = line + 1;
+        let empty_block = col == model::line_len(&self.lines, line)
+            && model::bare_fence(&self.lines[line])
+            && self.lines.get(next).is_some_and(|l| model::bare_fence(l))
+            && model::opens_block(&model::classify(&self.lines), line);
+        let end = if empty_block { Pos::new(next, model::line_len(&self.lines, next)) } else { self.caret };
+        self.delete_range(to, end);
     }
 
     pub(super) fn delete_forward(&mut self, word: bool) {
@@ -202,14 +209,48 @@ impl Editor {
             self.checkpoint();
         }
         self.delete_selection();
+        // Before the text goes in: whether it makes the line a fence.
+        let may_fence = one_line && text.contains('`') && self.kind_of_line(self.caret.line) != LineKind::Fence;
         let from = self.caret.line;
         self.put_in(text);
+        let closed = may_fence && self.close_fence();
         // A word stays open for more; a space after it closes the step.
         self.typing = one_line && !text.chars().all(char::is_whitespace);
         self.edited();
-        if !one_line {
+        if closed {
+            self.show_lines(from..from + 2);
+        } else if !one_line {
             self.show_lines(from..self.caret.line);
         }
+    }
+
+    /// The caret's line just became a fence: when that opens a block nothing closes, put the
+    /// closing fence on the line below; whether it did. A fence typed by hand right above a bare
+    /// closing one takes that one's place.
+    fn close_fence(&mut self) -> bool {
+        let line = self.caret.line;
+        let text = &self.lines[line];
+        let rest = text.trim_start();
+        let indent = text[..text.len() - rest.len()].to_owned();
+        let typed_one = rest.strip_prefix("```").is_some_and(|after| !after.contains('`'));
+        if !typed_one || self.caret.col != model::line_len(&self.lines, line) {
+            return false;
+        }
+        let kinds = model::classify(&self.lines);
+        if kinds.iter().filter(|k| **k == LineKind::Fence).count() % 2 == 0 {
+            return false;
+        }
+        let caret = self.caret;
+        if model::opens_block(&kinds, line) {
+            self.put_in(&format!("\n{indent}```"));
+            self.caret = caret;
+            return true;
+        }
+        let next = line + 1;
+        if model::bare_fence(&self.lines[line]) && self.lines.get(next).is_some_and(|l| model::bare_fence(l)) {
+            self.take_out(caret, Pos::new(next, model::line_len(&self.lines, next)));
+        }
+        false
     }
 
     /// Pasted text, at the caret (over the selection); newlines make lines. They split

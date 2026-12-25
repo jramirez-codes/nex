@@ -6,6 +6,11 @@ All notable changes to nex are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Typing ``` in a note adds the closing ``` below; Backspace on the opening one of an empty
+  block takes both away.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added

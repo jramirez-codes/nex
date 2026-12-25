@@ -140,6 +140,16 @@ pub fn classify(lines: &[String]) -> Vec<LineKind> {
     kinds
 }
 
+/// Whether `line` is a fence that opens a code block, not one that closes it.
+pub fn opens_block(kinds: &[LineKind], line: usize) -> bool {
+    kinds[line] == LineKind::Fence && kinds[..=line].iter().filter(|k| **k == LineKind::Fence).count() % 2 == 1
+}
+
+/// Whether `line` is three backticks and nothing else but space.
+pub fn bare_fence(line: &str) -> bool {
+    line.trim() == "```"
+}
+
 /// Three or more of one of `-`, `*`, `_` and nothing but spaces besides.
 fn is_rule(l: &str) -> bool {
     let mut marks = l.chars().filter(|c| !c.is_whitespace());
@@ -375,6 +385,15 @@ mod tests {
         assert_eq!(levels("- a\n\n  - b\n  text\n  - c"), [0, 0, 1, 0, 1]);
         assert_eq!(levels("- a\ntext\n  - b"), [0, 0, 0]);
         assert_eq!(levels("- a\n  | x |\n|---|\n| y |\n  - b"), [0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn opening_and_bare_fences() {
+        let kinds = classify(&lines_of("```\na\n```\nb\n~~~\nc"));
+        let opening: Vec<usize> = (0..kinds.len()).filter(|&i| opens_block(&kinds, i)).collect();
+        assert_eq!(opening, [0, 4]);
+        assert!(bare_fence("```") && bare_fence("  ``` "));
+        assert!(!bare_fence("```sh") && !bare_fence("````") && !bare_fence("~~~") && !bare_fence("``"));
     }
 
     #[test]

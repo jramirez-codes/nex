@@ -99,13 +99,13 @@ fn folds_come_back_when_a_code_block_above_them_is_closed() {
     click_arrow(&mut rig, &mut e, 2);
     click_arrow(&mut rig, &mut e, 5);
     assert_eq!(shown(&e), [0, 1, 2, 4, 5]);
-    e.insert_text("```");
+    e.insert_text("~~~");
     rig.frame(&mut e, vec![]);
     assert_eq!(shown(&e).len(), 7, "code folds nothing");
     assert!((0..7).all(|l| lay(&e).fold_arrow(l).is_none() || l == 0));
     e.key(Key::Enter, NONE);
     rig.frame(&mut e, vec![]);
-    e.insert_text("```");
+    e.insert_text("~~~");
     rig.frame(&mut e, vec![]);
     assert_eq!(shown(&e), [0, 1, 2, 3, 5, 6], "folded again, a line lower");
 }

@@ -176,11 +176,11 @@ fn an_item_moved_out_of_a_code_block_gets_its_fold_back() {
     e.toggle_fold(1);
     e.set_caret(0, 1);
     assert!(e.key(Key::Enter, NONE));
-    e.insert_text("```");
+    e.insert_text("~~~");
     assert_eq!(e.hidden_lines(), [false; 5]);
     select(&mut e, (2, 0), (3, 1));
     up(&mut e);
-    assert_eq!(e.text(), "x\n- b\n  n\n```\ny");
+    assert_eq!(e.text(), "x\n- b\n  n\n~~~\ny");
     assert_eq!(e.hidden_lines(), [false, false, true, false, false]);
 }
 

@@ -20,7 +20,7 @@ mod text;
 mod words;
 
 pub use indent::without_fence_indent;
-pub use kind::{LineKind, block, classify, list_levels, marker_len, nesting, raw_lines, table};
+pub use kind::{LineKind, bare_fence, block, classify, list_levels, marker_len, nesting, opens_block, raw_lines, table};
 pub use shell::runnable;
 pub use text::{Pos, clamp, delete, enter, insert, join, line_len, lines_of, range_text, toggle_task};
 pub use words::{word_at, word_left, word_right};
