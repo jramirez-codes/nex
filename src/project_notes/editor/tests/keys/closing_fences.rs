@@ -2,9 +2,10 @@
 
 use eframe::egui::Key;
 
-use super::rules::random::Rng;
-use super::*;
+use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{LineKind, classify};
+use crate::project_notes::editor::tests::rules::random::Rng;
+use crate::project_notes::editor::tests::{CTRL, NONE, typed};
 
 /// An editor on `text` with the caret at `line`, `col`, after typing `keys` a char at a time.
 fn after(text: &str, line: usize, col: usize, keys: &str) -> Editor {
@@ -95,6 +96,30 @@ fn backspace_on_an_empty_blocks_opening_fence_takes_both() {
     assert_eq!((e.text().as_str(), e.caret()), ("``", (0, 2)));
     e.undo();
     assert_eq!(e.text(), "```\n```");
+}
+
+#[test]
+fn backspace_over_a_space_after_the_fence_keeps_both() {
+    let mut e = after("", 0, 0, "``` ");
+    assert_eq!(e.text(), "``` \n```");
+    e.key(Key::Backspace, NONE);
+    assert_eq!(e.text(), "```\n```");
+    e.key(Key::Backspace, NONE);
+    assert_eq!(e.text(), "``", "the next one breaks the fence");
+}
+
+#[test]
+fn backspace_leaves_a_fence_that_was_there_before() {
+    // The typed fence opens onto one that was there, so none was added.
+    let mut e = after("\n```\ncode", 0, 0, "```");
+    assert_eq!(e.text(), "```\n```\ncode");
+    e.key(Key::Backspace, NONE);
+    assert_eq!(e.text(), "``\n```\ncode");
+
+    let mut e = Editor::new("```\n```\ncode\n```");
+    e.set_caret(0, 3);
+    e.key(Key::Backspace, NONE);
+    assert_eq!(e.text(), "``\n```\ncode\n```");
 }
 
 #[test]

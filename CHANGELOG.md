@@ -9,7 +9,7 @@ All notable changes to nex are documented here. The format follows
 ### Added
 
 - Notes: typing the opening ```` ``` ```` of a code block adds the closing one on the line below.
-  Backspace on the opening one of an empty block takes both away.
+  Backspace on the opening one takes both away while the block is empty.
 
 ## [0.21.0] - 2026-12-24
 

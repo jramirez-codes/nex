@@ -6,7 +6,6 @@
 //! edits).
 
 mod caret;
-mod closing_fences;
 mod code_blocks;
 mod editing;
 mod folding;

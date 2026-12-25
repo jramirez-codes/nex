@@ -98,13 +98,17 @@ impl Editor {
         } else {
             Pos::new(line, col - 1)
         };
-        // An empty block's opening fence takes its closing one along.
+        // Breaking an opening fence takes along the closing one that was added for it, when nothing
+        // is between them. (A space after the fence can go without breaking it.)
         let next = line + 1;
-        let empty_block = col == model::line_len(&self.lines, line)
+        let with_added = self.added_fence.is_some()
+            && self.ids.get(next).copied() == self.added_fence
+            && col == model::line_len(&self.lines, line)
+            && to.col < self.lines[line].trim_end().chars().count()
             && model::bare_fence(&self.lines[line])
-            && self.lines.get(next).is_some_and(|l| model::bare_fence(l))
+            && model::bare_fence(&self.lines[next])
             && model::opens_block(&model::classify(&self.lines), line);
-        let end = if empty_block { Pos::new(next, model::line_len(&self.lines, next)) } else { self.caret };
+        let end = if with_added { Pos::new(next, model::line_len(&self.lines, next)) } else { self.caret };
         self.delete_range(to, end);
     }
 
@@ -243,6 +247,7 @@ impl Editor {
         let caret = self.caret;
         if model::opens_block(&kinds, line) {
             self.put_in(&format!("\n{indent}```"));
+            self.added_fence = Some(self.ids[line + 1]);
             self.caret = caret;
             return true;
         }

@@ -126,6 +126,8 @@ pub struct Editor {
     /// The line Enter made right under a table: while the caret is on it the table stays open, for
     /// another row.
     under_table: Option<u64>,
+    /// The closing fence last put in for a typed opening one: Backspace on that takes both.
+    added_fence: Option<u64>,
     drag: Drag,
     /// The code blocks' syntax colours, kept per block.
     highlights: Highlights,
@@ -178,6 +180,7 @@ impl Editor {
             view_ids: Vec::new(),
             view_h: 600.0,
             under_table: None,
+            added_fence: None,
             drag: Drag::None,
             highlights: Highlights::default(),
             buttons: ButtonState::default(),
