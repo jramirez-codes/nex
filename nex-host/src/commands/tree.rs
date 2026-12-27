@@ -63,6 +63,7 @@ mod tests {
             role: None,
             last_message: 0,
             subagents: Vec::new(),
+            limited: Vec::new(),
         }
     }
 
