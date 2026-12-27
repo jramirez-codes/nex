@@ -24,7 +24,9 @@ use nex_host::proto::{MessageKind, Payload, Verdict};
 
 use crate::client;
 use crate::pipeline::Outcome;
+use crate::pipeline::due::{Due, limited_within};
 use crate::pipeline::spec::{Next, Pipeline, after, fill};
+use crate::util::now_ms;
 
 mod inbox;
 mod queue;
@@ -212,15 +214,21 @@ fn alive(id: &str) -> bool {
     client::session(id).is_some_and(|s| s.exit.is_none())
 }
 
-/// The next `done` from `id`, waiting up to `timeout` (in turns, as one `recv` waits an
-/// hour at most).
+/// How much of the last `window` agent `id` was stopped by a usage limit.
+fn limited(id: &str, window: Duration) -> Duration {
+    client::session(id).map_or(Duration::ZERO, |s| limited_within(&s.limited, window, now_ms()))
+}
+
+/// The next `done` from `id`, waiting up to `timeout`, not counting time it's stopped by a
+/// usage limit (in turns, as one `recv` waits an hour at most).
 fn wait_done(me: Option<&str>, id: &str, timeout: Duration) -> io::Result<Outcome> {
-    let deadline = Instant::now() + timeout;
+    let mut due = Due::new(Instant::now(), timeout);
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if due.late(Instant::now(), |w| limited(id, w)) {
             return Ok(Outcome { verdict: Some(Verdict::Failed), ..Outcome::text(format!("{id} didn't report in time")) });
         }
+        // Never zero, so this can't spin.
+        let left = due.left(Instant::now()).max(Duration::from_millis(1));
         match client::recv(me.map(Into::into), Some(id.into()), None, Some(MessageKind::Done), left) {
             Ok(Some(m)) => return Ok(outcome(m)),
             Ok(None) => {}
