@@ -7,9 +7,8 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use common::{EVENTUALLY, Host};
+use common::{EVENTUALLY, Host, wait_for};
 use nex_host::proto::Status;
-use nex_host::testing::wait_for;
 
 /// Claude Code that is stopped by a limit on its first turn: its session file says it's idle,
 /// and its transcript why.

@@ -9,7 +9,8 @@ const CONTINUE: &str = "Your usage limit has reset";
 const ANSWER: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
 const PROMPT: &str = r#"{"type":"user","message":{"role":"user","content":"a prompt"}}"#;
 /// What Claude Code's own timer submits.
-const OWN_TIMER: &str = r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"Your claude.ai usage limit has reset. Continue the task."}}"#;
+const OWN_TIMER: &str =
+    r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"Your claude.ai usage limit has reset. Continue the task."}}"#;
 
 fn now_secs() -> u64 {
     now_ms() / 1000
@@ -182,26 +183,28 @@ fn one_woken_early_is_left_to_claude_codes_own_timer_first() {
     a.wake().unwrap();
     // Awake all along: only the continuer's half of the tick.
     let mut c = continuer(Duration::from_secs(4));
-    let mut run = |ms: u64| {
+    let mut run = |ms: u64, continued: usize| {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(ms) {
+        while start.elapsed() < Duration::from_millis(ms) && fake.continuations() < continued {
             c.check(&state);
             type_in_waiting(&state);
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    run(5_000);
+    run(5_000, 1);
     assert_eq!(fake.continuations(), 0, "the reset has passed: it's Claude Code's turn");
     fake.log(&[OWN_TIMER, ANSWER]);
-    run(4_000);
+    run(4_000, 1);
     assert_eq!((fake.continuations(), a.held()), (0, None), "Claude Code did it");
 
     // Had it not, the daemon would have.
     fake.limit_for(1);
     sleep_it(&state, &a);
     a.wake().unwrap();
-    run(12_000);
+    run(20_000, 1);
     assert_eq!(fake.continuations(), 1);
+    run(1_000, 2);
+    assert_eq!(fake.continuations(), 1, "once");
     kill_all(&state);
 }
 
@@ -232,12 +235,14 @@ fn a_continuation_that_hits_the_next_limit_is_followed_by_another() {
     fake.limit_for(1);
     sleep_it(&state, &a);
     let now = now_secs();
-    fake.answers(&limit_line(now + 1, &(now + 12).to_string()));
+    fake.answers(&limit_line(now + 1, &(now + 9).to_string()));
     let mut c = continuer(Duration::ZERO);
     assert!(tick(&state, &mut c, 20_000, || fake.continuations() == 1));
+    // All of it typed in and answered, and asleep on the new limit.
+    assert!(tick(&state, &mut c, 10_000, || a.resting() && a.held().is_some_and(|h| !h.woken)));
     fake.answers(ANSWER);
     assert!(tick(&state, &mut c, 30_000, || fake.continuations() == 2), "continued at its new reset");
-    assert!(now_secs() >= now + 12);
+    assert!(now_secs() >= now + 9);
     kill_all(&state);
 }
 
@@ -259,9 +264,12 @@ fn agents_that_share_a_reset_are_woken_apart() {
     let state = state();
     let fakes: Vec<Fake> = (0..3).map(|i| Fake::new(&format!("limit-apart-{i}"))).collect();
     let agents: Vec<_> = fakes.iter().enumerate().map(|(i, f)| f.start(&state, &format!("a{i}"), None, &[])).collect();
-    for (f, a) in fakes.iter().zip(&agents) {
+    // All limited before the first tick, which may put any of them to sleep.
+    for f in &fakes {
         f.answers(ANSWER);
         f.limit_for(1);
+    }
+    for a in &agents {
         sleep_it(&state, a);
     }
     let mut c = continuer(Duration::ZERO);
