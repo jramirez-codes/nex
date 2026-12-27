@@ -187,6 +187,20 @@ pub struct Session {
     /// The sub-agents it is running (or just finished) inside its own process.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubAgent>,
+    /// When it was stopped by a usage limit, oldest first, as far as the daemon has noticed: a
+    /// pipeline doesn't count that time toward a stage's timeout. Left out when there is none,
+    /// and by daemons that don't know it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited: Vec<LimitedSpan>,
+}
+
+/// A time an agent was stopped by a usage limit (unix ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitedSpan {
+    pub from: u64,
+    /// When it could carry on; `None` while it is still stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<u64>,
 }
 
 /// The key that marks a sleeping session on the wire (see [`Session`]).

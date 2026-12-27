@@ -112,6 +112,15 @@ pub enum Manual {
     Block { path: &'static str, text: String },
 }
 
+/// A usage limit an agent's latest turn ended on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsageLimit {
+    /// When it stopped there (unix ms).
+    pub at: u64,
+    /// When the limit resets (unix ms), if it says so sensibly.
+    pub resets_at: Option<u64>,
+}
+
 /// One agent CLI. Each lives in a module of its own under `clis/`; see [`ALL`].
 ///
 /// Everything a CLI writes is its own state, not an interface: implementations read it
@@ -239,6 +248,14 @@ pub trait AgentCli: Sync {
     /// would find it. `true` (the default) for a CLI that doesn't say.
     fn saved(&self, _home: &Path, _cwd: &str, _session_id: &str) -> bool {
         true
+    }
+
+    /// The usage limit conversation `session_id`, run in `cwd`, is stopped on, as its
+    /// transcript under `home` has it: `None` unless its latest turn ended on one. It reads a
+    /// file (from its end), so ask only when it matters. `None` (the default) for a CLI that
+    /// doesn't say.
+    fn usage_limit(&self, _home: &Path, _cwd: &str, _session_id: &str) -> Option<UsageLimit> {
+        None
     }
 
     /// Where `nex-host skill install` puts the agents' `manual` for it, if anywhere.

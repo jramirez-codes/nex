@@ -122,7 +122,7 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
 /// Whether a message can be typed in now: it has started up and isn't asking the user
 /// something (typing into a yes/no prompt would answer it). Just woken, it must have got
 /// back to idle too.
-fn can_take(a: &Agent) -> bool {
+pub(super) fn can_take(a: &Agent) -> bool {
     let now = now_ms();
     let s = a.session(now);
     // A CLI's first screen may be a dialog (Claude Code's, see `Agent::session`): wait until

@@ -72,6 +72,9 @@
 //!   text) is left out when there is none. An older daemon never sends it, so nex shows no
 //!   messages for that host, and an older nex ignores it: neither is confused, so it came
 //!   without a new [`PROTOCOL`] (`daemon/recent_mail.rs`, `daemon/state.rs`).
+//! - A session's `limited` (when a usage limit stopped it) is left out when there is none. An
+//!   older daemon never sends it, so a pipeline there counts such waits toward a stage's
+//!   timeout, as it always did, and an older client ignores it (`session.rs`, [`LimitedSpan`]).
 //! - The files in `fixtures/` pin every line, and a test fails when one changes
 //!   (`tests/pinned.rs`). Changing a fixture means changing the wire: bump [`PROTOCOL`] only when
 //!   the other side would be confused.
@@ -90,7 +93,9 @@ pub use request::{
     BAD_REQUEST, Failure, NO_SUCH_NOTE, NoteFolder, RECV_BATCH_MAX, RECV_DEFAULT_MS, Request, Response, TIMED_OUT, note_error, note_failure,
     read_response, write_request,
 };
-pub use session::{Claude, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title};
+pub use session::{
+    Claude, LimitedSpan, PIPELINE_KIND, SHELL_KIND, Session, Status, SubAgent, TITLE_SEP, VIEW_KIND, pipeline_title, split_pipeline_title,
+};
 pub use status::{BUSY_WINDOW_MS, status, title_mark};
 
 /// Bumped whenever a change here would confuse the other side. (4: `nex-host watch` sends
