@@ -5,6 +5,7 @@
 //! - subagents.rs   its Task tool's sub-agents, under `projects/<folder>/<session id>/`
 //! - transcript.rs  a sub-agent's transcript, for its tab
 //! - resume.rs      its command line rewritten to resume the conversation (restoring a pane, waking one)
+//! - limit.rs       whether its latest turn stopped on a usage limit, from the end of its transcript
 //!
 //! Its terminal title leads with [`IDLE_MARK`] at its prompt and a spinner frame while it
 //! works, and before it has a session file, asking the user something (trusting the folder,
@@ -12,10 +13,11 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::clis::{AgentCli, Manual, Running};
+use crate::clis::{AgentCli, Manual, Running, UsageLimit};
 use crate::proto::{Claude, Status, SubAgent};
 use crate::transcript::Printer;
 
+mod limit;
 mod resume;
 mod session;
 mod subagents;
@@ -114,6 +116,10 @@ impl AgentCli for ClaudeCode {
 
     fn saved(&self, home: &Path, cwd: &str, session_id: &str) -> bool {
         subagents::transcript_saved(home, cwd, session_id)
+    }
+
+    fn usage_limit(&self, home: &Path, cwd: &str, session_id: &str) -> Option<UsageLimit> {
+        limit::usage_limit(home, cwd, session_id)
     }
 
     fn manual(&self, manual: &str) -> Option<Manual> {

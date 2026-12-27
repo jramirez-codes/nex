@@ -59,13 +59,22 @@ fn project(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Whether conversation `id`, run in `cwd`, has its transcript under `config` (in `cwd`'s
-/// project folder, else any): without it, `claude --resume` finds nothing.
-pub(super) fn transcript_saved(config: &Path, cwd: &str, id: &str) -> bool {
+/// The transcript of conversation `id`, run in `cwd`, under `config`: in `cwd`'s project
+/// folder, else any.
+pub(super) fn transcript_file(config: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let file = format!("{id}.jsonl");
     let projects = config.join("projects");
-    projects.join(project(cwd)).join(&file).is_file()
-        || std::fs::read_dir(&projects).is_ok_and(|dirs| dirs.flatten().any(|d| d.path().join(&file).is_file()))
+    let own = projects.join(project(cwd)).join(&file);
+    if own.is_file() {
+        return Some(own);
+    }
+    std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())
+}
+
+/// Whether conversation `id` has its transcript saved: without it, `claude --resume` finds
+/// nothing.
+pub(super) fn transcript_saved(config: &Path, cwd: &str, id: &str) -> bool {
+    transcript_file(config, cwd, id).is_some()
 }
 
 /// The folder of the conversation `claude` describes, under `config`. The cache is locked
