@@ -10,10 +10,12 @@
 //!                terminal size and modes, file lock, signals, process groups
 //!   util.rs      small helpers for both sides: a lock a panicked thread left poisoned, the
 //!                clock, shell quoting, durations, a file's first line, the home folder
+//!   awake.rs     time awake and time on the clock: when the computer was suspended
 //!   testing.rs   what the tests share (lib, daemon and end-to-end): waiting, temp folders,
 //!                messages
 //! ```
 
+pub mod awake;
 pub mod paths;
 #[cfg(unix)]
 pub mod sys;

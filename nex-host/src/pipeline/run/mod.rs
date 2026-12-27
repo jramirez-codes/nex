@@ -18,13 +18,16 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use nex_host::awake::{self, Moment};
 use nex_host::proto::{MessageKind, Payload, Verdict};
 
 use crate::client;
 use crate::pipeline::Outcome;
+use crate::pipeline::due::{Due, limited_since};
 use crate::pipeline::spec::{Next, Pipeline, after, fill};
+use crate::util::now_ms;
 
 mod inbox;
 mod queue;
@@ -49,6 +52,8 @@ pub struct Ran {
 pub fn run(file: &Path, task: &str, enter: &Receiver<()>) -> io::Result<Ran> {
     let text = std::fs::read_to_string(file)?;
     let p = Pipeline::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", file.display())))?;
+    // For stage timeouts: neither a suspend nor a usage limit counts toward one.
+    awake::watch();
     let me = std::env::var("NEX_AGENT_ID").ok().filter(|s| !s.is_empty());
     let mut cwd = std::env::current_dir()?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pipeline".into());
@@ -212,15 +217,21 @@ fn alive(id: &str) -> bool {
     client::session(id).is_some_and(|s| s.exit.is_none())
 }
 
-/// The next `done` from `id`, waiting up to `timeout` (in turns, as one `recv` waits an
-/// hour at most).
+/// How much of the time awake since `from` (unix ms) agent `id` was stopped by a usage limit.
+fn limited(id: &str, from: u64) -> Duration {
+    client::session(id).map_or(Duration::ZERO, |s| limited_since(&s.limited, from, now_ms(), awake::suspended))
+}
+
+/// The next `done` from `id`, waiting up to `timeout`, not counting time it's stopped by a
+/// usage limit (in turns, as one `recv` waits an hour at most).
 fn wait_done(me: Option<&str>, id: &str, timeout: Duration) -> io::Result<Outcome> {
-    let deadline = Instant::now() + timeout;
+    let mut due = Due::new(Moment::now(), timeout);
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if due.late(Moment::now(), |from| limited(id, from)) {
             return Ok(Outcome { verdict: Some(Verdict::Failed), ..Outcome::text(format!("{id} didn't report in time")) });
         }
+        // Never zero, so this can't spin.
+        let left = due.left(Moment::now()).max(Duration::from_millis(1));
         match client::recv(me.map(Into::into), Some(id.into()), None, Some(MessageKind::Done), left) {
             Ok(Some(m)) => return Ok(outcome(m)),
             Ok(None) => {}

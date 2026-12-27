@@ -881,7 +881,9 @@ can't reach gets a line at the top of the pane saying why.
 To save memory (about 200 MB each), `nex-host` puts an idle Claude Code agent to sleep: one
 with no pane attached and nothing running in the background, for 10 minutes by default
 (`NEX_HOST_SLEEP_AFTER`; `0` turns it off). Its card is dimmed and says **Asleep**. Opening
-it or sending it a message wakes it in the same conversation. Codex and Pi agents never sleep.
+it or sending it a message wakes it in the same conversation. One that fell asleep stopped by a
+Claude usage limit is woken shortly after the limit resets and continues its task. Codex and Pi
+agents never sleep.
 
 The shim knows it's in nex from `LC_TERMINAL=nex`, which ssh passes on to servers that accept
 `LC_*` variables (Debian and Ubuntu do). On other servers, add `SendEnv LC_TERMINAL` to the host

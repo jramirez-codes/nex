@@ -10,14 +10,18 @@
 //! agent/
 //!   mod.rs    this file: what an agent is; starting its program, reading it, ending it
 //!   sleep.rs  putting it to sleep and waking it
+//!   limit.rs  the usage limits it has been stopped by
 //!   pane.rs   the pane attached to it: attaching, keys, size
 //!   typer.rs  messages typed in, and its screen as text
 //! ```
 
+mod limit;
 mod pane;
 mod sleep;
 mod typer;
 
+pub use limit::Held;
+use limit::Limits;
 pub use sleep::Rest;
 use sleep::WAKE_GRACE;
 
@@ -175,6 +179,8 @@ pub struct Agent {
     /// Since when (unix ms) it has been idle with nothing attached and no work running, as
     /// `sleep::check` sees it; 0 when it isn't.
     pub idle_since: AtomicU64,
+    /// The usage limits it has been stopped by (see `limit.rs`).
+    limits: Mutex<Limits>,
     /// What happens once its program has ended for good (not to sleep).
     on_end: OnEnd,
     /// Its exit code has been set (see [`Agent::exited`]): read without the `inner` lock.
@@ -243,6 +249,7 @@ impl Agent {
             waking: AtomicBool::new(false),
             rousing: AtomicBool::new(false),
             idle_since: AtomicU64::new(0),
+            limits: Mutex::new(Limits::default()),
             on_end: Box::new(on_end),
             exited: AtomicBool::new(false),
             probe: Mutex::new(None),
