@@ -157,3 +157,95 @@ impl Agent {
         self.limits.locked().continued == Some(limit.at)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRACE: u64 = RESET_GRACE.as_millis() as u64;
+
+    fn limit(at: u64, resets_at: u64) -> UsageLimit {
+        UsageLimit { at, resets_at: Some(resets_at) }
+    }
+
+    fn spans(l: &Limits, now: u64) -> Vec<(u64, Option<u64>)> {
+        l.spans(now).iter().map(|s| (s.from, s.to)).collect()
+    }
+
+    #[test]
+    fn carrying_on_closes_the_span() {
+        let mut l = Limits::default();
+        l.saw(Some(limit(100, 10_000)), 100);
+        assert!(l.stopped(200));
+        assert_eq!(spans(&l, 200), [(100, None)]);
+        l.carried_on(300);
+        assert!(!l.stopped(400));
+        assert_eq!(spans(&l, 400), [(100, Some(300))]);
+    }
+
+    #[test]
+    fn the_same_limit_seen_again_is_one_span() {
+        let mut l = Limits::default();
+        l.saw(Some(limit(100, 10_000)), 100);
+        l.carried_on(300);
+        l.saw(Some(limit(100, 10_000)), 400);
+        assert!(l.stopped(400));
+        assert_eq!(spans(&l, 400), [(100, None)]);
+    }
+
+    #[test]
+    fn a_new_limit_closes_the_one_before() {
+        let mut l = Limits::default();
+        l.saw(Some(limit(100, 10_000)), 100);
+        l.saw(Some(limit(500, 20_000)), 500);
+        assert_eq!(spans(&l, 600), [(100, Some(500)), (500, None)]);
+        l.carried_on(700);
+        l.saw(Some(limit(900, 30_000)), 900);
+        assert_eq!(spans(&l, 900), [(100, Some(500)), (500, Some(700)), (900, None)]);
+    }
+
+    #[test]
+    fn long_past_its_reset_it_is_not_stopped() {
+        let mut l = Limits::default();
+        l.saw(Some(limit(100, 1000)), 100);
+        assert!(l.stopped(1000 + GRACE - 1));
+        assert!(!l.stopped(1000 + GRACE));
+        assert_eq!(spans(&l, 1000 + GRACE + 5), [(100, Some(1000 + GRACE))]);
+    }
+
+    #[test]
+    fn with_no_reset_it_is_stopped_with_no_span() {
+        let mut l = Limits::default();
+        l.saw(Some(UsageLimit { at: 100, resets_at: None }), 100);
+        assert!(l.stopped(u64::MAX));
+        assert!(l.spans(200).is_empty());
+    }
+
+    #[test]
+    fn only_the_last_spans_are_kept() {
+        let mut l = Limits::default();
+        let n = SPANS_KEPT as u64 + 5;
+        for i in 1..=n {
+            l.saw(Some(limit(i * 10, 1_000_000)), i * 10);
+        }
+        let kept = spans(&l, n * 10);
+        assert_eq!(kept.len(), SPANS_KEPT);
+        assert_eq!(kept.last(), Some(&(n * 10, None)));
+    }
+
+    #[test]
+    fn what_is_held() {
+        let mut l = Limits::default();
+        let held = |l: &Limits| l.held.as_ref().map(|h| (h.session_id.clone(), h.resets_at, h.woken, h.passed));
+        l.hold(Some("s"), Some(limit(100, 1000)));
+        assert_eq!(held(&l), Some(("s".into(), 1000, false, None)));
+        for (id, lim) in [(Some("s"), None), (None, Some(limit(100, 1000))), (Some("s"), Some(UsageLimit { at: 100, resets_at: None }))] {
+            l.hold(Some("s"), Some(limit(100, 1000)));
+            l.hold(id, lim);
+            assert_eq!(held(&l), None);
+        }
+        l.continued = Some(100);
+        l.hold(Some("s"), Some(limit(100, 1000)));
+        assert_eq!(held(&l), None, "told to continue after it already");
+    }
+}

@@ -21,6 +21,16 @@
 //!
 //! A daemon with sleeping agents counts as busy for retiring (`retire.rs`): agents live in the
 //! daemon's memory only, so a newer daemon couldn't wake them.
+//!
+//! One put to sleep while stopped by a usage limit is woken once that resets, and told to
+//! continue (`limit.rs`). The transcript is read again just before that's typed: Claude Code
+//! has a timer of its own that continues a limited conversation within about two minutes of
+//! the reset while its process is alive; whichever comes first, the other then finds the
+//! conversation has moved on.
+
+mod limit;
+
+pub(super) use limit::Continuer;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -65,7 +75,9 @@ pub(super) fn check(state: &State, after: Duration) {
         return;
     }
     let now = now_ms();
-    for a in state.agents_where(|a| may_sleep(a) && !a.exited() && !a.resting()) {
+    // One just woken to continue after a usage limit mustn't sleep again before it's told to.
+    let woken = |a: &Agent| a.held().is_some_and(|h| h.woken);
+    for a in state.agents_where(|a| may_sleep(a) && !a.exited() && !a.resting() && !woken(a)) {
         let s = a.session(now);
         // Back to idle after waking: messages needn't wait any more.
         a.settling(&s, now);
@@ -80,7 +92,13 @@ pub(super) fn check(state: &State, after: Duration) {
         } else if now.saturating_sub(since) >= u64::try_from(after.as_millis()).unwrap_or(u64::MAX)
             && let Some(rest) = a.rest(now)
         {
-            a.doze(rest);
+            // Read only now that it's really about to sleep: a limit it's stopped on is one
+            // to continue it after.
+            let id = rest.session_id.clone();
+            let limit = id.as_deref().and_then(|id| a.look_at_limit(id, now));
+            if a.doze(rest) {
+                a.hold(id.as_deref(), limit);
+            }
         }
     }
 }

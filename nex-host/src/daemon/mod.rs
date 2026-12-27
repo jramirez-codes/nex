@@ -11,7 +11,8 @@
 //!   testing.rs     what the tests share: an in-memory state, plain programs as agents
 //!   serve/         one connection: its request and the answer
 //!   lifecycle.rs   agents starting (`spawn`), ending, and expiring
-//!   sleep/         idle agents put to sleep (their program ended), and woken when wanted
+//!   sleep/         idle agents put to sleep (their program ended), and woken when wanted,
+//!                  or to continue once a usage limit resets
 //!   mail.rs        messages: sending, typing them in, reminders
 //!   retire.rs      handing over to a newer nex-host once nothing runs
 //!   agent/         one agent: its program in a pty, and the screen it has drawn (mod.rs),
@@ -98,9 +99,11 @@ pub fn run() -> io::Result<()> {
     std::thread::spawn(move || {
         let mut idle_since: Option<Instant> = None;
         let sleep_after = sleep::after();
+        let mut continuer = sleep::Continuer::default();
         loop {
             std::thread::sleep(IDLE_TICK);
             lifecycle::expire(&idle);
+            continuer.check(&idle);
             sleep::check(&idle, sleep_after);
             retire::check(&idle);
             let busy = idle.has_agents() || idle.clients() > 0;
