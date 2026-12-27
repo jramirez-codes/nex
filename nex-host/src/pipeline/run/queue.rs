@@ -15,7 +15,7 @@ use crate::pipeline::spec::{Stage, fill, fill_each};
 
 use super::inbox::Inbox;
 use super::stage::Ctx;
-use super::{alive, message_body, name_of, outcome};
+use super::{alive, limited, message_body, name_of, outcome};
 
 /// How long the `each` loop waits for a message before it looks at Enter and at what's
 /// overdue again (Enter is local; what's overdue asks the daemon only about agents that
@@ -51,7 +51,7 @@ pub(super) fn run_each(
         if enter.try_recv().is_ok() {
             break;
         }
-        let mut actions = q.overdue(alive_fn, Instant::now());
+        let mut actions = q.overdue(alive_fn, &limited, Instant::now());
         match inbox.next(TICK)? {
             Some(m) if m.kind == MessageKind::Task && p.joinable() => join(ctx, &mut q, m, results),
             Some(m) if m.kind == MessageKind::Done => {

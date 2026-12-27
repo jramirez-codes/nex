@@ -20,11 +20,13 @@
 //!   files.rs   finding pipeline files, and the run a new `pipe` joins
 //!   run/       running one: its stages' agents and their reports
 //!   each.rs    an `each` stage's queue (bookkeeping only, no I/O)
+//!   due.rs     when a stage's report is due, not counting time stopped by a usage limit
 //!   tests.rs
 //! ```
 
 use nex_host::proto::Payload;
 
+mod due;
 mod each;
 mod files;
 mod run;
