@@ -9,24 +9,26 @@
 
 use std::time::{Duration, Instant};
 
+use nex_host::awake::Moment;
 use nex_host::clis::{self, UsageLimit};
 use nex_host::proto::LimitedSpan;
 
 use crate::daemon::agent::Agent;
 use crate::util::Locked;
 
-/// How long after its reset a limit still counts as what an agent is stopped by: Claude Code
-/// carries on by itself within two minutes, and the daemon wakes sleeping agents one by one.
-/// One still idle after that is stopped by something else.
-pub const RESET_GRACE: Duration = Duration::from_secs(5 * 60);
+/// How long after the daemon first sees that its limit has reset an agent still counts as
+/// stopped by it, in time awake: Claude Code carries on by itself, usually within two minutes
+/// though it has taken eight, and the daemon wakes sleeping agents one by one. One still idle
+/// after that is stopped by something else.
+pub const RESET_GRACE: Duration = Duration::from_secs(10 * 60);
 /// How many of its last limits an agent's session tells of.
 const SPANS_KEPT: usize = 32;
 
 /// See the module docs.
 #[derive(Default)]
 pub struct Limits {
-    /// The limit it was last seen stopped by, and since when it has been working again.
-    latest: Option<(UsageLimit, Option<u64>)>,
+    /// The limit it was last seen stopped by.
+    latest: Option<Stop>,
     /// The times spent on the ones before that, oldest first.
     past: Vec<LimitedSpan>,
     held: Option<Held>,
@@ -48,54 +50,91 @@ pub struct Held {
     pub passed: Option<Instant>,
 }
 
-/// The time spent on `limit`, for one working again since `end`. While it's stopped, `None`
-/// as its end; a reset long past ends it regardless. `None`: a limit that doesn't say when it
-/// resets, which nothing should wait for.
-fn span(limit: UsageLimit, end: Option<u64>, now: u64) -> Option<LimitedSpan> {
-    let last = limit.resets_at?.saturating_add(RESET_GRACE.as_millis() as u64);
-    let to = match end {
-        Some(end) => Some(end.min(last)),
-        None => (now >= last).then_some(last),
-    };
-    Some(LimitedSpan { from: limit.at, to: to.map(|t| t.max(limit.at)) })
+/// A limit an agent stopped on, and what has happened since.
+struct Stop {
+    limit: UsageLimit,
+    /// Since when it has been working again (unix ms).
+    end: Option<u64>,
+    /// When the daemon first saw that the limit had reset.
+    reset_seen: Option<Instant>,
+    /// When [`RESET_GRACE`] had gone by since (unix ms).
+    over: Option<u64>,
+}
+
+impl Stop {
+    fn new(limit: UsageLimit) -> Stop {
+        Stop { limit, end: None, reset_seen: None, over: None }
+    }
+
+    /// Note at `now` whether it has reset, and whether that was long enough ago.
+    fn look(&mut self, now: Moment) {
+        if self.limit.resets_at.is_none_or(|at| now.wall < at) {
+            return;
+        }
+        let seen = *self.reset_seen.get_or_insert(now.awake);
+        if self.over.is_none() && now.awake.saturating_duration_since(seen) >= RESET_GRACE {
+            self.over = Some(now.wall);
+        }
+    }
+
+    /// When it stopped mattering; `None` while the agent is still stopped by it.
+    fn to(&self) -> Option<u64> {
+        [self.end, self.over].into_iter().flatten().min().map(|to| to.max(self.limit.at))
+    }
+
+    /// The time spent on it. `None`: a limit that doesn't say when it resets, which nothing
+    /// should wait for.
+    fn span(&self) -> Option<LimitedSpan> {
+        self.limit.resets_at.map(|_| LimitedSpan { from: self.limit.at, to: self.to() })
+    }
 }
 
 impl Limits {
     /// Its transcript was read at `now`: its latest turn ended on `limit`, or on none.
-    pub fn saw(&mut self, limit: Option<UsageLimit>, now: u64) {
+    pub fn saw(&mut self, limit: Option<UsageLimit>, now: Moment) {
         let Some(limit) = limit else { return self.carried_on(now) };
-        if let Some((before, end)) = self.latest
-            && before.at != limit.at
-        {
-            // Stopped again: the one before lasted until this one at most.
-            self.past.extend(span(before, Some(end.unwrap_or(limit.at)), now));
-            let extra = self.past.len().saturating_sub(SPANS_KEPT - 1);
-            self.past.drain(..extra);
+        match &mut self.latest {
+            // The same one again: it only looked like it was working (a pane woke it).
+            Some(stop) if stop.limit.at == limit.at => stop.end = None,
+            latest => {
+                if let Some(mut before) = latest.replace(Stop::new(limit)) {
+                    // Stopped again: the one before lasted until this one at most.
+                    before.end.get_or_insert(limit.at);
+                    self.past.extend(before.span());
+                    let extra = self.past.len().saturating_sub(SPANS_KEPT - 1);
+                    self.past.drain(..extra);
+                }
+            }
         }
-        // The same one again: it only looked like it was working (a pane woke it).
-        self.latest = Some((limit, None));
     }
 
     /// It's working at `now`, so it isn't stopped by a limit any more.
-    pub fn carried_on(&mut self, now: u64) {
-        if let Some((_, end @ None)) = &mut self.latest {
-            *end = Some(now);
+    pub fn carried_on(&mut self, now: Moment) {
+        if let Some(stop) = &mut self.latest {
+            stop.look(now);
+            stop.end.get_or_insert(now.wall);
         }
     }
 
     /// Whether it's stopped by a limit at `now`, as last seen.
-    pub fn stopped(&self, now: u64) -> bool {
-        self.latest.is_some_and(|(limit, end)| end.is_none() && span(limit, None, now).is_none_or(|s| s.to.is_none()))
+    pub fn stopped(&mut self, now: Moment) -> bool {
+        self.latest.as_mut().is_some_and(|stop| {
+            stop.look(now);
+            stop.to().is_none()
+        })
     }
 
     /// The times it was stopped by a limit, oldest first.
-    pub fn spans(&self, now: u64) -> Vec<LimitedSpan> {
-        let latest = self.latest.and_then(|(limit, end)| span(limit, end, now));
+    pub fn spans(&mut self, now: Moment) -> Vec<LimitedSpan> {
+        let latest = self.latest.as_mut().and_then(|stop| {
+            stop.look(now);
+            stop.span()
+        });
         self.past.iter().copied().chain(latest).collect()
     }
 
-    /// It went to sleep with conversation `session_id` stopped by `limit` (or none): what it's
-    /// to be continued at, if anything.
+    /// It went to sleep with conversation `session_id` stopped by `limit` (or none it's to be
+    /// continued after): what it's to be continued at, if anything.
     pub fn hold(&mut self, session_id: Option<&str>, limit: Option<UsageLimit>) {
         self.held = session_id
             .zip(limit)
@@ -105,29 +144,29 @@ impl Limits {
 }
 
 impl Agent {
-    /// The usage limit its conversation `session_id` is stopped on at `now`, if its latest turn
-    /// ended on one. Reads the end of its transcript, and remembers what that said.
-    pub fn look_at_limit(&self, session_id: &str, now: u64) -> Option<UsageLimit> {
+    /// The usage limit its conversation `session_id` is stopped on, if its latest turn ended
+    /// on one. Reads the end of its transcript, and remembers what that said.
+    pub fn look_at_limit(&self, session_id: &str) -> Option<UsageLimit> {
         let cli = clis::by_kind(&self.kind)?;
         let home = self.cli_home.clone().or_else(|| cli.home())?;
         let limit = cli.usage_limit(&home, &self.cwd, session_id);
-        self.limits.locked().saw(limit, now);
+        self.limits.locked().saw(limit, Moment::now());
         limit
     }
 
     /// See [`Limits::carried_on`].
-    pub fn carried_on(&self, now: u64) {
-        self.limits.locked().carried_on(now);
+    pub fn carried_on(&self) {
+        self.limits.locked().carried_on(Moment::now());
     }
 
     /// See [`Limits::stopped`].
-    pub fn stopped_by_limit(&self, now: u64) -> bool {
-        self.limits.locked().stopped(now)
+    pub fn stopped_by_limit(&self) -> bool {
+        self.limits.locked().stopped(Moment::now())
     }
 
     /// See [`Limits::spans`].
-    pub fn limited(&self, now: u64) -> Vec<LimitedSpan> {
-        self.limits.locked().spans(now)
+    pub fn limited(&self) -> Vec<LimitedSpan> {
+        self.limits.locked().spans(Moment::now())
     }
 
     /// See [`Limits::hold`].
@@ -145,7 +184,7 @@ impl Agent {
         self.limits.locked().held = held;
     }
 
-    /// It's being told to continue after `limit`: never again for the same one.
+    /// It has been told to continue after `limit`: never again for the same one.
     pub fn continued(&self, limit: UsageLimit) {
         let mut limits = self.limits.locked();
         limits.held = None;
@@ -162,90 +201,117 @@ impl Agent {
 mod tests {
     use super::*;
 
-    const GRACE: u64 = RESET_GRACE.as_millis() as u64;
+    const S: Duration = Duration::from_secs(1);
+    /// The wall clock at [`start`].
+    const WALL: u64 = 1_000_000;
 
-    fn limit(at: u64, resets_at: u64) -> UsageLimit {
-        UsageLimit { at, resets_at: Some(resets_at) }
+    fn start() -> Moment {
+        Moment { awake: Instant::now(), wall: WALL }
     }
 
-    fn spans(l: &Limits, now: u64) -> Vec<(u64, Option<u64>)> {
-        l.spans(now).iter().map(|s| (s.from, s.to)).collect()
+    /// A limit hit `at` seconds after the start that resets at `resets`.
+    fn limit(at: u64, resets: u64) -> UsageLimit {
+        UsageLimit { at: WALL + at * 1000, resets_at: Some(WALL + resets * 1000) }
+    }
+
+    /// The spans at `now`, in seconds after the start.
+    fn spans(l: &mut Limits, now: Moment) -> Vec<(u64, Option<u64>)> {
+        l.spans(now).iter().map(|s| ((s.from - WALL) / 1000, s.to.map(|t| (t - WALL) / 1000))).collect()
     }
 
     #[test]
     fn carrying_on_closes_the_span() {
-        let mut l = Limits::default();
-        l.saw(Some(limit(100, 10_000)), 100);
-        assert!(l.stopped(200));
-        assert_eq!(spans(&l, 200), [(100, None)]);
-        l.carried_on(300);
-        assert!(!l.stopped(400));
-        assert_eq!(spans(&l, 400), [(100, Some(300))]);
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(limit(1, 1000)), t + S);
+        assert!(l.stopped(t + 2 * S));
+        assert_eq!(spans(&mut l, t + 2 * S), [(1, None)]);
+        l.carried_on(t + 3 * S);
+        assert!(!l.stopped(t + 4 * S));
+        assert_eq!(spans(&mut l, t + 4 * S), [(1, Some(3))]);
     }
 
     #[test]
     fn the_same_limit_seen_again_is_one_span() {
-        let mut l = Limits::default();
-        l.saw(Some(limit(100, 10_000)), 100);
-        l.carried_on(300);
-        l.saw(Some(limit(100, 10_000)), 400);
-        assert!(l.stopped(400));
-        assert_eq!(spans(&l, 400), [(100, None)]);
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(limit(1, 1000)), t + S);
+        l.carried_on(t + 3 * S);
+        l.saw(Some(limit(1, 1000)), t + 4 * S);
+        assert!(l.stopped(t + 4 * S));
+        assert_eq!(spans(&mut l, t + 4 * S), [(1, None)]);
     }
 
     #[test]
     fn a_new_limit_closes_the_one_before() {
-        let mut l = Limits::default();
-        l.saw(Some(limit(100, 10_000)), 100);
-        l.saw(Some(limit(500, 20_000)), 500);
-        assert_eq!(spans(&l, 600), [(100, Some(500)), (500, None)]);
-        l.carried_on(700);
-        l.saw(Some(limit(900, 30_000)), 900);
-        assert_eq!(spans(&l, 900), [(100, Some(500)), (500, Some(700)), (900, None)]);
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(limit(1, 1000)), t + S);
+        l.saw(Some(limit(5, 2000)), t + 5 * S);
+        assert_eq!(spans(&mut l, t + 6 * S), [(1, Some(5)), (5, None)]);
+        l.carried_on(t + 7 * S);
+        l.saw(Some(limit(9, 3000)), t + 9 * S);
+        assert_eq!(spans(&mut l, t + 9 * S), [(1, Some(5)), (5, Some(7)), (9, None)]);
     }
 
     #[test]
-    fn long_past_its_reset_it_is_not_stopped() {
-        let mut l = Limits::default();
-        l.saw(Some(limit(100, 1000)), 100);
-        assert!(l.stopped(1000 + GRACE - 1));
-        assert!(!l.stopped(1000 + GRACE));
-        assert_eq!(spans(&l, 1000 + GRACE + 5), [(100, Some(1000 + GRACE))]);
+    fn long_after_its_reset_it_is_not_stopped() {
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(limit(1, 100)), t + S);
+        let reset = t + 100 * S;
+        assert!(l.stopped(reset));
+        assert!(l.stopped(reset + (RESET_GRACE - S)));
+        let over = reset + RESET_GRACE;
+        assert!(!l.stopped(over));
+        let to = 100 + RESET_GRACE.as_secs();
+        assert_eq!(spans(&mut l, over + 60 * S), [(1, Some(to))]);
+        // Seeing the same one again doesn't start it over.
+        l.saw(Some(limit(1, 100)), over + 60 * S);
+        assert!(!l.stopped(over + 60 * S));
+    }
+
+    #[test]
+    fn a_reset_that_passed_while_suspended_gets_its_grace_after() {
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(limit(1, 100)), t + S);
+        assert!(l.stopped(t + 2 * S));
+        // Back ten hours later: Claude Code hasn't had its chance yet.
+        let back = Moment { wall: WALL + 36_000_000, ..t + 3 * S };
+        assert!(l.stopped(back));
+        assert!(l.stopped(back + (RESET_GRACE - S)));
+        assert!(!l.stopped(back + RESET_GRACE), "it does end");
     }
 
     #[test]
     fn with_no_reset_it_is_stopped_with_no_span() {
-        let mut l = Limits::default();
-        l.saw(Some(UsageLimit { at: 100, resets_at: None }), 100);
-        assert!(l.stopped(u64::MAX));
-        assert!(l.spans(200).is_empty());
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(UsageLimit { at: WALL, resets_at: None }), t);
+        assert!(l.stopped(t + 1_000_000 * S));
+        assert!(l.spans(t + S).is_empty());
     }
 
     #[test]
     fn only_the_last_spans_are_kept() {
-        let mut l = Limits::default();
-        let n = SPANS_KEPT as u64 + 5;
+        let (mut l, t) = (Limits::default(), start());
+        let n = u32::try_from(SPANS_KEPT).unwrap() + 5;
         for i in 1..=n {
-            l.saw(Some(limit(i * 10, 1_000_000)), i * 10);
+            l.saw(Some(limit(i.into(), 100_000)), t + i * S);
         }
-        let kept = spans(&l, n * 10);
+        let kept = spans(&mut l, t + n * S);
         assert_eq!(kept.len(), SPANS_KEPT);
-        assert_eq!(kept.last(), Some(&(n * 10, None)));
+        assert_eq!(kept.last(), Some(&(n.into(), None)));
     }
 
     #[test]
     fn what_is_held() {
         let mut l = Limits::default();
         let held = |l: &Limits| l.held.as_ref().map(|h| (h.session_id.clone(), h.resets_at, h.woken, h.passed));
-        l.hold(Some("s"), Some(limit(100, 1000)));
-        assert_eq!(held(&l), Some(("s".into(), 1000, false, None)));
-        for (id, lim) in [(Some("s"), None), (None, Some(limit(100, 1000))), (Some("s"), Some(UsageLimit { at: 100, resets_at: None }))] {
-            l.hold(Some("s"), Some(limit(100, 1000)));
+        l.hold(Some("s"), Some(limit(1, 10)));
+        assert_eq!(held(&l), Some(("s".into(), WALL + 10_000, false, None)));
+        for (id, lim) in [(Some("s"), None), (None, Some(limit(1, 10))), (Some("s"), Some(UsageLimit { at: 100, resets_at: None }))] {
+            l.hold(Some("s"), Some(limit(1, 10)));
             l.hold(id, lim);
             assert_eq!(held(&l), None);
         }
-        l.continued = Some(100);
-        l.hold(Some("s"), Some(limit(100, 1000)));
+        l.continued = Some(limit(1, 10).at);
+        l.hold(Some("s"), Some(limit(1, 10)));
         assert_eq!(held(&l), None, "told to continue after it already");
     }
 }

@@ -25,8 +25,17 @@ const RESET_EARLY: u64 = 5 * 60 * 1000;
 /// A reset later than this after the limit was hit is junk (ms).
 const RESET_LATE: u64 = 35 * 24 * 60 * 60 * 1000;
 
-/// What a `user` line's text starts with when it's a slash command, which is no turn.
-const COMMANDS: [&str; 4] = ["<command-name>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>"];
+/// What a `user` line's text starts with when it's a slash command or a `!` shell command,
+/// which is no turn.
+const COMMANDS: [&str; 7] = [
+    "<command-name>",
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<local-command-caveat>",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+];
 
 /// The usage limit conversation `id`, run in `cwd`, is stopped on, with Claude Code's
 /// config folder at `home`.
@@ -234,8 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn a_slash_command_is_no_turn() {
+    fn a_slash_or_shell_command_is_no_turn() {
         let config = Config::new("command");
+        let shell = [user("<bash-input>git status</bash-input>"), user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>")];
+        assert_eq!(config.read(&[limit(), shell[0].clone(), shell[1].clone()]), found(Some(RESET)));
         for start in COMMANDS {
             assert_eq!(config.read(&[limit(), user(&format!("{start}/usage"))]), found(Some(RESET)), "{start}");
         }

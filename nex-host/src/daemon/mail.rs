@@ -164,6 +164,20 @@ pub(super) fn type_in_waiting(state: &State) {
     state.requeue(still);
 }
 
+/// Type a note from nex-host into `a` if it can take one at this very moment, and record it
+/// as sent. Whether it did: it's never left waiting to be typed in later.
+pub(super) fn type_now(state: &State, a: &Agent, body: &str) -> bool {
+    if !can_take(a) {
+        return false;
+    }
+    let m = letter(state, NEX, NEX, &a.id, &a.name, MessageKind::Note, Payload::text(body));
+    if a.type_in(proto::render(&m)).is_err() {
+        return false;
+    }
+    state.broker().post(m);
+    true
+}
+
 /// Type in the messages that were waiting, once their recipients can take them; remind
 /// agents that went quiet without reporting.
 pub(super) fn deliver_loop(state: &Arc<State>) {
@@ -220,7 +234,7 @@ impl Reminders {
                 Status::Working => {
                     q.worked = true;
                     q.idle_since = None;
-                    a.carried_on(now);
+                    a.carried_on();
                 }
                 Status::Idle => {
                     if q.idle_since.is_none() {
@@ -233,11 +247,12 @@ impl Reminders {
                     if !q.looked {
                         q.looked = true;
                         if let Some(id) = s.claude.and_then(|c| c.session_id) {
-                            a.look_at_limit(&id, now);
+                            a.look_at_limit(&id);
                         }
                     }
-                    // One stopped by a usage limit can't report until that resets.
-                    if q.worked && !q.nudged && !a.stopped_by_limit(now) {
+                    // One stopped by a usage limit can't report until that resets, and a
+                    // reminder would take the place of telling it to continue.
+                    if q.worked && !q.nudged && !a.stopped_by_limit() && a.held().is_none() {
                         q.nudged = true;
                         let body = format!(
                             "You've stopped without reporting on task {}. If it's finished, run nex-host done \"<what you did>\". If you're waiting for the user, ignore this.",
@@ -364,6 +379,16 @@ mod tests {
         assert_eq!((m.from.as_str(), m.from_name.as_str()), ("c1", "helper"));
         assert_eq!(m.payload.reply_to.as_deref(), Some(task[0].as_str()));
         assert_eq!(m.re.as_deref(), Some("do it"));
+        kill_all(&state);
+    }
+
+    #[test]
+    fn what_cant_be_typed_now_is_not_left_waiting() {
+        let state = state();
+        let a = start_kind(&state, "c1", "helper", &["sleep", "30"], None, "claude");
+        assert!(!type_now(&state, &a, "go on"), "it has only just started");
+        assert!(state.take_pending().is_empty());
+        assert!(state.broker().take("c1", &Filter::default(), Duration::ZERO).is_none(), "nor recorded as sent");
         kill_all(&state);
     }
 

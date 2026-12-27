@@ -1,28 +1,31 @@
 //! Continuing agents that were put to sleep stopped by a usage limit, once it resets: each is
 //! woken shortly after and told, once, to continue.
 //!
-//! The transcript is read again just before anything is typed: Claude Code has a timer of its
-//! own that continues a limited conversation within about two minutes of the reset while its
-//! process is alive. Whichever comes first, the other then finds the conversation has moved on.
+//! Claude Code has a timer of its own that continues a limited conversation, usually within
+//! two minutes of the reset, while its process is alive. So one that was awake through it is
+//! left to that ([`to_continue`]), and for the rest the transcript is read again just before
+//! anything is typed. Whichever comes first, the other then finds the conversation has moved
+//! on. The message is only ever typed at once, never left waiting: by the time it could be
+//! typed in, what the transcript said may not hold any more.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use nex_host::awake::millis;
 use nex_host::clis::UsageLimit;
-use nex_host::proto::{MessageKind, Payload, Status};
+use nex_host::proto::Status;
 
 use super::rouse;
 use crate::daemon::agent::{Agent, Held};
 use crate::daemon::log;
-use crate::daemon::mail::{self, Draft};
+use crate::daemon::mail;
 use crate::daemon::state::State;
 use crate::util::now_ms;
 
 /// How long after its limit resets an agent is woken.
 const AFTER_RESET: Duration = Duration::from_secs(30);
-/// How long Claude Code gets to continue by itself in an agent that is awake at the reset
-/// (woken by someone).
+/// How long after that Claude Code gets to continue by itself in an agent that is awake.
 const OWN_TIMER: Duration = Duration::from_secs(3 * 60);
 /// How long between two wakes: several agents usually share one reset.
 const APART: Duration = Duration::from_secs(5);
@@ -33,11 +36,26 @@ const TYPED_MS: u64 = 3000;
 const CONTINUE: &str =
     "Your usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.";
 
+/// Whether an agent going to sleep at `now` stopped by `limit` is to be continued after it.
+/// Not when:
+/// - the limit is from before the agent was started (at `started`): it was started on an old
+///   conversation, to look at or to do something else;
+/// - it has been awake long enough since the reset for Claude Code to have continued it. The
+///   computer being suspended (`suspended`, in ms, between two times) isn't being awake, and
+///   one the daemon was waiting to continue already (`held`) still is.
+///
+/// All times are unix ms.
+pub(super) fn to_continue(limit: UsageLimit, started: u64, held: bool, now: u64, suspended: impl Fn(u64, u64) -> u64) -> bool {
+    let Some(reset) = limit.resets_at else { return false };
+    let awake_since = || now.saturating_sub(reset).saturating_sub(suspended(reset, now));
+    limit.at >= started && (now <= reset || held || awake_since() < millis(AFTER_RESET + OWN_TIMER))
+}
+
 /// Continues agents that were put to sleep stopped by a usage limit, once it resets.
 pub struct Continuer {
     /// Wake this long after the reset.
     pub(super) after_reset: Duration,
-    /// For one awake at the reset, how long Claude Code gets to continue it by itself.
+    /// For one awake then, how long Claude Code gets to continue it by itself.
     pub(super) own_timer: Duration,
     /// Between two wakes.
     pub(super) apart: Duration,
@@ -98,71 +116,83 @@ impl Continuer {
                 return;
             }
         }
-        if !mail::can_take(a) || a.session(now).status != Status::Idle {
-            return;
-        }
-        let quiet = |at: u64| now.saturating_sub(at) >= TYPED_MS;
-        if !quiet(a.last_input.load(Ordering::Relaxed)) || !quiet(a.last_message.load(Ordering::Relaxed)) {
+        if !ready(a) {
             return;
         }
         let Some(limit) = self.current(a, &held, now) else { return };
-        a.continued(limit);
-        let draft = Draft { from: Some(mail::NEX.into()), to: a.id.clone(), kind: MessageKind::Note, payload: Payload::text(CONTINUE) };
-        if let Err(e) = mail::post(state, draft, false) {
-            log(&format!("continuing {} ({}): {e}", a.name, a.id));
+        // Anything it has drawn while the transcript was read may be Claude Code continuing by
+        // itself: then, or if it can't be typed in for another reason, look again next tick.
+        if ready(a) && mail::type_now(state, a, CONTINUE) {
+            a.continued(limit);
         }
     }
 
     /// When an agent whose limit resets at `resets_at` is to be seen to (unix ms).
     fn due(&self, resets_at: u64) -> u64 {
-        resets_at.saturating_add(u64::try_from(self.after_reset.as_millis()).unwrap_or(u64::MAX))
+        resets_at.saturating_add(millis(self.after_reset))
     }
 
     /// The limit `a` is still to be continued after, its reset past, as its transcript has it
     /// now. Otherwise what's held is dropped, or moved to the new reset if it hit one again.
     fn current(&self, a: &Agent, held: &Held, now: u64) -> Option<UsageLimit> {
-        let session_id = a.session(now).claude.and_then(|c| c.session_id).unwrap_or_else(|| held.session_id.clone());
-        let limit = a.look_at_limit(&session_id, now).filter(|l| !a.was_continued(*l));
+        // Waking falls back to the folder's latest conversation when its own can't be resumed,
+        // and whoever attached may have gone to another one.
+        if let Some(other) = a.session(now).claude.and_then(|c| c.session_id).filter(|id| *id != held.session_id) {
+            log(&format!("{} ({}) is in conversation {other} now, not {}: not continuing it", a.name, a.id, held.session_id));
+            a.set_held(None);
+            return None;
+        }
+        let limit = a.look_at_limit(&held.session_id).filter(|l| !a.was_continued(*l));
         let Some((limit, resets_at)) = limit.and_then(|l| Some((l, l.resets_at?))) else {
             a.set_held(None);
             return None;
         };
         if now < self.due(resets_at) {
-            a.set_held(Some(Held { session_id, resets_at, woken: false, passed: None }));
+            a.set_held(Some(Held { session_id: held.session_id.clone(), resets_at, woken: false, passed: None }));
             return None;
         }
         Some(limit)
     }
 }
 
+/// Whether `a` can be typed to right now, at its prompt with nothing just typed in.
+fn ready(a: &Agent) -> bool {
+    let now = now_ms();
+    let quiet = |at: u64| now.saturating_sub(at) >= TYPED_MS;
+    let s = a.session(now);
+    // Which conversation it's in must be known, to tell it's the one to continue.
+    mail::can_take(a)
+        && s.status == Status::Idle
+        && s.claude.is_some_and(|c| c.session_id.is_some())
+        && quiet(a.last_input.load(Ordering::Relaxed))
+        && quiet(a.last_message.load(Ordering::Relaxed))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
     use crate::daemon::testing::{kill_all, start_kind, state};
 
-    fn held(resets_at: u64) -> Held {
-        Held { session_id: "0b9c5d1e-0000-0000-0000-000000000000".into(), resets_at, woken: false, passed: None }
-    }
+    const MINUTE: u64 = 60_000;
+    const NOW: u64 = 1_000 * MINUTE;
 
     #[test]
-    fn a_conversation_that_has_moved_on_is_not_woken() {
-        // A program named `claude`, so it can be put to sleep.
-        let dir = std::env::temp_dir().join(format!("nex-continue-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("claude");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let state = state();
-        let a = start_kind(&state, "a1", "dev", &[script.to_str().unwrap()], None, "claude");
-        assert!(a.doze(a.rest(now_ms()).expect("it can sleep")));
-        a.set_held(Some(held(now_ms() - 60_000)));
-        Continuer::default().check(&state);
-        assert!(a.held().is_none());
-        assert!(a.resting(), "not woken");
-        kill_all(&state);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn who_is_to_be_continued() {
+        let limit = |at: u64, reset: u64| UsageLimit { at, resets_at: Some(reset) };
+        let awake = |_, _| 0;
+        let started = NOW - 500 * MINUTE;
+        assert!(to_continue(limit(NOW - 10 * MINUTE, NOW + 60 * MINUTE), started, false, NOW, awake), "still limited");
+        assert!(to_continue(limit(NOW - 10 * MINUTE, NOW - MINUTE), started, false, NOW, awake), "Claude Code hadn't had its chance");
+        assert!(!to_continue(limit(NOW - 60 * MINUTE, NOW - 5 * MINUTE), started, false, NOW, awake), "it had");
+        assert!(to_continue(limit(NOW - 60 * MINUTE, NOW - 5 * MINUTE), started, true, NOW, awake), "the daemon was at it");
+        // The reset passed during a suspend that ended a minute ago.
+        let suspended = |from: u64, to: u64| (to - from).saturating_sub(MINUTE);
+        assert!(to_continue(limit(NOW - 400 * MINUTE, NOW - 300 * MINUTE), started, false, NOW, suspended));
+        // Limits from before it was started, whatever their reset.
+        for reset in [NOW - 300 * MINUTE, NOW - MINUTE, NOW + 60 * MINUTE] {
+            assert!(!to_continue(limit(started - 1, reset), started, false, NOW, suspended));
+        }
+        assert!(!to_continue(UsageLimit { at: NOW, resets_at: None }, started, false, NOW, awake));
     }
 
     #[test]
@@ -170,7 +200,7 @@ mod tests {
         let state = state();
         let a = start_kind(&state, "a1", "dev", &["sleep", "30"], None, "claude");
         let resets_at = now_ms() + 60_000;
-        a.set_held(Some(held(resets_at)));
+        a.set_held(Some(Held { session_id: "0b9c5d1e".into(), resets_at, woken: false, passed: None }));
         Continuer::default().check(&state);
         let h = a.held().expect("still held");
         assert_eq!((h.resets_at, h.woken, h.passed), (resets_at, false, None));

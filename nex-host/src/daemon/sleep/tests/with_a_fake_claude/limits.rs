@@ -16,13 +16,14 @@ fn now_secs() -> u64 {
     now_ms() / 1000
 }
 
-/// Unix seconds as Claude Code writes a time.
-fn iso(secs: u64) -> String {
-    let out = std::process::Command::new("date").args(["-u", "-d", &format!("@{secs}"), "+%Y-%m-%dT%H:%M:%S.000Z"]).output().unwrap();
+/// Unix ms as Claude Code writes a time.
+fn iso(ms: u64) -> String {
+    let at = format!("@{}.{:03}", ms / 1000, ms % 1000);
+    let out = std::process::Command::new("date").args(["-u", "-d", &at, "+%Y-%m-%dT%H:%M:%S.%3NZ"]).output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// The line a limit hit at `at` leaves, `resets` its `resetsAt` as JSON.
+/// The line a limit hit at `at` (unix ms) leaves, `resets` its `resetsAt` as JSON.
 fn limit_line(at: u64, resets: &str) -> String {
     format!(
         r#"{{"type":"assistant","timestamp":"{}","isApiErrorMessage":true,"error":"rate_limit","apiError":"usage_limit_reached","quotaLimits":{{"status":"rejected","resetsAt":{resets},"rateLimitType":"five_hour"}},"message":{{"role":"assistant","content":[]}}}}"#,
@@ -33,8 +34,14 @@ fn limit_line(at: u64, resets: &str) -> String {
 impl Fake {
     /// Add `lines` to its conversation's transcript, with the bookkeeping that follows a turn.
     fn log(&self, lines: &[&str]) {
-        let path = self.dir.join(format!("home/projects/-/{SESSION}.jsonl"));
-        let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        self.log_in(SESSION, lines);
+    }
+
+    /// [`Fake::log`], for conversation `id`.
+    fn log_in(&self, id: &str, lines: &[&str]) {
+        let dir = self.dir.join("home/projects/-");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("{id}.jsonl"))).unwrap();
         for line in lines {
             writeln!(f, "{line}\n{{\"type\":\"cost-state\"}}\n{{\"type\":\"last-prompt\"}}").unwrap();
         }
@@ -42,8 +49,7 @@ impl Fake {
 
     /// It's stopped by a limit hit just now that resets in `secs`.
     fn limit_for(&self, secs: u64) {
-        let now = now_secs();
-        self.log(&[PROMPT, &limit_line(now, &(now + secs).to_string())]);
+        self.log(&[PROMPT, &limit_line(now_ms(), &(now_secs() + secs).to_string())]);
     }
 
     /// From now on, what it's told is answered with `line`.
@@ -111,17 +117,66 @@ fn it_sleeps_while_limited_and_is_continued_once_after_the_reset() {
 }
 
 #[test]
-fn a_reset_that_passed_long_ago_is_acted_on() {
-    // The computer was suspended through it.
+fn one_that_sleeps_before_claude_codes_timer_had_its_chance_is_continued() {
+    // Sleeping ends the timer. (With a suspend in between, see `to_continue`'s test.)
     let state = state();
     let fake = Fake::new("limit-past");
     let a = fake.start(&state, "a1", None, &[]);
     fake.answers(ANSWER);
-    let now = now_secs();
-    fake.log(&[PROMPT, &limit_line(now - 9000, &(now - 3600).to_string())]);
+    fake.limit_for(1);
+    std::thread::sleep(Duration::from_millis(1_200));
     sleep_it(&state, &a);
     let mut c = continuer(Duration::ZERO);
     assert!(tick(&state, &mut c, 20_000, || fake.continuations() == 1));
+    kill_all(&state);
+}
+
+#[test]
+fn a_limit_from_before_it_was_started_is_not_acted_on() {
+    // An old conversation, opened again to look at. The limit has reset, or is about to.
+    let state = state();
+    for (i, resets) in [now_secs() - 5, now_secs() + 1].into_iter().enumerate() {
+        let fake = Fake::new(&format!("limit-old-{i}"));
+        fake.log(&[PROMPT, &limit_line(now_ms() - 3_600_000, &resets.to_string())]);
+        let a = fake.start(&state, &format!("a{i}"), None, &[]);
+        sleep_it(&state, &a);
+        assert_eq!(a.held(), None);
+        assert!(!tick(&state, &mut continuer(Duration::ZERO), 2_000, || !a.resting()));
+        assert_eq!(fake.runs().len(), 1);
+        a.kill();
+    }
+    kill_all(&state);
+}
+
+#[test]
+fn one_carried_on_elsewhere_while_it_slept_is_not_woken() {
+    let state = state();
+    let fake = Fake::new("limit-elsewhere");
+    let a = fake.start(&state, "a1", None, &[]);
+    fake.limit_for(1);
+    sleep_it(&state, &a);
+    assert!(a.held().is_some());
+    fake.log(&[PROMPT, ANSWER]);
+    assert!(!tick(&state, &mut continuer(Duration::ZERO), 3_000, || !a.resting()));
+    assert_eq!((a.held(), fake.runs().len()), (None, 1));
+    kill_all(&state);
+}
+
+#[test]
+fn another_conversation_is_never_continued() {
+    // Its own can't be resumed, so it wakes in the folder's latest, limited just the same.
+    const OTHER: &str = "0b9c5d1e-9999-2222-3333-444455556666";
+    let state = state();
+    let fake = Fake::new("limit-other");
+    let a = fake.start(&state, "a1", None, &[("FAKE_LATEST", OTHER)]);
+    fake.limit_for(1);
+    fake.log_in(OTHER, &[PROMPT, &limit_line(now_ms(), &(now_secs() + 1).to_string())]);
+    sleep_it(&state, &a);
+    std::fs::write(fake.dir.join("refuse-resume"), "").unwrap();
+    let mut c = continuer(Duration::ZERO);
+    assert!(tick(&state, &mut c, 20_000, || fake.runs().len() == 3 && a.held().is_none()));
+    assert_eq!(a.session(now_ms()).claude.and_then(|c| c.session_id).as_deref(), Some(OTHER));
+    assert!(!tick(&state, &mut c, 1_000, || fake.typed().contains(CONTINUE)));
     kill_all(&state);
 }
 
@@ -132,7 +187,7 @@ fn an_ordinary_idle_sleeper_is_never_woken() {
     let a = fake.start(&state, "a1", None, &[]);
     // It hit a limit once, and has carried on since.
     let now = now_secs();
-    fake.log(&[&limit_line(now - 60, &(now - 30).to_string()), PROMPT, ANSWER]);
+    fake.log(&[&limit_line(now_ms(), &(now + 1).to_string()), PROMPT, ANSWER]);
     sleep_it(&state, &a);
     assert_eq!(a.held(), None);
     assert!(!tick(&state, &mut continuer(Duration::ZERO), 1_500, || !a.resting()));
@@ -146,7 +201,7 @@ fn without_a_usable_reset_time_it_is_left_asleep() {
     for (i, resets) in ["null", "0", "-5", "\"soon\"", &now_ms().to_string()].iter().enumerate() {
         let fake = Fake::new(&format!("limit-odd-{i}"));
         let a = fake.start(&state, &format!("a{i}"), None, &[]);
-        fake.log(&[PROMPT, &limit_line(now_secs(), resets)]);
+        fake.log(&[PROMPT, &limit_line(now_ms(), resets)]);
         sleep_it(&state, &a);
         assert_eq!(a.held(), None, "{resets}");
         assert!(!tick(&state, &mut continuer(Duration::ZERO), 500, || !a.resting()), "{resets}");
@@ -182,8 +237,8 @@ fn one_woken_early_is_left_to_claude_codes_own_timer_first() {
     sleep_it(&state, &a);
     a.wake().unwrap();
     // Awake all along: only the continuer's half of the tick.
-    let mut c = continuer(Duration::from_secs(4));
-    let mut run = |ms: u64, continued: usize| {
+    // The reset is within 3 s, and Claude Code gets 12 s from then: 5 s in is well between.
+    let run = |c: &mut Continuer, ms: u64, continued: usize| {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(ms) && fake.continuations() < continued {
             c.check(&state);
@@ -191,19 +246,21 @@ fn one_woken_early_is_left_to_claude_codes_own_timer_first() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    run(5_000, 1);
-    assert_eq!(fake.continuations(), 0, "the reset has passed: it's Claude Code's turn");
+    run(&mut continuer(Duration::from_secs(12)), 5_000, 1);
+    assert!(a.held().is_some_and(|h| h.passed.is_some()), "the reset has passed");
+    assert_eq!(fake.continuations(), 0, "it's Claude Code's turn");
     fake.log(&[OWN_TIMER, ANSWER]);
-    run(4_000, 1);
+    let mut c = continuer(Duration::ZERO);
+    run(&mut c, 1_000, 1);
     assert_eq!((fake.continuations(), a.held()), (0, None), "Claude Code did it");
 
     // Had it not, the daemon would have.
     fake.limit_for(1);
     sleep_it(&state, &a);
     a.wake().unwrap();
-    run(20_000, 1);
+    run(&mut c, 20_000, 1);
     assert_eq!(fake.continuations(), 1);
-    run(1_000, 2);
+    run(&mut c, 1_000, 2);
     assert_eq!(fake.continuations(), 1, "once");
     kill_all(&state);
 }
@@ -235,7 +292,7 @@ fn a_continuation_that_hits_the_next_limit_is_followed_by_another() {
     fake.limit_for(1);
     sleep_it(&state, &a);
     let now = now_secs();
-    fake.answers(&limit_line(now + 1, &(now + 9).to_string()));
+    fake.answers(&limit_line((now + 1) * 1000, &(now + 9).to_string()));
     let mut c = continuer(Duration::ZERO);
     assert!(tick(&state, &mut c, 20_000, || fake.continuations() == 1));
     // All of it typed in and answered, and asleep on the new limit.
@@ -308,6 +365,25 @@ fn a_limited_agent_isnt_reminded_until_it_has_continued() {
     run(3_000);
     assert_eq!(reminders(), 0, "it would only hit the limit again");
     assert!(matches!(a.session(now_ms()).limited[..], [LimitedSpan { to: None, .. }]), "noticed without sleeping");
+
+    // Another, whose reset passed an hour ago, as after a suspend: Claude Code hasn't had its
+    // chance to continue it yet.
+    fake.says(&a, "busy");
+    run(300);
+    fake.log(&[&limit_line(now_ms() - 7_200_000, &(now_secs() - 3600).to_string())]);
+    fake.says(&a, "idle");
+    run(2_000);
+    assert_eq!(reminders(), 0, "it's about to be continued");
+    // Nor while the daemon is about to do that.
+    fake.log(&[OWN_TIMER, ANSWER]);
+    fake.says(&a, "busy");
+    run(300);
+    let held = crate::daemon::agent::Held { session_id: SESSION.into(), resets_at: now_ms(), woken: true, passed: None };
+    a.set_held(Some(held));
+    fake.says(&a, "idle");
+    run(1_500);
+    assert_eq!(reminders(), 0);
+    a.set_held(None);
 
     // It has continued, and stopped without reporting: now it's reminded, once.
     fake.log(&[OWN_TIMER, ANSWER]);

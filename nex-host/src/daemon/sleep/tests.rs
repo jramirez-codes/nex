@@ -47,6 +47,8 @@ mod with_a_fake_claude {
 echo "$*" >> "$FAKE_DIR/argv"
 # Resuming a conversation takes a while to load, with no session file meanwhile.
 if [ -n "$FAKE_SLOW" ]; then case " $* " in *" --resume "*) sleep "$FAKE_SLOW";; esac; fi
+# The folder's latest conversation may be another agent's.
+if [ -n "$FAKE_LATEST" ]; then case " $* " in *" --continue "*) FAKE_SESSION=$FAKE_LATEST;; esac; fi
 start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
 mkdir -p "$FAKE_DIR/home/sessions"
 printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$start" "$FAKE_SESSION" > "$FAKE_DIR/home/sessions/$$.json"

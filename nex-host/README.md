@@ -109,8 +109,12 @@ apart.
 - It's told once per limit. The transcript is read again just before: an agent that has moved on
   since (you, a message or Claude Code's own timer got there first) isn't told, and one that hit
   the limit again is continued at the later reset.
-- One you woke before the reset gets 3 minutes after it to continue by itself. If it's still
-  stopped then, the daemon tells it.
+- One you woke before the reset gets three and a half minutes after it to continue by itself. If
+  it's still stopped then, the daemon tells it.
+- One that hadn't slept when its limit reset is left to Claude Code's own timer, unless it goes to
+  sleep within those three and a half minutes, before the timer had its chance.
+- A limit from before the agent was started (an old conversation opened again) is ignored, and so
+  is one it wakes to in another conversation because its own couldn't be resumed.
 - A reset that passes while the computer is suspended is acted on when it's back.
 - With `NEX_HOST_SLEEP_AFTER=0` nothing sleeps, so Claude Code's own timer does it all.
 

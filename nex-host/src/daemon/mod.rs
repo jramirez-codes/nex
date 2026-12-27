@@ -90,6 +90,9 @@ pub fn run() -> io::Result<()> {
 
     let state = Arc::new(State::new());
 
+    // For usage limits: whether an agent was awake through a reset.
+    nex_host::awake::watch();
+
     let postman = state.clone();
     std::thread::spawn(move || mail::deliver_loop(&postman));
 

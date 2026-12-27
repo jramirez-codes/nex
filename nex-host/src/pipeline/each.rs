@@ -14,8 +14,9 @@
 //! what to do (an [`Action`]), and `run_each` in `run/queue.rs` does it.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use nex_host::awake::Moment;
 use nex_host::proto::Verdict;
 
 use crate::pipeline::due::Due;
@@ -95,7 +96,7 @@ impl Queue {
     }
 
     /// Agent `id` (stage `name`) is working on a task of `batch`.
-    pub fn add(&mut self, id: &str, name: &str, batch: usize, now: Instant) {
+    pub fn add(&mut self, id: &str, name: &str, batch: usize, now: Moment) {
         self.sources.push(Source { id: id.into(), name: name.into(), batch, working: true, due: Due::new(now, self.timeout), tries: 0 });
     }
 
@@ -144,7 +145,7 @@ impl Queue {
 
     /// A `done` from agent `from`. `alive` says whether an agent is still running (a
     /// source that ended can't be sent back).
-    pub fn done(&mut self, from: &str, o: Outcome, alive: &dyn Fn(&str) -> bool, now: Instant) -> Vec<Action> {
+    pub fn done(&mut self, from: &str, o: Outcome, alive: &dyn Fn(&str) -> bool, now: Moment) -> Vec<Action> {
         let mut out = Vec::new();
         if self.reviewer.as_deref() == Some(from) {
             if let Some((i, report, _)) = self.reviewing.take() {
@@ -171,9 +172,9 @@ impl Queue {
     }
 
     /// Whatever is past its time: a source that didn't report, a reviewer that didn't.
-    /// `limited` says how much of the last so-long an agent was stopped by a usage limit,
-    /// which doesn't count.
-    pub fn overdue(&mut self, alive: &dyn Fn(&str) -> bool, limited: &dyn Fn(&str, Duration) -> Duration, now: Instant) -> Vec<Action> {
+    /// `limited` says how much of the time awake since then (unix ms) an agent was stopped by
+    /// a usage limit, which doesn't count.
+    pub fn overdue(&mut self, alive: &dyn Fn(&str) -> bool, limited: &dyn Fn(&str, u64) -> Duration, now: Moment) -> Vec<Action> {
         let mut out = Vec::new();
         let reviewer = self.reviewer.as_deref();
         if self.reviewing.as_mut().is_some_and(|(_, _, due)| due.late(now, |w| reviewer.map_or(Duration::ZERO, |id| limited(id, w))))
@@ -193,7 +194,7 @@ impl Queue {
     }
 
     /// What the reviewer said about source `i`'s `report`.
-    fn verdict(&mut self, i: usize, report: Outcome, v: Outcome, alive: &dyn Fn(&str) -> bool, now: Instant, out: &mut Vec<Action>) {
+    fn verdict(&mut self, i: usize, report: Outcome, v: Outcome, alive: &dyn Fn(&str) -> bool, now: Moment, out: &mut Vec<Action>) {
         let s = &mut self.sources[i];
         let pr = pr_note(&report);
         match v.verdict {
@@ -228,7 +229,7 @@ impl Queue {
 
     /// Start the next review if the reviewer is free, and tell each batch that has just
     /// settled how it went.
-    fn advance(&mut self, now: Instant, out: &mut Vec<Action>) {
+    fn advance(&mut self, now: Moment, out: &mut Vec<Action>) {
         for b in 0..self.batches.len() {
             let busy = |i: usize| self.sources[i].batch == b;
             let open = self.sources.iter().any(|s| s.batch == b && s.working)
@@ -311,11 +312,11 @@ mod tests {
 
     const T: Duration = Duration::from_secs(60);
     const ALIVE: &dyn Fn(&str) -> bool = &|_| true;
-    const NEVER: &dyn Fn(&str, Duration) -> Duration = &|_, _| Duration::ZERO;
+    const NEVER: &dyn Fn(&str, u64) -> Duration = &|_, _| Duration::ZERO;
 
     #[test]
     fn every_report_is_reviewed_including_after_a_send_back_and_later_ones() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "add a stats command");
         q.add("b1", "build", b, now);
@@ -348,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_title_says_how_the_work_stands_and_what_happened_last() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build", b, now);
@@ -387,7 +388,7 @@ mod tests {
 
     #[test]
     fn one_review_at_a_time_first_come_first_served() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         for (id, name) in [("a", "build-a"), ("b", "build-b"), ("c", "build-c")] {
@@ -405,7 +406,7 @@ mod tests {
 
     #[test]
     fn joined_batches_share_the_reviewer_and_hear_about_their_own_work() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let first = q.batch("user", "feature one");
         q.add("b1", "build", first, now);
@@ -430,7 +431,7 @@ mod tests {
 
     #[test]
     fn failures_settle_a_batch_as_not_approved() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build-a", b, now);
@@ -450,7 +451,7 @@ mod tests {
 
     #[test]
     fn late_sources_and_reviewers_time_out() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build-a", b, now);
@@ -466,12 +467,12 @@ mod tests {
 
     #[test]
     fn time_stopped_by_a_limit_does_not_make_a_source_late() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build-a", b, now);
         q.add("b", "build-b", b, now);
-        let limited: &dyn Fn(&str, Duration) -> Duration = &|id, _| if id == "a" { T } else { Duration::ZERO };
+        let limited: &dyn Fn(&str, u64) -> Duration = &|id, _| if id == "a" { T } else { Duration::ZERO };
         let a = q.overdue(ALIVE, limited, now + T);
         assert_eq!(a, [Action::Say("✗ no report in time from build-b".into())]);
         assert!(q.overdue(ALIVE, limited, now + T * 3 / 2).is_empty());
@@ -482,13 +483,13 @@ mod tests {
 
     #[test]
     fn time_stopped_by_a_limit_does_not_make_the_reviewer_late() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build-a", b, now);
         q.reviewer = Some("rev".into());
         q.done("a", report("a", "1"), ALIVE, now);
-        let limited: &dyn Fn(&str, Duration) -> Duration = &|id, _| if id == "rev" { T } else { Duration::ZERO };
+        let limited: &dyn Fn(&str, u64) -> Duration = &|id, _| if id == "rev" { T } else { Duration::ZERO };
         assert!(q.overdue(ALIVE, limited, now + T).is_empty());
         assert!(!q.idle());
         assert!(!q.overdue(ALIVE, limited, now + T * 2).is_empty());
