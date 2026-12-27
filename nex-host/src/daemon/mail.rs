@@ -165,17 +165,15 @@ pub(super) fn type_in_waiting(state: &State) {
 }
 
 /// Type a note from nex-host into `a` if it can take one at this very moment, and record it
-/// as sent. Whether it did: it's never left waiting to be typed in later.
+/// as sent. Whether it got it: it's never left waiting to be typed in later. As in [`post`],
+/// one that waits for messages (`nex-host recv`) gets it that way only.
 pub(super) fn type_now(state: &State, a: &Agent, body: &str) -> bool {
     if !can_take(a) {
         return false;
     }
     let m = letter(state, NEX, NEX, &a.id, &a.name, MessageKind::Note, Payload::text(body));
-    if a.type_in(proto::render(&m)).is_err() {
-        return false;
-    }
-    state.broker().post(m);
-    true
+    let rendered = proto::render(&m);
+    state.broker().post(m) == Posted::Taken || a.type_in(rendered).is_ok()
 }
 
 /// Type in the messages that were waiting, once their recipients can take them; remind

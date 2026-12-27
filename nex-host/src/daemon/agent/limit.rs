@@ -14,6 +14,7 @@ use nex_host::clis::{self, UsageLimit};
 use nex_host::proto::LimitedSpan;
 
 use crate::daemon::agent::Agent;
+use crate::daemon::log;
 use crate::util::Locked;
 
 /// How long after the daemon first sees that its limit has reset an agent still counts as
@@ -32,6 +33,9 @@ pub struct Limits {
     /// The times spent on the ones before that, oldest first.
     past: Vec<LimitedSpan>,
     held: Option<Held>,
+    /// The conversation it was last found in instead of the one it was held for. It may be
+    /// another agent's, so it's never held for that one.
+    strayed: Option<String>,
     /// When it stopped (`UsageLimit::at`) on the limit it was last told to continue after:
     /// it's told once.
     continued: Option<u64>,
@@ -44,8 +48,8 @@ pub struct Held {
     pub session_id: String,
     /// When its limit resets (unix ms).
     pub resets_at: u64,
-    /// The daemon has woken it to continue it: it gets its message once it can take it.
-    pub woken: bool,
+    /// When the daemon woke it to continue it: it gets its message once it can take it.
+    pub woken: Option<Instant>,
     /// When the daemon first saw the reset had passed with it awake (woken by someone else).
     pub passed: Option<Instant>,
 }
@@ -69,6 +73,8 @@ impl Stop {
     /// Note at `now` whether it has reset, and whether that was long enough ago.
     fn look(&mut self, now: Moment) {
         if self.limit.resets_at.is_none_or(|at| now.wall < at) {
+            // What a clock that was ahead, and has been set back, made of it doesn't count.
+            (self.reset_seen, self.over) = (None, None);
             return;
         }
         let seen = *self.reset_seen.get_or_insert(now.awake);
@@ -138,20 +144,45 @@ impl Limits {
     pub fn hold(&mut self, session_id: Option<&str>, limit: Option<UsageLimit>) {
         self.held = session_id
             .zip(limit)
-            .filter(|(_, limit)| self.continued != Some(limit.at))
-            .and_then(|(id, limit)| Some(Held { session_id: id.into(), resets_at: limit.resets_at?, woken: false, passed: None }));
+            .filter(|(id, limit)| self.continued != Some(limit.at) && self.strayed.as_deref() != Some(*id))
+            .and_then(|(id, limit)| Some(Held { session_id: id.into(), resets_at: limit.resets_at?, woken: None, passed: None }));
+    }
+
+    /// It's in conversation `session_id`. If it was held for another one it isn't any more:
+    /// what it was held for.
+    pub fn stray(&mut self, session_id: &str) -> Option<Held> {
+        let held = self.held.take_if(|h| h.session_id != session_id)?;
+        self.strayed = Some(session_id.into());
+        Some(held)
     }
 }
 
 impl Agent {
     /// The usage limit its conversation `session_id` is stopped on, if its latest turn ended
-    /// on one. Reads the end of its transcript, and remembers what that said.
+    /// on one. Reads the end of its transcript, and remembers what that said: if it has moved
+    /// on, or is in another conversation than it was held for, it isn't held any more.
     pub fn look_at_limit(&self, session_id: &str) -> Option<UsageLimit> {
         let cli = clis::by_kind(&self.kind)?;
         let home = self.cli_home.clone().or_else(|| cli.home())?;
         let limit = cli.usage_limit(&home, &self.cwd, session_id);
-        self.limits.locked().saw(limit, Moment::now());
+        self.strayed(session_id);
+        let mut limits = self.limits.locked();
+        limits.saw(limit, Moment::now());
+        if limit.is_none() {
+            limits.held = None;
+        }
         limit
+    }
+
+    /// Whether it was held for another conversation than `session_id`, the one it's in: it
+    /// isn't any more. Waking falls back to the folder's latest conversation when its own
+    /// can't be resumed, and whoever attached may have gone to another one.
+    pub fn strayed(&self, session_id: &str) -> bool {
+        let held = self.limits.locked().stray(session_id);
+        if let Some(held) = &held {
+            log(&format!("{} ({}) is in conversation {session_id} now, not {}: not continuing it", self.name, self.id, held.session_id));
+        }
+        held.is_some()
     }
 
     /// See [`Limits::carried_on`].
@@ -304,7 +335,7 @@ mod tests {
         let mut l = Limits::default();
         let held = |l: &Limits| l.held.as_ref().map(|h| (h.session_id.clone(), h.resets_at, h.woken, h.passed));
         l.hold(Some("s"), Some(limit(1, 10)));
-        assert_eq!(held(&l), Some(("s".into(), WALL + 10_000, false, None)));
+        assert_eq!(held(&l), Some(("s".into(), WALL + 10_000, None, None)));
         for (id, lim) in [(Some("s"), None), (None, Some(limit(1, 10))), (Some("s"), Some(UsageLimit { at: 100, resets_at: None }))] {
             l.hold(Some("s"), Some(limit(1, 10)));
             l.hold(id, lim);
@@ -313,5 +344,35 @@ mod tests {
         l.continued = Some(limit(1, 10).at);
         l.hold(Some("s"), Some(limit(1, 10)));
         assert_eq!(held(&l), None, "told to continue after it already");
+    }
+
+    #[test]
+    fn it_is_never_held_for_a_conversation_it_strayed_to() {
+        let mut l = Limits::default();
+        assert!(l.stray("own").is_none(), "held for nothing");
+        l.hold(Some("own"), Some(limit(1, 10)));
+        assert!(l.stray("own").is_none());
+        assert_eq!(l.stray("other").map(|h| h.session_id).as_deref(), Some("own"));
+        for _ in 0..2 {
+            l.hold(Some("other"), Some(limit(2, 10)));
+            assert_eq!(l.held, None);
+        }
+        l.hold(Some("own"), Some(limit(1, 10)));
+        assert!(l.held.is_some(), "back in its own");
+    }
+
+    #[test]
+    fn a_clock_set_back_before_the_reset_starts_the_grace_over() {
+        let (mut l, t) = (Limits::default(), start());
+        l.saw(Some(limit(1, 1000)), t + S);
+        let wrong = Moment { wall: WALL + 5_000_000, ..t + 2 * S };
+        assert!(l.stopped(wrong));
+        assert!(!l.stopped(wrong + RESET_GRACE));
+        // Put right, with the reset still ahead.
+        assert!(l.stopped(t + 700 * S));
+        let reset = t + 1000 * S;
+        assert!(l.stopped(reset));
+        assert!(l.stopped(reset + (RESET_GRACE - S)));
+        assert!(!l.stopped(reset + RESET_GRACE));
     }
 }

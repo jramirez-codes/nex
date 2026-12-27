@@ -32,14 +32,17 @@ const APART: Duration = Duration::from_secs(5);
 /// How long ago something must have been typed in before the transcript is trusted: it isn't
 /// there at once.
 const TYPED_MS: u64 = 3000;
+/// How long one the daemon woke gets to be ready for its message. It doesn't sleep meanwhile.
+const GIVE_UP: Duration = Duration::from_secs(30 * 60);
 /// What an agent is told.
 const CONTINUE: &str =
     "Your usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.";
 
 /// Whether an agent going to sleep at `now` stopped by `limit` is to be continued after it.
 /// Not when:
-/// - the limit is from before the agent was started (at `started`): it was started on an old
-///   conversation, to look at or to do something else;
+/// - the limit had reset by the time the agent was started (at `started`): it was started on an
+///   old conversation, to look at or to do something else. With the reset still ahead, it may
+///   be a limited agent whose pane was restored;
 /// - it has been awake long enough since the reset for Claude Code to have continued it. The
 ///   computer being suspended (`suspended`, in ms, between two times) isn't being awake, and
 ///   one the daemon was waiting to continue already (`held`) still is.
@@ -48,7 +51,7 @@ const CONTINUE: &str =
 pub(super) fn to_continue(limit: UsageLimit, started: u64, held: bool, now: u64, suspended: impl Fn(u64, u64) -> u64) -> bool {
     let Some(reset) = limit.resets_at else { return false };
     let awake_since = || now.saturating_sub(reset).saturating_sub(suspended(reset, now));
-    limit.at >= started && (now <= reset || held || awake_since() < millis(AFTER_RESET + OWN_TIMER))
+    reset > started && (now <= reset || held || awake_since() < millis(AFTER_RESET + OWN_TIMER))
 }
 
 /// Continues agents that were put to sleep stopped by a usage limit, once it resets.
@@ -59,12 +62,14 @@ pub struct Continuer {
     pub(super) own_timer: Duration,
     /// Between two wakes.
     pub(super) apart: Duration,
+    /// How long one that was woken gets to be ready.
+    pub(super) give_up: Duration,
     last_wake: Option<Instant>,
 }
 
 impl Default for Continuer {
     fn default() -> Self {
-        Continuer { after_reset: AFTER_RESET, own_timer: OWN_TIMER, apart: APART, last_wake: None }
+        Continuer { after_reset: AFTER_RESET, own_timer: OWN_TIMER, apart: APART, give_up: GIVE_UP, last_wake: None }
     }
 }
 
@@ -88,10 +93,18 @@ impl Continuer {
         // Wall-clock time, so a reset that passed while the computer was suspended is seen.
         let now = now_ms();
         if now < self.due(held.resets_at) {
+            // A clock that was ahead has been set back.
+            if held.passed.is_some() {
+                a.set_held(Some(Held { passed: None, ..held }));
+            }
             return;
         }
+        if held.woken.is_some_and(|at| at.elapsed() >= self.give_up) {
+            log(&format!("{} ({}) was woken to continue, but was never ready to be told: leaving it", a.name, a.id));
+            return a.set_held(None);
+        }
         if a.resting() {
-            if held.woken {
+            if held.woken.is_some() {
                 // Nothing happens if a wake is under way.
                 return rouse(a);
             }
@@ -100,14 +113,15 @@ impl Continuer {
             }
             // The conversation may have been carried on elsewhere.
             if self.current(a, &held, now).is_some() {
-                a.set_held(Some(Held { woken: true, ..held }));
-                self.last_wake = Some(Instant::now());
+                let woken = Some(Instant::now());
+                a.set_held(Some(Held { woken, ..held }));
+                self.last_wake = woken;
                 log(&format!("{} ({}): its usage limit has reset, waking it to continue", a.name, a.id));
                 rouse(a);
             }
             return;
         }
-        if !held.woken {
+        if held.woken.is_none() {
             let passed = held.passed.unwrap_or_else(Instant::now);
             if held.passed.is_none() {
                 a.set_held(Some(Held { passed: Some(passed), ..held.clone() }));
@@ -135,11 +149,7 @@ impl Continuer {
     /// The limit `a` is still to be continued after, its reset past, as its transcript has it
     /// now. Otherwise what's held is dropped, or moved to the new reset if it hit one again.
     fn current(&self, a: &Agent, held: &Held, now: u64) -> Option<UsageLimit> {
-        // Waking falls back to the folder's latest conversation when its own can't be resumed,
-        // and whoever attached may have gone to another one.
-        if let Some(other) = a.session(now).claude.and_then(|c| c.session_id).filter(|id| *id != held.session_id) {
-            log(&format!("{} ({}) is in conversation {other} now, not {}: not continuing it", a.name, a.id, held.session_id));
-            a.set_held(None);
+        if a.session(now).claude.and_then(|c| c.session_id).is_some_and(|id| a.strayed(&id)) {
             return None;
         }
         let limit = a.look_at_limit(&held.session_id).filter(|l| !a.was_continued(*l));
@@ -148,7 +158,7 @@ impl Continuer {
             return None;
         };
         if now < self.due(resets_at) {
-            a.set_held(Some(Held { session_id: held.session_id.clone(), resets_at, woken: false, passed: None }));
+            a.set_held(Some(Held { session_id: held.session_id.clone(), resets_at, woken: None, passed: None }));
             return None;
         }
         Some(limit)
@@ -188,10 +198,11 @@ mod tests {
         // The reset passed during a suspend that ended a minute ago.
         let suspended = |from: u64, to: u64| (to - from).saturating_sub(MINUTE);
         assert!(to_continue(limit(NOW - 400 * MINUTE, NOW - 300 * MINUTE), started, false, NOW, suspended));
-        // Limits from before it was started, whatever their reset.
-        for reset in [NOW - 300 * MINUTE, NOW - MINUTE, NOW + 60 * MINUTE] {
-            assert!(!to_continue(limit(started - 1, reset), started, false, NOW, suspended));
-        }
+        // Limits from before it was started: only one that had reset by then is ignored.
+        let before = |reset| to_continue(limit(started - 60 * MINUTE, reset), started, false, NOW, suspended);
+        assert!(!before(started - MINUTE));
+        assert!(!before(started));
+        assert!(before(NOW + 60 * MINUTE), "restored while limited");
         assert!(!to_continue(UsageLimit { at: NOW, resets_at: None }, started, false, NOW, awake));
     }
 
@@ -200,10 +211,26 @@ mod tests {
         let state = state();
         let a = start_kind(&state, "a1", "dev", &["sleep", "30"], None, "claude");
         let resets_at = now_ms() + 60_000;
-        a.set_held(Some(Held { session_id: "0b9c5d1e".into(), resets_at, woken: false, passed: None }));
+        a.set_held(Some(Held { session_id: "0b9c5d1e".into(), resets_at, woken: None, passed: None }));
         Continuer::default().check(&state);
         let h = a.held().expect("still held");
-        assert_eq!((h.resets_at, h.woken, h.passed), (resets_at, false, None));
+        assert_eq!((h.resets_at, h.woken, h.passed), (resets_at, None, None));
+        kill_all(&state);
+    }
+
+    #[test]
+    fn one_that_is_never_ready_is_given_up() {
+        let state = state();
+        // It never names its conversation.
+        let a = start_kind(&state, "a1", "dev", &["sleep", "30"], None, "claude");
+        let resets_at = now_ms() - 60_000;
+        a.set_held(Some(Held { session_id: "0b9c5d1e".into(), resets_at, woken: Some(Instant::now()), passed: None }));
+        let mut c = Continuer::default();
+        c.check(&state);
+        assert!(a.held().is_some(), "it has time left");
+        c.give_up = Duration::ZERO;
+        c.check(&state);
+        assert_eq!(a.held(), None);
         kill_all(&state);
     }
 }

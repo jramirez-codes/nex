@@ -1,6 +1,7 @@
 //! Agents stopped by a usage limit: asleep until it resets, then continued once.
 
 use super::*;
+use crate::daemon::broker::Filter;
 use crate::daemon::mail::Reminders;
 use crate::daemon::sleep::Continuer;
 
@@ -132,19 +133,46 @@ fn one_that_sleeps_before_claude_codes_timer_had_its_chance_is_continued() {
 }
 
 #[test]
-fn a_limit_from_before_it_was_started_is_not_acted_on() {
-    // An old conversation, opened again to look at. The limit has reset, or is about to.
+fn a_limit_that_had_reset_before_it_was_started_is_not_acted_on() {
+    // An old conversation, opened again to look at.
     let state = state();
-    for (i, resets) in [now_secs() - 5, now_secs() + 1].into_iter().enumerate() {
-        let fake = Fake::new(&format!("limit-old-{i}"));
-        fake.log(&[PROMPT, &limit_line(now_ms() - 3_600_000, &resets.to_string())]);
-        let a = fake.start(&state, &format!("a{i}"), None, &[]);
-        sleep_it(&state, &a);
-        assert_eq!(a.held(), None);
-        assert!(!tick(&state, &mut continuer(Duration::ZERO), 2_000, || !a.resting()));
-        assert_eq!(fake.runs().len(), 1);
-        a.kill();
-    }
+    let fake = Fake::new("limit-old");
+    fake.log(&[PROMPT, &limit_line(now_ms() - 3_600_000, &(now_secs() - 5).to_string())]);
+    let a = fake.start(&state, "a1", None, &[]);
+    sleep_it(&state, &a);
+    assert_eq!(a.held(), None);
+    assert!(!tick(&state, &mut continuer(Duration::ZERO), 2_000, || !a.resting()));
+    assert_eq!(fake.runs().len(), 1);
+    kill_all(&state);
+}
+
+#[test]
+fn one_restored_while_limited_is_continued() {
+    let state = state();
+    let fake = Fake::new("limit-restored");
+    fake.log(&[PROMPT, &limit_line(now_ms() - 3_600_000, &(now_secs() + 4).to_string())]);
+    fake.answers(ANSWER);
+    let a = fake.start(&state, "a1", None, &[]);
+    sleep_it(&state, &a);
+    assert!(a.held().is_some());
+    assert!(tick(&state, &mut continuer(Duration::ZERO), 20_000, || fake.continuations() == 1));
+    kill_all(&state);
+}
+
+#[test]
+fn one_waiting_for_a_message_is_told_only_that_way() {
+    let state = state();
+    let fake = Fake::new("limit-recv");
+    let a = fake.start(&state, "a1", None, &[]);
+    fake.limit_for(1);
+    sleep_it(&state, &a);
+    let got = std::thread::scope(|s| {
+        let recv = s.spawn(|| state.broker().take("a1", &Filter::default(), Duration::from_secs(20)));
+        assert!(tick(&state, &mut continuer(Duration::ZERO), 20_000, || a.held().is_none()));
+        recv.join().unwrap()
+    });
+    assert!(got.is_some_and(|m| nex_host::proto::render(&m).contains(CONTINUE)));
+    assert!(!tick(&state, &mut continuer(Duration::ZERO), 1_000, || fake.continuations() > 0));
     kill_all(&state);
 }
 
@@ -162,10 +190,32 @@ fn one_carried_on_elsewhere_while_it_slept_is_not_woken() {
     kill_all(&state);
 }
 
+/// The folder's latest conversation, another agent's.
+const OTHER: &str = "0b9c5d1e-9999-2222-3333-444455556666";
+
+#[test]
+fn sleeping_in_another_conversation_isnt_being_held_for_it() {
+    let state = state();
+    let fake = Fake::new("limit-other-sleep");
+    let a = fake.start(&state, "a1", None, &[("FAKE_LATEST", OTHER)]);
+    fake.limit_for(3600);
+    fake.log_in(OTHER, &[PROMPT, &limit_line(now_ms(), &(now_secs() + 3600).to_string())]);
+    sleep_it(&state, &a);
+    assert!(a.held().is_some());
+    // Woken early, its own can't be resumed. However often it sleeps there, it isn't its own.
+    std::fs::write(fake.dir.join("refuse-resume"), "").unwrap();
+    for _ in 0..2 {
+        a.wake().unwrap();
+        wait_for("the other conversation", WAKE, || a.session(now_ms()).claude.and_then(|c| c.session_id).as_deref() == Some(OTHER));
+        sleep_it(&state, &a);
+        assert_eq!(a.held(), None);
+    }
+    kill_all(&state);
+}
+
 #[test]
 fn another_conversation_is_never_continued() {
     // Its own can't be resumed, so it wakes in the folder's latest, limited just the same.
-    const OTHER: &str = "0b9c5d1e-9999-2222-3333-444455556666";
     let state = state();
     let fake = Fake::new("limit-other");
     let a = fake.start(&state, "a1", None, &[("FAKE_LATEST", OTHER)]);
@@ -296,7 +346,7 @@ fn a_continuation_that_hits_the_next_limit_is_followed_by_another() {
     let mut c = continuer(Duration::ZERO);
     assert!(tick(&state, &mut c, 20_000, || fake.continuations() == 1));
     // All of it typed in and answered, and asleep on the new limit.
-    assert!(tick(&state, &mut c, 10_000, || a.resting() && a.held().is_some_and(|h| !h.woken)));
+    assert!(tick(&state, &mut c, 10_000, || a.resting() && a.held().is_some_and(|h| h.woken.is_none())));
     fake.answers(ANSWER);
     assert!(tick(&state, &mut c, 30_000, || fake.continuations() == 2), "continued at its new reset");
     assert!(now_secs() >= now + 9);
@@ -340,6 +390,46 @@ fn agents_that_share_a_reset_are_woken_apart() {
 }
 
 #[test]
+fn one_woken_early_is_reminded_once_it_has_moved_on() {
+    let state = state();
+    start(&state, "p1", "boss", &["sleep", "60"], None);
+    let fake = Fake::new("limit-early-reminder");
+    let a = fake.start(&state, "c1", Some("p1"), &[]);
+    let task = Draft { from: Some("p1".into()), to: "c1".into(), kind: MessageKind::Task, payload: Payload::text("do it") };
+    post(&state, task, true).unwrap();
+    wait_for("its task", WAKE, || fake.typed().contains("do it"));
+    let reminders = || fake.typed().matches("stopped without reporting").count();
+    let mut r = Reminders::new(Duration::from_millis(400));
+    let mut run = |ms: u64| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
+            r.check(&state);
+            type_in_waiting(&state);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    fake.limit_for(7 * 24 * 3600);
+    sleep_it(&state, &a);
+    a.wake().unwrap();
+    wait_for("its session", WAKE, || a.session(now_ms()).claude.is_some_and(|c| c.session_id.is_some()));
+    // Only looking like it's working isn't moving on.
+    fake.says(&a, "busy");
+    run(300);
+    fake.says(&a, "idle");
+    run(2_000);
+    assert_eq!((reminders(), a.held().is_some()), (0, true), "still limited");
+
+    // It can work again, days before the reset, and stops without reporting.
+    fake.log(&[PROMPT, ANSWER]);
+    fake.says(&a, "busy");
+    run(300);
+    fake.says(&a, "idle");
+    run(4_000);
+    assert_eq!((reminders(), a.held()), (1, None));
+    kill_all(&state);
+}
+
+#[test]
 fn a_limited_agent_isnt_reminded_until_it_has_continued() {
     let state = state();
     start(&state, "p1", "boss", &["sleep", "60"], None);
@@ -374,16 +464,6 @@ fn a_limited_agent_isnt_reminded_until_it_has_continued() {
     fake.says(&a, "idle");
     run(2_000);
     assert_eq!(reminders(), 0, "it's about to be continued");
-    // Nor while the daemon is about to do that.
-    fake.log(&[OWN_TIMER, ANSWER]);
-    fake.says(&a, "busy");
-    run(300);
-    let held = crate::daemon::agent::Held { session_id: SESSION.into(), resets_at: now_ms(), woken: true, passed: None };
-    a.set_held(Some(held));
-    fake.says(&a, "idle");
-    run(1_500);
-    assert_eq!(reminders(), 0);
-    a.set_held(None);
 
     // It has continued, and stopped without reporting: now it's reminded, once.
     fake.log(&[OWN_TIMER, ANSWER]);

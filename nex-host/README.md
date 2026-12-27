@@ -113,8 +113,11 @@ apart.
   it's still stopped then, the daemon tells it.
 - One that hadn't slept when its limit reset is left to Claude Code's own timer, unless it goes to
   sleep within those three and a half minutes, before the timer had its chance.
-- A limit from before the agent was started (an old conversation opened again) is ignored, and so
-  is one it wakes to in another conversation because its own couldn't be resumed.
+- A limit that had already reset when the agent was started (an old conversation opened again) is
+  ignored. One whose reset is still ahead, as after restoring a limited agent's pane, isn't.
+- An agent held for one conversation and then found in another, because its own couldn't be
+  resumed or you switched, is never continued in that other one: it may be another agent's.
+- One that was woken but isn't ready for its message within 30 minutes is left as it is.
 - A reset that passes while the computer is suspended is acted on when it's back.
 - With `NEX_HOST_SLEEP_AFTER=0` nothing sleeps, so Claude Code's own timer does it all.
 

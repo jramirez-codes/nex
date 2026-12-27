@@ -64,6 +64,11 @@ pub struct Suspends {
 impl Suspends {
     /// Both clocks read `now`: whatever the wall clock is ahead by was a suspend.
     pub fn sample(&mut self, now: Moment) {
+        // If the clock was set back, what's still to come wasn't suspended.
+        self.spans.retain_mut(|(from, to)| {
+            *to = now.wall.min(*to);
+            from < to
+        });
         if let Some(last) = self.last.replace(now) {
             let gap = now.wall.saturating_sub(last.wall).saturating_sub(millis(now.since(last)));
             if gap >= STEP_MS {
@@ -139,6 +144,21 @@ mod tests {
         s.sample(start + 600 * S);
         s.sample(Moment { wall: 50_000, ..start + 601 * S });
         s.sample(Moment { wall: 51_500, ..start + 602 * S });
+        assert!(s.spans.is_empty(), "{:?}", s.spans);
+    }
+
+    #[test]
+    fn a_clock_set_forward_and_back_leaves_nothing_to_come() {
+        let start = Moment { awake: Instant::now(), wall: 100_000 };
+        let mut s = Suspends::default();
+        s.sample(start);
+        s.sample(Moment { wall: 3_700_000, ..start + S });
+        assert_eq!(s.within(0, u64::MAX), 3_599_000);
+        // Put right ten seconds later.
+        s.sample(start + 11 * S);
+        assert_eq!(s.within(111_000, u64::MAX), 0);
+        // Put right to before it was set forward.
+        s.sample(Moment { wall: 90_000, ..start + 12 * S });
         assert!(s.spans.is_empty(), "{:?}", s.spans);
     }
 }

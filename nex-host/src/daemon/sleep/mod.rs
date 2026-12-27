@@ -75,7 +75,7 @@ pub(super) fn check(state: &State, after: Duration) {
     }
     let now = now_ms();
     // One just woken to continue after a usage limit mustn't sleep again before it's told to.
-    let woken = |a: &Agent| a.held().is_some_and(|h| h.woken);
+    let woken = |a: &Agent| a.held().is_some_and(|h| h.woken.is_some());
     for a in state.agents_where(|a| may_sleep(a) && !a.exited() && !a.resting() && !woken(a)) {
         let s = a.session(now);
         // Back to idle after waking: messages needn't wait any more.
