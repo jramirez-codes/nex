@@ -26,7 +26,7 @@ mod with_a_fake_claude {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use nex_host::proto::{MessageKind, Payload, Session};
+    use nex_host::proto::{LimitedSpan, MessageKind, Payload, Session};
 
     use super::*;
     use crate::daemon::agent::Spec;
@@ -34,6 +34,8 @@ mod with_a_fake_claude {
     use crate::daemon::lifecycle::launch;
     use crate::daemon::mail::{Draft, post, type_in_waiting};
     use crate::daemon::testing::{env, kill_all, start, start_kind, state, wait_for};
+
+    mod limits;
 
     /// How long these agents are idle before they sleep.
     const AFTER: Duration = Duration::from_millis(300);
@@ -49,7 +51,7 @@ start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
 mkdir -p "$FAKE_DIR/home/sessions"
 printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$start" "$FAKE_SESSION" > "$FAKE_DIR/home/sessions/$$.json"
 # Its conversation's transcript (cwd `/` is project folder `-`), unless saving is off.
-if [ -z "$FAKE_NO_SAVE" ]; then mkdir -p "$FAKE_DIR/home/projects/-" && : > "$FAKE_DIR/home/projects/-/$FAKE_SESSION.jsonl"; fi
+if [ -z "$FAKE_NO_SAVE" ]; then mkdir -p "$FAKE_DIR/home/projects/-" && : >> "$FAKE_DIR/home/projects/-/$FAKE_SESSION.jsonl"; fi
 if [ -e "$FAKE_DIR/refuse-resume" ]; then
   case " $* " in *" --resume "*) exit 1;; esac
 fi
@@ -61,7 +63,14 @@ sleep 600 &
 if [ -n "$FAKE_BACKGROUND" ]; then setsid sleep "$FAKE_BACKGROUND" </dev/null >/dev/null 2>&1 & fi
 if [ -n "$FAKE_ORPHAN" ] && [ ! -e "$FAKE_DIR/orphan" ]; then setsid sh -c 'sleep 60 & echo $! > "$FAKE_DIR/orphan"'; fi
 echo ready
-while read -r line; do echo "$line" >> "$FAKE_DIR/typed"; done
+while read -r line; do
+  echo "$line" >> "$FAKE_DIR/typed"
+  # What it's told is a turn of its conversation, answered with what `answer` holds, if anything.
+  if [ -e "$FAKE_DIR/answer" ]; then
+    echo '{"type":"user","message":{"role":"user","content":"typed in"}}' >> "$FAKE_DIR/home/projects/-/$FAKE_SESSION.jsonl"
+    cat "$FAKE_DIR/answer" >> "$FAKE_DIR/home/projects/-/$FAKE_SESSION.jsonl"
+  fi
+done
 "#;
 
     /// A folder of its own for one test's fake, with the script in it as `claude`.

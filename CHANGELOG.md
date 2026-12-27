@@ -10,6 +10,12 @@ All notable changes to nex are documented here. The format follows
 
 - Notes: typing the opening ```` ``` ```` of a code block adds the closing one on the line below.
   Backspace on the opening one takes both away while the block is empty.
+- nex-host: Claude Code agents carry on by themselves once a usage limit resets, also when they
+  were put to sleep meanwhile (which ended Claude Code's own timer for it). The daemon wakes them
+  shortly after the reset, a few seconds apart, and tells each one once to continue its task. An
+  agent that has moved on since, or was only idle, is left alone. While an agent is limited it
+  isn't reminded to report on its task, and the wait doesn't count toward a pipeline stage's
+  timeout.
 
 ## [0.21.0] - 2026-12-24
 
