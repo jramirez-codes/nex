@@ -209,6 +209,17 @@ fn words_reworded_by_the_agent_after_a_save_are_not_undone() {
 }
 
 #[test]
+fn undoing_a_split_after_a_save_keeps_the_words_of_both() {
+    let mut e = Editor::new("last line t7");
+    e.set_caret(0, 9);
+    e.enter();
+    let saved = e.text();
+    reload(&mut e, &saved.replacen("last line", "last line t57", 1));
+    undo(&mut e);
+    assert!(e.text().contains("t7") && e.text().contains("t57"), "{:?}", e.text());
+}
+
+#[test]
 fn an_unsaved_clash_keeps_both_and_undo_leaves_theirs() {
     let mut e = Editor::new("x");
     select(&mut e, (0, 0), (0, 1));

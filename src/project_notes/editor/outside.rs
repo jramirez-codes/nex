@@ -151,7 +151,11 @@ impl Editor {
             // A step from before the last save undoes words that may have been changed since:
             // theirs is right then. A later one holds typing the file hasn't got: both stay.
             let clash = if s.at <= o.saved_at { Clash::Theirs } else { Clash::Both };
-            let merged = merge::merge(&o.base, &s.lines, &o.theirs, clash);
+            let mut merged = merge::merge(&o.base, &s.lines, &o.theirs, clash);
+            // Undoing takes no word of theirs away: rather a line too many.
+            if clash == Clash::Theirs && merge::lost_words(&s.lines, &o.theirs, &merged) {
+                merged = merge::merge(&o.base, &s.lines, &o.theirs, Clash::Both);
+            }
             let mut used: HashSet<u64> = merged.iter().filter_map(|l| l.mine.map(|i| s.ids[i])).collect();
             let mut id_of = |l: &Line| {
                 if let Some(i) = l.mine {

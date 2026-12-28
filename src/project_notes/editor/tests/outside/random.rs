@@ -40,10 +40,7 @@ struct Pane {
     /// The agent's words that the user may take out: by an edit of their own, or because the
     /// agent did once.
     cut: HashSet<String>,
-    /// Whether the text is ever saved. A step from before the last save takes theirs where the
-    /// two clash, and the merge goes by lines: after a save, an undo can take out agent words
-    /// (split "a t1" after "a", save, the agent appends to "a", undo: t1 is gone). So there,
-    /// undo and redo aren't held to keeping them.
+    /// Whether the text is ever saved.
     saves: bool,
 }
 
@@ -176,8 +173,11 @@ impl Pane {
                 self.e.move_to(Pos::new(to, col), true);
             }
             10..=12 => {
-                cuts = self.saves;
-                if op == 12 { self.e.redo() } else { self.e.undo() }
+                if op == 12 {
+                    self.e.redo()
+                } else {
+                    self.e.undo()
+                }
             }
             _ if self.saves => (self.file, self.saved_at) = (self.e.text(), self.e.edit_count()),
             _ => {}
@@ -213,7 +213,7 @@ impl Pane {
             let had = agent_words(&self.e.text());
             self.e.undo();
             steps += 1;
-            self.check(&had, self.saves, &format!("{at}, undo {steps}"));
+            self.check(&had, false, &format!("{at}, undo {steps}"));
         }
         while !self.e.redo.is_empty() {
             self.e.redo();

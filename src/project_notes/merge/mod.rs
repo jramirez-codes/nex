@@ -19,6 +19,7 @@ mod words;
 
 use crate::project_notes::editor::Editor;
 use lines::{Fate, Side};
+use std::collections::HashMap;
 use std::ops::Range;
 
 pub use words::{Clash, col_in};
@@ -101,6 +102,20 @@ pub fn began_from<'a>(base: &'a str, tried: &'a [String], theirs: &str) -> &'a s
     };
     let landed = |change: &[String]| change != was && (change == now || has(change));
     tried.iter().rev().find(|text| landed(&lines_of(text))).map_or(base, String::as_str)
+}
+
+/// Whether `merged` lost a word that both `mine` and `theirs` have. [`Clash::Theirs`] can: a
+/// line split in two on one side and changed on the other has its words in different lines.
+pub fn lost_words(mine: &[String], theirs: &[String], merged: &[Line]) -> bool {
+    fn count<'a>(lines: impl Iterator<Item = &'a String>) -> HashMap<&'a str, usize> {
+        let mut out = HashMap::new();
+        for word in lines.flat_map(|l| words::split(l)) {
+            *out.entry(word).or_insert(0) += 1;
+        }
+        out
+    }
+    let (m, t, r) = (count(mine.iter()), count(theirs.iter()), count(merged.iter().map(|l| &l.text)));
+    m.iter().any(|(word, n)| t.get(word).is_some_and(|k| r.get(word).copied().unwrap_or(0) < *n.min(k)))
 }
 
 /// Where line `line`, column `col` of `mine` is in `merged`: on the same words, or, when its

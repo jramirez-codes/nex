@@ -42,9 +42,14 @@ fn pieces(line: &str) -> Vec<&str> {
     out
 }
 
+/// The words of `line`, in order.
+pub fn split(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c| !in_word(c)).filter(|w| !w.is_empty())
+}
+
 /// The words of `line`, sorted.
 pub fn words_of(line: &str) -> Vec<String> {
-    let mut words: Vec<String> = line.split(|c| !in_word(c)).filter(|w| !w.is_empty()).take(MAX_WORDS).map(str::to_string).collect();
+    let mut words: Vec<String> = split(line).take(MAX_WORDS).map(str::to_string).collect();
     words.sort_unstable();
     words
 }
@@ -117,7 +122,13 @@ pub fn weave(base: &str, mine: &str, theirs: &str, clash: Clash) -> Option<Strin
             other
         } else if has(&ours, &other) {
             ours
-        } else if ours == other || clash == Clash::Theirs {
+        } else if ours == other {
+            other
+        } else if clash == Clash::Theirs {
+            // Words both only put in took the place of nothing: neither is lost.
+            if run.is_empty() {
+                out.extend(ours);
+            }
             other
         } else {
             return None;
