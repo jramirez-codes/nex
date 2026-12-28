@@ -182,6 +182,8 @@ pub(super) fn ascent(p: &Painter, font: FontId) -> f32 {
 /// Where a line's letters are in its rows.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Seat {
+    /// Where its galley has the first row's baseline.
+    pub baseline: f32,
     /// How far below where its galley has them they are drawn, in whole pixels.
     pub drop: f32,
     /// The middle of its first row's capitals as drawn, from the row's top.
@@ -199,7 +201,7 @@ pub(super) fn seat(p: &Painter, l: &Look) -> Seat {
     let high = capital.pos.y + capital.uv_rect.offset.y + capital.uv_rect.size.y / 2.0;
     let ppp = p.pixels_per_point();
     let drop = (l.lh.round_to_pixels(ppp) / 2.0 - high).round_to_pixels(ppp);
-    Seat { drop, middle: high + drop }
+    Seat { baseline: capital.pos.y, drop, middle: high + drop }
 }
 
 /// Move the glyphs of the char ranges `codes` (inline code) down by `drop`, onto the baseline

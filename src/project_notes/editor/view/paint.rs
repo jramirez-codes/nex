@@ -13,7 +13,7 @@ use crate::project_notes::editor::model::{LineKind, Pos};
 use crate::project_notes::editor::view::layout::Layout;
 use crate::project_notes::editor::view::line::{LineView, baselines, glyph_rects};
 use crate::project_notes::editor::view::sizes::*;
-use crate::project_notes::editor::view::text::{ascent, font, format, look, measure};
+use crate::project_notes::editor::view::text::{format, look, measure};
 use crate::ui::theme::Theme;
 
 /// Which lines' fold arrows are drawn besides the folded ones', which always are.
@@ -105,9 +105,8 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             && !(v.lead_yields && arrow.is_some())
         {
             // On the text's baseline, also when its font was scaled down.
-            let own = g.job.sections[0].format.font_id.clone();
-            let drop = ascent(p, font(&look(v.kind, t, v.zoom), false, false)) - ascent(p, own);
-            text(origin + Vec2::new(left, v.top + v.seat.drop + drop), g);
+            let own = g.rows[0].glyphs[0].pos.y;
+            text(origin + Vec2::new(left, v.top + v.seat.drop + v.seat.baseline - own), g);
         }
         if let Some(g) = &v.galley {
             text(text_at, g);
