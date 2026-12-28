@@ -118,6 +118,7 @@ CHEVRON, FIRST_ROW, NOTE_ROW, ASIDE = (1151, 158), (760, 255), (760, 494), (1000
 # In the pane beside it: a spot below a terminal's text, the end of the note's last item, a line of
 # the note the agent changes (past its text), and the note's Run button.
 IN_TERMINAL, LAST_ITEM, EDITED_LINE, RUN_BUTTON = (330, 520), (480, 283), (550, 257), (506, 439)
+TICKED_BOX = (57, 204)  # of the note's first task, done from the start
 
 
 def team(d) -> None:
@@ -194,7 +195,9 @@ def notes(d) -> None:
     d.cue("talk")
     d.mark("notes", "start")
     d.glide(*NOTE_ROW, 0.8)
+    before = d.pixel(*TICKED_BOX)
     d.click(after=0.9)
+    d.wait_for_change(*TICKED_BOX, before=before)  # on a busy machine the note takes longer to show
     d.mark("notes", "open")
     d.cue("note")
     before = d.pixel(*EDITED_LINE)
