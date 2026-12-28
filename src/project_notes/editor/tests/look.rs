@@ -8,6 +8,8 @@ use crate::project_notes::editor::tests::{Rig, SHIFT, laid_out, layout_of, place
 use crate::project_notes::editor::view::heading_weight;
 use crate::ui::theme::Theme;
 
+mod level;
+
 #[test]
 fn headings_are_sized_like_obsidians() {
     let mut rig = Rig::new();
