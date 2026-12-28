@@ -2,11 +2,12 @@
 
 use super::added;
 use super::diff::{Hunk, hunks};
-use super::words::{ALIKE, Content, share};
+use super::words::{self, ALIKE, Content, likeness};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// The most pairs of lines compared in one run of changed lines, and in all of a note's: past
-/// them, only lines at the same place of a run are.
+/// them, only lines that say the same are one line.
 const MAX_PAIRS: usize = 10_000;
 const MAX_PAIRS_IN_ALL: usize = 60_000;
 
@@ -33,13 +34,15 @@ impl Side {
         let mut next = 0;
         let mut left = MAX_PAIRS_IN_ALL;
         let end = Hunk { a: base.len()..base.len(), b: side.len()..side.len() };
-        for hunk in hunks(base, side).into_iter().chain([end]) {
+        let changes = hunks(base, side);
+        let said = [said_in(base, changes.iter().map(|h| h.a.clone())), said_in(side, changes.iter().map(|h| h.b.clone()))];
+        for hunk in changes.into_iter().chain([end]) {
             while out.fates.len() < hunk.a.start {
                 let kept = hunk.b.start - (hunk.a.start - out.fates.len());
                 out.line(Fate::Kept(kept), next..kept);
                 next = kept + 1;
             }
-            for (i, j) in edited(&base[hunk.a.clone()], &side[hunk.b.clone()], &mut left) {
+            for (i, j) in edited(&base[hunk.a.clone()], &side[hunk.b.clone()], &said, &mut left) {
                 let (i, j) = (hunk.a.start + i, hunk.b.start + j);
                 while out.fates.len() < i {
                     out.line(Fate::Gone, next..next);
@@ -98,26 +101,72 @@ fn contents(lines: &[String]) -> Vec<Content<'_>> {
     lines.iter().map(|l| Content::of(l)).collect()
 }
 
-/// Which lines of `new` are lines of `old` edited, in order: the pairs that together share the
-/// most words, each of them enough. `left` is how many pairs may still be compared.
-fn edited(old: &[String], new: &[String], left: &mut usize) -> Vec<(usize, usize)> {
-    let pairs = old.len() * new.len();
-    if pairs == 0 {
+/// What the lines with words say, of those in `runs`.
+fn said_in(lines: &[String], runs: impl Iterator<Item = Range<usize>>) -> HashSet<&str> {
+    runs.flat_map(|run| &lines[run]).filter_map(|l| words::said(l)).collect()
+}
+
+/// Which lines of `new` are lines of `old` edited, in order. Those that say the same go first,
+/// so that a tick never leaves its task for one much like it; then, between them, the pairs
+/// [`alike`] finds. `said` is what the changed lines of the two sides say; `left` is how many pairs may
+/// still be compared.
+fn edited(old: &[String], new: &[String], said: &[HashSet<&str>; 2], left: &mut usize) -> Vec<(usize, usize)> {
+    if old.is_empty() || new.is_empty() {
         return Vec::new();
     }
     let (a, b) = (contents(old), contents(new));
-    if pairs > MAX_PAIRS.min(*left) {
-        return (0..a.len().min(b.len())).filter(|&i| share(&a[i], &b[i]) >= ALIKE).map(|i| (i, i)).collect();
+    // (A line without words is no sign of its place.)
+    fn key<'a>(lines: &'a [Content], side: usize) -> Vec<(&'a str, usize)> {
+        let of = |(n, c): (usize, &'a Content)| c.says().map_or(("", 2 * n + side), |text| (text, 0));
+        lines.iter().enumerate().map(of).collect()
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let end = Hunk { a: a.len()..a.len(), b: b.len()..b.len() };
+    for hunk in hunks(&key(&a, 1), &key(&b, 2)).into_iter().chain([end]) {
+        out.extend((i..hunk.a.start).zip(j..hunk.b.start));
+        let pairs = alike(&a[hunk.a.clone()], &b[hunk.b.clone()], said, left);
+        out.extend(pairs.into_iter().map(|(i, j)| (hunk.a.start + i, hunk.b.start + j)));
+        (i, j) = (hunk.a.end, hunk.b.end);
+    }
+    out
+}
+
+/// What a pair where one line has all of the other's words weighs beside one that only shares
+/// many: more than all such pairs of a run together.
+const HOLDS: f64 = 10_000.0;
+
+/// The pairs of lines, in order, that together share the most words, each of them enough: first
+/// those where one line has all of the other's. A line that is still there word for word, or
+/// with more to it, is no other line edited. Past the bounds there are none.
+fn alike(a: &[Content], b: &[Content], [old, new]: &[HashSet<&str>; 2], left: &mut usize) -> Vec<(usize, usize)> {
+    let pairs = a.len() * b.len();
+    if pairs == 0 || pairs > MAX_PAIRS.min(*left) {
+        return Vec::new();
     }
     *left -= pairs;
+    let there = |c: &Content, in_other: &HashSet<&str>| c.says().is_some_and(|text| in_other.contains(text));
+    let (gone_a, new_b): (Vec<bool>, Vec<bool>) = (a.iter().map(|c| !there(c, new)).collect(), b.iter().map(|c| !there(c, old)).collect());
     let width = b.len() + 1;
     let at = |i: usize, j: usize| i * width + j;
-    // The most the lines from `i` and `j` on can share.
-    let mut best = vec![0.0f32; (a.len() + 1) * width];
+    let mut like = vec![(0.0, false); a.len() * width];
+    let (mut held_a, mut held_b) = (vec![false; a.len()], vec![false; b.len()]);
+    for i in (0..a.len()).filter(|&i| gone_a[i]) {
+        for j in (0..b.len()).filter(|&j| new_b[j]) {
+            let (share, holds) = likeness(&a[i], &b[j]);
+            like[at(i, j)] = (share, holds);
+            held_a[i] |= holds;
+            held_b[j] |= holds;
+        }
+    }
+    // The most the lines from `i` and `j` on can weigh.
+    let mut best = vec![0.0f64; (a.len() + 1) * width];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            let share = share(&a[i], &b[j]);
-            let with = if share >= ALIKE { share + best[at(i + 1, j + 1)] } else { 0.0 };
+            let (share, holds) = like[at(i, j)];
+            let fits = share >= ALIKE && (holds || !(held_a[i] || held_b[j]));
+            let weight = f64::from(share) * if holds { HOLDS } else { 1.0 };
+            let with = if fits { weight + best[at(i + 1, j + 1)] } else { 0.0 };
             best[at(i, j)] = with.max(best[at(i + 1, j)]).max(best[at(i, j + 1)]);
         }
     }

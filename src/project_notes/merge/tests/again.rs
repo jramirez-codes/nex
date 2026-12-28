@@ -1,4 +1,4 @@
-//! The second round of the review: short lines, changes that touch, blanks at the end.
+//! From the review: short lines, changes that touch, blanks at the end, ticks among tasks alike.
 
 use super::{began_from, check, lines, merged};
 use crate::project_notes::merge::{Clash, merge, merge_texts, place};
@@ -92,6 +92,76 @@ fn a_line_both_add_is_there_once_beside_a_line_that_changed() {
     ]);
 }
 
+/// `n` tasks alike but for a number, with `line` making each line of its number.
+fn servers(n: usize, line: impl Fn(usize) -> String) -> String {
+    (1..=n).map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_tick_stays_on_its_task_among_tasks_alike() {
+    check(&[
+        (
+            "- [ ] water the plants\n- [ ] water the garden",
+            "- [ ] water the plants\n- [x] water the garden",
+            "- [ ] water the garden (Mon)\n- [ ] water the lawn (Tue)",
+            "- [x] water the garden (Mon)\n- [ ] water the lawn (Tue)",
+        ),
+        (
+            "- [ ] check server 1\n- [ ] check server 2",
+            "- [ ] check server 1\n- [x] check server 2",
+            "  - [ ] check server 2\n  - [ ] check server 3",
+            "  - [x] check server 2\n  - [ ] check server 3",
+        ),
+        // The task itself went further down: it isn't the one now in its place.
+        (
+            "- [ ] check server 1\n- [ ] eggs",
+            "- [x] check server 1\n- [ ] eggs",
+            "- [ ] check server 4\n- [ ] eggs\n  - [ ] check server 1",
+            "- [x] check server 1\n- [ ] check server 4\n- [ ] eggs\n  - [ ] check server 1",
+        ),
+    ]);
+    // More lines than are compared pair by pair.
+    let base = servers(101, |n| format!("- [ ] check server {n}"));
+    let mine = servers(101, |n| format!("- [{}] check server {n}", if n == 50 { "x" } else { " " }));
+    let theirs = servers(101, |n| format!("  - [ ] check server {n}"));
+    check(&[(
+        &base,
+        &mine,
+        &format!("# Servers\n{theirs}"),
+        &format!("# Servers\n{}", theirs.replace("[ ] check server 50", "[x] check server 50")),
+    )]);
+}
+
+#[test]
+fn a_replacement_theirs_has_in_part_stays_in_order() {
+    check(&[("a b c\nq r s", "X\nY", "a b c d\nX\nq r s", "a b c d\nX\nY")]);
+}
+
+#[test]
+fn blanks_alone_tell_whether_a_save_landed() {
+    for (base, tried, theirs, want) in [
+        ("- x y", "  - x y", "- x y z", "  - x y z"),
+        ("buy milk", "buy milk ", "buy oat milk", "buy oat milk "),
+        ("- x y", "  - x y", "  - x y z", "  - x y z"),
+    ] {
+        let all = [tried.to_string()];
+        assert_eq!(merge_texts(began_from(base, &all, theirs), tried, theirs), want, "{base:?} {theirs:?}");
+    }
+    let tried = ["  - x y".to_string()];
+    assert_eq!(began_from("- x y", &tried, "  - x y z"), "  - x y");
+}
+
+#[test]
+fn a_blank_the_other_side_typed_at_the_end_stays() {
+    check(&[("buy milk", "buy oat milk", "buy milk ", "buy oat milk "), ("buy milk ", "buy oat milk ", "buy milk", "buy oat milk ")]);
+}
+
+#[test]
+fn a_very_long_word_is_of_one_place() {
+    let of = |a: &str, b: &str| format!("see x.{a}/{}{b} now", "p/".repeat(80));
+    check(&[(&of("com", "a"), &of("com", "b"), &of("org", "a"), &format!("{}\n{}", of("com", "b"), of("org", "a")))]);
+}
+
 /// Mine ticks, theirs puts other tasks in place of some, often with a word in common: a tick
 /// stays on its task, and no line is of two.
 #[test]
@@ -122,6 +192,57 @@ fn a_tick_stays_on_its_own_task() {
             assert_eq!(strange, None, "seed {seed}: {base:?} {a:?} {b:?}");
             let new = theirs.iter().filter(|l| !base.contains(l));
             assert!(new.clone().all(|l| out.contains(l)), "seed {seed}: {base:?} {a:?} {b:?} {out:?}");
+        }
+    }
+}
+
+/// Tasks of three and four words that differ in one. Mine ticks some; theirs indents or extends
+/// every line and takes tasks out, puts in others like them, or moves one. A tick is on its own
+/// task wherever that is, and never on another the note had. (A task taken out while one alike
+/// but for a word comes in its place can't be told from a task reworded.)
+#[test]
+fn a_tick_stays_on_its_own_task_among_many_alike() {
+    for seed in 0..2000 {
+        let mut rng = super::random::Rng::new(seed);
+        let long = seed % 200 == 0;
+        let task = |n: usize| match n % 3 {
+            0 => format!("check server {n}"),
+            1 => format!("water the plant {n}"),
+            _ => format!("call {n} about milk"),
+        };
+        let count = if long { 101 + rng.below(40) } else { 1 + rng.below(8) };
+        let base: Vec<usize> = (0..count).collect();
+        let ticked: Vec<usize> = base.iter().copied().filter(|_| rng.below(3) == 0).collect();
+        let mut theirs = base.clone();
+        for new in 0..rng.below(4) {
+            match rng.below(3) {
+                0 if theirs.len() > 1 => drop(theirs.remove(rng.below(theirs.len()))),
+                1 => theirs.insert(rng.below(theirs.len() + 1), 1000 + new),
+                _ => {
+                    let moved = theirs.remove(rng.below(theirs.len()));
+                    theirs.insert(rng.below(theirs.len() + 1), moved);
+                }
+            }
+        }
+        // (Past the bound only lines that say the same are one.)
+        let (indent, more) = [("  ", ""), ("", " (Mon)"), ("\t", " (Mon)")][if long { 0 } else { rng.below(3) }];
+        let note = |of: &[usize], line: &dyn Fn(usize) -> String| of.iter().map(|n| line(*n)).collect::<Vec<_>>();
+        let was = note(&base, &|n| format!("- [ ] {}", task(n)));
+        let mine = note(&base, &|n| format!("- [{}] {}", if ticked.contains(&n) { "x" } else { " " }, task(n)));
+        let other = note(&theirs, &|n| format!("{indent}- [ ] {}{more}", task(n)));
+        for (a, b) in [(&mine, &other), (&other, &mine)] {
+            let out: Vec<String> = merge(&was, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
+            let told = || format!("seed {seed}: {was:?}\n{a:?}\n{b:?}\n{out:?}");
+            let is = |line: &str, n: usize| line.trim_start().strip_suffix(more).unwrap_or(line.trim_start()).get(6..) == Some(&task(n));
+            for line in out.iter().filter(|l| l.contains("[x]")) {
+                let of = base.iter().find(|n| is(line, **n));
+                assert!(of.is_none_or(|n| ticked.contains(n)), "{line:?} was never ticked, {}", told());
+                let gone = ticked.iter().any(|n| !theirs.contains(n));
+                assert!(of.is_some() || gone, "{line:?} is new, {}", told());
+            }
+            for n in ticked.iter().filter(|n| theirs.contains(n)) {
+                assert!(out.iter().any(|l| l.contains("[x]") && is(l, *n)), "{n} lost its tick, {}", told());
+            }
         }
     }
 }

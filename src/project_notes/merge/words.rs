@@ -94,14 +94,30 @@ impl Content<'_> {
         words.sort_unstable();
         Content { words, text }
     }
+
+    /// What it says, if it has words: two lines with the same are the same line.
+    pub fn says(&self) -> Option<&str> {
+        (!self.words.is_empty()).then_some(self.text)
+    }
+}
+
+/// What `line` says after its marks, if it has words.
+pub fn said(line: &str) -> Option<&str> {
+    let text = unmarked(line);
+    text.contains(in_word).then_some(text)
 }
 
 /// How much two lines say the same, from 0 to 1: by their words. Where one has all of the
 /// other's words, or they differ by a word that only goes on (a save can fall in the middle of
 /// typing it), at least [`ALIKE`]. List marks, boxes and blanks say nothing.
 pub fn share(a: &Content, b: &Content) -> f32 {
+    likeness(a, b).0
+}
+
+/// The [`share`] of two lines, and whether one has all of the other's words and little more.
+pub fn likeness(a: &Content, b: &Content) -> (f32, bool) {
     if a.words.is_empty() || b.words.is_empty() {
-        return if a.text == b.text { 1.0 } else { 0.0 };
+        return (if a.text == b.text { 1.0 } else { 0.0 }, false);
     }
     let (mut i, mut j, mut both) = (0, 0, 0);
     while i < a.words.len() && j < b.words.len() {
@@ -112,12 +128,12 @@ pub fn share(a: &Content, b: &Content) -> f32 {
         }
     }
     let share = 2.0 * both as f32 / (a.words.len() + b.words.len()) as f32;
+    let holds = both == a.words.len().min(b.words.len());
     if share >= ALIKE {
-        return share;
+        return (share, holds);
     }
-    let grew =
-        both == a.words.len().min(b.words.len()) || (a.words.len() == b.words.len() && both + 1 == a.words.len() && word_goes_on(a.text, b.text));
-    if grew { ALIKE } else { share }
+    let grew = holds || (a.words.len() == b.words.len() && both + 1 == a.words.len() && word_goes_on(a.text, b.text));
+    (if grew { ALIKE } else { share }, false)
 }
 
 /// Whether the word in which these two lines differ is the start of the other's. A number that
@@ -131,14 +147,21 @@ fn word_goes_on(a: &str, b: &str) -> bool {
 }
 
 /// Whether `line` has every change that made `was` into `change`: all the pieces of `change`,
-/// in their order, and none that it took out.
+/// in their order, and none that it took out. Blanks it changed must be so in `line` too.
 pub fn has_change(was: &str, change: &str, line: &str) -> bool {
     let (was, change, line) = (pieces(was), pieces(change), pieces(line));
     let mut rest = line.iter();
     let added = change.iter().filter(|p| !p.trim().is_empty()).all(|p| rest.any(|q| q == p));
     let gone = hunks(&was, &line);
     let is_gone = |i: usize| gone.get(gone.partition_point(|h| h.a.end <= i)).is_some_and(|h| h.a.contains(&i));
-    added && hunks(&was, &change).into_iter().flat_map(|h| h.a).all(|i| was[i].trim().is_empty() || is_gone(i))
+    let blank = |run: &[&str]| run.iter().all(|p| p.trim().is_empty());
+    added
+        && hunks(&was, &change).into_iter().all(|h| {
+            if blank(&was[h.a.clone()]) && blank(&change[h.b.clone()]) {
+                return gone.iter().any(|g| g.a == h.a && line[g.b.clone()] == change[h.b.clone()]);
+            }
+            h.a.clone().all(|i| was[i].trim().is_empty() || is_gone(i))
+        })
 }
 
 /// One side of a line, its changes taken in order.
@@ -186,7 +209,7 @@ fn meets(a: &Range<usize>, b: &Range<usize>) -> bool {
     a == b || (a.start < b.end && b.start < a.end)
 }
 
-/// The most pieces between two changes that can still be of one place.
+/// The most pieces between two changes looked at for something that parts them.
 const NEAR: usize = 64;
 
 /// Whether nothing parts the changes `h` of `m` and `g` of `t`, `h` being the first: no blank,
@@ -194,7 +217,9 @@ const NEAR: usize = 64;
 fn touch(base: &[&str], (m, h): (&Words, &Hunk), (t, g): (&Words, &Hunk)) -> bool {
     let blank = |p: &&str| p.starts_with(char::is_whitespace);
     let alone = |p: &str| p.starts_with(stands_alone);
+    // (Of a very long word only this much is looked at: the safe answer is that they touch.)
     let between = &base[h.a.end..g.a.start];
+    let between = &between[..between.len().min(NEAR)];
     // A blank taken out parts them no more where that joined what was around it.
     let far_h = h.b.start.checked_sub(1).and_then(|i| m.pieces.get(i));
     let far_g = t.pieces.get(g.b.end);
@@ -208,7 +233,7 @@ fn touch(base: &[&str], (m, h): (&Words, &Hunk), (t, g): (&Words, &Hunk)) -> boo
     let in_h = m.pieces[h.b.clone()].last().filter(|_| !splits_h && base[h.a.clone()].last().is_none_or(blank));
     let in_g = t.pieces[g.b.clone()].first().filter(|_| !splits_g && base[g.a.clone()].first().is_none_or(blank));
     let edges = [out_h, in_h, out_g, in_g];
-    between.len() <= NEAR && !edges.into_iter().flatten().chain(between).any(blank) && !between.windows(2).any(|w| alone(w[0]) && alone(w[1]))
+    !edges.into_iter().flatten().chain(between).any(blank) && !between.windows(2).any(|w| alone(w[0]) && alone(w[1]))
 }
 
 /// Which changes of `m` touch one of `t`: together they would make a time, an address or a
