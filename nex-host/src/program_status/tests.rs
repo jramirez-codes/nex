@@ -170,6 +170,59 @@ fn it_goes_with_the_program_that_said_it() {
     assert_eq!(said(&s).0, Some(Status::Idle));
 }
 
+/// Stopped with Ctrl+Z while it asks, another program used, and back with `fg`: OpenCode
+/// doesn't say it again.
+#[test]
+fn a_stopped_one_asks_again_once_it_is_back() {
+    let mut s = ProgramStatus::default();
+    for osc in ["7501;?".to_string(), IDLE.into(), "0;OC | fix the tests".into(), rec("blocked", "ses_1", FIX)] {
+        s.osc(osc.as_bytes(), || Some(7));
+    }
+    s.osc(b"0;u@host: ~", || Some(1));
+    s.osc(b"0;vim", || Some(9));
+    assert!(!s.asking(Some(1)) && !s.asking(Some(9)) && s.report(OPENCODE, Some(1), &[]).is_none());
+    assert!(s.asking(Some(7)) && s.up(Some(7)));
+    let r = s.report(OPENCODE, Some(7), &[]).unwrap();
+    assert_eq!((r.status.as_deref(), r.session_id.as_deref()), (Some("blocked"), Some("ses_1")));
+    // It goes on from there.
+    s.osc(b"7501;state=clear:id=ses_1", || Some(7));
+    assert!(!s.asking(Some(7)));
+    assert_eq!(s.report(OPENCODE, Some(7), &[]).unwrap().session_id.as_deref(), Some("ses_1"));
+    // Quitting, or a new one with the same number, ends it.
+    s.osc(rec("blocked", "ses_1", FIX).as_bytes(), || Some(7));
+    s.osc(b"0;u@host: ~", || Some(1));
+    s.osc(b"7501;?", || Some(7));
+    assert!(!s.asking(Some(7)) && s.report(OPENCODE, Some(7), &[]).is_none());
+    // Only so many are kept.
+    (10..100).for_each(|g| s.osc(IDLE.as_bytes(), || Some(g)));
+    assert_eq!(s.aside.len(), MAX_ASIDE);
+}
+
+/// `/new` after a first conversation that never got a title.
+#[test]
+fn a_second_untitled_conversation_is_its_own_too() {
+    let mut s = after(&[IDLE, "0;OpenCode", &rec("working", "ses_1", NEW), "0;OpenCode", "7501;state=clear:id=ses_1", IDLE, "0;OpenCode"]);
+    s.osc(rec("working", "ses_3", NEW).as_bytes(), || None);
+    assert_eq!(said(&s), (Some(Status::Idle), ses("ses_1")), "it could be another window's");
+    s.osc(b"0;OpenCode", || None);
+    s.osc(rec("blocked", "ses_3", NEW).as_bytes(), || None);
+    assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_3")));
+    // As 2.4.4 says it: the records twice, then the title.
+    s.osc(b"7501;state=clear:id=ses_3", || None);
+    let works = "7501;state=working:app=opencode";
+    for osc in [IDLE, "0;OpenCode", works, &rec("working", "ses_4", NEW), works, &rec("working", "ses_4", NEW), "0;OpenCode"] {
+        s.osc(osc.as_bytes(), || None);
+    }
+    s.osc(rec("blocked", "ses_4", NEW).as_bytes(), || None);
+    assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_4")));
+    // Another window's, which asks before this one prints its title again for some reason.
+    s.osc(b"7501;state=clear:id=ses_4", || None);
+    for osc in [IDLE, &rec("working", "ses_5", NEW), &rec("blocked", "ses_5", NEW), "0;OpenCode"] {
+        s.osc(osc.as_bytes(), || None);
+    }
+    assert_eq!((said(&s), s.asking(None)), ((Some(Status::Idle), ses("ses_4")), true));
+}
+
 /// Titles turned off in OpenCode: the one the shell set before says nothing.
 #[test]
 fn a_title_set_before_it_started_is_not_its_own() {
@@ -188,7 +241,7 @@ fn a_title_set_before_it_started_is_not_its_own() {
 fn only_so_many_sessions_are_kept() {
     let mut s = after(&[IDLE, "0;OC | fix the tests", &rec("blocked", "ses_1", FIX)]);
     (0..500).for_each(|i| s.osc(rec("working", &format!("ses_x{i}"), OTHER).as_bytes(), || None));
-    assert_eq!(s.pending.len(), MAX_PENDING);
+    assert_eq!(s.now.pending.len(), MAX_PENDING);
     assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_1")), "its own stays");
 }
 

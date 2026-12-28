@@ -346,7 +346,7 @@ mod tests {
         let state = state();
         // Reads a paste (its marks and `abc`), asks before the Enter, then stops asking.
         let script = r"p() { printf '\033]7501;state=%s:app=opencode\033\\' $1; }
-            sleep 3; printf '\033]0;OC | x\007'; p idle; sleep 1; printf '\033[?2004hup\n'
+            sleep 3; printf '\033]0;OC | x\007'; p idle; sleep 4; printf '\033[?2004hup\n'
             stty -icanon -echo min 1 time 0; dd bs=1 count=15 2>/dev/null; p blocked:id=s:title=eA==; echo asking
             sleep 2; stty min 0 time 5; n=$(dd bs=100 count=1 2>/dev/null | wc -c | tr -d ' '); echo during=$n
             stty min 1 time 0; p working:id=s:title=eA==; dd bs=1 count=1 2>/dev/null | od -c; echo end; sleep 30";

@@ -36,6 +36,8 @@ use crate::proto::Claude;
 
 /// How many sessions with something under way are kept.
 const MAX_PENDING: usize = 64;
+/// Of how many programs that aren't in the foreground now what they said is kept.
+const MAX_ASIDE: usize = 8;
 
 /// From least to most telling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,11 +68,20 @@ struct Pending {
     own: bool,
 }
 
-/// What a program's output has said of itself so far.
+/// What the programs in a terminal have said of themselves so far.
 #[derive(Debug, Default)]
 pub struct ProgramStatus {
-    /// The foreground process group that said all this, where that can be told.
+    /// The foreground process group that spoke last, where that can be told.
     by: Option<u32>,
+    now: Said,
+    /// What others said before it, by their group: one stopped with Ctrl+Z doesn't say it
+    /// again when it is back in the foreground.
+    aside: Vec<(u32, Said)>,
+}
+
+/// What one program has said of itself.
+#[derive(Debug, Default)]
+struct Said {
     app: Option<Cli>,
     /// The state of all its sessions together.
     all: Option<State>,
@@ -82,7 +93,7 @@ pub struct ProgramStatus {
     /// That title has said which session the window is on: another one of the same name
     /// isn't it.
     named: bool,
-    /// The session whose first record was the last thing said.
+    /// The session that has just begun: since its first record nothing but that it works.
     began: Option<String>,
 }
 
@@ -95,21 +106,71 @@ impl ProgramStatus {
         if title.is_none() && record.is_none() {
             return;
         }
-        let by = foreground().or(self.by);
-        if by != self.by || record == Some(b"?") {
-            *self = ProgramStatus { by, ..ProgramStatus::default() };
-        }
-        let began = self.began.take();
+        self.turn_to(foreground().or(self.by));
         if let Some(t) = title {
-            let title = Some(String::from_utf8_lossy(t).into_owned()).filter(|t| !t.is_empty());
-            let again = title == self.title;
-            self.named &= again;
-            self.title = title;
-            self.claim(began.filter(|_| again));
+            self.now.titled(String::from_utf8_lossy(t).into_owned());
+        } else if record == Some(b"?") {
+            self.now = Said::default();
         } else if let Some(fields) = record {
-            self.record(&String::from_utf8_lossy(fields));
-            self.claim(None);
+            self.now.record(&String::from_utf8_lossy(fields));
+            self.now.claim(None);
         }
+    }
+
+    /// Group `by` speaks now: put aside what another one said, and take back what it said.
+    fn turn_to(&mut self, by: Option<u32>) {
+        if by == self.by {
+            return;
+        }
+        let back = self.aside.iter().position(|(g, _)| Some(*g) == by).map(|i| self.aside.remove(i).1);
+        let before = std::mem::replace(&mut self.now, back.unwrap_or_default());
+        // A title alone tells nothing once its program isn't in front.
+        if let Some(group) = self.by.filter(|_| before.all.is_some()) {
+            if self.aside.len() >= MAX_ASIDE {
+                self.aside.remove(0);
+            }
+            self.aside.push((group, before));
+        }
+        self.by = by;
+    }
+
+    /// What the program in the `foreground` said. When its group or the last speaker's can't
+    /// be told, it is taken to be that one.
+    fn of(&self, foreground: Option<u32>) -> Option<&Said> {
+        if self.by.is_none() || foreground.is_none() || self.by == foreground {
+            return Some(&self.now);
+        }
+        self.aside.iter().find(|(g, _)| Some(*g) == foreground).map(|(_, said)| said)
+    }
+
+    /// Whether the terminal's `foreground` process group has said anything a program does once
+    /// it is up: a title or a record.
+    pub fn up(&self, foreground: Option<u32>) -> bool {
+        self.of(foreground).is_some_and(|s| s.title.is_some() || s.all.is_some())
+    }
+
+    /// What `cli`, the terminal's `foreground` process group, run as `argv`, reports: its
+    /// status, and the conversation it is in once it has had a turn. `None` when it reports
+    /// nothing (OpenCode 1).
+    pub fn report(&self, cli: Cli, foreground: Option<u32>, argv: &[String]) -> Option<Claude> {
+        self.of(foreground)?.report(cli, argv)
+    }
+
+    /// Whether the terminal's `foreground` program may be showing the user a prompt, by what
+    /// it says itself: also when that could be another window's, as typing would answer it.
+    pub fn asking(&self, foreground: Option<u32>) -> bool {
+        self.of(foreground).is_some_and(Said::asking)
+    }
+}
+
+impl Said {
+    fn titled(&mut self, title: String) {
+        let began = self.began.take();
+        let title = Some(title).filter(|t| !t.is_empty());
+        let again = title == self.title;
+        self.named &= again;
+        self.title = title;
+        self.claim(began.filter(|_| again));
     }
 
     fn record(&mut self, fields: &str) {
@@ -120,15 +181,20 @@ impl ProgramStatus {
             Some("working") => State::Working,
             Some("blocked") => State::Blocked,
             Some("clear") => {
+                self.began = None;
                 match id {
                     Some(id) => self.pending.retain(|p| p.id != id),
                     // It is quitting.
-                    None => *self = ProgramStatus { by: self.by, ..ProgramStatus::default() },
+                    None => *self = Said::default(),
                 }
                 return;
             }
             _ => return,
         };
+        // OpenCode says it twice before the title of a second conversation in the window.
+        if state != State::Working || id.is_some_and(|id| self.began.as_deref() != Some(id)) {
+            self.began = None;
+        }
         if let Some(app) = field("app") {
             self.app = clis::by_kind(app);
         }
@@ -160,10 +226,15 @@ impl ProgramStatus {
     /// Mark the session the window is on as its own, once the title says which it is.
     /// `began`: the session that had just begun when the same title was printed once more.
     fn claim(&mut self, began: Option<String>) {
-        let (Some(app), Some(title), false) = (self.app, self.title.as_deref(), self.named) else { return };
+        let (Some(app), Some(title)) = (self.app, self.title.as_deref()) else { return };
         // A title with a task in it is some session's; one without (`OpenCode`) says no more
         // than that the session has no title yet.
         let titled = app.title_task(title) != title;
+        // Once the one it named is through, a window with no title yet may be on a next one.
+        let through = !titled && !self.pending.iter().any(|p| Some(&p.id) == self.session.as_ref());
+        if self.named && !through {
+            return;
+        }
         // Of several by that name, the newest: the others were there before the title was.
         let on = self.pending.iter_mut().rev().find(|p| app.title_names(title, p.title.as_deref()) && (titled || began.as_ref() == Some(&p.id)));
         if let Some(p) = on {
@@ -173,23 +244,8 @@ impl ProgramStatus {
         }
     }
 
-    /// Whether it has said anything a program does once it is up, a title or a record, and is
-    /// still the terminal's `foreground` process group.
-    pub fn up(&self, foreground: Option<u32>) -> bool {
-        self.still(foreground) && (self.title.is_some() || self.all.is_some())
-    }
-
-    /// Whether the program that said all this is the one in the `foreground` now. When either
-    /// can't be told, it is taken to be.
-    fn still(&self, foreground: Option<u32>) -> bool {
-        self.by.is_none() || foreground.is_none() || self.by == foreground
-    }
-
-    /// What `cli`, the terminal's `foreground` process group, run as `argv`, reports: its
-    /// status, and the conversation it is in once it has had a turn. `None` when it reports
-    /// nothing (OpenCode 1).
-    pub fn report(&self, cli: Cli, foreground: Option<u32>, argv: &[String]) -> Option<Claude> {
-        let all = self.all.filter(|_| self.app == Some(cli) && self.still(foreground))?;
+    fn report(&self, cli: Cli, argv: &[String]) -> Option<Claude> {
+        let all = self.all.filter(|_| self.app == Some(cli))?;
         // Until it has been on another, it is on the one it was started with.
         let session = self.session.clone().or_else(|| cli.session_named(argv).filter(|id| valid_id(id)));
         // With its titles turned off nothing says which session it is on: take them all.
@@ -204,10 +260,8 @@ impl ProgramStatus {
         Some(Claude { session_id: session, status: Some(state.word().into()), ..Claude::default() })
     }
 
-    /// Whether the terminal's `foreground` program may be showing the user a prompt, by what
-    /// it says itself: also when that could be another window's, as typing would answer it.
-    pub fn asking(&self, foreground: Option<u32>) -> bool {
-        let (Some(app), Some(all), true) = (self.app, self.all, self.still(foreground)) else { return false };
+    fn asking(&self) -> bool {
+        let (Some(app), Some(all)) = (self.app, self.all) else { return false };
         let Some(title) = &self.title else { return all == State::Blocked };
         let could_be = |p: &Pending| p.own || p.title.is_none() || app.title_names(title, p.title.as_deref());
         self.pending.iter().any(|p| p.state == State::Blocked && could_be(p))

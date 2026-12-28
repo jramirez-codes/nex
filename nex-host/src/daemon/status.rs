@@ -242,6 +242,22 @@ mod tests {
         kill_all(&state);
     }
 
+    /// OpenCode 1 says nothing itself: each of its permission dialogs is seen on its screen.
+    #[test]
+    fn a_dialog_of_opencode_1_needs_you() {
+        let state = state();
+        let marks = ["△ Permission required", "△ Always allow", "△ Reject permission"];
+        assert_eq!(clis::OPENCODE.dialog_marks(), marks);
+        let asking = marks.map(|m| {
+            let script = format!("printf '\\033]0;OC | x\\007  {m}\\n'; sleep 30");
+            crate::daemon::testing::start_kind(&state, m, m, &["sh", "-c", &script], None, "opencode")
+        });
+        for a in &asking {
+            wait_for("its dialog to be seen", WAIT, || a.session(now_ms()).status == Status::NeedsYou);
+        }
+        kill_all(&state);
+    }
+
     #[test]
     fn a_dialog_on_screen_needs_you() {
         let home = std::env::temp_dir().join(format!("nex-host-{}-a_dialog_on_screen_needs_you", std::process::id()));

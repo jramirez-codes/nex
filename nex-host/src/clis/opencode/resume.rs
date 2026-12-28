@@ -8,9 +8,10 @@
 /// Subcommands that aren't a conversation (version 1's and 2's): run again as they were.
 #[rustfmt::skip]
 const OTHER_COMMANDS: &[&str] = &[
-    "acp", "agent", "api", "attach", "auth", "completion", "db", "debug", "export", "github",
-    "import", "machine", "mcp", "models", "pair", "plug", "plugin", "pr", "providers", "reload",
-    "serve", "service", "session", "stats", "uninstall", "update", "upgrade", "web",
+    "acp", "agent", "api", "attach", "auth", "completion", "console", "db", "debug", "export",
+    "generate", "github", "import", "login", "machine", "mcp", "models", "pair", "plug", "plugin",
+    "pr", "providers", "reload", "serve", "service", "session", "stats", "uninstall", "update",
+    "upgrade", "web",
 ];
 
 /// Options followed by a value, beside `--prompt` and `--session` (version 1's and 2's, of the
@@ -18,6 +19,19 @@ const OTHER_COMMANDS: &[&str] = &[
 const WITH_VALUE: &[&str] =
     &["--agent", "--completions", "--cors", "--hostname", "--log-level", "--mdns-domain", "--model", "--port", "--replay-limit", "--server"];
 const LETTERS_WITH_VALUE: &str = "m";
+
+/// The ones only `run` has. (Its `-w` takes one only after a `=`.)
+const RUN_WITH_VALUE: &[&str] = &["--attach", "--command", "--dir", "--file", "--format", "--password", "--title", "--username", "--variant"];
+const RUN_LETTERS_WITH_VALUE: &str = "fpu";
+
+/// Of the options after `run`, the ones the interface takes as well: which server the
+/// conversation is on, and logging.
+const KEPT_FROM_RUN: &[&str] = &["--log-level", "--print-logs", "--server", "--standalone"];
+
+/// Any other option is a yes or no, and takes one of these as its value when it is the next
+/// word (`--auto false`).
+const YES: &[&str] = &["1", "on", "true", "y", "yes"];
+const NO: &[&str] = &["0", "n", "no", "off", "false"];
 
 /// What a command line says, taken apart.
 #[derive(Default)]
@@ -38,7 +52,7 @@ fn parse(args: &[String]) -> Option<Line> {
     let mut line = Line::default();
     let mut words = 0;
     let mut only_words = false;
-    let mut args = args.iter();
+    let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         if only_words || !arg.starts_with('-') || arg == "-" {
             words += 1;
@@ -56,14 +70,19 @@ fn parse(args: &[String]) -> Option<Line> {
             match flag {
                 "--prompt" => drop(inline.or_else(|| args.next().cloned())),
                 "--session" => line.named = inline.or_else(|| args.next().cloned()),
-                "--continue" => line.latest = true,
-                "--fork" => line.fork = true,
-                // `run` has options of its own, which the interface doesn't take.
-                _ if line.run => {}
+                "--continue" => line.latest = yes(inline.or_else(|| yes_or_no(&mut args))),
+                "--fork" => line.fork = yes(inline.or_else(|| yes_or_no(&mut args))),
                 _ => {
-                    line.keep.push(arg.clone());
-                    if inline.is_none() && WITH_VALUE.contains(&flag) {
-                        line.keep.extend(args.next().cloned());
+                    let valued = WITH_VALUE.contains(&flag) || line.run && RUN_WITH_VALUE.contains(&flag);
+                    let value = match inline {
+                        Some(_) => None,
+                        None if valued => args.next().cloned(),
+                        None => yes_or_no(&mut args),
+                    };
+                    // `run` has options of its own, which the interface doesn't take.
+                    if !line.run || KEPT_FROM_RUN.contains(&flag) {
+                        line.keep.push(arg.clone());
+                        line.keep.extend(value);
                     }
                 }
             }
@@ -75,19 +94,38 @@ fn parse(args: &[String]) -> Option<Line> {
     Some(line)
 }
 
+type Words<'a> = std::iter::Peekable<std::slice::Iter<'a, String>>;
+
+/// The next word, if it is a yes or a no.
+fn yes_or_no(args: &mut Words) -> Option<String> {
+    args.next_if(|a| YES.contains(&a.as_str()) || NO.contains(&a.as_str())).cloned()
+}
+
+/// Whether an option given with `value` (or none) is on.
+fn yes(value: Option<String>) -> bool {
+    value.is_none_or(|v| !NO.contains(&v.as_str()))
+}
+
 /// Take in short options written together: `-c`, `-cs ID`, `-sID`, `-s=ID`.
-fn letters<'a>(all: &str, args: &mut impl Iterator<Item = &'a String>, line: &mut Line) {
+fn letters(all: &str, args: &mut Words, line: &mut Line) {
     let mut keep = String::from("-");
     for (i, c) in all.char_indices() {
         let rest = &all[i + c.len_utf8()..];
-        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        let after_equals = rest.strip_prefix('=');
+        let rest = after_equals.unwrap_or(rest);
         let mut value = || if rest.is_empty() { args.next().cloned() } else { Some(rest.to_string()) };
-        if c == 'c' {
-            line.latest = true;
-        } else if c == 's' {
+        if c == 's' {
             line.named = value();
             break;
-        } else if LETTERS_WITH_VALUE.contains(c) {
+        } else if c == 'c' {
+            let given = after_equals.map(str::to_string);
+            line.latest = yes(given.or_else(|| rest.is_empty().then(|| yes_or_no(args)).flatten()));
+            if after_equals.is_some() {
+                break;
+            }
+        } else if line.run && c == 'w' && after_equals.is_some() {
+            break;
+        } else if LETTERS_WITH_VALUE.contains(c) || line.run && RUN_LETTERS_WITH_VALUE.contains(c) {
             let value = value();
             if !line.run {
                 line.keep.push(format!("{keep}{c}"));
@@ -185,6 +223,18 @@ mod tests {
             ("opencode --log-level info run --format json fix", None, "opencode --log-level info --continue"),
             ("opencode run -s ses_A x", None, "opencode --session ses_A"),
             ("opencode run --agent plan /x", None, "opencode --continue"),
+            ("opencode run -w=fixes DOIT", None, "opencode --continue"),
+            ("opencode run -w fixes -s ses_A", None, "opencode --session ses_A"),
+            ("opencode run -fsrc/x DOIT", None, "opencode --continue"),
+            ("opencode run --title -s DOIT", None, "opencode --continue"),
+            ("opencode run --file -s --format json -m a/b x", None, "opencode --continue"),
+            // Which server it is on stays, and what `run` may do by itself doesn't.
+            ("opencode run --server http://h -s ses_A --auto x", None, "opencode --server http://h --session ses_A"),
+            ("opencode run --standalone x", None, "opencode --standalone --continue"),
+            // A yes or no is the value of the option before it.
+            ("opencode --auto false", None, "opencode --auto false --continue"),
+            ("opencode --yolo off sub", Some("ses_1"), "opencode --yolo off --session ses_1"),
+            ("opencode --auto=false", None, "opencode --auto=false --continue"),
             // A value isn't a subcommand.
             ("opencode --server run --auto", None, "opencode --server run --auto --continue"),
             // It has moved into a relative folder.
@@ -209,7 +259,15 @@ mod tests {
 
     #[test]
     fn other_subcommands_are_not_conversations() {
-        for other in ["opencode serve --port 1", "opencode auth login", "opencode --log-level error serve"] {
+        for other in [
+            "opencode serve --port 1",
+            "opencode auth login",
+            "opencode login",
+            "opencode console",
+            "opencode generate",
+            "opencode --log-level error serve",
+            "opencode --print-logs true serve",
+        ] {
             assert_eq!(resume(&v(other), 1, Some("ses_1")), None);
             assert_eq!(relaunch(&v(other), 1), v(other));
         }
@@ -226,6 +284,11 @@ mod tests {
             ("opencode --prompt=hello", "opencode"),
             ("opencode --auto run fix it", "opencode --auto"),
             ("opencode sub -c", "opencode --continue"),
+            ("opencode --continue false --auto no", "opencode --auto no"),
+            ("opencode --continue=false", "opencode"),
+            ("opencode -c false", "opencode"),
+            ("opencode -c true", "opencode --continue"),
+            ("opencode -s ses_0 --fork false", "opencode --session ses_0"),
             ("opencode mini -s ses_0 --fork", "opencode mini --session ses_0 --fork"),
         ] {
             assert_eq!(relaunch(&v(was), 1), v(want), "{was}");

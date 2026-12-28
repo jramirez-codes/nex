@@ -146,32 +146,6 @@ pub fn remove() -> io::Result<Vec<PathBuf>> {
     Ok(done)
 }
 
-/// Bring the shim up to date where an older nex-host put it (it may know fewer agent CLIs).
-/// Files without one are left alone.
-pub fn refresh() -> io::Result<()> {
-    let home = home()?;
-    for file in [".bashrc", ".zshrc"] {
-        let p = home.join(file);
-        if let Some(new) = std::fs::read_to_string(&p).ok().and_then(|t| refreshed(&t)) {
-            std::fs::write(&p, new)?;
-        }
-    }
-    let fish = home.join(".config/fish/conf.d/nex-host.fish");
-    if std::fs::read_to_string(&fish).is_ok_and(|t| t != fish_file()) {
-        std::fs::write(&fish, fish_file())?;
-    }
-    Ok(())
-}
-
-/// `text` with an outdated block replaced where it stands; `None` when there's nothing to do.
-fn refreshed(text: &str) -> Option<String> {
-    let start = text.find(BEGIN)?;
-    let end = start + text[start..].find(END)? + END.len();
-    let block = sh_block();
-    let block = block.trim_end();
-    (&text[start..end] != block).then(|| format!("{}{block}{}", &text[..start], &text[end..]))
-}
-
 /// Whether the shim is in any of the shell config files.
 pub fn installed() -> bool {
     let Ok(home) = home() else { return false };
@@ -200,18 +174,6 @@ mod tests {
         assert_eq!(without_block(&added), mine, "removing gives the file back as it was");
         assert_eq!(with_block(""), sh_block());
         assert_eq!(without_block(mine), mine);
-    }
-
-    #[test]
-    fn an_outdated_block_is_replaced_where_it_stands() {
-        let line = "  function opencode { \"$HOME/.nex/bin/nex-host\" run -- opencode \"$@\"; }\n";
-        let now = format!("export A=1\n\n{}export B=2\n", sh_block());
-        let old = now.replace(line, "");
-        assert_ne!(old, now);
-        assert_eq!(refreshed(&old), Some(now.clone()));
-        assert_eq!(refreshed(&now), None);
-        assert_eq!(refreshed("export A=1\n"), None, "no shim, none added");
-        assert_eq!(refreshed(&format!("{BEGIN}\nif\n")), None, "a block cut short is left alone");
     }
 
     #[test]

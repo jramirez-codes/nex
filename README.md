@@ -878,8 +878,8 @@ with `ssh`, nex installs its small helper, `nex-host`, in `~/.nex` there. It nee
 `opencode` typed in its ssh panes start through the helper. It adds a few marked lines to the host's `~/.bashrc`
 or `~/.zshrc` (fish: a file in `~/.config/fish/conf.d`) that only act in nex. `command claude`
 skips them, and `~/.nex/bin/nex-host shim remove` takes them out. A host that
-has the lines from an older nex gets the newer agents the next time nex connects (or run
-`~/.nex/bin/nex-host shim install` there). Set `ssh-agent-shim` to `on` to skip the question, or
+has the lines from an older nex keeps them as they were: run `~/.nex/bin/nex-host shim install`
+there once more to add the newer agents. Set `ssh-agent-shim` to `on` to skip the question, or
 `off` to never be asked. You can also start one by hand with `~/.nex/bin/nex-host run -- claude`.
 
 An agent started either way keeps running when you close its pane, lose the connection or quit
