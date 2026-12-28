@@ -228,7 +228,7 @@ fn inline_code_sits_on_the_bodys_baseline() {
             let x = at(text.chars().count() - 1);
             assert!((bottom(x) - bottom(code)).abs() <= 1.5, "{text} at {zoom}: {} vs {}", bottom(x), bottom(code));
             // The pill is the code's own font box, padded the same above and below.
-            let top = v.top + row.min_y() + code.pos.y - code.font_impl_ascent;
+            let top = v.top + v.seat.drop + row.min_y() + code.pos.y - code.font_impl_ascent;
             let middle = top + code.font_impl_height / 2.0;
             let pill = rig.rects.iter().any(|r| (r.center().y - middle).abs() < 0.1 && (r.height() - code.font_impl_height - 2.0 * zoom).abs() < 0.1);
             assert!(pill, "{text} at {zoom}: no pill around {middle}");

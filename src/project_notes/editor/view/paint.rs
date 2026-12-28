@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use egui::emath::GuiRounding;
 use egui::epaint::{StrokeKind, TextShape};
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2};
@@ -55,7 +56,8 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
         }
     };
     for (i, v) in lay.lines.iter().enumerate().filter(|(_, v)| !v.hidden && shown(v.top, v.reach())) {
-        let text_at = origin + Vec2::new(v.x, v.top);
+        let line_at = origin + Vec2::new(v.x, v.top);
+        let text_at = line_at + Vec2::new(0.0, v.seat.drop);
         paint_guides(p, v, origin, t);
         // The backgrounds of the inline code in `g`.
         let codes = |at: Pos2, g: &Galley, codes: &[Range<usize>]| {
@@ -77,14 +79,15 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             links(text_at, g, &v.links);
         }
         if let Some(line) = &v.table {
-            line.paint_lines(p, text_at, t, v.zoom);
+            line.paint_lines(p, line_at, t, v.zoom);
             for (at, g) in &line.labels {
-                p.galley(text_at + *at, g.clone(), t.text_dim);
+                p.galley(line_at + *at + Vec2::new(0.0, line.label_drop), g.clone(), t.text_dim);
             }
             for c in &line.cells {
-                codes(text_at + c.at, &c.galley, &c.codes);
-                links(text_at + c.at, &c.galley, &c.links);
-                text(text_at + c.at, &c.galley);
+                let at = line_at + c.at + Vec2::new(0.0, c.drop);
+                codes(at, &c.galley, &c.codes);
+                links(at, &c.galley, &c.links);
+                text(at, &c.galley);
             }
         }
         let arrow = lay.fold_arrow(i).and_then(|r| {
@@ -104,7 +107,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             // On the text's baseline, also when its font was scaled down.
             let own = g.job.sections[0].format.font_id.clone();
             let drop = ascent(p, font(&look(v.kind, t, v.zoom), false, false)) - ascent(p, own);
-            text(origin + Vec2::new(left, v.top + drop), g);
+            text(origin + Vec2::new(left, v.top + v.seat.drop + drop), g);
         }
         if let Some(g) = &v.galley {
             text(text_at, g);
@@ -116,7 +119,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
             paint_arrow(p, at(r), folded, color);
         }
         if let (Some(r), Some(g)) = (lay.fold_dots(i), &v.dots) {
-            p.galley(at(r).min, g.clone(), t.text_dim);
+            p.galley(at(r).min + Vec2::new(0.0, v.seat.drop), g.clone(), t.text_dim);
         }
     }
     if let Some(c) = caret {
@@ -154,7 +157,8 @@ fn paint_guides(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
 /// `width` is the column's.
 fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) {
     let z = v.zoom;
-    let cy = origin.y + v.top + v.pitch / 2.0;
+    // Text is drawn from a whole pixel, so what is to be level with it starts from there too.
+    let cy = (origin.y + v.top).round_to_pixels(p.pixels_per_point()) + v.seat.middle;
     let base = origin.x + v.step * v.level as f32;
     let body = || FontId::proportional(BODY_FONT * z);
     match v.kind {
@@ -177,11 +181,15 @@ fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) 
             // In the text's row height, so it sits on the text's baseline.
             let l = look(v.kind, t, z);
             let g = p.layout_job(LayoutJob::single_section(format!("{n}."), format(&l, body(), t.text_dim, false)));
-            p.galley(Pos2::new(base + LIST_PAD * z, origin.y + v.top), g, t.text_dim);
+            p.galley(Pos2::new(base + LIST_PAD * z, origin.y + v.top + v.seat.drop), g, t.text_dim);
         }
         LineKind::Task { checked, .. } => {
             let Some(r) = v.checkbox() else { return };
-            let r = r.translate(origin.to_vec2());
+            // Whole pixels, so its edges are sharp and rounding them doesn't move its middle.
+            let ppp = p.pixels_per_point();
+            let side = r.height().round_to_pixels(ppp);
+            let min = Pos2::new(origin.x + r.left(), cy - side / 2.0);
+            let r = Rect::from_min_size(min.round_to_pixels(ppp), Vec2::splat(side));
             let radius = CornerRadius::same((BOX_RADIUS * z).round() as u8);
             if checked {
                 p.rect_filled(r, radius, t.accent);
@@ -194,7 +202,8 @@ fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) 
             }
         }
         LineKind::Rule => {
-            let line = Rect::from_center_size(Pos2::new(origin.x + width / 2.0, cy), Vec2::new(width, RULE_WIDTH * z));
+            let middle = Pos2::new(origin.x + width / 2.0, origin.y + v.top + v.pitch / 2.0);
+            let line = Rect::from_center_size(middle, Vec2::new(width, RULE_WIDTH * z));
             p.rect_filled(line, 0.0, t.text_dim.gamma_multiply(RULE_ALPHA));
         }
         _ => {}

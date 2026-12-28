@@ -13,7 +13,7 @@ use crate::project_notes::editor::model::inline::{self, Span};
 use crate::project_notes::editor::model::{LineKind, table};
 use crate::project_notes::editor::view::line::idx_rects;
 use crate::project_notes::editor::view::sizes::*;
-use crate::project_notes::editor::view::text::{Look, ascent, build, font, look, lower};
+use crate::project_notes::editor::view::text::{Look, ascent, build, font, look, lower, seat};
 use crate::ui::theme::Theme;
 
 /// One cell, laid out. Positions are from its line's top left.
@@ -21,6 +21,8 @@ pub struct Cell {
     /// Where its text is.
     pub at: Vec2,
     pub galley: Arc<Galley>,
+    /// How far below where the galley has them its letters are drawn.
+    pub drop: f32,
     /// The pieces of its text as shown; their places are from the cell's first column.
     pub spans: Vec<Span>,
     /// Galley char ranges of inline code.
@@ -42,6 +44,8 @@ pub struct TableLine {
     /// The headers above the cells of a row shown by itself. The first row's are the header line's
     /// own cells.
     pub labels: Vec<(Vec2, Arc<Galley>)>,
+    /// [`Cell::drop`] for the labels.
+    pub label_drop: f32,
     /// The x of each upright line.
     edges: Vec<f32>,
     /// The width of the table.
@@ -217,7 +221,7 @@ impl Table<'_> {
             let drop = ascent(self.p, font(l, false, false)) - ascent(self.p, font(l, false, true));
             lower(&mut galley, &b.codes, drop);
         }
-        Cell { at: Vec2::ZERO, galley, spans: b.spans, codes: b.codes, links: b.links, cols, area: Rect::NOTHING }
+        Cell { at: Vec2::ZERO, galley, drop: seat(self.p, l).drop, spans: b.spans, codes: b.codes, links: b.links, cols, area: Rect::NOTHING }
     }
 
     /// The line of dashes: the rule under the header.
@@ -247,7 +251,7 @@ impl Table<'_> {
                 cell.area = Rect::from_min_max(Pos2::new(edges[c], 0.0), Pos2::new(edges[c + 1], height));
             }
             let across = if n == 0 { (TABLE_LINE_ALPHA, 0.0) } else { (0.0, TABLE_LINE_ALPHA) };
-            TableLine { height, cells, labels: Vec::new(), edges: edges.clone(), width, across }
+            TableLine { height, cells, edges: edges.clone(), width, across, ..TableLine::default() }
         };
         (0..self.lines.len()).map(line).collect()
     }
@@ -282,6 +286,7 @@ impl Table<'_> {
                         place(&mut label, y + 2.0 * thin);
                         header.cells.push(label);
                     } else {
+                        row.label_drop = label.drop;
                         row.labels.push((Vec2::new(0.0, y), label.galley));
                     }
                     y += tall;

@@ -14,7 +14,7 @@ use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::line::LineView;
 use crate::project_notes::editor::view::sizes::*;
 use crate::project_notes::editor::view::table;
-use crate::project_notes::editor::view::text::{Look, ascent, build, end_x, font, format, look, lower, measure};
+use crate::project_notes::editor::view::text::{Look, ascent, build, end_x, font, format, look, lower, measure, seat};
 use crate::ui::theme::Theme;
 
 /// What [`layout`] depends on besides the text: when it is equal, the last layout stands.
@@ -151,6 +151,7 @@ struct Stack<'a> {
 impl Stack<'_> {
     /// Line `n` with nothing laid out yet.
     fn blank(&self, n: usize) -> LineView {
+        let l = look(self.kinds[n], self.t, self.zoom);
         LineView {
             kind: self.kinds[n],
             raw: false,
@@ -172,7 +173,8 @@ impl Stack<'_> {
             len: self.lines[n].chars().count(),
             codes: Vec::new(),
             links: Vec::new(),
-            pitch: look(self.kinds[n], self.t, self.zoom).lh,
+            pitch: l.lh,
+            seat: seat(self.p, &l),
             zoom: self.zoom,
         }
     }
@@ -245,7 +247,7 @@ impl Stack<'_> {
             let l = look(LineKind::Code, t, zoom);
             for n in span {
                 let g = p.layout_job(build(LineKind::Code, &self.lines[n], 0..0, &l, t, self.width, None).job);
-                let v = LineView { raw: true, height: g.size().y.max(l.lh), galley: Some(g), pitch: l.lh, ..self.blank(n) };
+                let v = LineView { raw: true, height: g.size().y.max(l.lh), galley: Some(g), pitch: l.lh, seat: seat(p, &l), ..self.blank(n) };
                 self.y += v.height;
                 self.views.push(v);
             }
