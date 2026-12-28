@@ -13,7 +13,8 @@
 //!   from the keyboard), `moving` (lines moved up and down), `undo` (its steps) and `folding`
 //!   (folds and the caret);
 //! - `find`: searching the note;
-//! - `outside`: a change of the note by someone else, put into the open text and its undo steps;
+//! - `outside`: a change of the note by someone else, put into the open text and its undo steps,
+//!   and `copies`: which words of mine a step would lose by it;
 //! - `input/`: the keys, the mouse and the finger, and opening links;
 //! - `model/`: the document as lines, what kind each is, what folds and what raw syntax shows.
 //!   Nothing there draws;
@@ -29,6 +30,7 @@
 //! view) by scrolling after the new layout, and while two fingers are down the mouse and
 //! the finger scroll do nothing.
 
+mod copies;
 mod editing;
 mod find;
 mod folding;

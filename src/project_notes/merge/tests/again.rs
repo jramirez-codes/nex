@@ -196,15 +196,46 @@ fn a_tick_stays_on_its_own_task() {
     }
 }
 
+/// Theirs makes a task much longer and puts one like it before or after it: the tick stays on the
+/// task that still has all of its words.
+#[test]
+fn a_tick_stays_on_a_task_made_much_longer() {
+    check(&[(
+        "- [ ] water the plants\n- [ ] water the garden",
+        "- [ ] water the plants\n- [x] water the garden",
+        "- [ ] water the garden (Mon) before the big party on Sunday\n- [ ] water the lawn (Tue)",
+        "- [x] water the garden (Mon) before the big party on Sunday\n- [ ] water the lawn (Tue)",
+    )]);
+    let tasks = [
+        ["water the plants", "water the garden", "water the lawn"],
+        ["call Ann about milk", "call Bob about milk", "call Eve about milk"],
+        ["send the note to Ann", "send the note to Bob", "send the note to Eve"],
+    ];
+    // Two to four times as long.
+    let more = ["for the party", "before the big party on Sunday", "before the big party on Sunday with all of them"];
+    for ([other, task, new], more) in tasks.into_iter().flat_map(|t| more.map(|m| (t, m))) {
+        let long = format!("{task} {more}");
+        for base in [format!("- [ ] {other}\n- [ ] {task}"), format!("- [ ] {task}\n- [ ] {other}"), format!("- [ ] {task}")] {
+            let mine = base.replace(&format!("[ ] {task}"), &format!("[x] {task}"));
+            for theirs in [format!("- [ ] {long}\n- [ ] {new} (Tue)"), format!("- [ ] {new}\n- [ ] {long}")] {
+                let wanted = theirs.replace(&format!("[ ] {long}"), &format!("[x] {long}"));
+                check(&[(&base, &mine, &theirs, &wanted)]);
+            }
+        }
+    }
+}
+
 /// Tasks of three and four words that differ in one. Mine ticks some; theirs indents or extends
 /// every line and takes tasks out, puts in others like them, or moves one. A tick is on its own
 /// task wherever that is, and never on another the note had. (A task taken out while one alike
-/// but for a word comes in its place can't be told from a task reworded.)
+/// but for a word comes in its place can't be told from a task reworded.) From seed 2000 on theirs
+/// makes the note's own tasks two to four times as long, and leaves the new ones short.
 #[test]
 fn a_tick_stays_on_its_own_task_among_many_alike() {
-    for seed in 0..2000 {
+    for seed in 0..4000 {
         let mut rng = super::random::Rng::new(seed);
-        let long = seed % 200 == 0;
+        let grows = seed >= 2000;
+        let long = seed % 200 == 0 && !grows;
         let task = |n: usize| match n % 3 {
             0 => format!("check server {n}"),
             1 => format!("water the plant {n}"),
@@ -226,14 +257,16 @@ fn a_tick_stays_on_its_own_task_among_many_alike() {
         }
         // (Past the bound only lines that say the same are one.)
         let (indent, more) = [("  ", ""), ("", " (Mon)"), ("\t", " (Mon)")][if long { 0 } else { rng.below(3) }];
+        let grown = [" before the party", " before the big party on Sunday", " before the big party on Sunday with all of them"][seed as usize % 3];
+        let more = |n: usize| if grows && n < 1000 { grown } else { more };
         let note = |of: &[usize], line: &dyn Fn(usize) -> String| of.iter().map(|n| line(*n)).collect::<Vec<_>>();
         let was = note(&base, &|n| format!("- [ ] {}", task(n)));
         let mine = note(&base, &|n| format!("- [{}] {}", if ticked.contains(&n) { "x" } else { " " }, task(n)));
-        let other = note(&theirs, &|n| format!("{indent}- [ ] {}{more}", task(n)));
+        let other = note(&theirs, &|n| format!("{indent}- [ ] {}{}", task(n), more(n)));
         for (a, b) in [(&mine, &other), (&other, &mine)] {
             let out: Vec<String> = merge(&was, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
             let told = || format!("seed {seed}: {was:?}\n{a:?}\n{b:?}\n{out:?}");
-            let is = |line: &str, n: usize| line.trim_start().strip_suffix(more).unwrap_or(line.trim_start()).get(6..) == Some(&task(n));
+            let is = |line: &str, n: usize| line.trim_start().strip_suffix(more(n)).unwrap_or(line.trim_start()).get(6..) == Some(&task(n));
             for line in out.iter().filter(|l| l.contains("[x]")) {
                 let of = base.iter().find(|n| is(line, **n));
                 assert!(of.is_none_or(|n| ticked.contains(n)), "{line:?} was never ticked, {}", told());

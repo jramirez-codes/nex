@@ -5,8 +5,9 @@
 use std::collections::HashSet;
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::copies::words_of;
 use crate::project_notes::editor::model::Pos;
-use crate::project_notes::editor::outside::{Caught, Press, words_of};
+use crate::project_notes::editor::outside::{Caught, Press};
 
 /// The most undo steps kept.
 const UNDO_DEPTH: usize = 200;
@@ -116,8 +117,8 @@ impl Editor {
                 // One that an outside change has made the text on screen does nothing. That, or
                 // giving up a side, must not take the last copy of a word of mine with it.
                 let equal = caught == Caught::Equal || s.lines == self.lines;
-                let kept = if equal { &[][..] } else { &s.lines };
-                if !self.only_copies(&before, kept, &mut press).is_empty() {
+                let kept = (!equal).then_some(&s.lines[..]);
+                if !self.only_copies(&before, kept).is_empty() {
                     // What there is to fall back on: the screen, or the step with a side given up.
                     let mut other = std::mem::replace(&mut s, before.clone());
                     if equal {
@@ -127,10 +128,10 @@ impl Editor {
                     self.catch_up(&mut s, true, false, &mut press);
                     // Keeping both sides must lose nothing the other has, and bring back nothing
                     // an outside change took out: rather only add to the other.
-                    if !has_words_of(&s.lines, &other.lines) || self.brings_back(&s.lines, &other.lines) {
+                    if !has_words_of(&s.lines, &other.lines) || self.brings_back(&before, &s.lines, &other.lines) {
                         s = other;
                     }
-                    self.keep_copies(&before, &mut s, &mut press);
+                    self.keep_copies(&before, &mut s);
                 } else if equal {
                     // (`s` may be only partly caught up: it is not to be shown.)
                     press.equal();
