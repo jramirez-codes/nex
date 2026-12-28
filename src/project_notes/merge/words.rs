@@ -65,7 +65,7 @@ pub fn split(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `line` after its indent, list mark, number, checkbox or heading mark.
-fn unmarked(line: &str) -> &str {
+pub fn unmarked(line: &str) -> &str {
     let line = line.trim();
     let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
     let after =
@@ -114,7 +114,8 @@ pub fn share(a: &Content, b: &Content) -> f32 {
     likeness(a, b).0
 }
 
-/// The [`share`] of two lines, and whether one has all of the other's words and little more.
+/// The [`share`] of the line `a` and a new one, `b`, and whether one has all of the other's words
+/// and little more, or `b` is `a` made much longer: all its words, three or more, in their order.
 pub fn likeness(a: &Content, b: &Content) -> (f32, bool) {
     if a.words.is_empty() || b.words.is_empty() {
         return (if a.text == b.text { 1.0 } else { 0.0 }, false);
@@ -133,7 +134,14 @@ pub fn likeness(a: &Content, b: &Content) -> (f32, bool) {
         return (share, holds);
     }
     let grew = holds || (a.words.len() == b.words.len() && both + 1 == a.words.len() && word_goes_on(a.text, b.text));
-    (if grew { ALIKE } else { share }, false)
+    let longer = both == a.words.len() && both >= 3 && in_order(a.text, b.text);
+    (if grew { ALIKE } else { share }, longer)
+}
+
+/// Whether the words of `a` are all in `b`, in their order.
+fn in_order(a: &str, b: &str) -> bool {
+    let mut has = split(b).map(str::to_lowercase);
+    split(a).map(str::to_lowercase).all(|w| has.any(|h| h == w))
 }
 
 /// Whether the word in which these two lines differ is the start of the other's. A number that

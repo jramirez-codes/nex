@@ -7,6 +7,7 @@ use std::ops::Range;
 use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::copies::{Beyond, Taken, words_of};
 use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::undo::Snap;
@@ -29,9 +30,8 @@ pub(super) struct Outsides {
     kept: VecDeque<Outside>,
     /// How many there have been: the number of the next one.
     pub(super) count: u64,
-    /// The words an outside change has taken out of the file, and that neither a later file nor
-    /// my text has had since. No step is kept for their sake.
-    taken: HashSet<String>,
+    /// The copies of words these changes took out of the file. No step is kept for their sake.
+    taken: Taken,
 }
 
 /// The lines one press of undo or redo merges, over all the steps it goes through, before it
@@ -52,8 +52,6 @@ pub(super) struct Press {
     tried: Vec<(u64, Vec<String>)>,
     at: u64,
     merged: usize,
-    /// The lines and the words on screen.
-    screen: Option<(HashSet<String>, HashSet<String>)>,
 }
 
 impl Press {
@@ -78,11 +76,6 @@ pub(super) enum Caught {
     /// It comes out as the text on screen, as another did.
     Equal,
     Changed,
-}
-
-/// The words of a line, without what is around them.
-pub(super) fn words_of(line: &str) -> impl Iterator<Item = &str> {
-    line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
 }
 
 impl Outsides {
@@ -185,68 +178,80 @@ impl Editor {
     /// Keep `new` for the undo steps, which all lack it.
     fn record_outside(&mut self, new: Outside) {
         let count = self.outsides.count;
-        self.note_taken(&new);
         let taken_in = self.undo.iter().chain(&self.redo).any(|s| s.outside == count);
         match self.outsides.kept.back_mut() {
             // No step came between the two: they are one change.
-            Some(last) if !taken_in && last.theirs == new.base => (last.theirs, last.ids) = (new.theirs, new.ids),
+            Some(last) if !taken_in && last.theirs == new.base => {
+                self.outsides.taken.note(count - 1, &new.base, &new.theirs);
+                (last.theirs, last.ids) = (new.theirs, new.ids);
+            }
             _ => {
+                self.outsides.taken.note(count, &new.base, &new.theirs);
                 self.outsides.kept.push_back(new);
                 self.outsides.count += 1;
             }
         }
         match self.undo.iter().chain(&self.redo).map(|s| s.outside).min() {
-            None => self.outsides.kept.clear(),
+            None => {
+                self.outsides.kept.clear();
+                self.outsides.taken.clear();
+            }
             Some(has) => {
                 let done = has.saturating_sub(self.outsides.first()) as usize;
-                self.outsides.kept.drain(..done);
+                if done > 0 {
+                    self.outsides.kept.drain(..done);
+                    self.outsides.taken.forget_before(self.outsides.first());
+                }
             }
         }
     }
 
-    /// Bring [`Outsides::taken`] up to the change `new`. A save of mine shows as its `base`.
-    fn note_taken(&mut self, new: &Outside) {
-        fn words(lines: &[String]) -> HashSet<&str> {
-            lines.iter().flat_map(|l| words_of(l)).collect()
+    /// The lines of the step `s` with a copy of a word that would be lost with them: neither the
+    /// screen nor `kept` has as many of it, but for those the changes the step lacks took out or
+    /// put in. (Where a line put in is one of the step's, with more or less to it, only the words
+    /// it lacks can be lost.)
+    pub(super) fn only_copies<'a>(&self, s: &'a Snap, kept: Option<&[String]>) -> Vec<&'a String> {
+        let mut beyond = Beyond::of(&s.lines, &self.lines);
+        let words = beyond.lines.iter().flat_map(|l| words_of(l));
+        let mut lost: HashMap<&str, i64> = words.map(|w| (w, beyond.copies(w))).collect();
+        if let Some(kept) = kept.filter(|_| !lost.is_empty()) {
+            beyond = Beyond::of(&s.lines, kept);
+            lost.iter_mut().for_each(|(w, n)| *n = beyond.copies(w).min(*n));
         }
-        let (base, theirs) = (words(&new.base), words(&new.theirs));
-        let taken = &mut self.outsides.taken;
-        taken.retain(|w| !base.contains(w.as_str()) && !theirs.contains(w.as_str()));
-        taken.extend(base.difference(&theirs).map(|w| w.to_string()));
-    }
-
-    /// The lines of the step `s` with a word that would be lost with them: one that is not on
-    /// screen, not in `kept`, and that no outside change took out.
-    pub(super) fn only_copies<'a>(&self, s: &'a Snap, kept: &[String], press: &mut Press) -> Vec<&'a String> {
-        // (The screen is the same all through a press: it is read once.)
-        let (lines, seen) = press.screen.get_or_insert_with(|| {
-            let lines = self.lines.iter().cloned().collect();
-            (lines, self.lines.iter().flat_map(|l| words_of(l)).map(str::to_string).collect())
+        lost.retain(|w, n| {
+            *n -= self.outsides.taken.since(s.outside, w);
+            *n > 0
         });
-        let differ = || s.lines.iter().filter(|l| !lines.contains(*l));
-        let lost = |w: &str| !seen.contains(w) && !self.outsides.taken.contains(w);
-        let mut unseen: HashSet<&str> = differ().flat_map(|l| words_of(l)).filter(|w| lost(w)).collect();
-        for line in kept {
-            if unseen.is_empty() {
-                break;
-            }
-            words_of(line).for_each(|w| _ = unseen.remove(w));
-        }
-        if unseen.is_empty() {
+        if lost.is_empty() {
             return Vec::new();
         }
-        differ().filter(|l| words_of(l).any(|w| unseen.remove(w))).collect()
+        // The first lines that have them all.
+        let mut only = Vec::new();
+        for (line, words) in beyond.gone() {
+            if lost.is_empty() {
+                break;
+            }
+            if words.iter().any(|w| lost.contains_key(w)) {
+                only.push(line);
+                words.iter().for_each(|w| _ = lost.get_mut(w).map(|n| *n -= 1));
+                lost.retain(|_, n| *n > 0);
+            }
+        }
+        only
     }
 
-    /// Whether `text` has a word an outside change took out, which `than` lacks.
-    pub(super) fn brings_back(&self, text: &[String], than: &[String]) -> bool {
+    /// Whether `text`, made from the step `s`, has a word that `than` lacks, and more copies of it
+    /// than the changes the step lacked left.
+    pub(super) fn brings_back(&self, s: &Snap, text: &[String], than: &[String]) -> bool {
+        let gone = Beyond::of(&s.lines, text);
         let has: HashSet<&str> = than.iter().flat_map(|l| words_of(l)).collect();
-        text.iter().flat_map(|l| words_of(l)).any(|w| self.outsides.taken.contains(w) && !has.contains(w))
+        let taken = |w: &str| self.outsides.taken.since(s.outside, w);
+        Beyond::of(text, than).words().any(|(w, _)| !has.contains(w) && taken(w) > gone.copies(w).max(0))
     }
 
     /// Put at the end of `s` the lines of `from` it would lose words of mine without.
-    pub(super) fn keep_copies(&mut self, from: &Snap, s: &mut Snap, press: &mut Press) {
-        for line in self.only_copies(from, &s.lines, press) {
+    pub(super) fn keep_copies(&mut self, from: &Snap, s: &mut Snap) {
+        for line in self.only_copies(from, Some(&s.lines)) {
             self.last_id += 1;
             s.ids.push(self.last_id);
             s.lines.push(line.clone());

@@ -10,8 +10,8 @@ use egui::{Painter, Pos2, Rangef, Rect, Ui};
 use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::copies::words_of;
 use crate::project_notes::editor::model::{self, Pos};
-use crate::project_notes::editor::outside::words_of;
 use crate::project_notes::editor::reading::Reading;
 use crate::ui::theme::Theme;
 

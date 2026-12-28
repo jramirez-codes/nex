@@ -196,15 +196,161 @@ fn a_tick_stays_on_its_own_task() {
     }
 }
 
+/// Theirs makes a task much longer and puts one like it before or after it: the tick stays on the
+/// task that still has all of its words.
+#[test]
+fn a_tick_stays_on_a_task_made_much_longer() {
+    check(&[(
+        "- [ ] water the plants\n- [ ] water the garden",
+        "- [ ] water the plants\n- [x] water the garden",
+        "- [ ] water the garden (Mon) before the big party on Sunday\n- [ ] water the lawn (Tue)",
+        "- [x] water the garden (Mon) before the big party on Sunday\n- [ ] water the lawn (Tue)",
+    )]);
+    let tasks = [
+        ["water the plants", "water the garden", "water the lawn"],
+        ["call Ann about milk", "call Bob about milk", "call Eve about milk"],
+        ["send the note to Ann", "send the note to Bob", "send the note to Eve"],
+    ];
+    // Two to four times as long.
+    let more = ["for the party", "before the big party on Sunday", "before the big party on Sunday with all of them"];
+    for ([other, task, new], more) in tasks.into_iter().flat_map(|t| more.map(|m| (t, m))) {
+        let long = format!("{task} {more}");
+        for base in [format!("- [ ] {other}\n- [ ] {task}"), format!("- [ ] {task}\n- [ ] {other}"), format!("- [ ] {task}")] {
+            let mine = base.replace(&format!("[ ] {task}"), &format!("[x] {task}"));
+            for theirs in [format!("- [ ] {long}\n- [ ] {new} (Tue)"), format!("- [ ] {new}\n- [ ] {long}")] {
+                let wanted = theirs.replace(&format!("[ ] {long}"), &format!("[x] {long}"));
+                check(&[(&base, &mine, &theirs, &wanted)]);
+            }
+        }
+    }
+}
+
+/// The agent rewords a task and adds a line made of the task's words, much shorter or longer than
+/// it: my tick or words go to the task.
+#[test]
+fn a_line_made_of_a_tasks_words_is_not_that_task() {
+    let long = "ask Eve whether Bob can call today about the";
+    let cases = [
+        (format!("{long} invoice"), format!("{long} bill"), "call Bob today".to_string()),
+        ("call Bob today".to_string(), "call Bob tomorrow".to_string(), format!("{long} invoice")),
+    ];
+    for (task, reworded, new) in &cases {
+        let base = format!("- [ ] {task}");
+        for theirs in [format!("- [ ] {reworded}\n- [ ] {new}"), format!("- [ ] {new}\n- [ ] {reworded}")] {
+            let ticked = theirs.replace(&format!("[ ] {reworded}"), &format!("[x] {reworded}"));
+            check(&[(&base, &format!("- [x] {task}"), &theirs, &ticked)]);
+            let added = theirs.replace(reworded, &format!("{reworded} (Ann)"));
+            check(&[(&base, &format!("{base} (Ann)"), &theirs, &added)]);
+        }
+    }
+}
+
+/// A short task has all its words in a long one that was there too: the long one, reworded, is
+/// still itself, whether the short one is taken out or reworded.
+#[test]
+fn a_reworded_long_task_is_not_the_short_one_beside_it() {
+    let (short, long) = ("- [ ] fix the tests", "- [ ] fix the flaky tests in the notes merge before the release");
+    let (tag, ticked) = (long.replace("release", "tag"), |line: &str| line.replace("[ ]", "[x]"));
+    let docs = "- [ ] fix the docs";
+    check(&[
+        (&format!("{short}\n{long}"), &format!("{short}\n{}", ticked(long)), &tag, &ticked(&tag)),
+        (&format!("{long}\n{short}"), &format!("{}\n{short}", ticked(long)), &tag, &ticked(&tag)),
+        (&format!("{short}\n{long}"), &format!("{}\n{long}", ticked(short)), &tag, &format!("{}\n{tag}", ticked(short))),
+        (&format!("{long}\n{short}"), &format!("{long}\n{}", ticked(short)), &tag, &format!("{tag}\n{}", ticked(short))),
+        (&format!("{short}\n{long}"), &format!("{short}\n{}", ticked(long)), &format!("{docs}\n{tag}"), &format!("{docs}\n{}", ticked(&tag))),
+        (&format!("{long}\n{short}"), &format!("{}\n{short}", ticked(long)), &format!("{tag}\n{docs}"), &format!("{}\n{docs}", ticked(&tag))),
+    ]);
+}
+
+/// The same with several such pairs in any order, the short task kept, taken out or reworded: each
+/// long one is there once, with its own tick, and a short one I ticked is still there, ticked.
+#[test]
+fn ticks_stay_on_reworded_long_tasks_beside_short_ones() {
+    for seed in 0..2000 {
+        let mut rng = super::random::Rng::new(seed);
+        let (mut base, mut mine, mut theirs, mut ticked) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..1 + rng.below(4) {
+            let short = format!("- [ ] fix{n} the tests{n}");
+            let long = format!("- [ ] fix{n} the flaky tests{n} in the notes{n} before the");
+            let tick = |line: &str, tick: bool| if tick { line.replace("[ ]", "[x]") } else { line.to_string() };
+            let (short_ticked, long_ticked) = (rng.below(2) == 0, rng.below(2) == 0);
+            let (mut was, mut my) =
+                ([short.clone(), format!("{long} release{n}")], [tick(&short, short_ticked), tick(&format!("{long} release{n}"), long_ticked)]);
+            let reworded = format!("{long} tag{n}");
+            let mut new = match rng.below(3) {
+                0 => vec![short.clone(), reworded.clone()],
+                1 => vec![reworded.clone()],
+                _ => vec![format!("- [ ] fix{n} the docs{n}"), reworded.clone()],
+            };
+            let kept = new[0] == short;
+            if rng.below(2) == 0 {
+                was.reverse();
+                my.reverse();
+                new.reverse();
+            }
+            base.extend(was);
+            mine.extend(my);
+            theirs.extend(new.clone());
+            ticked.push((tick(&reworded, long_ticked), (short_ticked && (kept || new.len() == 1)).then(|| tick(&short, true))));
+        }
+        for (a, b) in [(&mine, &theirs), (&theirs, &mine)] {
+            let out: Vec<String> = merge(&base, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
+            let told = || format!("seed {seed}: {base:?} {a:?} {b:?} {out:?}");
+            assert_eq!(out.iter().filter(|l| l.contains("flaky")).count(), ticked.len(), "{}", told());
+            for (long, short) in &ticked {
+                assert!(out.contains(long) && short.as_ref().is_none_or(|s| out.contains(s)), "{long:?} {short:?} {}", told());
+            }
+        }
+    }
+}
+
+/// The same with several tasks, long and short, some of them reworded, and such lines put in
+/// anywhere: each task keeps its tick, and no new line gets one.
+#[test]
+fn ticks_stay_on_reworded_tasks_among_lines_of_their_words() {
+    for seed in 0..2000 {
+        let mut rng = super::random::Rng::new(seed);
+        let count = 1 + rng.below(5);
+        let long: Vec<bool> = (0..count).map(|_| rng.below(2) == 0).collect();
+        let task = |n: usize, last: &str| match long[n] {
+            true => format!("ask eve{n} whether bob{n} can call{n} today{n} about the {last}{n}"),
+            false => format!("call{n} bob{n} {last}{n}"),
+        };
+        let new = |n: usize| match long[n] {
+            true => format!("- [ ] call{n} bob{n} today{n}"),
+            false => format!("- [ ] ask eve whether bob{n} can come and call{n} about all of the today{n}"),
+        };
+        let ticked: Vec<bool> = (0..count).map(|_| rng.below(2) == 0).collect();
+        let reworded: Vec<bool> = (0..count).map(|_| rng.below(3) > 0).collect();
+        let line = |n: usize, tick: bool, last: &str| format!("- [{}] {}", if tick { "x" } else { " " }, task(n, last));
+        let base: Vec<String> = (0..count).map(|n| line(n, false, "today")).collect();
+        let mine: Vec<String> = (0..count).map(|n| line(n, ticked[n], "today")).collect();
+        let theirs_as =
+            |ticks: &[bool]| -> Vec<String> { (0..count).map(|n| line(n, ticks[n], if reworded[n] { "later" } else { "today" })).collect() };
+        let (mut theirs, mut wanted) = (theirs_as(&vec![false; count]), theirs_as(&ticked));
+        for n in (0..count).filter(|n| reworded[*n]) {
+            let at = rng.below(theirs.len() + 1);
+            theirs.insert(at, new(n));
+            wanted.insert(at, new(n));
+        }
+        for (a, b) in [(&mine, &theirs), (&theirs, &mine)] {
+            let out: Vec<String> = merge(&base, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
+            assert_eq!(out, wanted, "seed {seed}: {base:?} {a:?} {b:?}");
+        }
+    }
+}
+
 /// Tasks of three and four words that differ in one. Mine ticks some; theirs indents or extends
 /// every line and takes tasks out, puts in others like them, or moves one. A tick is on its own
 /// task wherever that is, and never on another the note had. (A task taken out while one alike
-/// but for a word comes in its place can't be told from a task reworded.)
+/// but for a word comes in its place can't be told from a task reworded.) From seed 2000 on theirs
+/// makes the note's own tasks two to four times as long, and leaves the new ones short.
 #[test]
 fn a_tick_stays_on_its_own_task_among_many_alike() {
-    for seed in 0..2000 {
+    for seed in 0..4000 {
         let mut rng = super::random::Rng::new(seed);
-        let long = seed % 200 == 0;
+        let grows = seed >= 2000;
+        let long = seed % 200 == 0 && !grows;
         let task = |n: usize| match n % 3 {
             0 => format!("check server {n}"),
             1 => format!("water the plant {n}"),
@@ -226,14 +372,16 @@ fn a_tick_stays_on_its_own_task_among_many_alike() {
         }
         // (Past the bound only lines that say the same are one.)
         let (indent, more) = [("  ", ""), ("", " (Mon)"), ("\t", " (Mon)")][if long { 0 } else { rng.below(3) }];
+        let grown = [" before the party", " before the big party on Sunday", " before the big party on Sunday with all of them"][seed as usize % 3];
+        let more = |n: usize| if grows && n < 1000 { grown } else { more };
         let note = |of: &[usize], line: &dyn Fn(usize) -> String| of.iter().map(|n| line(*n)).collect::<Vec<_>>();
         let was = note(&base, &|n| format!("- [ ] {}", task(n)));
         let mine = note(&base, &|n| format!("- [{}] {}", if ticked.contains(&n) { "x" } else { " " }, task(n)));
-        let other = note(&theirs, &|n| format!("{indent}- [ ] {}{more}", task(n)));
+        let other = note(&theirs, &|n| format!("{indent}- [ ] {}{}", task(n), more(n)));
         for (a, b) in [(&mine, &other), (&other, &mine)] {
             let out: Vec<String> = merge(&was, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
             let told = || format!("seed {seed}: {was:?}\n{a:?}\n{b:?}\n{out:?}");
-            let is = |line: &str, n: usize| line.trim_start().strip_suffix(more).unwrap_or(line.trim_start()).get(6..) == Some(&task(n));
+            let is = |line: &str, n: usize| line.trim_start().strip_suffix(more(n)).unwrap_or(line.trim_start()).get(6..) == Some(&task(n));
             for line in out.iter().filter(|l| l.contains("[x]")) {
                 let of = base.iter().find(|n| is(line, **n));
                 assert!(of.is_none_or(|n| ticked.contains(n)), "{line:?} was never ticked, {}", told());
