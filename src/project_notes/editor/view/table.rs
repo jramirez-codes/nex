@@ -13,7 +13,7 @@ use crate::project_notes::editor::model::inline::{self, Span};
 use crate::project_notes::editor::model::{LineKind, table};
 use crate::project_notes::editor::view::line::idx_rects;
 use crate::project_notes::editor::view::sizes::*;
-use crate::project_notes::editor::view::text::{Look, ascent, build, font, look, lower, seat};
+use crate::project_notes::editor::view::text::{Look, build, level, look, seat};
 use crate::ui::theme::Theme;
 
 /// One cell, laid out. Positions are from its line's top left.
@@ -217,10 +217,7 @@ impl Table<'_> {
         let text: String = self.lines[line].chars().skip(cols.start).take(cols.len()).collect();
         let b = build(LineKind::TableRow, &text, 0..0, l, self.t, wrap, None);
         let mut galley = self.p.layout_job(b.job);
-        if !b.codes.is_empty() {
-            let drop = ascent(self.p, font(l, false, false)) - ascent(self.p, font(l, false, true));
-            lower(&mut galley, &b.codes, drop);
-        }
+        level(self.p, &mut galley, &b.spans, l);
         Cell { at: Vec2::ZERO, galley, drop: seat(self.p, l).drop, spans: b.spans, codes: b.codes, links: b.links, cols, area: Rect::NOTHING }
     }
 

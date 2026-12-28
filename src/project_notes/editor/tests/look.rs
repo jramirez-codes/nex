@@ -8,6 +8,7 @@ use crate::project_notes::editor::tests::{Rig, SHIFT, laid_out, layout_of, place
 use crate::project_notes::editor::view::heading_weight;
 use crate::ui::theme::Theme;
 
+mod faces;
 mod level;
 
 #[test]

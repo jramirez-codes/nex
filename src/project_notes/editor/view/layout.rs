@@ -14,7 +14,7 @@ use crate::project_notes::editor::view::highlight::Highlights;
 use crate::project_notes::editor::view::line::LineView;
 use crate::project_notes::editor::view::sizes::*;
 use crate::project_notes::editor::view::table;
-use crate::project_notes::editor::view::text::{Look, ascent, build, end_x, font, format, look, lower, measure, seat};
+use crate::project_notes::editor::view::text::{Look, build, end_x, font, format, level, look, measure, seat};
 use crate::ui::theme::Theme;
 
 /// What [`layout`] depends on besides the text: when it is equal, the last layout stands.
@@ -282,10 +282,7 @@ impl Stack<'_> {
         }
         if !b.job.is_empty() {
             let mut g = p.layout_job(b.job);
-            if !v.codes.is_empty() {
-                let drop = ascent(p, font(&l, false, false)) - ascent(p, font(&l, false, true));
-                lower(&mut g, &v.codes, drop);
-            }
+            level(p, &mut g, &v.spans, &l);
             v.height = g.size().y.max(l.lh);
             v.galley = Some(g);
         }
