@@ -30,6 +30,11 @@ All notable changes to nex are documented here. The format follows
   jump, and `Delete` acts only on a row highlighted that way; if you scrolled it out of view, the
   first `Delete` just brings it back.
 
+### Fixed
+
+- Notes: the text of a list item is level with its bullet, number or checkbox. It sat a few pixels
+  too high, as all of a note's text did in its line.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added

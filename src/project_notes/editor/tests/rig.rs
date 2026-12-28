@@ -28,6 +28,8 @@ pub(in crate::project_notes::editor) struct Rig {
     pub(in crate::project_notes::editor) painted: Vec<(Pos2, std::sync::Arc<egui::Galley>)>,
     /// The rects the last frame painted.
     pub(in crate::project_notes::editor) rects: Vec<egui::Rect>,
+    /// The circles the last frame painted: centre and radius.
+    pub(super) circles: Vec<(Pos2, f32)>,
     /// The same rects with their fills.
     pub(super) filled: Vec<(egui::Rect, egui::Color32)>,
     /// A dialog is open over the window.
@@ -68,6 +70,7 @@ impl Rig {
             menus: 0,
             painted: Vec::new(),
             rects: Vec::new(),
+            circles: Vec::new(),
             filled: Vec::new(),
             animate: false,
             dialog: false,
@@ -125,6 +128,7 @@ impl Rig {
         self.cursor = out.platform_output.cursor_icon;
         let mut texts = Vec::new();
         self.rects.clear();
+        self.circles.clear();
         self.filled.clear();
         self.painted = out
             .shapes
@@ -145,6 +149,7 @@ impl Rig {
         for s in &out.shapes {
             collect(&s.shape, &mut texts);
             collect_rects(&s.shape, &mut self.rects);
+            collect_circles(&s.shape, &mut self.circles);
             collect_filled(&s.shape, &mut self.filled);
         }
         for c in &out.platform_output.commands {
@@ -186,6 +191,14 @@ fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
     match shape {
         egui::Shape::Rect(r) => out.push(r.rect),
         egui::Shape::Vec(v) => v.iter().for_each(|s| collect_rects(s, out)),
+        _ => {}
+    }
+}
+
+fn collect_circles(shape: &egui::Shape, out: &mut Vec<(Pos2, f32)>) {
+    match shape {
+        egui::Shape::Circle(c) => out.push((c.center, c.radius)),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_circles(s, out)),
         _ => {}
     }
 }

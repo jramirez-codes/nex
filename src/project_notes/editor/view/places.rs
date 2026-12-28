@@ -155,7 +155,7 @@ impl Layout {
                 return None;
             }
         }
-        Some(Rect::from_min_size(Pos2::new(right - side, v.top + (v.pitch - side) / 2.0), Vec2::splat(side)))
+        Some(Rect::from_min_size(Pos2::new(right - side, v.top + v.seat.middle - side / 2.0), Vec2::splat(side)))
     }
 
     /// The `…` after the text of a folded `line`, in column coordinates.
