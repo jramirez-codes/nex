@@ -1,12 +1,14 @@
 //! Tests of the notes pane: `layout` (where things go), `load` (getting the text in), `save`,
-//! `close`, `delete`, `identity` (which note a pane shows), `moving` (to another folder) and `seen`
+//! `merge` (changes made outside), `close`, `close_merge`, `delete`, `identity` (which note a pane shows), `moving` (to another folder) and `seen`
 //! (an agent's lines, highlighted until they're read). The fixtures they share are here.
 
 mod close;
+mod close_merge;
 mod delete;
 mod identity;
 mod layout;
 mod load;
+mod merge;
 mod moving;
 mod save;
 mod seen;
@@ -22,7 +24,6 @@ use nex_host::util::now_ms;
 use crate::project_notes::pane::close::{CLOSES, Close, spawn_close, spawn_report};
 use crate::project_notes::pane::copies::write_copy;
 use crate::project_notes::pane::load::Reread;
-use crate::project_notes::pane::notice::conflict_slots;
 use crate::project_notes::pane::paint::column;
 use crate::project_notes::pane::save::{Done, RETRY_AFTER, SAVE_AFTER, save_job};
 use crate::project_notes::pane::{NotePane, finish_closes, take_close_reports, wait_closes};
@@ -86,7 +87,8 @@ fn close_of(dir: Folder, file: &str, saved_text: &str, text: &str) -> Close {
         saved_text: saved_text.to_string(),
         saving_text: String::new(),
         text: text.to_string(),
-        conflict: false,
+        apart: false,
+        tried: Vec::new(),
         copy: None,
         make_key: store::make_key(),
         note: None,

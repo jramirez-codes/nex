@@ -1,6 +1,6 @@
 //! The note pane: one note of one folder in the live-preview editor, from the top of the page
 //! (no header: the note's own first heading is its title), saving to the file as you type.
-//! A notice row takes the top of the page only while there is something to say (a conflict, a
+//! A notice row takes the top of the page only while there is something to say (a
 //! failed save) and, on a phone, for the back chevron.
 //!
 //! The file work all runs in background jobs: reading the note when the pane opens, making
@@ -25,12 +25,13 @@
 //! [`finish_closes`] lets the app wait for the close threads when it quits.
 //!
 //! A save never overwrites what someone else wrote since the pane last read the file: it
-//! writes only over the text it read (`store::save_over`), else the pane offers the two
-//! texts (`Use theirs` / `Keep mine`). A file that was renamed or removed under the pane is
+//! writes only over the text it read (`store::save_over`). A change made outside, seen by a
+//! re-read or a refused save, is merged with what was typed here (`merge`) and the result
+//! saved the same way; nothing is asked, and closing the pane merges too. A file that was renamed or removed under the pane is
 //! found again by its start time and author, or made anew from the editor's text.
 //!
 //! - `load`: the first read, re-reads, and input that came before the text.
-//! - `save`: the save cycle and conflicts.
+//! - `save`: the save cycle, and taking in changes made outside.
 //! - `seen`: the lines an agent changed, highlighted until they're read.
 //! - `input`: keys, typing, the clipboard, the selection and the Reading aid.
 //! - `paint`: drawing the pane.
@@ -96,6 +97,13 @@ pub struct NotePane {
     saved_text: String,
     /// What the running save writes, which becomes `saved_text` when it lands.
     saving_text: String,
+    /// The editor's [`edit_count`](Editor::edit_count) when its text was last the file's.
+    saved_at: u64,
+    /// That count when the running save began.
+    saving_at: u64,
+    /// Texts of saves that failed with an error since the file was last seen: one may have
+    /// been written all the same, its answer lost.
+    tried: Vec<String>,
     /// When the next save is due: 600 ms after the last change, or later after an error.
     due_at: Option<Instant>,
     /// When the file was last looked at.
@@ -104,9 +112,6 @@ pub struct NotePane {
     writes: u64,
     /// Set while the note is being moved: no save or re-read starts (see `moving`).
     held: Option<Handover>,
-    /// The file's text as someone else changed it, while ours is unsaved: nothing is saved
-    /// until one of the two is chosen.
-    conflict: Option<String>,
     /// Why the last save failed, or the first read (the pane is not loaded then), shown in
     /// the notice row until one works.
     error: Option<String>,
@@ -143,11 +148,13 @@ impl NotePane {
             creating: false,
             saved_text: String::new(),
             saving_text: String::new(),
+            saved_at: 0,
+            saving_at: 0,
+            tried: Vec::new(),
             due_at: None,
             read_at: Instant::now(),
             writes: 0,
             held: None,
-            conflict: None,
             error: None,
             load_retry_at: None,
             recreated_at: None,
@@ -236,7 +243,7 @@ impl NotePane {
 
     /// Whether the text has changes not yet in the file.
     pub fn unsaved(&self) -> bool {
-        self.due_at.is_some() || self.save.running() || self.conflict.is_some()
+        self.due_at.is_some() || self.save.running()
     }
 
     /// Whether this pane's note is note `identity`, asked for as `file`: by its metadata,
