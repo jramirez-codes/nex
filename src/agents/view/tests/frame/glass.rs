@@ -70,7 +70,7 @@ fn no_card_or_row_has_an_accent_stroke_or_fill_but_its_glass() {
     let list = Agents::new(vec![agent(1, None), agent(2, None), helper(4, "build", None, 4), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     pane.toggle_team(key(1));
-    pane.selected = Some(key(3));
+    pane.highlight(key(3));
     for (viewing, focused) in [
         (Viewing::default(), true),
         (Viewing { panes: vec![1, 2, 4], primary: Some(1), pinned: vec![2] }, true),
@@ -106,7 +106,7 @@ fn the_focused_panes_agent_has_glass_at_rest_and_another_panes_fainter_glass() {
     let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None), agent(5, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     let on = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![] };
-    pane.selected = Some(key(3));
+    pane.highlight(key(3));
     viewing_shapes(&ctx, &mut pane, &list, &mut time, &on, true);
     let g = glass_of(&pane);
     assert_eq!(g.get(&key(3)), Some(&GLASS_FULL), "the selection: {g:?}");
@@ -114,7 +114,7 @@ fn the_focused_panes_agent_has_glass_at_rest_and_another_panes_fainter_glass() {
     assert!((g[&key(2)] - GLASS_FAINT).abs() < 0.01, "another pane's, fainter: {g:?}");
     assert!(!g.contains_key(&key(5)), "{g:?}");
     // Nothing selected (jumped from): the gliding glass is on the focused pane's agent.
-    pane.view.jumped = true;
+    pane.view.keyed = false;
     viewing_shapes(&ctx, &mut pane, &list, &mut time, &on, true);
     let g = glass_of(&pane);
     assert_eq!(g.get(&key(1)), Some(&GLASS_FULL), "{g:?}");
@@ -130,11 +130,11 @@ fn only_the_selected_card_gets_glass() {
     let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
-    pane.selected = Some(key(2));
+    pane.highlight(key(2));
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     assert_eq!(fills.len(), 1, "{fills:?}");
     assert!(close(fills[0], row_rect(&pane, 2)), "over card 2: {fills:?} vs {:?}", row_rect(&pane, 2));
-    pane.view.jumped = true;
+    pane.view.keyed = false;
     assert!(selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0)).is_empty());
 }
 
@@ -145,14 +145,14 @@ fn the_glass_follows_the_selection() {
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    pane.selected = Some(key(1));
+    pane.highlight(key(1));
     for _ in 0..24 {
         frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
     }
     let (first, last) = (row_rect(&pane, 1), row_rect(&pane, 3));
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     assert!(fills.len() == 1 && close(fills[0], first), "{fills:?}");
-    pane.selected = Some(key(3));
+    pane.highlight(key(3));
     let fills = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
     let heading = pane.glass_heading().expect("glass");
     assert!((heading.top() - (last.top() + pane.scroll.pos)).abs() < 0.5, "heading for card 3: {heading:?} vs {last:?}");
@@ -173,7 +173,7 @@ fn the_glass_stays_on_the_top_row_as_its_card_opens_and_closes() {
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None), helper(2, "build", None, 2), helper(3, "review", None, 3), agent(9, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    pane.selected = Some(key(1));
+    pane.highlight(key(1));
     for _ in 0..24 {
         frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
     }
@@ -211,7 +211,7 @@ fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
         settle(&ctx, &mut pane, &list, &mut time);
         // At rest: the focused pane's agent (frame_wide has no Viewing, so a frame of our own
         // at this width).
-        pane.selected = Some(key(9));
+        pane.highlight(key(9));
         let on_1 = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
         for _ in 0..4 {
             time += 0.05;
@@ -250,7 +250,7 @@ fn a_team_s_top_row_has_glass_on_its_row_not_its_card_at_rest_and_selected() {
         }
         assert!(on.iter().any(|(_, s)| (*s - GLASS_FULL).abs() < 0.01), "width {width}: {on:?}");
         // Selected.
-        pane.selected = Some(key(1));
+        pane.highlight(key(1));
         let mut shapes = Vec::new();
         for _ in 0..3 {
             shapes = frame_wide(&ctx, &mut pane, &list, &mut time, width);
@@ -275,13 +275,13 @@ fn the_glass_glides_between_a_member_and_its_top_row_at_row_size() {
     let list = Agents::new(vec![agent(1, None), helper(2, "build", None, 2), helper(3, "review", None, 3), agent(9, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
     pane.toggle_team(key(1));
-    pane.selected = Some(key(2));
+    pane.highlight(key(2));
     for _ in 0..24 {
         frame_wide(&ctx, &mut pane, &list, &mut time, 760.0);
     }
     let (start, end) = (member_glass(&pane, 2), row_rect(&pane, 1));
     let cap = end.height().max(start.height()) + 0.5;
-    pane.selected = Some(key(1));
+    pane.highlight(key(1));
     let mut fills = Vec::new();
     for _ in 0..20 {
         let f = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
@@ -296,7 +296,7 @@ fn the_glass_glides_between_a_member_and_its_top_row_at_row_size() {
     let (h1, h9) = (row_rect(&pane, 1).height(), row_rect(&pane, 9).height());
     let (lo, hi) = (h1.min(h9) - 0.5, h1.max(h9) + 0.5);
     for k in [9, 1] {
-        pane.selected = Some(key(k));
+        pane.highlight(key(k));
         let mut last = None;
         for _ in 0..20 {
             let f = selection_fills(&frame_wide(&ctx, &mut pane, &list, &mut time, 760.0));
@@ -317,7 +317,7 @@ fn a_focus_change_glides_the_glass_to_the_new_card_and_hands_off_without_popping
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    pane.view.jumped = true;
+    pane.view.keyed = false;
     let first = Viewing { panes: vec![1, 2], primary: Some(1), pinned: vec![] };
     for _ in 0..30 {
         frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &first);
@@ -369,7 +369,7 @@ fn a_faint_glass_fades_in_from_nothing() {
     let ctx = context(true);
     let list = Agents::new(vec![agent(1, None), agent(2, None), agent(3, None)]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    pane.view.jumped = true;
+    pane.view.keyed = false;
     let before = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
     for _ in 0..30 {
         frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &before);
@@ -392,7 +392,7 @@ fn the_glass_stays_on_its_card_while_the_list_scrolls() {
     let ctx = context(true);
     let list = Agents::new((1..30).map(|n| agent(n, None)).collect());
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    pane.selected = Some(key(3));
+    pane.highlight(key(3));
     for _ in 0..20 {
         frame(&ctx, &mut pane, &list, &mut time, vec![]);
     }

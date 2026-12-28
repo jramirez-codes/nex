@@ -815,8 +815,10 @@ still disc with `animations = false`). A pipeline's card shows the run as one se
 stage grouped under its steps, such as `Plan ✓  Build 1 of 3 in  Merge`; a finished run says how it
 ended in words, with a check or a red cross.
 
-One piece of accent-tinted Liquid Glass is the highlight: it sits under the selected card, or else
-the one whose agent is in the focused pane, and glides from card to card as the selection moves.
+One piece of accent-tinted Liquid Glass is the highlight: it sits under the card of the agent you
+are viewing (the one in the focused pane) and glides to the next as you jump. Clicking to fold a
+card or open a note leaves it there. An arrow key shows it on the row the keyboard is on instead,
+until your next click in the pane or jump.
 An agent on screen in another pane has fainter glass of its own and a **Viewing** pill (**Pinned**
 in a pinned pane). Where glass can't draw, the highlight is a translucent accent fill. The
 `accent` setting sets its color.
@@ -858,7 +860,7 @@ messages, so an older one still running shows only its sub-agents' until it hand
 | ---------------------------- | ----------------------------------------------------- |
 | Pick an agent                | Arrows (or `h` / `j` / `k` / `l`), `Home` / `End`     |
 | Jump to its pane (a sub-agent's tab) | `Enter` or `Space`, click                     |
-| Stop an agent on an ssh host (asks first) | `Delete` |
+| Stop an agent on an ssh host, or delete a note (asks first) | `Delete`, on the row highlighted with the arrow keys |
 
 #### Agents on ssh hosts
 
@@ -875,7 +877,7 @@ An agent started either way keeps running when you close its pane, lose the conn
 nex. Its card stays in the Agents pane with its host, its folder and its
 live status, marked **Detached**. Click the card to open a tab attached to it, with the screen
 redrawn where it left off. Closing that tab only detaches it again. An agent whose program
-ends drops off the list. `Delete` on a running one stops it, after asking. Hosts with agents are remembered, so their cards come back when nex restarts. A host nex
+ends drops off the list. Highlight a running one with the arrow keys and press `Delete` to stop it, after asking. Hosts with agents are remembered, so their cards come back when nex restarts. A host nex
 can't reach gets a line at the top of the pane saying why.
 
 To save memory (about 200 MB each), `nex-host` puts an idle Claude Code agent to sleep: one

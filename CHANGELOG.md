@@ -17,6 +17,14 @@ All notable changes to nex are documented here. The format follows
   isn't reminded to report on its task, and the wait doesn't count toward a pipeline stage's
   timeout.
 
+### Changed
+
+- Agents pane: the highlight means the agent you are viewing. Folding a card, the Notes group
+  or a folder with the mouse, opening a note or its menu, and opening the pane no longer
+  highlight a row. The arrow keys still show where the keyboard is, until the next click or
+  jump, and `Delete` acts only on a row highlighted that way; if you scrolled it out of view, the
+  first `Delete` just brings it back.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added

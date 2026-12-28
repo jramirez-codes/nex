@@ -15,18 +15,24 @@ pub(in crate::agents) struct Follow {
     /// A selection that the last rows made had lost, and the row it fell to: the move that
     /// took it may be told of after them.
     pub(super) fell: Option<(AgentKey, AgentKey)>,
+    /// That fall put away a highlight that was showing: it comes back if the move is told of,
+    /// unless a click or a jump came first.
+    pub(super) fell_keyed: bool,
 }
 
 impl AgentsPane {
     /// The note `old` of `folder` was moved and is `new` now: if its row is selected, the
-    /// selection goes with it, on the same card.
+    /// selection goes with it, on the same card, and so does the keyboard's highlight if it
+    /// was showing there.
     pub fn note_moved(&mut self, folder: &Folder, old: &str, new: &str) {
         let fell = self.view.follow.fell.take();
+        let fell_keyed = std::mem::take(&mut self.view.follow.fell_keyed);
         let Some(rows) = self.view.rows.as_deref() else { return };
         let cards = rows.rows.iter().filter(|r| r.note.as_ref().is_some_and(|n| n.folder == *folder && matches!(n.item, NoteItem::Group { .. })));
         for card in cards {
             let from = note_key(card.agent.pane, folder, old);
             if self.selected == Some(from) || fell.is_some_and(|(was, to)| was == from && self.selected == Some(to)) {
+                self.view.keyed |= fell_keyed && self.selected != Some(from);
                 self.selected = Some(from);
                 self.view.follow.pending = Some((from, note_key(card.agent.pane, folder, new)));
                 return;

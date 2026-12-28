@@ -413,6 +413,8 @@ fn a_tap_on_the_button_over_an_agents_card_is_the_buttons_not_the_cards() {
     wait(&mut s, 0.5);
     let id = s.app.tabs.home().unwrap().root.iter().find(|p| s.app.panes.agents(*p).is_some()).unwrap();
     let rect = s.app.chrome.keyboard_button.rect.expect("the button is there");
+    // The keyboard's highlight shows: a tap on the pane would put it away.
+    s.app.panes.agents_mut(id).unwrap().key(egui::Key::Home, egui::Modifiers::NONE);
     let before = s.app.panes.agents(id).unwrap().selected;
     assert!(s.app.panes.agents(id).unwrap().highlighted().is_some());
 

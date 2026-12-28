@@ -156,6 +156,7 @@ impl AgentsPane {
         let notes = notes_layout(&f, painter, body, &notices);
         let inset = notes.inset;
         self.view.inset = inset;
+        self.view.body_h = Some(body.height());
         self.view.drawn_notes.clear();
         if !body.is_positive() {
             return;
@@ -165,6 +166,7 @@ impl AgentsPane {
         if remade {
             self.remade(&rows);
             self.view.follow.fell = None;
+            self.view.follow.fell_keyed = false;
         }
         let drawn = &self.view.motion.rows;
         self.view.blobs.update(&rows, f.pulse, f.animate, |key| drawn.get(&key).is_some());
@@ -272,7 +274,8 @@ impl AgentsPane {
     }
 
     /// A selection that's gone moves to its team's top row (its team closed), else to the
-    /// first row.
+    /// first row, where it's no longer highlighted: no key moved it there. A pane just opened starts there too, silently: Enter goes to the most urgent
+    /// agent, but no row is highlighted for it (see [`AgentsPane::highlighted`]).
     fn fix_selection(&mut self) {
         let has = |targets: &[(Target, Rect)], t: Target| targets.iter().any(|(x, _)| *x == t);
         if self.selected.is_none_or(|p| !has(&self.targets, Target::Row(p))) {
@@ -282,6 +285,10 @@ impl AgentsPane {
             self.selected = top.or(first);
             if let Some(fell) = was.zip(self.selected) {
                 self.view.follow.fell = Some(fell);
+                self.view.follow.fell_keyed = top.is_none() && self.view.keyed;
+            }
+            if top.is_none() {
+                self.view.keyed = false;
             }
         }
     }
