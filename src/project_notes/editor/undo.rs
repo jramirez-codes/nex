@@ -4,6 +4,7 @@
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::Pos;
+use crate::project_notes::editor::outside::{Caught, Press};
 
 /// The most undo steps kept.
 const UNDO_DEPTH: usize = 200;
@@ -100,17 +101,27 @@ impl Editor {
     /// The next step to undo (or redo), brought up to the outside changes, and the snapshot of
     /// the text it replaces.
     fn step(&mut self, redo: bool) -> Option<(Snap, Snap)> {
+        let mut press = Press::default();
         loop {
+            // The steps passed over had nothing to do; the rest wait for the next press.
+            if press.spent() {
+                return None;
+            }
             let mut s = if redo { self.redo.pop() } else { self.undo.pop() }?;
             let before = s.clone();
             // One that an outside change has made the text on screen would do nothing, unless
             // it got there by giving up words that are nowhere else.
-            if self.catch_up(&mut s, redo) && s.lines == self.lines {
+            let caught = self.catch_up(&mut s, redo, true, &mut press);
+            if caught == Caught::Equal || caught == Caught::Changed && s.lines == self.lines {
                 if !self.holds_unseen(&before) {
+                    press.equal();
                     continue;
                 }
                 s = before;
-                self.catch_up(&mut s, true);
+                self.catch_up(&mut s, true, false, &mut press);
+                if s.lines == self.lines {
+                    continue;
+                }
             }
             let now = if s.folds.is_some() { self.snapshot_folds() } else { self.snapshot() };
             return Some((s, now));

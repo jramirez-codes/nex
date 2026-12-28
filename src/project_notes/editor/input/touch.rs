@@ -57,6 +57,9 @@ pub struct Touch {
     /// Where the pointer was pressed (or held), and whether it has since moved past the slop.
     origin: Option<Pos2>,
     moved: bool,
+    /// A merge changed the text under the held pointer: moves are measured from where it is at
+    /// the next frame.
+    pub(in crate::project_notes::editor) rebase: bool,
     /// What a double or triple click acts on.
     first: Option<Press>,
     /// The word a long press took (its ends): moving on extends from it.
@@ -155,6 +158,7 @@ impl Editor {
     pub(super) fn pressed_at(&mut self, pointer: Option<Pos2>) {
         self.touch.origin = pointer;
         self.touch.moved = false;
+        self.touch.rebase = false;
     }
 
     /// A press on `hit` at `time`: the first of a run of clicks keeps its text position, since
@@ -188,6 +192,9 @@ impl Editor {
     /// Whether the pointer, now at `pointer`, has been more than `slop` from where it was
     /// pressed, at any time since.
     pub(super) fn moved_past(&mut self, pointer: Option<Pos2>, slop: f32) -> bool {
+        if self.touch.rebase && pointer.is_some() {
+            self.pressed_at(pointer);
+        }
         if let (Some(from), Some(to)) = (self.touch.origin, pointer) {
             self.touch.moved |= from.distance(to) > slop;
         }

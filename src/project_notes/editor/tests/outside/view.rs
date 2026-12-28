@@ -148,3 +148,118 @@ fn a_zoom_in_the_same_frame_still_holds_the_text() {
     rig.frame(&mut e, vec![]);
     assert!((top(&e, "line 3") - before).abs() < 0.5);
 }
+
+/// Eight lines, which fit the pane.
+fn eight() -> String {
+    (0..8).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n")
+}
+
+fn held(e: &Editor) -> Option<(usize, usize, usize, usize)> {
+    e.selection().map(|(a, b)| (a.line, a.col, b.line, b.col))
+}
+
+#[test]
+fn a_mouse_drag_in_a_note_that_fits_waits_for_the_pointer_to_move() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new(&eight());
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let (from, to) = (spot(&e, 2, 0), spot(&e, 4, 6));
+    rig.frame(&mut e, vec![Event::PointerMoved(from), button(from, true)]);
+    rig.frame(&mut e, vec![Event::PointerMoved(to)]);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(held(&e), Some((2, 0, 4, 6)));
+    reload(&mut e, &format!("a\nb\nc\n{}", eight()));
+    for _ in 0..3 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(held(&e), Some((5, 0, 7, 6)));
+    let on = spot(&e, 8, 6);
+    rig.frame(&mut e, vec![Event::PointerMoved(on)]);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(held(&e), Some((5, 0, 8, 6)), "it goes on once the pointer moves");
+}
+
+#[test]
+fn a_finger_selection_in_a_note_that_fits_waits_for_the_finger_to_move() {
+    let mut rig = Rig::new();
+    let mut e = Editor::new(&eight());
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let finger = spot(&e, 2, 1);
+    rig.touch(&mut e, TouchPhase::Start, finger);
+    for _ in 0..20 {
+        rig.time += 0.05;
+        rig.frame(&mut e, vec![]);
+    }
+    let to = spot(&e, 4, 6);
+    rig.touch(&mut e, TouchPhase::Move, to);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(held(&e), Some((2, 0, 4, 6)));
+    reload(&mut e, &format!("a\nb\nc\n{}", eight()));
+    for _ in 0..3 {
+        rig.frame(&mut e, vec![]);
+    }
+    assert_eq!(held(&e), Some((5, 0, 7, 6)));
+    let on = spot(&e, 9, 6);
+    rig.touch(&mut e, TouchPhase::Move, on);
+    rig.frame(&mut e, vec![]);
+    assert_eq!(held(&e), Some((5, 0, 9, 6)), "it goes on once the finger moves");
+}
+
+#[test]
+fn a_merge_opens_no_markup_under_a_held_pointer() {
+    let mut rig = Rig::new();
+    let text = "plain\nsome **bold** text";
+    let mut e = Editor::new(text);
+    rig.frame(&mut e, vec![]);
+    rig.frame(&mut e, vec![]);
+    let (from, to) = (spot(&e, 0, 0), spot(&e, 1, 9));
+    rig.frame(&mut e, vec![Event::PointerMoved(from), button(from, true)]);
+    rig.frame(&mut e, vec![Event::PointerMoved(to)]);
+    rig.frame(&mut e, vec![]);
+    let inline = |e: &Editor| e.view.as_ref().map(|(k, _)| k.reveal.inline.clone()).expect("a layout");
+    assert_eq!(inline(&e), None);
+    reload(&mut e, &format!("a\n{text}"));
+    rig.frame(&mut e, vec![]);
+    assert_eq!(inline(&e), None);
+}
+
+/// A note scrolled by a finger's swipe, still flinging.
+fn flung(rig: &mut Rig) -> Editor {
+    let mut e = shown(rig, 0.0);
+    let from = Pos2::new(200.0, 500.0);
+    rig.touch(&mut e, TouchPhase::Start, from);
+    for k in 1..=4 {
+        rig.touch(&mut e, TouchPhase::Move, from - egui::Vec2::new(0.0, 75.0 * k as f32));
+    }
+    rig.touch(&mut e, TouchPhase::End, from - egui::Vec2::new(0.0, 300.0));
+    rig.frame(&mut e, vec![]);
+    e
+}
+
+#[test]
+fn a_fling_goes_on_after_lines_are_added_above() {
+    let (mut rig, mut other) = (Rig::new(), Rig::new());
+    let (mut e, mut plain) = (flung(&mut rig), flung(&mut other));
+    reload(&mut e, &added(&note()));
+    let start = plain.scroll.pos;
+    for _ in 0..5 {
+        rig.frame(&mut e, vec![]);
+        other.frame(&mut plain, vec![]);
+        assert!((top(&e, "line 40") - top(&plain, "line 40")).abs() < 0.5);
+    }
+    assert!(plain.scroll.pos > start + 20.0, "it was flinging");
+}
+
+#[test]
+fn a_fling_goes_on_after_a_change_below_the_view() {
+    let (mut rig, mut other) = (Rig::new(), Rig::new());
+    let (mut e, mut plain) = (flung(&mut rig), flung(&mut other));
+    reload(&mut e, &format!("{}added", note()));
+    for _ in 0..5 {
+        rig.frame(&mut e, vec![]);
+        other.frame(&mut plain, vec![]);
+        assert_eq!(e.scroll.pos, plain.scroll.pos);
+    }
+}

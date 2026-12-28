@@ -33,12 +33,14 @@ impl Editor {
         // Text stays still under a pointer that selects: what syntax shows changes on release. So does
         // whether a table is open, under any press: it moves the lines below.
         if self.drag != Drag::None
-            && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits)
+            && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits || self.touch.rebase)
         {
+            // By id: a merge may have moved the lines.
+            let moved = |line: usize| self.view_ids.get(line).and_then(|id| self.ids.iter().position(|i| i == id));
             if matches!(self.drag, Drag::Text | Drag::Held) {
-                reveal.inline = last.reveal.inline.clone();
+                reveal.inline = last.reveal.inline.clone().and_then(|(line, cols)| Some((moved(line)?, cols)));
             }
-            reveal.tables = last.reveal.tables.clone();
+            reveal.tables = last.reveal.tables.iter().filter_map(|&l| moved(l)).collect();
         }
         let key = LayoutKey {
             edits: self.edits,
@@ -127,11 +129,18 @@ impl Editor {
         }
     }
 
-    /// Scroll so that what [`hold_view`](Self::hold_view) noted is where it was.
+    /// Scroll so that what [`hold_view`](Self::hold_view) noted is where it was, a fling or an
+    /// eased jump going on.
     fn keep_held(&mut self) {
         let Some((id, col, dy)) = self.held.take() else { return };
+        let Some((_, lay)) = &self.view else { return };
         if let Some(line) = self.ids.iter().position(|i| *i == id) {
-            self.keep_anchored(Pos::new(line, col.min(model::line_len(&self.lines, line))), dy);
+            let top = lay.caret_rect(line, col.min(model::line_len(&self.lines, line))).min.y;
+            let by = top - dy - self.scroll.pos;
+            // (Not for what rounding leaves.)
+            if by.abs() > 0.01 {
+                self.scroll.shift(by);
+            }
         }
     }
 

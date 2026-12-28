@@ -1,11 +1,13 @@
 //! A change of the file by someone else (an agent, another device) goes into the open text: the
 //! caret and selection stay on their words, and undo and redo take back only what the user did.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 
 use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
+use crate::project_notes::editor::input::mouse::Drag;
 use crate::project_notes::editor::model::{self, Pos};
 use crate::project_notes::editor::undo::Snap;
 use crate::project_notes::merge::{self, Clash, Line};
@@ -27,6 +29,52 @@ pub(super) struct Outsides {
     kept: VecDeque<Outside>,
     /// How many there have been: the number of the next one.
     pub(super) count: u64,
+    /// Every word the file has been seen to hold since it was loaded.
+    filed: HashSet<String>,
+}
+
+/// The lines one press of undo or redo merges, over all the steps it goes through, before it
+/// takes a shortcut: a step's remaining changes are then put in as one, keeping both sides, and
+/// no further step is tried. (Each line of what it looks past counts a fiftieth.)
+const CEILING: usize = 100_000;
+
+/// Of how many changes a step's text is remembered, for the steps after it.
+const REMEMBERED: usize = 8;
+
+/// What one press of undo or redo has found out on its way through the steps.
+#[derive(Default)]
+pub(super) struct Press {
+    /// Before the change of a number: the text of a step that came out as the text on screen,
+    /// and when that step was recorded. A step with the same text there comes out so too.
+    known: HashMap<u64, (u64, Vec<String>)>,
+    /// The same for the step being brought up, until it is known how it comes out.
+    tried: Vec<(u64, Vec<String>)>,
+    at: u64,
+    merged: usize,
+}
+
+impl Press {
+    /// The step last brought up came out as the text on screen.
+    pub(super) fn equal(&mut self) {
+        for (number, lines) in self.tried.drain(..) {
+            self.known.insert(number, (self.at, lines));
+        }
+    }
+
+    /// No more steps are to be tried.
+    pub(super) fn spent(&self) -> bool {
+        self.merged >= CEILING
+    }
+}
+
+/// How a step came up to the changes it lacked.
+#[derive(PartialEq)]
+pub(super) enum Caught {
+    /// It lacked none.
+    Current,
+    /// It comes out as the text on screen, as another did.
+    Equal,
+    Changed,
 }
 
 /// The words of a line, without what is around them.
@@ -38,6 +86,7 @@ impl Outsides {
     /// A new load: no step is left to put any into.
     pub(super) fn clear(&mut self) {
         self.kept.clear();
+        self.filed.clear();
     }
 
     /// The number of the oldest one kept.
@@ -67,17 +116,7 @@ impl Editor {
     pub fn take_outside(&mut self, base: &str, saved_at: u64, theirs: &str, fresh: &[FreshLine]) {
         let (base, theirs) = (model::lines_of(base), model::lines_of(theirs));
         let mut merged = merge::merge(&base, &self.lines, &theirs, Clash::Both);
-        // An empty last line with the caret on it is where I am about to type: it stays, or
-        // that would join what was added at the end.
-        let last_line = self.lines.len() - 1;
-        let on_it = |p: Pos| p.line == last_line;
-        if last_line > 0
-            && self.lines[last_line].is_empty()
-            && (on_it(self.caret) || self.anchor.is_some_and(on_it))
-            && merged.last().is_none_or(|l| l.mine != Some(last_line))
-        {
-            merged.push(Line { text: String::new(), mine: Some(last_line), theirs: None });
-        }
+        keep_empty_last(&self.lines, [Some(self.caret), self.anchor], &mut merged);
         let changed = !merged.iter().map(|l| &l.text).eq(&self.lines);
         let last = &mut self.last_id;
         let mut new_id = || {
@@ -119,6 +158,8 @@ impl Editor {
     fn put_merged(&mut self, merged: Vec<Line>, ids: Vec<u64>) {
         let found = self.before_reload();
         self.hold_view(&merged, &ids);
+        // A held button or finger selects on once it moves again.
+        self.touch.rebase = matches!(self.drag, Drag::Text | Drag::Held);
         let place = |p: Pos| {
             let (line, col) = merge::place(&self.lines, &merged, p.line, p.col);
             Pos::new(line, col)
@@ -140,6 +181,12 @@ impl Editor {
 
     /// Keep `new` for the undo steps, which all lack it.
     fn record_outside(&mut self, new: Outside) {
+        let words = new.base.iter().chain(&new.theirs).flat_map(|l| words_of(l));
+        for word in words {
+            if !self.outsides.filed.contains(word) {
+                self.outsides.filed.insert(word.to_string());
+            }
+        }
         let count = self.outsides.count;
         let taken_in = self.undo.iter().chain(&self.redo).any(|s| s.outside == count);
         match self.outsides.kept.back_mut() {
@@ -159,54 +206,184 @@ impl Editor {
         }
     }
 
-    /// Whether the step `s` has a word that is neither on screen nor in the file as it was last
-    /// seen.
+    /// Whether the step `s` has a word that is not on screen and that no file has held.
     pub(super) fn holds_unseen(&self, s: &Snap) -> bool {
-        fn words(lines: &[String]) -> HashSet<&str> {
-            lines.iter().flat_map(|l| words_of(l)).collect()
+        // Lines it has in common with the screen at either end have nothing unseen.
+        let (a, b) = (&s.lines, &self.lines);
+        let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let mut unfiled = a[head..a.len() - tail].iter().flat_map(|l| words_of(l)).filter(|w| !self.outsides.filed.contains(*w)).peekable();
+        if unfiled.peek().is_none() {
+            return false;
         }
-        let file = self.outsides.kept.back().map_or(&[][..], |o| &o.theirs);
-        let seen = words(&self.lines);
-        let filed = words(file);
-        words(&s.lines).iter().any(|w| !seen.contains(w) && !filed.contains(w))
+        let seen: HashSet<&str> = b.iter().flat_map(|l| words_of(l)).collect();
+        unfiled.any(|w| !seen.contains(w))
     }
 
-    /// Put into the step `s` the changes that came after it was recorded; whether there were any.
-    /// With `both` nothing of the step's is given up for theirs.
-    pub(super) fn catch_up(&mut self, s: &mut Snap, both: bool) -> bool {
-        let from = s.outside.saturating_sub(self.outsides.first()) as usize;
-        let lacking = from.min(self.outsides.kept.len())..self.outsides.kept.len();
-        let any = !lacking.is_empty();
-        for o in self.outsides.kept.range(lacking) {
+    /// Put into the step `s` the changes that came after it was recorded. With `both` nothing of
+    /// the step's is given up for theirs; with `known` what `press` found out before stands.
+    pub(super) fn catch_up(&mut self, s: &mut Snap, both: bool, known: bool, press: &mut Press) -> Caught {
+        let first = self.outsides.first();
+        let kept = std::mem::take(&mut self.outsides.kept);
+        let from = (s.outside.saturating_sub(first) as usize).min(kept.len());
+        press.tried.clear();
+        press.at = s.at;
+        let mut caught = if from == kept.len() { Caught::Current } else { Caught::Changed };
+        for i in from..kept.len() {
+            let number = first + i as u64;
+            let same = |(at, lines): &(u64, Vec<String>)| {
+                // The same text, and the same side to take in every change still to come.
+                *lines == s.lines && (both || kept.range(i..).all(|o| (*at <= o.saved_at) == (s.at <= o.saved_at)))
+            };
+            if known && press.known.get(&number).is_some_and(same) {
+                caught = Caught::Equal;
+                break;
+            }
+            let o = &kept[i];
+            if press.spent() && i + 1 < kept.len() {
+                let last = &kept[kept.len() - 1];
+                press.merged += self.merge_into(s, &o.base, &last.theirs, &last.ids, Clash::Both);
+                break;
+            }
+            // (The next step down meets this one a change or two along.)
+            if press.tried.len() < REMEMBERED {
+                press.tried.push((number, s.lines.clone()));
+            }
             // An undo step from before the last save undoes words that may have been changed
             // since: theirs is right then. A later one, and a redo step, holds typing the file
             // may not have: both stay.
             let clash = if !both && s.at <= o.saved_at { Clash::Theirs } else { Clash::Both };
-            let mut merged = merge::merge(&o.base, &s.lines, &o.theirs, clash);
-            // Undoing takes no word of theirs away: rather a line too many.
-            if clash == Clash::Theirs && merge::lost_words(&s.lines, &o.theirs, &merged) {
-                merged = merge::merge(&o.base, &s.lines, &o.theirs, Clash::Both);
+            press.merged += self.merge_into(s, &o.base, &o.theirs, &o.ids, clash);
+        }
+        self.outsides.kept = kept;
+        caught
+    }
+
+    /// Put the change from `base` to `theirs`, whose lines have `their_ids`, into the step `s`;
+    /// the work it was, in lines.
+    fn merge_into(&mut self, s: &mut Snap, base: &[String], theirs: &[String], their_ids: &[u64], clash: Clash) -> usize {
+        let Some([was, here, new]) = windows(base, &s.lines, theirs) else { return s.lines.len() / 50 };
+        let (head, end, their_head) = (here.start, here.end, new.start);
+        let (was, mine, new) = (&base[was], &s.lines[here], &theirs[new]);
+        let mut merged = merge::merge(was, mine, new, clash);
+        // Undoing takes no word of theirs away: rather a line too many.
+        if clash == Clash::Theirs && merge::lost_words(mine, new, &merged) {
+            merged = merge::merge(was, mine, new, Clash::Both);
+        }
+        if end == s.lines.len() {
+            let here = |p: Pos| Some(Pos::new(p.line.checked_sub(head)?, p.col));
+            keep_empty_last(mine, [here(s.caret), s.anchor.and_then(here)], &mut merged);
+        }
+        let place = |p: Pos| {
+            if p.line < head {
+                p
+            } else if p.line >= end {
+                Pos::new(p.line - mine.len() + merged.len(), p.col)
+            } else {
+                let (line, col) = merge::place(mine, &merged, p.line - head, p.col);
+                Pos::new(head + line, col)
             }
-            let mut used: HashSet<u64> = merged.iter().filter_map(|l| l.mine.map(|i| s.ids[i])).collect();
-            let mut id_of = |l: &Line| {
-                if let Some(i) = l.mine {
-                    return s.ids[i];
-                }
-                l.theirs.map(|j| o.ids[j]).filter(|id| used.insert(*id)).unwrap_or_else(|| {
+        };
+        let caret = place(s.caret);
+        let anchor = s.anchor.map(place).filter(|a| *a != caret);
+        // A line of theirs takes its id, unless a line here has it already.
+        let added = merged.iter().any(|l| l.mine.is_none());
+        let mut used: HashSet<u64> = HashSet::new();
+        if added {
+            used.extend(s.ids[..head].iter().chain(&s.ids[end..]));
+            used.extend(merged.iter().filter_map(|l| l.mine.map(|i| s.ids[head + i])));
+        }
+        let ids: Vec<u64> = merged
+            .iter()
+            .map(|l| match l.mine {
+                Some(i) => s.ids[head + i],
+                None => l.theirs.map(|j| their_ids[their_head + j]).filter(|id| used.insert(*id)).unwrap_or_else(|| {
                     self.last_id += 1;
                     self.last_id
-                })
-            };
-            let ids = merged.iter().map(&mut id_of).collect();
-            let place = |p: Pos| {
-                let (line, col) = merge::place(&s.lines, &merged, p.line, p.col);
-                Pos::new(line, col)
-            };
-            let caret = place(s.caret);
-            (s.caret, s.anchor) = (caret, s.anchor.map(place).filter(|a| *a != caret));
-            s.lines = merged.into_iter().map(|l| l.text).collect();
-            s.ids = ids;
-        }
-        any
+                }),
+            })
+            .collect();
+        let work = mine.len() + s.lines.len() / 50;
+        (s.caret, s.anchor) = (caret, anchor);
+        s.ids.splice(head..end, ids);
+        s.lines.splice(head..end, merged.into_iter().map(|l| l.text));
+        work
     }
+}
+
+/// An empty last line of `mine` with the caret or the selection's end (`at`) on it is where I am
+/// about to type: it stays in `merged`, or that would join what was added at the end.
+fn keep_empty_last(mine: &[String], at: [Option<Pos>; 2], merged: &mut Vec<Line>) {
+    let Some(last) = mine.len().checked_sub(1) else { return };
+    if last > 0 && mine[last].is_empty() && at.iter().flatten().any(|p| p.line == last) && merged.last().is_none_or(|l| l.mine != Some(last)) {
+        merged.push(Line { text: String::new(), mine: Some(last), theirs: None });
+    }
+}
+
+/// The lines of the three texts that have to be merged: the rest are the step's own. None if
+/// theirs changed nothing. If the step (`mine`) has the two lines before the change and the
+/// two after it (see `find`), only what is from the one pair to the other is merged, whatever
+/// else the step lacks; if not, all from the first difference of either side to the last. A
+/// window of `base` ends where the text does, or in a line with text, so that the merge sees no
+/// newline at its end that the texts don't have.
+fn windows(base: &[String], mine: &[String], theirs: &[String]) -> Option<[Range<usize>; 3]> {
+    if base == theirs {
+        return None;
+    }
+    // How many lines two texts share at the start, and then at the end.
+    let ends = |a: &[String], b: &[String]| {
+        let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+        (head, a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| a == b).count())
+    };
+    let ((my_head, my_tail), (their_head, their_tail)) = (ends(base, mine), ends(base, theirs));
+    // The end of a window of `base` that leaves at most `tail` lines out.
+    let end = |tail: usize| {
+        let mut end = base.len() - tail.saturating_sub(2);
+        while end < base.len() && base[end - 1].is_empty() {
+            end += 1;
+        }
+        end
+    };
+    // The line of another text as far from its end as `at` is from the end of `base`.
+    let from_end = |len: usize, at: usize| len - (base.len() - at);
+    let (from, to) = (their_head.saturating_sub(2), end(their_tail));
+    // Where the line `i` of `base` is in `mine`: at the same place in the lines they share at
+    // either end, or anywhere if it is written once in each.
+    let find = |i: usize| {
+        if i < my_head {
+            return Some(i);
+        }
+        if i >= base.len() - my_tail {
+            return Some(from_end(mine.len(), i));
+        }
+        let line = &base[i];
+        let mut there = mine.iter().enumerate().filter(|(_, l)| *l == line);
+        let found = there.next()?.0;
+        (!line.is_empty() && there.next().is_none() && base.iter().filter(|l| *l == line).count() == 1).then_some(found)
+    };
+    // Whether no line of the window came from or went to another place: then a merge of the
+    // window alone sees all there is to see.
+    let in_place = |from: usize, start: usize, len: usize| {
+        let (a, b) = (&base[from..from + len], &mine[start..start + len]);
+        a.iter().zip(b).filter(|(a, b)| a != b).all(|(a, b)| {
+            let out = |line: &String, text: &[String], at: usize| {
+                !line.is_empty() && text.iter().enumerate().any(|(i, l)| l == line && !(at..at + len).contains(&i))
+            };
+            !out(a, mine, start) && !out(b, base, from)
+        })
+    };
+    // Where the two lines of `base` from `i` on are, if together.
+    let pair = |i: usize| find(i).filter(|p| i + 1 < base.len() && find(i + 1) == Some(p + 1));
+    let start = if from == 0 { Some(0) } else { pair(from) };
+    let stop = if to == base.len() { (my_tail >= 2).then_some(mine.len()) } else { to.checked_sub(2).and_then(pair).map(|p| p + 2) };
+    Some(match (start, stop) {
+        (Some(start), Some(stop)) if start + (to - from) == stop && in_place(from, start, to - from) => {
+            [from..to, start..stop, from..from_end(theirs.len(), to)]
+        }
+        _ => {
+            let head = my_head.min(their_head).saturating_sub(2);
+            let to = end(my_tail.min(their_tail));
+            [head..to, head..from_end(mine.len(), to), head..from_end(theirs.len(), to)]
+        }
+    })
 }
