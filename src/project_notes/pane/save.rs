@@ -23,6 +23,16 @@ pub(super) const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// writes more often than [`SAVE_AFTER`] would have every save refused.
 pub(super) const AFTER_REFUSAL: Duration = Duration::from_millis(50);
 
+/// How long after a file is found emptied it's looked at once more: a tool that writes by
+/// truncating first leaves it so for a moment.
+pub(super) const EMPTIED_WAIT: Duration = Duration::from_millis(300);
+
+/// Whether the file, holding `theirs` now, was emptied: nothing but blanks where `was` had
+/// more.
+pub(super) fn emptied(theirs: &str, was: &str) -> bool {
+    theirs.trim().is_empty() && !was.trim().is_empty()
+}
+
 /// The most texts of failed saves that are remembered.
 const TRIED_MAX: usize = 4;
 
@@ -96,7 +106,15 @@ impl NotePane {
         }
         self.tell_seen(ctx);
         self.note_changes();
-        if self.loaded
+        // Nothing is written while an emptied file waits for its second look.
+        if let Some(at) = self.emptied {
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            } else if !self.save.running() && !self.reread.running() && self.held.is_none() {
+                self.start_reread();
+            }
+        } else if self.loaded
             && let Some(due) = self.due_at
         {
             let left = due.saturating_duration_since(Instant::now());
@@ -150,10 +168,11 @@ impl NotePane {
     fn written(&mut self, note: Note, saving: String, disk: String) -> (String, Note) {
         let put = self.follow(note);
         self.refused = 0;
-        if disk == saving {
+        if disk == saving || emptied(&disk, &saving) {
             self.saved_at = self.saving_at;
-            self.saved_text = disk;
+            self.saved_text = saving;
             self.tried.clear();
+            self.wait_if_emptied(&disk);
         } else {
             remember_tried(&mut self.tried, saving.clone());
             if began_from(&self.saved_text, &self.tried, &disk) == saving {
@@ -166,11 +185,33 @@ impl NotePane {
 
     /// A save wrote nothing, the file holding `theirs`: merge that and try again soon.
     fn refused_by(&mut self, theirs: String) {
+        if self.wait_if_emptied(&theirs) {
+            // What is typed stays unsaved until the second look.
+            self.due_at = Some(Instant::now());
+            return;
+        }
         self.refused = self.refused.saturating_add(1);
         self.take_theirs(theirs);
         if self.due_at.is_some() {
             self.due_at = Some(Instant::now() + AFTER_REFUSAL);
         }
+    }
+
+    /// Whether `theirs`, just found in the file, is to be left alone for now: the file was
+    /// emptied, and is looked at once more in [`EMPTIED_WAIT`]. Found so again then, it is a
+    /// change like any other.
+    pub(super) fn wait_if_emptied(&mut self, theirs: &str) -> bool {
+        if !emptied(theirs, &self.saved_text) {
+            self.emptied = None;
+            return false;
+        }
+        let now = Instant::now();
+        match self.emptied {
+            Some(at) if now >= at => self.emptied = None,
+            Some(_) => {}
+            None => self.emptied = Some(now + EMPTIED_WAIT),
+        }
+        self.emptied.is_some()
     }
 
     /// Now the note is `note`, under its file name: `(old file, note)` for the library.

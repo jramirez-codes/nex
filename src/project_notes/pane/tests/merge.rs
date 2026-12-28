@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod emptied;
+
 use crate::project_notes::pane::notice::Notice;
 use crate::project_notes::pane::save::{AFTER_REFUSAL, as_edited, remember_tried};
 

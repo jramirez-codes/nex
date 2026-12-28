@@ -3,7 +3,7 @@
 
 use crate::project_notes::merge::{began_from, merge_texts};
 use crate::project_notes::pane::copies::{copies_dir, new_title, write_copy};
-use crate::project_notes::pane::save::{Done, as_edited, remember_tried};
+use crate::project_notes::pane::save::{Done, EMPTIED_WAIT, as_edited, emptied, remember_tried};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -162,10 +162,28 @@ impl Close {
     /// where it belongs. A small local write.
     pub(super) fn copy_first(&mut self, copies: Option<&Path>) {
         let quick = self.dir.is_local() && !matches!(self.hand, Some(Hand::After(_)));
-        if quick || self.text == as_edited(&self.saved_text) {
-            return;
+        if !quick {
+            self.copy_now(copies);
         }
-        self.copy = copies.and_then(|dir| write_copy(dir, &self.text).ok());
+    }
+
+    /// [`copy_first`](Self::copy_first), whatever the note: for a write that has to wait.
+    fn copy_now(&mut self, copies: Option<&Path>) {
+        if self.copy.is_none() && self.text != as_edited(&self.saved_text) {
+            self.copy = copies.and_then(|dir| write_copy(dir, &self.text).ok());
+        }
+    }
+
+    /// Whether the write, after a save that ended as `done`, would find the file emptied and
+    /// wait for it: no thing for a frame. A small local read.
+    fn finds_emptied(&self, done: Option<&io::Result<Done>>) -> bool {
+        match done {
+            Some(Ok(Done::Changed { text, .. } | Done::Moved { text, .. })) => emptied(text, &self.saved_text),
+            Some(_) => false,
+            None => {
+                self.text != as_edited(&self.saved_text) && store::read(&self.dir, &self.file).is_ok_and(|(text, _)| emptied(&text, &self.saved_text))
+            }
+        }
     }
 
     /// The text is where it belongs: the copy kept first isn't needed.
@@ -199,6 +217,10 @@ impl Close {
                 if disk == saving {
                     self.saved_text = disk;
                     self.tried.clear();
+                } else if emptied(&disk, &saving) {
+                    self.saved_text = saving;
+                    self.tried.clear();
+                    self.take_theirs(disk);
                 } else {
                     remember_tried(&mut self.tried, saving);
                     self.take_theirs(disk);
@@ -257,8 +279,15 @@ impl Close {
         }
     }
 
-    /// The file holds `theirs`: merge it into the text, which is based on it from here.
-    fn take_theirs(&mut self, theirs: String) {
+    /// The file holds `theirs`: merge it into the text, which is based on it from here. A file
+    /// found emptied is read once more after [`EMPTIED_WAIT`] first; this thread waits.
+    fn take_theirs(&mut self, mut theirs: String) {
+        if emptied(&theirs, &self.saved_text) {
+            std::thread::sleep(EMPTIED_WAIT);
+            // One that can't be read now is left to the write to find out about.
+            let Ok((now, _)) = store::read(&self.dir, &self.file) else { return };
+            theirs = now;
+        }
         let base = began_from(&self.saved_text, &self.tried, &theirs);
         self.text = merge_texts(base, &self.text, &theirs);
         self.saved_text = theirs;
@@ -416,22 +445,29 @@ impl Drop for NotePane {
         };
         let remote = !self.folder.is_local();
         // Waiting for a move is no thing for a frame.
-        let frame = !remote && !matches!(close.hand, Some(Hand::After(_)));
+        let mut frame = !remote && !matches!(close.hand, Some(Hand::After(_)));
         close.copy_first(copies_dir().as_deref());
-        if frame && !self.save.running() {
-            close.write(None);
+        let mut done = None;
+        if frame && self.save.running() {
+            done = self.save.wait(CLOSE_WAIT);
+            frame = done.is_some();
+        }
+        // Nor is waiting for a file another tool is writing.
+        if frame && close.finds_emptied(done.as_ref()) {
+            close.copy_now(copies_dir().as_deref());
+            frame = false;
+        }
+        if frame {
+            close.write(done);
             return;
         }
-        if frame && let Some(done) = self.save.wait(CLOSE_WAIT) {
-            close.write(Some(done));
-            return;
-        }
-        // The save is slow (a locked folder, a slow disk): the last write waits for it on a
-        // thread of its own rather than racing it with the file and base it began with.
+        // A slow save (a locked folder, a slow disk), or a wait: the last write goes to a
+        // thread of its own, which doesn't race a running save with the file and base it
+        // began with.
         let mut save = std::mem::take(&mut self.save);
         spawn_close(self.folder.clone(), move || {
             // (Nothing to wait for when no save runs.)
-            let done = save.wait(CLOSE_WAIT_MORE);
+            let done = done.or_else(|| save.wait(CLOSE_WAIT_MORE));
             close.write(done);
         });
     }
