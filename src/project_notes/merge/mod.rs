@@ -33,12 +33,20 @@ pub struct Line {
 }
 
 /// `mine` and `theirs`, both made from `base`, as one text. `clash` says what happens where both
-/// changed the same words.
+/// changed the same words. A final newline (an empty last line) isn't a line of the note: it
+/// is as whichever side changed it has it, and what both append goes before it.
 pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) -> Vec<Line> {
     if mine == theirs {
         let both = |(i, text): (usize, &String)| Line { text: text.clone(), mine: Some(i), theirs: Some(i) };
         return mine.iter().enumerate().map(both).collect();
     }
+    let newline = match (ends_in_newline(mine), ends_in_newline(theirs)) {
+        (Some(m), _) if Some(m) != ends_in_newline(base) => m,
+        (m, t) => t.or(m).unwrap_or(false),
+    };
+    let last = |side: &[String]| side.last().filter(|l| l.is_empty()).map(|_| side.len() - 1);
+    let (last_mine, last_theirs) = (last(mine), last(theirs));
+    let (base, mine, theirs) = (body(base), body(mine), body(theirs));
     let (m, t) = (Side::of(base, mine), Side::of(base, theirs));
     let mut out = Out { mine, theirs, lines: Vec::with_capacity(mine.len().max(theirs.len())) };
     for (i, was) in base.iter().enumerate() {
@@ -68,6 +76,9 @@ pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) 
         }
     }
     out.put_in(m.gaps[base.len()].clone(), t.gaps[base.len()].clone());
+    if newline || out.lines.is_empty() {
+        out.push("", last_mine, last_theirs);
+    }
     out.lines
 }
 
@@ -83,23 +94,51 @@ pub fn merge_texts(base: &str, mine: &str, theirs: &str) -> String {
 /// text would take my own words, as that save wrote them, for theirs.
 pub fn began_from<'a>(base: &'a str, tried: &'a [String], theirs: &str) -> &'a str {
     let (was, now) = (lines_of(base), lines_of(theirs));
-    let landed = |change: &[String]| change != was && (change == now || merge(&was, change, &now, Clash::Both).iter().map(|l| &l.text).eq(&now));
+    // A later newline at the end doesn't hide the words; one tried alone has to be there.
+    let has = |change: &[String]| {
+        let merged: Vec<String> = merge(&was, change, &now, Clash::Both).into_iter().map(|l| l.text).collect();
+        body(change) != body(&was) && body(&merged) == body(&now)
+    };
+    let landed = |change: &[String]| change != was && (change == now || has(change));
     tried.iter().rev().find(|text| landed(&lines_of(text))).map_or(base, String::as_str)
 }
 
 /// Where line `line`, column `col` of `mine` is in `merged`: on the same words, or, when its
-/// line is gone, at the start of the next one still there (else at the end of the text).
+/// line is gone, at the start of the next one still there (else at the end of the text). A line
+/// theirs moved is found by its text.
 pub fn place(mine: &[String], merged: &[Line], line: usize, col: usize) -> (usize, usize) {
     let next = merged.iter().enumerate().filter_map(|(at, l)| Some((l.mine.filter(|m| *m >= line)?, at))).min();
-    match next {
-        Some((m, at)) if m == line => (at, col_in(&mine[line], &merged[at].text, col)),
-        Some((_, at)) => (at, 0),
-        None => (merged.len().saturating_sub(1), merged.last().map_or(0, |l| l.text.chars().count())),
+    let here = next.filter(|(m, _)| *m == line).map(|(_, at)| at);
+    // Its words are all gone from where it was: theirs may have moved it, and put another there.
+    let words = mine.get(line).map_or_else(Vec::new, |l| words::words_of(l));
+    if !words.is_empty() && !here.is_some_and(|at| words::words_of(&merged[at].text).iter().any(|w| words.contains(w))) {
+        if let Some(moved) = merged.iter().position(|l| l.mine.is_none() && l.text == mine[line]) {
+            return (moved, col);
+        }
+    }
+    match (here, next) {
+        (Some(at), _) => (at, col_in(&mine[line], &merged[at].text, col)),
+        (None, Some((_, at))) => (at, 0),
+        (None, None) => (merged.len().saturating_sub(1), merged.last().map_or(0, |l| l.text.chars().count())),
     }
 }
 
 fn lines_of(text: &str) -> Vec<String> {
     Editor::as_loaded(text).split('\n').map(str::to_string).collect()
+}
+
+/// `lines` without the empty one a final newline leaves.
+fn body(lines: &[String]) -> &[String] {
+    match lines.split_last() {
+        Some((last, rest)) if last.is_empty() => rest,
+        _ => lines,
+    }
+}
+
+/// Whether the text ends in a newline; an empty text says nothing of it.
+fn ends_in_newline(lines: &[String]) -> Option<bool> {
+    let empty = lines.len() == 1 && lines[0].is_empty();
+    (!empty).then(|| lines.len() > 1 && lines.last().is_some_and(String::is_empty))
 }
 
 struct Out<'a> {
