@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use egui::emath::GuiRounding;
 use egui::epaint::text::PlacedRow;
 use egui::text::CCursor;
 use egui::{Galley, Pos2, Rect, Vec2};
@@ -86,6 +87,12 @@ impl LineView {
     /// The x of column `col` of the marker, while it is shown.
     pub(super) fn lead_x(&self, col: usize) -> Option<f32> {
         self.lead.as_ref().zip(self.lead_left()).map(|(g, left)| left + g.pos_from_cursor(CCursor::new(col)).min.x)
+    }
+
+    /// Where its galley is drawn, with the column's top left at `origin`: on a whole pixel. What is
+    /// to be level with the text starts from here; rounded by itself, it could go the other way.
+    pub fn text_at(&self, origin: Pos2, ppp: f32) -> Pos2 {
+        Pos2::new(origin.x + self.x, (origin.y + self.top).round_to_pixels(ppp) + self.seat.drop)
     }
 
     /// The checkbox of a task line that draws one.

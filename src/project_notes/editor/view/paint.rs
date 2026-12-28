@@ -57,7 +57,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
     };
     for (i, v) in lay.lines.iter().enumerate().filter(|(_, v)| !v.hidden && shown(v.top, v.reach())) {
         let line_at = origin + Vec2::new(v.x, v.top);
-        let text_at = line_at + Vec2::new(0.0, v.seat.drop);
+        let text_at = v.text_at(origin, p.pixels_per_point());
         paint_guides(p, v, origin, t);
         // The backgrounds of the inline code in `g`.
         let codes = |at: Pos2, g: &Galley, codes: &[Range<usize>]| {
@@ -106,7 +106,7 @@ pub fn paint(p: &Painter, lay: &Layout, origin: Pos2, t: &Theme, selection: Opti
         {
             // On the text's baseline, also when its font was scaled down.
             let own = g.rows[0].glyphs[0].pos.y;
-            text(origin + Vec2::new(left, v.top + v.seat.drop + v.seat.baseline - own), g);
+            text(Pos2::new(origin.x + left, text_at.y + v.seat.baseline - own), g);
         }
         if let Some(g) = &v.galley {
             text(text_at, g);
@@ -156,8 +156,8 @@ fn paint_guides(p: &Painter, v: &LineView, origin: Pos2, t: &Theme) {
 /// `width` is the column's.
 fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) {
     let z = v.zoom;
-    // Text is drawn from a whole pixel, so what is to be level with it starts from there too.
-    let cy = (origin.y + v.top).round_to_pixels(p.pixels_per_point()) + v.seat.middle;
+    let text_y = v.text_at(origin, p.pixels_per_point()).y;
+    let cy = text_y - v.seat.drop + v.seat.middle;
     let base = origin.x + v.step * v.level as f32;
     let body = || FontId::proportional(BODY_FONT * z);
     match v.kind {
@@ -180,7 +180,7 @@ fn paint_marker(p: &Painter, v: &LineView, origin: Pos2, t: &Theme, width: f32) 
             // In the text's row height, so it sits on the text's baseline.
             let l = look(v.kind, t, z);
             let g = p.layout_job(LayoutJob::single_section(format!("{n}."), format(&l, body(), t.text_dim, false)));
-            p.galley(Pos2::new(base + LIST_PAD * z, origin.y + v.top + v.seat.drop), g, t.text_dim);
+            p.galley(Pos2::new(base + LIST_PAD * z, text_y), g, t.text_dim);
         }
         LineKind::Task { checked, .. } => {
             let Some(r) = v.checkbox() else { return };

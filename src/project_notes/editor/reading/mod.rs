@@ -315,11 +315,11 @@ impl Editor {
         let color = ink_on(t.accent);
         for rect in marks(lay, w, origin) {
             let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
-            let cells = v.table.iter().flat_map(|t| &t.cells).map(|c| (c.at, c.drop, &c.galley));
-            for (at, drop, galley) in v.galley.iter().map(|g| (Vec2::ZERO, v.seat.drop, g)).chain(cells) {
-                let at = origin + Vec2::new(v.x, v.top) + at;
+            let line_at = origin + Vec2::new(v.x, v.top);
+            let cells = v.table.iter().flat_map(|t| &t.cells).map(|c| (line_at + c.at + Vec2::new(0.0, c.drop), &c.galley));
+            let text_at = v.text_at(origin, p.pixels_per_point());
+            for (at, galley) in v.galley.iter().map(|g| (text_at, g)).chain(cells) {
                 if Rect::from_min_size(at, galley.size()).intersects(rect) {
-                    let at = at + Vec2::new(0.0, drop);
                     p.add(TextShape::new(at, galley.clone(), color).with_override_text_color(color));
                 }
             }
