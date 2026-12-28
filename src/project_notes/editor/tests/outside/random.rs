@@ -67,15 +67,15 @@ impl Pane {
         gaps[rng.below(gaps.len())]
     }
 
-    /// The agent reads the file, adds, rewords, removes or (with `moves`) moves a line, and
-    /// writes it.
+    /// The agent reads the file, adds, rewords, removes or (with `moves`) moves a line or writes
+    /// what the user wrote, and writes it.
     fn agent(&mut self, rng: &mut Rng, moves: bool) {
         let mut lines: Vec<String> = self.file.split('\n').map(str::to_string).collect();
         for _ in 0..1 + rng.below(3) {
             let at = rng.below(lines.len());
             // Now and then the very word or line the user wrote.
             match rng.below(9) {
-                8 => {
+                8 if moves => {
                     if let Some(mine) = self.mine.clone() {
                         if rng.below(2) == 0 {
                             lines.insert(at, mine);
@@ -132,7 +132,8 @@ impl Pane {
             return self.agent(rng, true);
         }
         self.e.set_caret(line, col);
-        // A moved line is one taken out and one put in: the caret doesn't go with it.
+        // A moved line is one taken out and one put in: the caret doesn't go with it. Nor with a
+        // word taken out here and written again elsewhere.
         self.agent(rng, false);
         let found = self.e.lines.iter().enumerate().find_map(|(i, l)| Some((i, end(l)?)));
         if let Some((line, col)) = found.filter(|_| once(&self.e.lines)) {
