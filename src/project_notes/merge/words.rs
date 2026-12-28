@@ -178,16 +178,49 @@ fn meets(a: &Range<usize>, b: &Range<usize>) -> bool {
     a == b || (a.start < b.end && b.start < a.end)
 }
 
-/// Put `run` after `out`, a blank between them where two words would become one: one side took
-/// out the blank that the other's word came after.
-fn put(out: &mut String, run: &[&str]) {
-    let run = run.concat();
-    if let (Some(a), Some(b)) = (out.chars().next_back(), run.chars().next())
-        && joined(a, b)
-    {
-        out.push(' ');
+/// A line put together from two sides.
+struct Woven {
+    text: String,
+    /// The change last put in has a blank after it in its own line.
+    blank_after: bool,
+    /// The pieces of the base it was of.
+    last: Range<usize>,
+}
+
+impl Woven {
+    fn base(&mut self, run: &[&str]) {
+        self.put(&run.concat(), false);
     }
-    out.push_str(&run);
+
+    /// The changes of `side` since `from`, of the pieces `of` of the base, which are `run` there.
+    fn change(&mut self, side: &Words, from: usize, of: &Range<usize>, run: &[&str]) {
+        let blank = |piece: Option<&&str>| piece.is_some_and(|p| p.starts_with(char::is_whitespace));
+        let changes = &side.hunks[from..side.next];
+        let before = changes.first().and_then(|h| h.b.start.checked_sub(1)).and_then(|i| side.pieces.get(i));
+        // Right after the other side's change, a blank beside this one can be what that took
+        // out, and the other way round. Two put in at one place are kept apart.
+        let next = self.last.end == of.start;
+        let took = next && !self.last.is_empty();
+        self.blank_after &= next && (!of.is_empty() || self.last == *of);
+        self.put(&run.concat(), took && blank(before));
+        self.last = of.clone();
+        self.blank_after = !run.is_empty() && blank(changes.last().and_then(|h| side.pieces.get(h.b.end)));
+    }
+
+    /// Put `run` at the end. Where it had a blank before it, or what it now follows had one
+    /// after it, and the other side took that out, there is one again; and never are two words
+    /// made one.
+    fn put(&mut self, run: &str, blank_before: bool) {
+        if let (Some(a), Some(b)) = (self.text.chars().next_back(), run.chars().next())
+            && !a.is_whitespace()
+            && !b.is_whitespace()
+            && (blank_before || self.blank_after || joined(a, b))
+        {
+            self.text.push(' ');
+        }
+        self.text.push_str(run);
+        self.blank_after &= run.is_empty();
+    }
 }
 
 /// `mine` and `theirs`, both edited from `base`, as one line; `None` when they changed the same
@@ -198,30 +231,30 @@ pub fn weave(base: &str, mine: &str, theirs: &str, clash: Clash) -> Option<Strin
     }
     let base = pieces(base);
     let (mut m, mut t) = (Words::of(&base, mine), Words::of(&base, theirs));
-    let mut out = String::new();
+    let mut out = Woven { text: String::new(), blank_after: false, last: 0..0 };
     let mut at = 0;
     while let Some(mut run) = [m.peek(), t.peek()].into_iter().flatten().map(|h| h.a.clone()).min_by_key(|a| (a.start, a.end)) {
         let (from_m, from_t) = (m.next, t.next);
         while m.join(&mut run) || t.join(&mut run) {}
-        put(&mut out, &base[at..run.start]);
+        out.base(&base[at..run.start]);
         at = run.end;
         let (ours, other) = (m.side_of(&base, &run, from_m), t.side_of(&base, &run, from_t));
         if t.next == from_t {
-            put(&mut out, &ours);
+            out.change(&m, from_m, &run, &ours);
         } else if m.next == from_m || ours == other {
-            put(&mut out, &other);
+            out.change(&t, from_t, &run, &other);
         } else if clash == Clash::Both {
             return None;
         } else {
             // Words both only put in took the place of nothing: neither is lost.
             if run.is_empty() {
-                put(&mut out, &ours);
+                out.change(&m, from_m, &run, &ours);
             }
-            put(&mut out, &other);
+            out.change(&t, from_t, &run, &other);
         }
     }
-    put(&mut out, &base[at..]);
-    Some(out)
+    out.base(&base[at..]);
+    Some(out.text)
 }
 
 /// Where column `col` (in chars) of the line `from` is once that is the line `to`: after the
