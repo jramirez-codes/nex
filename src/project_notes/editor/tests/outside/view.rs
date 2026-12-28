@@ -25,6 +25,12 @@ fn height(e: &Editor, text: &str) -> f32 {
     spot(e, line, 0).y
 }
 
+/// Where the top of the line reading `text` is on screen (a zoom changes its height).
+fn top(e: &Editor, text: &str) -> f32 {
+    let line = e.lines.iter().position(|l| l == text).expect("the line");
+    e.layout().expect("a layout").caret_rect(line, 0).min.y - e.scroll.pos
+}
+
 fn added(text: &str) -> String {
     format!("a\nb\nc\nd\ne\n{text}")
 }
@@ -128,4 +134,17 @@ fn the_selection_keeps_its_words() {
     select(&mut e, (0, 4), (0, 7));
     reload(&mut e, "above\none two\nthree");
     assert_eq!(selected(&e), "two");
+}
+
+#[test]
+fn a_zoom_in_the_same_frame_still_holds_the_text() {
+    let mut rig = Rig::new();
+    let mut e = shown(&mut rig, 0.0);
+    e.set_caret(3, 2);
+    rig.frame(&mut e, vec![]);
+    let before = top(&e, "line 3");
+    reload(&mut e, &added(&note()));
+    rig.zoom = 1.5;
+    rig.frame(&mut e, vec![]);
+    assert!((top(&e, "line 3") - before).abs() < 0.5);
 }
