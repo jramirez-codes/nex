@@ -39,7 +39,8 @@ impl NotePane {
     pub fn discard(&mut self) {
         self.early.clear();
         self.due_at = None;
-        self.conflict = None;
+        self.tried.clear();
+        self.emptied = None;
         self.saving_text.clear();
         self.saved_text.clear();
         self.file.clear();
@@ -55,7 +56,7 @@ impl NotePane {
             self.early_text()
         } else {
             let text = self.editor.text();
-            (self.conflict.is_some() || text != as_edited(&self.saved_text)).then_some(text)
+            (text != as_edited(&self.saved_text)).then_some(text)
         };
         let Some(text) = text else { return Ok(None) };
         let dir = copies_dir().ok_or_else(|| io::Error::other("no folder for copies"))?;

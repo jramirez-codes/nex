@@ -1,5 +1,5 @@
 //! The save cycle: when a save is due, the job that writes it, and what its end leaves the
-//! pane with, a conflict with someone else's change included.
+//! pane with, someone else's change merged in included.
 
 use crate::project_notes::pane::load::moved;
 use std::io;
@@ -9,6 +9,7 @@ use nex_host::notes::Saved;
 
 use crate::project_notes::Note;
 use crate::project_notes::editor::Editor;
+use crate::project_notes::merge::began_from;
 use crate::project_notes::pane::NotePane;
 use crate::project_notes::store::{self, Folder};
 
@@ -17,6 +18,43 @@ pub(super) const SAVE_AFTER: Duration = Duration::from_millis(600);
 
 /// The wait before a failed save is tried again.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// The wait after a save that was refused, its change merged in: short, or a writer that
+/// writes more often than [`SAVE_AFTER`] would have every save refused.
+pub(super) const AFTER_REFUSAL: Duration = Duration::from_millis(50);
+
+/// How long after a file is found emptied it's looked at once more: a tool that writes by
+/// truncating first leaves it so for a moment.
+pub(super) const EMPTIED_WAIT: Duration = Duration::from_millis(300);
+
+/// Whether the file, holding `theirs` now, was emptied: nothing but blanks where `was` had
+/// more.
+pub(super) fn emptied(theirs: &str, was: &str) -> bool {
+    theirs.trim().is_empty() && !was.trim().is_empty()
+}
+
+/// Whether a save that may have been written was of nothing but blanks: a note found blank
+/// may then be that save's own, older than what was typed since, and no file emptied.
+pub(super) fn tried_blank(tried: &[String]) -> bool {
+    tried.iter().any(|t| t.trim().is_empty())
+}
+
+/// The most texts of failed saves that are remembered.
+const TRIED_MAX: usize = 4;
+
+/// Remember `text` as one a save may have written though it failed: no doubles, and past
+/// [`TRIED_MAX`] the first and the newest stay (once a host is gone, the first is the one
+/// likely to have landed).
+pub(super) fn remember_tried(tried: &mut Vec<String>, text: String) {
+    if tried.first() == Some(&text) {
+        return;
+    }
+    tried.retain(|t| *t != text);
+    tried.push(text);
+    if tried.len() > TRIED_MAX {
+        tried.remove(1);
+    }
+}
 
 /// What a save job did.
 pub(super) enum Done {
@@ -67,16 +105,22 @@ impl NotePane {
             put = self.saved(result);
         }
         if let Some((writes, found)) = self.reread.poll() {
-            // A read that began before a save may hold older text than the save wrote; and
-            // text typed since wins over the file's.
-            if writes == self.writes && self.loaded && !self.unsaved() {
+            // A read that began before a save may hold older text than the save wrote.
+            if writes == self.writes && self.loaded && !self.save.running() && self.held.is_none() {
                 put = put.or(self.read_again(found));
             }
         }
         self.tell_seen(ctx);
         self.note_changes();
-        if self.loaded
-            && self.conflict.is_none()
+        // Nothing is written while an emptied file waits for its second look.
+        if let Some(at) = self.emptied {
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            } else if !self.save.running() && !self.reread.running() && self.held.is_none() {
+                self.start_reread();
+            }
+        } else if self.loaded
             && let Some(due) = self.due_at
         {
             let left = due.saturating_duration_since(Instant::now());
@@ -91,9 +135,11 @@ impl NotePane {
 
     /// A save finished.
     pub(super) fn saved(&mut self, result: io::Result<Done>) -> Option<(String, Note)> {
+        let saving = std::mem::take(&mut self.saving_text);
         let done = match result {
             Ok(done) => done,
             Err(e) => {
+                remember_tried(&mut self.tried, saving);
                 // Not again before a few seconds, then after the next change at the latest.
                 self.error = Some(e.to_string());
                 self.due_at = Some(Instant::now() + RETRY_AFTER);
@@ -102,37 +148,76 @@ impl NotePane {
         };
         self.error = None;
         self.remake_key = store::make_key();
-        let saving = std::mem::take(&mut self.saving_text);
         match done {
-            Done::Written(note, disk) => {
-                self.written(&saving, disk);
-                Some(self.follow(note))
-            }
+            Done::Written(note, disk) => Some(self.written(note, saving, disk)),
             Done::Recreated(note, disk) => {
                 self.recreated_at = Some(Instant::now());
-                self.written(&saving, disk);
-                Some(self.follow(note))
+                Some(self.written(note, saving, disk))
             }
             Done::Changed { text, note } => {
                 self.note = Some(note);
-                self.differs(text, &saving);
+                self.refused_by(text);
                 None
             }
             Done::Moved { text, note } => {
                 let put = self.follow(note);
-                self.differs(text, &saving);
+                self.refused_by(text);
                 Some(put)
             }
         }
     }
 
-    /// The file holds `disk` after a save of `saving`: that is what the next save is based
-    /// on, and what the editor shows if nothing was typed meanwhile.
-    fn written(&mut self, saving: &str, disk: String) {
-        if disk != saving && self.editor.text() == saving {
-            self.editor.set_text(&disk);
+    /// The save of `saving` ended well, and the file holds `disk`: that is what the next save
+    /// is based on. Where the two differ, `disk` is merged into what the editor has by now.
+    /// It can be the older of the two: a note made again is the one an earlier try made,
+    /// whose answer was lost, with what an agent has written in it since.
+    fn written(&mut self, note: Note, saving: String, disk: String) -> (String, Note) {
+        let put = self.follow(note);
+        self.refused = 0;
+        if disk == saving || (emptied(&disk, &saving) && !tried_blank(&self.tried)) {
+            self.saved_at = self.saving_at;
+            self.saved_text = saving;
+            self.tried.clear();
+            self.wait_if_emptied(&disk);
+        } else {
+            remember_tried(&mut self.tried, saving.clone());
+            if began_from(&self.saved_text, &self.tried, &disk) == saving {
+                self.saved_at = self.saving_at;
+            }
+            self.take_theirs(disk);
         }
-        self.saved_text = disk;
+        put
+    }
+
+    /// A save wrote nothing, the file holding `theirs`: merge that and try again soon.
+    fn refused_by(&mut self, theirs: String) {
+        if self.wait_if_emptied(&theirs) {
+            // What is typed stays unsaved until the second look.
+            self.due_at = Some(Instant::now());
+            return;
+        }
+        self.refused = self.refused.saturating_add(1);
+        self.take_theirs(theirs);
+        if self.due_at.is_some() {
+            self.due_at = Some(Instant::now() + AFTER_REFUSAL);
+        }
+    }
+
+    /// Whether `theirs`, just found in the file, is to be left alone for now: the file was
+    /// emptied, and is looked at once more in [`EMPTIED_WAIT`]. Found so again then, it is a
+    /// change like any other.
+    pub(super) fn wait_if_emptied(&mut self, theirs: &str) -> bool {
+        if !emptied(theirs, &self.saved_text) {
+            self.emptied = None;
+            return false;
+        }
+        let now = Instant::now();
+        match self.emptied {
+            Some(at) if now >= at => self.emptied = None,
+            Some(_) => {}
+            None => self.emptied = Some(now + EMPTIED_WAIT),
+        }
+        self.emptied.is_some()
     }
 
     /// Now the note is `note`, under its file name: `(old file, note)` for the library.
@@ -142,30 +227,22 @@ impl NotePane {
         (old, note)
     }
 
-    /// The file holds `theirs`, and the save wrote `ours`: the same, or a conflict.
-    fn differs(&mut self, theirs: String, ours: &str) {
-        if as_edited(&theirs) == ours {
-            self.saved_text = theirs;
-        } else {
-            self.conflict = Some(theirs);
+    /// The file holds `theirs`, changed by someone else: put that and what was typed here
+    /// into one text, which is saved like any change if the file doesn't hold it already.
+    pub(super) fn take_theirs(&mut self, theirs: String) {
+        let base = began_from(&self.saved_text, &self.tried, &theirs).to_string();
+        let fresh = self.untold_fresh();
+        self.editor.take_outside(&base, self.saved_at, &theirs, &fresh);
+        self.saved_text = theirs;
+        self.tried.clear();
+        if self.editor.text() == as_edited(&self.saved_text) {
             self.due_at = None;
-        }
-    }
-
-    /// Conflict: take the file's text over ours.
-    pub fn use_theirs(&mut self) {
-        if let Some(theirs) = self.conflict.take() {
-            self.editor.set_text(&theirs);
-            self.saved_text = theirs;
-            self.due_at = None;
-        }
-    }
-
-    /// Conflict: write ours over the file's text.
-    pub fn keep_mine(&mut self, ctx: &egui::Context) {
-        if let Some(theirs) = self.conflict.take() {
-            self.saved_text = theirs;
-            self.start_save(ctx);
+            self.saved_at = self.editor.edit_count();
+            self.refused = 0;
+        } else if self.due_at.is_none() {
+            // Not at once: two windows with the note open would spin. Each refused save means
+            // another writer's text went in, so this ends.
+            self.due_at = Some(Instant::now() + SAVE_AFTER);
         }
     }
 
@@ -178,9 +255,15 @@ impl NotePane {
         self.due_at = None;
         let text = self.editor.text();
         if text == as_edited(&self.saved_text) {
+            // A save that failed has nothing left to write: looking at the file goes on.
+            if !self.tried.is_empty() {
+                self.error = None;
+            }
+            self.refused = 0;
             return;
         }
         self.writes += 1;
+        self.saving_at = self.editor.edit_count();
         self.saving_text = text.clone();
         let (dir, file, note, base, key) =
             (self.folder.clone(), self.file.clone(), self.note.clone(), self.saved_text.clone(), self.remake_key.clone());

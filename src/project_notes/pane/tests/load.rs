@@ -153,3 +153,21 @@ fn escape_closes_a_search_opened_before_the_text_is_in() {
     assert!(!pane.finding());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_note_that_opened_unreadable_shows_its_text_once_it_can_be_read() {
+    let ctx = egui::Context::default();
+    let dir = temp_dir("unreadable-fixed");
+    let made = notes::create(&dir, "Plan", "", &Author::You, now_ms()).expect("the note is made");
+    let path = notes::notes_dir(&dir).join(&made.file);
+    std::fs::write(&path, [0xff, 0xfe]).expect("not UTF-8");
+    let mut pane = NotePane::open(&ctx, Folder::local(dir.clone()), made.file);
+    wait(&ctx, &mut pane, |p| p.loaded);
+    assert!(pane.error.is_some());
+    std::fs::write(&path, "# Plan\nfixed\n").expect("fixed");
+    pane.read_at = Instant::now().checked_sub(Duration::from_secs(10)).expect("a time before now");
+    pane.refresh_if_stale();
+    wait(&ctx, &mut pane, |p| !p.reread.running());
+    assert_eq!(pane.text(), "# Plan\nfixed\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

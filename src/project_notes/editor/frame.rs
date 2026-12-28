@@ -8,8 +8,10 @@ use crate::project_notes::editor::model::reveal::Reveal;
 use crate::project_notes::editor::model::{self, LineKind, Pos};
 use crate::project_notes::editor::view::{self, Arrows, Layout, LayoutKey};
 use crate::project_notes::editor::{Editor, EditorArgs, EditorOutput};
+use crate::project_notes::merge::{self, Line};
 use crate::ui::motion::scroll::ScrollView;
 use crate::ui::theme::Theme;
+use std::collections::HashSet;
 
 /// The space kept above and below the caret when it is scrolled into view.
 const CARET_MARGIN: f32 = 12.0;
@@ -31,12 +33,14 @@ impl Editor {
         // Text stays still under a pointer that selects: what syntax shows changes on release. So does
         // whether a table is open, under any press: it moves the lines below.
         if self.drag != Drag::None
-            && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits)
+            && let Some((last, _)) = self.view.as_ref().filter(|(k, _)| k.edits == self.edits || self.touch.rebase)
         {
+            // By id: a merge may have moved the lines.
+            let moved = |line: usize| self.view_ids.get(line).and_then(|id| self.ids.iter().position(|i| i == id));
             if matches!(self.drag, Drag::Text | Drag::Held) {
-                reveal.inline = last.reveal.inline.clone();
+                reveal.inline = last.reveal.inline.clone().and_then(|(line, cols)| Some((moved(line)?, cols)));
             }
-            reveal.tables = last.reveal.tables.clone();
+            reveal.tables = last.reveal.tables.iter().filter_map(|&l| moved(l)).collect();
         }
         let key = LayoutKey {
             edits: self.edits,
@@ -94,6 +98,52 @@ impl Editor {
         Some((Pos::new(line, top.col), dy(top)))
     }
 
+    /// Before `merged`, whose lines have `ids`, replaces the text: note the char the next frame
+    /// keeps where it is on screen. It is the caret when that is in view (or dragging a
+    /// selection), else the char at the top of the view, or of the next line that stays. At the
+    /// very top of the note, without the caret in a focused view, the view stays at the top.
+    pub(super) fn hold_view(&mut self, merged: &[Line], ids: &[u64]) {
+        let Some((_, lay)) = &self.view else { return };
+        let dragging = matches!(self.drag, Drag::Text | Drag::Held);
+        let kept: HashSet<u64> = ids.iter().copied().collect();
+        // Where a line of the last layout is now, if it stays.
+        let now = |line: usize| self.view_ids.get(line).filter(|id| kept.contains(id)).and_then(|id| self.ids.iter().position(|i| i == id));
+        let dy = |line: usize, col: usize| lay.caret_rect(line, col).min.y - self.scroll.pos;
+        let caret = self.view_ids.iter().position(|id| *id == self.ids[self.caret.line]).map(|line| (line, self.caret));
+        let in_view = |line: usize, col: usize| (0.0..self.view_h).contains(&dy(line, col));
+        let at_caret =
+            caret.filter(|&(line, p)| now(line).is_some() && (dragging || in_view(line, p.col) && (self.focused || self.scroll.pos > 0.0)));
+        let (shown, at) = match at_caret {
+            Some(found) => found,
+            None if self.scroll.pos <= 0.0 => return,
+            None => {
+                let Some(top) = lay.at(0.0, self.scroll.pos) else { return };
+                let Some((line, here)) = (top.line..self.view_ids.len()).find_map(|l| Some((l, now(l)?))) else { return };
+                (line, Pos::new(here, if line == top.line { top.col } else { 0 }))
+            }
+        };
+        let (line, col) = merge::place(&self.lines, merged, at.line, at.col);
+        // A second change before the frame keeps the first one's, while its line stays.
+        if self.held.is_none_or(|(id, ..)| !kept.contains(&id)) {
+            self.held = Some((ids[line], col, dy(shown, at.col)));
+        }
+    }
+
+    /// Scroll so that what [`hold_view`](Self::hold_view) noted is where it was, a fling or an
+    /// eased jump going on.
+    fn keep_held(&mut self) {
+        let Some((id, col, dy)) = self.held.take() else { return };
+        let Some((_, lay)) = &self.view else { return };
+        if let Some(line) = self.ids.iter().position(|i| *i == id) {
+            let top = lay.caret_rect(line, col.min(model::line_len(&self.lines, line))).min.y;
+            let by = top - dy - self.scroll.pos;
+            // (Not for what rounding leaves.)
+            if by.abs() > 0.01 {
+                self.scroll.shift(by);
+            }
+        }
+    }
+
     pub(super) fn layout(&self) -> Option<&Layout> {
         self.view.as_ref().map(|(_, l)| l)
     }
@@ -106,12 +156,15 @@ impl Editor {
         let zoom = args.zoom;
         let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         self.view_h = rect.height();
+        self.focused = args.focused;
         let resp = ui.interact(rect, args.id, Sense::click_and_drag());
-        let anchor = self.zoom_anchor(ui, rect, zoom);
+        // A merged change has its own anchor: the last layout isn't of this text.
+        let anchor = if self.held.is_some() { None } else { self.zoom_anchor(ui, rect, zoom) };
         self.lay_out(&p, rect.width(), t, args.focused, zoom);
         if let Some((pos, dy)) = anchor {
             self.keep_anchored(pos, dy);
         }
+        self.keep_held();
         let run = self.block_buttons(ui, rect, args.touch, &resp);
         self.links.ctrl = args.ctrl;
         let changed = self.mouse(ui, rect, &resp);

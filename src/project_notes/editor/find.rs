@@ -274,6 +274,20 @@ impl Editor {
         }
     }
 
+    /// [`after_reload`](Self::after_reload) for a change merged into the text, where the caret
+    /// and selection have been put where they went: a selected match still goes by the search's
+    /// rule, and without one they stay.
+    pub(super) fn after_merge(&mut self, was: Option<Reload>) {
+        let placed = was.as_ref().is_some_and(|w| w.selected.is_none()).then_some((self.caret, self.anchor));
+        self.after_reload(was);
+        if let Some(placed) = placed {
+            (self.caret, self.anchor) = placed;
+            if let Some(find) = &mut self.find {
+                find.left = placed;
+            }
+        }
+    }
+
     /// Highlight the matches on screen. The current one is left to be painted as the selection,
     /// with the theme returned, unless something else is selected.
     pub(super) fn paint_matches(

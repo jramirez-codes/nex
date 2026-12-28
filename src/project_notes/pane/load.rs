@@ -73,18 +73,25 @@ impl NotePane {
         }
     }
 
-    /// Look at the file again if it's due (every 2 s while nothing is unsaved): a change made
-    /// outside nex replaces the text.
+    /// Look at the file again if it's due (every 2 s, but not while a save runs or
+    /// waits to be tried again): a change made outside nex is taken in.
     pub fn refresh_if_stale(&mut self) {
         if self.held.is_some()
             || !self.loaded
-            || self.unsaved()
+            || self.save.running()
+            || self.emptied.is_some()
+            || (self.error.is_some() && self.due_at.is_some())
             || self.load.running()
             || self.reread.running()
             || self.read_at.elapsed() < REREAD_EVERY
         {
             return;
         }
+        self.start_reread();
+    }
+
+    /// Read the file in the background, for [`read_again`](Self::read_again).
+    pub(super) fn start_reread(&mut self) {
         self.read_at = Instant::now();
         let (dir, file, note, writes) = (self.folder.clone(), self.file.clone(), self.note.clone(), self.writes);
         self.reread.start("nex-note-read", self.ctx.clone(), move || {
@@ -101,29 +108,46 @@ impl NotePane {
         });
     }
 
-    /// A re-read that is still current, with nothing unsaved: what the file holds now.
+    /// A re-read that is still current: what the file holds now.
     pub(super) fn read_again(&mut self, found: Reread) -> Option<(String, Note)> {
         match found {
             Reread::Text(text, note) => {
-                if text != self.saved_text {
-                    self.editor.set_text(&text);
-                    self.saved_text = text;
-                }
-                if note.is_some() {
+                let listed = note.is_some();
+                if listed {
                     self.note = note;
-                    self.show_fresh();
+                }
+                if self.wait_if_emptied(&text) {
+                    return None;
+                }
+                if text != self.saved_text {
+                    self.take_theirs(text);
+                } else {
+                    // No failed save is in the file.
+                    self.tried.clear();
+                    if listed {
+                        self.show_fresh();
+                    }
                 }
                 None
             }
             Reread::Moved(text, note) => {
-                self.editor.set_text(&text);
-                self.saved_text = text;
                 let old = std::mem::replace(&mut self.file, note.file.clone());
                 self.note = Some(note.clone());
+                if !self.wait_if_emptied(&text) {
+                    if text != self.saved_text {
+                        self.take_theirs(text);
+                    } else {
+                        self.tried.clear();
+                        self.show_fresh();
+                    }
+                }
                 Some((old, note))
             }
             // Kept as it is: the next save makes it again.
-            Reread::Gone => None,
+            Reread::Gone => {
+                self.emptied = None;
+                None
+            }
         }
     }
 
@@ -199,6 +223,7 @@ impl NotePane {
         let Ok((text, note)) = result else { return None };
         self.editor.set_text(&text);
         self.saved_text = text;
+        self.saved_at = self.editor.edit_count();
         if creating {
             self.editor.caret_to_title();
         }
