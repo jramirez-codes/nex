@@ -14,8 +14,9 @@
 //!   the spot.
 //! - `library` ([`Library`]): each watched folder's notes, listed again every few seconds, for
 //!   the Agents pane's rows. It also runs the deletes.
-//! - [`pane`]: one open note. It loads the text, saves it as you type, and settles conflicts
-//!   with whoever else writes the file.
+//! - [`pane`]: one open note. It loads the text, saves it as you type, and takes in what
+//!   whoever else writes the file changes.
+//! - `merge`: what I typed and what someone else wrote meanwhile, as one text.
 //! - [`editor`]: the live-preview markdown editor inside the pane: the text, the caret, the
 //!   keys and the drawing. It knows nothing of files.
 //!
@@ -30,7 +31,7 @@
 //!    frame from [`pane::NotePane::paint`].
 //! 4. Typing changes the editor's text. Shortly after the last change the pane writes it with
 //!    [`store::save_over`], which refuses if the file no longer holds what the pane last read;
-//!    the pane then asks which of the two texts to keep.
+//!    the pane then merges the two texts and saves the result the same way.
 //! 5. The saved note goes back to the app from [`pane::NotePane::poll`], and
 //!    [`Library::put`] updates its row without waiting for the next listing.
 //!
@@ -39,6 +40,7 @@
 
 pub mod editor;
 mod library;
+mod merge;
 pub mod pane;
 pub mod store;
 

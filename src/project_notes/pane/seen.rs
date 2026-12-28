@@ -11,6 +11,7 @@ use crate::jobs::Job;
 use crate::project_notes::pane::NotePane;
 use crate::project_notes::pane::close::spawn_report;
 use crate::project_notes::pane::save::RETRY_AFTER;
+use crate::project_notes::pane::save::as_edited;
 use crate::project_notes::store;
 
 /// What has been read here that the index doesn't know yet, by id (`FreshLine::id`).
@@ -35,13 +36,22 @@ impl Seen {
 }
 
 impl NotePane {
-    /// Highlight the lines the note, as just read, says an agent changed. One read here since is
-    /// left out: the index may not have heard of it when the note was read.
+    /// Highlight the lines the note, as just read, says an agent changed, while the editor
+    /// holds the file's text (their numbers count its lines).
     pub(super) fn show_fresh(&mut self) {
-        let Some(note) = &self.note else { return };
-        let told = |line: &FreshLine| self.seen.waiting.contains(&line.id) || self.seen.telling.contains(&line.id);
-        let fresh: Vec<FreshLine> = note.fresh.iter().filter(|l| !told(l)).copied().collect();
+        if self.note.is_none() || self.editor.text() != as_edited(&self.saved_text) {
+            return;
+        }
+        let fresh = self.untold_fresh();
         self.editor.set_fresh(&fresh);
+    }
+
+    /// The lines the note says an agent changed, less those read here since: the index may
+    /// not have heard of them when the note was read.
+    pub(super) fn untold_fresh(&self) -> Vec<FreshLine> {
+        let Some(note) = &self.note else { return Vec::new() };
+        let told = |line: &FreshLine| self.seen.waiting.contains(&line.id) || self.seen.telling.contains(&line.id);
+        note.fresh.iter().filter(|l| !told(l)).copied().collect()
     }
 
     /// Take the lines the editor says were read in this frame.

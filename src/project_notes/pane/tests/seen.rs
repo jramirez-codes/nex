@@ -290,3 +290,18 @@ fn an_undo_after_the_save_brings_the_highlights_back() {
     assert!(screen.look(&mut pane, 0.2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_agents_line_merged_into_unsaved_text_is_highlighted() {
+    let (ctx, dir, mut pane) = open_plan("fresh-merged");
+    let mut screen = Screen::new(&ctx);
+    pane.editor.set_caret(2, 0);
+    pane.editor.insert_text("typed here ");
+    pane.note_changes();
+    pane.due_at = Some(Instant::now() + Duration::from_secs(60));
+    notes::save(&dir, "plan.md", "# Plan\n\nfirst words\nthe agent's\n", &agent(), now_ms()).unwrap();
+    reread(&ctx, &mut pane);
+    assert_eq!(pane.text(), "# Plan\n\ntyped here first words\nthe agent's\n");
+    assert!(screen.look(&mut pane, 0.5), "the agent's line");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -72,7 +72,7 @@ fn text_typed_into_a_pane_that_never_loaded_is_kept_on_close() {
     pane.insert_text("lost? ");
     let close = pane.early_close().expect("something to write");
     assert_eq!(close.text, "lost? ");
-    assert!(close.conflict && close.file.is_empty());
+    assert!(close.apart && close.file.is_empty());
     // Keys alone are nothing to keep.
     let mut other = NotePane::open(&ctx, remote_folder(), "plan.md".into());
     assert!(other.key(Key::Enter, Modifiers::NONE));
@@ -120,7 +120,7 @@ fn a_close_that_cant_write_keeps_a_local_copy_and_says_so() {
     let _alone = alone("cant-write");
     let dir = temp_dir("copies");
     let mut close = close_of(remote_folder(), "", "", "# Plan\nwords\n");
-    close.conflict = true;
+    close.apart = true;
     // The copy is kept before the host is tried (quitting may not wait for it)...
     close.copy_first(Some(&dir));
     let listed = || std::fs::read_dir(&dir).expect("the copies folder").map(|e| e.expect("entry").path()).collect::<Vec<_>>();

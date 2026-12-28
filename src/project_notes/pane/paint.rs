@@ -1,7 +1,7 @@
 //! Drawing a note pane: the notice row and the editor in its column, and the repaints they
 //! still need.
 
-use crate::project_notes::pane::notice::{Choice, NOTICE_FOR};
+use crate::project_notes::pane::notice::NOTICE_FOR;
 use std::time::{Duration, Instant};
 
 use egui::{Id, Painter, Pos2, Rect, Sense, Ui};
@@ -74,12 +74,12 @@ impl NotePane {
         let row = Rect::from_min_max(Pos2::new(left, rect.top() + NOTICE_TOP), Pos2::new(right, rect.top() + NOTICE_TOP + NOTICE_HEIGHT));
         if !self.loaded {
             // The first read failed: only the notice row, saying why.
-            return self.paint_notice(ui, painter, row, theme, back, pane).0;
+            return self.paint_notice(ui, painter, row, theme, back, pane);
         }
         // No header: the editor starts at the top, unless there's a notice or a back chevron.
         let body =
             if back || self.notice().is_some() { Rect::from_min_max(Pos2::new(rect.left(), row.bottom() + NOTICE_GAP), rect.max) } else { rect };
-        let (action, choice) = self.paint_notice(ui, painter, row, theme, back, pane);
+        let action = self.paint_notice(ui, painter, row, theme, back, pane);
         let animate = crate::ui::motion::glide::animations(ui.ctx());
         self.editor.set_can_run(self.folder.can_run_code());
         // The search field has a strip of its own above the text: it covers none of it, and a
@@ -109,7 +109,7 @@ impl NotePane {
         }
         // A save that's due once the running one is done: its end wakes the pane (a job's
         // end repaints), so no repaint every frame meanwhile.
-        if let Some(due) = self.due_at.filter(|_| self.conflict.is_none() && !self.save.running()) {
+        if let Some(due) = self.due_at.filter(|_| !self.save.running() && self.emptied.is_none()) {
             ui.ctx().request_repaint_after(due.saturating_duration_since(Instant::now()));
         }
         // The "made again" notice shows for a while, then goes: one repaint when it's over.
@@ -118,12 +118,6 @@ impl NotePane {
         }
         if let Some(at) = self.recreated_at {
             ui.ctx().request_repaint_after(NOTICE_FOR.saturating_sub(at.elapsed()));
-        }
-        if let Some(choice) = choice {
-            match choice {
-                Choice::Theirs => self.use_theirs(),
-                Choice::Mine => self.keep_mine(ui.ctx()),
-            }
         }
         action.or(out.run.map(NoteAction::Run)).or(out.open.map(NoteAction::Open)).or(out.menu.map(NoteAction::Menu))
     }

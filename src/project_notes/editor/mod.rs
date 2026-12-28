@@ -13,6 +13,7 @@
 //!   from the keyboard), `moving` (lines moved up and down), `undo` (its steps) and `folding`
 //!   (folds and the caret);
 //! - `find`: searching the note;
+//! - `outside`: a change of the note by someone else, put into the open text and its undo steps;
 //! - `input/`: the keys, the mouse and the finger, and opening links;
 //! - `model/`: the document as lines, what kind each is, what folds and what raw syntax shows.
 //!   Nothing there draws;
@@ -37,6 +38,7 @@ mod fresh;
 mod input;
 mod model;
 mod moving;
+mod outside;
 pub mod reading;
 #[cfg(test)]
 mod tests;
@@ -54,6 +56,7 @@ use crate::project_notes::editor::input::mouse::{Drag, FoldClick};
 use crate::project_notes::editor::input::touch::Touch;
 use crate::project_notes::editor::model::Pos;
 use crate::project_notes::editor::model::fold::{self, Folds};
+use crate::project_notes::editor::outside::Outsides;
 use crate::project_notes::editor::reading::Reading;
 use crate::project_notes::editor::undo::Snap;
 use crate::project_notes::editor::view::buttons::ButtonState;
@@ -112,6 +115,8 @@ pub struct Editor {
     scroll: ScrollView,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
+    /// The changes by others that some undo step still lacks (see `outside`).
+    outsides: Outsides,
     /// The last thing was typing a word: more of it joins the same undo step.
     typing: bool,
     /// Scroll the caret into view on the next frame.
@@ -123,6 +128,11 @@ pub struct Editor {
     /// The `ids` of the lines in `view`.
     view_ids: Vec<u64>,
     view_h: f32,
+    /// The pane had the keyboard in the last frame.
+    focused: bool,
+    /// The char a merged change leaves where it is on screen: its line's id, its column, and
+    /// how far below the top of the view (see `hold_view`).
+    held: Option<(u64, usize, f32)>,
     /// The line Enter made right under a table: while the caret is on it the table stays open, for
     /// another row.
     under_table: Option<u64>,
@@ -173,12 +183,15 @@ impl Editor {
             scroll: ScrollView::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            outsides: Outsides::default(),
             typing: false,
             reveal_caret: false,
             edits: 0,
             view: None,
             view_ids: Vec::new(),
             view_h: 600.0,
+            focused: false,
+            held: None,
             under_table: None,
             added_fence: None,
             drag: Drag::None,
@@ -208,8 +221,10 @@ impl Editor {
         model::join(&self.lines)
     }
 
-    /// Replace the text (it changed on disk): the caret stays on its line and column, as far
-    /// as the new text has them. Doesn't count as a change ([`take_changed`](Self::take_changed)).
+    /// Replace the text with one loaded anew, with no undo history (a change of the open note
+    /// by someone else goes through [`take_outside`](Self::take_outside)): the caret stays on its
+    /// line and column, as far as the new text has them. Doesn't count as a change
+    /// ([`take_changed`](Self::take_changed)).
     pub fn set_text(&mut self, text: &str) {
         let found = self.before_reload();
         let lines = model::lines_of(text);
@@ -219,8 +234,11 @@ impl Editor {
         self.anchor = self.anchor.map(|a| model::clamp(&self.lines, a)).filter(|a| *a != self.caret);
         self.undo.clear();
         self.redo.clear();
+        self.outsides.clear();
+        self.held = None;
         self.typing = false;
         self.edits += 1;
+        self.forget_woven();
         self.fresh_reloaded();
         self.after_reload(found);
     }

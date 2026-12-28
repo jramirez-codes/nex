@@ -46,6 +46,13 @@ impl ScrollView {
         self.target = offset;
     }
 
+    /// What is in view moved `d` points down the content (lines came in above it): go with it,
+    /// a fling or an eased jump going on.
+    pub fn shift(&mut self, d: f32) {
+        self.pos += d;
+        self.target += d;
+    }
+
     /// Scroll by `d` points from where it's heading, at once (the wheel, a finger, a fling:
     /// unlike a jump, this keeps a fling going).
     pub fn by(&mut self, d: f32) {
