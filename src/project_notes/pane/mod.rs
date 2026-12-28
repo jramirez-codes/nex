@@ -1,7 +1,7 @@
 //! The note pane: one note of one folder in the live-preview editor, from the top of the page
 //! (no header: the note's own first heading is its title), saving to the file as you type.
-//! A notice row takes the top of the page only while there is something to say (a
-//! failed save) and, on a phone, for the back chevron.
+//! A notice row takes the top of the page only while there is something to say (a failed
+//! save) and, on a phone, for the back chevron.
 //!
 //! The file work all runs in background jobs: reading the note when the pane opens, making
 //! a new one, saving 600 ms after the last change, and looking again every 2 s for a change
@@ -27,8 +27,9 @@
 //! A save never overwrites what someone else wrote since the pane last read the file: it
 //! writes only over the text it read (`store::save_over`). A change made outside, seen by a
 //! re-read or a refused save, is merged with what was typed here (`merge`) and the result
-//! saved the same way; nothing is asked, and closing the pane merges too. A file that was renamed or removed under the pane is
-//! found again by its start time and author, or made anew from the editor's text.
+//! saved the same way; nothing is asked, and closing the pane merges too. A file that was
+//! renamed or removed under the pane is found again by its start time and author, or made anew
+//! from the editor's text.
 //!
 //! - `load`: the first read, re-reads, and input that came before the text.
 //! - `save`: the save cycle, and taking in changes made outside.

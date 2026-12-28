@@ -73,13 +73,13 @@ impl NotePane {
         }
     }
 
-    /// Look at the file again if it's due (every 2 s, but not while a save runs or has
-    /// failed): a change made outside nex is taken in.
+    /// Look at the file again if it's due (every 2 s, but not while a save runs or
+    /// waits to be tried again): a change made outside nex is taken in.
     pub fn refresh_if_stale(&mut self) {
         if self.held.is_some()
             || !self.loaded
             || self.save.running()
-            || self.error.is_some()
+            || (self.error.is_some() && self.due_at.is_some())
             || self.load.running()
             || self.reread.running()
             || self.read_at.elapsed() < REREAD_EVERY

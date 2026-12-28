@@ -22,7 +22,8 @@ use lines::{Fate, Side};
 use std::collections::HashMap;
 use std::ops::Range;
 
-pub use words::{Clash, col_in};
+pub use words::Clash;
+use words::col_in;
 
 /// A line of the merged text, and the lines it is in `mine` and `theirs` (both, when it's in
 /// both or was edited on both sides).
