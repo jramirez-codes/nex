@@ -1,6 +1,7 @@
 //! [`Editor::take_outside`]: someone else changes the note while it is open.
 
 mod history;
+mod lost;
 mod random;
 mod review;
 mod view;

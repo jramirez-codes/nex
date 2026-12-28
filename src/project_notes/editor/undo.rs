@@ -2,9 +2,11 @@
 //! someone else changed the note gets that change when it is restored (see `outside`), so undo
 //! takes back only what the user did.
 
+use std::collections::HashSet;
+
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::Pos;
-use crate::project_notes::editor::outside::{Caught, Press};
+use crate::project_notes::editor::outside::{Caught, Press, words_of};
 
 /// The most undo steps kept.
 const UNDO_DEPTH: usize = 200;
@@ -109,16 +111,31 @@ impl Editor {
             }
             let mut s = if redo { self.redo.pop() } else { self.undo.pop() }?;
             let before = s.clone();
-            // One that an outside change has made the text on screen would do nothing, unless
-            // it got there by giving up words that are nowhere else.
             let caught = self.catch_up(&mut s, redo, true, &mut press);
-            if caught == Caught::Equal || caught == Caught::Changed && s.lines == self.lines {
-                if !self.holds_unseen(&before) {
+            if caught != Caught::Current {
+                // One that an outside change has made the text on screen does nothing. That, or
+                // giving up a side, must not take the last copy of a word of mine with it.
+                let equal = caught == Caught::Equal || s.lines == self.lines;
+                let kept = if equal { &[][..] } else { &s.lines };
+                if !self.only_copies(&before, kept, &mut press).is_empty() {
+                    // What there is to fall back on: the screen, or the step with a side given up.
+                    let mut other = std::mem::replace(&mut s, before.clone());
+                    if equal {
+                        (other.lines, other.ids) = (self.lines.clone(), self.ids.clone());
+                        (other.caret, other.anchor) = (self.caret, self.anchor);
+                    }
+                    self.catch_up(&mut s, true, false, &mut press);
+                    // Keeping both sides must lose nothing the other has, and bring back nothing
+                    // an outside change took out: rather only add to the other.
+                    if !has_words_of(&s.lines, &other.lines) || self.brings_back(&s.lines, &other.lines) {
+                        s = other;
+                    }
+                    self.keep_copies(&before, &mut s, &mut press);
+                } else if equal {
+                    // (`s` may be only partly caught up: it is not to be shown.)
                     press.equal();
                     continue;
                 }
-                s = before;
-                self.catch_up(&mut s, true, false, &mut press);
                 if s.lines == self.lines {
                     continue;
                 }
@@ -127,4 +144,10 @@ impl Editor {
             return Some((s, now));
         }
     }
+}
+
+/// Whether every word of `of` is in `text`.
+fn has_words_of(text: &[String], of: &[String]) -> bool {
+    let has: HashSet<&str> = text.iter().flat_map(|l| words_of(l)).collect();
+    of.iter().flat_map(|l| words_of(l)).all(|w| has.contains(w))
 }

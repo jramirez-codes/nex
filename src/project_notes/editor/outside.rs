@@ -29,8 +29,9 @@ pub(super) struct Outsides {
     kept: VecDeque<Outside>,
     /// How many there have been: the number of the next one.
     pub(super) count: u64,
-    /// Every word the file has been seen to hold since it was loaded.
-    filed: HashSet<String>,
+    /// The words an outside change has taken out of the file, and that neither a later file nor
+    /// my text has had since. No step is kept for their sake.
+    taken: HashSet<String>,
 }
 
 /// The lines one press of undo or redo merges, over all the steps it goes through, before it
@@ -51,6 +52,8 @@ pub(super) struct Press {
     tried: Vec<(u64, Vec<String>)>,
     at: u64,
     merged: usize,
+    /// The lines and the words on screen.
+    screen: Option<(HashSet<String>, HashSet<String>)>,
 }
 
 impl Press {
@@ -86,7 +89,7 @@ impl Outsides {
     /// A new load: no step is left to put any into.
     pub(super) fn clear(&mut self) {
         self.kept.clear();
-        self.filed.clear();
+        self.taken.clear();
     }
 
     /// The number of the oldest one kept.
@@ -181,13 +184,8 @@ impl Editor {
 
     /// Keep `new` for the undo steps, which all lack it.
     fn record_outside(&mut self, new: Outside) {
-        let words = new.base.iter().chain(&new.theirs).flat_map(|l| words_of(l));
-        for word in words {
-            if !self.outsides.filed.contains(word) {
-                self.outsides.filed.insert(word.to_string());
-            }
-        }
         let count = self.outsides.count;
+        self.note_taken(&new);
         let taken_in = self.undo.iter().chain(&self.redo).any(|s| s.outside == count);
         match self.outsides.kept.back_mut() {
             // No step came between the two: they are one change.
@@ -206,18 +204,53 @@ impl Editor {
         }
     }
 
-    /// Whether the step `s` has a word that is not on screen and that no file has held.
-    pub(super) fn holds_unseen(&self, s: &Snap) -> bool {
-        // Lines it has in common with the screen at either end have nothing unseen.
-        let (a, b) = (&s.lines, &self.lines);
-        let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
-        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| a == b).count();
-        let mut unfiled = a[head..a.len() - tail].iter().flat_map(|l| words_of(l)).filter(|w| !self.outsides.filed.contains(*w)).peekable();
-        if unfiled.peek().is_none() {
-            return false;
+    /// Bring [`Outsides::taken`] up to the change `new`. A save of mine shows as its `base`.
+    fn note_taken(&mut self, new: &Outside) {
+        fn words(lines: &[String]) -> HashSet<&str> {
+            lines.iter().flat_map(|l| words_of(l)).collect()
         }
-        let seen: HashSet<&str> = b.iter().flat_map(|l| words_of(l)).collect();
-        unfiled.any(|w| !seen.contains(w))
+        let (base, theirs) = (words(&new.base), words(&new.theirs));
+        let taken = &mut self.outsides.taken;
+        taken.retain(|w| !base.contains(w.as_str()) && !theirs.contains(w.as_str()));
+        taken.extend(base.difference(&theirs).map(|w| w.to_string()));
+    }
+
+    /// The lines of the step `s` with a word that would be lost with them: one that is not on
+    /// screen, not in `kept`, and that no outside change took out.
+    pub(super) fn only_copies<'a>(&self, s: &'a Snap, kept: &[String], press: &mut Press) -> Vec<&'a String> {
+        // (The screen is the same all through a press: it is read once.)
+        let (lines, seen) = press.screen.get_or_insert_with(|| {
+            let lines = self.lines.iter().cloned().collect();
+            (lines, self.lines.iter().flat_map(|l| words_of(l)).map(str::to_string).collect())
+        });
+        let differ = || s.lines.iter().filter(|l| !lines.contains(*l));
+        let lost = |w: &str| !seen.contains(w) && !self.outsides.taken.contains(w);
+        let mut unseen: HashSet<&str> = differ().flat_map(|l| words_of(l)).filter(|w| lost(w)).collect();
+        for line in kept {
+            if unseen.is_empty() {
+                break;
+            }
+            words_of(line).for_each(|w| _ = unseen.remove(w));
+        }
+        if unseen.is_empty() {
+            return Vec::new();
+        }
+        differ().filter(|l| words_of(l).any(|w| unseen.remove(w))).collect()
+    }
+
+    /// Whether `text` has a word an outside change took out, which `than` lacks.
+    pub(super) fn brings_back(&self, text: &[String], than: &[String]) -> bool {
+        let has: HashSet<&str> = than.iter().flat_map(|l| words_of(l)).collect();
+        text.iter().flat_map(|l| words_of(l)).any(|w| self.outsides.taken.contains(w) && !has.contains(w))
+    }
+
+    /// Put at the end of `s` the lines of `from` it would lose words of mine without.
+    pub(super) fn keep_copies(&mut self, from: &Snap, s: &mut Snap, press: &mut Press) {
+        for line in self.only_copies(from, &s.lines, press) {
+            self.last_id += 1;
+            s.ids.push(self.last_id);
+            s.lines.push(line.clone());
+        }
     }
 
     /// Put into the step `s` the changes that came after it was recorded. With `both` nothing of

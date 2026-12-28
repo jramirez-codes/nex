@@ -161,7 +161,7 @@ fn undo_to_the_end_brings_back_nothing_the_agent_took_out() {
         let mut file = "a0 a1\na2 a3\na4\na5 a6 a7".to_string();
         let mut e = Editor::new(&file);
         let (mut saved_at, mut written) = (0, 8);
-        let mut taken = HashSet::new();
+        let (mut taken, mut mine_again) = (HashSet::new(), HashSet::new());
         for _ in 0..30 {
             match below(4) {
                 0 | 1 => {
@@ -196,14 +196,21 @@ fn undo_to_the_end_brings_back_nothing_the_agent_took_out() {
                         saved_at = e.edit_count();
                     }
                 }
-                _ => (file, saved_at) = (e.text(), e.edit_count()),
+                _ => {
+                    (file, saved_at) = (e.text(), e.edit_count());
+                    // What my save put back in the file is mine again.
+                    let now: HashSet<String> = words(&file).into_iter().collect();
+                    mine_again.extend(taken.iter().filter(|w| now.contains(*w)).cloned());
+                    taken.retain(|w| !now.contains(w));
+                }
             }
         }
         let start = words(&e.text());
         while !e.undo.is_empty() {
             undo(&mut e);
             let text = e.text();
-            for line in text.split('\n').map(words).filter(|l| l.iter().all(|w| !w.starts_with('m'))) {
+            let mine = |w: &String| w.starts_with('m') || mine_again.contains(w);
+            for line in text.split('\n').map(words).filter(|l| !l.iter().any(mine)) {
                 let back = line.iter().find(|w| taken.contains(*w) && !start.contains(w));
                 assert_eq!(back, None, "seed {seed}: {text:?}");
             }
