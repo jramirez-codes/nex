@@ -361,15 +361,14 @@ fn windows(base: &[String], mine: &[String], theirs: &[String]) -> Option<[Range
         let found = there.next()?.0;
         (!line.is_empty() && there.next().is_none() && base.iter().filter(|l| *l == line).count() == 1).then_some(found)
     };
-    // Whether no line of the window came from or went to another place: then a merge of the
-    // window alone sees all there is to see.
-    let in_place = |from: usize, start: usize, len: usize| {
-        let (a, b) = (&base[from..from + len], &mine[start..start + len]);
-        a.iter().zip(b).filter(|(a, b)| a != b).all(|(a, b)| {
-            let out = |line: &String, text: &[String], at: usize| {
-                !line.is_empty() && text.iter().enumerate().any(|(i, l)| l == line && !(at..at + len).contains(&i))
-            };
-            !out(a, mine, start) && !out(b, base, from)
+    // Whether the window of `mine` is that of `base` but for one run of text some of its lines
+    // lack (the step is from before it was typed). Anything else may reach beyond the window,
+    // so that a merge of the window alone wouldn't see it.
+    let only_lacks = |from: usize, start: usize, len: usize| {
+        base[from..from + len].iter().zip(&mine[start..start + len]).filter(|(a, b)| a != b).all(|(a, b)| {
+            let head = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
+            let tail = a.chars().rev().zip(b.chars().rev()).take_while(|(a, b)| a == b).count();
+            !b.is_empty() && a.len() > b.len() && head + tail >= b.chars().count()
         })
     };
     // Where the two lines of `base` from `i` on are, if together.
@@ -377,7 +376,7 @@ fn windows(base: &[String], mine: &[String], theirs: &[String]) -> Option<[Range
     let start = if from == 0 { Some(0) } else { pair(from) };
     let stop = if to == base.len() { (my_tail >= 2).then_some(mine.len()) } else { to.checked_sub(2).and_then(pair).map(|p| p + 2) };
     Some(match (start, stop) {
-        (Some(start), Some(stop)) if start + (to - from) == stop && in_place(from, start, to - from) => {
+        (Some(start), Some(stop)) if start + (to - from) == stop && only_lacks(from, start, to - from) => {
             [from..to, start..stop, from..from_end(theirs.len(), to)]
         }
         _ => {
