@@ -45,7 +45,7 @@ export const CHAPTERS: FeatureChapter[] = [
 export const DETAILS: { title: string; body: string }[] = [
   { title: 'Agents that talk', body: 'nex-host spawn starts a helper, send asks it something, read shows its screen and done reports back.' },
   { title: 'Every pane on a host', body: 'nex --remote=user@host puts every pane on that host, as a session that reconnects when the network drops.' },
-  { title: 'Picks up where you left off', body: 'A plain nex brings back every tab and split, resumes Claude Code and reattaches agents on your servers.' },
+  { title: 'Picks up where you left off', body: 'A plain nex brings back every tab and split, resumes Claude Code and OpenCode, and reattaches agents on your servers.' },
   { title: 'Your mic, on the server', body: 'Share your microphone with an ssh host, so Claude Code’s voice mode works there. Experimental.' },
   { title: 'Diffs in your colors', body: 'The Changes pane highlights each diff for its language, in your terminal palette, with changed words tinted.' },
   { title: 'Tabs that tap your shoulder', body: 'A bell or a desktop notification in a tab you aren’t looking at lights a dot on it.' },

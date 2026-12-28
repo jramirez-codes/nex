@@ -1,7 +1,7 @@
 # nex-host
 
-The small helper nex runs on your ssh hosts so coding agents (Claude Code, Codex, or any
-other program) **keep running after the pane they were started in closes**. Close the pane,
+The small helper nex runs on your ssh hosts so coding agents (Claude Code, Codex, Pi,
+OpenCode or any other program) **keep running after the pane they were started in closes**. Close the pane,
 lose your wifi, or quit nex, and the agent keeps working on the server. Open it again and the
 screen is redrawn where it left off.
 
@@ -62,7 +62,7 @@ off), set where the daemon starts:
   `--mcp-config`, `--strict-mcp-config`, `--dangerously-skip-permissions` and the like): one
   with a flag nex-host doesn't know never sleeps, so it can't wake with fewer restrictions,
   and neither does one in print mode (`-p`), which ending would cut short.
-  Codex agents, plain shells and pipelines never sleep: only Claude Code can be resumed into
+  Codex, Pi and OpenCode agents, plain shells and pipelines never sleep: only Claude Code can be resumed into
   the same conversation.
 - **idle,** as its status says.
 - **detached:** no pane has been attached the whole time.
@@ -141,8 +141,8 @@ nex-host savings [--json]         # symdex's token-savings dashboard
 ## The shim
 
 `nex-host shim install` adds a few marked lines to `~/.bashrc` and `~/.zshrc` (and, for fish,
-`~/.config/fish/conf.d/nex-host.fish`). They make `claude` and `codex` run as
-`nex-host run -- claude …`, but only when:
+`~/.config/fish/conf.d/nex-host.fish`). They make `claude`, `codex`, `pi` and
+`opencode` run through `nex-host run` (`nex-host run -- claude …`), but only when:
 
 - the terminal is nex (`LC_TERMINAL=nex`, which nex sets and ssh passes on where the server
   accepts `LC_*`),
@@ -201,8 +201,9 @@ Delivery rules:
   `--allowedTools "Bash(nex-host:*)"`.
 
 `nex-host skill` prints the manual for agents. `nex-host skill install` makes Claude Code
-(`~/.claude/skills/nex/SKILL.md`) and Codex (a marked block in `~/.codex/AGENTS.md`) find it
-on their own, and `skill remove` takes them out.
+(`~/.claude/skills/nex/SKILL.md`), Codex (a marked block in `~/.codex/AGENTS.md`) and OpenCode
+(`~/.config/opencode/skills/nex/SKILL.md`) find it on their own, and `skill remove` takes them
+out. OpenCode's folder is `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, when set.
 
 ### Pipelines
 
@@ -323,6 +324,8 @@ it as an MCP server named `symdex`. Your own MCP servers stay:
 - **Codex** gets `-c mcp_servers.symdex.command="…"` and
   `-c mcp_servers.symdex.args=["serve"]`, which merge into the servers in your
   `config.toml`.
+
+symdex isn't added for OpenCode: it has no option for an MCP server on its command line.
 
 Without `symdex` on the `PATH`, nothing changes. The agents' manual (`nex-host skill`)
 tells them that when they have its tools, such as `get_file_summary`, `get_symbol_source`,

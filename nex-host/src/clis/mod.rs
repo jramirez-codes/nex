@@ -1,4 +1,4 @@
-//! The agent CLIs nex knows (Claude Code, Codex, Pi), each a module of its own behind one
+//! The agent CLIs nex knows (Claude Code, Codex, Pi, OpenCode), each a module of its own behind one
 //! interface, [`AgentCli`]: how to tell its command line, where it keeps its files, what its
 //! session file and sub-agents are, how to print a sub-agent's transcript, what its screen
 //! says, and how nex-host starts one on a task. The rest of nex and nex-host only ever ask
@@ -11,6 +11,7 @@
 //!               subagents.rs (its Task tool's agents), transcript.rs, resume.rs
 //!   codex/      Codex: mod.rs (its AgentCli), rollouts.rs (its threads), transcript.rs
 //!   pi/         Pi: mod.rs (its AgentCli)
+//!   opencode/   OpenCode: mod.rs (its AgentCli), resume.rs
 //!   tests.rs    what every registered CLI must do
 //! ```
 //!
@@ -27,6 +28,7 @@ use crate::transcript::Printer;
 
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 pub mod pi;
 
 #[cfg(test)]
@@ -38,9 +40,11 @@ pub const CLAUDE: Cli = Cli(&claude::ClaudeCode);
 pub const CODEX: Cli = Cli(&codex::Codex);
 /// Pi.
 pub const PI: Cli = Cli(&pi::Pi);
+/// OpenCode.
+pub const OPENCODE: Cli = Cli(&opencode::OpenCode);
 
 /// Every CLI nex knows, in the order they're tried.
-pub const ALL: &[Cli] = &[CLAUDE, CODEX, PI];
+pub const ALL: &[Cli] = &[CLAUDE, CODEX, PI, OPENCODE];
 
 /// What `nex-host spawn` starts when it isn't told.
 pub const DEFAULT: Cli = CLAUDE;
@@ -85,6 +89,11 @@ pub(crate) fn skill_manual(manual: &str) -> Manual {
             "---\nname: nex\ndescription: Delegate to and talk with other coding agents through nex-host (spawn helpers, send messages, get their reports, run pipelines). Use when $NEX_AGENT_ID is set and the work would go better split between agents, or when a <nex-message> block arrives in your input.\n---\n\n{manual}"
         ),
     }
+}
+
+/// The path in environment variable `var`, if it's set to anything.
+pub fn env_path(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The last part of a path: `/usr/bin/node` → `node`.
@@ -153,10 +162,17 @@ pub trait AgentCli: Sync {
         }
     }
 
-    /// Its home folder when the user's is `user_home`: the absolute path in
-    /// [`home_var`](AgentCli::home_var), else [`home_folder`](AgentCli::home_folder) there.
+    /// The home folder the environment names, `var` reading its (non-empty) variables:
+    /// [`home_var`](AgentCli::home_var), for most.
+    fn home_from(&self, var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+        var(self.home_var())
+    }
+
+    /// Its home folder when the user's is `user_home`: the absolute path the environment
+    /// names ([`home_from`](AgentCli::home_from)), else [`home_folder`](AgentCli::home_folder)
+    /// there.
     fn home_in(&self, user_home: Option<PathBuf>) -> Option<PathBuf> {
-        match std::env::var_os(self.home_var()).map(PathBuf::from).filter(|p| p.is_absolute()) {
+        match self.home_from(&env_path).filter(|p| p.is_absolute()) {
             Some(p) => Some(p),
             None => Some(user_home?.join(self.home_folder())),
         }
@@ -217,11 +233,34 @@ pub trait AgentCli: Sync {
         None
     }
 
+    /// The part of its terminal title (its icon taken off) that says what it's on, for a CLI
+    /// that puts something of its own before that.
+    fn title_task<'a>(&self, title: &'a str) -> &'a str {
+        title
+    }
+
+    /// Whether terminal title `title` is the one it shows on a session titled `session`, for
+    /// a CLI that reports several (see [`crate::program_status`]).
+    fn title_names(&self, _title: &str, _session: Option<&str>) -> bool {
+        true
+    }
+
     /// What its screen shows while it asks the user something before it has a session file
     /// to say so (a start-up dialog). A CLI with any waits for its first screen to settle
     /// before a message is typed in, so the message can't answer one.
     fn dialog_marks(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// The conversation its command line names, for a CLI that reports which it is in.
+    fn session_named(&self, _argv: &[String]) -> Option<String> {
+        None
+    }
+
+    /// Whether it loses keys typed before its screen is up: a message then waits until it has
+    /// set its title or said what it's doing.
+    fn drops_early_input(&self) -> bool {
+        false
     }
 
     /// Arguments added when nex-host chose the command line, so it can report back without
@@ -234,6 +273,11 @@ pub trait AgentCli: Sync {
     /// when nex restores the pane it ran in. `None`: run it again as it was.
     fn resume(&self, _argv: &[String], _session_id: Option<&str>) -> Option<Vec<String>> {
         None
+    }
+
+    /// The command line that runs it again as it was, from `argv` as its process has it.
+    fn relaunch(&self, argv: &[String]) -> Vec<String> {
+        argv.to_vec()
     }
 
     /// [`resume`](AgentCli::resume), but only when nothing in `argv` but its prompt would be

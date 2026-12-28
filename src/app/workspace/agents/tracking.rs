@@ -233,7 +233,7 @@ impl App {
                 let Some(cli) = kind.cli() else { continue };
                 scan.wanted.push((pid, cli, t.cwd.clone()));
                 let read = self.agents.local_reads.get(pid, cli);
-                let session = read.and_then(|r| r.session.clone()).unwrap_or_default();
+                let session = t.program_report(cli).or_else(|| read.and_then(|r| r.session.clone())).unwrap_or_default();
                 let subagents = read.map_or(&[][..], |r| &r.subagents);
                 let title = t.title();
                 let (mark, rest) = icons::title_mark(&t.process, title);

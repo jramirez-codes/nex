@@ -21,7 +21,7 @@ counts are for the text as written here.
 
 ## Promotional text (170)
 
-SSH into any server from your iPhone and run Claude Code, Codex or any coding agent. Panes survive dropped connections, and you can hold to talk to your agent.
+SSH into any server from your iPhone and run Claude Code, Codex, Pi, OpenCode or any agent. Panes survive dropped connections, and you can hold to talk to your agent.
 
 ## Keywords (100)
 
@@ -33,7 +33,7 @@ the name and subtitle). Single words, no spaces: "claude" + "code" also match "c
 
 ## Description (4000)
 
-Your servers and your AI coding agents, in your pocket. Nex is a fast SSH client for iPhone, built for running Claude Code, Codex and any other coding agent on a remote server, and for checking on them from anywhere.
+Your servers and your AI coding agents, in your pocket. Nex is a fast SSH client for iPhone, built for running Claude Code, Codex, Pi, OpenCode and any other coding agent on a remote server, and for checking on them from anywhere.
 
 Every pane runs on an SSH host you choose, like a home server, a VPS or a cloud machine. Close the app, lose signal, switch networks: your shell and your agents keep running, and the screen comes right back when you return.
 
@@ -44,7 +44,7 @@ PANES THAT SURVIVE
 Each pane's shell lives on the server, not the phone. Dropped connections reconnect on their own and pick up exactly where you left off, with no tmux setup needed.
 
 ANY AGENT, ON YOUR SERVER
-Run Claude Code, Codex or any CLI agent in a pane and leave it working. The Agents pane gathers your Claude Code and Codex sessions in one place, flags the ones waiting on you, and takes you straight to them.
+Run Claude Code, Codex, Pi, OpenCode or any CLI agent in a pane and leave it working. The Agents pane gathers your Claude Code, Codex, Pi and OpenCode sessions in one place, flags the ones waiting on you, and takes you straight to them.
 
 HOLD TO TALK
 Hold the keyboard button to speak. Your phone's microphone is shared with the server while you hold it, so voice input in your agent (like Claude Code's voice mode) works from your phone.

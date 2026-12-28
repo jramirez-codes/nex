@@ -26,6 +26,7 @@ pub fn tile_color(process: &str) -> Color32 {
         "git" | "lazygit" | "tig" | "gitui" | DIFF_PROCESS => Color32::from_rgb(0xe8, 0x4e, 0x31),
         "claude" => Color32::from_rgb(0xd9, 0x77, 0x57),
         "codex" => Color32::from_rgb(0xf2, 0xf2, 0xf2),
+        "opencode" => Color32::from_rgb(0x2b, 0x5c, 0x8a),
         AGENTS_PROCESS => Color32::from_rgb(0x5e, 0x5c, 0xe6),
         NOTE_PROCESS => Color32::from_rgb(0x6b, 0x6b, 0x72),
         PIPELINE_PROCESS => Color32::from_rgb(0x30, 0xa4, 0x8c),

@@ -6,11 +6,11 @@
 export const FAQ: { q: string; a: string }[] = [
   {
     q: 'What is nex?',
-    a: 'nex is a free, open-source, GPU-accelerated terminal emulator for Linux and macOS, written in Rust, with an Android app and an iPhone beta. Tabs, split panes, a file explorer and a git Changes pane are built in, so you get a tmux-style layout, a file manager and a diff viewer in one native-feeling window. ssh sessions come along too: splits stay on the server, and files you drop or paste are uploaded. And an Agents pane keeps every Claude Code, Codex and Pi agent you run in view, saying which one needs you.',
+    a: 'nex is a free, open-source, GPU-accelerated terminal emulator for Linux and macOS, written in Rust, with an Android app and an iPhone beta. Tabs, split panes, a file explorer and a git Changes pane are built in, so you get a tmux-style layout, a file manager and a diff viewer in one native-feeling window. ssh sessions come along too: splits stay on the server, and files you drop or paste are uploaded. And an Agents pane keeps every Claude Code, Codex, Pi and OpenCode agent you run in view, saying which one needs you.',
   },
   {
     q: 'Which coding agents does nex work with?',
-    a: 'Claude Code, Codex and Pi. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab and its status as a badge. Pipelines come first, then sections for needs you, working, done and idle, and a piece of Liquid Glass marks the selected card. An agent on screen elsewhere is marked Viewing. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output.',
+    a: 'Claude Code, Codex, Pi and OpenCode. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab and its status as a badge. Pipelines come first, then sections for needs you, working, done and idle, and a piece of Liquid Glass marks the selected card. An agent on screen elsewhere is marked Viewing. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output. OpenCode 2 reports its own status (working, needs you, idle) with nothing to set up; for OpenCode 1, nex goes by its bell and output.',
   },
   {
     q: 'What is an agent pipeline?',
@@ -66,7 +66,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Does nex install anything on my servers?',
-    a: 'Only a small helper, and you can turn it off. With ssh-agents = true (the default), nex installs nex-host, one static binary, in ~/.nex on hosts its panes connect to, with no root needed, so agents can keep running after their pane closes. rm -rf ~/.nex removes it. With ssh-agents = false nothing is installed, and splits that follow ssh, uploads and pastes still work with plain sh and tar on the server. nex also offers, once per host, to add a few marked lines to your shell config so claude, codex and pi start through the helper; that is up to you.',
+    a: 'Only a small helper, and you can turn it off. With ssh-agents = true (the default), nex installs nex-host, one static binary, in ~/.nex on hosts its panes connect to, with no root needed, so agents can keep running after their pane closes. rm -rf ~/.nex removes it. With ssh-agents = false nothing is installed, and splits that follow ssh, uploads and pastes still work with plain sh and tar on the server. nex also offers, once per host, to add a few marked lines to your shell config so claude, codex, pi and opencode start through the helper; that is up to you.',
   },
   {
     q: 'What are nex-host pipelines?',

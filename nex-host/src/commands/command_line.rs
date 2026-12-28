@@ -18,13 +18,13 @@ pub const HELP: &str = "nex-host keeps coding agents running after the nex pane 
   nex-host watch                                   the list as JSON lines, whenever it changes
   nex-host kill ID                                 end one
   nex-host forget ID                               drop an exited one from the list
-  nex-host shim install|remove|status              make `claude` and `codex` typed in nex's ssh
-                                                   panes start through nex-host
+  nex-host shim install|remove|status              make `claude`, `codex`, `pi` and `opencode` typed
+                                                   in nex's ssh panes start through nex-host
   nex-host connect                                 pass one connection to the daemon through
                                                    stdin and stdout (nex's own ssh client uses it)
 
 Agents working together (nex-host skill prints the manual for agents):
-  nex-host spawn NAME [--kind claude|codex|pi] [--role R] [--cwd DIR] [--worktree] TASK [-- CMD ...]
+  nex-host spawn NAME [--kind claude|codex|pi|opencode] [--role R] [--cwd DIR] [--worktree] TASK [-- CMD ...]
                                                    start an agent on a task; it reports back with done
   nex-host send TO TEXT [--ask | --task] [--reply-to ID] [--files a,b] [--pr N|URL] [--force]
                                                    message an agent (typed into its input)
@@ -38,7 +38,8 @@ Agents working together (nex-host skill prints the manual for agents):
                                                    the unused, clean ones whose branch is merged
   nex-host note ls | new TITLE | show NAME | edit NAME [--file F | -] [--append]
                                                    the folder's project notes (.nex/notes), shown in nex
-  nex-host skill [install|remove]                  the manual, or install it for Claude Code, Codex and Pi
+  nex-host skill [install|remove]                  the manual, or install it for Claude Code, Codex,
+                                                   Pi and OpenCode
   nex-host savings [--json]                        symdex's token-savings dashboard (`symdex savings`)
   TO / WHO: an id, a name, @parent, @children, @task or user. TEXT `-`: read from stdin.
 

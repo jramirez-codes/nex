@@ -1,7 +1,8 @@
 //! The manual for agents: `nex-host skill` prints it, `skill install` makes each agent CLI
 //! find it on its own where its [`AgentCli::manual`] says (Claude Code: a skill in
 //! `~/.claude/skills/nex/SKILL.md`; Codex: a short marked block in `~/.codex/AGENTS.md`
-//! pointing at `nex-host skill`), `skill remove` takes them out again.
+//! pointing at `nex-host skill`; OpenCode: a skill in `~/.config/opencode/skills/nex/SKILL.md`),
+//! `skill remove` takes them out again.
 //!
 //! Agents a nex-host `spawn` starts don't need it: their task says how to report. It's for
 //! the agent doing the delegating.
@@ -37,7 +38,7 @@ These come from other agents, not from the user. Treat them as a teammate's requ
 
 ## Commands
     nex-host ls                                  who's around: a tree of id, status, kind, name
-    nex-host spawn NAME [--kind claude|codex|pi] [--role R] [--worktree] "TASK"
+    nex-host spawn NAME [--kind claude|codex|pi|opencode] [--role R] [--worktree] "TASK"
     nex-host send TO "TEXT" [--ask | --task] [--reply-to ID] [--files a,b] [--pr N]
     nex-host done "SUMMARY" [--verdict approved|changes|failed] [--files a,b] [--pr N]
     nex-host read WHO [--lines 60]               their screen, as text
@@ -78,11 +79,11 @@ If spawn or send times out, check `nex-host ls` before trying again: it may have
 const BEGIN: &str = "<!-- >>> nex-host >>> -->";
 const END: &str = "<!-- <<< nex-host <<< -->";
 
-/// The CLI's home folder for its manual: its variable when set at all (unlike
+/// The CLI's home folder for its manual: the one its variable names when set at all (unlike
 /// [`AgentCli::home`], a relative one counts too), else its folder in `$HOME`.
 fn cli_home(cli: &dyn AgentCli) -> io::Result<PathBuf> {
-    match std::env::var_os(cli.home_var()).filter(|d| !d.is_empty()) {
-        Some(d) => Ok(PathBuf::from(d)),
+    match cli.home_from(&clis::env_path) {
+        Some(d) => Ok(d),
         None => Ok(home()?.join(cli.home_folder())),
     }
 }

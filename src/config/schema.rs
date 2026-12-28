@@ -111,8 +111,9 @@ pub enum SshMic {
 
 config_enum!(SshMic { "off" | "false" => Off, "manual" | "true" => Manual, "auto" => Auto });
 
-/// Whether nex puts `nex-host`'s shim on ssh hosts (`ssh-agent-shim`), so `claude` and
-/// `codex` typed in its ssh panes keep running after the pane closes.
+/// Whether nex puts `nex-host`'s shim on ssh hosts (`ssh-agent-shim`), so the agent
+/// CLIs typed in its ssh panes (`claude`, `codex`, `pi`, `opencode`) keep running after the pane
+/// closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentShim {
     /// Never.

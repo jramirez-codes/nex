@@ -121,6 +121,8 @@ pub struct Terminal {
     alert: osc7::Alert,
     /// The `nex-host` agent this pane's ssh session is showing, if it said (see [`osc7`]).
     agent_tag: osc7::AgentSlot,
+    /// What the program in it has said it's doing, if it's one that does.
+    program: osc7::ProgramSlot,
     pub exited: bool,
     pub bell_at: Option<Instant>,
     /// The program rang the bell or sent a notification since the user last looked at this

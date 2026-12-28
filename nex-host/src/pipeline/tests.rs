@@ -229,6 +229,18 @@ fn every_example_pipeline_parses() {
 }
 
 #[test]
+fn a_stages_command_says_its_kind_before_the_pipeline_does() {
+    let p = Pipeline::parse(
+        "kind = \"claude\"\n[[stage]]\nname = \"a\"\ncommand = [\"opencode\"]\ntask = \"x\"\n\
+         [[stage]]\nname = \"b\"\ncommand = [\"./mine\"]\ntask = \"x\"\n\
+         [[stage]]\nname = \"c\"\nkind = \"codex\"\ncommand = [\"opencode\"]\ntask = \"x\"\n",
+    )
+    .unwrap();
+    let kinds: Vec<_> = p.stages.iter().map(|s| super::run::kind_of(&p, s)).collect();
+    assert_eq!(kinds, ["opencode", "claude", "codex"].map(|k| Some(k.to_string())));
+}
+
+#[test]
 fn a_stage_env_goes_on_top_of_the_runners() {
     let p = Pipeline::parse("[[stage]]\nname='a'\ntask='x'\nenv={ NEX_BUILDER='claude --model m', HOME='/h' }").unwrap();
     let base = vec![("HOME".to_string(), "/home/me".to_string()), ("PATH".to_string(), "/bin".to_string())];

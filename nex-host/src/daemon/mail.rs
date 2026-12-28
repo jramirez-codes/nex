@@ -19,6 +19,9 @@ use crate::util::{first_line, now_ms};
 const DELIVER_TICK: Duration = Duration::from_millis(400);
 /// A program this new may not be reading its input yet: messages wait until it's older.
 const STARTUP_MS: u64 = 2500;
+/// How long a message waits for a CLI that loses early keys, once its screen takes pastes, to
+/// say it is up too (one that never does has its titles turned off).
+const UP_WITHIN_MS: u64 = 60_000;
 /// How long the screen of a CLI with start-up dialogs (Claude Code) must have been still
 /// before a message is typed in.
 const SETTLE_MS: u64 = 500;
@@ -95,7 +98,7 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
         if agent.kind == proto::PIPELINE_KIND {
             continue;
         }
-        let typed = if force || can_take(&agent) { agent.type_in(rendered) } else { Err(rendered) };
+        let typed = if force || can_take(&agent) { agent.type_in(rendered, force) } else { Err(rendered) };
         match typed {
             Ok(()) => {}
             // Asleep (or it went to sleep just now): it's woken, and gets it once it's ready.
@@ -109,9 +112,14 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
                 state.queue(&agent.id, rendered);
             }
             Err(rendered) => {
-                notes.push(format!(
-                    "{to_name} is waiting for the user to answer something: it gets this as soon as it's free (--force to type it in now)."
-                ));
+                let why = if agent.session(now_ms()).status == Status::NeedsYou {
+                    "is waiting for the user to answer something: it gets this as soon as it's free"
+                } else if agent.asking() {
+                    "may be asking the user something (or another window in its folder is): it gets this once that is answered"
+                } else {
+                    "isn't ready for input yet: it gets this once it is"
+                };
+                notes.push(format!("{to_name} {why} (--force to type it in now)."));
                 state.queue(&agent.id, rendered);
             }
         }
@@ -127,10 +135,16 @@ pub(super) fn can_take(a: &Agent) -> bool {
     let s = a.session(now);
     // A CLI's first screen may be a dialog (Claude Code's, see `Agent::session`): wait until
     // it has drawn one and stopped, so a slow start can't have the message answer it unseen.
-    // `agent_kind`: a shell someone typed `claude` into gets the same wait.
-    let dialogs = nex_host::clis::by_kind(s.agent_kind()).is_some_and(|c| !c.dialog_marks().is_empty());
+    // `agent_kind`: a shell someone typed `claude` into gets the same wait. One whose program
+    // says what it's doing says so when it asks: no need to wait for its spinners to stop.
+    let cli = nex_host::clis::by_kind(s.agent_kind());
+    let says = cli.is_some_and(|c| a.said(c).is_some());
+    let dialogs = !says && cli.is_some_and(|c| !c.dialog_marks().is_empty());
     let settled = !dialogs || (s.last_output != 0 && now.saturating_sub(s.last_output) >= SETTLE_MS);
-    now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(&s, now)
+    let age = now.saturating_sub(a.launched());
+    // A paste typed at a program that hasn't asked for bracketed ones yet would be lost.
+    let up = !cli.is_some_and(|c| c.drops_early_input()) || (a.takes_paste() && (a.up() || age >= UP_WITHIN_MS));
+    age >= STARTUP_MS && up && settled && s.status != Status::NeedsYou && !a.asking() && !a.settling(&s, now)
 }
 
 /// Whether `a` holds messages back because it has just woken (see `Agent::settling`).
@@ -153,7 +167,7 @@ pub(super) fn type_in_waiting(state: &State) {
                 still.push((id, text));
             }
             Some(a) if can_take(&a) => {
-                if let Err(text) = a.type_in(text) {
+                if let Err(text) = a.type_in(text, false) {
                     still.push((id, text));
                 }
             }
@@ -173,7 +187,7 @@ pub(super) fn type_now(state: &State, a: &Agent, body: &str) -> bool {
     }
     let m = letter(state, NEX, NEX, &a.id, &a.name, MessageKind::Note, Payload::text(body));
     let rendered = proto::render(&m);
-    state.broker().post(m) == Posted::Taken || a.type_in(rendered).is_ok()
+    state.broker().post(m) == Posted::Taken || a.type_in(rendered, false).is_ok()
 }
 
 /// Type in the messages that were waiting, once their recipients can take them; remind
@@ -317,11 +331,80 @@ mod tests {
         assert!(!can_take(&a), "it has only just started");
         let (_, notes) = post(&state, draft(None, "dev", MessageKind::Note, "later"), false).unwrap();
         assert_eq!(notes.len(), 1);
-        assert!(notes[0].starts_with("dev is waiting"), "{}", notes[0]);
+        assert!(notes[0].starts_with("dev isn't ready for input yet"), "{}", notes[0]);
         let pending = state.take_pending();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "a1");
         assert!(pending[0].1.contains("later"));
+        kill_all(&state);
+    }
+
+    /// OpenCode loses keys typed before it is up, and one that asks something keeps a message
+    /// off its prompt even when the message was already on its way in.
+    #[test]
+    fn a_message_never_answers_opencode() {
+        let state = state();
+        // Reads a paste (its marks and `abc`), asks before the Enter, then stops asking.
+        let script = r"p() { printf '\033]7501;state=%s:app=opencode\033\\' $1; }
+            sleep 3; printf '\033]0;OC | x\007'; p idle; sleep 4; printf '\033[?2004hup\n'
+            stty -icanon -echo min 1 time 0; dd bs=1 count=15 2>/dev/null; p blocked:id=s:title=eA==; echo asking
+            sleep 2; stty min 0 time 5; n=$(dd bs=100 count=1 2>/dev/null | wc -c | tr -d ' '); echo during=$n
+            stty min 1 time 0; p working:id=s:title=eA==; dd bs=1 count=1 2>/dev/null | od -c; echo end; sleep 30";
+        let a = start_kind(&state, "a1", "dev", &["sh", "-c", script], None, "opencode");
+        std::thread::sleep(Duration::from_millis(STARTUP_MS + 100));
+        assert!(!can_take(&a), "it hasn't shown it is up");
+        wait_for("its first word", WAIT, || a.up());
+        assert!(!can_take(&a), "it doesn't take pastes yet");
+        wait_for("it to be up", WAIT, || can_take(&a));
+        a.type_in("abc".into(), false).expect("it's awake");
+        wait_for("it to ask", WAIT, || a.text(20).contains("asking"));
+        assert!(!can_take(&a), "it's asking");
+        wait_for("its end", WAIT, || a.text(20).contains("end"));
+        let screen = a.text(20);
+        assert!(screen.contains("during=0"), "nothing was typed while it asked: {screen}");
+        assert!(screen.contains(r"\r") || screen.contains(r"\n"), "Enter came once it had stopped asking: {screen}");
+        kill_all(&state);
+    }
+
+    /// Typed into a shell, killed while it asks something, and the shell used again.
+    #[test]
+    fn opencode_in_a_shell_asks_only_while_it_runs() {
+        let state = state();
+        let script = r#"set -m; printf '\033]0;u@host: ~\007'
+            bash -c 'printf "\033]7501;state=idle:app=opencode\033\\\\\033]0;OpenCode\007"
+                printf "\033]7501;state=blocked:id=ses_1:app=opencode:title=TmV3IHNlc3Npb24gLSB4\033\\\\"
+                exec -a opencode sh -c "sleep 60; :" --session ses_1'
+            echo ended; sleep 60"#;
+        let a = start_kind(&state, "a1", "sh", &["bash", "-c", script], None, proto::SHELL_KIND);
+        wait_for("it to ask", WAIT, || a.session(now_ms()).status == Status::NeedsYou);
+        assert_eq!(a.session(now_ms()).claude.and_then(|c| c.session_id).as_deref(), Some("ses_1"));
+        assert!(a.asking() && !can_take(&a));
+        let (pid, _) = crate::daemon::pty::foreground(&a.pty(), a.pid()).expect("it's in the foreground");
+        nex_host::sys::kill_group(pid as i32, libc::SIGKILL);
+        wait_for("it to end", WAIT, || a.text(20).contains("ended"));
+        wait_for("the shell", WAIT, || !a.asking());
+        assert_ne!(a.session(now_ms() + 60_000).status, Status::NeedsYou);
+        kill_all(&state);
+    }
+
+    /// The prompt opens after a message was found fit to type in: it waits, one sent with
+    /// `--force` goes ahead of it.
+    #[test]
+    fn a_prompt_that_opens_just_before_typing_holds_the_message() {
+        let state = state();
+        let script = r"p() { printf '\033]7501;state=%s:app=opencode\033\\' $1; }
+            stty -icanon -echo min 1 time 0; printf '\033]0;OC | x\007\033[?2004h'; p idle; p blocked:id=s:title=eA==; echo asking
+            dd bs=1 count=16 2>/dev/null | od -c; echo first; p working:id=s:title=eA==
+            dd bs=1 count=15 2>/dev/null | od -c; echo second; sleep 30";
+        let a = start_kind(&state, "a1", "dev", &["sh", "-c", script], None, "opencode");
+        wait_for("it to ask", WAIT, || a.asking());
+        a.type_in("abc".into(), false).expect("it's awake");
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!a.text(20).contains("first"), "nothing was typed: {}", a.text(20));
+        a.type_in("xyz".into(), true).expect("it's awake");
+        wait_for("both messages", WAIT, || a.text(20).contains("second"));
+        let screen = a.text(20);
+        assert!(screen.find("x   y   z") < screen.find("a   b   c") && screen.contains("x   y   z"), "the forced one first: {screen}");
         kill_all(&state);
     }
 

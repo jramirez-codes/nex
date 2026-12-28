@@ -6,7 +6,8 @@
 //! on the remote host (see [`crate::remote::SshTarget::session_command`]).
 //!
 //! The same scan also spots desktop-notification OSCs (9, 99 and 777), which programs such as
-//! Claude Code send when they want the user's attention; see [`Alert`].
+//! Claude Code send when they want the user's attention (see [`Alert`]), and what a program
+//! says it's doing (see [`nex_host::program_status`]).
 //!
 //! Only Unix wraps the PTY with [`ScanPty`]; the scanner itself is platform-neutral (and
 //! tested everywhere), so it is unused, not broken, on Windows.
@@ -15,6 +16,8 @@
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+use nex_host::program_status::{ProgramStatus, osc::OscScanner};
 
 /// A directory reported with OSC 7.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +33,10 @@ pub type Slot = Arc<Mutex<Option<Report>>>;
 /// The `nex-host` agent the pane is showing, as `nex-host attach` announces it (see
 /// `nex_host::proto::AGENT_TAG`), shared between the PTY thread and the pane.
 pub type AgentSlot = Arc<Mutex<Option<String>>>;
+
+/// What the program in the pane has said it's doing (OpenCode does), shared between the PTY
+/// thread and the pane.
+pub type ProgramSlot = Arc<Mutex<ProgramStatus>>;
 
 /// Raised by the PTY thread when the program sends a notification OSC; the pane takes it on
 /// its next frame. Raising it repaints the window even when the pane is hidden.
@@ -57,102 +64,46 @@ impl Alert {
     }
 }
 
-/// Longest OSC body kept; longer ones (images, say) are skipped.
-const MAX_OSC: usize = 4096;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
-    Ground,
-    /// Just saw `ESC`.
-    Esc,
-    /// Inside `ESC ]`, collecting the body.
-    Osc,
-    /// Saw `ESC` inside an OSC: `\` ends it.
-    OscEsc,
-    /// Inside an OSC too long to keep: wait for its end.
-    Skip,
-    SkipEsc,
+/// Finds OSC 7 reports in a byte stream that may be split anywhere.
+#[derive(Default)]
+pub struct Scanner {
+    oscs: OscScanner,
+    found: Found,
 }
 
-/// Finds OSC 7 reports in a byte stream that may be split anywhere.
-pub struct Scanner {
-    state: State,
-    buf: Vec<u8>,
+/// What a [`Scanner`] has found.
+#[derive(Default)]
+struct Found {
     /// Set when a notification OSC completes; cleared by whoever reads it.
-    pub notified: bool,
+    notified: bool,
     /// Set when `nex-host attach` announces an agent (`Some("")`: it stopped showing one);
     /// taken by whoever reads it.
-    pub agent: Option<String>,
+    agent: Option<String>,
+    program: ProgramSlot,
+    foreground: Foreground,
 }
 
-impl Default for Scanner {
-    fn default() -> Self {
-        Self { state: State::Ground, buf: Vec::new(), notified: false, agent: None }
-    }
-}
+/// Looks up the terminal's foreground process group, where there is one here.
+type Foreground = Option<Box<dyn Fn() -> Option<u32> + Send>>;
 
 impl Scanner {
     /// Scan the next chunk of output; returns the last report it completed, if any.
     pub fn feed(&mut self, bytes: &[u8]) -> Option<Report> {
-        let mut found = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            if self.state == State::Ground {
-                // Most output has no escapes worth a look: jump to the next one.
-                match bytes[i..].iter().position(|&b| b == 0x1b) {
-                    Some(at) => {
-                        i += at + 1;
-                        self.state = State::Esc;
-                    }
-                    None => break,
-                }
-                continue;
-            }
-            let b = bytes[i];
-            i += 1;
-            self.state = match (self.state, b) {
-                (State::Esc, b']') => {
-                    self.buf.clear();
-                    State::Osc
-                }
-                (State::Esc, 0x1b) => State::Esc,
-                (State::Osc, 0x07) => {
-                    found = self.finish().or(found);
-                    State::Ground
-                }
-                (State::Osc, 0x1b) => State::OscEsc,
-                (State::Osc, _) if self.buf.len() >= MAX_OSC => State::Skip,
-                (State::Osc, b) => {
-                    self.buf.push(b);
-                    State::Osc
-                }
-                (State::OscEsc, b'\\') => {
-                    found = self.finish().or(found);
-                    State::Ground
-                }
-                // Another escape cuts the OSC short; `ESC ESC` starts over.
-                (State::OscEsc, b']') => {
-                    self.buf.clear();
-                    State::Osc
-                }
-                (State::OscEsc | State::SkipEsc, 0x1b) => State::Esc,
-                (State::Skip, 0x07) => State::Ground,
-                (State::Skip, 0x1b) => State::SkipEsc,
-                (State::Skip, _) => State::Skip,
-                (State::SkipEsc, b'\\') => State::Ground,
-                (State::SkipEsc, _) => State::Skip,
-                _ => State::Ground,
-            };
-        }
-        found
+        let mut report = None;
+        let Scanner { oscs, found } = self;
+        oscs.feed(bytes, |body| report = found.osc(body).or(report.take()));
+        report
     }
+}
 
-    fn finish(&mut self) -> Option<Report> {
-        if is_notification(&self.buf) {
+impl Found {
+    /// Take in the body of an OSC; returns the report it is, if it is one.
+    fn osc(&mut self, body: &[u8]) -> Option<Report> {
+        if is_notification(body) {
             self.notified = true;
             return None;
         }
-        if let Some(id) = self.buf.strip_prefix(nex_host::proto::AGENT_TAG.as_bytes()) {
+        if let Some(id) = body.strip_prefix(nex_host::proto::AGENT_TAG.as_bytes()) {
             let id = String::from_utf8_lossy(id);
             // Session ids are short hex; anything else isn't one of ours.
             if id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -160,8 +111,13 @@ impl Scanner {
             }
             return None;
         }
-        let body = self.buf.strip_prefix(b"7;")?;
-        parse(&String::from_utf8_lossy(body))
+        if let Some(uri) = body.strip_prefix(b"7;") {
+            return parse(&String::from_utf8_lossy(uri));
+        }
+        if let Ok(mut program) = self.program.lock() {
+            program.osc(body, || self.foreground.as_ref()?());
+        }
+        None
     }
 }
 
@@ -201,6 +157,13 @@ impl<R> ScanReader<R> {
     pub fn new(inner: R, slot: Slot, alert: Alert, agent: AgentSlot) -> Self {
         ScanReader { inner, scanner: Scanner::default(), slot, alert, agent }
     }
+
+    /// Also store what the program in the terminal says it's doing in `program`.
+    #[cfg(unix)]
+    fn with_program(mut self, program: ProgramSlot, foreground: Foreground) -> Self {
+        self.scanner.found = Found { program, foreground, ..Found::default() };
+        self
+    }
 }
 
 impl<R: Read> Read for ScanReader<R> {
@@ -211,10 +174,10 @@ impl<R: Read> Read for ScanReader<R> {
         {
             *slot = Some(report);
         }
-        if std::mem::take(&mut self.scanner.notified) {
+        if std::mem::take(&mut self.scanner.found.notified) {
             self.alert.raise();
         }
-        if let Some(id) = self.scanner.agent.take()
+        if let Some(id) = self.scanner.found.agent.take()
             && let Ok(mut agent) = self.agent.lock()
         {
             *agent = (!id.is_empty()).then_some(id);
@@ -238,7 +201,7 @@ mod pty {
     use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite, Pty};
     use polling::{Event, PollMode, Poller};
 
-    use super::{AgentSlot, Alert, ScanReader, Slot};
+    use super::{AgentSlot, Alert, ProgramSlot, ScanReader, Slot};
 
     /// A [`Pty`] whose output is scanned for OSC 7 and notifications. Reads go through a second handle on the
     /// same PTY; registration, writes, resizes and child events go to the [`Pty`] itself.
@@ -248,9 +211,12 @@ mod pty {
     }
 
     impl ScanPty {
-        pub fn new(mut pty: Pty, slot: Slot, alert: Alert, agent: AgentSlot) -> io::Result<Self> {
+        pub fn new(mut pty: Pty, slot: Slot, alert: Alert, agent: AgentSlot, program: ProgramSlot) -> io::Result<Self> {
             let file = pty.reader().try_clone()?;
-            Ok(Self { pty, reader: ScanReader::new(file, slot, alert, agent) })
+            // Open for as long as the reader, which owns it, is there to ask.
+            let fd = file.as_raw_fd();
+            let foreground = Box::new(move || nex_host::sys::foreground_group(fd));
+            Ok(Self { pty, reader: ScanReader::new(file, slot, alert, agent).with_program(program, Some(foreground)) })
         }
     }
 
@@ -343,7 +309,7 @@ mod pty {
             let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
             let pty = tty::new(&options, size, 0).unwrap();
             let pid = pty.child().id();
-            let scan = ScanPty::new(pty, Default::default(), Alert::new(Default::default()), Default::default()).unwrap();
+            let scan = ScanPty::new(pty, Default::default(), Alert::new(Default::default()), Default::default(), Default::default()).unwrap();
             std::thread::sleep(Duration::from_millis(500));
             let (done, dropped) = mpsc::channel();
             std::thread::spawn(move || {
@@ -403,7 +369,7 @@ mod tests {
         let mut s = Scanner::default();
         assert_eq!(s.feed(b"\x1b]0;title\x07\x1b]8;;http://x/\x1b\\"), None);
         let mut long = b"\x1b]7;file://h/".to_vec();
-        long.extend(std::iter::repeat_n(b'a', MAX_OSC * 2));
+        long.extend(std::iter::repeat_n(b'a', 10_000));
         long.extend(b"\x07\x1b]7;file://h/ok\x07");
         assert_eq!(s.feed(&long), report("h", "/ok"));
     }
@@ -419,7 +385,7 @@ mod tests {
         for c in chunks {
             s.feed(c);
         }
-        s.notified
+        s.found.notified
     }
 
     #[test]
@@ -445,7 +411,7 @@ mod tests {
     fn notifications_leave_osc7_alone() {
         let mut s = Scanner::default();
         assert_eq!(s.feed(b"\x1b]7;file://h/a\x07\x1b]9;hi\x07"), report("h", "/a"));
-        assert!(s.notified);
+        assert!(s.found.notified);
     }
 
     #[test]

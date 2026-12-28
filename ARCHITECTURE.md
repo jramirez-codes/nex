@@ -155,7 +155,7 @@ src/
 │                         view/ (laying out and painting), reading/ (word by word, at a speed),
 │                         find.rs (Ctrl+F), formatting.rs (bold, italic, links, ticking),
 │                         moving.rs (lines up and down)
-├── agents/           the Agents pane: every Claude Code / Codex agent at a glance
+├── agents/           the Agents pane: every coding agent at a glance
 │   ├── mod.rs            the pane's state and keys
 │   ├── model/            which panes are agents and what they're doing (`Tracker`, tracker.rs),
 │   │                     and the messages between them (`Traffic`, traffic.rs)
@@ -304,8 +304,9 @@ Outside the Rust code:
   running, a sleeping one included (`nex-host/src/daemon/retire.rs`, `nex-host/src/client/mod.rs`;
   sleeping is `nex-host/src/daemon/sleep/`), and until then
   `watch` marks its lines with `daemon_version` so the Agents pane says an update is pending.
-- **A new agent CLI** (beside Claude Code, Codex and Pi): a module in `nex-host/src/clis/` that
-  implements `AgentCli` (`clis/codex/` is the smaller example), listed in `clis::ALL`. nex,
+- **A new agent CLI** (beside Claude Code, Codex, Pi and OpenCode): a module in
+  `nex-host/src/clis/` that implements `AgentCli` (`clis/pi/` is the smallest example), listed in
+  `clis::ALL`. nex,
   the daemon, `spawn`, the shim and `skill install` all ask the registry; `clis/tests.rs`
   checks what every registered CLI must do. Its app tile's color is in `ui/icons/tile.rs`.
 - **A nex-host command:** a `Command` variant, its parsing and its help in
