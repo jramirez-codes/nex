@@ -3,7 +3,8 @@
 
 use super::*;
 
-use crate::project_notes::pane::save::as_edited;
+use crate::project_notes::pane::notice::Notice;
+use crate::project_notes::pane::save::{AFTER_REFUSAL, as_edited, remember_tried};
 
 /// Put `words` at the end of line `line`.
 fn type_at_end(pane: &mut NotePane, line: usize, words: &str) {
@@ -248,5 +249,150 @@ fn a_save_whose_answer_was_lost_doubles_nothing() {
     settle(&ctx, &mut pane);
     assert_eq!(file_of(&dir, &pane), "# Plan\n\nfirst words\nmine and more\n");
     assert_eq!(pane.text(), "# Plan\n\nfirst words\nmine and more\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn both_titles_changed_keep_both_lines_in_one_note() {
+    let (ctx, dir, mut pane) = open_plan("merge-both-titles");
+    agent_writes(&dir, "plan.md", "# Theirs\n\nfirst words\n");
+    pane.editor.set_caret(0, 2);
+    for _ in 0.."Plan".len() {
+        pane.editor.key(Key::Delete, Modifiers::NONE);
+    }
+    pane.editor.insert_text("Mine");
+    pane.note_changes();
+    settle(&ctx, &mut pane);
+    assert_eq!(md_files(&dir).len(), 1);
+    assert_eq!(file_of(&dir, &pane), "# Mine\n# Theirs\n\nfirst words\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pane whose note was removed, and made again from its text by a save whose answer was
+/// lost: `agent` then writes in the new note, and more is typed. Its end state.
+fn remade_unanswered(name: &str, agent_line: &str) -> (String, String) {
+    let (ctx, dir, mut pane) = open_plan(name);
+    std::fs::remove_file(notes::notes_dir(&dir).join(pane.file())).expect("the file goes");
+    type_at_end(&mut pane, 2, " one");
+    let sent = pane.text();
+    let (made, _) = store::remake(pane.folder(), &sent, &pane.remake_key).expect("made");
+    pane.saving_text = sent.clone();
+    assert!(pane.saved(Err(io::Error::from(io::ErrorKind::NotConnected))).is_none());
+    if !agent_line.is_empty() {
+        notes::save(&dir, &made.file, &format!("{sent}{agent_line}\n"), &agent(), now_ms()).expect("the agent's edit");
+    }
+    type_at_end(&mut pane, 2, " two");
+    pane.due_at = Some(Instant::now());
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    let end = (pane.text(), file_of(&dir, &pane));
+    let _ = std::fs::remove_dir_all(&dir);
+    end
+}
+
+#[test]
+fn typing_is_kept_when_a_remade_notes_answer_was_lost() {
+    let (editor, file) = remade_unanswered("merge-remade", "");
+    assert_eq!(file, "# Plan\n\nfirst words one two\n");
+    assert_eq!(editor, file);
+    let (editor, file) = remade_unanswered("merge-remade-agent", "agent line");
+    assert_eq!(file, "# Plan\n\nfirst words one two\nagent line\n");
+    assert_eq!(editor, file);
+}
+
+#[test]
+fn closing_on_a_remade_note_older_than_the_text_writes_the_text() {
+    let dir = temp_dir("merge-remade-close");
+    let folder = Folder::local(dir.clone());
+    let (sent, typed) = ("# Plan\none\n", "# Plan\none\ntwo\n");
+    let (made, _) = store::remake(&folder, sent, &store::make_key()).expect("made");
+    let disk = format!("{sent}agent line\n");
+    notes::save(&dir, &made.file, &disk, &agent(), now_ms()).expect("the agent's edit");
+    let mut close = close_of(folder, "gone.md", "# Plan\n", typed);
+    close.saving_text = typed.into();
+    close.tried = vec![sent.into()];
+    let copy = write_copy(&temp_dir("merge-remade-close-copies"), typed).expect("a copy");
+    close.copy = Some(copy.clone());
+    close.write_in(Some(Ok(Done::Recreated(made.clone(), disk))), None);
+    let text = notes::read(&dir, &made.file).expect("the file");
+    assert!(text.contains("two") && text.contains("agent line"), "{text}");
+    assert!(!copy.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_deletion_after_a_lost_answer_stays_after_a_refused_save() {
+    let (ctx, dir, mut pane) = open_plan("merge-lost-then-deleted");
+    type_at_end(&mut pane, 2, "\nb\nc");
+    let sent = pane.text();
+    notes::save_over(&dir, pane.file(), &pane.saved_text, &sent, &Author::You, now_ms()).expect("written");
+    pane.saving_text = sent;
+    assert!(pane.saved(Err(io::Error::from(io::ErrorKind::NotConnected))).is_none());
+    pane.editor.set_caret(4, 1);
+    for _ in 0..2 {
+        pane.editor.key(Key::Backspace, Modifiers::NONE);
+    }
+    pane.note_changes();
+    pane.due_at = Some(Instant::now());
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    assert_eq!(file_of(&dir, &pane), "# Plan\n\nfirst words\nb\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a save that found `text` in the file comes back with.
+fn refusal(pane: &NotePane, text: &str) -> Done {
+    Done::Changed { text: text.into(), note: pane.note.clone().expect("a note") }
+}
+
+#[test]
+fn a_refused_save_is_not_taken_for_one_that_landed() {
+    let (_ctx, dir, mut pane) = open_with("merge-refused-undone", "a\nX\nb");
+    // `X` was deleted, that save sent, and the deletion undone while it ran.
+    pane.saving_text = "a\nb".into();
+    let done = refusal(&pane, "a\nX y\nb");
+    pane.saved(Ok(done));
+    assert!(pane.tried.is_empty());
+    assert_eq!(pane.text(), "a\nX y\nb");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_that_still_holds_the_saved_text_means_no_save_landed() {
+    let (_ctx, dir, mut pane) = open_plan("merge-tried-cleared");
+    pane.tried = vec!["other".into()];
+    let text = pane.saved_text.clone();
+    pane.read_again(Reread::Text(text, None));
+    assert!(pane.tried.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_first_and_the_newest_tries_are_remembered() {
+    let mut tried = Vec::new();
+    for text in ["1", "2", "3", "4", "5", "1", "4"] {
+        remember_tried(&mut tried, text.into());
+    }
+    assert_eq!(tried, ["1", "3", "5", "4"]);
+}
+
+#[test]
+fn saves_refused_over_and_over_are_said_and_tried_again_soon() {
+    let (ctx, dir, mut pane) = open_plan("merge-keeps-changing");
+    type_at_end(&mut pane, 2, " mine");
+    let mut theirs = pane.saved_text.clone();
+    for n in 1..=6 {
+        assert_eq!(matches!(pane.notice(), Some(Notice::Changing)), n > 5, "after {} refusals", n - 1);
+        theirs.push_str(&format!("line {n}\n"));
+        pane.saving_text = pane.text();
+        let done = refusal(&pane, &theirs);
+        pane.saved(Ok(done));
+        let due = pane.due_at.expect("tried again").saturating_duration_since(Instant::now());
+        assert!(due <= AFTER_REFUSAL, "{due:?}");
+    }
+    assert!(matches!(pane.notice(), Some(Notice::Changing)));
+    assert!(pane.text().contains(" mine") && pane.text().contains("line 6"), "{}", pane.text());
+    notes::save(&dir, "plan.md", &theirs, &agent(), now_ms()).expect("the file as last found");
+    wait(&ctx, &mut pane, |p| !p.unsaved());
+    assert!(pane.notice().is_none());
+    assert!(file_of(&dir, &pane).contains(" mine"));
     let _ = std::fs::remove_dir_all(&dir);
 }

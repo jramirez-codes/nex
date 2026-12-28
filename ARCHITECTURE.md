@@ -149,6 +149,7 @@ src/
 ├── project_notes/    markdown notes per agent folder: note panes, opened from the Agents pane
 │   ├── library/          each watched folder's notes, listed in the background
 │   ├── store/            where a note is read and saved: this machine, or a host's nex-host
+│   ├── merge/            a note changed in two places, made one (three-way, lines then words)
 │   ├── pane/             the note pane (its notice row, saving as you type)
 │   └── editor/           its live-preview editor: model/ (what the markdown means), input/,
 │                         view/ (laying out and painting), reading/ (word by word, at a speed),

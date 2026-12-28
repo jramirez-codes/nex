@@ -19,16 +19,24 @@ pub(super) const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// The wait before a failed save is tried again.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(5);
 
-/// The most texts of failed saves that are remembered.
-const TRIED_MAX: usize = 8;
+/// The wait after a save that was refused, its change merged in: short, or a writer that
+/// writes more often than [`SAVE_AFTER`] would have every save refused.
+pub(super) const AFTER_REFUSAL: Duration = Duration::from_millis(50);
 
-/// Remember `text` as one a save may have written though it failed: no doubles, the oldest
-/// dropped past [`TRIED_MAX`].
+/// The most texts of failed saves that are remembered.
+const TRIED_MAX: usize = 4;
+
+/// Remember `text` as one a save may have written though it failed: no doubles, and past
+/// [`TRIED_MAX`] the first and the newest stay (once a host is gone, the first is the one
+/// likely to have landed).
 pub(super) fn remember_tried(tried: &mut Vec<String>, text: String) {
+    if tried.first() == Some(&text) {
+        return;
+    }
     tried.retain(|t| *t != text);
     tried.push(text);
     if tried.len() > TRIED_MAX {
-        tried.remove(0);
+        tried.remove(1);
     }
 }
 
@@ -124,32 +132,45 @@ impl NotePane {
             }
             Done::Changed { text, note } => {
                 self.note = Some(note);
-                remember_tried(&mut self.tried, saving);
-                self.take_theirs(text);
+                self.refused_by(text);
                 None
             }
             Done::Moved { text, note } => {
                 let put = self.follow(note);
-                remember_tried(&mut self.tried, saving);
-                self.take_theirs(text);
+                self.refused_by(text);
                 Some(put)
             }
         }
     }
 
-    /// The save of `saving` is in the file, which holds `disk`: that is what the next save is
-    /// based on. Where the two differ, `disk` is merged into what the editor has by now.
+    /// The save of `saving` ended well, and the file holds `disk`: that is what the next save
+    /// is based on. Where the two differ, `disk` is merged into what the editor has by now.
+    /// It can be the older of the two: a note made again is the one an earlier try made,
+    /// whose answer was lost, with what an agent has written in it since.
     fn written(&mut self, note: Note, saving: String, disk: String) -> (String, Note) {
         let put = self.follow(note);
-        self.saved_at = self.saving_at;
-        self.tried.clear();
+        self.refused = 0;
         if disk == saving {
+            self.saved_at = self.saving_at;
             self.saved_text = disk;
+            self.tried.clear();
         } else {
-            self.saved_text = saving;
+            remember_tried(&mut self.tried, saving.clone());
+            if began_from(&self.saved_text, &self.tried, &disk) == saving {
+                self.saved_at = self.saving_at;
+            }
             self.take_theirs(disk);
         }
         put
+    }
+
+    /// A save wrote nothing, the file holding `theirs`: merge that and try again soon.
+    fn refused_by(&mut self, theirs: String) {
+        self.refused = self.refused.saturating_add(1);
+        self.take_theirs(theirs);
+        if self.due_at.is_some() {
+            self.due_at = Some(Instant::now() + AFTER_REFUSAL);
+        }
     }
 
     /// Now the note is `note`, under its file name: `(old file, note)` for the library.
@@ -170,6 +191,7 @@ impl NotePane {
         if self.editor.text() == as_edited(&self.saved_text) {
             self.due_at = None;
             self.saved_at = self.editor.edit_count();
+            self.refused = 0;
         } else if self.due_at.is_none() {
             // Not at once: two windows with the note open would spin. Each refused save means
             // another writer's text went in, so this ends.
@@ -190,6 +212,7 @@ impl NotePane {
             if !self.tried.is_empty() {
                 self.error = None;
             }
+            self.refused = 0;
             return;
         }
         self.writes += 1;

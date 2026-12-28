@@ -19,18 +19,15 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- Notes: a change an agent makes to a note while you type in it is merged by itself, and
+  nothing is asked any more. Both changes are kept, on the same line too; where both changed
+  the same words both lines stay, yours first. Your caret and undo stay yours, and closing
+  the note in the middle of it merges instead of leaving a copy.
 - Agents pane: the highlight means the agent you are viewing. Folding a card, the Notes group
   or a folder with the mouse, opening a note or its menu, and opening the pane no longer
   highlight a row. The arrow keys still show where the keyboard is, until the next click or
   jump, and `Delete` acts only on a row highlighted that way; if you scrolled it out of view, the
   first `Delete` just brings it back.
-
-### Changed
-
-- Notes: a change an agent makes to a note while you type in it is merged by itself, and
-  nothing is asked any more. Both changes are kept, on the same line too; where both changed
-  the same words both lines stay, yours first. Your caret and undo stay yours, and closing
-  the note in the middle of it merges instead of leaving a copy.
 
 ## [0.21.0] - 2026-12-24
 
