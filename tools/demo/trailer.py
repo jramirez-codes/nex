@@ -45,7 +45,7 @@ DURATION = 30.0
 INTRO, FINALE = 2.5, 27.0            # the title card's end, the end card's start
 BASE_W, BASE_Y = 1368, 48            # the window at rest: its width and top on the 1080p canvas
 SLIDE = 0.7                          # seconds a cut takes: one window pushes the other out
-LIT = 0.8                            # seconds into the title card when it is fully lit
+LOOP_AT = 3.6                        # where the README's loop starts: the agents, lit and at work
 WORKERS = int(os.environ.get("DEMO_WORKERS", "2"))  # each takes two cores and about 1.5 GB
 
 
@@ -53,44 +53,44 @@ WORKERS = int(os.environ.get("DEMO_WORKERS", "2"))  # each takes two cores and a
 class Clip:
     shot: str
     start: float
-    title: str
-    line: str
+    captions: list[tuple[float, str, str]]          # (trailer second, title, the rest of the line)
     beats: list[tuple[float, str, float]]           # (trailer second, moment of the shot, offset)
     camera: list[tuple[float, float, float, float]] = field(default_factory=list)
     # (trailer second, zoom, and the spot of the window to look at, 0..1 across and down)
 
 
 STORY = [
-    Clip("splits", 2.5, "Split anything.", "Tabs and panes, built in.",
-         [(2.5, "start", -0.6), (3.0, "start", 0.0), (4.2, "down", 0.0), (5.3, "zoom", 0.0), (6.5, "end", -0.3)],
-         [(2.5, 1.0, .5, .5), (3.9, 1.0, .5, .5), (5.0, 1.12, .3, .75), (6.5, 1.12, .3, .7)]),
-    Clip("search", 6.0, "Find it.", "Every match in the scrollback.",
-         [(6.0, "start", -0.3), (8.5, "end", 0.0)],
-         [(6.0, 1.0, .5, .5), (6.7, 1.0, .5, .5), (7.7, 1.22, .75, .2), (8.5, 1.22, .75, .2)]),
-    Clip("files", 8.0, "Your files.", "One shortcut away.",
-         [(8.0, "start", -0.2), (9.5, "inside", 0.0), (10.5, "grid", 0.0), (12.0, "end", 0.0)],
-         [(8.0, 1.0, .5, .5), (8.9, 1.0, .5, .5), (10.2, 1.25, .85, .45), (12.0, 1.25, .85, .5)]),
-    Clip("changes", 11.5, "Your changes.", "Every diff, as you work.",
-         [(11.5, "start", -0.2), (12.5, "diff", 0.0), (14.5, "end", 0.0)],
-         [(11.5, 1.0, .5, .5), (12.4, 1.0, .5, .5), (13.6, 1.25, .8, .35), (14.5, 1.27, .8, .35)]),
-    Clip("ssh", 14.0, "SSH that follows you.", "Same server, same folder.",
-         [(14.0, "start", 0.0), (15.0, "in", 0.0), (16.5, "files", 0.0), (17.5, "end", -0.3)],
-         [(14.0, 1.18, .2, .15), (15.0, 1.18, .2, .15), (16.2, 1.0, .5, .5), (17.5, 1.0, .5, .5)]),
-    Clip("agents", 17.0, "Your agents.", "Claude Code, Codex and Pi, all in view.",
-         [(17.0, "start", 0.8), (18.0, "pane", 0.0), (18.8, "team", 0.0), (19.6, "team", 3.0),
-          (20.1, "building", 0.75), (21.0, "walk", 0.0), (21.7, "jump", 0.0), (22.5, "end", -1.0)],
-         [(17.0, 1.0, .5, .5), (18.2, 1.0, .5, .5), (19.4, 1.32, .95, .3), (21.3, 1.34, .95, .3),
-          (22.1, 1.0, .5, .5), (22.5, 1.0, .5, .5)]),
-    Clip("notes", 22.0, "Your notes.", "Kept by you and your agents, ready to run.",
-         [(22.0, "start", 0.0), (23.1, "folder", -0.3), (23.6, "open", -0.9), (24.2, "open", 0.3),
-          (24.5, "edited", 0.0), (25.7, "run", 0.0), (26.5, "run", 1.0),
-          (27.5, "end", -0.8)],
-         [(22.0, 1.0, .5, .5), (22.6, 1.0, .5, .5), (24.6, 1.25, .1, .1), (26.0, 1.25, .1, .1),
-          (26.7, 1.12, .1, .1), (27.5, 1.12, .1, .1)]),
+    # The agents and their notes come first and get most of the time: they are what nex is about.
+    Clip("agents", 2.5,
+         [(2.5, "Your agents, working together.", "Claude Code, Codex and Pi."),
+          (6.0, "One needs you.", "Its terminal is a click away.")],
+         [(2.5, "start", 0.0), (6.0, "ask", 0.0), (7.0, "jump", 0.0), (8.4, "answered", 0.0), (8.8, "working", 0.0), (10.2, "working", 1.4)],
+         [(2.5, 1.1, 0.5, .08), (3.6, 1.1, 0.5, .08), (4.7, 1.45, 1.0, .08), (7.1, 1.45, 1.0, .08),
+          (7.9, 1.22, 0.0, .08), (10.2, 1.22, 0.0, .08)]),
+    Clip("notes", 9.5,
+         [(9.5, "Notes you share.", "Type while an agent updates them."),
+          (13.5, "Ready to run.", "The commands in a note have a Run button.")],
+         [(9.5, "start", 0.0), (10.5, "start", 0.85), (11.5, "type", 0.0), (13.5, "typed", 0.0),
+          (14.5, "run", 0.0), (15.5, "run", 1.0), (17.7, "end", 0.0)],
+         [(9.5, 1.2, 1.0, .3), (10.5, 1.2, 1.0, .3), (11.4, 1.45, 0.0, .08), (14.7, 1.45, 0.0, .08),
+          (15.7, 1.25, 0.0, .08), (17.7, 1.25, 0.0, .08)]),
+    # The rest of it, quicker.
+    Clip("changes", 17.0, [(17.0, "Every change.", "The diff, as your agents work.")],
+         [(17.0, "start", 0.0), (18.0, "edit", 0.0), (18.2, "edit", 0.4), (18.3, "diff", -0.2), (20.2, "diff", 1.7)],
+         [(17.0, 1.1, .5, .08), (17.8, 1.1, .5, .08), (18.6, 1.35, .8, .08), (20.2, 1.35, .8, .08)]),
+    Clip("ssh", 19.5, [(19.5, "SSH that follows you.", "Same folder, files too.")],
+         [(19.5, "start", 0.0), (20.3, "in", 0.0), (20.9, "files", 0.0), (21.2, "listed", 0.0), (22.7, "end", 0.0)],
+         [(19.5, 1.18, .2, .15), (20.2, 1.18, .2, .15), (21.0, 1.0, .5, .5), (22.7, 1.0, .5, .5)]),
+    Clip("splits", 22.0, [(22.0, "Split anything.", "Tabs and panes, built in.")],
+         [(22.0, "start", -0.6), (22.5, "start", 0.0), (23.5, "down", 0.0), (24.3, "zoom", 0.0), (25.2, "end", -0.3)],
+         [(22.0, 1.0, .5, .5), (23.1, 1.0, .5, .5), (24.0, 1.12, .3, .75), (25.2, 1.12, .3, .7)]),
+    Clip("search", 24.5, [(24.5, "Find it.", "Every match in the scrollback.")],
+         [(24.5, "start", -0.3), (27.0, "end", 0.0)],
+         [(24.5, 1.0, .5, .5), (25.2, 1.0, .5, .5), (26.2, 1.05, .5, .3), (27.0, 1.05, .5, .3)]),
 ]
+TURNS = [at for c in STORY for at, _, _ in c.captions if at != c.start]  # a new caption, the same window
+BUILD = (6.0, 9.5, 17.0)             # where the music's kicks, its ticks and its quicker notes join
 
-
-# ── time and motion ─────────────────────────────────────────────────────────────────────────
 
 def smooth(k: float) -> float:
     """0..1 to 0..1, at rest at both ends."""
@@ -390,7 +390,8 @@ class Cutter:
         for i in shown:
             clip = STORY[i]
             until = STORY[i + 1].start if i + 1 < len(STORY) else FINALE
-            text_at(img, words(clip.title, clip.line, size), clip.start + 0.35, until + 0.2, t, 22 * size[1] / H)
+            for (at, title, line), end in zip(clip.captions, [c[0] for c in clip.captions[1:]] + [until]):
+                text_at(img, words(title, line, size), at + 0.35, end + 0.2, t, 22 * size[1] / H)
         up = 26 * size[1] / H
         text_at(img, card("nex", "The terminal, with your agents built in.", "", size), 0.15, INTRO + 0.3, t, up)
         text_at(img, card("nex", "Free and open source.", "Linux  ·  macOS  ·  Android  ·  iPhone beta\ngithub.com/jramirez-codes/nex", size),
@@ -464,13 +465,13 @@ def film(names: list[str]) -> None:
 def loop(source: list[str], out: Path) -> None:
     """The README's silent loop: 960 wide, 15 frames a second. Every frame is stored whole
     (kmax=1): the encoder otherwise keeps blocks of the last one that are nearly the same, and
-    a moving camera leaves a trail of them. It starts LIT seconds in and ends with those: the
-    first frame is what shows while it loads, and the trailer's own first frame is black."""
+    a moving camera leaves a trail of them. It starts at LOOP_AT and ends with what comes before
+    that, the title card: the first frame is what shows while it loads, and where it doesn't play."""
     w, h, fps = 960, 540, 15
     read = subprocess.Popen([*source, "-vf", f"fps={fps},scale={w}:{h}:flags=lanczos",
                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
     frames = (Image.frombytes("RGB", (w, h), data) for data in iter(lambda: read.stdout.read(w * h * 3), b""))
-    opening = list(islice(frames, round(LIT * fps)))
+    opening = list(islice(frames, round(LOOP_AT * fps)))
     first = next(frames, None)
     if first is None:
         raise SystemExit("the cut can't be read back for the WebP")
@@ -480,20 +481,25 @@ def loop(source: list[str], out: Path) -> None:
         raise SystemExit(f"ffmpeg exited with {code} reading the cut for the WebP")
 
 
-def cut(out: Path, draft: bool) -> None:
+def score(out: Path) -> None:
+    """The music for this cut."""
     import music
+    music.render(out, DURATION, [c.start for c in STORY], FINALE, TURNS, BUILD)
+
+
+def cut(out: Path, draft: bool) -> None:
     fps, size = (30, (960, 540)) if draft else (60, (W, H))
     total, share = round(DURATION * fps), fps // 2 * 3
     jobs = [(a, min(total, a + share), fps, size, str(TAKES / f"cut-{a:05}.mkv")) for a in range(0, total, share)]
-    score = TAKES / "score.wav"
+    music = TAKES / "score.wav"
     with ProcessPoolExecutor(WORKERS) as pool:
-        scored = pool.submit(music.render, score, DURATION, [c.start for c in STORY], FINALE)
+        scored = pool.submit(score, music)
         parts = list(pool.map(segment, jobs))
         scored.result()
     listing = TAKES / "cut.txt"
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
     joined = ["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
-    subprocess.run([*joined, "-i", str(score), "-c:v", "libx264", "-preset", "slow" if not draft else "fast", "-threads", "4",
+    subprocess.run([*joined, "-i", str(music), "-c:v", "libx264", "-preset", "slow" if not draft else "fast", "-threads", "4",
                     "-crf", "24", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out / "promo.mp4")], check=True)
@@ -514,7 +520,7 @@ def cut(out: Path, draft: bool) -> None:
             print(f"{out / name}  {(out / name).stat().st_size / 1e6:.1f} MB")
 
 
-POSTER_AT = SHARE_AT = 20.7
+POSTER_AT = SHARE_AT = LOOP_AT
 
 
 def main() -> None:

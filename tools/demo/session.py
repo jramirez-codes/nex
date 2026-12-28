@@ -65,6 +65,11 @@ def clone_repo(home: Path) -> Path:
     subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO), str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-B", "main", head], check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
+    # The branch this checkout is on came along, and git log would name it.
+    refs = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+                          check=True, capture_output=True, text=True).stdout.split()
+    if others := [r for r in refs if r != "main"]:
+        subprocess.run(["git", "-C", str(repo), "branch", "-q", "-D", *others], check=True)
     return repo
 
 

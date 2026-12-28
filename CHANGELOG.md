@@ -27,6 +27,8 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- The trailer on the website and in the README opens with the agents and the project notes, and gives
+  them most of its time; changes, ssh, splits and search follow, quicker.
 - Notes: a change an agent makes to a note while you type in it is merged by itself, and
   nothing is asked any more. Both changes are kept, on the same line too; where both changed
   the same words both lines stay, yours first. Your caret and undo stay yours, and closing
