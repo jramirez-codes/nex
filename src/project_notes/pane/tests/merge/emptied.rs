@@ -184,3 +184,84 @@ fn a_host_whose_file_is_emptied_for_a_moment_is_read_again() {
     assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(&copies);
 }
+
+/// The file of an open pane is gone, and the save of its blanked text made the note again,
+/// its answer lost. The made note, and the pane, which has `hello` typed since.
+fn blank_note_remade_unanswered(name: &str) -> (egui::Context, PathBuf, NotePane, Note) {
+    let (ctx, dir, mut pane) = open_plan(name);
+    std::fs::remove_file(notes::notes_dir(&dir).join(pane.file())).expect("the file goes");
+    pane.editor.set_text("");
+    let (made, _) = store::remake(pane.folder(), "", &pane.remake_key).expect("made");
+    pane.saving_text = String::new();
+    assert!(pane.saved(Err(io::Error::from(io::ErrorKind::NotConnected))).is_none());
+    pane.editor.set_text("hello");
+    (ctx, dir, pane, made)
+}
+
+#[test]
+fn a_blank_note_of_my_own_earlier_try_takes_nothing_typed_since() {
+    let (ctx, dir, mut pane, _) = blank_note_remade_unanswered("emptied-remade");
+    pane.due_at = Some(Instant::now());
+    wait(&ctx, &mut pane, |p| !p.unsaved() && p.emptied.is_none());
+    assert_eq!(pane.text(), "hello");
+    assert_eq!(notes::read(&dir, pane.file()).expect("the file"), "hello");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_close_on_a_blank_note_of_my_own_writes_the_text_before_the_copy_goes() {
+    let (_ctx, dir, pane, made) = blank_note_remade_unanswered("emptied-remade-close");
+    let mut close = close_of(pane.folder().clone(), "plan.md", "# Plan\n\nfirst words\n", "hello");
+    close.saving_text = "hello".into();
+    close.tried = vec![String::new()];
+    let copies = temp_dir("emptied-remade-close-copies");
+    let copy = write_copy(&copies, "hello").expect("a copy");
+    close.copy = Some(copy.clone());
+    let disk = notes::read(&dir, &made.file).expect("the made note");
+    close.write_in(Some(Ok(Done::Recreated(made.clone(), disk))), Some(&copies));
+    assert_eq!(notes::read(&dir, &made.file).expect("the file"), "hello");
+    assert!(!copy.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&copies);
+}
+
+#[test]
+fn a_remade_note_found_blank_with_no_blank_try_is_waited_for() {
+    let (_ctx, dir, mut pane) = open_plan("emptied-remade-waits");
+    type_at_end(&mut pane, 2, " mine");
+    pane.saving_text = pane.text();
+    let note = pane.note.clone().expect("a note");
+    pane.saved(Ok(Done::Recreated(note, String::new())));
+    assert!(pane.emptied.is_some());
+    assert_eq!(pane.text(), "# Plan\n\nfirst words mine\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_close_that_cant_look_at_a_blank_note_keeps_the_copy() {
+    let _ssh = crate::project_notes::store::fake_ssh::FakeSsh::new("emptied-remade-offline", "exit 255\n");
+    let copies = temp_dir("emptied-remade-offline-copies");
+    let mut close = close_of(remote_folder(), "plan.md", "# Plan\n", "hello");
+    close.saving_text = "hello".into();
+    close.tried = vec![String::new()];
+    close.copy_first(Some(&copies));
+    let note = Note {
+        file: "plan-2.md".into(),
+        title: "Plan".into(),
+        started_by: Some(Author::You),
+        started_at: 5,
+        edited_by: None,
+        edited_at: 6,
+        checked: 0,
+        boxes: 0,
+        fresh: Vec::new(),
+    };
+    close.write_in(Some(Ok(Done::Recreated(note, String::new()))), Some(&copies));
+    let kept: Vec<_> = std::fs::read_dir(&copies).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    assert_eq!(kept, ["hello"]);
+    // The reports are the whole process's: only those naming this folder are this close's.
+    let mine = copies.display().to_string();
+    assert_eq!(take_close_reports().iter().filter(|r| r.contains(&mine)).count(), 1);
+    let _ = std::fs::remove_dir_all(&copies);
+}
