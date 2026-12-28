@@ -73,12 +73,13 @@ impl NotePane {
         }
     }
 
-    /// Look at the file again if it's due (every 2 s while nothing is unsaved): a change made
-    /// outside nex replaces the text.
+    /// Look at the file again if it's due (every 2 s, but not while a save runs or has
+    /// failed): a change made outside nex is taken in.
     pub fn refresh_if_stale(&mut self) {
         if self.held.is_some()
             || !self.loaded
-            || self.unsaved()
+            || self.save.running()
+            || self.error.is_some()
             || self.load.running()
             || self.reread.running()
             || self.read_at.elapsed() < REREAD_EVERY
@@ -101,25 +102,29 @@ impl NotePane {
         });
     }
 
-    /// A re-read that is still current, with nothing unsaved: what the file holds now.
+    /// A re-read that is still current: what the file holds now.
     pub(super) fn read_again(&mut self, found: Reread) -> Option<(String, Note)> {
         match found {
             Reread::Text(text, note) => {
-                if text != self.saved_text {
-                    self.editor.set_text(&text);
-                    self.saved_text = text;
-                }
-                if note.is_some() {
+                let listed = note.is_some();
+                if listed {
                     self.note = note;
+                }
+                if text != self.saved_text {
+                    self.take_theirs(text);
+                } else if listed {
                     self.show_fresh();
                 }
                 None
             }
             Reread::Moved(text, note) => {
-                self.editor.set_text(&text);
-                self.saved_text = text;
                 let old = std::mem::replace(&mut self.file, note.file.clone());
                 self.note = Some(note.clone());
+                if text != self.saved_text {
+                    self.take_theirs(text);
+                } else {
+                    self.show_fresh();
+                }
                 Some((old, note))
             }
             // Kept as it is: the next save makes it again.
@@ -199,6 +204,7 @@ impl NotePane {
         let Ok((text, note)) = result else { return None };
         self.editor.set_text(&text);
         self.saved_text = text;
+        self.saved_at = self.editor.edit_count();
         if creating {
             self.editor.caret_to_title();
         }

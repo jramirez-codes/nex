@@ -1,8 +1,9 @@
 //! What a closing note pane still has to write: at once, or on a `nex-note-close` thread that
 //! the app waits for when it quits.
 
+use crate::project_notes::merge::{began_from, merge_texts};
 use crate::project_notes::pane::copies::{copies_dir, new_title, write_copy};
-use crate::project_notes::pane::save::{Done, as_edited};
+use crate::project_notes::pane::save::{Done, as_edited, remember_tried};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -20,6 +21,10 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// How much longer a closed pane's last write waits for a slow save, off the UI thread.
 pub(super) const CLOSE_WAIT_MORE: Duration = Duration::from_secs(60);
+
+/// The most times a closing pane's write is refused, the file's new text merged in, before
+/// the text becomes a note of its own.
+const MERGE_TRIES: usize = 8;
 
 /// How often the wait for close threads looks at them again.
 const CLOSE_POLL: Duration = Duration::from_millis(20);
@@ -103,7 +108,10 @@ pub(super) struct Close {
     pub(super) saving_text: String,
     /// The editor's text.
     pub(super) text: String,
-    pub(super) conflict: bool,
+    /// The text goes into a note of its own: it was typed into a pane that never loaded.
+    pub(super) apart: bool,
+    /// Texts of saves that may have been written all the same (see `NotePane::tried`).
+    pub(super) tried: Vec<String>,
     /// A copy of `text` already kept on this machine (see [`Close::copy_first`]): removed once
     /// the text is written where it belongs, else the copy the report names.
     pub(super) copy: Option<PathBuf>,
@@ -124,10 +132,10 @@ pub(super) enum Hand {
 }
 
 /// How a write over the note's file went.
-enum Put {
+pub(super) enum Put {
     Written,
-    /// The file holds something else now.
-    Changed,
+    /// The file holds this text now, which the write wasn't based on.
+    Changed(String),
     Gone,
     Refused,
     /// The host stopped answering: the text may be there or not.
@@ -142,7 +150,7 @@ fn is_lost(e: &io::Error) -> bool {
 impl Close {
     /// Write what's unsaved, given how the running save ended (`None`: none ran, or its end
     /// never came). Ours goes over the file's text only where that is still what was read;
-    /// else into a new note, a copy, so nothing typed is lost.
+    /// where it holds something else, the two are merged and that is written.
     pub(super) fn write(self, done: Option<io::Result<Done>>) {
         self.write_in(done, copies_dir().as_deref());
     }
@@ -181,23 +189,27 @@ impl Close {
     }
 
     fn put_text(&mut self, done: Option<io::Result<Done>>, copies: Option<&Path>, hand: Option<&Hand>) {
+        let saving = std::mem::take(&mut self.saving_text);
         match done {
             Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
                 self.file.clone_from(&note.file);
                 self.note = Some(note);
+                if disk != saving {
+                    self.text = merge_texts(&saving, &self.text, &disk);
+                }
                 self.saved_text = disk;
+                self.tried.clear();
             }
-            Some(Ok(Done::Moved { text, note })) => {
+            Some(Ok(Done::Moved { text, note } | Done::Changed { text, note })) => {
                 self.file.clone_from(&note.file);
                 self.note = Some(note);
-                self.conflict |= as_edited(&text) != self.saving_text;
-                self.saved_text = text;
+                remember_tried(&mut self.tried, saving);
+                self.take_theirs(text);
             }
-            Some(Ok(Done::Changed { text, .. })) => {
-                self.conflict |= as_edited(&text) != self.saving_text;
-                self.saved_text = text;
-            }
-            _ => {}
+            // It failed, or never ended: it may have written all the same.
+            Some(Err(_)) => remember_tried(&mut self.tried, saving),
+            None if !saving.is_empty() => remember_tried(&mut self.tried, saving),
+            None => {}
         }
         if self.text == as_edited(&self.saved_text) {
             self.drop_copy();
@@ -208,12 +220,13 @@ impl Close {
         {
             self.file = file;
         }
-        if !self.conflict && !self.file.is_empty() {
-            let put = match self.put_over() {
+        let mut refused = false;
+        if !self.apart && !self.file.is_empty() {
+            let put = self.put_merged(|close| match close.put_over() {
                 // It may only have been moved or renamed.
-                Put::Gone => self.put_where_it_went(),
+                Put::Gone => close.put_where_it_went(),
                 put => put,
-            };
+            });
             match put {
                 Put::Written => {
                     self.drop_copy();
@@ -223,15 +236,16 @@ impl Close {
                     self.keep_copy(copies);
                     return;
                 }
-                Put::Changed => self.conflict = true,
+                Put::Changed(_) => refused = true,
                 // The text becomes a note of its own.
                 Put::Gone | Put::Refused => {}
             }
         }
-        match store::remake(&self.dir, &copy_body(&self.text, self.conflict), &self.make_key) {
+        let beside = self.apart || refused;
+        match store::remake(&self.dir, &copy_body(&self.text, beside), &self.make_key) {
             Ok((note, _)) => {
                 // A copy beside a changed note leaves that one the pane's.
-                if !self.conflict {
+                if !beside {
                     self.file = note.file;
                 }
                 self.drop_copy();
@@ -240,23 +254,54 @@ impl Close {
         }
     }
 
+    /// The file holds `theirs`: merge it into the text, which is based on it from here.
+    fn take_theirs(&mut self, theirs: String) {
+        let base = began_from(&self.saved_text, &self.tried, &theirs);
+        self.text = merge_texts(base, &self.text, &theirs);
+        self.saved_text = theirs;
+        self.tried.clear();
+    }
+
+    /// Write with `put`, merging in what the file holds instead each time it has changed, at
+    /// most [`MERGE_TRIES`] times; `Changed` when every one was refused.
+    pub(super) fn put_merged(&mut self, mut put: impl FnMut(&mut Close) -> Put) -> Put {
+        let mut last = Put::Refused;
+        for _ in 0..MERGE_TRIES {
+            match put(self) {
+                Put::Changed(theirs) => {
+                    last = Put::Changed(theirs.clone());
+                    self.take_theirs(theirs);
+                    if self.text == as_edited(&self.saved_text) {
+                        return Put::Written;
+                    }
+                }
+                end => return end,
+            }
+        }
+        last
+    }
+
     /// Write the text over the note's file, while that holds what was last read.
-    fn put_over(&self) -> Put {
+    fn put_over(&mut self) -> Put {
         let save = || store::save_over(&self.dir, &self.file, &self.saved_text, &self.text);
         match save() {
             Ok(Saved::Written(_)) => Put::Written,
-            Ok(Saved::Changed { .. }) => Put::Changed,
+            Ok(Saved::Changed { text, .. }) => Put::Changed(text),
             // The write may have happened all the same (a host whose answer was lost or
-            // late): look before making a second note of the same text.
+            // late): look before writing the same text again.
             Err(e) if is_lost(&e) => match store::read(&self.dir, &self.file) {
                 Ok((text, _)) if as_edited(&text) == self.text => Put::Written,
-                // Untouched: the write never landed. Once more over it, not a copy beside it.
+                // Untouched: the write never landed. Once more over it.
                 Ok((text, _)) if text == self.saved_text => match save() {
                     Ok(Saved::Written(_)) => Put::Written,
-                    Ok(Saved::Changed { .. }) => Put::Changed,
+                    Ok(Saved::Changed { text, .. }) => Put::Changed(text),
                     Err(_) => Put::Unknown,
                 },
-                Ok(_) => Put::Changed,
+                Ok((text, _)) => {
+                    // Ours may be under the other writer's change.
+                    remember_tried(&mut self.tried, self.text.clone());
+                    Put::Changed(text)
+                }
                 Err(_) => Put::Unknown,
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Put::Gone,
@@ -264,12 +309,19 @@ impl Close {
         }
     }
 
-    /// [`put_over`](Self::put_over) wherever the note is now that its file is gone.
+    /// [`put_over`](Self::put_over) wherever the note is now that its file is gone, with the
+    /// text found there merged in first.
     fn put_where_it_went(&mut self) -> Put {
         let Some(old) = &self.note else { return Put::Gone };
         match store::find_moved(&self.dir, old) {
-            Ok(Some((note, _))) => {
+            Ok(Some((note, text))) => {
                 self.file = note.file;
+                if text != self.saved_text {
+                    self.take_theirs(text);
+                    if self.text == as_edited(&self.saved_text) {
+                        return Put::Written;
+                    }
+                }
                 self.put_over()
             }
             Err(e) if is_lost(&e) => Put::Unknown,
@@ -306,7 +358,8 @@ impl NotePane {
             saved_text: String::new(),
             saving_text: String::new(),
             text,
-            conflict: true,
+            apart: true,
+            tried: Vec::new(),
             copy: None,
             make_key: store::make_key(),
             note: None,
@@ -320,8 +373,9 @@ impl Drop for NotePane {
     /// only one a frame waits for. A save still running is waited for (2 s) so the text goes
     /// to the file name that save gave the note. A note on another machine never writes on
     /// the frame (that is a round trip): its close goes to a thread of its own, which waits for
-    /// a running save and then writes. Whatever can't be written over the file (it
-    /// changed, or it's gone) is written as a note of its own: typed text is never dropped.
+    /// a running save and then writes. A file that changed is merged with the text and written
+    /// (see [`Close::write`]). Whatever can't be written over it (it keeps changing, it's gone,
+    /// the write is refused) is written as a note of its own: typed text is never dropped.
     /// Text typed into a pane whose note never loaded is written the same way (as a copy,
     /// on a thread of its own, local or not). A note on another machine, or being moved, with anything unsaved
     /// is first kept on this machine (`unsaved-notes` in nex's state folder; a small local
@@ -343,7 +397,8 @@ impl Drop for NotePane {
             saved_text: std::mem::take(&mut self.saved_text),
             saving_text: std::mem::take(&mut self.saving_text),
             text: self.editor.text(),
-            conflict: self.conflict.take().is_some(),
+            apart: false,
+            tried: std::mem::take(&mut self.tried),
             copy: None,
             make_key: store::make_key(),
             note: self.note.take(),

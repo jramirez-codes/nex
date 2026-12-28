@@ -11,6 +11,13 @@ All notable changes to nex are documented here. The format follows
 - Notes: typing the opening ```` ``` ```` of a code block adds the closing one on the line below.
   Backspace on the opening one takes both away while the block is empty.
 
+### Changed
+
+- Notes: a change an agent makes to a note while you type in it is merged by itself, and
+  nothing is asked any more. Both changes are kept, on the same line too; where both changed
+  the same words both lines stay, yours first. Your caret and undo stay yours, and closing
+  the note in the middle of it merges instead of leaving a copy.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added
