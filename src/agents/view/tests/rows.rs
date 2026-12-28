@@ -446,6 +446,59 @@ fn a_sleeping_agents_card_shows_its_name() {
     assert_eq!((row(&r, 2).name.as_str(), row(&r, 2).task.as_deref()), ("build", Some("Fix the login bug")));
 }
 
+/// The top rows' keys, as listed.
+fn tops(r: &Rows) -> Vec<u64> {
+    r.teams.iter().map(|t| num(t.key)).collect()
+}
+
+/// A card's place goes by the name on it (its session's, while its title says a task). Asleep
+/// and detached agents are in among the others.
+#[test]
+fn cards_are_sorted_by_the_name_they_show() {
+    let remote = |pane: u64, name: &str, asleep| Agent {
+        name: name.into(),
+        source: Source::Remote {
+            host: "devbox".into(),
+            target: crate::remote::SshTarget { opts: vec![], destination: "devbox".into() },
+            session: "s".into(),
+            pane: None,
+            asleep,
+        },
+        ..agent(pane, None)
+    };
+    let tasked = Agent { name: "Aim higher".into(), task: Some("Aim higher".into()), session: Some("yak".into()), ..agent(1, None) };
+    let cat = Agent { name: "cat".into(), tab: Some(0), ..agent(4, None) };
+    let r = rows(vec![tasked, remote(2, "Bee", true), remote(3, "deer", false), cat]);
+    assert_eq!(tops(&r), [2, 4, 3, 1]);
+    let names: Vec<&str> = r.teams.iter().map(|t| r.rows[t.rows.start].name.as_str()).collect();
+    assert_eq!(names, ["Bee", "cat", "deer", "yak"]);
+}
+
+#[test]
+fn a_rename_moves_a_card_and_a_tab_change_doesnt() {
+    let named = |pane, name: &str, tab| Agent { name: name.into(), tab: Some(tab), ..agent(pane, None) };
+    assert_eq!(tops(&rows(vec![named(1, "ant", 0), named(2, "bee", 1), named(3, "cat", 2)])), [1, 2, 3]);
+    assert_eq!(tops(&rows(vec![named(3, "cat", 0), named(2, "bee", 1), named(1, "ant", 2)])), [1, 2, 3], "tabs swapped");
+    assert_eq!(tops(&rows(vec![named(1, "dog", 0), named(2, "bee", 1), named(3, "cat", 2)])), [2, 3, 1], "ant renamed");
+}
+
+#[test]
+fn pipelines_and_helpers_dont_go_by_name() {
+    let named = |name: &str, a: Agent| Agent { name: name.into(), ..a };
+    // Each started at its key.
+    let r = rows(vec![
+        named("alpha", pipeline(1, Status::Working)),
+        named("zeta", pipeline(2, Status::Working)),
+        agent(3, None),
+        named("zoo", agent(4, Some(3))),
+        named("ape", agent(5, Some(3))),
+    ]);
+    assert_eq!(tops(&r), [2, 1, 3], "newest run first");
+    let members = r.team_of(r.find(key(3)).unwrap()).members();
+    let members: Vec<u64> = r.rows[members].iter().map(|r| num(r.key())).collect();
+    assert_eq!(members, [4, 5], "in the order they started");
+}
+
 /// A finished run's line 2 reads as words, not its runner's raw summary, and its badge says
 /// how it ended: a red cross with work not approved, a check with it all merged.
 #[test]

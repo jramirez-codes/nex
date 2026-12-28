@@ -7,7 +7,8 @@
 //! between sections: each run started from a shell as the lead of its own team, and each
 //! agent that started runs as the lead of a team holding them (agent, run, its stages, what
 //! they started), listed there only, not again by its status. The other teams are in
-//! sections by status after it (`SECTIONS` in `board`), Idle last. A team's status is its most urgent member's,
+//! sections by status after it (`SECTIONS` in `board`), Idle last, each sorted by the agent's
+//! type, then by the name its card shows, whatever its tab. A team's status is its most urgent member's,
 //! so a helper that needs you brings its whole team up to Needs You. Inside a team, helpers
 //! are ordered like the sections are (the ones that need you, then done, working and idle,
 //! each in the order they started, a helper's own helpers under it, sorted among
@@ -21,6 +22,7 @@
 //!
 //! - `board`: the teams as the pane lists them ([`board()`]), and, for the tests only, all of
 //!   them in one list (`groups`).
+//! - `order`: the order of the cards inside a section.
 //! - `steps`: a pipeline's steps.
 
 use std::collections::{HashMap, HashSet};
@@ -29,11 +31,13 @@ use std::sync::Arc;
 use super::model::{Agent, AgentKey, AgentKind, Status};
 
 mod board;
+mod order;
 mod steps;
 
 #[cfg(test)]
 pub use board::groups;
 pub use board::{Board, Origin, board};
+use order::card_key;
 use steps::by_step;
 pub use steps::{numbered, step_of};
 

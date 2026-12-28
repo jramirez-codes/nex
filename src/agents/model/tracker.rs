@@ -265,10 +265,12 @@ fn pipeline_statuses(agents: &[Arc<Agent>]) -> HashMap<AgentKey, Status> {
     if !agents.iter().any(|a| a.kind == AgentKind::Pipeline) {
         return HashMap::new();
     }
-    crate::agents::group::board(agents).runs
+    // Only the runs are read, not the order of the cards: their names don't matter.
+    crate::agents::group::board(agents, |_| String::new()).runs
 }
 
-/// The order the list is in: by status, then tab, then pane.
+/// The order the list is in: by status, then tab, then pane. The Agents pane's cards have an
+/// order of their own ([`board`](crate::agents::group::board())).
 fn order(a: &Agent) -> (Status, usize, AgentKey) {
     (a.status, a.tab.unwrap_or(usize::MAX), a.pane)
 }

@@ -36,7 +36,8 @@ fn a_held_line_scrolls_to_its_end_and_back_and_one_that_fits_stays_put() {
 fn holding_a_row_scrolls_its_cut_off_task_until_the_finger_lifts() {
     let ctx = reveal_ctx();
     let mut long = agent(1, None);
-    long.name = "Rework how the tracker reconciles remote panes with the transcripts they follow, and then some more besides that".into();
+    // Sorted before `a2`, so its card is the first, on screen.
+    long.name = "a1 reworks how the tracker reconciles remote panes with the transcripts they follow, and then some more besides that".into();
     // Enough rows that the list could scroll.
     let agents = Agents::new(std::iter::once(long).chain((2..30).map(|p| agent(p, None))).collect());
     let mut pane = AgentsPane::new();

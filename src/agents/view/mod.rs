@@ -2,7 +2,8 @@
 //! highlighted one under a piece of accent-tinted Liquid Glass that glides from card to card. Pipelines
 //! come first (each run from a shell, and each agent that started runs, with its runs nested
 //! under it; a run never moves between sections), then the other agents in Needs you,
-//! Working, Done and Idle; an empty section is left out.
+//! Working, Done and Idle, each sorted by the agent's type, then by the name on its card; an
+//! empty section is left out.
 //!
 //! Every row has one shape: an avatar (the agent kind's icon, round; a pipeline's tile a
 //! rounded square) with the status as a small badge on its corner; its name with its age
