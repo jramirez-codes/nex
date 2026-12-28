@@ -194,16 +194,19 @@ impl Close {
             Some(Ok(Done::Written(note, disk) | Done::Recreated(note, disk))) => {
                 self.file.clone_from(&note.file);
                 self.note = Some(note);
-                if disk != saving {
-                    self.text = merge_texts(&saving, &self.text, &disk);
+                // `disk` can be older than `saving`: the note an earlier try made (see
+                // `NotePane::written`).
+                if disk == saving {
+                    self.saved_text = disk;
+                    self.tried.clear();
+                } else {
+                    remember_tried(&mut self.tried, saving);
+                    self.take_theirs(disk);
                 }
-                self.saved_text = disk;
-                self.tried.clear();
             }
             Some(Ok(Done::Moved { text, note } | Done::Changed { text, note })) => {
                 self.file.clone_from(&note.file);
                 self.note = Some(note);
-                remember_tried(&mut self.tried, saving);
                 self.take_theirs(text);
             }
             // It failed, or never ended: it may have written all the same.
@@ -294,7 +297,11 @@ impl Close {
                 // Untouched: the write never landed. Once more over it.
                 Ok((text, _)) if text == self.saved_text => match save() {
                     Ok(Saved::Written(_)) => Put::Written,
-                    Ok(Saved::Changed { text, .. }) => Put::Changed(text),
+                    Ok(Saved::Changed { text, .. }) => {
+                        // The lost one may have landed late.
+                        remember_tried(&mut self.tried, self.text.clone());
+                        Put::Changed(text)
+                    }
                     Err(_) => Put::Unknown,
                 },
                 Ok((text, _)) => {

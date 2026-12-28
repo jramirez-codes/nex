@@ -190,21 +190,15 @@ fn nothing_either_side_added_is_lost_or_doubled() {
     }
 }
 
-/// A line made only of words new to its side is there whole, unless it took the place of a
-/// base line the other side changed too: then the two are one line, with the words of both.
+/// A line made only of words new to its side is there whole.
 #[test]
 fn a_line_a_side_added_is_there_whole() {
     for c in (0..SEEDS).map(|seed| Case::new(seed, false)) {
         let r = c.merge(Clash::Both);
         let merged = texts(&r);
-        for (side, own, other) in [('m', &c.mine, &c.theirs), ('t', &c.theirs, &c.mine)] {
-            for (i, line) in own.iter().enumerate() {
-                if words(line).next().is_none() || !words(line).all(|w| is_of(w, side)) || merged.contains(line) {
-                    continue;
-                }
-                let at = |l: &&Line| (if side == 'm' { l.mine } else { l.theirs }) == Some(i);
-                let with = r.iter().find(at).and_then(|l| if side == 'm' { l.theirs } else { l.mine });
-                assert!(with.is_some_and(|j| !c.base.contains(&other[j])), "{line:?} not in {merged:?}\n{}", c.told());
+        for (side, own) in [('m', &c.mine), ('t', &c.theirs)] {
+            for line in own.iter().filter(|l| words(l).next().is_some() && words(l).all(|w| is_of(w, side))) {
+                assert!(merged.contains(line), "{line:?} not in {merged:?}\n{}", c.told());
             }
         }
     }
@@ -228,6 +222,80 @@ fn each_line_of_a_side_is_used_once_and_in_order() {
                 }
             }
         }
+    }
+}
+
+/// Notes of few words, so both sides often write the same ones.
+fn alike(rng: &mut Rng, base: &[String]) -> Vec<String> {
+    const WORDS: [&str; 7] = ["at", "5", "30", "4:30", "due", "Monday", "not"];
+    let line = |rng: &mut Rng| {
+        let start = rng.pick(&["- ", "- [ ] ", "", "- "]);
+        let words: Vec<&str> = (0..rng.below(4)).map(|_| rng.pick(&WORDS)).collect();
+        format!("{start}{}", words.join(" "))
+    };
+    let mut note = base.to_vec();
+    for _ in 0..1 + rng.below(4) {
+        let at = rng.below(note.len() + 1);
+        match rng.below(4) {
+            _ if at == note.len() => note.push(line(rng)),
+            0 => note.insert(at, line(rng)),
+            1 => drop(note.remove(at)),
+            2 => note[at] = format!("{} {}", note[at], rng.pick(&WORDS)),
+            _ => {
+                let mut words: Vec<&str> = note[at].split(' ').collect();
+                let w = rng.below(words.len());
+                words[w] = rng.pick(&WORDS);
+                note[at] = words.join(" ");
+            }
+        }
+    }
+    note
+}
+
+/// Each line a side has and the base hasn't is in the result, whole or with what the other side
+/// did to it: the words that are new in it are all there.
+#[test]
+fn no_change_is_dropped_where_both_write_the_same_words() {
+    for seed in 0..5 * SEEDS {
+        let mut rng = Rng::new(seed);
+        let base = alike(&mut rng, &[]);
+        let (mine, theirs) = (alike(&mut rng, &base), alike(&mut rng, &base));
+        let r = merge(&base, &mine, &theirs, Clash::Both);
+        for (own, at) in [(&mine, (|l| l.mine) as fn(&Line) -> Option<usize>), (&theirs, |l| l.theirs)] {
+            for (i, line) in own.iter().enumerate().filter(|(_, l)| words(l).next().is_some() && !base.contains(l)) {
+                let told = || format!("seed {seed}: {line:?}\nbase {base:?}\nmine {mine:?}\ntheirs {theirs:?}\n{r:?}");
+                let has = |text: &str| {
+                    let known: HashSet<&str> = base.iter().flat_map(|l| words(l)).collect();
+                    let there: HashSet<&str> = words(text).collect();
+                    words(line).filter(|w| !known.contains(w)).all(|w| there.contains(w))
+                };
+                let found = r.iter().any(|l| (at(l) == Some(i) && has(&l.text)) || l.text == *line);
+                assert!(found, "{}", told());
+            }
+        }
+    }
+}
+
+/// Lines both put in at one place, in the same order, are there once, whatever else each put
+/// beside them.
+#[test]
+fn lines_both_add_are_there_once() {
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed);
+        let shared: Vec<String> = (0..1 + rng.below(4)).map(|n| format!("- s{n}")).collect();
+        let side = |rng: &mut Rng, of: char| {
+            let mut run = shared.clone();
+            for n in 0..rng.below(4) {
+                run.insert(rng.below(run.len() + 1), format!("- {of}{n}"));
+            }
+            run
+        };
+        let (mine, theirs) = (side(&mut rng, 'm'), side(&mut rng, 't'));
+        let whole = |run: &[String]| [lines("top"), run.to_vec(), lines("end")].concat();
+        let r = both(&lines("top\nend"), &whole(&mine), &whole(&theirs));
+        let all: HashSet<&String> = mine.iter().chain(&theirs).collect();
+        assert_eq!(r.len(), all.len() + 2, "seed {seed}: {mine:?} {theirs:?} {r:?}");
+        assert!(all.iter().all(|l| r.contains(l)), "seed {seed}: {mine:?} {theirs:?} {r:?}");
     }
 }
 
@@ -361,6 +429,9 @@ fn large_notes_merge_quickly() {
     timed("300 edits a side", &base, &mine, &theirs);
     let rewritten: Vec<String> = (0..20_000).map(|i| format!("new t{i}")).collect();
     timed("theirs rewritten", &base, &mine, &rewritten);
+    // Every other hundred lines written anew, sharing a word or two.
+    let blocks: Vec<String> = (0..20_000).map(|i| if i / 50 % 2 == 0 { base[i].clone() } else { format!("t{i} list of other things") }).collect();
+    timed("200 blocks rewritten", &base, &mine, &blocks);
     let same = vec!["- [ ] todo".to_string(); 20_000];
     let grown = |side: char| {
         let mut note = same.clone();
@@ -368,6 +439,12 @@ fn large_notes_merge_quickly() {
         note
     };
     timed("identical lines", &same, &grown('m'), &grown('t'));
+    let tried: Vec<String> = (0..4).map(|n| format!("{}\n- tried {n}", mine.join("\n"))).collect();
+    let (from, now) = (base.join("\n"), theirs.join("\n"));
+    let start = Instant::now();
+    assert_eq!(super::super::began_from(&from, &tried, &now), from);
+    println!("began_from: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(2));
     let long: Vec<String> = (0..20_000).map(|i| format!("b{i}")).collect();
     let edited = |side: char, from: usize| {
         let mut words = long.clone();

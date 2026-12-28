@@ -1,7 +1,11 @@
 //! One line changed on both sides, by its words.
 
-use super::diff::{Hunk, hunks, position};
+use super::diff::{Hunk, common, hunks};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+
+/// The least two lines share (of 1) to be one line edited.
+pub const ALIKE: f32 = 0.4;
 
 /// The most words of a line looked at to tell which line it was.
 const MAX_WORDS: usize = 64;
@@ -20,16 +24,28 @@ fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// `line` in pieces: words, runs of spaces, a checkbox, and any other character by itself.
+/// Whether `c` is of a script written without spaces between words: each is a word by itself.
+fn stands_alone(c: char) -> bool {
+    matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Whether `a` and `b` are of one word when side by side.
+fn joined(a: char, b: char) -> bool {
+    in_word(a) && in_word(b) && !stands_alone(a) && !stands_alone(b)
+}
+
+const BOXES: [&str; 3] = ["[ ]", "[x]", "[X]"];
+
+/// `line` in pieces: words, runs of blanks, a checkbox, and any other character by itself.
 fn pieces(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = line;
     while let Some(first) = rest.chars().next() {
         let run = |ends: fn(char) -> bool| rest.find(ends).unwrap_or(rest.len());
-        let len = if ["[ ]", "[x]", "[X]"].iter().any(|b| rest.starts_with(b)) {
+        let len = if BOXES.iter().any(|b| rest.starts_with(b)) {
             3
-        } else if in_word(first) {
-            run(|c| !in_word(c))
+        } else if in_word(first) && !stands_alone(first) {
+            run(|c| !in_word(c) || stands_alone(c))
         } else if first.is_whitespace() {
             run(|c| !c.is_whitespace())
         } else {
@@ -44,14 +60,77 @@ fn pieces(line: &str) -> Vec<&str> {
 
 /// The words of `line`, in order.
 pub fn split(line: &str) -> impl Iterator<Item = &str> {
-    line.split(|c| !in_word(c)).filter(|w| !w.is_empty())
+    pieces(line).into_iter().filter(|p| p.starts_with(in_word))
 }
 
-/// The words of `line`, sorted.
-pub fn words_of(line: &str) -> Vec<String> {
-    let mut words: Vec<String> = split(line).take(MAX_WORDS).map(str::to_string).collect();
-    words.sort_unstable();
-    words
+/// `line` after its indent, list mark, number, checkbox or heading mark.
+fn unmarked(line: &str) -> &str {
+    let line = line.trim();
+    let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after =
+        if digits.len() < line.len() && digits.starts_with(['.', ')']) { &digits[1..] } else { line.trim_start_matches(['-', '*', '+', '#', '>']) };
+    // A mark has a blank after it, or is all there is.
+    let text = if after.is_empty() || after.starts_with(char::is_whitespace) { after.trim_start() } else { line };
+    BOXES.iter().find_map(|b| text.strip_prefix(b)).map_or(text, str::trim_start)
+}
+
+/// What a line says, to tell which line it was.
+pub struct Content<'a> {
+    /// Its words, in small letters, as hashes in order of size.
+    words: Vec<u64>,
+    text: &'a str,
+}
+
+impl Content<'_> {
+    pub fn of(line: &str) -> Content<'_> {
+        let text = unmarked(line);
+        let hash = |word: &str| {
+            let mut hasher = DefaultHasher::new();
+            word.chars().flat_map(char::to_lowercase).for_each(|c| c.hash(&mut hasher));
+            hasher.finish()
+        };
+        let mut words: Vec<u64> = split(text).take(MAX_WORDS).map(hash).collect();
+        words.sort_unstable();
+        Content { words, text }
+    }
+}
+
+/// How much two lines say the same, from 0 to 1: by their words, or, where one has all of the
+/// other's words or most of its letters (typing goes on in a word), at least [`ALIKE`]. List
+/// marks, boxes and blanks say nothing.
+pub fn share(a: &Content, b: &Content) -> f32 {
+    if a.words.is_empty() || b.words.is_empty() {
+        return if a.text == b.text { 1.0 } else { 0.0 };
+    }
+    let (mut i, mut j, mut both) = (0, 0, 0);
+    while i < a.words.len() && j < b.words.len() {
+        match a.words[i].cmp(&b.words[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => (i, j, both) = (i + 1, j + 1, both + 1),
+        }
+    }
+    let share = 2.0 * both as f32 / (a.words.len() + b.words.len()) as f32;
+    if share >= ALIKE {
+        return share;
+    }
+    let one_word = |c: &Content| c.words.len() == 1;
+    let grew = both == a.words.len().min(b.words.len());
+    if grew || (one_word(a) && one_word(b) && mostly_same(a.text, b.text)) { ALIKE } else { share }
+}
+
+/// Whether more than half of the longer text is at the start or the end of both.
+fn mostly_same(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let start = common(a.iter(), b.iter());
+    let end = common(a[start..].iter().rev(), b[start..].iter().rev());
+    2 * (start + end) > a.len().max(b.len())
+}
+
+/// Whether `line` has all the pieces of `of`, in their order.
+pub fn has_pieces(line: &str, of: &str) -> bool {
+    let mut line = pieces(line).into_iter();
+    pieces(of).into_iter().filter(|p| !p.trim().is_empty()).all(|p| line.any(|q| q == p))
 }
 
 /// One side of a line, its changes taken in order.
@@ -99,6 +178,18 @@ fn meets(a: &Range<usize>, b: &Range<usize>) -> bool {
     a == b || (a.start < b.end && b.start < a.end)
 }
 
+/// Put `run` after `out`, a blank between them where two words would become one: one side took
+/// out the blank that the other's word came after.
+fn put(out: &mut String, run: &[&str]) {
+    let run = run.concat();
+    if let (Some(a), Some(b)) = (out.chars().next_back(), run.chars().next())
+        && joined(a, b)
+    {
+        out.push(' ');
+    }
+    out.push_str(&run);
+}
+
 /// `mine` and `theirs`, both edited from `base`, as one line; `None` when they changed the same
 /// words and `clash` keeps both.
 pub fn weave(base: &str, mine: &str, theirs: &str, clash: Clash) -> Option<String> {
@@ -112,35 +203,29 @@ pub fn weave(base: &str, mine: &str, theirs: &str, clash: Clash) -> Option<Strin
     while let Some(mut run) = [m.peek(), t.peek()].into_iter().flatten().map(|h| h.a.clone()).min_by_key(|a| (a.start, a.end)) {
         let (from_m, from_t) = (m.next, t.next);
         while m.join(&mut run) || t.join(&mut run) {}
-        out.extend(base[at..run.start].iter().copied());
+        put(&mut out, &base[at..run.start]);
         at = run.end;
         let (ours, other) = (m.side_of(&base, &run, from_m), t.side_of(&base, &run, from_t));
-        let has = |whole: &[&str], part: &[&str]| !part.is_empty() && position(whole, part).is_some();
-        let taken = if t.next == from_t {
-            ours
-        } else if m.next == from_m || has(&other, &ours) {
-            other
-        } else if has(&ours, &other) {
-            ours
-        } else if ours == other {
-            other
-        } else if clash == Clash::Theirs {
+        if t.next == from_t {
+            put(&mut out, &ours);
+        } else if m.next == from_m || ours == other {
+            put(&mut out, &other);
+        } else if clash == Clash::Both {
+            return None;
+        } else {
             // Words both only put in took the place of nothing: neither is lost.
             if run.is_empty() {
-                out.extend(ours);
+                put(&mut out, &ours);
             }
-            other
-        } else {
-            return None;
-        };
-        out.extend(taken);
+            put(&mut out, &other);
+        }
     }
-    out.extend(base[at..].iter().copied());
+    put(&mut out, &base[at..]);
     Some(out)
 }
 
 /// Where column `col` (in chars) of the line `from` is once that is the line `to`: after the
-/// same piece as before.
+/// same character as before.
 pub fn col_in(from: &str, to: &str, col: usize) -> usize {
     if from == to || col == 0 {
         return col;
@@ -159,11 +244,26 @@ pub fn col_in(from: &str, to: &str, col: usize) -> usize {
             break;
         }
         if hunk.a.contains(&piece) {
+            let (old, new) = (a[hunk.a.clone()].concat(), b[hunk.b.clone()].concat());
             let into = col - chars(&a[..hunk.a.start]);
-            return chars(&b[..hunk.b.start]) + into.min(chars(&b[hunk.b.clone()]));
+            return chars(&b[..hunk.b.start]) + col_in_changed(&old, &new, into);
         }
         same = (hunk.a.end, hunk.b.end);
     }
     let kept = piece - same.0 + same.1;
     chars(&b[..kept.min(b.len())]) + (col - start)
+}
+
+/// [`col_in`] of text that was replaced: by the start and the end the two have in common.
+fn col_in_changed(old: &str, new: &str, col: usize) -> usize {
+    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let start = common(old.iter(), new.iter());
+    let end = common(old[start..].iter().rev(), new[start..].iter().rev());
+    if col <= start {
+        col
+    } else if col > old.len() - end {
+        new.len() - (old.len() - col)
+    } else {
+        col.min(new.len() - end)
+    }
 }

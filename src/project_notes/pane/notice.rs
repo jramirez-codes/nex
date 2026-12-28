@@ -21,20 +21,27 @@ const NOTICE_FONT: f32 = 12.5;
 /// The size of the back chevron.
 const CHEVRON_SIZE: f32 = 16.0;
 
+/// From this many refused saves in a row on, the notice row says the text isn't saved yet.
+const REFUSALS_SHOWN: u32 = 5;
+
 /// What the notice row says (see [`NotePane::notice`]).
 pub(super) enum Notice {
     /// A failed save (`Couldn't save: …`), or why the first read failed.
     Error(String),
+    /// The file changes before every save: the text is not in it yet.
+    Changing,
     /// The note's file was gone, so the save made it again.
     Recreated,
 }
 
 impl NotePane {
-    /// What the notice row has to say now, if anything: a failed save or first read, or that
-    /// the note's file was gone and was made again.
+    /// What the notice row has to say now, if anything: a failed save or first read, saves
+    /// refused over and over, or that the note's file was gone and was made again.
     pub(super) fn notice(&self) -> Option<Notice> {
         if let Some(error) = &self.error {
             Some(Notice::Error(if self.loaded { format!("Couldn't save: {error}") } else { error.clone() }))
+        } else if self.refused >= REFUSALS_SHOWN {
+            Some(Notice::Changing)
         } else if self.recreated_at.is_some_and(|at| at.elapsed() < NOTICE_FOR) {
             Some(Notice::Recreated)
         } else {
@@ -43,7 +50,7 @@ impl NotePane {
     }
 
     /// The notice row: the back chevron on a phone, then what [`notice`](Self::notice) says (a
-    /// failed save, a note made again). Returns a tapped back chevron.
+    /// failed or refused save, a note made again). Returns a tapped back chevron.
     pub(super) fn paint_notice(&self, ui: &Ui, painter: &Painter, row: Rect, theme: &Theme, back: bool, pane: PaneId) -> Option<NoteAction> {
         let mut action = None;
         let mut x = row.left();
@@ -63,6 +70,9 @@ impl NotePane {
             None => {}
             Some(Notice::Error(text)) => {
                 painter.text(at, Align2::LEFT_CENTER, text, font, theme.red);
+            }
+            Some(Notice::Changing) => {
+                painter.text(at, Align2::LEFT_CENTER, "Not saved yet: the note keeps changing outside nex", font, theme.text_dim);
             }
             Some(Notice::Recreated) => {
                 painter.text(at, Align2::LEFT_CENTER, "The note's file was gone: saved as a new note", font, theme.text_dim);

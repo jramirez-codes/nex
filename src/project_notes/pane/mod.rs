@@ -105,6 +105,8 @@ pub struct NotePane {
     /// Texts of saves that failed with an error since the file was last seen: one may have
     /// been written all the same, its answer lost.
     tried: Vec<String>,
+    /// How many saves in a row were refused because the file had changed.
+    refused: u32,
     /// When the next save is due: 600 ms after the last change, or later after an error.
     due_at: Option<Instant>,
     /// When the file was last looked at.
@@ -152,6 +154,7 @@ impl NotePane {
             saved_at: 0,
             saving_at: 0,
             tried: Vec::new(),
+            refused: 0,
             due_at: None,
             read_at: Instant::now(),
             writes: 0,

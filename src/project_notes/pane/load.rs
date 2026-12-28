@@ -112,8 +112,12 @@ impl NotePane {
                 }
                 if text != self.saved_text {
                     self.take_theirs(text);
-                } else if listed {
-                    self.show_fresh();
+                } else {
+                    // No failed save is in the file.
+                    self.tried.clear();
+                    if listed {
+                        self.show_fresh();
+                    }
                 }
                 None
             }
@@ -123,6 +127,7 @@ impl NotePane {
                 if text != self.saved_text {
                     self.take_theirs(text);
                 } else {
+                    self.tried.clear();
                     self.show_fresh();
                 }
                 Some((old, note))
