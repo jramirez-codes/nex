@@ -18,7 +18,8 @@ fn time_undo(e: &mut Editor, what: &str) {
     undo(e);
     let took = start.elapsed();
     println!("one undo, {what}: {took:?}");
-    assert!(took.as_secs_f64() < 1.0, "{what}: {took:?}");
+    // Under 0.9 s on a busy desktop; it was 28 s when each step was merged anew.
+    assert!(took.as_secs_f64() < 2.5, "{what}: {took:?}");
 }
 
 fn type_on(e: &mut Editor, line: usize, text: &str) {
