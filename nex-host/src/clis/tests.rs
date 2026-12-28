@@ -55,7 +55,7 @@ fn every_cli_is_told_by_its_command_line() {
 fn every_cli_has_its_home_in_the_users() {
     for cli in ALL {
         // Unless the environment running the tests names one itself.
-        if std::env::var_os(cli.home_var()).is_none() {
+        if cli.home_from(&env_path).is_none() {
             assert_eq!(cli.home_in(Some("/home/u".into())), Some(Path::new("/home/u").join(cli.home_folder())));
             assert_eq!(cli.home_in(None), None);
         }
@@ -112,6 +112,22 @@ fn what_the_screen_says() {
     assert!(CODEX.dialog_marks().is_empty());
     assert_eq!(PI.title_status("π"), None, "Pi's title doesn't say");
     assert!(PI.dialog_marks().is_empty());
+    assert_eq!(OPENCODE.title_task("OC | fix the tests"), "fix the tests");
+    assert_eq!(OPENCODE.title_task("OpenCode"), "OpenCode");
+    assert_eq!(CLAUDE.title_task("OC | fix the tests"), "OC | fix the tests");
+    assert!(OPENCODE.drops_early_input() && !CLAUDE.drops_early_input());
+}
+
+#[test]
+fn an_opencode_title_names_its_session() {
+    let names = |title: &str, session: Option<&str>| OPENCODE.title_names(title, session);
+    assert!(names("OC | fix the tests", Some("fix the  tests")));
+    assert!(!names("OC | fix the tests", Some("fix the tests again")));
+    let long = "a title that is longer than the forty characters shown";
+    assert!(names("OC | a title that is longer than the forty…", Some(long)));
+    assert!(!names("OC | another title that is longer than for…", Some(long)));
+    assert!(names("OpenCode", Some("New session - 2026-01-01T00:00:00.000Z")) && names("OpenCode", None));
+    assert!(!names("OpenCode", Some("fix the tests")), "the window is on its start screen");
 }
 
 #[test]
@@ -125,6 +141,41 @@ fn spawning_and_restoring() {
     assert_eq!(PI.resume(&v(&["/home/u/.local/bin/pi"]), Some("01a2")), Some(v(&["/home/u/.local/bin/pi", "--session", "01a2"])));
     assert_eq!(PI.resume(&v(&["pi", "fix the tests"]), None), None, "a prompt isn't sent twice");
     assert_eq!(PI.resume_all(&v(&["pi"]), None), None, "it can't be put to sleep");
+    assert!(OPENCODE.report_args().is_empty());
+    assert_eq!(OPENCODE.resume(&v(&["opencode"]), Some("ses_1")), Some(v(&["opencode", "--session", "ses_1"])));
+    assert_eq!(OPENCODE.resume_all(&v(&["opencode"]), Some("ses_1")), None, "it can't be put to sleep");
+}
+
+#[test]
+fn opencode_is_told_however_it_was_installed() {
+    for argv in [
+        &["/snap/opencode/331/bin/opencode"][..],
+        &["/home/u/.opencode/bin/opencode", "--auto"],
+        &["/usr/lib/node_modules/opencode-ai/bin/opencode.exe"],
+        &["node", "/usr/bin/opencode"],
+        &["node", "/usr/lib/node_modules/@opencode/cli/bin/opencode.cjs"],
+        &["bun", "/home/u/.bun/bin/opencode2"],
+    ] {
+        assert_eq!(detect(&v(argv)), Some(OPENCODE), "{argv:?}");
+    }
+    assert_eq!(detect(&v(&["opencode-pty", "daemon"])), None);
+    assert_eq!(detect(&v(&["node", "/x/opencode/index.js"])), None);
+}
+
+#[test]
+fn opencodes_home_is_its_config_folder() {
+    let env = |own: Option<&str>, xdg: Option<&str>| {
+        let (own, xdg) = (own.map(PathBuf::from), xdg.map(PathBuf::from));
+        OPENCODE.home_from(&move |var| match var {
+            "OPENCODE_CONFIG_DIR" => own.clone(),
+            "XDG_CONFIG_HOME" => xdg.clone(),
+            _ => None,
+        })
+    };
+    assert_eq!(env(None, None), None);
+    assert_eq!(env(None, Some("/x")), Some("/x/opencode".into()));
+    assert_eq!(env(Some("/own"), Some("/x")), Some("/own".into()));
+    assert_eq!(env(None, Some("not/absolute")), None);
 }
 
 #[test]

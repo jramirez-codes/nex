@@ -20,15 +20,16 @@ fn idle(agents: &[Agent]) -> Vec<u64> {
 
 #[test]
 fn types_come_first_then_names() {
-    let pi = AgentKind::from_name("pi").unwrap();
+    let [pi, opencode] = ["pi", "opencode"].map(|k| AgentKind::from_name(k).unwrap());
     let agents = [
+        named(6, opencode, "omega"),
         named(1, pi, "alpha"),
         named(2, AgentKind::CODEX, "beta"),
         named(3, AgentKind::CLAUDE, "zeta"),
         named(4, AgentKind::CODEX, "alpha"),
         named(5, AgentKind::CLAUDE, "gamma"),
     ];
-    assert_eq!(idle(&agents), [5, 3, 4, 2, 1]);
+    assert_eq!(idle(&agents), [5, 3, 4, 2, 6, 1]);
 }
 
 #[test]

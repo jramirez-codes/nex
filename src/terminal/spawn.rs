@@ -25,13 +25,20 @@ struct Scan {
     osc7: osc7::Slot,
     alert: osc7::Alert,
     agent_tag: osc7::AgentSlot,
+    program: osc7::ProgramSlot,
     repaint: Arc<OnceLock<egui::Context>>,
 }
 
 impl Default for Scan {
     fn default() -> Self {
         let repaint = Arc::new(OnceLock::new());
-        Scan { osc7: osc7::Slot::default(), alert: osc7::Alert::new(repaint.clone()), agent_tag: osc7::AgentSlot::default(), repaint }
+        Scan {
+            osc7: osc7::Slot::default(),
+            alert: osc7::Alert::new(repaint.clone()),
+            agent_tag: osc7::AgentSlot::default(),
+            program: osc7::ProgramSlot::default(),
+            repaint,
+        }
     }
 }
 
@@ -118,7 +125,7 @@ impl Terminal {
         let pty = tty::new(&options, window_size, id)?;
         let pid = platform::pty_pid(&pty);
         let scan = Scan::default();
-        let pty = platform::scan_pty(pty, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone())?;
+        let pty = platform::scan_pty(pty, scan.osc7.clone(), scan.alert.clone(), scan.agent_tag.clone(), scan.program.clone())?;
         let mut t = Self::start(cfg, SpawnSpec { pty, scan, pid, size, cell_px, cwd, remote: None })?;
         t.refresh_process_info();
         Ok(t)
@@ -161,7 +168,7 @@ impl Terminal {
         P: tty::EventedPty + OnResize + Send + 'static,
     {
         let SpawnSpec { pty, scan, pid, size, cell_px, cwd, remote } = spec;
-        let Scan { osc7, alert, agent_tag, repaint } = scan;
+        let Scan { osc7, alert, agent_tag, program, repaint } = scan;
         let (tx, events) = mpsc::channel();
         let visible = Arc::new(AtomicBool::new(true));
         let proxy = EventProxy { tx, ctx: repaint.clone(), visible: visible.clone() };
@@ -200,6 +207,7 @@ impl Terminal {
             osc7,
             alert,
             agent_tag,
+            program,
             exited: false,
             bell_at: None,
             attention: false,

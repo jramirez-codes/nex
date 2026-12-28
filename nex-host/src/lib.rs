@@ -8,7 +8,7 @@
 //! nex-host/src/
 //!   lib.rs        this file: the library, what nex links
 //!   proto/        what nex and nex-host say to each other (shared with nex)
-//!   clis/         the agent CLIs (Claude Code, Codex, Pi), each a module behind one interface:
+//!   clis/         the agent CLIs (Claude Code, Codex, Pi, OpenCode), each a module behind one interface:
 //!                 telling their command lines, their session files, sub-agents, transcripts
 //!   subagents/    sub-agents an agent runs inside its own process: what the CLIs share, and
 //!                 a sub-agent's transcript as terminal text, followed live (its tab)
@@ -33,6 +33,7 @@
 pub mod clis;
 pub mod notes;
 mod plumbing;
+pub mod program_status;
 pub mod proto;
 pub mod subagents;
 

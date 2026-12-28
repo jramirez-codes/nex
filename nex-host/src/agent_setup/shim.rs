@@ -1,5 +1,5 @@
-//! `nex-host shim`: make the agent CLIs (`claude`, `codex`, `pi`), typed in a nex pane's ssh session, start
-//! through `nex-host run`, so they keep running after the pane closes.
+//! `nex-host shim`: make the agent CLIs (`claude`, `codex`, `pi`, `opencode`), typed in a nex
+//! pane's ssh session, start through `nex-host run`, so they keep running after the pane closes.
 //!
 //! It's a few marked lines in the shell's config: `~/.bashrc`, `~/.zshrc`, and a file of
 //! its own for fish (`~/.config/fish/conf.d/nex-host.fish`). They only act when:

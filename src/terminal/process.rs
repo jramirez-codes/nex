@@ -99,10 +99,20 @@ impl Terminal {
         if argv.first().is_none_or(String::is_empty) {
             return None;
         }
-        if let Some(resume) = resume(argv, job) {
-            return Some(resume);
-        }
-        Some(argv.clone())
+        let Some(cli) = nex_host::clis::detect(argv) else { return Some(argv.clone()) };
+        // One that says which conversation it is in is resumed into that one, or started
+        // afresh when it says it has had none.
+        let resumed = match self.program_report(cli) {
+            Some(said) => said.session_id.and_then(|id| cli.resume(argv, Some(&id))),
+            None => resume(argv, job),
+        };
+        Some(resumed.unwrap_or_else(|| cli.relaunch(argv)))
+    }
+
+    /// What `cli`, in the foreground here, has said it's doing (see
+    /// [`nex_host::program_status`]).
+    pub fn program_report(&self, cli: nex_host::clis::Cli) -> Option<nex_host::proto::Claude> {
+        self.program.lock().ok()?.report(cli)
     }
 
     /// The shell runs on a host nex connects to itself (see `remote.rs`), not on this machine.

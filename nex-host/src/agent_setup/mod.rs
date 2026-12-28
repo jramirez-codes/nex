@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! agent_setup/
-//!   shim.rs      `nex-host shim`: `claude` and `codex` typed in a nex pane start through
-//!                nex-host; start here (skill.rs uses its marked blocks too)
+//!   shim.rs      `nex-host shim`: `claude`, `codex`, `pi` and `opencode` typed in a nex pane
+//!                start through nex-host; start here (skill.rs uses its marked blocks too)
 //!   skill.rs     `nex-host skill`: the manual for agents, and installing it for each CLI
 //!   symdex.rs    symdex (code intelligence) as agents' MCP server; `nex-host savings`
 //! ```

@@ -8,6 +8,10 @@ fn recognizes_agents() {
     assert_eq!(AgentKind::detect("node", &v(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"])), Some(AgentKind::CLAUDE));
     assert_eq!(AgentKind::detect("codex", &v(&["codex", "--full-auto"])), Some(AgentKind::CODEX));
     assert_eq!(AgentKind::detect("node", &v(&["node", "/home/u/.npm/bin/codex"])), Some(AgentKind::CODEX));
+    let opencode = Some(AgentKind::Cli(nex_host::clis::OPENCODE));
+    assert_eq!(AgentKind::detect("opencode", &v(&["/snap/opencode/7/bin/opencode"])), opencode);
+    assert_eq!(AgentKind::detect("node", &v(&["node", "/usr/bin/opencode"])), opencode);
+    assert_eq!(AgentKind::from_name("opencode"), opencode);
     assert_eq!(AgentKind::detect("node", &v(&["node", "server.js"])), None);
     assert_eq!(AgentKind::detect("fish", &[]), None);
     assert_eq!(AgentKind::detect("codex-helper", &v(&["codex-helper"])), None);

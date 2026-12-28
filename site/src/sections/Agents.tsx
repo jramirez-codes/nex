@@ -25,7 +25,7 @@ export default function Agents() {
       eyebrow="Agents"
       accent="violet"
       title={['Your agents.', 'All in view.']}
-      lede={<>Claude Code, Codex and Pi, in any tab or on any server. Press <kbd>{mod}+Shift+A</kbd> to see which one needs you, and jump straight to it.</>}
+      lede={<>Claude Code, Codex, Pi and OpenCode, in any tab or on any server. Press <kbd>{mod}+Shift+A</kbd> to see which one needs you, and jump straight to it.</>}
       clip={{
         name: 'agents',
         label: 'A pipeline of agents starts over ssh; Ctrl+Shift+A opens the Agents pane with the run’s card and its segmented progress bar, the team opens, a piece of glass glides from card to card, and Enter jumps into a helper in a tab of its own, then back to the first tab',

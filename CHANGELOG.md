@@ -10,6 +10,11 @@ All notable changes to nex are documented here. The format follows
 
 - Notes: typing the opening ```` ``` ```` of a code block adds the closing one on the line below.
   Backspace on the opening one takes both away while the block is empty.
+- OpenCode agents. The Agents pane lists them, on this machine and on ssh hosts, with what they
+  say of themselves: working, needs you (a permission or a question) or idle. `nex-host spawn
+  --kind opencode`, messages, pipeline stages and `nex-host skill install` work with them, and a
+  restored pane goes back into its conversation. Best with OpenCode 2; OpenCode 1 doesn't report
+  its status, so nex goes by its screen, bell and output.
 - nex-host: Claude Code agents carry on by themselves once a usage limit resets, also when they
   were put to sleep meanwhile (which ended Claude Code's own timer for it). The daemon wakes them
   shortly after the reset, a few seconds apart, and tells each one once to continue its task. An
@@ -30,8 +35,8 @@ All notable changes to nex are documented here. The format follows
   jump, and `Delete` acts only on a row highlighted that way; if you scrolled it out of view, the
   first `Delete` just brings it back.
 - Agents pane: inside each section, the cards are sorted by the agent's type (Claude Code, Codex,
-  Pi), then by name, not by tab number. Capital letters and symbols at the start of a name don't
-  matter, and numbers count as numbers (2 before 10). Pipelines stay newest run first.
+  OpenCode, Pi), then by name, not by tab number. Capital letters and symbols at the start of a
+  name don't matter, and numbers count as numbers (2 before 10). Pipelines stay newest run first.
 
 ### Fixed
 

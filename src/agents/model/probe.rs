@@ -60,7 +60,7 @@ impl Probe {
     /// What its title says it's doing right now, unless the title is only the program's
     /// name. A pipeline's is how its run stands (`nex_host::proto::pipeline_title`).
     pub(super) fn task(&self) -> Option<&str> {
-        let title = self.title.trim();
+        let title = self.kind.cli().map_or(self.title.as_str(), |c| c.title_task(&self.title)).trim();
         let generic = title.is_empty() || title.eq_ignore_ascii_case(self.kind.label()) || title.eq_ignore_ascii_case(self.kind.process());
         (!generic).then_some(title)
     }

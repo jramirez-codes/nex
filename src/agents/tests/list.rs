@@ -19,6 +19,12 @@ fn names_by_task_then_session_then_folder() {
     assert_eq!(name(&mut t, &p), "nex-2e", "the generic title isn't a task");
     p.title = "Fix the login redirect".into();
     assert_eq!(name(&mut t, &p), "Fix the login redirect");
+
+    let mut p = probe(1, 0, AgentKind::Cli(nex_host::clis::OPENCODE), now);
+    p.title = "OpenCode".into();
+    assert_eq!(name(&mut t, &p), "nex");
+    p.title = "OC | Fix the login redirect".into();
+    assert_eq!(name(&mut t, &p), "Fix the login redirect");
 }
 
 #[test]

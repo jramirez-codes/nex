@@ -9,8 +9,9 @@ pub fn scan_pty(
     slot: crate::terminal::osc7::Slot,
     alert: crate::terminal::osc7::Alert,
     agent: crate::terminal::osc7::AgentSlot,
+    program: crate::terminal::osc7::ProgramSlot,
 ) -> std::io::Result<crate::terminal::osc7::ScanPty> {
-    crate::terminal::osc7::ScanPty::new(pty, slot, alert, agent)
+    crate::terminal::osc7::ScanPty::new(pty, slot, alert, agent, program)
 }
 
 #[cfg(not(unix))]
@@ -19,6 +20,7 @@ pub fn scan_pty(
     _slot: crate::terminal::osc7::Slot,
     _alert: crate::terminal::osc7::Alert,
     _agent: crate::terminal::osc7::AgentSlot,
+    _program: crate::terminal::osc7::ProgramSlot,
 ) -> std::io::Result<alacritty_terminal::tty::Pty> {
     Ok(pty)
 }

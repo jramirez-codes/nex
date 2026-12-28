@@ -41,6 +41,7 @@ use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
 use nex_host::clis;
+use nex_host::program_status::{ProgramStatus, osc::OscScanner};
 use nex_host::proto;
 
 use crate::daemon::{log, pty};
@@ -65,11 +66,13 @@ struct Client {
     tx: pty::Writer,
 }
 
-/// Title and bell, as the screen reports them while it parses output.
+/// Title and bell, as the screen reports them while it parses output, and what the program
+/// says it's doing.
 #[derive(Default)]
 struct Meta {
     title: Option<String>,
     bell: bool,
+    program: ProgramStatus,
 }
 
 /// Hears what the screen wants while it parses: the title, the bell, and answers to the
@@ -112,6 +115,8 @@ struct Screen {
 /// Everything that changes, behind one lock so output and attaching don't interleave.
 struct Inner {
     screen: Screen,
+    /// Finds what its program says of itself in its output.
+    osc: OscScanner,
     child: Option<Child>,
     client: Option<Client>,
     exit: Option<i32>,
@@ -169,7 +174,7 @@ pub struct Agent {
     /// When it was last sent a message (unix ms).
     pub last_message: AtomicU64,
     /// Messages to type in, one after another (see [`Agent::type_in`]).
-    typer: Sender<String>,
+    typer: Sender<typer::Typed>,
     /// Messages handed to the typer and not yet typed in: it doesn't sleep while there are.
     typing: Arc<AtomicUsize>,
     /// It has just woken: messages wait until it's idle (see `mail::can_take`).
@@ -222,7 +227,7 @@ impl Agent {
         let config = term::Config { scrolling_history: HISTORY, kitty_keyboard: true, ..Default::default() };
         let term = Term::new(config, &TermSize::new(cols as usize, rows as usize), listener);
         let now = now_ms();
-        let (typer, typed) = mpsc::channel::<String>();
+        let (typer, typed) = mpsc::channel();
         let agent = Arc::new(Agent {
             id,
             kind,
@@ -255,6 +260,7 @@ impl Agent {
             probe: Mutex::new(None),
             inner: Mutex::new(Inner {
                 screen: Screen { term, parser: Processor::new(), cols, rows },
+                osc: OscScanner::default(),
                 child: Some(child),
                 client: None,
                 exit: None,
@@ -316,6 +322,7 @@ impl Agent {
         // The last program's title and bell aren't this one's: an idle-marked title would
         // say it's idle while it's still loading.
         *self.meta.locked() = Meta::default();
+        inner.osc = OscScanner::default();
         self.pid.store(child.id(), Ordering::Relaxed);
         self.launched.store(now_ms(), Ordering::Relaxed);
         self.last_output.store(now_ms(), Ordering::Relaxed);
@@ -330,8 +337,9 @@ impl Agent {
         if inner.run != run {
             return;
         }
-        let Inner { screen, client, .. } = &mut *inner;
+        let Inner { screen, osc, client, .. } = &mut *inner;
         screen.parser.advance(&mut screen.term, bytes);
+        osc.feed(bytes, |body| self.meta.locked().program.osc(body));
         if let Some(c) = client
             && c.tx.send(Out::Bytes(bytes.to_vec())).is_err()
         {
@@ -402,6 +410,11 @@ impl Agent {
     pub(super) fn title_and_bell(&self) -> (Option<String>, bool) {
         let m = self.meta.locked();
         (m.title.clone(), m.bell)
+    }
+
+    /// What its program has said of itself, read with `f`.
+    pub fn program<T>(&self, f: impl FnOnce(&ProgramStatus) -> T) -> T {
+        f(&self.meta.locked().program)
     }
 
     /// Hang up on its program (its whole process group), then kill it if it hasn't ended

@@ -7,7 +7,7 @@
 <p align="center">
   <strong>A fast, GPU-accelerated terminal emulator for Linux, macOS and Android (iOS in beta), written in Rust.</strong>
   <br />
-  Tabs, splits, a file explorer, git changes, an Agents pane for Claude Code, Codex and Pi, agent pipelines and SSH that follows you, built in. No tmux, no plugins, no setup.
+  Tabs, splits, a file explorer, git changes, an Agents pane for Claude Code, Codex, Pi and OpenCode, agent pipelines and SSH that follows you, built in. No tmux, no plugins, no setup.
   <br /><br />
   <a href="https://jramirez-codes.github.io/nex/"><strong>Website</strong></a>
   ·
@@ -54,8 +54,8 @@ modern desktop app. Tabs live in the title bar, and every split pane is a rounde
 own header showing what's running and where. A file explorer opens right next to your shell,
 and a Changes pane shows what git sees as changed. `ssh` sessions get the same treatment:
 splits stay on the server, and files you drop or paste land on the remote host. Running
-Claude Code, Codex or Pi? An Agents pane keeps every one in view, says which one needs you, and
-can be pinned to every tab; on a server, agents keep running after their pane closes, and
+Claude Code, Codex, Pi or OpenCode? An Agents pane keeps every one in view, says which one needs
+you, and can be pinned to every tab; on a server, agents keep running after their pane closes, and
 pipelines chain them into a plan, build, review and merge run.
 On a phone, the same window runs with every pane on your server.
 By default the window is see-through, with your wallpaper behind frosted glass panes and
@@ -94,7 +94,7 @@ tar xzf nex-v*-x86_64-linux.tar.gz && ./nex-v*-x86_64-linux/install.sh   # any L
 - **SSH without the busywork.** Split an `ssh` pane and you're on the same host, in the same
   folder. Drop a file or paste a screenshot into it and nex uploads it and types the remote
   path, so a remote Claude Code can open it. One login, no `scp`.
-- **Your agents, in view.** One pane lists every Claude Code, Codex and Pi agent, in any tab or
+- **Your agents, in view.** One pane lists every Claude Code, Codex, Pi and OpenCode agent, in any tab or
   on any server, and which one needs you. Pin it with `Ctrl+Shift+P` and it follows you to
   every tab.
 - **Agents that work together.** On a server, `nex-host` keeps agents running after their pane
@@ -112,20 +112,20 @@ tar xzf nex-v*-x86_64-linux.tar.gz && ./nex-v*-x86_64-linux/install.sh   # any L
 
 ## How does nex compare?
 
-|                                         | nex | Alacritty | kitty    | Ghostty  | GNOME Terminal |
-| --------------------------------------- | :-: | :-------: | :------: | :------: | :------------: |
-| GPU-rendered                            | ✅  | ✅        | ✅       | ✅       | ❌             |
-| Tabs                                    | ✅  | ❌        | ✅       | ✅       | ✅             |
-| Split panes                             | ✅  | ❌        | ✅       | ✅       | ❌             |
-| Agents pane (Claude Code, Codex, Pi)    | ✅  | ❌        | ❌       | ❌       | ❌             |
-| Agent pipelines and teams               | ✅  | ❌        | ❌       | ❌       | ❌             |
-| Pin a pane to every tab                 | ✅  | ❌        | ❌       | ❌       | ❌             |
-| Built-in file explorer                  | ✅  | ❌        | ❌       | ❌       | ❌             |
-| Splits and tabs follow `ssh` sessions   | ✅  | ❌        | Kitten¹  | ❌       | ❌             |
-| Drop / paste files into `ssh` sessions  | ✅  | ❌        | ❌       | ❌       | ❌             |
-| Per-pane headers (program + folder)     | ✅  | ❌        | ❌       | ❌       | ❌             |
-| Nerd Font icons with nothing installed  | ✅  | ❌        | ✅       | ✅       | ❌             |
-| Config applies on save                  | ✅  | ✅        | Shortcut | Shortcut | GUI only       |
+|                                                | nex | Alacritty | kitty    | Ghostty  | GNOME Terminal |
+| ---------------------------------------------- | :-: | :-------: | :------: | :------: | :------------: |
+| GPU-rendered                                   | ✅  | ✅        | ✅       | ✅       | ❌             |
+| Tabs                                           | ✅  | ❌        | ✅       | ✅       | ✅             |
+| Split panes                                    | ✅  | ❌        | ✅       | ✅       | ❌             |
+| Agents pane (Claude Code, Codex, Pi, OpenCode) | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Agent pipelines and teams                      | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Pin a pane to every tab                        | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Built-in file explorer                         | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Splits and tabs follow `ssh` sessions          | ✅  | ❌        | Kitten¹  | ❌       | ❌             |
+| Drop / paste files into `ssh` sessions         | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Per-pane headers (program + folder)            | ✅  | ❌        | ❌       | ❌       | ❌             |
+| Nerd Font icons with nothing installed         | ✅  | ❌        | ✅       | ✅       | ❌             |
+| Config applies on save                         | ✅  | ✅        | Shortcut | Shortcut | GUI only       |
 
 ¹ kitty can open new windows on the remote host when you connect with its `ssh` kitten instead
 of plain `ssh`. nex works with the `ssh` you already run.
@@ -292,7 +292,7 @@ ssh-mic = off        # no mic button in ssh panes
   Agents, Files and Changes panes, and the bars floating over Files and Changes are Liquid
   Glass that bends and blurs what's behind. iOS keeps the flat look. `background-style = solid` brings back an
   opaque window, and `glass = false` draws everything flat.
-- **Agents at a glance.** Running Claude Code, Codex or Pi in a few panes? `Ctrl+Shift+A` opens an
+- **Agents at a glance.** Running Claude Code, Codex, Pi or OpenCode in a few panes? `Ctrl+Shift+A` opens an
   Agents pane: pipelines first, then the agents that need you, are working, are done or idle, each
   section with its own glyph. A card has the agent's icon with a small status badge, its title,
   age, task, and its folder and tab, and a pipeline's card shows the run as one segmented
@@ -383,13 +383,13 @@ ssh-mic = off        # no mic button in ssh panes
 
 `nex-host` is nex's small helper on a server (nex installs it in `~/.nex/bin` on the hosts you
 ssh into; see [Agents on ssh hosts](#agents-on-ssh-hosts)). Besides keeping agents running
-after their pane closes, it lets Claude Code, Codex and Pi agents hand each other work and report
+after their pane closes, it lets Claude Code, Codex, Pi and OpenCode agents hand each other work and report
 back, and runs **pipelines**: a plan, build, review and merge run made of agents, defined in a
 TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 
 | Command                                         | What it does                                                    |
 | ----------------------------------------------- | --------------------------------------------------------------- |
-| `nex-host spawn NAME [--kind claude\|codex\|pi] [--worktree] TASK` | Start an agent on a task; it reports back with `done` |
+| `nex-host spawn NAME [--kind claude\|codex\|pi\|opencode] [--worktree] TASK` | Start an agent on a task; it reports back with `done` |
 | `nex-host send TO TEXT [--ask \| --task]`        | Message an agent; it's typed into its input                     |
 | `nex-host done TEXT [--verdict approved\|changes\|failed] [--pr N]` | Report on your task to whoever gave it        |
 | `nex-host recv [--from WHO] [--timeout 10m]`    | Wait for a message (for scripts)                                |
@@ -398,7 +398,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 | `nex-host pipe NAME "TASK" [--bg]`, `pipe ls`   | Run a pipeline, or list the ones there are                      |
 | `nex-host note ls`, `note new TITLE`, `note show NAME`, `note edit NAME [--append \| --base VERSION] [-]`, `note rm NAME` | The folder's project notes, shown in the Agents pane |
 | `nex-host worktree ls`, `worktree prune [--all] [--dry-run]` | The worktrees agents made; prune removes the unused, clean ones whose branch is merged |
-| `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code, Codex and Pi |
+| `nex-host skill`, `skill install`               | Print the manual for agents, or install it for Claude Code, Codex, Pi and OpenCode |
 | `nex-host savings [--json]`                     | symdex's token-savings dashboard (when symdex is installed, agents get it as an MCP server) |
 
 `TO` and `WHO` are an agent's id or name, `@parent`, `@children`, `@task` or `user`. Messages
@@ -461,7 +461,7 @@ retry = { stage = "build", max = 3 }   # back to "build" unless approved
   pipeline again from the repository joins the run instead of starting another, so several
   features share one reviewer and one line of PRs.
 - `command = ["claude", "--dangerously-skip-permissions"]` runs a stage with your own program
-  and flags; `kind` (`claude`, `codex` or `pi`) picks the agent otherwise.
+  and flags; `kind` (`claude`, `codex`, `pi` or `opencode`) picks the agent otherwise.
 - `env = { NAME = "value" }` sets environment variables for a stage's agent, and so for
   anything it spawns.
 
@@ -698,8 +698,8 @@ when the program exits. A new window (`Ctrl+Shift+N`, `Cmd+N` on macOS) keeps `-
 A plain `nex` brings back the last window: every tab and split, each pane's folder and zoom,
 and the Files tab. Terminals start a fresh shell in their folder (no scrollback), and a pane
 that was running something (`npm run dev`, `ssh host`) runs it again there; Claude Code picks up
-the same conversation (`claude --resume`). Programs are started again, not reattached, so what
-was only in their memory is gone. Closing every
+the same conversation (`claude --resume`), and so does OpenCode. Programs are started again, not
+reattached, so what was only in their memory is gone. Closing every
 tab makes the next launch start fresh; `-e`, a folder, `--working-directory`, `--explorer` and
 new windows never restore, nor does a second `nex` while one is already running. Turn it off with `restore-session = false`.
 
@@ -791,23 +791,28 @@ In a narrow pane the list and the diff take turns: `Enter` opens the diff, `Esc`
 ### Agents
 
 `Ctrl+Shift+A` (`Cmd+Shift+A` on macOS) opens or closes the Agents pane; the title bar's label
-opens it as a tab of its own. It lists every Claude Code, Codex and Pi agent running in a nex pane,
-in any tab, under small section headers, each with its glyph in its color (an empty section is
+opens it as a tab of its own. It lists every Claude Code, Codex, Pi and OpenCode agent running in a
+nex pane, in any tab, under small section headers, each with its glyph in its color (an empty section is
 left out):
 
 - **Pipelines**: each run started from a shell, and each agent that started runs, with its runs
   nested under it. A run stays here as it goes; it never moves between sections.
-- **Needs you**: the agent rang the bell or sent a notification you haven't looked at, or Claude
-  Code says it is waiting on you (a permission prompt).
-- **Working**: Claude Code says it's busy (or its title spinner is turning); Codex or Pi is
-  printing.
+- **Needs you**: the agent rang the bell or sent a notification you haven't looked at, Claude
+  Code says it is waiting on you (a permission prompt), OpenCode 2 says so (a permission or a
+  question), or OpenCode 1 shows a permission prompt.
+- **Working**: Claude Code says it's busy (or its title spinner is turning), or OpenCode 2 says
+  it's working; Codex, Pi or OpenCode 1 is printing.
 - **Done**: it finished while you weren't looking at its pane. It becomes Idle once you look.
 - **Idle**: waiting at its prompt.
 
 Pipelines are listed newest run first. Inside the other sections, the cards are sorted by the
-agent's type (Claude Code, Codex, Pi), then by name, whatever tab they are in.
+agent's type (Claude Code, Codex, OpenCode, Pi), then by name, whatever tab they are in.
 
 The header counts what needs you, what's working and what's in review.
+
+OpenCode 2 reports its status (working, needs you, idle) in its own terminal output, so there is
+nothing to set up. OpenCode 1 doesn't, so nex goes by its screen (a permission prompt), bell and
+output.
 
 Each agent is a card, like a message in Mail: the agent's tile with its status as a small badge on
 the corner (working, needs you, in review, done, failed, idle), its whole title with its role (as
@@ -869,8 +874,8 @@ messages, so an older one still running shows only its sub-agents' until it hand
 
 Agents on your servers can keep running after their pane closes. When a pane connects to a host
 with `ssh`, nex installs its small helper, `nex-host`, in `~/.nex` there. It needs no root, and
-`rm -rf ~/.nex` removes it. nex then offers, once per host, to make `claude`, `codex` and `pi` typed
-in its ssh panes start through the helper. It adds a few marked lines to the host's `~/.bashrc`
+`rm -rf ~/.nex` removes it. nex then offers, once per host, to make `claude`, `codex`, `pi` and
+`opencode` typed in its ssh panes start through the helper. It adds a few marked lines to the host's `~/.bashrc`
 or `~/.zshrc` (fish: a file in `~/.config/fish/conf.d`) that only act in nex. `command claude`
 skips them, and `~/.nex/bin/nex-host shim remove` takes them out. Set `ssh-agent-shim` to `on`
 to skip the question, or `off` to never be asked. You can also start one by hand with
@@ -887,8 +892,8 @@ To save memory (about 200 MB each), `nex-host` puts an idle Claude Code agent to
 with no pane attached and nothing running in the background, for 10 minutes by default
 (`NEX_HOST_SLEEP_AFTER`; `0` turns it off). Its card is dimmed and says **Asleep**. Opening
 it or sending it a message wakes it in the same conversation. One that fell asleep stopped by a
-Claude usage limit is woken shortly after the limit resets and continues its task. Codex and Pi
-agents never sleep.
+Claude usage limit is woken shortly after the limit resets and continues its task. Codex, Pi
+and OpenCode agents never sleep.
 
 The shim knows it's in nex from `LC_TERMINAL=nex`, which ssh passes on to servers that accept
 `LC_*` variables (Debian and Ubuntu do). On other servers, add `SendEnv LC_TERMINAL` to the host
@@ -1053,6 +1058,7 @@ How the code is laid out, the rules it follows, and where to start for common ch
 - [x] Android: download a file from the file explorer of an `ssh` session to the phone
 - [x] Download files from an `ssh` host on desktops
 - [x] Pi in the Agents pane and `nex-host`
+- [x] OpenCode in the Agents pane and `nex-host`
 - [x] See-through window over your wallpaper, with Liquid Glass
 - [x] Idle agents on servers sleep to save memory
 - [x] Agents pane redesign: sections, cards, pipeline progress bars and a glass highlight

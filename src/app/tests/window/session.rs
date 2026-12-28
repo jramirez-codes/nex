@@ -236,6 +236,38 @@ fn a_running_command_is_saved_and_run_again() {
     assert_eq!(win.app.snapshot_session().unwrap().tabs[0].root.leaves()[0].command, None);
 }
 
+/// OpenCode says in its output which conversation it is in: that is the one its pane is
+/// restored into, with the prompt it was started with left out. Before its first turn it is
+/// started as it was.
+#[cfg(unix)]
+#[test]
+fn an_opencode_pane_is_restored_into_its_conversation() {
+    use nex_host::clis::OPENCODE;
+    let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // A stand-in: prints what OpenCode does, then waits under its name.
+    let after = |name: &str, says: &str| {
+        let dir = TempDir::new(name);
+        let mut s = one_shell(&dir);
+        let PaneNode::Leaf(p) = &mut s.tabs[0].root else { unreachable!() };
+        p.command = Some(argv(&["bash", "-c", &format!("printf '{says}'; exec -a /snap/opencode/7/bin/opencode sleep 30")]));
+        let mut win = restored(s);
+        let id = win.terminals()[0];
+        frames_until(&mut win, "opencode in the foreground", |app| {
+            let t = app.panes.terminal_mut(id).unwrap();
+            t.refresh_process_info();
+            t.program_report(OPENCODE).is_some() && t.foreground_job().is_some_and(|(_, a)| nex_host::clis::detect(a) == Some(OPENCODE))
+        });
+        let said = win.app.panes.terminal(id).unwrap().program_report(OPENCODE).unwrap();
+        (said.status.unwrap(), win.app.snapshot_session().unwrap().tabs[0].root.leaves()[0].command.clone().unwrap())
+    };
+    let idle = r"\033]7501;state=idle:app=opencode\033\\\033]0;OC | x\007";
+    let (status, command) = after("opencode-new", idle);
+    assert_eq!((status.as_str(), command), ("idle", argv(&["/snap/bin/opencode", "30"])));
+    let turn = format!(r"{idle}\033]7501;state=blocked:id=ses_1:app=opencode:title=eA==\033\\");
+    let (status, command) = after("opencode-turn", &turn);
+    assert_eq!((status.as_str(), command), ("blocked", argv(&["/snap/bin/opencode", "30", "--session", "ses_1"])));
+}
+
 /// `n` terminal tabs in `dir`, each a three-pane split (leaf, then a split of two), tab `i`
 /// focused on leaf 1; `active` shows.
 fn terminal_tabs(dir: &std::path::Path, n: usize, active: usize) -> Session {

@@ -19,6 +19,9 @@ use crate::util::{first_line, now_ms};
 const DELIVER_TICK: Duration = Duration::from_millis(400);
 /// A program this new may not be reading its input yet: messages wait until it's older.
 const STARTUP_MS: u64 = 2500;
+/// How long a message waits for a CLI that loses early keys, once its screen takes pastes, to
+/// say it is up too (one that never does has its titles turned off).
+const UP_WITHIN_MS: u64 = 60_000;
 /// How long the screen of a CLI with start-up dialogs (Claude Code) must have been still
 /// before a message is typed in.
 const SETTLE_MS: u64 = 500;
@@ -127,10 +130,16 @@ pub(super) fn can_take(a: &Agent) -> bool {
     let s = a.session(now);
     // A CLI's first screen may be a dialog (Claude Code's, see `Agent::session`): wait until
     // it has drawn one and stopped, so a slow start can't have the message answer it unseen.
-    // `agent_kind`: a shell someone typed `claude` into gets the same wait.
-    let dialogs = nex_host::clis::by_kind(s.agent_kind()).is_some_and(|c| !c.dialog_marks().is_empty());
+    // `agent_kind`: a shell someone typed `claude` into gets the same wait. One whose program
+    // says what it's doing says so when it asks: no need to wait for its spinners to stop.
+    let cli = nex_host::clis::by_kind(s.agent_kind());
+    let says = cli.is_some_and(|c| a.program(|p| p.report(c).is_some()));
+    let dialogs = !says && cli.is_some_and(|c| !c.dialog_marks().is_empty());
     let settled = !dialogs || (s.last_output != 0 && now.saturating_sub(s.last_output) >= SETTLE_MS);
-    now.saturating_sub(a.launched()) >= STARTUP_MS && settled && s.status != Status::NeedsYou && !a.settling(&s, now)
+    let age = now.saturating_sub(a.launched());
+    // A paste typed at a program that hasn't asked for bracketed ones yet would be lost.
+    let up = !cli.is_some_and(|c| c.drops_early_input()) || (a.takes_paste() && (a.program(|p| p.up()) || age >= UP_WITHIN_MS));
+    age >= STARTUP_MS && up && settled && s.status != Status::NeedsYou && !a.settling(&s, now)
 }
 
 /// Whether `a` holds messages back because it has just woken (see `Agent::settling`).
@@ -322,6 +331,33 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "a1");
         assert!(pending[0].1.contains("later"));
+        kill_all(&state);
+    }
+
+    /// OpenCode loses keys typed before it is up, and one that asks something keeps a message
+    /// off its prompt even when the message was already on its way in.
+    #[test]
+    fn a_message_never_answers_opencode() {
+        let state = state();
+        // Reads a paste (its marks and `abc`), asks before the Enter, then stops asking.
+        let script = r"p() { printf '\033]7501;state=%s:app=opencode\033\\' $1; }
+            sleep 3; printf '\033]0;OC | x\007'; p idle; sleep 1; printf '\033[?2004hup\n'
+            stty -icanon -echo; dd bs=1 count=15 2>/dev/null; p blocked:id=s:title=eA==; echo asking
+            sleep 1; n=$(timeout --foreground 1 dd bs=100 count=1 2>/dev/null | tr -d '\r' | wc -c); echo during=$n
+            p working:id=s:title=eA==; dd bs=1 count=1 2>/dev/null | od -c; echo end; sleep 30";
+        let a = start_kind(&state, "a1", "dev", &["sh", "-c", script], None, "opencode");
+        std::thread::sleep(Duration::from_millis(STARTUP_MS + 100));
+        assert!(!can_take(&a), "it hasn't shown it is up");
+        wait_for("its first word", WAIT, || a.program(|p| p.up()));
+        assert!(!can_take(&a), "it doesn't take pastes yet");
+        wait_for("it to be up", WAIT, || can_take(&a));
+        a.type_in("abc".into()).expect("it's awake");
+        wait_for("it to ask", WAIT, || a.text(20).contains("asking"));
+        assert!(!can_take(&a), "it's asking");
+        wait_for("its end", WAIT, || a.text(20).contains("end"));
+        let screen = a.text(20);
+        assert!(screen.contains("during=0"), "nothing was typed while it asked: {screen}");
+        assert!(screen.contains(r"\r") || screen.contains(r"\n"), "Enter came once it had stopped asking: {screen}");
         kill_all(&state);
     }
 
