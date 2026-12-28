@@ -260,7 +260,14 @@ fn no_words_are_glued_together() {
         ("- ", "- milk", "-", "- milk"),
         ("one two", "one", "one two!", "one!"),
         ("one two three", "one two", "one two three four", "one two four"),
+        ("a ", "a m9 ", "a  t8", "a  t8 m9 "),
+        // A heading's mark and the word after it: mine joined the lines.
+        ("# a\n b", "# b", "# a\nt8  b", "# t8  b"),
+        // A mark that belongs right at the word stays there.
+        ("see foo", "see (foo", "see food", "see (food"),
+        ("foo baz", "bar baz", "foo, baz", "bar, baz"),
     ]);
+    assert_eq!(text(&merged("# a\n b", "# b", "# a\nt8 b", Clash::Theirs)), "# t8 b");
 }
 
 #[test]
