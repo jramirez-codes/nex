@@ -51,14 +51,14 @@ fn clicking_a_row_jumps_and_clicking_its_chevron_toggles_without_jumping() {
     let at = on_row(&pane, 9);
     click(&ctx, &mut pane, &agents, &mut time, at);
     assert_eq!(pane.requests, vec![Request::Focus(key(9))]);
-    assert!(pane.view.jumped && pane.highlighted().is_none(), "the highlight is put away until a key moves it");
+    assert_eq!(pane.highlighted(), None, "a jump shows no keyboard highlight");
     pane.requests.clear();
 
     let at = chevron(&pane, 1);
     click(&ctx, &mut pane, &agents, &mut time, at);
     assert!(pane.requests.is_empty(), "the chevron isn't the row");
     assert!(pane.expanded.contains(&key(1)));
-    assert_eq!(pane.selected, Some(key(1)));
+    assert_eq!((pane.selected, pane.highlighted()), (Some(key(1)), None), "the keyboard follows, silently");
     assert_eq!(stops(&pane), [1, 2, 9]);
     let at = chevron(&pane, 1);
     click(&ctx, &mut pane, &agents, &mut time, at);

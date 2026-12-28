@@ -26,7 +26,7 @@ const SETTLE_MS: u64 = 500;
 /// reminded to (once per task).
 const NUDGE_AFTER: Duration = Duration::from_secs(45);
 /// Who reminders come from.
-const NEX: &str = "nex";
+pub(super) const NEX: &str = "nex";
 
 /// A message about to be sent.
 pub(super) struct Draft {
@@ -122,7 +122,7 @@ pub(super) fn post(state: &Arc<State>, d: Draft, force: bool) -> Result<(Vec<Str
 /// Whether a message can be typed in now: it has started up and isn't asking the user
 /// something (typing into a yes/no prompt would answer it). Just woken, it must have got
 /// back to idle too.
-fn can_take(a: &Agent) -> bool {
+pub(super) fn can_take(a: &Agent) -> bool {
     let now = now_ms();
     let s = a.session(now);
     // A CLI's first screen may be a dialog (Claude Code's, see `Agent::session`): wait until
@@ -164,38 +164,93 @@ pub(super) fn type_in_waiting(state: &State) {
     state.requeue(still);
 }
 
+/// Type a note from nex-host into `a` if it can take one at this very moment, and record it
+/// as sent. Whether it got it: it's never left waiting to be typed in later. As in [`post`],
+/// one that waits for messages (`nex-host recv`) gets it that way only.
+pub(super) fn type_now(state: &State, a: &Agent, body: &str) -> bool {
+    if !can_take(a) {
+        return false;
+    }
+    let m = letter(state, NEX, NEX, &a.id, &a.name, MessageKind::Note, Payload::text(body));
+    let rendered = proto::render(&m);
+    state.broker().post(m) == Posted::Taken || a.type_in(rendered).is_ok()
+}
+
 /// Type in the messages that were waiting, once their recipients can take them; remind
 /// agents that went quiet without reporting.
 pub(super) fn deliver_loop(state: &Arc<State>) {
-    struct Quiet {
-        task: String,
-        worked: bool,
-        idle_since: Option<Instant>,
-        nudged: bool,
-    }
-    let mut quiet: HashMap<String, Quiet> = HashMap::new();
+    let mut reminders = Reminders::new(NUDGE_AFTER);
     loop {
         std::thread::sleep(DELIVER_TICK);
         type_in_waiting(state);
+        reminders.check(state);
+    }
+}
 
+/// Where an agent with an unreported task is with it.
+struct Quiet {
+    task: String,
+    worked: bool,
+    idle_since: Option<Instant>,
+    nudged: bool,
+    /// Its transcript has been read for a usage limit in this idle spell.
+    looked: bool,
+}
+
+impl Quiet {
+    fn new(task: &str) -> Self {
+        Quiet { task: task.into(), worked: false, idle_since: None, nudged: false, looked: false }
+    }
+}
+
+/// Reminds agents that went quiet without reporting on their task (once per task).
+pub(super) struct Reminders {
+    after: Duration,
+    quiet: HashMap<String, Quiet>,
+}
+
+impl Reminders {
+    pub(super) fn new(after: Duration) -> Self {
+        Reminders { after, quiet: HashMap::new() }
+    }
+
+    pub(super) fn check(&mut self, state: &Arc<State>) {
         let agents = state.agents_where(|a| nex_host::clis::by_kind(&a.kind).is_some() && !a.exited());
-        quiet.retain(|id, _| agents.iter().any(|a| a.id == *id));
+        self.quiet.retain(|id, _| agents.iter().any(|a| a.id == *id));
         for a in agents {
             let Some(task) = state.broker().task(&a.id).filter(|t| !t.reported) else {
-                quiet.remove(&a.id);
+                self.quiet.remove(&a.id);
                 continue;
             };
-            let q = quiet.entry(a.id.clone()).or_insert_with(|| Quiet { task: task.id.clone(), worked: false, idle_since: None, nudged: false });
+            let q = self.quiet.entry(a.id.clone()).or_insert_with(|| Quiet::new(&task.id));
             if q.task != task.id {
-                *q = Quiet { task: task.id.clone(), worked: false, idle_since: None, nudged: false };
+                *q = Quiet::new(&task.id);
             }
-            match a.session(now_ms()).status {
+            let now = now_ms();
+            let s = a.session(now);
+            match s.status {
                 Status::Working => {
                     q.worked = true;
                     q.idle_since = None;
+                    a.carried_on();
                 }
-                Status::Idle if q.worked && !q.nudged => {
-                    if q.idle_since.get_or_insert_with(Instant::now).elapsed() >= NUDGE_AFTER {
+                Status::Idle => {
+                    if q.idle_since.is_none() {
+                        q.looked = false;
+                    }
+                    if q.idle_since.get_or_insert_with(Instant::now).elapsed() < self.after {
+                        continue;
+                    }
+                    // Once a spell, so a transcript isn't read every tick.
+                    if !q.looked {
+                        q.looked = true;
+                        if let Some(id) = s.claude.and_then(|c| c.session_id) {
+                            a.look_at_limit(&id);
+                        }
+                    }
+                    // One stopped by a usage limit can't report until that resets, and a
+                    // reminder would take the place of telling it to continue.
+                    if q.worked && !q.nudged && !a.stopped_by_limit() && a.held().is_none() {
                         q.nudged = true;
                         let body = format!(
                             "You've stopped without reporting on task {}. If it's finished, run nex-host done \"<what you did>\". If you're waiting for the user, ignore this.",
@@ -322,6 +377,46 @@ mod tests {
         assert_eq!((m.from.as_str(), m.from_name.as_str()), ("c1", "helper"));
         assert_eq!(m.payload.reply_to.as_deref(), Some(task[0].as_str()));
         assert_eq!(m.re.as_deref(), Some("do it"));
+        kill_all(&state);
+    }
+
+    #[test]
+    fn what_cant_be_typed_now_is_not_left_waiting() {
+        let state = state();
+        let a = start_kind(&state, "c1", "helper", &["sleep", "30"], None, "claude");
+        assert!(!type_now(&state, &a, "go on"), "it has only just started");
+        assert!(state.take_pending().is_empty());
+        assert!(state.broker().take("c1", &Filter::default(), Duration::ZERO).is_none(), "nor recorded as sent");
+        kill_all(&state);
+    }
+
+    #[test]
+    fn a_quiet_agent_with_an_unreported_task_is_reminded_once() {
+        let state = state();
+        start(&state, "p1", "boss", &["sleep", "30"], None);
+        // It prints, so it reads as working, then goes quiet.
+        let a = start_kind(&state, "c1", "helper", &["sh", "-c", "echo working; exec sleep 30"], Some("p1"), "claude");
+        post(&state, draft(Some("p1"), "helper", MessageKind::Task, "do it"), false).unwrap();
+        let mut reminders = Reminders::new(Duration::from_millis(100));
+        wait_for("it to work", WAIT, || a.session(now_ms()).status == Status::Working);
+        reminders.check(&state);
+        let notes = Filter { kind: Some(MessageKind::Note), ..Filter::default() };
+        let reminded = || state.broker().take("c1", &notes, Duration::ZERO);
+        assert!(reminded().is_none(), "not while it works");
+        let mut first = None;
+        wait_for("the reminder", WAIT, || {
+            reminders.check(&state);
+            first = reminded();
+            first.is_some()
+        });
+        let first = first.unwrap();
+        assert_eq!(first.from, NEX);
+        assert!(first.payload.body.starts_with("You've stopped without reporting"));
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(150));
+            reminders.check(&state);
+        }
+        assert!(reminded().is_none(), "once per task");
         kill_all(&state);
     }
 

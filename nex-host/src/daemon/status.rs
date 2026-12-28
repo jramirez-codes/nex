@@ -88,6 +88,7 @@ impl Agent {
             role: self.role.clone(),
             last_message: self.last_message.load(Ordering::Relaxed),
             subagents,
+            limited: self.limited(),
         };
         s.status = if resting && exit.is_none() { Status::Sleeping } else { s.compute_status(now) };
         // Without a session file to say so (before it reaches its prompt, and in versions that

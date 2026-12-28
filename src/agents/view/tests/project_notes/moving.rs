@@ -105,11 +105,35 @@ fn the_selection_stays_on_the_same_card() {
 
 #[test]
 fn delete_after_a_move_asks_about_the_note_at_its_new_file() {
-    let mut card = card_with(&[], "b");
-    moved(&mut card, &mut files(), 0, "archive/b.md", Order::Together);
-    card.press(Key::Delete);
-    let asked: Vec<_> = card.pane.requests.iter().map(|r| matches!(r, Request::DeleteNote { file, .. } if file == "archive/b.md")).collect();
-    assert_eq!(asked, [true], "{:?}", card.pane.requests);
+    for order in ORDERS {
+        let mut card = card_with(&[], "b");
+        card.pane.highlight(card.row("b"));
+        moved(&mut card, &mut files(), 0, "archive/b.md", order);
+        assert_eq!(card.pane.highlighted(), Some(card.row("b")), "{order:?}: the highlight goes with it");
+        card.press(Key::Delete);
+        let asked: Vec<_> = card.pane.requests.iter().map(|r| matches!(r, Request::DeleteNote { file, .. } if file == "archive/b.md")).collect();
+        assert_eq!(asked, [true], "{order:?}: {:?}", card.pane.requests);
+    }
+}
+
+#[test]
+fn a_move_shows_no_highlight_that_wasnt_showing() {
+    for order in ORDERS {
+        let mut card = card_with(&[], "b");
+        moved(&mut card, &mut files(), 0, "archive/b.md", order);
+        assert_eq!((card.pane.selected, card.pane.highlighted()), (Some(card.row("b")), None), "{order:?}");
+    }
+    // One put away by a click before the move is told of stays away.
+    let (mut card, folder) = (card_with(&[], "b"), Folder::local(PathBuf::from(DIR)));
+    card.pane.highlight(card.row("b"));
+    let mut files = files();
+    files[0] = "archive/b.md".into();
+    set(&mut card.lib, &files);
+    card.settle();
+    card.pane.view.unkey();
+    card.pane.note_moved(&folder, "b.md", "archive/b.md");
+    card.settle();
+    assert_eq!((card.pane.selected, card.pane.highlighted()), (Some(card.row("b")), None));
 }
 
 #[test]

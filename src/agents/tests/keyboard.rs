@@ -35,9 +35,9 @@ fn keys_move_through_rows_in_reading_order_and_jump() {
     assert_eq!(a.selected, Some(key(10)));
     assert!(a.key(Key::Enter, Modifiers::NONE));
     assert_eq!(a.requests, vec![crate::agents::Request::Focus(key(10))]);
-    assert!(a.view.jumped, "jumping puts the highlight away until a key moves it");
+    assert_eq!(a.highlighted(), None, "jumping puts the highlight away until a key moves it");
     assert!(a.key(Key::ArrowDown, Modifiers::NONE));
-    assert!(!a.view.jumped && a.view.reveal_selection, "moving shows it, and scrolls to it");
+    assert!(a.highlighted() == Some(key(11)) && a.view.reveal_selection, "moving shows it, and scrolls to it");
     // Shortcuts with modifiers aren't the pane's.
     assert!(!a.key(Key::J, Modifiers::CTRL));
     assert!(!a.key(Key::Q, Modifiers::NONE));
@@ -47,7 +47,13 @@ fn keys_move_through_rows_in_reading_order_and_jump() {
 fn delete_on_a_row_asks_to_stop_it() {
     let mut a = AgentsPane::new();
     a.targets = vec![row_at(key(1), 0), row_at(key(9), 1)];
+    // Where a click left the keyboard isn't shown: Delete is the pane's key, but does nothing.
     a.selected = Some(key(1));
+    for k in [Key::Delete, Key::Backspace] {
+        assert!(a.key(k, Modifiers::NONE));
+        assert!(a.requests.is_empty(), "nothing is highlighted");
+    }
+    a.highlight(key(1));
     assert!(a.key(Key::Delete, Modifiers::NONE));
     assert_eq!(a.requests, vec![crate::agents::Request::Dismiss(key(1))]);
 }

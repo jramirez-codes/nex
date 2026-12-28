@@ -40,5 +40,5 @@ pub mod subagents;
 pub use plumbing::sys;
 #[doc(hidden)]
 pub use plumbing::testing;
-pub use plumbing::{paths, util};
+pub use plumbing::{awake, paths, util};
 pub use subagents::transcript;

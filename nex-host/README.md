@@ -95,6 +95,32 @@ in its mailbox.
 A daemon with sleeping agents doesn't retire for a newer nex-host: the agents live in its
 memory only, so a new daemon couldn't wake them (see [Building](#building)).
 
+### Usage limits
+
+Claude Code stopped by a usage limit continues by itself a minute or two after the limit
+resets, but only while its process is alive. An agent that was put to sleep while limited is
+continued by the daemon instead: 30 s after the reset it's woken and, once it's ready, told to
+carry on with its task without repeating finished work. Agents that share a reset are woken 5 s
+apart.
+
+- The limit and its reset are read from the end of the conversation's transcript when the agent
+  goes to sleep. Only one whose latest turn ended on a usage limit is continued, not one that was
+  simply idle or stopped on another error. With no usable reset time, it's left asleep.
+- It's told once per limit. The transcript is read again just before: an agent that has moved on
+  since (you, a message or Claude Code's own timer got there first) isn't told, and one that hit
+  the limit again is continued at the later reset.
+- One you woke before the reset gets three and a half minutes after it to continue by itself. If
+  it's still stopped then, the daemon tells it.
+- One that hadn't slept when its limit reset is left to Claude Code's own timer, unless it goes to
+  sleep within those three and a half minutes, before the timer had its chance.
+- A limit that had already reset when the agent was started (an old conversation opened again) is
+  ignored. One whose reset is still ahead, as after restoring a limited agent's pane, isn't.
+- An agent held for one conversation and then found in another, because its own couldn't be
+  resumed or you switched, is never continued in that other one: it may be another agent's.
+- One that was woken but isn't ready for its message within 30 minutes is left as it is.
+- A reset that passes while the computer is suspended is acted on when it's back.
+- With `NEX_HOST_SLEEP_AFTER=0` nothing sleeps, so Claude Code's own timer does it all.
+
 Agents started with `launch` run under your login shell (`$SHELL -l -c 'exec …'`), so they get
 the `PATH` you'd have after logging in. Agents started with `run` get the environment of the
 shell `run` was typed in.
@@ -169,7 +195,8 @@ Delivery rules:
 - Helpers end when the agent that spawned them does.
 - An agent that exits without reporting sends a `done` with `verdict="failed"` on its way
   out.
-- One that goes quiet for 45 s after working, without reporting, is reminded once.
+- One that goes quiet for 45 s after working, without reporting, is reminded once. One stopped
+  by a [usage limit](#usage-limits) isn't, until it has continued.
 - Claude Code spawned this way may run `nex-host` commands without asking:
   `--allowedTools "Bash(nex-host:*)"`.
 
@@ -208,7 +235,8 @@ retry = { stage = "build", unless = "approved", max = 3 }
   and `{<stage>.verdict}`, `{<stage>.files}` and `{<stage>.pr}` its fields. Anything else
   in braces stays as it is.
 - At the top, `kind` is the agent stages run when they don't say (default `claude`), and
-  `timeout` how long a stage may take, like `90m` (default `2h`).
+  `timeout` how long a stage may take, like `90m` (default `2h`). Time its agent spends stopped
+  by a [usage limit](#usage-limits) doesn't count.
 - The runner uses the same `spawn`, `send` and `recv` as any agent.
 - When `retry` sends the run back, agents still running get the new task as a message, so
   they keep their context.

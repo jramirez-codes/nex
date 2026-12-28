@@ -14,10 +14,12 @@
 //! what to do (an [`Action`]), and `run_each` in `run/queue.rs` does it.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use nex_host::awake::Moment;
 use nex_host::proto::Verdict;
 
+use crate::pipeline::due::Due;
 use crate::pipeline::{Outcome, SEND_BACKS};
 use crate::util::first_text_line as first_line;
 
@@ -39,9 +41,9 @@ struct Source {
     id: String,
     name: String,
     batch: usize,
-    /// It has a task it hasn't reported on, due by `deadline`.
+    /// It has a task it hasn't reported on, due at `due`.
     working: bool,
-    deadline: Instant,
+    due: Due,
     /// Times it has been sent back since its last approval.
     tries: u32,
 }
@@ -65,7 +67,7 @@ pub struct Queue {
     /// Reports waiting for the reviewer: (source index, report).
     line: VecDeque<(usize, Outcome)>,
     /// What the reviewer has now, and when it's due.
-    reviewing: Option<(usize, Outcome, Instant)>,
+    reviewing: Option<(usize, Outcome, Due)>,
     /// Everything approved, in order: (source name, PR).
     merged: Vec<(String, Option<String>)>,
     /// The last [`Action::Say`] line.
@@ -94,8 +96,8 @@ impl Queue {
     }
 
     /// Agent `id` (stage `name`) is working on a task of `batch`.
-    pub fn add(&mut self, id: &str, name: &str, batch: usize, now: Instant) {
-        self.sources.push(Source { id: id.into(), name: name.into(), batch, working: true, deadline: now + self.timeout, tries: 0 });
+    pub fn add(&mut self, id: &str, name: &str, batch: usize, now: Moment) {
+        self.sources.push(Source { id: id.into(), name: name.into(), batch, working: true, due: Due::new(now, self.timeout), tries: 0 });
     }
 
     /// Nothing in line or being reviewed, and no source working.
@@ -143,7 +145,7 @@ impl Queue {
 
     /// A `done` from agent `from`. `alive` says whether an agent is still running (a
     /// source that ended can't be sent back).
-    pub fn done(&mut self, from: &str, o: Outcome, alive: &dyn Fn(&str) -> bool, now: Instant) -> Vec<Action> {
+    pub fn done(&mut self, from: &str, o: Outcome, alive: &dyn Fn(&str) -> bool, now: Moment) -> Vec<Action> {
         let mut out = Vec::new();
         if self.reviewer.as_deref() == Some(from) {
             if let Some((i, report, _)) = self.reviewing.take() {
@@ -170,15 +172,18 @@ impl Queue {
     }
 
     /// Whatever is past its time: a source that didn't report, a reviewer that didn't.
-    pub fn overdue(&mut self, alive: &dyn Fn(&str) -> bool, now: Instant) -> Vec<Action> {
+    /// `limited` says how much of the time awake since then (unix ms) an agent was stopped by
+    /// a usage limit, which doesn't count.
+    pub fn overdue(&mut self, alive: &dyn Fn(&str) -> bool, limited: &dyn Fn(&str, u64) -> Duration, now: Moment) -> Vec<Action> {
         let mut out = Vec::new();
-        if self.reviewing.as_ref().is_some_and(|(_, _, due)| now >= *due)
+        let reviewer = self.reviewer.as_deref();
+        if self.reviewing.as_mut().is_some_and(|(_, _, due)| due.late(now, |w| reviewer.map_or(Duration::ZERO, |id| limited(id, w))))
             && let Some((i, report, _)) = self.reviewing.take()
         {
             let late = Outcome { verdict: Some(Verdict::Failed), ..Outcome::text(format!("{} didn't report in time", self.stage)) };
             self.verdict(i, report, late, alive, now, &mut out);
         }
-        for s in self.sources.iter_mut().filter(|s| s.working && now >= s.deadline) {
+        for s in self.sources.iter_mut().filter_map(|s| (s.working && s.due.late(now, |w| limited(&s.id, w))).then_some(s)) {
             s.working = false;
             out.push(Action::Say(format!("✗ no report in time from {}", s.name)));
             self.batches[s.batch].failed.push(s.name.clone());
@@ -189,7 +194,7 @@ impl Queue {
     }
 
     /// What the reviewer said about source `i`'s `report`.
-    fn verdict(&mut self, i: usize, report: Outcome, v: Outcome, alive: &dyn Fn(&str) -> bool, now: Instant, out: &mut Vec<Action>) {
+    fn verdict(&mut self, i: usize, report: Outcome, v: Outcome, alive: &dyn Fn(&str) -> bool, now: Moment, out: &mut Vec<Action>) {
         let s = &mut self.sources[i];
         let pr = pr_note(&report);
         match v.verdict {
@@ -202,7 +207,7 @@ impl Queue {
             Some(Verdict::Changes) if s.tries < SEND_BACKS && alive(&s.id) => {
                 s.tries += 1;
                 s.working = true;
-                s.deadline = now + self.timeout;
+                s.due = Due::new(now, self.timeout);
                 out.push(Action::Say(format!("↺ {}{pr} sent back ({}/{SEND_BACKS}): {}", s.name, s.tries, first_line(&v.body))));
                 let body = format!(
                     "{} sent your work back. What it said:\n{}\n\nFix it (rebase onto the main branch first if it conflicts), push, and report again with nex-host done (with --pr).",
@@ -224,7 +229,7 @@ impl Queue {
 
     /// Start the next review if the reviewer is free, and tell each batch that has just
     /// settled how it went.
-    fn advance(&mut self, now: Instant, out: &mut Vec<Action>) {
+    fn advance(&mut self, now: Moment, out: &mut Vec<Action>) {
         for b in 0..self.batches.len() {
             let busy = |i: usize| self.sources[i].batch == b;
             let open = self.sources.iter().any(|s| s.batch == b && s.working)
@@ -275,7 +280,7 @@ impl Queue {
             self.merged.iter().map(|(n, pr)| pr.as_ref().map_or_else(|| n.clone(), |p| format!("PR {p} ({n})"))).collect::<Vec<_>>().join(", ")
         };
         out.push(Action::Review { from: s.name.clone(), task: self.batches[s.batch].task.clone(), report: report.clone(), merged });
-        self.reviewing = Some((i, report, now + self.timeout));
+        self.reviewing = Some((i, report, Due::new(now, self.timeout)));
     }
 }
 
@@ -307,10 +312,11 @@ mod tests {
 
     const T: Duration = Duration::from_secs(60);
     const ALIVE: &dyn Fn(&str) -> bool = &|_| true;
+    const NEVER: &dyn Fn(&str, u64) -> Duration = &|_, _| Duration::ZERO;
 
     #[test]
     fn every_report_is_reviewed_including_after_a_send_back_and_later_ones() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "add a stats command");
         q.add("b1", "build", b, now);
@@ -343,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_title_says_how_the_work_stands_and_what_happened_last() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build", b, now);
@@ -376,13 +382,13 @@ mod tests {
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build", b, now);
-        q.overdue(ALIVE, now + T);
+        q.overdue(ALIVE, NEVER, now + T);
         assert_eq!(q.title(), "1 failed — ✗ finished. merge approved 0: nothing; not approved: build");
     }
 
     #[test]
     fn one_review_at_a_time_first_come_first_served() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         for (id, name) in [("a", "build-a"), ("b", "build-b"), ("c", "build-c")] {
@@ -400,7 +406,7 @@ mod tests {
 
     #[test]
     fn joined_batches_share_the_reviewer_and_hear_about_their_own_work() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let first = q.batch("user", "feature one");
         q.add("b1", "build", first, now);
@@ -425,7 +431,7 @@ mod tests {
 
     #[test]
     fn failures_settle_a_batch_as_not_approved() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build-a", b, now);
@@ -445,17 +451,48 @@ mod tests {
 
     #[test]
     fn late_sources_and_reviewers_time_out() {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut q = Queue::new("merge", T);
         let b = q.batch("user", "go");
         q.add("a", "build-a", b, now);
         q.add("b", "build-b", b, now);
         q.reviewer = Some("rev".into());
         q.done("a", report("a", "1"), ALIVE, now);
-        assert!(q.overdue(ALIVE, now + T / 2).is_empty());
-        let a = q.overdue(ALIVE, now + T);
+        assert!(q.overdue(ALIVE, NEVER, now + T / 2).is_empty());
+        let a = q.overdue(ALIVE, NEVER, now + T);
         assert!(a.contains(&Action::Say("✗ no report in time from build-b".into())), "{a:?}");
         assert_eq!(tells(&a), ["The pipeline finished. merge approved 0: nothing; not approved: build-a, build-b"]);
+        assert!(q.idle());
+    }
+
+    #[test]
+    fn time_stopped_by_a_limit_does_not_make_a_source_late() {
+        let now = Moment::now();
+        let mut q = Queue::new("merge", T);
+        let b = q.batch("user", "go");
+        q.add("a", "build-a", b, now);
+        q.add("b", "build-b", b, now);
+        let limited: &dyn Fn(&str, u64) -> Duration = &|id, _| if id == "a" { T } else { Duration::ZERO };
+        let a = q.overdue(ALIVE, limited, now + T);
+        assert_eq!(a, [Action::Say("✗ no report in time from build-b".into())]);
+        assert!(q.overdue(ALIVE, limited, now + T * 3 / 2).is_empty());
+        let a = q.overdue(ALIVE, limited, now + T * 2);
+        assert!(a.contains(&Action::Say("✗ no report in time from build-a".into())), "{a:?}");
+        assert!(q.idle());
+    }
+
+    #[test]
+    fn time_stopped_by_a_limit_does_not_make_the_reviewer_late() {
+        let now = Moment::now();
+        let mut q = Queue::new("merge", T);
+        let b = q.batch("user", "go");
+        q.add("a", "build-a", b, now);
+        q.reviewer = Some("rev".into());
+        q.done("a", report("a", "1"), ALIVE, now);
+        let limited: &dyn Fn(&str, u64) -> Duration = &|id, _| if id == "rev" { T } else { Duration::ZERO };
+        assert!(q.overdue(ALIVE, limited, now + T).is_empty());
+        assert!(!q.idle());
+        assert!(!q.overdue(ALIVE, limited, now + T * 2).is_empty());
         assert!(q.idle());
     }
 }

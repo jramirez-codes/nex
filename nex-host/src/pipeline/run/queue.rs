@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use nex_host::awake::Moment;
 use nex_host::proto::{Message, MessageKind, Payload, Verdict};
 
 use crate::client;
@@ -15,7 +16,7 @@ use crate::pipeline::spec::{Stage, fill, fill_each};
 
 use super::inbox::Inbox;
 use super::stage::Ctx;
-use super::{alive, message_body, name_of, outcome};
+use super::{alive, limited, message_body, name_of, outcome};
 
 /// How long the `each` loop waits for a message before it looks at Enter and at what's
 /// overdue again (Enter is local; what's overdue asks the daemon only about agents that
@@ -36,7 +37,7 @@ pub(super) fn run_each(
 ) -> io::Result<i32> {
     let p = ctx.p;
     let mut q = each::Queue::new(&each.name, p.stage_timeout());
-    let now = Instant::now();
+    let now = Moment::now();
     // The run's own task came from whoever started it (nobody gives a pipeline its task,
     // so that's its parent, or the user).
     let first = q.batch("@parent", task);
@@ -51,12 +52,12 @@ pub(super) fn run_each(
         if enter.try_recv().is_ok() {
             break;
         }
-        let mut actions = q.overdue(alive_fn, Instant::now());
+        let mut actions = q.overdue(alive_fn, &limited, Moment::now());
         match inbox.next(TICK)? {
             Some(m) if m.kind == MessageKind::Task && p.joinable() => join(ctx, &mut q, m, results),
             Some(m) if m.kind == MessageKind::Done => {
                 let from = m.from.clone();
-                actions.extend(q.done(&from, outcome(m), alive_fn, Instant::now()));
+                actions.extend(q.done(&from, outcome(m), alive_fn, Moment::now()));
             }
             _ => {}
         }
@@ -98,7 +99,7 @@ fn join(ctx: &mut Ctx, q: &mut each::Queue, m: Message, results: &HashMap<String
         // Its own name (`build-2`), so the line tells the features apart.
         let name = name_of(&id).unwrap_or_else(|| s.name.clone());
         println!("▸ {name} ({}) is on it: {id}", ctx.kind(s).as_deref().unwrap_or("claude"));
-        q.add(&id, &name, b, Instant::now());
+        q.add(&id, &name, b, Moment::now());
     }
 }
 

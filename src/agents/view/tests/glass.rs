@@ -108,7 +108,6 @@ fn the_glass_glides_from_a_working_card_to_an_asleep_one_and_back_undimmed() {
     let ctx = context(true);
     let list = Agents::new(vec![with_status(agent(1, None), Status::Working), asleep(agent(2, None))]);
     let (mut pane, mut time) = (AgentsPane::new(), 0.0);
-    pane.view.jumped = true;
     let first = Viewing { panes: vec![1], primary: Some(1), pinned: vec![] };
     for _ in 0..30 {
         frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &first);
@@ -195,8 +194,7 @@ fn the_glass_glides_to_every_kind_of_row() {
             for k in &case.open {
                 pane.expanded.insert(key(*k));
             }
-            pane.selected = Some(key(100));
-            pane.view.jumped = false;
+            pane.highlight(key(100));
             let start = Viewing { panes: vec![100], primary: Some(100), pinned: vec![] };
             for _ in 0..30 {
                 frame_viewing(&ctx, &mut pane, &list, &mut time, vec![], &start);
@@ -207,7 +205,7 @@ fn the_glass_glides_to_every_kind_of_row() {
             if by_jump {
                 pane.jump(key(target));
             } else {
-                pane.selected = Some(key(target));
+                pane.highlight(key(target));
             }
             let got = glide(&ctx, &mut pane, &list, &mut time, &viewing, target, 20);
             let bad = glide_problems(&got, from, to);

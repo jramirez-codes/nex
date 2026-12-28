@@ -86,7 +86,7 @@ fn clicking_a_note_or_new_note_asks_the_app_and_the_notes_row_asks_nothing() {
     let at = on(&pane, new);
     click_at(&ctx, &mut pane, &agents, &lib, &mut time, at, &view);
     assert_eq!(pane.requests, vec![Request::NewNote { folder: Folder::local(PathBuf::from(DIR)) }]);
-    assert_eq!(pane.selected, Some(new), "the selection moved there");
+    assert_eq!((pane.selected, pane.highlighted()), (Some(new), None), "the keyboard moved there, silently");
     pane.requests.clear();
     // Enter and Space do as a click does.
     pane.selected = Some(first);

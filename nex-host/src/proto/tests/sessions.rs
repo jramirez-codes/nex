@@ -15,6 +15,18 @@ fn sessions_round_trip() {
 }
 
 #[test]
+fn the_times_on_a_usage_limit_are_optional() {
+    // One with none looks the same to an older client, and an older daemon's line has none.
+    let line = serde_json::to_string(&session()).unwrap();
+    assert!(!line.contains("limited"), "{line}");
+    assert_eq!(serde_json::from_str::<Session>(&line).unwrap(), session());
+    let limited = Session { limited: vec![LimitedSpan { from: 1, to: Some(5) }, LimitedSpan { from: 7, to: None }], ..session() };
+    let line = serde_json::to_string(&limited).unwrap();
+    assert!(line.contains(r#""limited":[{"from":1,"to":5},{"from":7}]"#), "{line}");
+    assert_eq!(serde_json::from_str::<Session>(&line).unwrap(), limited);
+}
+
+#[test]
 fn status_prefers_exit_then_claude_then_bell_then_title_then_output() {
     let mut s = session();
     s.exit = Some(0);
