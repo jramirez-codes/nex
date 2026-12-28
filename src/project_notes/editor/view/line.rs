@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use egui::emath::GuiRounding;
 use egui::epaint::text::PlacedRow;
 use egui::text::CCursor;
 use egui::{Galley, Pos2, Rect, Vec2};
@@ -12,7 +13,7 @@ use crate::project_notes::editor::model::LineKind;
 use crate::project_notes::editor::model::inline::{self, Span};
 use crate::project_notes::editor::view::sizes::*;
 use crate::project_notes::editor::view::table::TableLine;
-use crate::project_notes::editor::view::text::end_x;
+use crate::project_notes::editor::view::text::{Seat, end_x};
 
 /// One line, laid out. Positions are in the column's own coordinates: x from its left edge,
 /// y from the top of the content.
@@ -58,6 +59,8 @@ pub struct LineView {
     pub links: Vec<Range<usize>>,
     /// The height of the first row.
     pub pitch: f32,
+    /// Where the letters are in the rows. A marker's middle is the first row's.
+    pub seat: Seat,
     /// The zoom it was laid out at.
     pub zoom: f32,
 }
@@ -86,11 +89,17 @@ impl LineView {
         self.lead.as_ref().zip(self.lead_left()).map(|(g, left)| left + g.pos_from_cursor(CCursor::new(col)).min.x)
     }
 
+    /// Where its galley is drawn, with the column's top left at `origin`: on a whole pixel. What is
+    /// to be level with the text starts from here; rounded by itself, it could go the other way.
+    pub fn text_at(&self, origin: Pos2, ppp: f32) -> Pos2 {
+        Pos2::new(origin.x + self.x, (origin.y + self.top).round_to_pixels(ppp) + self.seat.drop)
+    }
+
     /// The checkbox of a task line that draws one.
     pub fn checkbox(&self) -> Option<Rect> {
         (matches!(self.kind, LineKind::Task { .. }) && !self.hidden && self.lead.is_none()).then(|| {
             Rect::from_min_size(
-                Pos2::new(TASK_PAD * self.zoom + self.step * self.level as f32, self.top + (self.pitch - BOX * self.zoom) / 2.0),
+                Pos2::new(TASK_PAD * self.zoom + self.step * self.level as f32, self.top + self.seat.middle - BOX * self.zoom / 2.0),
                 Vec2::splat(BOX * self.zoom),
             )
         })

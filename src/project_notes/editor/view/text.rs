@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use egui::emath::GuiRounding;
 use egui::text::{CCursor, LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, FontId, Galley, Painter, Stroke};
 
@@ -173,23 +174,68 @@ fn append_code(job: &mut LayoutJob, chars: &[char], l: &Look, colors: Option<&Li
     }
 }
 
-/// How far below a row's top `font` puts its baseline.
-pub(super) fn ascent(p: &Painter, font: FontId) -> f32 {
-    p.layout_no_wrap("x".to_owned(), font, Color32::WHITE).rows[0].glyphs[0].font_impl_ascent
+/// How far below its row's top egui puts the baseline of `font` in a line that looks like `l`, in
+/// whole pixels.
+fn baseline(p: &Painter, l: &Look, font: FontId) -> f32 {
+    let format = format(l, font, Color32::WHITE, false);
+    p.layout_job(LayoutJob::single_section("x".to_owned(), format)).rows[0].glyphs[0].pos.y
 }
 
-/// Move the glyphs of the char ranges `codes` (inline code) down by `drop`, onto the baseline
-/// of the text around them. egui puts each font's baseline its own ascent below the row's top,
-/// whatever `valign` says when the line heights are equal, so a smaller font sits high. The
-/// rows themselves keep their heights.
-pub(super) fn lower(galley: &mut Arc<Galley>, codes: &[Range<usize>], drop: f32) {
+/// Put all the letters of `galley`, the text of `spans` in a line that looks like `l`, on the
+/// baseline of the line's own font. egui puts each font's baseline its own ascent below the row's
+/// top, whatever `valign` says when the line heights are equal: inline code's smaller font sits
+/// high, and a bold font that has another ascent than the regular one (macOS's) is off too.
+pub(super) fn level(p: &Painter, galley: &mut Arc<Galley>, spans: &[Span], l: &Look) {
+    let own = font(l, false, false);
+    let mut idx = 0;
+    for s in spans {
+        let from = idx;
+        idx += s.text.chars().count();
+        let font = font(l, s.bold, s.code);
+        if font == own {
+            continue;
+        }
+        let drop = baseline(p, l, own.clone()) - baseline(p, l, font);
+        if drop != 0.0 {
+            lower(galley, from..idx, drop);
+        }
+    }
+}
+
+/// Where a line's letters are in its rows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Seat {
+    /// Where its galley has the first row's baseline.
+    pub baseline: f32,
+    /// How far below where its galley has them they are drawn, in whole pixels.
+    pub drop: f32,
+    /// The middle of its first row's capitals as drawn, from the row's top.
+    pub middle: f32,
+}
+
+/// Where the letters of a line that looks like `l` go: the middle of a capital, from the baseline
+/// to its top, in the middle of the row. egui leaves all the room a tall line has below its
+/// letters, which puts them above the middle, where a bullet or a checkbox is.
+pub(super) fn seat(p: &Painter, l: &Look) -> Seat {
+    // In the line's own format: how a row's height rounds moves the baseline.
+    let format = format(l, font(l, false, false), Color32::WHITE, false);
+    let g = p.layout_job(LayoutJob::single_section("H".to_owned(), format));
+    let capital = &g.rows[0].glyphs[0];
+    let high = capital.pos.y + capital.uv_rect.offset.y + capital.uv_rect.size.y / 2.0;
+    // (The row's own height: egui rounds the line's to a pixel and then to 1/32 of a point.)
+    let drop = (g.rows[0].size.y / 2.0 - high).round_to_pixels(p.pixels_per_point());
+    Seat { baseline: capital.pos.y, drop, middle: high + drop }
+}
+
+/// Move the glyphs of the chars `range` down by `drop`. The rows keep their heights.
+fn lower(galley: &mut Arc<Galley>, range: Range<usize>, drop: f32) {
     let galley = Arc::make_mut(galley);
     let mut start = 0;
     for placed in &mut galley.rows {
         let row = Arc::make_mut(&mut placed.row);
         let chars = row.glyphs.len();
         for (i, glyph) in row.glyphs.iter_mut().enumerate() {
-            if !codes.iter().any(|r| r.contains(&(start + i))) {
+            if !range.contains(&(start + i)) {
                 continue;
             }
             glyph.pos.y += drop;
