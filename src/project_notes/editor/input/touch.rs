@@ -60,7 +60,7 @@ pub struct Touch {
     /// What a double or triple click acts on.
     first: Option<Press>,
     /// The word a long press took (its ends): moving on extends from it.
-    word: Option<(Pos, Pos)>,
+    pub(in crate::project_notes::editor) word: Option<(Pos, Pos)>,
     /// A mouse drag moved while its button was down.
     dragged: bool,
     /// A long press on empty space: where, in column coordinates, so the menu has a place

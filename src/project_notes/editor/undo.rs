@@ -1,4 +1,6 @@
-//! Undo and redo: a snapshot of the document and caret before each step.
+//! Undo and redo: a snapshot of the document and caret before each step. A step recorded before
+//! someone else changed the note gets that change when it is restored (see `outside`), so undo
+//! takes back only what the user did.
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::Pos;
@@ -9,17 +11,29 @@ const UNDO_DEPTH: usize = 200;
 /// The document and caret at one moment, for undo.
 #[derive(Clone)]
 pub(super) struct Snap {
-    lines: Vec<String>,
-    ids: Vec<u64>,
-    caret: Pos,
-    anchor: Option<Pos>,
+    pub(super) lines: Vec<String>,
+    pub(super) ids: Vec<u64>,
+    pub(super) caret: Pos,
+    pub(super) anchor: Option<Pos>,
+    /// The edit count when this was the text.
+    pub(super) at: u64,
+    /// How many outside changes (see `outside`) this text already has.
+    pub(super) outside: u64,
     /// The folded lines' ids, for a step that may open a fold: undoing it folds them again.
     folds: Option<Vec<u64>>,
 }
 
 impl Editor {
     pub(super) fn snapshot(&self) -> Snap {
-        Snap { lines: self.lines.clone(), ids: self.ids.clone(), caret: self.caret, anchor: self.anchor, folds: None }
+        Snap {
+            lines: self.lines.clone(),
+            ids: self.ids.clone(),
+            caret: self.caret,
+            anchor: self.anchor,
+            at: self.edits,
+            outside: self.outsides.count,
+            folds: None,
+        }
     }
 
     pub(super) fn push_undo(&mut self, snap: Snap) {
@@ -70,18 +84,30 @@ impl Editor {
     }
 
     pub(super) fn undo(&mut self) {
-        if let Some(s) = self.undo.pop() {
-            let now = if s.folds.is_some() { self.snapshot_folds() } else { self.snapshot() };
+        if let Some((s, now)) = self.step(false) {
             self.redo.push(now);
             self.restore(s);
         }
     }
 
     pub(super) fn redo(&mut self) {
-        if let Some(s) = self.redo.pop() {
-            let now = if s.folds.is_some() { self.snapshot_folds() } else { self.snapshot() };
+        if let Some((s, now)) = self.step(true) {
             self.undo.push(now);
             self.restore(s);
+        }
+    }
+
+    /// The next step to undo (or redo), brought up to the outside changes, and the snapshot of
+    /// the text it replaces.
+    fn step(&mut self, redo: bool) -> Option<(Snap, Snap)> {
+        loop {
+            let mut s = if redo { self.redo.pop() } else { self.undo.pop() }?;
+            // One that an outside change has made the text on screen would do nothing.
+            if self.catch_up(&mut s) && s.lines == self.lines {
+                continue;
+            }
+            let now = if s.folds.is_some() { self.snapshot_folds() } else { self.snapshot() };
+            return Some((s, now));
         }
     }
 }
