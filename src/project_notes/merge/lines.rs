@@ -1,5 +1,6 @@
 //! What became of each line of the base on one side of a merge.
 
+use super::added;
 use super::diff::{Hunk, hunks};
 use super::words::{ALIKE, Content, share};
 use std::ops::Range;
@@ -65,6 +66,26 @@ impl Side {
     pub fn replaced(&self, gap: usize) -> Range<usize> {
         let gone = self.fates[..gap].iter().rev().take_while(|f| **f == Fate::Gone).count();
         gap - gone..gap
+    }
+
+    /// Lines put in where others went can as well stand before any of those: put the ones that
+    /// `other` has there too beside its own. `lines` and `others` are the two sides' lines.
+    pub fn align(&mut self, lines: &[String], other: &Side, others: &[String]) {
+        for gap in 1..self.gaps.len() {
+            if self.gaps[gap].is_empty() || self.fates[gap - 1] != Fate::Gone {
+                continue;
+            }
+            let first = self.gaps[gap].start;
+            let mut run = None;
+            for at in self.replaced(gap).filter(|&at| !other.gaps[at].is_empty()) {
+                let run = run.get_or_insert_with(|| added::Run::of(&lines[self.gaps[gap].clone()]));
+                let (from, to) = (self.gaps[gap].start, first + run.shared(&others[other.gaps[at].clone()]));
+                if to > from {
+                    self.gaps[at] = from..to;
+                    self.gaps[gap].start = to;
+                }
+            }
+        }
     }
 
     /// The gap with what replaced line `line`, which is gone.

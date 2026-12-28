@@ -52,7 +52,9 @@ pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) 
     let last = |side: &[String]| side.last().filter(|l| l.is_empty()).map(|_| side.len() - 1);
     let (last_mine, last_theirs) = (last(mine), last(theirs));
     let (base, mine, theirs) = (body(base), body(mine), body(theirs));
-    let (mut m, t) = (Side::of(base, mine), Side::of(base, theirs));
+    let (mut m, mut t) = (Side::of(base, mine), Side::of(base, theirs));
+    m.align(mine, &t, theirs);
+    t.align(theirs, &m, mine);
     if clash == Clash::Theirs {
         // Where theirs changed or took out a line that mine replaced, theirs is right.
         for gap in (0..=base.len()).filter(|&g| !m.gaps[g].is_empty()).collect::<Vec<_>>() {
@@ -62,12 +64,14 @@ pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) 
         }
     }
     let mut out = Out { mine, theirs, lines: Vec::with_capacity(mine.len().max(theirs.len())) };
+    // The last gap looked at below: lines gone together have one.
+    let mut hoisted = None;
     for (i, was) in base.iter().enumerate() {
         out.put_in(m.gaps[i].clone(), t.gaps[i].clone());
         match (m.fates[i], t.fates[i]) {
             // A line kept can still differ in the blanks at its end.
             (Fate::Kept(a), Fate::Kept(b)) if theirs[b] == *was => out.push(&mine[a], Some(a), Some(b)),
-            (Fate::Kept(a), Fate::Kept(b) | Fate::Edited(b)) => out.push(&theirs[b], Some(a), Some(b)),
+            (Fate::Kept(a), Fate::Kept(b) | Fate::Edited(b)) => out.push(&words::with_end_of(was, &mine[a], &theirs[b]), Some(a), Some(b)),
             (Fate::Edited(a), Fate::Kept(b)) => out.push(&mine[a], Some(a), Some(b)),
             (Fate::Edited(a), Fate::Edited(b)) => {
                 if let Some(text) = words::weave(was, &mine[a], &theirs[b], clash) {
@@ -87,11 +91,14 @@ pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) 
             }
             (Fate::Edited(a), Fate::Gone) if clash == Clash::Both => out.push(&mine[a], Some(a), None),
             (Fate::Gone, Fate::Edited(b)) => {
-                // What mine has in its place goes first, unless theirs has that too.
-                let gap = m.replacement(i);
-                if diff::position(&theirs[t.gaps[gap].clone()], &mine[m.gaps[gap].clone()]).is_none() {
-                    out.put_in(m.gaps[gap].clone(), 0..0);
-                    m.gaps[gap].start = m.gaps[gap].end;
+                // What mine has in its place goes first, unless theirs has some of that too.
+                if hoisted.is_none_or(|gap| gap <= i) {
+                    let gap = m.replacement(i);
+                    hoisted = Some(gap);
+                    if added::Run::of(&mine[m.gaps[gap].clone()]).shared(&theirs[t.gaps[gap].clone()]) == 0 {
+                        out.put_in(m.gaps[gap].clone(), 0..0);
+                        m.gaps[gap].start = m.gaps[gap].end;
+                    }
                 }
                 out.push(&theirs[b], None, Some(b));
             }
@@ -132,9 +139,9 @@ pub fn began_from<'a>(base: &'a str, tried: &'a [String], theirs: &str) -> &'a s
             return false;
         }
         let c = Side::of(was, change);
-        let lines = c.fates.iter().zip(&t.fates).all(|(c, t)| match (*c, *t) {
+        let lines = c.fates.iter().zip(&t.fates).enumerate().all(|(i, (c, t))| match (*c, *t) {
             (Fate::Kept(_), _) | (Fate::Gone, Fate::Gone) => true,
-            (Fate::Edited(a), Fate::Edited(b)) => words::has_pieces(&now[b], &change[a]),
+            (Fate::Edited(a), Fate::Edited(b)) => words::has_change(&was[i], &change[a], &now[b]),
             _ => false,
         });
         lines && c.gaps.iter().zip(&t.gaps).all(|(c, t)| added::has(&now[t.clone()], &change[c.clone()]))
@@ -157,12 +164,18 @@ pub fn lost_words(mine: &[String], theirs: &[String], merged: &[Line]) -> bool {
     m.iter().any(|(word, n)| t.get(word).is_some_and(|k| r.get(word).copied().unwrap_or(0) < *n.min(k)))
 }
 
+/// The most lines looked at for one that a caret's line became.
+const MAX_LOOKED: usize = 64;
+
 /// Where line `line`, column `col` of `mine` is in `merged`: on the same words, or, when its
 /// line is gone, at the start of what is there now (else at the end of the text). A line theirs
 /// moved is found by its text.
 pub fn place(mine: &[String], merged: &[Line], line: usize, col: usize) -> (usize, usize) {
     if let Some(at) = merged.iter().position(|l| l.mine == Some(line)) {
-        return (at, col_in(&mine[line], &merged[at].text, col));
+        let (from, to) = (&mine[line], &merged[at].text);
+        // After a blank just typed at the end, the next word goes at the end.
+        let at_end = col == from.chars().count() && [from, to].iter().all(|l| l.ends_with(char::is_whitespace));
+        return (at, if at_end { to.chars().count() } else { col_in(from, to, col) });
     }
     if words::split(&mine[line]).next().is_some()
         && let Some(moved) = merged.iter().position(|l| l.mine.is_none() && l.text == mine[line])
@@ -171,6 +184,13 @@ pub fn place(mine: &[String], merged: &[Line], line: usize, col: usize) -> (usiz
     }
     // After the last line above it that is still there.
     let at = merged.iter().rposition(|l| l.mine.is_some_and(|m| m < line)).map_or(0, |above| above + 1);
+    // One of theirs there can be the line much reworded: enough for a caret, not for a merge.
+    let was = words::Content::of(&mine[line]);
+    let shares = |l: &Line| words::share(&was, &words::Content::of(&l.text));
+    let there = merged[at..].iter().take_while(|l| l.mine.is_none()).take(MAX_LOOKED).map(shares).enumerate();
+    if let Some((n, _)) = there.filter(|(_, share)| *share >= 0.3).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))) {
+        return (at + n, col_in(&mine[line], &merged[at + n].text, col));
+    }
     if at < merged.len() { (at, 0) } else { (merged.len().saturating_sub(1), merged.last().map_or(0, |l| l.text.chars().count())) }
 }
 

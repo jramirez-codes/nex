@@ -2,6 +2,7 @@
 
 use super::diff::{common, hunks, position};
 use super::words;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// A line of the merged run: its number in mine, in theirs, or in both.
@@ -16,11 +17,10 @@ pub fn together(mine: &[String], theirs: &[String]) -> Vec<Pair> {
         return out;
     }
     let (m, t) = (blocks(mine), blocks(theirs));
-    // Blank lines, rules and the like are in many places: they are no sign of the same text.
     let key = |lines: &[String], blocks: &[Range<usize>], side: usize| -> Vec<(String, usize)> {
         let of = |(n, b): (usize, &Range<usize>)| {
             let text = lines[b.clone()].join("\n");
-            let says = words::split(&text).next().is_some();
+            let says = says(&text);
             (text, if says { 0 } else { 2 * n + side })
         };
         blocks.iter().enumerate().map(of).collect()
@@ -38,6 +38,27 @@ pub fn together(mine: &[String], theirs: &[String]) -> Vec<Pair> {
         between(mine, from..x, theirs, to..y, after_same, a.end < m.len(), &mut out);
     }
     out
+}
+
+/// Whether `text` has words. Blank lines, rules and the like are in many places: they are no
+/// sign of the same text.
+fn says(text: &str) -> bool {
+    words::split(text).next().is_some()
+}
+
+/// The lines of a run, to be found again: the end of the last of each.
+pub struct Run<'a>(HashMap<&'a [String], usize>);
+
+impl Run<'_> {
+    pub fn of(lines: &[String]) -> Run<'_> {
+        let worded = blocks(lines).into_iter().filter(|b| lines[b.clone()].iter().any(|l| says(l)));
+        Run(worded.map(|b| (&lines[b.clone()], b.end)).collect())
+    }
+
+    /// How many lines of the run there are up to the end of the last that `other` has too.
+    pub fn shared(&self, other: &[String]) -> usize {
+        blocks(other).into_iter().filter_map(|b| self.0.get(&other[b])).max().map_or(0, |end| *end)
+    }
 }
 
 /// The lines between two that both have (or the ends of the run): what they have in common
