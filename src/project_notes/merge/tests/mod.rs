@@ -1,6 +1,6 @@
 mod random;
 
-use super::{Clash, Line, began_from, col_in, merge, merge_texts, place};
+use super::{Clash, Line, began_from, merge, merge_texts, place, words::col_in};
 
 fn lines(text: &str) -> Vec<String> {
     text.split('\n').map(str::to_string).collect()
@@ -228,4 +228,75 @@ fn a_caret_on_a_line_theirs_deleted() {
     assert_eq!(place(&mine, &merged(base, base, "a\nc", Clash::Both), 1, 2), (1, 0));
     assert_eq!(place(&mine, &merged(base, base, "a", Clash::Both), 1, 2), (0, 1));
     assert_eq!(place(&mine, &merged(base, base, "", Clash::Both), 2, 1), (0, 0));
+}
+
+/// A line that takes the place of a deleted one is not that line edited.
+#[test]
+fn a_line_that_replaces_another_is_no_edit_of_it() {
+    check(&[
+        ("- [ ] buy milk", "- [x] buy milk", "- [ ] call Bob", "- [x] buy milk\n- [ ] call Bob"),
+        ("a\n- call Bob\nb", "a\n- call Bob about the invoice\nb", "a\n- water plants\nb", "a\n- call Bob about the invoice\n- water plants\nb"),
+        ("a\nfoo\nb", "a\nfoo bar\nb", "a\n\nb", "a\nfoo bar\n\nb"),
+        ("buy milk", "call Bob", "buy oat milk", "call Bob\nbuy oat milk"),
+        ("buy milk and eggs", "call the plumber now", "buy milk and brown eggs", "call the plumber now\nbuy milk and brown eggs"),
+        ("- [ ] buy milk\n- [ ] eggs", "- [x] buy milk\n- [ ] eggs", "- [ ] buy fresh milk\n- [ ] eggs", "- [x] buy fresh milk\n- [ ] eggs"),
+    ]);
+}
+
+#[test]
+fn the_same_place_changed_differently_keeps_both_lines() {
+    check(&[
+        ("at 5", "at 30", "at 4:30", "at 30\nat 4:30"),
+        ("due Friday", "due Monday", "due Tuesday, not Monday", "due Monday\ndue Tuesday, not Monday"),
+        ("foo", "foo a", "foo a whole new", "foo a\nfoo a whole new"),
+    ]);
+}
+
+#[test]
+fn no_words_are_glued_together() {
+    check(&[
+        ("- buy ", "- buy milk", "- buy", "- buy milk"),
+        ("- buy", "- buy ", "- buy milk", "- buy milk"),
+        ("- ", "- milk", "-", "- milk"),
+        ("one two", "one", "one two!", "one!"),
+        ("one two three", "one two", "one two three four", "one two four"),
+    ]);
+}
+
+#[test]
+fn a_line_added_by_both_is_there_once_beside_others() {
+    check(&[
+        ("a\n", "a\n- X\n- m\n", "a\n- X\n- t\n", "a\n- X\n- m\n- t\n"),
+        ("a\n", "a\n- m\n- X\n", "a\n- t\n- X\n", "a\n- m\n- t\n- X\n"),
+        ("a\n", "a\n\n# X\n\nm\n", "a\n\n# X\n\nt\n", "a\n\n# X\n\nm\nt\n"),
+        ("a", "a\n```sh\nmake m\n```", "a\n```sh\nmake t\n```", "a\n```sh\nmake m\n```\n```sh\nmake t\n```"),
+    ]);
+}
+
+#[test]
+fn both_change_the_title() {
+    check(&[
+        ("# Plan\n\nbody\n", "# Road map\n\nbody\n", "# Goals\n\nbody\n", "# Road map\n# Goals\n\nbody\n"),
+        ("# Plan\n\nbody\n", "# Plan B\n\nbody\n", "# Plan C\n\nbody\n", "# Plan B\n# Plan C\n\nbody\n"),
+    ]);
+}
+
+#[test]
+fn a_save_that_landed_is_told_from_one_that_did_not() {
+    let of = |tried: &[&str]| tried.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    // The very text comes before a later one with fewer lines.
+    let tried = of(&["a\nb\nc\n", "a\nb\n"]);
+    assert_eq!(began_from("a\n", &tried, "a\nb\nc\n"), "a\nb\nc\n");
+    // A line theirs edited wasn't taken out by a save of mine.
+    let tried = of(&["a\nb"]);
+    assert_eq!(began_from("a\nX\nb", &tried, "a\nX y\nb"), "a\nX\nb");
+    assert_eq!(began_from("a\nX\nb", &tried, "a\nb\nnew"), "a\nb");
+}
+
+#[test]
+fn a_caret_keeps_its_characters() {
+    assert_eq!(col_in("\u{4eca}\u{65e5}\u{306f}\u{6674}\u{308c}", "\u{6ce8}\u{4eca}\u{65e5}\u{306f}\u{6674}\u{308c}", 5), 6);
+    assert_eq!(col_in("hello", "well, hello", 5), 11);
+    assert_eq!(col_in("teh cat", "the cat", 1), 1);
+    assert_eq!(col_in("print", "sprint", 3), 4);
 }
