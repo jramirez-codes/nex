@@ -68,9 +68,7 @@ impl Agent {
         let (running, claude, subagents, dialog) = (p.running.clone(), p.claude.clone(), p.subagents.clone(), p.dialog);
         drop(cache);
         // What its program says itself is as it is now, and beats looking at its screen.
-        let said = clis::by_kind(running.as_deref().unwrap_or(&self.kind))
-            .filter(|_| exit.is_none() && !resting)
-            .and_then(|c| self.program(|p| p.report(c)));
+        let said = clis::by_kind(running.as_deref().unwrap_or(&self.kind)).filter(|_| exit.is_none() && !resting).and_then(|c| self.said(c));
         let dialog = dialog && said.is_none();
         let claude = said.or(claude);
         let mut s = Session {
@@ -130,7 +128,7 @@ impl Agent {
         let me = Running { pid: agent_pid, cwd: &self.cwd, session: claude.as_ref() };
         let subagents = cli.zip(home.as_deref()).map(|(c, h)| c.subagents(h, &me, nex_host::subagents::now_ms())).unwrap_or_default();
         let marks = clis::by_kind(kind).map_or(&[][..], |c| c.dialog_marks());
-        let says = cli.is_some_and(|c| self.program(|p| p.report(c).is_some()));
+        let says = cli.is_some_and(|c| self.said(c).is_some());
         let read_screen = exit.is_none() && !resting && claude.is_none() && !says && !marks.is_empty();
         let dialog = read_screen && shows_any(&self.text(DIALOG_LINES), marks);
         Probe { key, at, at_ms, read_screen, running, claude, subagents, dialog }
@@ -235,7 +233,7 @@ mod tests {
         let is = |want| wait_for("its status", WAIT, || a.session(now_ms()).status == want);
         wait_for("its screen", WAIT, || a.text(DIALOG_LINES).contains(mark));
         is(Status::Idle);
-        let next = || a.type_in("go".into()).expect("it's awake");
+        let next = || a.type_in("go".into(), false).expect("it's awake");
         next();
         is(Status::Working);
         assert_eq!(a.session(now_ms()).claude.and_then(|c| c.session_id).as_deref(), Some("ses_1"));

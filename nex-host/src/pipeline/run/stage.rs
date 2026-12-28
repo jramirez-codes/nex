@@ -76,9 +76,14 @@ impl Ctx<'_> {
     }
 
     pub(super) fn kind(&self, s: &Stage) -> Option<String> {
-        let by_command = || nex_host::clis::detect(s.command.as_deref()?).map(|c| c.kind().to_string());
-        s.kind.clone().or_else(|| self.p.kind.clone()).or_else(by_command)
+        kind_of(self.p, s)
     }
+}
+
+/// What `s` runs: its own `kind`, else the CLI its `command` is, else the pipeline's `kind`.
+pub(in crate::pipeline) fn kind_of(p: &Pipeline, s: &Stage) -> Option<String> {
+    let by_command = || nex_host::clis::detect(s.command.as_deref()?).map(|c| c.kind().to_string());
+    s.kind.clone().or_else(by_command).or_else(|| p.kind.clone())
 }
 
 /// The runner's environment with stage `s`'s `env` on top.

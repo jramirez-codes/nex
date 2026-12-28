@@ -112,7 +112,7 @@ impl Terminal {
     /// What `cli`, in the foreground here, has said it's doing (see
     /// [`nex_host::program_status`]).
     pub fn program_report(&self, cli: nex_host::clis::Cli) -> Option<nex_host::proto::Claude> {
-        self.program.lock().ok()?.report(cli)
+        self.program.lock().ok()?.report(cli, self.job, &self.process_argv)
     }
 
     /// The shell runs on a host nex connects to itself (see `remote.rs`), not on this machine.

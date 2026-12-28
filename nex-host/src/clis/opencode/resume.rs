@@ -1,6 +1,9 @@
 //! OpenCode's command line, rewritten to pick a conversation up again: what starts or names
-//! one (`--prompt`, `--session`, `--continue`) is taken out, and everything else is kept, so
-//! a prompt is never sent twice.
+//! one (`--prompt`, `--session`, `--continue`, `run` with its message) is taken out, and the
+//! rest is kept, so a prompt is never sent twice.
+//!
+//! A relative folder is taken out too: OpenCode moves into it, so it is what nex saves as the
+//! folder to start in.
 
 /// Subcommands that aren't a conversation (version 1's and 2's): run again as they were.
 #[rustfmt::skip]
@@ -10,53 +13,144 @@ const OTHER_COMMANDS: &[&str] = &[
     "serve", "service", "session", "stats", "uninstall", "update", "upgrade", "web",
 ];
 
-/// `argv` (its first `n` words the program) picking up conversation `id`, else the one it
-/// names itself, else its folder's latest.
-pub(super) fn resume(argv: &[String], n: usize, id: Option<&str>) -> Option<Vec<String>> {
-    let (program, args) = argv.split_at(n);
-    let command = args.first().map_or("", String::as_str);
-    if OTHER_COMMANDS.contains(&command) {
-        return None;
-    }
-    let mut out = relaunch(program);
-    let mut named = None;
-    // `run "PROMPT"` is one prompt and its answer, with flags of its own: its conversation is
-    // picked up in the interface instead.
-    let mut args = if command == "run" { [].iter() } else { args.iter() };
+/// Options followed by a value, beside `--prompt` and `--session` (version 1's and 2's, of the
+/// interface and `mini`). The letters are the ones that can stand together (`-cm a/b`).
+const WITH_VALUE: &[&str] =
+    &["--agent", "--completions", "--cors", "--hostname", "--log-level", "--mdns-domain", "--model", "--port", "--replay-limit", "--server"];
+const LETTERS_WITH_VALUE: &str = "m";
+
+/// What a command line says, taken apart.
+#[derive(Default)]
+struct Line {
+    /// Its options, the `mini` subcommand and an absolute folder, in order.
+    keep: Vec<String>,
+    /// The conversation it names.
+    named: Option<String>,
+    /// It continues the folder's latest.
+    latest: bool,
+    fork: bool,
+    /// It is `run "MESSAGE"`: one message and its answer.
+    run: bool,
+}
+
+/// Take `args` (without the program) apart; `None` for one of [`OTHER_COMMANDS`].
+fn parse(args: &[String]) -> Option<Line> {
+    let mut line = Line::default();
+    let mut words = 0;
+    let mut only_words = false;
+    let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let (flag, inline) = match arg.split_once('=') {
-            Some((f, v)) if f.starts_with('-') => (f, Some(v.to_string())),
-            _ => (arg.as_str(), None),
-        };
-        match flag {
-            "--prompt" => {
-                let _ = inline.or_else(|| args.next().cloned());
+        if only_words || !arg.starts_with('-') || arg == "-" {
+            words += 1;
+            match arg.as_str() {
+                a if words == 1 && !only_words && OTHER_COMMANDS.contains(&a) => return None,
+                "run" if words == 1 && !only_words => line.run = true,
+                "mini" if words == 1 && !only_words => line.keep.push(arg.clone()),
+                a if !line.run && a.starts_with('/') => line.keep.push(arg.clone()),
+                _ => {}
             }
-            "--session" | "-s" => named = inline.or_else(|| args.next().cloned()),
-            "--continue" | "-c" | "--fork" => {}
-            _ => out.push(arg.clone()),
+        } else if arg == "--" {
+            only_words = true;
+        } else if arg.starts_with("--") {
+            let (flag, inline) = arg.split_once('=').map_or((arg.as_str(), None), |(f, v)| (f, Some(v.to_string())));
+            match flag {
+                "--prompt" => drop(inline.or_else(|| args.next().cloned())),
+                "--session" => line.named = inline.or_else(|| args.next().cloned()),
+                "--continue" => line.latest = true,
+                "--fork" => line.fork = true,
+                // `run` has options of its own, which the interface doesn't take.
+                _ if line.run => {}
+                _ => {
+                    line.keep.push(arg.clone());
+                    if inline.is_none() && WITH_VALUE.contains(&flag) {
+                        line.keep.extend(args.next().cloned());
+                    }
+                }
+            }
+        } else {
+            letters(&arg[1..], &mut args, &mut line);
         }
     }
-    match id.map(str::to_string).or(named).filter(|i| !i.is_empty()) {
+    line.named = line.named.filter(|n| !n.is_empty());
+    Some(line)
+}
+
+/// Take in short options written together: `-c`, `-cs ID`, `-sID`, `-s=ID`.
+fn letters<'a>(all: &str, args: &mut impl Iterator<Item = &'a String>, line: &mut Line) {
+    let mut keep = String::from("-");
+    for (i, c) in all.char_indices() {
+        let rest = &all[i + c.len_utf8()..];
+        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        let mut value = || if rest.is_empty() { args.next().cloned() } else { Some(rest.to_string()) };
+        if c == 'c' {
+            line.latest = true;
+        } else if c == 's' {
+            line.named = value();
+            break;
+        } else if LETTERS_WITH_VALUE.contains(c) {
+            let value = value();
+            if !line.run {
+                line.keep.push(format!("{keep}{c}"));
+                line.keep.extend(value);
+            }
+            return;
+        } else {
+            keep.push(c);
+        }
+    }
+    if keep.len() > 1 && !line.run {
+        line.keep.push(keep);
+    }
+}
+
+/// `argv` (its first `n` words the program) picking up conversation `id`, else the one it
+/// names itself, else its folder's latest. A `--fork` of the one it names is a new
+/// conversation, whose id isn't known: the folder's latest is the best guess at it.
+pub(super) fn resume(argv: &[String], n: usize, id: Option<&str>) -> Option<Vec<String>> {
+    let (program, args) = argv.split_at(n);
+    let line = parse(args)?;
+    let mut out = program_again(program);
+    out.extend(line.keep);
+    match id.map(str::to_string).or(line.named.filter(|_| !line.fork)) {
         Some(id) => out.extend(["--session".to_string(), id]),
         None => out.push("--continue".to_string()),
     }
     Some(out)
 }
 
-/// `argv` to run again as it was, but for `--prompt`, which it sends by itself: never twice.
-/// The snap's program runs as `/snap/<name>/<revision>/bin/opencode`: a path that goes with a
-/// later update, and that skips the snap's own wrapper. `/snap/bin/<name>` is what was typed.
-pub(super) fn relaunch(argv: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut args = argv.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--prompt" {
-            args.next();
-        } else if !arg.starts_with("--prompt=") {
-            out.push(arg.clone());
-        }
+/// `argv` (its first `n` words the program) to run again as it was before its first turn,
+/// but for what it would send by itself.
+pub(super) fn relaunch(argv: &[String], n: usize) -> Vec<String> {
+    let (program, args) = argv.split_at(n);
+    let mut out = program_again(program);
+    let Some(line) = parse(args) else {
+        out.extend_from_slice(args);
+        return out;
+    };
+    let names_one = line.named.is_some() || line.latest;
+    out.extend(line.keep);
+    match line.named {
+        Some(id) => out.extend(["--session".to_string(), id]),
+        None if line.latest => out.push("--continue".to_string()),
+        None => {}
     }
+    if line.fork && names_one && !line.run {
+        out.push("--fork".to_string());
+    }
+    out
+}
+
+/// The conversation `argv` (its first `n` words the program) starts on, as far as it says.
+pub(super) fn session_named(argv: &[String], n: usize) -> Option<String> {
+    let line = parse(&argv[n..])?;
+    line.named.filter(|_| !line.fork)
+}
+
+/// The program to run again. The snap's runs as `/snap/<name>/<revision>/bin/opencode`: a path
+/// that goes with a later update, and that skips the snap's own wrapper. `/snap/bin/<name>` is
+/// what was typed.
+fn program_again(program: &[String]) -> Vec<String> {
+    let mut out = program.to_vec();
     if let Some(program) = out.first_mut()
         && let ["", "snap", name, _, "bin", "opencode"] = program.split('/').collect::<Vec<_>>()[..]
     {
@@ -80,13 +174,31 @@ mod tests {
             ("opencode", Some("ses_1"), "opencode --session ses_1"),
             ("opencode --prompt hello", Some("ses_1"), "opencode --session ses_1"),
             ("opencode --prompt=hello --auto", None, "opencode --auto --continue"),
-            ("opencode -s ses_0 --fork", None, "opencode --session ses_0"),
             ("opencode -c", Some("ses_1"), "opencode --session ses_1"),
             ("opencode --session=ses_0", Some("ses_1"), "opencode --session ses_1"),
             ("opencode /w --standalone -m a/b", Some("ses_1"), "opencode /w --standalone -m a/b --session ses_1"),
             ("opencode mini --prompt hello", Some("ses_1"), "opencode mini --session ses_1"),
-            ("opencode run hello", None, "opencode --continue"),
             ("/snap/opencode/331/bin/opencode", Some("ses_1"), "/snap/bin/opencode --session ses_1"),
+            // `run`, after options too, with the conversation it names.
+            ("opencode run hello", None, "opencode --continue"),
+            ("opencode --print-logs run fix it", None, "opencode --print-logs --continue"),
+            ("opencode --log-level info run --format json fix", None, "opencode --log-level info --continue"),
+            ("opencode run -s ses_A x", None, "opencode --session ses_A"),
+            ("opencode run --agent plan /x", None, "opencode --continue"),
+            // A value isn't a subcommand.
+            ("opencode --server run --auto", None, "opencode --server run --auto --continue"),
+            // It has moved into a relative folder.
+            ("opencode sub", Some("ses_1"), "opencode --session ses_1"),
+            ("opencode . --auto", None, "opencode --auto --continue"),
+            // Letters together, and `--`.
+            ("opencode -cs ses_0", Some("ses_1"), "opencode --session ses_1"),
+            ("opencode -sses_0", None, "opencode --session ses_0"),
+            ("opencode -cm a/b", None, "opencode -m a/b --continue"),
+            ("opencode --auto -- /w", Some("ses_1"), "opencode --auto /w --session ses_1"),
+            ("opencode -- run", Some("ses_1"), "opencode --session ses_1"),
+            // The fork is another conversation than the one named.
+            ("opencode -s ses_0 --fork", None, "opencode --continue"),
+            ("opencode -s ses_0 --fork", Some("ses_1"), "opencode --session ses_1"),
         ] {
             assert_eq!(resume(&v(was), 1, id), Some(v(want)), "{was}");
         }
@@ -97,18 +209,34 @@ mod tests {
 
     #[test]
     fn other_subcommands_are_not_conversations() {
-        assert_eq!(resume(&v("opencode serve --port 1"), 1, Some("ses_1")), None);
-        assert_eq!(resume(&v("opencode auth login"), 1, None), None);
+        for other in ["opencode serve --port 1", "opencode auth login", "opencode --log-level error serve"] {
+            assert_eq!(resume(&v(other), 1, Some("ses_1")), None);
+            assert_eq!(relaunch(&v(other), 1), v(other));
+        }
     }
 
     #[test]
-    fn the_snap_is_started_by_its_own_name() {
-        assert_eq!(relaunch(&v("/snap/opencode/331/bin/opencode --auto")), v("/snap/bin/opencode --auto"));
-        assert_eq!(relaunch(&v("/snap/opencode_two/x1/bin/opencode")), v("/snap/bin/opencode_two"));
-        assert_eq!(relaunch(&v("opencode /w --prompt hello --auto")), v("opencode /w --auto"));
-        assert_eq!(relaunch(&v("opencode --prompt=hello")), v("opencode"));
-        for same in ["/snap/bin/opencode", "opencode", "/usr/bin/opencode", "/snap/other/3/usr/bin/x"] {
-            assert_eq!(relaunch(&v(same)), v(same));
+    fn before_its_first_turn_it_is_started_as_it_was() {
+        for (was, want) in [
+            ("/snap/opencode/331/bin/opencode --auto", "/snap/bin/opencode --auto"),
+            ("/snap/opencode_two/x1/bin/opencode", "/snap/bin/opencode_two"),
+            ("/snap/other/3/usr/bin/x", "/snap/other/3/usr/bin/x"),
+            ("/usr/bin/opencode", "/usr/bin/opencode"),
+            ("opencode /w --prompt hello --auto", "opencode /w --auto"),
+            ("opencode --prompt=hello", "opencode"),
+            ("opencode --auto run fix it", "opencode --auto"),
+            ("opencode sub -c", "opencode --continue"),
+            ("opencode mini -s ses_0 --fork", "opencode mini --session ses_0 --fork"),
+        ] {
+            assert_eq!(relaunch(&v(was), 1), v(want), "{was}");
         }
+    }
+
+    #[test]
+    fn the_conversation_it_starts_on() {
+        assert_eq!(session_named(&v("opencode --auto -s ses_0"), 1).as_deref(), Some("ses_0"));
+        assert_eq!(session_named(&v("opencode -s ses_0 --fork"), 1), None, "that one is new");
+        assert_eq!(session_named(&v("opencode -c"), 1), None);
+        assert_eq!(session_named(&v("opencode serve"), 1), None);
     }
 }

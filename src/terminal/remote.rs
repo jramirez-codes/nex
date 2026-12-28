@@ -129,7 +129,7 @@ pub fn open(start: Start, osc7: Slot, alert: Alert, agent: AgentSlot) -> io::Res
     io.set_nonblocking(true)?;
     exited.set_nonblocking(true)?;
     // What the session's program says it's doing is nex-host's to read, on the host.
-    let reader = ScanReader::new(io.try_clone()?, osc7, alert, agent, Default::default());
+    let reader = ScanReader::new(io.try_clone()?, osc7, alert, agent);
     let (resize, resizes) = mpsc::channel();
     let size = Arc::new(Mutex::new((start.cols, start.rows)));
     let link = Link { to_host: Arc::default(), size, pane_closed: Arc::default(), changes: Arc::default() };

@@ -14,7 +14,10 @@ All notable changes to nex are documented here. The format follows
   say of themselves: working, needs you (a permission or a question) or idle. `nex-host spawn
   --kind opencode`, messages, pipeline stages and `nex-host skill install` work with them, and a
   restored pane goes back into its conversation. Best with OpenCode 2; OpenCode 1 doesn't report
-  its status, so nex goes by its screen, bell and output.
+  its status, so nex goes by its bell and output; its permission prompt shows as needs you only
+  when it runs through `nex-host`, which reads its screen. ssh hosts that already have the lines
+  that start `claude` and `codex` through `nex-host` get `opencode` the next time nex connects;
+  shells already open there need to be started again.
 - nex-host: Claude Code agents carry on by themselves once a usage limit resets, also when they
   were put to sleep meanwhile (which ended Claude Code's own timer for it). The daemon wakes them
   shortly after the reset, a few seconds apart, and tells each one once to continue its task. An

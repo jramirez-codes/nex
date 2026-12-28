@@ -100,9 +100,14 @@ impl AgentCli for OpenCode {
         }
     }
 
-    /// Version 1's permission prompt (version 2 reports it).
+    /// Version 1's permission prompt, and what its "Allow always" and "Reject" lead to
+    /// (version 2 reports them).
     fn dialog_marks(&self) -> &'static [&'static str] {
-        &["△ Permission required"]
+        &["△ Permission required", "△ Always allow", "△ Reject permission"]
+    }
+
+    fn session_named(&self, argv: &[String]) -> Option<String> {
+        resume::session_named(argv, self.program_len(argv)?)
     }
 
     /// Its screen takes a while when it first has to start its background server, and keys
@@ -116,7 +121,7 @@ impl AgentCli for OpenCode {
     }
 
     fn relaunch(&self, argv: &[String]) -> Vec<String> {
-        resume::relaunch(argv)
+        self.program_len(argv).map_or_else(|| argv.to_vec(), |n| resume::relaunch(argv, n))
     }
 
     /// The same skill Claude Code gets, in OpenCode's `skills/` folder.

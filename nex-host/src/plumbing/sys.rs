@@ -1,6 +1,6 @@
 //! The raw system calls nex-host makes in more than one place, each behind one safe
 //! function: a terminal's size and modes, a non-blocking file lock, signals to a process or
-//! its group, and a process's group.
+//! its group, and a process's or a terminal's foreground group.
 //!
 //! What's left `unsafe` elsewhere (the pty, `pre_exec`, peer credentials, macOS's process
 //! listings) is used in one place only, and says why it's sound beside it.
@@ -71,6 +71,14 @@ pub fn getpgid(pid: u32) -> Option<i32> {
     // SAFETY: getpgid takes no pointers; for a process that isn't there it fails.
     let group = unsafe { libc::getpgid(pid) };
     (group >= 0).then_some(group)
+}
+
+/// The foreground process group of the terminal whose pty master (or terminal) `fd` is;
+/// `None` when it has none.
+pub fn foreground_group(fd: RawFd) -> Option<u32> {
+    // SAFETY: tcgetpgrp takes no pointers; a bad `fd` only makes it fail.
+    let group = unsafe { libc::tcgetpgrp(fd) };
+    u32::try_from(group).ok().filter(|&g| g != 0)
 }
 
 #[cfg(test)]

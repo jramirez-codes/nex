@@ -244,7 +244,8 @@ fn a_running_command_is_saved_and_run_again() {
 fn an_opencode_pane_is_restored_into_its_conversation() {
     use nex_host::clis::OPENCODE;
     let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    // A stand-in: prints what OpenCode does, then waits under its name.
+    // A stand-in: prints what OpenCode does, then waits under its name. (Its `30` reads as a
+    // relative folder, which isn't kept.)
     let after = |name: &str, says: &str| {
         let dir = TempDir::new(name);
         let mut s = one_shell(&dir);
@@ -262,10 +263,10 @@ fn an_opencode_pane_is_restored_into_its_conversation() {
     };
     let idle = r"\033]7501;state=idle:app=opencode\033\\\033]0;OC | x\007";
     let (status, command) = after("opencode-new", idle);
-    assert_eq!((status.as_str(), command), ("idle", argv(&["/snap/bin/opencode", "30"])));
+    assert_eq!((status.as_str(), command), ("idle", argv(&["/snap/bin/opencode"])));
     let turn = format!(r"{idle}\033]7501;state=blocked:id=ses_1:app=opencode:title=eA==\033\\");
     let (status, command) = after("opencode-turn", &turn);
-    assert_eq!((status.as_str(), command), ("blocked", argv(&["/snap/bin/opencode", "30", "--session", "ses_1"])));
+    assert_eq!((status.as_str(), command), ("blocked", argv(&["/snap/bin/opencode", "--session", "ses_1"])));
 }
 
 /// `n` terminal tabs in `dir`, each a three-pane split (leaf, then a split of two), tab `i`

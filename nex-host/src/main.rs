@@ -146,6 +146,11 @@ mod unix {
             Shim::Install => shim::install()?,
             Shim::Remove => shim::remove()?,
             Shim::Status => {
+                // nex asks whenever it connects to a host: the time to teach a shim from an
+                // older nex-host the agent CLIs added since.
+                if let Err(e) = shim::refresh() {
+                    eprintln!("nex-host: couldn't update the shim: {e}");
+                }
                 println!("{}", if shim::installed() { "on" } else { "off" });
                 return Ok(0);
             }

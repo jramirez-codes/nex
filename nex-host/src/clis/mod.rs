@@ -252,6 +252,11 @@ pub trait AgentCli: Sync {
         &[]
     }
 
+    /// The conversation its command line names, for a CLI that reports which it is in.
+    fn session_named(&self, _argv: &[String]) -> Option<String> {
+        None
+    }
+
     /// Whether it loses keys typed before its screen is up: a message then waits until it has
     /// set its title or said what it's doing.
     fn drops_early_input(&self) -> bool {

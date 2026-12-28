@@ -27,6 +27,7 @@ use sleep::WAKE_GRACE;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -339,7 +340,7 @@ impl Agent {
         }
         let Inner { screen, osc, client, .. } = &mut *inner;
         screen.parser.advance(&mut screen.term, bytes);
-        osc.feed(bytes, |body| self.meta.locked().program.osc(body));
+        osc.feed(bytes, |body| self.meta.locked().program.osc(body, || self.foreground()));
         if let Some(c) = client
             && c.tx.send(Out::Bytes(bytes.to_vec())).is_err()
         {
@@ -412,9 +413,31 @@ impl Agent {
         (m.title.clone(), m.bell)
     }
 
-    /// What its program has said of itself, read with `f`.
-    pub fn program<T>(&self, f: impl FnOnce(&ProgramStatus) -> T) -> T {
-        f(&self.meta.locked().program)
+    /// Its terminal's foreground process group.
+    fn foreground(&self) -> Option<u32> {
+        nex_host::sys::foreground_group(self.pty().as_raw_fd())
+    }
+
+    /// What `cli`, running in it, says of itself (see [`ProgramStatus::report`]).
+    pub fn said(&self, cli: clis::Cli) -> Option<proto::Claude> {
+        let foreground = self.foreground();
+        // In a shell, the command line is the one typed there.
+        let typed = (self.kind == proto::SHELL_KIND).then(|| pty::foreground(&self.pty(), self.pid())).flatten();
+        let argv = typed.as_ref().map_or(&self.argv, |(_, argv)| argv);
+        self.meta.locked().program.report(cli, foreground, argv)
+    }
+
+    /// Whether its program says it may be waiting for the user's answer (see
+    /// [`ProgramStatus::asking`]); most don't say.
+    pub fn asking(&self) -> bool {
+        let foreground = self.foreground();
+        self.meta.locked().program.asking(foreground)
+    }
+
+    /// Whether its program has said anything it does once it is up.
+    pub fn up(&self) -> bool {
+        let foreground = self.foreground();
+        self.meta.locked().program.up(foreground)
     }
 
     /// Hang up on its program (its whole process group), then kill it if it hasn't ended

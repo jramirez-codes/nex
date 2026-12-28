@@ -799,7 +799,7 @@ left out):
   nested under it. A run stays here as it goes; it never moves between sections.
 - **Needs you**: the agent rang the bell or sent a notification you haven't looked at, Claude
   Code says it is waiting on you (a permission prompt), OpenCode 2 says so (a permission or a
-  question), or OpenCode 1 shows a permission prompt.
+  question), or OpenCode 1, run through `nex-host`, shows a permission prompt.
 - **Working**: Claude Code says it's busy (or its title spinner is turning), or OpenCode 2 says
   it's working; Codex, Pi or OpenCode 1 is printing.
 - **Done**: it finished while you weren't looking at its pane. It becomes Idle once you look.
@@ -811,8 +811,8 @@ agent's type (Claude Code, Codex, OpenCode, Pi), then by name, whatever tab they
 The header counts what needs you, what's working and what's in review.
 
 OpenCode 2 reports its status (working, needs you, idle) in its own terminal output, so there is
-nothing to set up. OpenCode 1 doesn't, so nex goes by its screen (a permission prompt), bell and
-output.
+nothing to set up. OpenCode 1 doesn't, so nex goes by its bell and output. Its permission prompt
+is seen only when it runs through `nex-host`, which reads its screen.
 
 Each agent is a card, like a message in Mail: the agent's tile with its status as a small badge on
 the corner (working, needs you, in review, done, failed, idle), its whole title with its role (as
@@ -877,9 +877,10 @@ with `ssh`, nex installs its small helper, `nex-host`, in `~/.nex` there. It nee
 `rm -rf ~/.nex` removes it. nex then offers, once per host, to make `claude`, `codex`, `pi` and
 `opencode` typed in its ssh panes start through the helper. It adds a few marked lines to the host's `~/.bashrc`
 or `~/.zshrc` (fish: a file in `~/.config/fish/conf.d`) that only act in nex. `command claude`
-skips them, and `~/.nex/bin/nex-host shim remove` takes them out. Set `ssh-agent-shim` to `on`
-to skip the question, or `off` to never be asked. You can also start one by hand with
-`~/.nex/bin/nex-host run -- claude`.
+skips them, and `~/.nex/bin/nex-host shim remove` takes them out. A host that
+has the lines from an older nex gets the newer agents the next time nex connects (or run
+`~/.nex/bin/nex-host shim install` there). Set `ssh-agent-shim` to `on` to skip the question, or
+`off` to never be asked. You can also start one by hand with `~/.nex/bin/nex-host run -- claude`.
 
 An agent started either way keeps running when you close its pane, lose the connection or quit
 nex. Its card stays in the Agents pane with its host, its folder and its

@@ -10,7 +10,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Which coding agents does nex work with?',
-    a: 'Claude Code, Codex, Pi and OpenCode. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab and its status as a badge. Pipelines come first, then sections for needs you, working, done and idle, and a piece of Liquid Glass marks the selected card. An agent on screen elsewhere is marked Viewing. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output. OpenCode 2 reports its own status (working, needs you, idle) with nothing to set up; for OpenCode 1, nex goes by its screen, bell and output.',
+    a: 'Claude Code, Codex, Pi and OpenCode. nex spots them in any pane, local or over ssh, and shows each one as a card in the Agents pane (Ctrl+Shift+A, Cmd+Shift+A on macOS) with its task, folder and tab and its status as a badge. Pipelines come first, then sections for needs you, working, done and idle, and a piece of Liquid Glass marks the selected card. An agent on screen elsewhere is marked Viewing. Enter or a click jumps to its pane. Sub-agents are listed for Claude Code and Codex; Pi’s status comes from its bell and output. OpenCode 2 reports its own status (working, needs you, idle) with nothing to set up; for OpenCode 1, nex goes by its bell and output.',
   },
   {
     q: 'What is an agent pipeline?',

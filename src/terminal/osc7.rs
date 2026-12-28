@@ -80,7 +80,11 @@ struct Found {
     /// taken by whoever reads it.
     agent: Option<String>,
     program: ProgramSlot,
+    foreground: Foreground,
 }
+
+/// Looks up the terminal's foreground process group, where there is one here.
+type Foreground = Option<Box<dyn Fn() -> Option<u32> + Send>>;
 
 impl Scanner {
     /// Scan the next chunk of output; returns the last report it completed, if any.
@@ -111,7 +115,7 @@ impl Found {
             return parse(&String::from_utf8_lossy(uri));
         }
         if let Ok(mut program) = self.program.lock() {
-            program.osc(body);
+            program.osc(body, || self.foreground.as_ref()?());
         }
         None
     }
@@ -150,9 +154,15 @@ pub struct ScanReader<R> {
 }
 
 impl<R> ScanReader<R> {
-    pub fn new(inner: R, slot: Slot, alert: Alert, agent: AgentSlot, program: ProgramSlot) -> Self {
-        let scanner = Scanner { found: Found { program, ..Found::default() }, ..Scanner::default() };
-        ScanReader { inner, scanner, slot, alert, agent }
+    pub fn new(inner: R, slot: Slot, alert: Alert, agent: AgentSlot) -> Self {
+        ScanReader { inner, scanner: Scanner::default(), slot, alert, agent }
+    }
+
+    /// Also store what the program in the terminal says it's doing in `program`.
+    #[cfg(unix)]
+    fn with_program(mut self, program: ProgramSlot, foreground: Foreground) -> Self {
+        self.scanner.found = Found { program, foreground, ..Found::default() };
+        self
     }
 }
 
@@ -203,7 +213,10 @@ mod pty {
     impl ScanPty {
         pub fn new(mut pty: Pty, slot: Slot, alert: Alert, agent: AgentSlot, program: ProgramSlot) -> io::Result<Self> {
             let file = pty.reader().try_clone()?;
-            Ok(Self { pty, reader: ScanReader::new(file, slot, alert, agent, program) })
+            // Open for as long as the reader, which owns it, is there to ask.
+            let fd = file.as_raw_fd();
+            let foreground = Box::new(move || nex_host::sys::foreground_group(fd));
+            Ok(Self { pty, reader: ScanReader::new(file, slot, alert, agent).with_program(program, Some(foreground)) })
         }
     }
 

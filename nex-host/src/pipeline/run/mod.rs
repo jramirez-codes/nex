@@ -37,7 +37,7 @@ mod title;
 use queue::run_each;
 use stage::Ctx;
 #[cfg(test)]
-pub(super) use stage::stage_env;
+pub(super) use stage::{kind_of, stage_env};
 use title::Title;
 
 /// How a run went: its exit code, and whether Enter already ended it (an `each` run

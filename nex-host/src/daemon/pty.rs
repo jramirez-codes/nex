@@ -318,9 +318,7 @@ pub fn spawn_writer(mut stream: UnixStream) -> Writer {
 /// The foreground job on `pty` when it isn't `shell` itself (someone ran a program at the
 /// shell's prompt): its process group leader's pid and command line.
 pub fn foreground(pty: &File, shell: u32) -> Option<(u32, Vec<String>)> {
-    // SAFETY: `pty` is an open pty master; tcgetpgrp only reads it.
-    let pgrp = unsafe { libc::tcgetpgrp(pty.as_raw_fd()) };
-    let pid = u32::try_from(pgrp).ok().filter(|&p| p != 0 && p != shell)?;
+    let pid = nex_host::sys::foreground_group(pty.as_raw_fd()).filter(|&p| p != shell)?;
     Some((pid, args(pid)?))
 }
 

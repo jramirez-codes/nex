@@ -387,7 +387,7 @@ done
         let fake = Fake::new("typed");
         let a = fake.start(&state, "a1", None, &[]);
         a.idle_since.store(1, Ordering::Relaxed);
-        a.type_in("hello".into()).unwrap();
+        a.type_in("hello".into(), false).unwrap();
         assert_eq!(a.idle_since.load(Ordering::Relaxed), 0);
         kill_all(&state);
     }

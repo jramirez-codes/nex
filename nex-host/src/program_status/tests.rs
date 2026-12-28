@@ -11,7 +11,7 @@ const OTHER: &str = "b3RoZXIgd29yaw==";
 
 fn after(oscs: &[&str]) -> ProgramStatus {
     let mut s = ProgramStatus::default();
-    oscs.iter().for_each(|o| s.osc(o.as_bytes()));
+    oscs.iter().for_each(|o| s.osc(o.as_bytes(), || None));
     s
 }
 
@@ -23,7 +23,7 @@ const IDLE: &str = "7501;state=idle:app=opencode";
 
 /// The status and conversation reported.
 fn said(s: &ProgramStatus) -> (Option<Status>, Option<String>) {
-    let r = s.report(OPENCODE).expect("it reports");
+    let r = s.report(OPENCODE, None, &[]).expect("it reports");
     (r.status.as_deref().and_then(Status::from_claude), r.session_id)
 }
 
@@ -34,11 +34,11 @@ fn ses(id: &str) -> Option<String> {
 #[test]
 fn a_turn_from_start_to_end() {
     let mut s = after(&["7501;?"]);
-    assert!(!s.up());
-    assert_eq!(s.report(OPENCODE), None);
-    s.osc(IDLE.as_bytes());
-    s.osc(b"0;OpenCode");
-    assert!(s.up());
+    assert!(!s.up(None));
+    assert_eq!(s.report(OPENCODE, None, &[]), None);
+    s.osc(IDLE.as_bytes(), || None);
+    s.osc(b"0;OpenCode", || None);
+    assert!(s.up(None));
     assert_eq!(said(&s), (Some(Status::Idle), None), "no conversation yet");
     let steps = [
         (format!("7501;state=working:app=opencode:title={NEW}"), Status::Idle),
@@ -52,13 +52,13 @@ fn a_turn_from_start_to_end() {
         (IDLE.into(), Status::Idle),
     ];
     for (osc, want) in steps {
-        s.osc(osc.as_bytes());
+        s.osc(osc.as_bytes(), || None);
         assert_eq!(said(&s).0, Some(want), "after {osc}");
     }
     assert_eq!(said(&s).1, ses("ses_1"), "the conversation is kept once it is idle");
-    assert_eq!(s.report(CLAUDE), None, "it isn't Claude Code's");
-    s.osc(b"7501;state=clear");
-    assert!(!s.up() && s.report(OPENCODE).is_none(), "it has quit");
+    assert_eq!(s.report(CLAUDE, None, &[]), None, "it isn't Claude Code's");
+    s.osc(b"7501;state=clear", || None);
+    assert!(!s.up(None) && s.report(OPENCODE, None, &[]).is_none(), "it has quit");
 }
 
 /// A second window in the same folder has the first one's session as a tab.
@@ -66,36 +66,130 @@ fn a_turn_from_start_to_end() {
 fn another_windows_session_is_not_this_ones() {
     let mut s = after(&[IDLE, "0;OpenCode", &format!("7501;state=blocked:app=opencode:title={OTHER}"), &rec("blocked", "ses_2", OTHER)]);
     assert_eq!(said(&s), (Some(Status::Idle), None));
-    assert!(!s.blocked(OPENCODE));
+    assert!(!s.asking(None));
     // Its own turn beside it.
-    s.osc(b"0;OC | fix the tests");
-    s.osc(rec("working", "ses_1", FIX).as_bytes());
+    s.osc(b"0;OC | fix the tests", || None);
+    s.osc(rec("working", "ses_1", FIX).as_bytes(), || None);
     assert_eq!(said(&s), (Some(Status::Working), ses("ses_1")));
     // Switching to that tab makes it this window's too, and it stays so.
-    s.osc(b"0;OC | other work");
+    s.osc(b"0;OC | other work", || None);
     assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_2")));
-    s.osc(b"0;OC | fix the tests");
+    s.osc(b"0;OC | fix the tests", || None);
     assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_1")));
-    assert!(s.blocked(OPENCODE));
+    assert!(s.asking(None));
 }
 
 /// A window on its start screen while another begins a conversation that has no title yet, or
-/// one with the same title as its own.
+/// one with the same title as its own. A message still waits: it can't be sure.
 #[test]
 fn a_session_that_only_looks_like_its_own_is_not() {
-    let mut s = after(&[IDLE, "0;OpenCode", &rec("working", "ses_2", NEW), &rec("working", "ses_2", FIX)]);
+    let mut s = after(&[IDLE, "0;OpenCode", &rec("blocked", "ses_2", NEW)]);
     assert_eq!(said(&s), (Some(Status::Idle), None));
-    s.osc(b"7501;state=clear:id=ses_2");
+    assert!(s.asking(None));
+    s.osc(rec("blocked", "ses_2", FIX).as_bytes(), || None);
+    assert_eq!((said(&s), s.asking(None)), ((Some(Status::Idle), None), false), "its title isn't this window's");
+    s.osc(b"7501;state=clear:id=ses_2", || None);
     // Its own: it prints its title again.
     for osc in [rec("working", "ses_1", NEW), "0;OpenCode".into(), "0;OC | fix the tests".into(), rec("working", "ses_1", FIX)] {
-        s.osc(osc.as_bytes());
+        s.osc(osc.as_bytes(), || None);
     }
-    s.osc(b"7501;state=clear:id=ses_1");
+    s.osc(b"7501;state=clear:id=ses_1", || None);
     assert_eq!(said(&s), (Some(Status::Idle), ses("ses_1")));
-    s.osc(rec("blocked", "ses_2", FIX).as_bytes());
+    s.osc(rec("blocked", "ses_2", FIX).as_bytes(), || None);
     assert_eq!(said(&s), (Some(Status::Idle), ses("ses_1")), "the other of the same name");
-    s.osc(rec("working", "ses_1", FIX).as_bytes());
+    assert!(s.asking(None));
+    s.osc(rec("working", "ses_1", FIX).as_bytes(), || None);
     assert_eq!(said(&s), (Some(Status::Working), ses("ses_1")));
+}
+
+/// Two windows in one folder, both in a first turn with no title yet.
+#[test]
+fn two_untitled_first_turns() {
+    // The other began first.
+    let mut s = after(&[IDLE, "0;OpenCode", &rec("working", "ses_2", NEW), &rec("working", "ses_1", NEW), "0;OpenCode"]);
+    assert_eq!(said(&s), (Some(Status::Working), ses("ses_1")));
+    s.osc(rec("blocked", "ses_1", NEW).as_bytes(), || None);
+    assert_eq!((said(&s), s.asking(None)), ((Some(Status::NeedsYou), ses("ses_1")), true));
+    // The other began second: the title printed again for any reason doesn't make it this one's.
+    let s = after(&[
+        IDLE,
+        "0;OpenCode",
+        &rec("working", "ses_1", NEW),
+        "0;OpenCode",
+        &rec("working", "ses_2", NEW),
+        "0;OpenCode",
+        &rec("blocked", "ses_2", NEW),
+        "7501;state=clear:id=ses_1",
+        "0;OpenCode",
+    ]);
+    assert_eq!(said(&s), (Some(Status::Idle), ses("ses_1")));
+    assert!(s.asking(None), "a message waits all the same");
+}
+
+/// Started with `--session` on a conversation with no title: its own title comes only before
+/// the records, but its command line says which it is on.
+#[test]
+fn the_session_it_was_started_with_is_its_own() {
+    let argv = ["opencode", "--session", "ses_1"].map(String::from);
+    let s = after(&["7501;?", IDLE, "0;OpenCode", "0;OpenCode", &rec("working", "ses_1", NEW), &rec("blocked", "ses_1", NEW)]);
+    let r = s.report(OPENCODE, None, &argv).unwrap();
+    assert_eq!((r.status.as_deref(), r.session_id.as_deref()), (Some("blocked"), Some("ses_1")));
+    assert!(s.asking(None));
+}
+
+#[test]
+fn of_several_with_its_title_the_newest_is_its_own() {
+    let s = after(&[IDLE, "0;OpenCode", &rec("working", "ses_2", FIX), &rec("blocked", "ses_1", FIX), "0;OC | fix the tests"]);
+    assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_1")));
+}
+
+/// Nothing a program said is taken for what the next one in the terminal says.
+#[test]
+fn it_goes_with_the_program_that_said_it() {
+    let turn = [IDLE.to_string(), "0;OC | fix the tests".into(), rec("blocked", "ses_1", FIX)];
+    let by = |group: u32| {
+        let mut s = ProgramStatus::default();
+        turn.iter().for_each(|o| s.osc(o.as_bytes(), || Some(group)));
+        s
+    };
+    let mut s = by(7);
+    assert!(s.asking(Some(7)) && s.up(Some(7)));
+    assert!(!s.asking(Some(8)) && !s.up(Some(8)) && s.report(OPENCODE, Some(8), &[]).is_none(), "killed, and another runs");
+    s.osc(b"0;~/dev", || Some(1));
+    s.osc(IDLE.as_bytes(), || Some(8));
+    s.osc(b"0;OpenCode", || Some(8));
+    let r = s.report(OPENCODE, Some(8), &[]).unwrap();
+    assert_eq!((r.status.as_deref(), r.session_id), (Some("idle"), None));
+    // Where the group can't be told, what OpenCode prints first says it has started.
+    let mut s = by(7);
+    s.osc(b"7501;?", || None);
+    assert!(!s.up(None) && s.report(OPENCODE, None, &[]).is_none());
+    // And an idle summary, that nothing is under way.
+    let mut s = by(7);
+    s.osc(IDLE.as_bytes(), || Some(7));
+    assert_eq!(said(&s).0, Some(Status::Idle));
+}
+
+/// Titles turned off in OpenCode: the one the shell set before says nothing.
+#[test]
+fn a_title_set_before_it_started_is_not_its_own() {
+    let mut s = ProgramStatus::default();
+    s.osc(b"0;u@host: ~", || Some(1));
+    assert!(!s.up(Some(7)));
+    for osc in [IDLE.to_string(), rec("blocked", "ses_1", FIX), "7501;state=blocked:app=opencode".into()] {
+        s.osc(osc.as_bytes(), || Some(7));
+    }
+    let r = s.report(OPENCODE, Some(7), &[]).unwrap();
+    assert_eq!((r.status.as_deref(), r.session_id.as_deref()), (Some("blocked"), Some("ses_1")));
+    assert!(s.asking(Some(7)));
+}
+
+#[test]
+fn only_so_many_sessions_are_kept() {
+    let mut s = after(&[IDLE, "0;OC | fix the tests", &rec("blocked", "ses_1", FIX)]);
+    (0..500).for_each(|i| s.osc(rec("working", &format!("ses_x{i}"), OTHER).as_bytes(), || None));
+    assert_eq!(s.pending.len(), MAX_PENDING);
+    assert_eq!(said(&s), (Some(Status::NeedsYou), ses("ses_1")), "its own stays");
 }
 
 #[test]
@@ -107,10 +201,10 @@ fn with_titles_off_the_summary_counts() {
 #[test]
 fn junk_is_nothing() {
     let s = after(&["7501;", "7501;state=dancing:app=opencode", "7501;state=working", "7;file:///x"]);
-    assert_eq!(s.report(OPENCODE), None, "no app named");
+    assert_eq!(s.report(OPENCODE, None, &[]), None, "no app named");
     let s = after(&[IDLE, &rec("working", "--prompt", FIX), &rec("working", "a b", FIX)]);
     assert_eq!(said(&s), (Some(Status::Idle), None), "an id that can't go on a command line");
-    assert_eq!(after(&["7501;state=idle:app=vim"]).report(OPENCODE), None);
+    assert_eq!(after(&["7501;state=idle:app=vim"]).report(OPENCODE, None, &[]), None);
 }
 
 #[test]
