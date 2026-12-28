@@ -32,6 +32,27 @@ fn the_keys_go_through_pipelines_then_needs_you_working_done_and_idle() {
 }
 
 #[test]
+fn the_arrow_keys_follow_the_order_by_type_and_name() {
+    let ctx = context(false);
+    let named = |pane, kind, name: &str| Agent { kind, name: name.into(), tab: Some(pane as usize), ..agent(pane, None) };
+    let agents = Agents::new(vec![
+        named(1, AgentKind::CODEX, "ant"),
+        named(2, AgentKind::CLAUDE, "build-10"),
+        named(3, AgentKind::CLAUDE, "build-2"),
+        named(4, AgentKind::CLAUDE, "($) Alpha"),
+    ]);
+    let (mut pane, mut time) = (AgentsPane::new(), 0.0);
+    settle(&ctx, &mut pane, &agents, &mut time);
+    assert!(pane.key(egui::Key::Home, egui::Modifiers::NONE));
+    let mut seen = vec![num(pane.selected.unwrap())];
+    for _ in 0..3 {
+        assert!(pane.key(egui::Key::ArrowDown, egui::Modifiers::NONE));
+        seen.push(num(pane.selected.unwrap()));
+    }
+    assert_eq!(seen, [4, 3, 2, 1]);
+}
+
+#[test]
 fn enter_on_a_row_asks_to_focus_it() {
     let ctx = context(true);
     let agents = Agents::new((1..=3).map(|k| agent(k, None)).collect());

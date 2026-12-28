@@ -93,7 +93,7 @@ fn an_agent_with_runs_is_placed_by_its_newest_run() {
 }
 
 #[test]
-fn sections_are_by_status_and_ordered_by_tab_then_pane() {
+fn sections_are_by_status_and_ordered_by_name_whatever_the_tab() {
     let at = |pane, status, tab: Option<usize>| Agent { tab, ..agent(pane, status, None, 0) };
     let agents = vec![
         at(1, Status::Done, Some(0)),
@@ -105,7 +105,7 @@ fn sections_are_by_status_and_ordered_by_tab_then_pane() {
     ];
     let b = board(&agents);
     let got: Vec<(Status, Vec<u64>)> = b.sections.iter().map(|(s, g)| (*s, panes(g))).collect();
-    assert_eq!(got, vec![(Status::NeedsYou, vec![4]), (Status::Done, vec![1]), (Status::Idle, vec![6, 3, 5, 2])], "no Working section; Idle last");
+    assert_eq!(got, vec![(Status::NeedsYou, vec![4]), (Status::Done, vec![1]), (Status::Idle, vec![2, 3, 5, 6])], "no Working section; Idle last");
     assert!(board(&[]).sections.is_empty() && board(&[]).pipelines.is_empty());
 }
 

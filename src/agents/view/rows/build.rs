@@ -18,7 +18,7 @@ impl Rows {
     /// `agents` as rows, with each standalone agent's folder's notes from `notes` (see the
     /// docs of `rows`).
     pub(in crate::agents::view) fn new(agents: &Agents, notes: &Library) -> Rows {
-        let board = board(agents);
+        let board = board(agents, |a| top_lines(a).0);
 
         let mut rows = Rows {
             generation: agents.generation(),

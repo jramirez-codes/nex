@@ -804,6 +804,9 @@ left out):
 - **Done**: it finished while you weren't looking at its pane. It becomes Idle once you look.
 - **Idle**: waiting at its prompt.
 
+Pipelines are listed newest run first. Inside the other sections, the cards are sorted by the
+agent's type (Claude Code, Codex, Pi), then by name, whatever tab they are in.
+
 The header counts what needs you, what's working and what's in review.
 
 Each agent is a card, like a message in Mail: the agent's tile with its status as a small badge on

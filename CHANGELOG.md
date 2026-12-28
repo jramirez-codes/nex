@@ -24,6 +24,9 @@ All notable changes to nex are documented here. The format follows
   highlight a row. The arrow keys still show where the keyboard is, until the next click or
   jump, and `Delete` acts only on a row highlighted that way; if you scrolled it out of view, the
   first `Delete` just brings it back.
+- Agents pane: inside each section, the cards are sorted by the agent's type (Claude Code, Codex,
+  Pi), then by name, not by tab number. Capital letters and symbols at the start of a name don't
+  matter, and numbers count as numbers (2 before 10). Pipelines stay newest run first.
 
 ### Fixed
 

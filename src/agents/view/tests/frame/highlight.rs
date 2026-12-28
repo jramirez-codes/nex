@@ -168,6 +168,24 @@ fn delete_on_a_highlighted_row_scrolled_out_of_view_only_scrolls_it_back() {
     }
 }
 
+/// Renamed, the viewed agent's card glides to its new place, and the highlight goes with it.
+#[test]
+fn the_highlight_stays_on_the_viewed_agent_as_a_rename_moves_its_card() {
+    let mut s = Shown::new(true);
+    let was = drawn_y(&s.pane, s.time, 1);
+    s.agents = Agents::new(vec![Agent { name: "zebra".into(), ..agent(1, None) }, agent(2, None), agent(9, None)]);
+    s.frame(vec![]);
+    let to = s.pane.view.motion.rows.get(&key(1)).unwrap().target_y();
+    s.frame(vec![]);
+    let mid = drawn_y(&s.pane, s.time, 1);
+    assert!(was < mid && mid < to, "gliding: {was} < {mid} < {to}");
+    assert_eq!(glassed(&s.pane), [1]);
+    s.settle();
+    assert_eq!(drawn_y(&s.pane, s.time, 1), to);
+    assert_eq!(glassed(&s.pane), [1]);
+    assert!(close(glasses_on(&s.pane, key(1)).last().expect("glass").0, row_rect(&s.pane, 1)), "on its card");
+}
+
 #[test]
 fn clicking_a_card_still_glides_the_glass_to_it() {
     let mut s = Shown::new(true);

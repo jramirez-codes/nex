@@ -24,7 +24,7 @@ pub struct Board {
     /// team), and each agent that started runs (the lead of a team holding them).
     pub pipelines: Vec<Arc<Group>>,
     /// The other teams, by section in [`SECTIONS`]' order, empty sections left out; within a
-    /// section by tab, then pane.
+    /// section by the agent's type, then by the name its card shows (`order`).
     pub sections: Vec<(Status, Vec<Arc<Group>>)>,
     /// Each pipeline's origin, by the pipeline's key.
     pub origins: HashMap<AgentKey, Origin>,
@@ -33,8 +33,9 @@ pub struct Board {
     pub runs: HashMap<AgentKey, Status>,
 }
 
-/// `agents` (as the tracker sorted them) as the pane lists them (see [`Board`]).
-pub fn board(agents: &[Arc<Agent>]) -> Board {
+/// `agents` as the pane lists them (see [`Board`]). `shown` gives the name an agent's card
+/// shows, which its place in its section goes by.
+pub fn board(agents: &[Arc<Agent>], shown: impl Fn(&Agent) -> String) -> Board {
     let by_key: HashMap<AgentKey, &Arc<Agent>> = agents.iter().map(|a| (a.pane, a)).collect();
     let parent = |a: &Agent| a.team.parent.filter(|p| *p != a.pane && by_key.contains_key(p));
     // A run an agent started is in that agent's team, as main had it; one from a shell
@@ -68,7 +69,7 @@ pub fn board(agents: &[Arc<Agent>]) -> Board {
         .into_iter()
         .filter_map(|status| {
             let mut of: Vec<Arc<Group>> = teams.iter().filter(|g| g.lead.status == status).cloned().collect();
-            of.sort_by_key(|g| (g.lead.tab.unwrap_or(usize::MAX), g.lead.pane));
+            of.sort_by_cached_key(|g| card_key(&g.lead, &shown(&g.lead)));
             (!of.is_empty()).then_some((status, of))
         })
         .collect();

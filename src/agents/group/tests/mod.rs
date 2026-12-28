@@ -2,6 +2,7 @@
 //!
 //! - `board`: order, sections, teams and status.
 //! - `tree`: branches, their levels and connectors.
+//! - `order`: the order of the cards inside a section.
 //! - `steps`: a pipeline's steps.
 
 use std::time::Instant;
@@ -10,6 +11,7 @@ use super::*;
 use crate::agents::model::{Source, Status, Team};
 
 mod board;
+mod order;
 mod steps;
 mod tree;
 
@@ -53,7 +55,7 @@ fn shape(groups: &[Arc<Group>]) -> Shape {
 
 fn board(agents: &[Agent]) -> Board {
     let shared: Vec<Arc<Agent>> = agents.iter().cloned().map(Arc::new).collect();
-    super::board(&shared)
+    super::board(&shared, Agent::label)
 }
 
 fn pipe(pane: u64, parent: Option<u64>, started: u64) -> Agent {
