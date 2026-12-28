@@ -1,0 +1,135 @@
+//! One note changed in two places at once: both changes put into one text, line by line, with
+//! nothing asked. `base` is the text both began from, `mine` the editor's, `theirs` the file's.
+//!
+//! - `diff.rs`: which runs of lines (or words) differ between two texts.
+//! - `lines.rs`: what became of each line of the base on one side: kept, edited, gone, and the
+//!   lines put in around it.
+//! - `words.rs`: one line changed on both sides, by words; and where a column of a line went.
+//!
+//! Lines only one side touched come out as that side has them. A line both edited gets both
+//! edits, or, where they changed the same words, stays twice, mine first. A line one side took
+//! out and the other edited stays. What both did the same is there once. Everything here is
+//! pure and quick enough for a frame, however long the note is.
+
+mod diff;
+mod lines;
+#[cfg(test)]
+mod tests;
+mod words;
+
+use crate::project_notes::editor::Editor;
+use lines::{Fate, Side};
+use std::ops::Range;
+
+pub use words::{Clash, col_in};
+
+/// A line of the merged text, and the lines it is in `mine` and `theirs` (both, when it's in
+/// both or was edited on both sides).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub mine: Option<usize>,
+    pub theirs: Option<usize>,
+}
+
+/// `mine` and `theirs`, both made from `base`, as one text. `clash` says what happens where both
+/// changed the same words.
+pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) -> Vec<Line> {
+    if mine == theirs {
+        let both = |(i, text): (usize, &String)| Line { text: text.clone(), mine: Some(i), theirs: Some(i) };
+        return mine.iter().enumerate().map(both).collect();
+    }
+    let (m, t) = (Side::of(base, mine), Side::of(base, theirs));
+    let mut out = Out { mine, theirs, lines: Vec::with_capacity(mine.len().max(theirs.len())) };
+    for (i, was) in base.iter().enumerate() {
+        out.put_in(m.gaps[i].clone(), t.gaps[i].clone());
+        match (m.fates[i], t.fates[i]) {
+            (Fate::Kept(a), Fate::Kept(b) | Fate::Edited(b)) => out.push(&theirs[b], Some(a), Some(b)),
+            (Fate::Edited(a), Fate::Kept(b)) => out.push(&mine[a], Some(a), Some(b)),
+            (Fate::Edited(a), Fate::Edited(b)) => {
+                if let Some(text) = words::weave(was, &mine[a], &theirs[b], clash) {
+                    out.push(&text, Some(a), Some(b));
+                    continue;
+                }
+                // The other line may already be beside this one: put in by an earlier merge.
+                let near =
+                    |side: &Side, lines: &[String], text: &str| [i, i + 1].iter().any(|&g| lines[side.gaps[g].clone()].iter().any(|l| l == text));
+                let (has_theirs, has_mine) = (near(&m, mine, &theirs[b]), near(&t, theirs, &mine[a]));
+                if has_theirs || !has_mine {
+                    out.push(&mine[a], Some(a), None);
+                }
+                if !has_theirs {
+                    out.push(&theirs[b], None, Some(b));
+                }
+            }
+            (Fate::Edited(a), Fate::Gone) if clash == Clash::Both => out.push(&mine[a], Some(a), None),
+            (Fate::Gone, Fate::Edited(b)) => out.push(&theirs[b], None, Some(b)),
+            _ => {}
+        }
+    }
+    out.put_in(m.gaps[base.len()].clone(), t.gaps[base.len()].clone());
+    out.lines
+}
+
+/// [`merge`] of whole texts, as the editor would hold them (`\r\n` made `\n`), keeping both
+/// lines where they clash.
+pub fn merge_texts(base: &str, mine: &str, theirs: &str) -> String {
+    let merged = merge(&lines_of(base), &lines_of(mine), &lines_of(theirs), Clash::Both);
+    merged.into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n")
+}
+
+/// The text `theirs` was made from: the last of `tried` (texts whose save got no answer, so it
+/// may have happened) that `theirs` has every change of, else `base`. Merging from an older
+/// text would take my own words, as that save wrote them, for theirs.
+pub fn began_from<'a>(base: &'a str, tried: &'a [String], theirs: &str) -> &'a str {
+    let (was, now) = (lines_of(base), lines_of(theirs));
+    let landed = |change: &[String]| change != was && (change == now || merge(&was, change, &now, Clash::Both).iter().map(|l| &l.text).eq(&now));
+    tried.iter().rev().find(|text| landed(&lines_of(text))).map_or(base, String::as_str)
+}
+
+/// Where line `line`, column `col` of `mine` is in `merged`: on the same words, or, when its
+/// line is gone, at the start of the next one still there (else at the end of the text).
+pub fn place(mine: &[String], merged: &[Line], line: usize, col: usize) -> (usize, usize) {
+    let next = merged.iter().enumerate().filter_map(|(at, l)| Some((l.mine.filter(|m| *m >= line)?, at))).min();
+    match next {
+        Some((m, at)) if m == line => (at, col_in(&mine[line], &merged[at].text, col)),
+        Some((_, at)) => (at, 0),
+        None => (merged.len().saturating_sub(1), merged.last().map_or(0, |l| l.text.chars().count())),
+    }
+}
+
+fn lines_of(text: &str) -> Vec<String> {
+    Editor::as_loaded(text).split('\n').map(str::to_string).collect()
+}
+
+struct Out<'a> {
+    mine: &'a [String],
+    theirs: &'a [String],
+    lines: Vec<Line>,
+}
+
+impl Out<'_> {
+    fn push(&mut self, text: &str, mine: Option<usize>, theirs: Option<usize>) {
+        self.lines.push(Line { text: text.to_string(), mine, theirs });
+    }
+
+    /// The lines each side put in at one place: mine, then theirs, or once when one side's are
+    /// among the other's.
+    fn put_in(&mut self, m: Range<usize>, t: Range<usize>) {
+        let (mine, theirs) = (self.mine, self.theirs);
+        if let Some(at) = diff::position(&mine[m.clone()], &theirs[t.clone()]) {
+            for (n, i) in m.enumerate() {
+                let other = n.checked_sub(at).map(|n| t.start + n).filter(|j| *j < t.end);
+                self.push(&mine[i], Some(i), other);
+            }
+        } else if let Some(at) = diff::position(&theirs[t.clone()], &mine[m.clone()]) {
+            for (n, j) in t.enumerate() {
+                let other = n.checked_sub(at).map(|n| m.start + n).filter(|i| *i < m.end);
+                self.push(&theirs[j], other, Some(j));
+            }
+        } else {
+            m.for_each(|i| self.push(&mine[i], Some(i), None));
+            t.for_each(|j| self.push(&theirs[j], None, Some(j)));
+        }
+    }
+}

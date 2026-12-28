@@ -37,6 +37,7 @@ mod fresh;
 mod input;
 mod model;
 mod moving;
+mod outside;
 pub mod reading;
 #[cfg(test)]
 mod tests;
