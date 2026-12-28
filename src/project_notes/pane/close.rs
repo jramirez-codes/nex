@@ -3,7 +3,7 @@
 
 use crate::project_notes::merge::{began_from, merge_texts};
 use crate::project_notes::pane::copies::{copies_dir, new_title, write_copy};
-use crate::project_notes::pane::save::{Done, EMPTIED_WAIT, as_edited, emptied, remember_tried};
+use crate::project_notes::pane::save::{Done, EMPTIED_WAIT, as_edited, emptied, remember_tried, tried_blank};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -217,7 +217,7 @@ impl Close {
                 if disk == saving {
                     self.saved_text = disk;
                     self.tried.clear();
-                } else if emptied(&disk, &saving) {
+                } else if emptied(&disk, &saving) && !tried_blank(&self.tried) {
                     self.saved_text = saving;
                     self.tried.clear();
                     self.take_theirs(disk);

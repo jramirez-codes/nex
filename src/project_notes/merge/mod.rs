@@ -72,6 +72,10 @@ pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) 
             // A line kept can still differ in the blanks at its end.
             (Fate::Kept(a), Fate::Kept(b)) if theirs[b] == *was => out.push(&mine[a], Some(a), Some(b)),
             (Fate::Kept(a), Fate::Kept(b) | Fate::Edited(b)) => out.push(&words::with_end_of(was, &mine[a], &theirs[b]), Some(a), Some(b)),
+            // (Blanks put in at the end of theirs, not ones taken out: I may be typing after mine.)
+            (Fate::Edited(a), Fate::Kept(b)) if theirs[b].len() > was.len() => {
+                out.push(&words::with_end_of(was, &theirs[b], &mine[a]), Some(a), Some(b))
+            }
             (Fate::Edited(a), Fate::Kept(b)) => out.push(&mine[a], Some(a), Some(b)),
             (Fate::Edited(a), Fate::Edited(b)) => {
                 if let Some(text) = words::weave(was, &mine[a], &theirs[b], clash) {
@@ -95,7 +99,9 @@ pub fn merge(base: &[String], mine: &[String], theirs: &[String], clash: Clash) 
                 if hoisted.is_none_or(|gap| gap <= i) {
                     let gap = m.replacement(i);
                     hoisted = Some(gap);
-                    if added::Run::of(&mine[m.gaps[gap].clone()]).shared(&theirs[t.gaps[gap].clone()]) == 0 {
+                    // (Some of it may already stand beside theirs further down: see `align`.)
+                    let split = m.gaps[i + 1..gap].iter().any(|g| !g.is_empty());
+                    if !split && added::Run::of(&mine[m.gaps[gap].clone()]).shared(&theirs[t.gaps[gap].clone()]) == 0 {
                         out.put_in(m.gaps[gap].clone(), 0..0);
                         m.gaps[gap].start = m.gaps[gap].end;
                     }
@@ -140,8 +146,9 @@ pub fn began_from<'a>(base: &'a str, tried: &'a [String], theirs: &str) -> &'a s
         }
         let c = Side::of(was, change);
         let lines = c.fates.iter().zip(&t.fates).enumerate().all(|(i, (c, t))| match (*c, *t) {
-            (Fate::Kept(_), _) | (Fate::Gone, Fate::Gone) => true,
-            (Fate::Edited(a), Fate::Edited(b)) => words::has_change(&was[i], &change[a], &now[b]),
+            (Fate::Kept(a), _) if change[a] == was[i] => true,
+            (Fate::Kept(_), Fate::Gone) | (Fate::Gone, Fate::Gone) => true,
+            (Fate::Kept(a) | Fate::Edited(a), Fate::Kept(b) | Fate::Edited(b)) => words::has_change(&was[i], &change[a], &now[b]),
             _ => false,
         });
         lines && c.gaps.iter().zip(&t.gaps).all(|(c, t)| added::has(&now[t.clone()], &change[c.clone()]))

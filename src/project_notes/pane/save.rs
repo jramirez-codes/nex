@@ -33,6 +33,12 @@ pub(super) fn emptied(theirs: &str, was: &str) -> bool {
     theirs.trim().is_empty() && !was.trim().is_empty()
 }
 
+/// Whether a save that may have been written was of nothing but blanks: a note found blank
+/// may then be that save's own, older than what was typed since, and no file emptied.
+pub(super) fn tried_blank(tried: &[String]) -> bool {
+    tried.iter().any(|t| t.trim().is_empty())
+}
+
 /// The most texts of failed saves that are remembered.
 const TRIED_MAX: usize = 4;
 
@@ -168,7 +174,7 @@ impl NotePane {
     fn written(&mut self, note: Note, saving: String, disk: String) -> (String, Note) {
         let put = self.follow(note);
         self.refused = 0;
-        if disk == saving || emptied(&disk, &saving) {
+        if disk == saving || (emptied(&disk, &saving) && !tried_blank(&self.tried)) {
             self.saved_at = self.saving_at;
             self.saved_text = saving;
             self.tried.clear();
