@@ -102,9 +102,15 @@ impl Editor {
     fn step(&mut self, redo: bool) -> Option<(Snap, Snap)> {
         loop {
             let mut s = if redo { self.redo.pop() } else { self.undo.pop() }?;
-            // One that an outside change has made the text on screen would do nothing.
-            if self.catch_up(&mut s) && s.lines == self.lines {
-                continue;
+            let before = s.clone();
+            // One that an outside change has made the text on screen would do nothing, unless
+            // it got there by giving up words that are nowhere else.
+            if self.catch_up(&mut s, redo) && s.lines == self.lines {
+                if !self.holds_unseen(&before) {
+                    continue;
+                }
+                s = before;
+                self.catch_up(&mut s, true);
             }
             let now = if s.folds.is_some() { self.snapshot_folds() } else { self.snapshot() };
             return Some((s, now));

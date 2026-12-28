@@ -1,6 +1,8 @@
 //! [`Editor::take_outside`]: someone else changes the note while it is open.
 
 mod random;
+mod review;
+mod view;
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -99,20 +101,6 @@ fn a_change_the_text_already_has_changes_nothing() {
     let (count, caret) = (e.edit_count(), e.caret());
     take(&mut e, "one", 0, "xone");
     assert_eq!((e.text().as_str(), e.edit_count(), e.caret()), ("xone", count, caret));
-}
-
-#[test]
-fn the_scroll_stays() {
-    let mut rig = Rig::new();
-    let text: String = (0..200).map(|n| format!("line {n}\n")).collect();
-    let mut e = Editor::new(&text);
-    rig.frame(&mut e, vec![]);
-    e.scroll.set(300.0);
-    rig.frame(&mut e, vec![]);
-    let at = e.scroll.pos;
-    reload(&mut e, &format!("added\n{text}"));
-    rig.frame(&mut e, vec![]);
-    assert_eq!(e.scroll.pos, at);
 }
 
 #[test]
@@ -337,6 +325,7 @@ fn empty_texts_and_a_missing_final_newline() {
     let mut e = Editor::new("");
     reload(&mut e, "a\n");
     assert_eq!(e.text(), "a\n");
+    e.set_caret(0, 0);
     reload(&mut e, "a");
     assert_eq!(e.text(), "a");
     reload(&mut e, "");

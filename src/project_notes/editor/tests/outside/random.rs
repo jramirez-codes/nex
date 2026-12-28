@@ -19,16 +19,19 @@ impl Rng {
     }
 }
 
-/// The words of `text` that are the agent's. A merge can leave one touching what was typed
-/// beside it, so they are found wherever they are.
-fn agent_words(text: &str) -> HashSet<String> {
-    let digits = |from: &str| from.chars().take_while(char::is_ascii_digit).collect::<String>();
-    text.match_indices('t').map(|(i, _)| digits(&text[i + 1..])).filter(|n| !n.is_empty()).map(|n| format!("t{n}")).collect()
+/// The words of `text` written by `of` (`m` the user, `t` the agent), only where they stand
+/// whole: one glued to another counts as lost.
+fn words_of(text: &str, of: char) -> impl Iterator<Item = &str> {
+    text.split_whitespace().filter(move |w| w.strip_prefix(of).is_some_and(|n| n.parse::<u32>().is_ok()))
 }
 
-/// How many times the agent's `word` is in `text`.
+fn agent_words(text: &str) -> HashSet<String> {
+    words_of(text, 't').map(str::to_string).collect()
+}
+
+/// How many times `word` is in `text`.
 fn times(text: &str, word: &str) -> usize {
-    text.split(|c: char| !c.is_ascii_alphanumeric()).flat_map(|w| w.split('m')).filter(|w| *w == word).count()
+    text.split_whitespace().filter(|w| *w == word).count()
 }
 
 struct Pane {
@@ -40,6 +43,8 @@ struct Pane {
     /// The agent's words that the user may take out: by an edit of their own, or because the
     /// agent did once.
     cut: HashSet<String>,
+    /// What the user last wrote, which the agent sometimes writes too.
+    mine: Option<String>,
     /// Whether the text is ever saved.
     saves: bool,
 }
@@ -47,7 +52,7 @@ struct Pane {
 impl Pane {
     fn new(saves: bool) -> Pane {
         let file = "# Note\nfirst line\n\n- [ ] task\nlast line".to_string();
-        Pane { e: Editor::new(&file), file, saved_at: 0, written: 0, cut: HashSet::new(), saves }
+        Pane { e: Editor::new(&file), file, saved_at: 0, written: 0, cut: HashSet::new(), mine: None, saves }
     }
 
     fn word(&mut self, of: char) -> String {
@@ -68,7 +73,17 @@ impl Pane {
         let mut lines: Vec<String> = self.file.split('\n').map(str::to_string).collect();
         for _ in 0..1 + rng.below(3) {
             let at = rng.below(lines.len());
-            match rng.below(8) {
+            // Now and then the very word or line the user wrote.
+            match rng.below(9) {
+                8 => {
+                    if let Some(mine) = self.mine.clone() {
+                        if rng.below(2) == 0 {
+                            lines.insert(at, mine);
+                        } else {
+                            lines[at] = format!("{} {mine}", lines[at]);
+                        }
+                    }
+                }
                 0 if lines.len() > 1 => _ = lines.remove(at),
                 1 if moves => {
                     let other = rng.below(lines.len());
@@ -137,8 +152,11 @@ impl Pane {
             3 | 4 => {
                 let col = self.gap(rng, line);
                 self.e.set_caret(line, col);
-                let word = self.word('m');
+                // Now and then the agent's last word, or a whole line it has.
+                let theirs: Vec<&str> = self.file.split('\n').filter(|l| !l.is_empty()).collect();
+                let word = if rng.below(8) == 0 && !theirs.is_empty() { theirs[rng.below(theirs.len())].to_string() } else { self.word('m') };
                 self.e.insert_text(&format!(" {word}"));
+                self.mine = Some(word);
             }
             5 => {
                 let col = self.gap(rng, line);
@@ -202,6 +220,31 @@ impl Pane {
         }
     }
 
+    /// Everything undone, the agent writes, everything redone: the user's words are all there,
+    /// but those on lines the agent took out.
+    fn undone_changed_redone(&mut self, rng: &mut Rng, at: &str) {
+        while !self.e.redo.is_empty() {
+            self.e.redo();
+        }
+        let top = self.e.text();
+        while !self.e.undo.is_empty() {
+            self.e.undo();
+        }
+        let mut taken: HashSet<String> = HashSet::new();
+        for _ in 0..1 + rng.below(3) {
+            let file = self.file.clone();
+            self.agent(rng, false);
+            taken.extend(words_of(&file, 'm').filter(|w| times(&self.file, w) < times(&file, w)).map(str::to_string));
+        }
+        while !self.e.redo.is_empty() {
+            self.e.redo();
+        }
+        let now = self.e.text();
+        for word in words_of(&top, 'm').filter(|w| !taken.contains(*w)) {
+            assert!(times(&now, word) > 0, "{at}: {word} is gone after redo: {:?}, from {top:?}", self.e.lines);
+        }
+    }
+
     /// Undoing everything, then redoing it, ends where it started.
     fn there_and_back(&mut self, at: &str) {
         while !self.e.redo.is_empty() {
@@ -230,6 +273,7 @@ fn run(seeds: std::ops::Range<u64>) {
             pane.step(&mut rng, &format!("seed {seed}, step {step}"));
         }
         pane.there_and_back(&format!("seed {seed}"));
+        pane.undone_changed_redone(&mut rng, &format!("seed {seed}"));
     }
 }
 

@@ -11,6 +11,7 @@ use nex_host::notes::{FreshLine, line_hash};
 
 use crate::project_notes::editor::Editor;
 use crate::project_notes::editor::model::{self, Pos};
+use crate::project_notes::editor::outside::words_of;
 use crate::project_notes::editor::reading::Reading;
 use crate::ui::theme::Theme;
 
@@ -51,13 +52,23 @@ struct Mark {
     /// The parts of the line that have been on screen, as fractions of its height, in order
     /// and apart.
     shown: Vec<(f32, f32)>,
-    /// The text is the agent's change and the user's put together (see `outside`). The index
-    /// doesn't know such a line once it is saved, so [`set_fresh`](Editor::set_fresh) keeps the
-    /// mark though it isn't listed.
-    woven: bool,
+    /// The agent's version of the line, when its change and the user's were put together (see
+    /// `outside`): undo and redo take the user's part out and back, and the mark stays.
+    theirs: Option<String>,
 }
 
 impl Mark {
+    /// The line has the user's words too. The index doesn't know such a line once it is saved,
+    /// so [`set_fresh`](Editor::set_fresh) keeps the mark though it isn't listed.
+    fn woven(&self) -> bool {
+        self.theirs.as_ref().is_some_and(|t| *t != self.text)
+    }
+
+    /// Whether `line` still has something of the agent's version.
+    fn has_theirs(&self, line: &str) -> bool {
+        self.theirs.as_ref().is_some_and(|t| t == line || words_of(t).any(|w| words_of(line).any(|l| l == w)))
+    }
+
     /// The part of the line from `from` to `to` is on screen.
     fn show(&mut self, from: f32, to: f32) {
         let mut all = (from, to);
@@ -148,10 +159,10 @@ impl Editor {
             let Some(text) = self.lines.get(f.line).filter(|l| line_hash(l) == f.hash) else { continue };
             let id = self.ids[f.line];
             let same = old.remove(&id).filter(|m| m.index_id == f.id && m.text == *text);
-            let mark = same.unwrap_or_else(|| Mark { index_id: f.id, text: text.clone(), on_screen: 0.0, shown: Vec::new(), woven: false });
+            let mark = same.unwrap_or_else(|| Mark { index_id: f.id, text: text.clone(), on_screen: 0.0, shown: Vec::new(), theirs: None });
             self.fresh.marks.insert(id, mark);
         }
-        for (id, mark) in old.into_iter().filter(|(_, m)| m.woven) {
+        for (id, mark) in old.into_iter().filter(|(_, m)| m.woven()) {
             if self.ids.iter().position(|i| *i == id).is_some_and(|line| self.lines[line] == mark.text) {
                 self.fresh.marks.entry(id).or_insert(mark);
             }
@@ -164,18 +175,19 @@ impl Editor {
         self.fresh.fading.retain(|f| !marks.contains_key(&f.id));
     }
 
-    /// The marks on the lines with these ids are of woven lines.
-    pub(super) fn mark_woven(&mut self, ids: &[u64]) {
-        for id in ids {
-            if let Some(mark) = self.fresh.marks.get_mut(id) {
-                mark.woven = true;
+    /// The marks on these lines, by id, are of woven lines: each with the agent's version.
+    pub(super) fn mark_woven(&mut self, lines: Vec<(u64, String)>) {
+        for (id, theirs) in lines {
+            if let Some(mark) = self.fresh.marks.get_mut(&id) {
+                mark.theirs = Some(theirs);
             }
         }
     }
 
     /// A new load keeps no woven mark.
     pub(super) fn forget_woven(&mut self) {
-        self.fresh.marks.retain(|_, m| !m.woven);
+        self.fresh.marks.retain(|_, m| !m.woven());
+        self.fresh.marks.values_mut().for_each(|m| m.theirs = None);
     }
 
     /// The lines read since the last call, and those the user changed, by their ids in the
@@ -249,8 +261,13 @@ impl Editor {
         let marked = std::mem::take(&mut self.fresh.marks).into_iter().map(|(id, mark)| (id, mark, true));
         let lost = std::mem::take(&mut self.fresh.lost).into_iter().map(|(id, mark)| (id, mark, false));
         let mut homeless: Vec<(u64, Mark, bool)> = Vec::new();
-        for (id, mark, was_marked) in marked.chain(lost) {
-            if text_of.get(&id) == Some(&mark.text.as_str()) && !self.fresh.marks.contains_key(&id) {
+        for (id, mut mark, was_marked) in marked.chain(lost) {
+            let line = text_of.get(&id).filter(|_| !self.fresh.marks.contains_key(&id));
+            if let Some(line) = line.filter(|l| **l == mark.text || self.fresh.undoing && mark.has_theirs(l)) {
+                if *line != mark.text {
+                    mark.text = line.to_string();
+                    mark.shown.clear();
+                }
                 self.fresh.marks.insert(id, mark);
             } else {
                 homeless.push((id, mark, was_marked));

@@ -128,6 +128,11 @@ pub struct Editor {
     /// The `ids` of the lines in `view`.
     view_ids: Vec<u64>,
     view_h: f32,
+    /// The pane had the keyboard in the last frame.
+    focused: bool,
+    /// The char a merged change leaves where it is on screen: its line's id, its column, and
+    /// how far below the top of the view (see `hold_view`).
+    held: Option<(u64, usize, f32)>,
     /// The line Enter made right under a table: while the caret is on it the table stays open, for
     /// another row.
     under_table: Option<u64>,
@@ -185,6 +190,8 @@ impl Editor {
             view: None,
             view_ids: Vec::new(),
             view_h: 600.0,
+            focused: false,
+            held: None,
             under_table: None,
             added_fence: None,
             drag: Drag::None,
@@ -228,6 +235,7 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.outsides.clear();
+        self.held = None;
         self.typing = false;
         self.edits += 1;
         self.forget_woven();
