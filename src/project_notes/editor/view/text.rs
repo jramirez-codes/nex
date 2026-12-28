@@ -192,7 +192,9 @@ pub struct Seat {
 /// to its top, in the middle of the row. egui leaves all the room a tall line has below its
 /// letters, which puts them above the middle, where a bullet or a checkbox is.
 pub(super) fn seat(p: &Painter, l: &Look) -> Seat {
-    let g = p.layout_no_wrap("H".to_owned(), font(l, false, false), Color32::WHITE);
+    // In the line's own format: how a row's height rounds moves the baseline.
+    let format = format(l, font(l, false, false), Color32::WHITE, false);
+    let g = p.layout_job(LayoutJob::single_section("H".to_owned(), format));
     let capital = &g.rows[0].glyphs[0];
     let high = capital.pos.y + capital.uv_rect.offset.y + capital.uv_rect.size.y / 2.0;
     let ppp = p.pixels_per_point();

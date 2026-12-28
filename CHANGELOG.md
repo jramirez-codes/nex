@@ -11,6 +11,11 @@ All notable changes to nex are documented here. The format follows
 - Notes: typing the opening ```` ``` ```` of a code block adds the closing one on the line below.
   Backspace on the opening one takes both away while the block is empty.
 
+### Fixed
+
+- Notes: the text of a list item is level with its bullet, number or checkbox. It sat a few pixels
+  too high, as all of a note's text did in its line.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added
