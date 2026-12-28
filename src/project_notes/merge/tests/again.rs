@@ -225,6 +225,62 @@ fn a_tick_stays_on_a_task_made_much_longer() {
     }
 }
 
+/// The agent rewords a task and adds a line made of the task's words, much shorter or longer than
+/// it: my tick or words go to the task.
+#[test]
+fn a_line_made_of_a_tasks_words_is_not_that_task() {
+    let long = "ask Eve whether Bob can call today about the";
+    let cases = [
+        (format!("{long} invoice"), format!("{long} bill"), "call Bob today".to_string()),
+        ("call Bob today".to_string(), "call Bob tomorrow".to_string(), format!("{long} invoice")),
+    ];
+    for (task, reworded, new) in &cases {
+        let base = format!("- [ ] {task}");
+        for theirs in [format!("- [ ] {reworded}\n- [ ] {new}"), format!("- [ ] {new}\n- [ ] {reworded}")] {
+            let ticked = theirs.replace(&format!("[ ] {reworded}"), &format!("[x] {reworded}"));
+            check(&[(&base, &format!("- [x] {task}"), &theirs, &ticked)]);
+            let added = theirs.replace(reworded, &format!("{reworded} (Ann)"));
+            check(&[(&base, &format!("{base} (Ann)"), &theirs, &added)]);
+        }
+    }
+}
+
+/// The same with several tasks, long and short, some of them reworded, and such lines put in
+/// anywhere: each task keeps its tick, and no new line gets one.
+#[test]
+fn ticks_stay_on_reworded_tasks_among_lines_of_their_words() {
+    for seed in 0..2000 {
+        let mut rng = super::random::Rng::new(seed);
+        let count = 1 + rng.below(5);
+        let long: Vec<bool> = (0..count).map(|_| rng.below(2) == 0).collect();
+        let task = |n: usize, last: &str| match long[n] {
+            true => format!("ask eve{n} whether bob{n} can call{n} today{n} about the {last}{n}"),
+            false => format!("call{n} bob{n} {last}{n}"),
+        };
+        let new = |n: usize| match long[n] {
+            true => format!("- [ ] call{n} bob{n} today{n}"),
+            false => format!("- [ ] ask eve whether bob{n} can come and call{n} about all of the today{n}"),
+        };
+        let ticked: Vec<bool> = (0..count).map(|_| rng.below(2) == 0).collect();
+        let reworded: Vec<bool> = (0..count).map(|_| rng.below(3) > 0).collect();
+        let line = |n: usize, tick: bool, last: &str| format!("- [{}] {}", if tick { "x" } else { " " }, task(n, last));
+        let base: Vec<String> = (0..count).map(|n| line(n, false, "today")).collect();
+        let mine: Vec<String> = (0..count).map(|n| line(n, ticked[n], "today")).collect();
+        let theirs_as =
+            |ticks: &[bool]| -> Vec<String> { (0..count).map(|n| line(n, ticks[n], if reworded[n] { "later" } else { "today" })).collect() };
+        let (mut theirs, mut wanted) = (theirs_as(&vec![false; count]), theirs_as(&ticked));
+        for n in (0..count).filter(|n| reworded[*n]) {
+            let at = rng.below(theirs.len() + 1);
+            theirs.insert(at, new(n));
+            wanted.insert(at, new(n));
+        }
+        for (a, b) in [(&mine, &theirs), (&theirs, &mine)] {
+            let out: Vec<String> = merge(&base, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
+            assert_eq!(out, wanted, "seed {seed}: {base:?} {a:?} {b:?}");
+        }
+    }
+}
+
 /// Tasks of three and four words that differ in one. Mine ticks some; theirs indents or extends
 /// every line and takes tasks out, puts in others like them, or moves one. A tick is on its own
 /// task wherever that is, and never on another the note had. (A task taken out while one alike

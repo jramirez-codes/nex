@@ -80,6 +80,37 @@ fn of_two_copies_only_the_one_i_took_out_comes_back() {
     }
 }
 
+/// The agent puts the word I replaced in the note itself: undo brings my line back all the same,
+/// once, and redo takes it away again.
+#[test]
+fn what_i_replaced_comes_back_when_the_agent_adds_its_words() {
+    let cases = [
+        ("call Bob\nfoo", "call Eve (Mon)\nfoo\nring Bob"),
+        ("call Bob\nfoo", "ring Bob\ncall Eve (Mon)\nfoo"),
+        ("call Bob\nfoo", "call Eve (Mon)\nfoo Bob"),
+        ("call Bob\nfoo\nask Bob", "call Eve (Mon)\nfoo\nask Bob\nring Bob"),
+    ];
+    for (start, theirs) in cases {
+        for apart in [false, true] {
+            let mut e = Editor::new(start);
+            select(&mut e, (0, 0), (0, 8));
+            e.insert_text("call Eve");
+            if apart {
+                // The agent's word comes in a change of its own first.
+                reload(&mut e, &theirs.replace(" (Mon)", ""));
+            }
+            reload(&mut e, theirs);
+            undo(&mut e);
+            let wanted = theirs.replace("call Eve (Mon)", "call Bob\ncall Eve (Mon)");
+            assert_eq!(e.text(), wanted, "from {start:?}, apart: {apart}");
+            undo(&mut e);
+            assert_eq!(e.text(), wanted, "from {start:?}, apart: {apart}");
+            super::redo(&mut e);
+            assert_eq!(e.text(), theirs, "from {start:?}, apart: {apart}");
+        }
+    }
+}
+
 /// I type, delete and replace words and whole lines and now and then save; the agent takes out,
 /// rewords, extends and adds lines, mine too. Every word I took out that no outside change took
 /// out is on screen at some point while undoing to the end.
@@ -88,9 +119,9 @@ fn every_word_i_took_out_comes_back_on_the_way_undoing_to_the_end() {
     undone_to_the_end(0..1500, false);
 }
 
-/// The same where all share six words: undoing puts at least as many copies of a word on screen,
+/// The same where each word comes with one of six that all share: undoing puts at least as many copies of a word on screen,
 /// at once or one after the other, as there were before I took one out, less those that outside
-/// changes took out since.
+/// changes took out since, and besides those they put in.
 #[test]
 fn every_copy_i_took_out_comes_back_on_the_way_undoing_to_the_end() {
     undone_to_the_end(0..1500, true);
@@ -98,7 +129,7 @@ fn every_copy_i_took_out_comes_back_on_the_way_undoing_to_the_end() {
 
 fn undone_to_the_end(seeds: std::ops::Range<u64>, repeats: bool) {
     for seed in seeds {
-        let word = |of: char, n: usize| if repeats { format!("w{}", n % 6) } else { format!("{of}{n}") };
+        let word = |of: char, n: usize| if repeats { format!("w{} {of}{n}", n % 6) } else { format!("{of}{n}") };
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut below = |n: usize| {
             state ^= state << 13;
@@ -110,10 +141,11 @@ fn undone_to_the_end(seeds: std::ops::Range<u64>, repeats: bool) {
         let mut e = Editor::new(&file);
         let (mut saved_at, mut written) = (0, 8);
         let (mut mine, mut theirs_out) = (HashSet::new(), HashSet::new());
-        // How many copies outside changes took out so far, and of each word I took out: how many
-        // there were, and how many of it outside changes had taken out by then.
-        let mut out: HashMap<String, usize> = HashMap::new();
-        let mut copies_mine: Vec<(String, usize, usize)> = Vec::new();
+        let of = |copies: &HashMap<String, usize>, w: &str| copies.get(w).copied().unwrap_or(0);
+        // How many copies outside changes took out of the file and put on screen so far, and of
+        // each word I took out: how many there were, and these two by then.
+        let (mut out, mut put) = (HashMap::new(), HashMap::new());
+        let mut copies_mine: Vec<(String, usize, usize, usize)> = Vec::new();
         for _ in 0..30 {
             let had: HashSet<String> = words(&e.text()).collect();
             let had_copies = copies(&e.text());
@@ -155,14 +187,19 @@ fn undone_to_the_end(seeds: std::ops::Range<u64>, repeats: bool) {
                         _ => lines.insert(at, word('a', written)),
                     }
                     let theirs = lines.join("\n");
-                    let left = copies(&theirs);
-                    for (w, n) in copies(&file) {
-                        *out.entry(w.clone()).or_default() += n.saturating_sub(left.get(&w).copied().unwrap_or(0));
+                    let (was, left) = (copies(&file), copies(&theirs));
+                    for (w, n) in &was {
+                        *out.entry(w.clone()).or_default() += n.saturating_sub(of(&left, w));
                     }
                     let now: HashSet<String> = words(&theirs).collect();
                     theirs_out.extend(words(&file).filter(|w| !now.contains(w)));
                     let unsaved = e.text() != file;
                     e.take_outside(&file, saved_at, &theirs, &[]);
+                    // (A line of mine both had, or that came back as the agent extended it, isn't new.)
+                    for (w, n) in copies(&e.text()) {
+                        let new = n.saturating_sub(of(&had_copies, &w)).min(of(&left, &w).saturating_sub(of(&was, &w)));
+                        *put.entry(w).or_default() += new;
+                    }
                     file = theirs;
                     if !unsaved {
                         saved_at = e.edit_count();
@@ -175,7 +212,7 @@ fn undone_to_the_end(seeds: std::ops::Range<u64>, repeats: bool) {
             mine.extend(had.difference(&now).cloned());
             let left = copies(&e.text());
             let fewer = had_copies.into_iter().filter(|(w, n)| left.get(w).is_none_or(|left| left < n));
-            copies_mine.extend(fewer.map(|(w, n)| (w.clone(), n, out.get(&w).copied().unwrap_or(0))));
+            copies_mine.extend(fewer.map(|(w, n)| (w.clone(), n, of(&out, &w), of(&put, &w))));
         }
         let mut shown: HashSet<String> = words(&e.text()).collect();
         let mut seen = copies(&e.text());
@@ -192,8 +229,7 @@ fn undone_to_the_end(seeds: std::ops::Range<u64>, repeats: bool) {
         }
         let lost: Vec<&String> = mine.iter().filter(|w| !theirs_out.contains(*w) && !shown.contains(*w)).collect();
         assert!(lost.is_empty(), "seed {seed}: {lost:?} never came back; now {:?}", e.text());
-        let of = |copies: &HashMap<String, usize>, w: &str| copies.get(w).copied().unwrap_or(0);
-        let lost = copies_mine.iter().find(|(w, had, before)| of(&seen, w) + of(&out, w) - before < *had);
-        assert_eq!(lost, None, "seed {seed}: seen {seen:?}, taken out {out:?}; now {:?}", e.text());
+        let lost = copies_mine.iter().find(|(w, had, o, p)| of(&seen, w) + of(&out, w) - o < *had + of(&put, w) - p);
+        assert_eq!(lost, None, "seed {seed}: seen {seen:?}, taken out {out:?}, put in {put:?}; now {:?}", e.text());
     }
 }

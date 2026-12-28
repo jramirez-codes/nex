@@ -114,8 +114,8 @@ pub fn share(a: &Content, b: &Content) -> f32 {
     likeness(a, b).0
 }
 
-/// The [`share`] of two lines, and whether one has all of the other's words: of three or more
-/// however much it adds, of fewer only with little more (two words are soon in another line).
+/// The [`share`] of the line `a` and a new one, `b`, and whether one has all of the other's words
+/// and little more, or `b` is `a` made much longer: all its words, three or more, in their order.
 pub fn likeness(a: &Content, b: &Content) -> (f32, bool) {
     if a.words.is_empty() || b.words.is_empty() {
         return (if a.text == b.text { 1.0 } else { 0.0 }, false);
@@ -129,13 +129,19 @@ pub fn likeness(a: &Content, b: &Content) -> (f32, bool) {
         }
     }
     let share = 2.0 * both as f32 / (a.words.len() + b.words.len()) as f32;
-    let least = a.words.len().min(b.words.len());
-    let holds = both == least;
+    let holds = both == a.words.len().min(b.words.len());
     if share >= ALIKE {
         return (share, holds);
     }
     let grew = holds || (a.words.len() == b.words.len() && both + 1 == a.words.len() && word_goes_on(a.text, b.text));
-    (if grew { ALIKE } else { share }, holds && least >= 3)
+    let longer = both == a.words.len() && both >= 3 && in_order(a.text, b.text);
+    (if grew { ALIKE } else { share }, longer)
+}
+
+/// Whether the words of `a` are all in `b`, in their order.
+fn in_order(a: &str, b: &str) -> bool {
+    let mut has = split(b).map(str::to_lowercase);
+    split(a).map(str::to_lowercase).all(|w| has.any(|h| h == w))
 }
 
 /// Whether the word in which these two lines differ is the start of the other's. A number that

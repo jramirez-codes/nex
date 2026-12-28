@@ -76,9 +76,10 @@ impl Taken {
         });
     }
 
-    /// How many copies of `word` the changes from number `from` on took out, all in all.
+    /// How many copies of `word` the changes from number `from` on took out, all in all; below 0,
+    /// put in.
     pub(super) fn since(&self, from: u64, word: &str) -> i64 {
         let changes = self.0.get(word).map_or(&[][..], Vec::as_slice);
-        changes.iter().rev().take_while(|(number, _)| *number >= from).map(|(_, n)| n).sum::<i64>().max(0)
+        changes.iter().rev().take_while(|(number, _)| *number >= from).map(|(_, n)| n).sum()
     }
 }

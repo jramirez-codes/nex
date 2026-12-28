@@ -207,16 +207,18 @@ impl Editor {
     }
 
     /// The lines of the step `s` with a copy of a word that would be lost with them: neither the
-    /// screen nor `kept` has as many of it, and the changes the step lacks didn't take it out.
+    /// screen nor `kept` has as many of it, but for those the changes the step lacks took out or
+    /// put in.
     pub(super) fn only_copies<'a>(&self, s: &'a Snap, kept: Option<&[String]>) -> Vec<&'a String> {
         let mut beyond = Beyond::of(&s.lines, &self.lines);
-        let mut lost: HashMap<&str, i64> = beyond.words().collect();
+        let words = beyond.lines.iter().flat_map(|l| words_of(l));
+        let mut lost: HashMap<&str, i64> = words.map(|w| (w, beyond.copies(w))).collect();
         if let Some(kept) = kept.filter(|_| !lost.is_empty()) {
             beyond = Beyond::of(&s.lines, kept);
             lost.iter_mut().for_each(|(w, n)| *n = beyond.copies(w).min(*n));
         }
         lost.retain(|w, n| {
-            *n -= if *n > 0 { self.outsides.taken.since(s.outside, w) } else { 0 };
+            *n -= self.outsides.taken.since(s.outside, w);
             *n > 0
         });
         // The first lines that have them all.
