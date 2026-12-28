@@ -8,8 +8,9 @@
 #        team-agent ls                           claude in a pane, on its own: changes `ls`
 # cues:  ~/.demo-talk   the builders message each other
 #        ~/.demo-ask    export has a question and waits for an answer to be typed
-#        ~/.demo-edit   ls says that it changed the files (the shot changes them)
-#        ~/.demo-note   lead updates the note "Release 0.3"
+#        ~/.demo-edit   ls says that it made its first edit (the shot makes it)
+#        ~/.demo-more   the same for the second
+#        ~/.demo-note   lead updates the note "Release 0.2"
 set -u
 role=${1:?usage: team-agent ROLE}
 frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
@@ -47,11 +48,11 @@ work() {
 update_note() {
     local note seen version
     until
-        seen=$(nex-host note show release-0-3 2>"$HOME/.demo-seen")
+        seen=$(nex-host note show release-0-2 2>"$HOME/.demo-seen")
         version=$(sed -n 's/.*--base \([^ )]*\).*/\1/p' "$HOME/.demo-seen")
-        note=${seen/"- [ ] \`search\`"/"- [x] \`search\`"}
+        note=${seen/"- [ ] Plan"/"- [x] Plan"}
         note=${note/"to CSV"/"to CSV, quoting only when needed"}
-        printf '%s\n' "$note" | nex-host note edit release-0-3 --base "$version" - >/dev/null 2>&1
+        printf '%s\n' "$note" | nex-host note edit release-0-2 --base "$version" - >/dev/null 2>&1
     do sleep 0.1; done
 }
 
@@ -62,7 +63,7 @@ clear
 if [ "$role" = lead ]; then
     say "${bold}${violet}✻${off} ${bold}claude${off} ${dim}· todo${off}"; say ""
     say "${dim}❯${off} Add stats, search and export, one PR each"; say ""
-    title "✳ Release 0.3"
+    title "✳ Release 0.2"
     nex-host pipe team "add stats, search and export" >/dev/null 2>&1 &
     step "Read ${cyan}app/cli.py${off}, ${cyan}app/store.py${off}"
     step "Bash ${dim}nex-host pipe team${off}"
@@ -74,7 +75,7 @@ if [ "$role" = lead ]; then
         "  ${dim}Follows the plan${off}" "$(step "Read ${cyan}app/commands/search.py${off}")" \
         "$(step "Bash ${dim}python3 -m unittest${off}")" "  ${green}Ran 14 tests · OK${off}"
     update_note
-    step "Update ${cyan}Release 0.3${off} ${green}+2${off} ${dim}-2${off}"
+    step "Update ${cyan}Release 0.2${off} ${green}+2${off} ${dim}-2${off}"
     work "Leading the release" never "" 0
 fi
 
@@ -82,9 +83,11 @@ if [ "$role" = ls ]; then
     say "${bold}${violet}✻${off} ${bold}claude${off} ${dim}· todo${off}"; say ""
     say "${dim}❯${off} ls: list what is left first"; say ""
     work "Sorting ls" edit "" 0 "$(step "Read ${cyan}app/commands/ls.py${off}")" "$(step "Read ${cyan}app/cli.py${off}")"
-    step "Update ${cyan}app/commands/ls.py${off} ${green}+4${off} ${dim}-1${off}"
-    work "Sorting ls" never "" 0 "$(step "Update ${cyan}app/cli.py${off} ${green}+1${off} ${dim}-1${off}")" \
-        "$(step "Bash ${dim}python3 -m unittest${off}")"
+    step "Update ${cyan}app/cli.py${off} ${green}+1${off} ${dim}-1${off}"
+    step "Update ${cyan}app/commands/ls.py${off} ${green}+3${off} ${dim}-1${off}"
+    work "Sorting ls" more "" 0
+    step "Update ${cyan}app/commands/ls.py${off} ${green}+1${off}"
+    work "Sorting ls" never "" 0 "$(step "Bash ${dim}python3 -m unittest${off}")"
 fi
 say "${bold}${violet}✻${off} ${bold}$role${off} ${dim}· a builder of the team${off}"; say ""
 title "✳ $role"

@@ -6,7 +6,6 @@ before its "start" is setup and never shown. Coordinates are the window's logica
 (trailer.WINDOW).
 """
 
-import json
 import shutil
 import subprocess
 
@@ -53,24 +52,37 @@ def ssh(d) -> None:
     d.mark("ssh", "in")
     shown = d.prompts()
     d.key("O", CTRL_SHIFT)
-    d.wait_for_prompt(shown, after=0.5)
-    d.type("git status --short", after=0.5, delay=FAST)
+    d.wait_for_prompt(shown, after=0.6)
     d.mark("ssh", "files")
-    d.key("E", "CTRL", after=1.5)
+    d.key("E", "CTRL")
+    d.wait_until(lambda: blue(d.pixel(*FIRST_FILE)), "Files' first row selected", most=10)  # listed, over ssh
+    d.wait(0.8)
+    d.mark("ssh", "listed")
+    d.wait(1.5)
     d.mark("ssh", "end")
 
 
-CHANGES = {
-    "app/commands/ls.py": [
-        ("    for t in store.load():\n",
-         '    """What is left first, then what is done."""\n'
-         '    todos = sorted(store.load(), key=lambda t: t["done"])\n    for t in todos:\n'),
-        ("    return 0", """    print(f"{sum(not t['done'] for t in todos)} left of {len(todos)}")\n    return 0""")],
-    "app/cli.py": [("{name:<10}", "{name:<12}")],
-}
+# What the agent of `changes` does, in two goes: (file, old, new). team-agent's `ls` says the same.
+FIRST_EDIT = [("app/cli.py", "{name:<10}", "{name:<12}"),
+              ("app/commands/ls.py", "    for t in store.load():\n",
+               '    """What is left first, then what is done."""\n'
+               '    todos = sorted(store.load(), key=lambda t: t["done"])\n    for t in todos:\n')]
+SECOND_EDIT = [("app/commands/ls.py", "    return 0",
+                """    print(f"{sum(not t['done'] for t in todos)} left of {len(todos)}")\n    return 0""")]
+# Changes' second row: its icon.
+SECOND_FILE = (414, 198)
+# Where the two edits of ls.py show in the diff: on a line the first adds, and on the one the second adds.
+FIRST_LINE, SECOND_LINE = (645, 333), (645, 399)
+# In Files, right of its first row's name.
+FIRST_FILE = (1100, 127)
 
 
-THIRD_FILE = (414, 225)  # the third row of Changes' list: its icon
+def blue(pixel: tuple[int, ...]) -> bool:  # Driver.pixel's are blue, green, red
+    return pixel[0] > pixel[2] + 25
+
+
+def green(pixel: tuple[int, ...]) -> bool:
+    return pixel[1] > max(pixel[0], pixel[2]) + 4
 
 
 def stand_in(d, role: str) -> None:
@@ -82,9 +94,22 @@ def stand_in(d, role: str) -> None:
     claude.chmod(0o755)
 
 
+def write(d, edits: list[tuple[str, str, str]]) -> None:
+    for file, old, new in edits:
+        path = d.server.repo / file
+        text = path.read_text()
+        if old not in text:
+            raise SystemExit(f"{file} has no {old!r}: update shots.FIRST_EDIT and SECOND_EDIT")
+        path.write_text(text.replace(old, new, 1))
+
+
 def changes(d) -> None:
-    """Ctrl+G: what git sees changed on the server, beside the agent that is changing it."""
+    """Ctrl+G: the diff on the server, growing beside the agent that writes it."""
     stand_in(d, "ls")
+    # Only the agent's changes are to be listed: what it says and what git says then agree.
+    git = ["git", "-c", "user.name=demo", "-c", "user.email=demo@example.com"]
+    subprocess.run([*git, "add", "app", "NOTES.md"], cwd=d.server.repo, check=True)
+    subprocess.run([*git, "commit", "-qm", "--version"], cwd=d.server.repo, check=True)
     d.log_in()
     d.wait_for_host()
     d.type("nex-host run --name ls -- claude", after=0.8)
@@ -92,23 +117,22 @@ def changes(d) -> None:
     for _ in range(4):
         d.key("Left", "CTRL_SHIFT_ALT", after=0.05)
     d.wait(0.5)
-    before = d.pixel(*THIRD_FILE)
+    before = d.pixel(*SECOND_FILE)
+    write(d, FIRST_EDIT)
     d.cue("edit")
-    for file, edits in CHANGES.items():
-        path = d.server.repo / file
-        text = path.read_text()
-        for old, new in edits:
-            if old not in text:
-                raise SystemExit(f"{file} has no {old!r}: update shots.CHANGES")
-            text = text.replace(old, new, 1)
-        path.write_text(text)
-    d.wait_for_change(*THIRD_FILE, before=before)  # nex asks the server every few seconds
-    d.mark("changes", "listed")
-    d.wait(0.6)
-    d.key("Down", after=0.12)
+    d.wait_for_change(*SECOND_FILE, before=before)  # nex asks the server every few seconds
+    d.wait(0.5)
     d.key("Down", after=0.6)
+    d.wait_until(lambda: green(d.pixel(*FIRST_LINE)), "the first edit's diff", most=10)
+    d.wait(0.8)
+    d.mark("changes", "start")
+    d.wait(1.0)
+    d.mark("changes", "edit")
+    write(d, SECOND_EDIT)
+    d.cue("more")
+    d.wait_until(lambda: green(d.pixel(*SECOND_LINE)), "the second edit's diff", most=10)
     d.mark("changes", "diff")
-    d.wait(2.2)
+    d.wait(2.4)
     d.mark("changes", "end")
 
 
@@ -118,6 +142,7 @@ CHEVRON, FIRST_ROW, NOTE_ROW, ASIDE = (1151, 158), (760, 255), (760, 494), (1000
 # In the pane beside it: a spot below a terminal's text, the end of the note's last item, a line of
 # the note the agent changes (past its text), and the note's Run button.
 IN_TERMINAL, LAST_ITEM, EDITED_LINE, RUN_BUTTON = (330, 520), (480, 283), (550, 257), (506, 439)
+ITS_BADGE = (678, 389)  # of the agent that asked, once it's answered
 TICKED_BOX = (57, 204)  # of the note's first task, done from the start
 
 
@@ -159,14 +184,19 @@ def agents(d) -> None:
     d.mark("agents", "jump")
     d.click(after=0.2)
     d.glide(*IN_TERMINAL, 0.6)
-    d.type("only when needed", after=2.2, delay=0.05)
+    d.type("only when needed", after=0.3, delay=0.05)
+    d.mark("agents", "answered")
+    # Its badge is green again after a moment, and breathes: at its brightest it can't be missed.
+    d.wait_until(lambda: green(p := d.pixel(*ITS_BADGE)) and p[1] > 180, "export's badge at work again", most=10)
+    d.mark("agents", "working")
+    d.wait(1.5)
     d.mark("agents", "end")
 
 
 RELEASE = """Stats, search and export, one PR each.
 
-- [x] `stats` command
-- [ ] `search` command
+- [x] Pick three commands
+- [ ] Plan who builds what
 - [ ] `export` to CSV
 - [ ] The README names all three
 
@@ -188,7 +218,7 @@ def notes(d) -> None:
     home = d.server.home
     team(d)
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
-    subprocess.run([home / ".nex/bin/nex-host", "note", "new", "Release 0.3", "-"], cwd=d.server.repo, env=env,
+    subprocess.run([home / ".nex/bin/nex-host", "note", "new", "Release 0.2", "-"], cwd=d.server.repo, env=env,
                    check=True, input=RELEASE, text=True, capture_output=True)
     d.wait(3)  # until nex has seen it
     open_card(d)
@@ -215,8 +245,8 @@ def notes(d) -> None:
     d.click()
     d.wait_for_prompt(shown + 1, after=2.0)  # one before the commands, one after
     d.mark("notes", "end")
-    text = (d.server.repo / ".nex" / "notes" / "release-0-3.md").read_text()
-    if lost := [line for line in (MY_LINE, "- [x] `search`", "quoting only when needed") if line not in text]:
+    text = (d.server.repo / ".nex" / "notes" / "release-0-2.md").read_text()
+    if lost := [line for line in (MY_LINE, "- [x] Plan", "quoting only when needed") if line not in text]:
         raise SystemExit(f"the note lost {lost}")
 
 

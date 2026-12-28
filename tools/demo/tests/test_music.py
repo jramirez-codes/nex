@@ -1,4 +1,5 @@
 import math
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,12 @@ class RenderTest(unittest.TestCase):
             part = self.pcm[start:start + window]
             rms = math.sqrt(sum(v * v for v in part) / len(part))
             self.assertGreater(rms, 0.005 * FULL, f"window at {start / 96_000} s")
+
+    def test_the_preview_is_as_long_as_the_trailer(self):
+        out = Path(self.tmp.name) / "preview.wav"
+        subprocess.run([sys.executable, music.__file__, str(out)], check=True)
+        with wave.open(str(out), "rb") as f:
+            self.assertEqual(f.getnframes(), 30 * 48_000)
 
     def test_edge_arguments(self):
         for name, cuts, finale in (("no-cuts", [], 1.5), ("late-finale", [0.5, 1.0], 2.0)):

@@ -64,7 +64,7 @@ STORY = [
     Clip("agents", 2.5,
          [(2.5, "Your agents, working together.", "Claude Code, Codex and Pi."),
           (6.0, "One needs you.", "Its terminal is a click away.")],
-         [(2.5, "start", 0.0), (6.0, "ask", 0.0), (7.0, "jump", 0.0), (8.5, "jump", 1.9), (10.2, "jump", 3.6)],
+         [(2.5, "start", 0.0), (6.0, "ask", 0.0), (7.0, "jump", 0.0), (8.4, "answered", 0.0), (8.8, "working", 0.0), (10.2, "working", 1.4)],
          [(2.5, 1.1, 0.5, .08), (3.6, 1.1, 0.5, .08), (4.7, 1.45, 1.0, .08), (7.1, 1.45, 1.0, .08),
           (7.9, 1.22, 0.0, .08), (10.2, 1.22, 0.0, .08)]),
     Clip("notes", 9.5,
@@ -76,17 +76,17 @@ STORY = [
           (15.7, 1.25, 0.0, .08), (17.7, 1.25, 0.0, .08)]),
     # The rest of it, quicker.
     Clip("changes", 17.0, [(17.0, "Every change.", "The diff, as your agents work.")],
-         [(17.0, "listed", -0.1), (18.1, "diff", 0.0), (20.2, "end", -0.5)],
+         [(17.0, "start", 0.0), (18.0, "edit", 0.0), (18.2, "edit", 0.4), (18.3, "diff", -0.2), (20.2, "diff", 1.7)],
          [(17.0, 1.1, .5, .08), (17.8, 1.1, .5, .08), (18.6, 1.35, .8, .08), (20.2, 1.35, .8, .08)]),
     Clip("ssh", 19.5, [(19.5, "SSH that follows you.", "Same folder, files too.")],
-         [(19.5, "start", 0.0), (20.5, "in", 0.0), (21.5, "files", 0.0), (22.7, "end", -0.3)],
-         [(19.5, 1.18, .2, .15), (20.5, 1.18, .2, .15), (21.5, 1.0, .5, .5), (22.7, 1.0, .5, .5)]),
+         [(19.5, "start", 0.0), (20.3, "in", 0.0), (20.9, "files", 0.0), (21.2, "listed", 0.0), (22.7, "end", 0.0)],
+         [(19.5, 1.18, .2, .15), (20.2, 1.18, .2, .15), (21.0, 1.0, .5, .5), (22.7, 1.0, .5, .5)]),
     Clip("splits", 22.0, [(22.0, "Split anything.", "Tabs and panes, built in.")],
          [(22.0, "start", -0.6), (22.5, "start", 0.0), (23.5, "down", 0.0), (24.3, "zoom", 0.0), (25.2, "end", -0.3)],
          [(22.0, 1.0, .5, .5), (23.1, 1.0, .5, .5), (24.0, 1.12, .3, .75), (25.2, 1.12, .3, .7)]),
     Clip("search", 24.5, [(24.5, "Find it.", "Every match in the scrollback.")],
          [(24.5, "start", -0.3), (27.0, "end", 0.0)],
-         [(24.5, 1.0, .5, .5), (25.2, 1.0, .5, .5), (26.2, 1.22, .75, .2), (27.0, 1.22, .75, .2)]),
+         [(24.5, 1.0, .5, .5), (25.2, 1.0, .5, .5), (26.2, 1.05, .5, .3), (27.0, 1.05, .5, .3)]),
 ]
 TURNS = [at for c in STORY for at, _, _ in c.captions if at != c.start]  # a new caption, the same window
 BUILD = (6.0, 9.5, 17.0)             # where the music's kicks, its ticks and its quicker notes join
@@ -481,20 +481,25 @@ def loop(source: list[str], out: Path) -> None:
         raise SystemExit(f"ffmpeg exited with {code} reading the cut for the WebP")
 
 
-def cut(out: Path, draft: bool) -> None:
+def score(out: Path) -> None:
+    """The music for this cut."""
     import music
+    music.render(out, DURATION, [c.start for c in STORY], FINALE, TURNS, BUILD)
+
+
+def cut(out: Path, draft: bool) -> None:
     fps, size = (30, (960, 540)) if draft else (60, (W, H))
     total, share = round(DURATION * fps), fps // 2 * 3
     jobs = [(a, min(total, a + share), fps, size, str(TAKES / f"cut-{a:05}.mkv")) for a in range(0, total, share)]
-    score = TAKES / "score.wav"
+    music = TAKES / "score.wav"
     with ProcessPoolExecutor(WORKERS) as pool:
-        scored = pool.submit(music.render, score, DURATION, [c.start for c in STORY], FINALE, TURNS, BUILD)
+        scored = pool.submit(score, music)
         parts = list(pool.map(segment, jobs))
         scored.result()
     listing = TAKES / "cut.txt"
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
     joined = ["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
-    subprocess.run([*joined, "-i", str(score), "-c:v", "libx264", "-preset", "slow" if not draft else "fast", "-threads", "4",
+    subprocess.run([*joined, "-i", str(music), "-c:v", "libx264", "-preset", "slow" if not draft else "fast", "-threads", "4",
                     "-crf", "24", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out / "promo.mp4")], check=True)

@@ -33,7 +33,7 @@ class Story(unittest.TestCase):
         self.assertEqual([c.captions[0][0] for c in trailer.STORY], [c.start for c in trailer.STORY])
         for (at, text), (until, _) in zip(starts, starts[1:] + [(trailer.FINALE, "")]):
             self.assertEqual(at * 2 % 1, 0, f"{text!r} is off the beat")
-            # Lit from 0.35 s in until the next cut; people read about 20 characters a second.
+            # Lit from 0.35 s in until the next cut; these few words take about 1 s per 24 characters.
             self.assertGreaterEqual(until - at - 0.35, len(text) / 24, text)
 
     def test_the_music_builds_with_the_cut(self):

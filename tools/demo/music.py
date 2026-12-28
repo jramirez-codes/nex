@@ -299,4 +299,5 @@ def render(out: Path, duration: float, cuts: list[float], finale: float, turns: 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: python3 tools/demo/music.py OUT.wav")
-    render(Path(sys.argv[1]), 30, [2.5, 6, 9, 12, 15, 21, 25], 27)
+    from trailer import score
+    score(Path(sys.argv[1]))
