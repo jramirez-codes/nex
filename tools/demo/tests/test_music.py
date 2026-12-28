@@ -14,7 +14,7 @@ FULL = 32767
 
 
 class RenderTest(unittest.TestCase):
-    ARGS = (6, [1, 2, 3, 4], 4.5)
+    ARGS = (6, [1, 2, 3, 4], 4.5, [2.5], (2, 3, 4))
 
     @classmethod
     def setUpClass(cls):
@@ -56,7 +56,7 @@ class RenderTest(unittest.TestCase):
     def test_edge_arguments(self):
         for name, cuts, finale in (("no-cuts", [], 1.5), ("late-finale", [0.5, 1.0], 2.0)):
             out = Path(self.tmp.name) / f"{name}.wav"
-            music.render(out, 2, cuts, finale)
+            music.render(out, 2, cuts, finale, [], (0.5, 1.0, 1.5))
             with wave.open(str(out), "rb") as f:
                 self.assertEqual(f.getnframes(), 2 * 48_000)
 

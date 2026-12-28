@@ -211,15 +211,20 @@ class Driver:
         files = [self.server.home / f".demo-working-{n}" for n in names]
         self.wait_until(lambda: all(f.exists() for f in files), f"agents at work: {', '.join(names)}")
 
+    def cue(self, name: str) -> None:
+        """Tell the stand-in agents that wait for the cue `name` to go on."""
+        (self.server.home / f".demo-{name}").touch()
+
     def pixel(self, x: float, y: float) -> tuple[int, ...]:
         camera = self.rec.camera
         scale = camera.width / self.session.width
         at = (int(y * scale) * camera.width + int(x * scale)) * 4
         return tuple(self.rec.last[at:at + 3])
 
-    def wait_for_change(self, x: float, y: float, most: float = 10.0) -> None:
-        """Until the pixel at (x, y) takes on another color: for what comes when it comes."""
-        before = self.pixel(x, y)
+    def wait_for_change(self, x: float, y: float, most: float = 10.0, before: tuple[int, ...] | None = None) -> None:
+        """Until the pixel at (x, y) takes on another color than it has, or had (`before`): for what
+        comes when it comes."""
+        before = before or self.pixel(x, y)
         self.wait_until(lambda: max(abs(a - b) for a, b in zip(before, self.pixel(x, y))) >= 12,
                         f"a change at ({x}, {y})", most)
 

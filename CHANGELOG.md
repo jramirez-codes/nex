@@ -19,6 +19,8 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- The trailer on the website and in the README opens with the agents and the project notes, and gives
+  them most of its time; changes, ssh, splits and search follow, quicker.
 - Agents pane: the highlight means the agent you are viewing. Folding a card, the Notes group
   or a folder with the mouse, opening a note or its menu, and opening the pane no longer
   highlight a row. The arrow keys still show where the keyboard is, until the next click or

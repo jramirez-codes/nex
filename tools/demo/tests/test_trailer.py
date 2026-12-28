@@ -20,7 +20,26 @@ import wayland  # noqa: E402
 class Story(unittest.TestCase):
     def test_every_clip_has_its_shot(self):
         names = {s.__name__ for s in shots.SHOTS}
-        self.assertEqual([c.shot for c in trailer.STORY if c.shot not in names], [])
+        self.assertEqual({c.shot for c in trailer.STORY}, names)
+
+    def test_agents_and_notes_open_it_and_get_most_of_it(self):
+        self.assertEqual([c.shot for c in trailer.STORY[:2]], ["agents", "notes"])
+        self.assertGreater((trailer.STORY[2].start - trailer.INTRO) / (trailer.FINALE - trailer.INTRO), 0.55)
+        for at in (trailer.POSTER_AT, trailer.SHARE_AT, trailer.LOOP_AT):
+            self.assertTrue(trailer.INTRO + 1 < at < trailer.STORY[1].start, "what shows before it plays is the agents")
+
+    def test_every_caption_stays_long_enough_to_read(self):
+        starts = [(at, f"{title} {line}") for c in trailer.STORY for at, title, line in c.captions]
+        self.assertEqual([c.captions[0][0] for c in trailer.STORY], [c.start for c in trailer.STORY])
+        for (at, text), (until, _) in zip(starts, starts[1:] + [(trailer.FINALE, "")]):
+            self.assertEqual(at * 2 % 1, 0, f"{text!r} is off the beat")
+            # Lit from 0.35 s in until the next cut; people read about 20 characters a second.
+            self.assertGreaterEqual(until - at - 0.35, len(text) / 24, text)
+
+    def test_the_music_builds_with_the_cut(self):
+        turns = [at for c in trailer.STORY for at, _, _ in c.captions]
+        self.assertEqual([t for t in trailer.BUILD if t not in turns], [])
+        self.assertEqual(sorted(trailer.TURNS + [c.start for c in trailer.STORY]), turns)
 
     def test_cuts_are_in_order_and_on_the_beat(self):
         starts = [trailer.INTRO] + [c.start for c in trailer.STORY[1:]] + [trailer.FINALE, trailer.DURATION]
@@ -46,7 +65,7 @@ class Story(unittest.TestCase):
 
 class Time(unittest.TestCase):
     def test_a_moment_of_the_take_lands_on_its_beat(self):
-        clip = trailer.Clip("x", 2.0, "", "", [(2.0, "start", -0.5), (4.0, "end", 0.0)])
+        clip = trailer.Clip("x", 2.0, [], [(2.0, "start", -0.5), (4.0, "end", 0.0)])
         with mock.patch.object(trailer, "take", return_value=({"start": 1.5, "end": 9.0}, [], [])):
             self.assertAlmostEqual(trailer.take_time(clip, 2.0), 1.0)
             self.assertAlmostEqual(trailer.take_time(clip, 3.0), 5.0)

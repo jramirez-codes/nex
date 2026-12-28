@@ -112,15 +112,15 @@ def pluck_note(note: int) -> array:
                        for i in range(frames(0.35))])
 
 
-def plucks(left: array, right: array, duration: float, finale: float, first: float) -> None:
+def plucks(left: array, right: array, duration: float, finale: float, first: float, busy: float) -> None:
     bars = dict(chords(duration, finale))
     notes: dict[int, array] = {}
     dry_l, dry_r = silence(len(left)), silence(len(right))
     for t in grid(first, min(finale, duration) - 0.25, BEAT / 4):
         sixteenth = round(t / (BEAT / 4))
         step = sixteenth % 16
-        # 8ths throughout; a few 16ths join in the second half.
-        if step % 2 and not (t >= duration / 2 and step in (7, 13, 15)):
+        # 8ths throughout; a few 16ths join at `busy`.
+        if step % 2 and not (t >= busy and step in (7, 13, 15)):
             continue
         note = bars[sixteenth // 16 * BAR][2][ARP[step // 2]]
         tone = notes.get(note) or notes.setdefault(note, pluck_note(note))
@@ -187,7 +187,7 @@ def ticks(left: array, right: array, rnd: random.Random, times) -> None:
         mix(right, t, tick, 0.018)
 
 
-def booms(left: array, right: array, rnd: random.Random, cuts: list[float]) -> None:
+def booms(left: array, right: array, rnd: random.Random, cuts: list[float], turns: list[float]) -> None:
     boom = sweep(1.0, 75, 38, 0.12, 0.3)
     for side in (left, right):
         # Separate noise per side makes the swell wide.
@@ -195,6 +195,8 @@ def booms(left: array, right: array, rnd: random.Random, cuts: list[float]) -> N
         for t in cuts:
             mix(side, t, boom, 0.11)
             mix(side, t - 0.4, swell, 0.035)
+        for t in turns:
+            mix(side, t, boom, 0.06)
 
 
 def riser(left: array, right: array, rnd: random.Random, finale: float) -> None:
@@ -258,8 +260,11 @@ def master(left: array, right: array) -> array:
     return pcm
 
 
-def render(out: Path, duration: float, cuts: list[float], finale: float) -> None:
-    """Write `out`, a 16-bit stereo WAV of exactly round(duration * RATE) frames."""
+def render(out: Path, duration: float, cuts: list[float], finale: float, turns: list[float],
+           build: tuple[float, float, float]) -> None:
+    """Write `out`, a 16-bit stereo WAV of exactly round(duration * RATE) frames: a boom at each of
+    `cuts`, a softer one at each of `turns`; the kicks, the ticks and a few 16ths join at `build`'s
+    three times."""
     n, rnd = frames(duration), random.Random(7)
     cuts = sorted(cuts)
     first = cuts[0] if cuts else 0.0
@@ -268,16 +273,15 @@ def render(out: Path, duration: float, cuts: list[float], finale: float) -> None
     pad_l, pad_r, wet_l, wet_r, dry_l, dry_r, low = (silence(n) for _ in range(7))
     pad(pad_l, pad_r, duration, finale)
     sub(low, duration, finale, first)
-    if len(cuts) > 1:
-        kicks(low, pad_l, pad_r, grid(cuts[1], last_drum, BEAT))
+    kick, tick, busy = build
+    kicks(low, pad_l, pad_r, grid(kick, last_drum, BEAT))
     for side in (dry_l, dry_r):
         mix(side, 0, low)
-    if len(cuts) > 3:
-        ticks(dry_l, dry_r, rnd, grid(cuts[3], last_drum, BEAT, BEAT / 2))
-    booms(dry_l, dry_r, rnd, cuts)
+    ticks(dry_l, dry_r, rnd, grid(tick, last_drum, BEAT, BEAT / 2))
+    booms(dry_l, dry_r, rnd, cuts, turns)
     riser(dry_l, dry_r, rnd, finale)
     impact(dry_l, dry_r, finale)
-    plucks(wet_l, wet_r, duration, finale, first)
+    plucks(wet_l, wet_r, duration, finale, first, busy)
     bell(wet_l, wet_r, duration, finale)
 
     left = array("f", map(add, reverb(array("f", map(add, pad_l, wet_l)), 0), dry_l))

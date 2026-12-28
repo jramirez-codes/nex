@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# A stand-in coding agent for the trailer's team (team.toml): like stub-agent, but it works for as
+# long as a shot films it, and what happens next waits for the shot's cue (a file in the home
+# folder), so every take comes out the same.
+#
+# usage: team-agent lead                         claude in a pane: starts the team, then follows it
+#        team-agent plan|stats|search|export     a stage of the team's pipeline
+#        team-agent ls                           claude in a pane, on its own: changes `ls`
+# cues:  ~/.demo-talk   the builders message each other
+#        ~/.demo-ask    export has a question and waits for an answer to be typed
+#        ~/.demo-edit   ls says that it changed the files (the shot changes them)
+#        ~/.demo-note   lead updates the note "Release 0.3"
+set -u
+role=${1:?usage: team-agent ROLE}
+frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+dim=$'\e[2m' bold=$'\e[1m' green=$'\e[32m' cyan=$'\e[36m' violet=$'\e[35m' yellow=$'\e[33m' off=$'\e[0m'
+tick=0
+
+title() { printf '\e]0;%s\a' "$1"; }
+say() { printf '%s\n' "$*"; }
+step() { say "${violet}●${off} $*"; }
+cue() { [ -e "$HOME/.demo-$1" ]; }
+message() { nex-host send "$1" "$2" >/dev/null 2>&1 & }   # nex shows it as it is sent
+
+# Spin in the title for `tenths` of a second.
+spin() {
+    local label=$1 n=$2
+    for ((; n > 0; n--)); do title "${frames[tick++ % 10]} $label"; sleep 0.1; done
+}
+
+# Work until the cue `until` comes: a line now and then, and from the cue `talk` on a message
+# to `peer` every 2.4 s, the first after `offset` tenths.
+work() {
+    local label=$1 until=$2 peer=$3 offset=$4 i=0 n=0 talking=-1; shift 4
+    while ! cue "$until"; do
+        if ((n++ % 14 == 0 && i < $#)); then i=$((i + 1)); say "${!i}"; fi
+        if ((talking >= 0)) || cue talk; then
+            talking=$((talking + 1))
+            if [ -n "$peer" ] && ((talking % 24 == offset)); then message "$peer" "Read my change to app/cli.py before yours"; fi
+        fi
+        spin "$label" 1
+    done
+}
+
+# Tick a box of the note and add to it. The user may be typing in it: `--base` says which text
+# this was made from, and when that has changed meanwhile, it's made again from the new one.
+update_note() {
+    local note seen version
+    until
+        seen=$(nex-host note show release-0-3 2>"$HOME/.demo-seen")
+        version=$(sed -n 's/.*--base \([^ )]*\).*/\1/p' "$HOME/.demo-seen")
+        note=${seen/"- [ ] \`search\`"/"- [x] \`search\`"}
+        note=${note/"to CSV"/"to CSV, quoting only when needed"}
+        printf '%s\n' "$note" | nex-host note edit release-0-3 --base "$version" - >/dev/null 2>&1
+    do sleep 0.1; done
+}
+
+read_task() { IFS= read -r _ || exit 0; while IFS= read -r -t 0.3 _; do :; done; }
+
+stty -echo 2>/dev/null
+clear
+if [ "$role" = lead ]; then
+    say "${bold}${violet}✻${off} ${bold}claude${off} ${dim}· todo${off}"; say ""
+    say "${dim}❯${off} Add stats, search and export, one PR each"; say ""
+    title "✳ Release 0.3"
+    nex-host pipe team "add stats, search and export" >/dev/null 2>&1 &
+    step "Read ${cyan}app/cli.py${off}, ${cyan}app/store.py${off}"
+    step "Bash ${dim}nex-host pipe team${off}"
+    say "  ${green}✓${off} The plan: a builder for each command"
+    work "Leading the release" talk "" 0 \
+        "$(step "${bold}stats${off} is with Claude Code")" "$(step "${bold}search${off} is with Codex")" \
+        "$(step "${bold}export${off} is with Pi")"
+    work "Leading the release" note "" 0 "$(step "Read ${cyan}app/commands/stats.py${off}")" \
+        "  ${dim}Follows the plan${off}" "$(step "Read ${cyan}app/commands/search.py${off}")" \
+        "$(step "Bash ${dim}python3 -m unittest${off}")" "  ${green}Ran 14 tests · OK${off}"
+    update_note
+    step "Update ${cyan}Release 0.3${off} ${green}+2${off} ${dim}-2${off}"
+    work "Leading the release" never "" 0
+fi
+
+if [ "$role" = ls ]; then
+    say "${bold}${violet}✻${off} ${bold}claude${off} ${dim}· todo${off}"; say ""
+    say "${dim}❯${off} ls: list what is left first"; say ""
+    work "Sorting ls" edit "" 0 "$(step "Read ${cyan}app/commands/ls.py${off}")" "$(step "Read ${cyan}app/cli.py${off}")"
+    step "Update ${cyan}app/commands/ls.py${off} ${green}+4${off} ${dim}-1${off}"
+    work "Sorting ls" never "" 0 "$(step "Update ${cyan}app/cli.py${off} ${green}+1${off} ${dim}-1${off}")" \
+        "$(step "Bash ${dim}python3 -m unittest${off}")"
+fi
+say "${bold}${violet}✻${off} ${bold}$role${off} ${dim}· a builder of the team${off}"; say ""
+title "✳ $role"
+read_task
+: >"$HOME/.demo-working-$role"            # tells a shot that is waiting for it
+step "Read ${cyan}PLAN.md${off}, ${cyan}app/store.py${off}"
+case $role in
+    plan) spin Planning 3; nex-host done "One builder for each command" >/dev/null 2>&1 ;;
+    stats)
+        work "Adding stats" never search 2 "$(step "Write ${cyan}app/commands/stats.py${off} ${green}+31${off}")" \
+            "$(step "Write ${cyan}tests/test_stats.py${off} ${green}+44${off}")" "$(step "Bash ${dim}python3 -m unittest${off}")" ;;
+    search)
+        work "Adding search" never stats 10 "$(step "Write ${cyan}app/commands/search.py${off} ${green}+38${off}")" \
+            "$(step "Write ${cyan}tests/test_search.py${off} ${green}+52${off}")" "$(step "Bash ${dim}python3 -m unittest${off}")" ;;
+    export)                               # nobody messages it: that would be typed in as its answer
+        work "Adding export" ask search 18 "$(step "Write ${cyan}app/commands/export.py${off} ${green}+27${off}")" \
+            "$(step "Write ${cyan}tests/test_export.py${off} ${green}+40${off}")"
+        say ""; say "${yellow}?${off} ${bold}Quote every CSV field, or only when needed?${off}"
+        printf '%s❯%s ' "$dim" "$off"
+        title "✳ Quote every CSV field?"; printf '\a'
+        stty echo; IFS= read -r _; stty -echo
+        say ""; step "Update ${cyan}app/commands/export.py${off} ${green}+6${off}"
+        work "Adding export" never "" 0 "$(step "Bash ${dim}python3 -m unittest${off}")" "  ${green}Ran 9 tests · OK${off}" ;;
+esac
+title "✳ $role"
+sleep 600

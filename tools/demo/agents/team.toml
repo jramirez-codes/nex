@@ -1,0 +1,34 @@
+# The trailer's team, started by the agent that leads it: a planner, then a builder of each kind
+# at work at the same time. shots.py fills in @AGENT@ (team-agent). The site's clips and the App
+# Store screenshots use pipeline.toml.
+
+timeout = "10m"
+
+[[stage]]
+name = "plan"
+command = ["@AGENT@", "plan"]
+task = "Plan this: {task}"
+
+[[stage]]
+name = "stats"
+command = ["@AGENT@", "stats"]
+task = "Add a `stats` command"
+
+[[stage]]
+name = "search"
+kind = "codex"
+parallel = true
+command = ["@AGENT@", "search"]
+task = "Add a `search TEXT` command"
+
+[[stage]]
+name = "export"
+kind = "pi"
+parallel = true
+command = ["@AGENT@", "export"]
+task = "Add an `export` command (CSV)"
+
+[[stage]]
+name = "review"
+command = ["@AGENT@", "review"]
+task = "Review the three PRs"

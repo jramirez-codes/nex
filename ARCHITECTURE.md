@@ -327,7 +327,8 @@ They need no display: nex runs in a private headless sway session with a throwaw
 - `trailer.py` makes the trailer (`promo.mp4`, `promo-720.mp4` for phones, `promo.webp` for the README, `promo.jpg`, and `og.jpg`,
   the picture shown with a link to the site) in one command:
   it builds nex, films the shots in `shots.py`, synthesizes the score (`music.py`) and cuts them together.
-  `--only SHOT` films one again; `--edit` only cuts.
+  `--only SHOT` films one again; `--edit` only cuts. Its agents are `agents/team-agent`, which works for
+  as long as a shot films it and waits for the shot's cues; the shorter clips use `agents/stub-agent`.
 - `record.py` films the site's shorter clips (`scenes.py`), and `make_clips.py` cuts them.
 - `appstore.py` takes the App Store screenshots, on a headless output of a Hyprland session.
 - `python3 -m unittest discover -s tools/demo/tests` tests the parts that need neither a GPU nor nex.
