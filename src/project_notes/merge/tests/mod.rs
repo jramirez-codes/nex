@@ -1,3 +1,4 @@
+mod again;
 mod random;
 
 use super::{Clash, Line, began_from, merge, merge_texts, place, words::col_in};
@@ -24,7 +25,7 @@ fn check(cases: &[(&str, &str, &str, &str)]) {
 
 #[test]
 fn both_edits_go_into_one_line() {
-    check(&[("- [ ] buy milk\n", "- [x] buy milk\n", "- [ ] get oat milk\n", "- [x] get oat milk\n")]);
+    check(&[("- [ ] buy milk\n", "- [x] buy milk\n", "- [ ] buy oat milk\n", "- [x] buy oat milk\n")]);
 }
 
 #[test]
@@ -48,7 +49,7 @@ fn an_edited_line_stays_when_the_other_side_takes_it_out() {
 #[test]
 fn a_word_appended_and_another_word_edited() {
     check(&[("buy milk today", "buy milk today please", "buy oat milk today", "buy oat milk today please")]);
-    check(&[("call Ann", "call Bob", "call Ann now", "call Bob now")]);
+    check(&[("call Ann today", "call Bob today", "call Ann today please", "call Bob today please")]);
 }
 
 #[test]
@@ -167,7 +168,7 @@ fn carriage_returns() {
 #[test]
 fn non_ascii_words() {
     check(&[
-        ("café 🎉 naïve", "café 🎉 naïve ünd", "crème 🎉 naïve", "crème 🎉 naïve ünd"),
+        ("café 🎉 naïve grün", "café 🎉 naïve grün ünd", "crème 🎉 naïve grün", "crème 🎉 naïve grün ünd"),
         ("- 🥛 milch", "- 🥛 Milch", "- 🍞 milch", "- 🍞 Milch"),
     ]);
 }
@@ -256,16 +257,16 @@ fn the_same_place_changed_differently_keeps_both_lines() {
 fn no_words_are_glued_together() {
     check(&[
         ("- buy ", "- buy milk", "- buy", "- buy milk"),
-        ("- buy", "- buy ", "- buy milk", "- buy milk"),
+        ("- buy", "- buy ", "- buy milk", "- buy milk "),
         ("- ", "- milk", "-", "- milk"),
         ("one two", "one", "one two!", "one!"),
         ("one two three", "one two", "one two three four", "one two four"),
-        ("a ", "a m9 ", "a  t8", "a  t8 m9 "),
+        ("a ", "a m9 ", "a  t8", "a m9 \na  t8"),
         // A heading's mark and the word after it: mine joined the lines.
         ("# a\n b", "# b", "# a\nt8  b", "# t8  b"),
         // A mark that belongs right at the word stays there.
         ("see foo", "see (foo", "see food", "see (food"),
-        ("foo baz", "bar baz", "foo, baz", "bar, baz"),
+        ("a foo baz", "a bar baz", "a foo, baz", "a bar, baz"),
     ]);
     assert_eq!(text(&merged("# a\n b", "# b", "# a\nt8 b", Clash::Theirs)), "# t8 b");
 }

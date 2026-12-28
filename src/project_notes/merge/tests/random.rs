@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 
 const SEEDS: u64 = 3000;
 
-struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
+    pub(super) fn new(seed: u64) -> Rng {
         Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -227,7 +227,7 @@ fn each_line_of_a_side_is_used_once_and_in_order() {
 
 /// Notes of few words, so both sides often write the same ones.
 fn alike(rng: &mut Rng, base: &[String]) -> Vec<String> {
-    const WORDS: [&str; 7] = ["at", "5", "30", "4:30", "due", "Monday", "not"];
+    const WORDS: [&str; 10] = ["at", "5", "30", "4:30", "4:45", "5:30", "due", "Monday", "not", "now"];
     let line = |rng: &mut Rng| {
         let start = rng.pick(&["- ", "- [ ] ", "", "- "]);
         let words: Vec<&str> = (0..rng.below(4)).map(|_| rng.pick(&WORDS)).collect();
@@ -253,7 +253,8 @@ fn alike(rng: &mut Rng, base: &[String]) -> Vec<String> {
 }
 
 /// Each line a side has and the base hasn't is in the result, whole or with what the other side
-/// did to it: the words that are new in it are all there.
+/// did to it: the words it lacks are all of one line of the base. And no word (between blanks)
+/// is there that nobody wrote.
 #[test]
 fn no_change_is_dropped_where_both_write_the_same_words() {
     for seed in 0..5 * SEEDS {
@@ -261,13 +262,16 @@ fn no_change_is_dropped_where_both_write_the_same_words() {
         let base = alike(&mut rng, &[]);
         let (mine, theirs) = (alike(&mut rng, &base), alike(&mut rng, &base));
         let r = merge(&base, &mine, &theirs, Clash::Both);
+        let written: HashSet<&str> = mine.iter().chain(&theirs).flat_map(|l| l.split(' ')).collect();
+        let strange = r.iter().flat_map(|l| l.text.split(' ')).find(|w| !w.is_empty() && !written.contains(w));
+        assert_eq!(strange, None, "seed {seed}: base {base:?}\nmine {mine:?}\ntheirs {theirs:?}\n{r:?}");
         for (own, at) in [(&mine, (|l| l.mine) as fn(&Line) -> Option<usize>), (&theirs, |l| l.theirs)] {
-            for (i, line) in own.iter().enumerate().filter(|(_, l)| words(l).next().is_some() && !base.contains(l)) {
+            for (i, line) in own.iter().enumerate().filter(|(_, l)| words(l).next().is_some() && !base.iter().any(|b| b.trim_end() == l.trim_end())) {
                 let told = || format!("seed {seed}: {line:?}\nbase {base:?}\nmine {mine:?}\ntheirs {theirs:?}\n{r:?}");
                 let has = |text: &str| {
-                    let known: HashSet<&str> = base.iter().flat_map(|l| words(l)).collect();
                     let there: HashSet<&str> = words(text).collect();
-                    words(line).filter(|w| !known.contains(w)).all(|w| there.contains(w))
+                    let gone: Vec<&str> = words(line).filter(|w| !there.contains(w)).collect();
+                    gone.is_empty() || base.iter().any(|l| gone.iter().all(|g| words(l).any(|w| w == *g)))
                 };
                 let found = r.iter().any(|l| (at(l) == Some(i) && has(&l.text)) || l.text == *line);
                 assert!(found, "{}", told());
@@ -402,12 +406,21 @@ fn windows_on_one_file_come_to_the_same_text() {
     }
 }
 
-fn timed(what: &str, base: &[String], mine: &[String], theirs: &[String]) {
-    let start = Instant::now();
-    let out = merge(base, mine, theirs, Clash::Both);
-    let took = start.elapsed();
-    println!("{what}: {took:?}, {} lines", out.len());
-    assert!(took < Duration::from_secs(2), "{what}: {took:?}");
+/// `work` takes less than `most` in the test build, about four times what it does on a desktop.
+/// Another program can slow one run down, so the best of three counts.
+fn timed(what: &str, most: u64, work: impl Fn() -> usize) {
+    let most = Duration::from_millis(most);
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        let start = Instant::now();
+        let lines = work();
+        best = best.min(start.elapsed());
+        println!("{what}: {best:?}, {lines} lines");
+        if best < most {
+            return;
+        }
+    }
+    panic!("{what}: {best:?}, over {most:?}");
 }
 
 #[test]
@@ -426,30 +439,34 @@ fn large_notes_merge_quickly() {
         note
     };
     let (mine, theirs) = (scattered('m', 7), scattered('t', 31));
-    timed("300 edits a side", &base, &mine, &theirs);
+    timed("300 edits a side", 800, || merge(&base, &mine, &theirs, Clash::Both).len());
     let rewritten: Vec<String> = (0..20_000).map(|i| format!("new t{i}")).collect();
-    timed("theirs rewritten", &base, &mine, &rewritten);
+    timed("theirs rewritten", 4500, || merge(&base, &mine, &rewritten, Clash::Both).len());
     // Every other hundred lines written anew, sharing a word or two.
     let blocks: Vec<String> = (0..20_000).map(|i| if i / 50 % 2 == 0 { base[i].clone() } else { format!("t{i} list of other things") }).collect();
-    timed("200 blocks rewritten", &base, &mine, &blocks);
+    timed("200 blocks rewritten", 1200, || merge(&base, &mine, &blocks, Clash::Both).len());
     let same = vec!["- [ ] todo".to_string(); 20_000];
     let grown = |side: char| {
         let mut note = same.clone();
         (0..50).for_each(|n| note.insert(n * 397 + 3, format!("- {side}{n}")));
         note
     };
-    timed("identical lines", &same, &grown('m'), &grown('t'));
+    let indented: Vec<String> = base.iter().map(|l| format!("  {l}")).collect();
+    timed("mine deleted, theirs indented", 1500, || merge(&base, &[], &indented, Clash::Both).len());
+    timed("mine replaced, theirs indented", 2200, || merge(&base, &rewritten, &indented, Clash::Both).len());
+    timed("both replaced, sharing lines", 1500, || merge(&base, &rewritten, &[rewritten.clone(), base.clone()].concat(), Clash::Both).len());
+    timed("identical lines", 300, || merge(&same, &grown('m'), &grown('t'), Clash::Both).len());
     let tried: Vec<String> = (0..4).map(|n| format!("{}\n- tried {n}", mine.join("\n"))).collect();
     let (from, now) = (base.join("\n"), theirs.join("\n"));
-    let start = Instant::now();
-    assert_eq!(super::super::began_from(&from, &tried, &now), from);
-    println!("began_from: {:?}", start.elapsed());
-    assert!(start.elapsed() < Duration::from_secs(2));
+    timed("began_from", 1200, || {
+        assert_eq!(super::super::began_from(&from, &tried, &now), from);
+        0
+    });
     let long: Vec<String> = (0..20_000).map(|i| format!("b{i}")).collect();
     let edited = |side: char, from: usize| {
         let mut words = long.clone();
         (0..100).for_each(|n| words[from + n * 199] = format!("{side}{n}"));
         lines(&words.join(" "))
     };
-    timed("one long line", &lines(&long.join(" ")), &edited('m', 3), &edited('t', 90));
+    timed("one long line", 1000, || merge(&lines(&long.join(" ")), &edited('m', 3), &edited('t', 90), Clash::Both).len());
 }

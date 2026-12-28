@@ -4,8 +4,9 @@ use super::diff::{Hunk, common, hunks};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-/// The least two lines share (of 1) to be one line edited.
-pub const ALIKE: f32 = 0.4;
+/// The least two lines share (of 1) to be one line edited: more than half. Of two short tasks
+/// that share a word one was put in for the other, and a tick must not go over to it.
+pub const ALIKE: f32 = 0.501;
 
 /// The most words of a line looked at to tell which line it was.
 const MAX_WORDS: usize = 64;
@@ -95,9 +96,9 @@ impl Content<'_> {
     }
 }
 
-/// How much two lines say the same, from 0 to 1: by their words, or, where one has all of the
-/// other's words or most of its letters (typing goes on in a word), at least [`ALIKE`]. List
-/// marks, boxes and blanks say nothing.
+/// How much two lines say the same, from 0 to 1: by their words. Where one has all of the
+/// other's words, or they differ by a word that only goes on (a save can fall in the middle of
+/// typing it), at least [`ALIKE`]. List marks, boxes and blanks say nothing.
 pub fn share(a: &Content, b: &Content) -> f32 {
     if a.words.is_empty() || b.words.is_empty() {
         return if a.text == b.text { 1.0 } else { 0.0 };
@@ -114,23 +115,30 @@ pub fn share(a: &Content, b: &Content) -> f32 {
     if share >= ALIKE {
         return share;
     }
-    let one_word = |c: &Content| c.words.len() == 1;
-    let grew = both == a.words.len().min(b.words.len());
-    if grew || (one_word(a) && one_word(b) && mostly_same(a.text, b.text)) { ALIKE } else { share }
+    let grew =
+        both == a.words.len().min(b.words.len()) || (a.words.len() == b.words.len() && both + 1 == a.words.len() && word_goes_on(a.text, b.text));
+    if grew { ALIKE } else { share }
 }
 
-/// Whether more than half of the longer text is at the start or the end of both.
-fn mostly_same(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let start = common(a.iter(), b.iter());
-    let end = common(a[start..].iter().rev(), b[start..].iter().rev());
-    2 * (start + end) > a.len().max(b.len())
+/// Whether the word in which these two lines differ is the start of the other's. A number that
+/// goes on is another number.
+fn word_goes_on(a: &str, b: &str) -> bool {
+    let words = |line: &str| split(line).map(str::to_lowercase).collect::<Vec<_>>();
+    let (a, b) = (words(a), words(b));
+    let other = |of: &[String], than: &[String]| of.iter().find(|w| !than.contains(w)).cloned();
+    let (Some(a), Some(b)) = (other(&a, &b), other(&b, &a)) else { return false };
+    a.strip_prefix(b.as_str()).or(b.strip_prefix(a.as_str())).is_some_and(|rest| !rest.contains(|c: char| c.is_ascii_digit()))
 }
 
-/// Whether `line` has all the pieces of `of`, in their order.
-pub fn has_pieces(line: &str, of: &str) -> bool {
-    let mut line = pieces(line).into_iter();
-    pieces(of).into_iter().filter(|p| !p.trim().is_empty()).all(|p| line.any(|q| q == p))
+/// Whether `line` has every change that made `was` into `change`: all the pieces of `change`,
+/// in their order, and none that it took out.
+pub fn has_change(was: &str, change: &str, line: &str) -> bool {
+    let (was, change, line) = (pieces(was), pieces(change), pieces(line));
+    let mut rest = line.iter();
+    let added = change.iter().filter(|p| !p.trim().is_empty()).all(|p| rest.any(|q| q == p));
+    let gone = hunks(&was, &line);
+    let is_gone = |i: usize| gone.get(gone.partition_point(|h| h.a.end <= i)).is_some_and(|h| h.a.contains(&i));
+    added && hunks(&was, &change).into_iter().flat_map(|h| h.a).all(|i| was[i].trim().is_empty() || is_gone(i))
 }
 
 /// One side of a line, its changes taken in order.
@@ -178,6 +186,55 @@ fn meets(a: &Range<usize>, b: &Range<usize>) -> bool {
     a == b || (a.start < b.end && b.start < a.end)
 }
 
+/// The most pieces between two changes that can still be of one place.
+const NEAR: usize = 64;
+
+/// Whether nothing parts the changes `h` of `m` and `g` of `t`, `h` being the first: no blank,
+/// nor two characters that are words by themselves (`3月4日` is one thing, a sentence isn't).
+fn touch(base: &[&str], (m, h): (&Words, &Hunk), (t, g): (&Words, &Hunk)) -> bool {
+    let blank = |p: &&str| p.starts_with(char::is_whitespace);
+    let alone = |p: &str| p.starts_with(stands_alone);
+    let between = &base[h.a.end..g.a.start];
+    // A blank taken out parts them no more where that joined what was around it.
+    let far_h = h.b.start.checked_sub(1).and_then(|i| m.pieces.get(i));
+    let far_g = t.pieces.get(g.b.end);
+    let out_h = base[h.a.clone()].last().filter(|_| h.b.is_empty() && far_h.is_none_or(blank));
+    let out_g = base[g.a.clone()].first().filter(|_| g.b.is_empty() && far_g.is_none_or(blank));
+    // Nor does one put in for what was joined to the other change (`4:30` made `4 pm`), or in
+    // the middle of a word (`4:30` made `4 5:30`).
+    let goes_on = |mut rest: Box<dyn Iterator<Item = &&str> + '_>| rest.by_ref().take(NEAR).take_while(|p| !blank(p)).any(|p| p.starts_with(in_word));
+    let splits_h = h.a.is_empty() && goes_on(Box::new(base[..h.a.start].iter().rev()));
+    let splits_g = g.a.is_empty() && goes_on(Box::new(base[g.a.end..].iter()));
+    let in_h = m.pieces[h.b.clone()].last().filter(|_| !splits_h && base[h.a.clone()].last().is_none_or(blank));
+    let in_g = t.pieces[g.b.clone()].first().filter(|_| !splits_g && base[g.a.clone()].first().is_none_or(blank));
+    let edges = [out_h, in_h, out_g, in_g];
+    between.len() <= NEAR && !edges.into_iter().flatten().chain(between).any(blank) && !between.windows(2).any(|w| alone(w[0]) && alone(w[1]))
+}
+
+/// Which changes of `m` touch one of `t`: together they would make a time, an address or a
+/// word that nobody wrote. A mark put in or taken out beside a word (`(`, `,`, `**`) is fine,
+/// and so is a change both made.
+fn touching(base: &[&str], m: &Words, t: &Words) -> Vec<bool> {
+    let weighs = |w: &Words, h: &Hunk| {
+        let (old, new) = (&base[h.a.clone()], &w.pieces[h.b.clone()]);
+        let says = |run: &[&str]| run.iter().any(|p| p.starts_with(in_word));
+        let shows = |run: &[&str]| run.iter().any(|p| !p.trim().is_empty());
+        says(old) || says(new) || (!old.is_empty() && !new.is_empty() && (shows(old) || shows(new)))
+    };
+    let shared = |w: &Words, h: &Hunk, of: &Words| {
+        let same = of.hunks.get(of.hunks.partition_point(|g| (g.a.start, g.a.end) < (h.a.start, h.a.end)));
+        same.is_some_and(|g| g.a == h.a && of.pieces[g.b.clone()] == w.pieces[h.b.clone()])
+    };
+    let theirs: Vec<&Hunk> = t.hunks.iter().filter(|g| weighs(t, g) && !shared(t, g, m)).collect();
+    let touches = |h: &Hunk| {
+        let before = &theirs[..theirs.partition_point(|g| g.a.end <= h.a.start)];
+        let after = &theirs[theirs.partition_point(|g| g.a.start < h.a.end)..];
+        before.iter().rev().find(|g| !meets(&g.a, &h.a)).is_some_and(|g| touch(base, (t, g), (m, h)))
+            || after.iter().find(|g| !meets(&g.a, &h.a)).is_some_and(|g| touch(base, (m, h), (t, g)))
+    };
+    m.hunks.iter().map(|h| weighs(m, h) && !shared(m, h, t) && touches(h)).collect()
+}
+
 /// A line put together from two sides.
 struct Woven {
     text: String,
@@ -204,7 +261,9 @@ impl Woven {
         self.blank_after &= next && (!of.is_empty() || self.last == *of);
         self.put(&run.concat(), took && blank(before));
         self.last = of.clone();
-        self.blank_after = !run.is_empty() && blank(changes.last().and_then(|h| side.pieces.get(h.b.end)));
+        if !run.is_empty() {
+            self.blank_after = blank(changes.last().and_then(|h| side.pieces.get(h.b.end)));
+        }
     }
 
     /// Put `run` at the end. Where it had a blank before it, or what it now follows had one
@@ -231,6 +290,14 @@ pub fn weave(base: &str, mine: &str, theirs: &str, clash: Clash) -> Option<Strin
     }
     let base = pieces(base);
     let (mut m, mut t) = (Words::of(&base, mine), Words::of(&base, theirs));
+    let touching = touching(&base, &m, &t);
+    if touching.contains(&true) {
+        if clash == Clash::Both {
+            return None;
+        }
+        let mut touching = touching.into_iter();
+        m.hunks.retain(|_| touching.next() != Some(true));
+    }
     let mut out = Woven { text: String::new(), blank_after: false, last: 0..0 };
     let mut at = 0;
     while let Some(mut run) = [m.peek(), t.peek()].into_iter().flatten().map(|h| h.a.clone()).min_by_key(|a| (a.start, a.end)) {
@@ -255,6 +322,13 @@ pub fn weave(base: &str, mine: &str, theirs: &str, clash: Clash) -> Option<Strin
     }
     out.base(&base[at..]);
     Some(out.text)
+}
+
+/// `theirs`, edited from `was`, with the blanks I put in or took out at its end (`mine` differs
+/// from `was` only there): the next word I type goes after them.
+pub fn with_end_of(was: &str, mine: &str, theirs: &str) -> String {
+    let end = |line: &str| line[line.trim_end().len()..].to_string();
+    if end(theirs) == end(was) { format!("{}{}", theirs.trim_end(), end(mine)) } else { theirs.to_string() }
 }
 
 /// Where column `col` (in chars) of the line `from` is once that is the line `to`: after the
