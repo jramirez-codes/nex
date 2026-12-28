@@ -6,6 +6,7 @@
 //! - `folding`: open, folded, clicks, glass and sliding.
 //! - `menu`: the ⋮ menu, right click, long touch and delete.
 //! - `folders`: folders of notes, and moving a note to one.
+//! - `highlight`: clicks on notes rows leave the glass on the viewed agent.
 //! - `moving`: the selection follows a moved note.
 //! - `depth`: the indent of nested folders.
 
@@ -29,6 +30,7 @@ use std::time::Instant;
 mod depth;
 mod folders;
 mod folding;
+mod highlight;
 mod layout;
 mod menu;
 mod moving;

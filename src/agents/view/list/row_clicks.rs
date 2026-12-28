@@ -78,8 +78,6 @@ impl AgentsPane {
         }
         if button.clicked() || right_clicked {
             self.selected = Some(key);
-            self.view.jumped = false;
-            self.view.jumping = None;
             ui.ctx().request_repaint();
         }
         let delete = DropdownItem { label: "Delete", icon: icons::icon_trash, danger: true };

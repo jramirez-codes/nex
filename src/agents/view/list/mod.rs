@@ -125,6 +125,11 @@ impl AgentsPane {
                 self.view.reveal = None;
             }
         }
+        // A click anywhere in the pane puts the keyboard's highlight away.
+        let clicked = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click()));
+        if clicked.is_some_and(|p| f.clip.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|layer| layer == ui.layer_id())) {
+            self.view.keyed = false;
+        }
         let mut motion = std::mem::take(&mut self.view.motion);
 
         self.paint_headers(&l, &motion);
@@ -283,7 +288,8 @@ impl AgentsPane {
             let Some(shown) = shown_row(l, motion, marks, key) else { continue };
             let leaving = shown.item.leaving;
             let pointer = if leaving { Pointer::default() } else { self.row_pointer(l, &shown, holding) };
-            if pointer.hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) {
+            // Holding an agent's row brings the glass to it; a notes row is no agent.
+            if shown.row.note.is_none() && pointer.hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) {
                 pressed = Some(key);
             }
             let rp = self.paint_row_glass(l, &shown, glide_key, open_note);

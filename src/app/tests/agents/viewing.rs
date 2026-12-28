@@ -198,6 +198,8 @@ fn a_card_jumped_to_from_the_agents_tab_is_not_left_highlighted() {
     let id = h.app.tabs.home().unwrap().root.iter().find(|p| h.app.panes.agents(*p).is_some()).unwrap();
     pretend(&mut h.app);
     h.frames(1);
+    assert_eq!(h.app.panes.agents(id).unwrap().highlighted(), None, "not before a key moves it");
+    h.app.panes.agents_mut(id).unwrap().key(egui::Key::Home, egui::Modifiers::NONE);
     assert!(h.app.panes.agents(id).unwrap().highlighted().is_some());
 
     // Enter on the second tab's card swaps to that tab.

@@ -180,6 +180,10 @@ fn a_reloaded_accent_tints_the_agents_panes_glass() {
     h.app.timers.last_proc_poll = Instant::now() + Duration::from_secs(3600);
     let agent = Probe { pane: remote_key("nex-test.invalid", "3fa91c0e"), reported: Some(Status::Idle), ..probe(0, None, AgentKind::CLAUDE, "") };
     h.app.agents.tracker.update(vec![agent], Instant::now());
+    h.frames(1);
+    // No agent is on screen, so the glass is the keyboard's highlight.
+    let id = h.app.panes.ids(PaneKind::Agents).next().unwrap();
+    h.app.panes.agents_mut(id).unwrap().key(egui::Key::Home, egui::Modifiers::NONE);
     h.frames(3);
     // Fills in the accent's hue: pure red has no green or blue.
     let red_fills = |out: &egui::FullOutput| {

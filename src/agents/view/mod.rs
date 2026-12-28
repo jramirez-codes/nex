@@ -272,7 +272,8 @@ impl AgentsPane {
     }
 
     /// A selection that's gone moves to its team's top row (its team closed), else to the
-    /// first row.
+    /// first row. A pane just opened starts there too, silently: Enter goes to the most urgent
+    /// agent, but no row is highlighted for it (see [`AgentsPane::highlighted`]).
     fn fix_selection(&mut self) {
         let has = |targets: &[(Target, Rect)], t: Target| targets.iter().any(|(x, _)| *x == t);
         if self.selected.is_none_or(|p| !has(&self.targets, Target::Row(p))) {

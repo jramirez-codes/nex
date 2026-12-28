@@ -47,10 +47,10 @@ use crate::ui::overlays::notice::{Notice, NoticeKey, Notices};
 pub(in crate::agents) struct ViewState {
     /// Scroll so the highlighted row is in view on the next frame (after a key moved it).
     pub(in crate::agents) reveal_selection: bool,
-    /// A row jumped to its agent since a key last moved the highlight: the highlight isn't
-    /// drawn, so coming back from that agent's tab no row is highlighted for it. It's still
-    /// where Enter goes.
-    pub(in crate::agents) jumped: bool,
+    /// A key moved the keyboard's row since the last click in the pane or jump, so it's drawn
+    /// highlighted. Otherwise only the agent being viewed is, and the keyboard's row is just
+    /// where the next key starts from (and Enter goes).
+    pub(in crate::agents) keyed: bool,
     /// The row last jumped to: the selection's glass is held on it until the jump is over
     /// (see `end_jump`), so it glides there even while the tab opened for it shows no agent
     /// yet (an asleep agent's, attaching to its session).
@@ -99,8 +99,8 @@ pub(in crate::agents) struct ViewState {
     /// The selection's glass, gliding to the next card or row when the selection moves.
     /// `None` while nothing is selected.
     pub(in crate::agents::view) glass: Option<Glass>,
-    /// The row pressed last frame (the pointer or a finger held down on it): the glass is
-    /// on it while it's held.
+    /// The agent's row pressed last frame (the pointer or a finger held down on it, not on its
+    /// chevron): the glass is on it while it's held. Never a notes row.
     pub(in crate::agents::view) pressed: Option<AgentKey>,
     /// The row whose agent is on screen in the focused pane, as of this frame: the gliding
     /// glass is on it when nothing is held or selected.
@@ -112,14 +112,14 @@ pub(in crate::agents) struct ViewState {
 impl ViewState {
     /// A row jumped to its agent `to`: the highlight isn't drawn, the glass goes to it.
     pub(in crate::agents) fn jumped_to(&mut self, to: AgentKey) {
-        self.jumped = true;
+        self.keyed = false;
         self.jumping = Some(Jump { to, from: self.focus, left: false, away: false });
     }
 
     pub(in crate::agents) fn new() -> ViewState {
         ViewState {
             reveal_selection: false,
-            jumped: false,
+            keyed: false,
             jumping: None,
             painted: None,
             rows: None,

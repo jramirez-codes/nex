@@ -49,8 +49,8 @@ impl Glass {
 
 impl AgentsPane {
     /// Where the selection's glass goes this frame (on screen) and how round: on the row held
-    /// down, else the selected one; on its own row, as round as its card, if it's a team's
-    /// top row, else inset round the member's row. `None` with nothing selected.
+    /// down, else the one [`AgentsPane::glass_key`] says; on its own row, as round as its card,
+    /// if it's a team's top row, else inset round the member's row. `None` with no such row.
     pub(in crate::agents::view) fn glass_target(&self, motion: &Motion, origin: Vec2, now: f64) -> Option<(AgentKey, Rect, f32)> {
         let key = self.glass_key()?;
         let item = motion.rows.get(&key)?;
@@ -82,8 +82,8 @@ impl AgentsPane {
         j.away |= !focused;
     }
 
-    /// The row the selection's glass is on: the one held down, else the selected one, else
-    /// the one jumped to until an agent's pane takes the focus, else the focused pane's.
+    /// The row the selection's glass is on: the agent held down, else the keyboard's highlight,
+    /// else the one jumped to until an agent's pane takes the focus, else the focused pane's.
     pub(in crate::agents::view) fn glass_key(&self) -> Option<AgentKey> {
         self.view.pressed.or_else(|| self.highlighted()).or(self.view.jumping.map(|j| j.to)).or(self.view.focus)
     }

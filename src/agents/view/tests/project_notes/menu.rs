@@ -46,7 +46,7 @@ fn long_touch(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, lib: 
 }
 
 /// Where the ⋮ on the row of `key` is: the Notes row's chevron's place.
-fn more_at(pane: &AgentsPane, key: AgentKey) -> Pos2 {
+pub(super) fn more_at(pane: &AgentsPane, key: AgentKey) -> Pos2 {
     let l = laid(pane);
     let at = l.layout.rows.iter().find(|p| l.rows.rows[p.row].key() == key).expect("shown");
     let r = pane.targets.iter().find(|(t, _)| *t == Target::Row(key)).expect("a stop").1;
@@ -93,7 +93,7 @@ fn clicking_the_more_button_opens_a_menu_whose_delete_deletes_the_note() {
     let more = more_at(&pane, note);
     click_at(&ctx, &mut pane, &agents, &lib, &mut time, more, &view);
     assert!(egui::Popup::is_any_open(&ctx), "a menu opens");
-    assert_eq!(pane.selected, Some(note), "the row is selected");
+    assert_eq!((pane.selected, pane.highlighted()), (Some(note), None), "the keyboard follows, silently");
     assert!(pane.requests.is_empty(), "it doesn't open the note");
     click_delete(&ctx, &mut pane, &agents, &lib, &mut time, more, &view);
     assert_eq!(pane.requests, vec![delete_ideas(&pane, note)]);
@@ -131,12 +131,12 @@ fn a_tap_on_the_more_button_opens_the_menu() {
 }
 
 #[test]
-fn right_clicking_a_note_selects_it_and_its_menu_deletes_it() {
+fn right_clicking_a_note_opens_its_menu_which_deletes_it() {
     let (ctx, lib, agents, mut pane, mut time, view) = noted();
     let note = row_key(&pane, RowKind::Note, 1);
     let spot = on(&pane, note);
     assert!(right_click(&ctx, &mut pane, &agents, &lib, &mut time, spot, &view), "a menu opens");
-    assert_eq!(pane.selected, Some(note), "the row is selected");
+    assert_eq!((pane.selected, pane.highlighted()), (Some(note), None), "the keyboard follows, silently");
     assert!(pane.requests.is_empty(), "opening it asks for nothing");
     let more = more_at(&pane, note);
     click_delete(&ctx, &mut pane, &agents, &lib, &mut time, more, &view);
@@ -224,6 +224,9 @@ fn delete_on_a_selected_note_row_asks_to_delete_it_and_on_other_rows_to_stop_the
     let note = row_key(&pane, RowKind::Note, 2);
     pane.selected = Some(note);
     assert!(pane.key(egui::Key::Delete, egui::Modifiers::NONE));
+    assert!(pane.requests.is_empty(), "no row is highlighted");
+    pane.highlight(note);
+    assert!(pane.key(egui::Key::Delete, egui::Modifiers::NONE));
     assert_eq!(
         pane.requests,
         vec![Request::DeleteNote {
@@ -234,7 +237,7 @@ fn delete_on_a_selected_note_row_asks_to_delete_it_and_on_other_rows_to_stop_the
         }]
     );
     pane.requests.clear();
-    pane.selected = Some(key(1));
+    pane.highlight(key(1));
     assert!(pane.key(egui::Key::Delete, egui::Modifiers::NONE));
     assert_eq!(pane.requests, vec![Request::Dismiss(key(1))]);
 }

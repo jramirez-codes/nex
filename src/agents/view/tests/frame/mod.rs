@@ -7,6 +7,7 @@
 //! - `widths`: every width's lines, heights and rhythm.
 //! - `drawn`: helpers that read the drawn shapes.
 //! - `glass`: the selection's glass, where it sits, glides, opens and fades.
+//! - `highlight`: only the viewed agent is highlighted, until a key moves the keyboard.
 //! - `teams`: teams, their members, and the helpers and runs drawn under an agent.
 //! - `connectors`: the connectors moving with their rows as a team opens and closes.
 //! - `notices`: host notices above the list, dismissing and swiping them.
@@ -20,6 +21,7 @@ mod cards;
 mod connectors;
 mod drawn;
 mod glass;
+mod highlight;
 mod keys;
 mod motion;
 mod notices;

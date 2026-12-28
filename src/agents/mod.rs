@@ -81,7 +81,9 @@ enum Target {
 }
 
 pub struct AgentsPane {
-    /// The highlighted row's key.
+    /// Where the keyboard is: the row the next key starts from (at first, the first one).
+    /// Clicks move it silently: it's drawn highlighted only once a key moves it (see
+    /// [`AgentsPane::highlighted`]).
     pub selected: Option<AgentKey>,
     /// What the pane asked for while painting, drained by the app.
     pub requests: Vec<Request>,
@@ -134,7 +136,9 @@ impl AgentsPane {
     /// Arrow keys (and j / k / h / l) move through the rows, Home and End to the first and
     /// last. Enter jumps to the agent, Space opens or closes a team (on a sub-agent's row, or
     /// any other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host
-    /// or deletes a note (after asking). Returns whether the key was used.
+    /// or deletes a note (after asking). Delete acts only on a row drawn highlighted: where a
+    /// click left the keyboard doesn't show, so there it does nothing. Returns whether the key
+    /// was used.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         if modifiers.command || modifiers.alt || modifiers.ctrl {
             return false;
@@ -166,7 +170,7 @@ impl AgentsPane {
                 None => {}
             },
             Key::Delete | Key::Backspace => {
-                if let Some(pane) = selected {
+                if let Some(pane) = selected.filter(|_| self.view.keyed) {
                     let request = self.delete_note_request(pane).unwrap_or(Request::Dismiss(pane));
                     self.requests.push(request);
                 }
@@ -188,10 +192,17 @@ impl AgentsPane {
         self.view.jumping.map(|j| j.to)
     }
 
-    /// The row drawn highlighted when the pane has focus: the selected one, unless it was
-    /// jumped to since a key last moved the highlight.
+    /// The row drawn highlighted for the keyboard: the selected one, from when a key moves
+    /// there until the next click in the pane or jump.
     pub fn highlighted(&self) -> Option<AgentKey> {
-        self.selected.filter(|_| !self.view.jumped)
+        self.selected.filter(|_| self.view.keyed)
+    }
+
+    /// Puts the keyboard's highlight on `key`, as moving there with the arrow keys does.
+    #[cfg(test)]
+    pub fn highlight(&mut self, key: AgentKey) {
+        self.selected = Some(key);
+        self.view.keyed = true;
     }
 
     /// What Enter (or Space on a row that isn't a team's) does on `key`: a notes row does as a
@@ -202,15 +213,14 @@ impl AgentsPane {
         }
     }
 
-    /// A click on `key`, if it's a notes row (else `false`): the Notes row folds its group, a
-    /// folder's row its folder, a note asks the app to open it, `+ New note` to make one. The
-    /// row is selected.
+    /// A click (or Enter or Space) on `key`, if it's a notes row (else `false`): the Notes row
+    /// folds its group, a folder's row its folder, a note asks the app to open it, `+ New note`
+    /// to make one. The keyboard goes to the row; whether it's drawn highlighted is left as it
+    /// was.
     fn note_click(&mut self, key: AgentKey) -> bool {
         use view::NoteItem;
         let Some(note) = self.view.note_rows.get(&key).cloned() else { return false };
         self.selected = Some(key);
-        self.view.jumped = false;
-        self.view.jumping = None;
         match note.item {
             NoteItem::Group { .. } => {
                 let open = self.view.open.contains(&key);
@@ -233,16 +243,16 @@ impl AgentsPane {
         true
     }
 
-    /// Highlight `pane` and ask to jump to its agent. The highlight isn't drawn again until a
-    /// key moves it: you went to that agent, so its row isn't highlighted when you come back.
+    /// Put the keyboard on `pane` and ask to jump to its agent. It isn't drawn highlighted until
+    /// a key moves it: you went to that agent, so its row isn't highlighted when you come back.
     fn jump(&mut self, pane: AgentKey) {
         self.selected = Some(pane);
         self.view.jumped_to(pane);
         self.requests.push(Request::Focus(pane));
     }
 
-    /// Open or close the team `lead` leads. Closing it moves the highlight from a member up
-    /// to the team's top row.
+    /// Open or close the team `lead` leads. Closing it moves the keyboard from a member up to
+    /// the team's top row; whether it's drawn highlighted is left as it was.
     fn toggle_team(&mut self, lead: AgentKey) {
         if !self.expanded.insert(lead) {
             self.expanded.remove(&lead);
@@ -251,8 +261,6 @@ impl AgentsPane {
             self.selected = Some(lead);
         }
         self.view.reveal_selection = true;
-        self.view.jumped = false;
-        self.view.jumping = None;
     }
 
     /// Next or previous stop in reading order (`isize::MIN` / `MAX`: first or last).
@@ -272,7 +280,7 @@ impl AgentsPane {
         let Target::Row(row) = self.targets[next as usize].0;
         self.selected = Some(row);
         self.view.reveal_selection = true;
-        self.view.jumped = false;
+        self.view.keyed = true;
         self.view.jumping = None;
     }
 

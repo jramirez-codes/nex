@@ -106,6 +106,7 @@ fn the_selection_stays_on_the_same_card() {
 #[test]
 fn delete_after_a_move_asks_about_the_note_at_its_new_file() {
     let mut card = card_with(&[], "b");
+    card.pane.highlight(card.row("b"));
     moved(&mut card, &mut files(), 0, "archive/b.md", Order::Together);
     card.press(Key::Delete);
     let asked: Vec<_> = card.pane.requests.iter().map(|r| matches!(r, Request::DeleteNote { file, .. } if file == "archive/b.md")).collect();
