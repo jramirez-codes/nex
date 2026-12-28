@@ -99,11 +99,11 @@ mod remote {
     use nex_host::proto::Response;
 
     /// A fake host whose note changes before each of the first `refusals` saves. What it is sent
-    /// is logged.
+    /// is logged. (`$((…))`: macOS pads what `wc` counts with blanks.)
     fn changing_host(name: &str, refusals: usize) -> FakeSsh {
         let script = format!(
             "read -r line\nprintf '%s\\n' \"$line\" >> \"$here/log\"\ncase \"$line\" in\n\
-            *note_save*) echo x >> \"$here/saves\"; n=$(wc -l < \"$here/saves\");\n\
+            *note_save*) echo x >> \"$here/saves\"; n=$(($(wc -l < \"$here/saves\")));\n\
             if [ $n -le {refusals} ]; then sed \"s/NUMBER/$n/\" \"$here/changed\"; else cat \"$here/written\"; fi;;\n\
             *note_make*) cat \"$here/written\";;\n\
             *) exit 255;;\nesac\n"
