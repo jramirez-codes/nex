@@ -136,9 +136,10 @@ impl AgentsPane {
     /// Arrow keys (and j / k / h / l) move through the rows, Home and End to the first and
     /// last. Enter jumps to the agent, Space opens or closes a team (on a sub-agent's row, or
     /// any other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host
-    /// or deletes a note (after asking). Delete acts only on a row drawn highlighted: where a
-    /// click left the keyboard doesn't show, so there it does nothing. Returns whether the key
-    /// was used.
+    /// or deletes a note (after asking). Delete acts only on a row seen to be highlighted: where
+    /// a click left the keyboard doesn't show, so there it does nothing, and a highlighted row
+    /// scrolled out of view is only scrolled back (the next Delete acts). Returns whether the
+    /// key was used.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         if modifiers.command || modifiers.alt || modifiers.ctrl {
             return false;
@@ -171,8 +172,12 @@ impl AgentsPane {
             },
             Key::Delete | Key::Backspace => {
                 if let Some(pane) = selected.filter(|_| self.view.keyed) {
-                    let request = self.delete_note_request(pane).unwrap_or(Request::Dismiss(pane));
-                    self.requests.push(request);
+                    if self.stop_in_view() {
+                        let request = self.delete_note_request(pane).unwrap_or(Request::Dismiss(pane));
+                        self.requests.push(request);
+                    } else {
+                        self.view.reveal_selection = true;
+                    }
                 }
             }
             _ => return false,
@@ -282,6 +287,16 @@ impl AgentsPane {
         self.view.reveal_selection = true;
         self.view.keyed = true;
         self.view.jumping = None;
+    }
+
+    /// Whether the keyboard's row shows in the list as last drawn: at least half of it (or of
+    /// the list's height, for a row taller than that), below the notices.
+    fn stop_in_view(&self) -> bool {
+        let Some(body_h) = self.view.body_h else { return true };
+        let Some((_, r)) = self.stop().and_then(|i| self.targets.get(i)) else { return false };
+        let (top, view_h) = (r.top() - self.scroll.pos, body_h - self.view.inset);
+        let shown = (top + r.height()).min(view_h) - top.max(0.0);
+        shown >= r.height().min(view_h) * 0.5
     }
 
     /// Where the keyboard is among the targets.

@@ -90,6 +90,8 @@ pub(in crate::agents) struct ViewState {
     /// How far below the body's top the list's content starts this frame (the notices'
     /// height).
     pub(in crate::agents) inset: f32,
+    /// How tall the pane's body was when last drawn (`None` before that).
+    pub(in crate::agents) body_h: Option<f32>,
     /// The notices drawn this frame: key, card (where it is, swiped) and close target.
     pub(in crate::agents) drawn_notes: Vec<(NoticeKey, Rect, Rect)>,
     /// The breathing badges' clock, kept still while the window isn't focused.
@@ -112,8 +114,15 @@ pub(in crate::agents) struct ViewState {
 impl ViewState {
     /// A row jumped to its agent `to`: the highlight isn't drawn, the glass goes to it.
     pub(in crate::agents) fn jumped_to(&mut self, to: AgentKey) {
-        self.keyed = false;
+        self.unkey();
         self.jumping = Some(Jump { to, from: self.focus, left: false, away: false });
+    }
+
+    /// A click or a jump puts the keyboard's highlight away, for good: a note's move told of
+    /// later doesn't bring it back.
+    pub(in crate::agents) fn unkey(&mut self) {
+        self.keyed = false;
+        self.follow.fell_keyed = false;
     }
 
     pub(in crate::agents) fn new() -> ViewState {
@@ -137,6 +146,7 @@ impl ViewState {
             swipe: None,
             flung: HashMap::new(),
             inset: 0.0,
+            body_h: None,
             drawn_notes: Vec::new(),
             pulse: Pulse::default(),
             blobs: Blobs::default(),

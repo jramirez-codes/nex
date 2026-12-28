@@ -131,6 +131,44 @@ fn delete_does_nothing_without_a_highlight() {
 }
 
 #[test]
+fn a_highlighted_row_that_goes_leaves_no_highlight_and_delete_does_nothing() {
+    let mut s = Shown::new(false);
+    s.key(Key::End);
+    assert_eq!(s.pane.highlighted(), Some(key(9)));
+    s.agents = Agents::new(vec![agent(1, None), agent(2, None)]);
+    s.settle();
+    assert_eq!((s.pane.selected, s.pane.highlighted()), (Some(key(1)), None), "no key moved it to the first row");
+    s.key(Key::Delete);
+    assert!(s.pane.requests.is_empty(), "{:?}", s.pane.requests);
+}
+
+#[test]
+fn delete_on_a_highlighted_row_scrolled_out_of_view_only_scrolls_it_back() {
+    let mut s = Shown::new(false);
+    s.agents = Agents::new((1..60).map(|n| agent(n, None)).collect());
+    s.settle();
+    for (key_to, wheel) in [(Key::Home, -1200.0), (Key::End, 1200.0)] {
+        s.key(key_to);
+        let row = s.pane.highlighted().expect("the keyboard's row");
+        let in_view = |pane: &AgentsPane| {
+            let r = row_rect(pane, num(row));
+            r.top() >= 0.0 && r.bottom() <= 600.0
+        };
+        assert!(in_view(&s.pane));
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, wheel), modifiers: Modifiers::NONE };
+        s.frame(vec![egui::Event::PointerMoved(Pos2::new(300.0, 300.0)), wheel]);
+        s.settle();
+        assert!(!in_view(&s.pane), "scrolled away");
+        s.key(Key::Delete);
+        assert!(s.pane.requests.is_empty(), "{:?}", s.pane.requests);
+        assert!(in_view(&s.pane), "back in view");
+        assert_eq!(s.pane.highlighted(), Some(row));
+        s.key(Key::Delete);
+        assert_eq!(std::mem::take(&mut s.pane.requests), vec![Request::Dismiss(row)]);
+    }
+}
+
+#[test]
 fn clicking_a_card_still_glides_the_glass_to_it() {
     let mut s = Shown::new(true);
     s.key(Key::Home);

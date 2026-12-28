@@ -128,7 +128,7 @@ impl AgentsPane {
         // A click anywhere in the pane puts the keyboard's highlight away.
         let clicked = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click()));
         if clicked.is_some_and(|p| f.clip.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|layer| layer == ui.layer_id())) {
-            self.view.keyed = false;
+            self.view.unkey();
         }
         let mut motion = std::mem::take(&mut self.view.motion);
 
