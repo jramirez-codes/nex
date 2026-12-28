@@ -109,7 +109,7 @@ impl NotePane {
         }
         // A save that's due once the running one is done: its end wakes the pane (a job's
         // end repaints), so no repaint every frame meanwhile.
-        if let Some(due) = self.due_at.filter(|_| !self.save.running()) {
+        if let Some(due) = self.due_at.filter(|_| !self.save.running() && self.emptied.is_none()) {
             ui.ctx().request_repaint_after(due.saturating_duration_since(Instant::now()));
         }
         // The "made again" notice shows for a while, then goes: one repaint when it's over.

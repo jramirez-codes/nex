@@ -27,7 +27,8 @@
 //! A save never overwrites what someone else wrote since the pane last read the file: it
 //! writes only over the text it read (`store::save_over`). A change made outside, seen by a
 //! re-read or a refused save, is merged with what was typed here (`merge`) and the result
-//! saved the same way; nothing is asked, and closing the pane merges too. A file that was
+//! saved the same way; nothing is asked, and closing the pane merges too. A file found emptied
+//! is looked at once more first, as a tool may be in the middle of writing it. A file that was
 //! renamed or removed under the pane is found again by its start time and author, or made anew
 //! from the editor's text.
 //!
@@ -107,6 +108,9 @@ pub struct NotePane {
     tried: Vec<String>,
     /// How many saves in a row were refused because the file had changed.
     refused: u32,
+    /// Set when the file was found emptied: when it's looked at again (see
+    /// [`wait_if_emptied`](Self::wait_if_emptied)).
+    emptied: Option<Instant>,
     /// When the next save is due: 600 ms after the last change, or later after an error.
     due_at: Option<Instant>,
     /// When the file was last looked at.
@@ -155,6 +159,7 @@ impl NotePane {
             saving_at: 0,
             tried: Vec::new(),
             refused: 0,
+            emptied: None,
             due_at: None,
             read_at: Instant::now(),
             writes: 0,

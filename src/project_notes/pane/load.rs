@@ -79,6 +79,7 @@ impl NotePane {
         if self.held.is_some()
             || !self.loaded
             || self.save.running()
+            || self.emptied.is_some()
             || (self.error.is_some() && self.due_at.is_some())
             || self.load.running()
             || self.reread.running()
@@ -86,6 +87,11 @@ impl NotePane {
         {
             return;
         }
+        self.start_reread();
+    }
+
+    /// Read the file in the background, for [`read_again`](Self::read_again).
+    pub(super) fn start_reread(&mut self) {
         self.read_at = Instant::now();
         let (dir, file, note, writes) = (self.folder.clone(), self.file.clone(), self.note.clone(), self.writes);
         self.reread.start("nex-note-read", self.ctx.clone(), move || {
@@ -110,6 +116,9 @@ impl NotePane {
                 if listed {
                     self.note = note;
                 }
+                if self.wait_if_emptied(&text) {
+                    return None;
+                }
                 if text != self.saved_text {
                     self.take_theirs(text);
                 } else {
@@ -124,16 +133,21 @@ impl NotePane {
             Reread::Moved(text, note) => {
                 let old = std::mem::replace(&mut self.file, note.file.clone());
                 self.note = Some(note.clone());
-                if text != self.saved_text {
-                    self.take_theirs(text);
-                } else {
-                    self.tried.clear();
-                    self.show_fresh();
+                if !self.wait_if_emptied(&text) {
+                    if text != self.saved_text {
+                        self.take_theirs(text);
+                    } else {
+                        self.tried.clear();
+                        self.show_fresh();
+                    }
                 }
                 Some((old, note))
             }
             // Kept as it is: the next save makes it again.
-            Reread::Gone => None,
+            Reread::Gone => {
+                self.emptied = None;
+                None
+            }
         }
     }
 

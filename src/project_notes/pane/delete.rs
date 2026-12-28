@@ -40,6 +40,7 @@ impl NotePane {
         self.early.clear();
         self.due_at = None;
         self.tried.clear();
+        self.emptied = None;
         self.saving_text.clear();
         self.saved_text.clear();
         self.file.clear();
