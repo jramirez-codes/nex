@@ -245,6 +245,65 @@ fn a_line_made_of_a_tasks_words_is_not_that_task() {
     }
 }
 
+/// A short task has all its words in a long one that was there too: the long one, reworded, is
+/// still itself, whether the short one is taken out or reworded.
+#[test]
+fn a_reworded_long_task_is_not_the_short_one_beside_it() {
+    let (short, long) = ("- [ ] fix the tests", "- [ ] fix the flaky tests in the notes merge before the release");
+    let (tag, ticked) = (long.replace("release", "tag"), |line: &str| line.replace("[ ]", "[x]"));
+    let docs = "- [ ] fix the docs";
+    check(&[
+        (&format!("{short}\n{long}"), &format!("{short}\n{}", ticked(long)), &tag, &ticked(&tag)),
+        (&format!("{long}\n{short}"), &format!("{}\n{short}", ticked(long)), &tag, &ticked(&tag)),
+        (&format!("{short}\n{long}"), &format!("{}\n{long}", ticked(short)), &tag, &format!("{}\n{tag}", ticked(short))),
+        (&format!("{long}\n{short}"), &format!("{long}\n{}", ticked(short)), &tag, &format!("{tag}\n{}", ticked(short))),
+        (&format!("{short}\n{long}"), &format!("{short}\n{}", ticked(long)), &format!("{docs}\n{tag}"), &format!("{docs}\n{}", ticked(&tag))),
+        (&format!("{long}\n{short}"), &format!("{}\n{short}", ticked(long)), &format!("{tag}\n{docs}"), &format!("{}\n{docs}", ticked(&tag))),
+    ]);
+}
+
+/// The same with several such pairs in any order, the short task kept, taken out or reworded: each
+/// long one is there once, with its own tick, and a short one I ticked is still there, ticked.
+#[test]
+fn ticks_stay_on_reworded_long_tasks_beside_short_ones() {
+    for seed in 0..2000 {
+        let mut rng = super::random::Rng::new(seed);
+        let (mut base, mut mine, mut theirs, mut ticked) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..1 + rng.below(4) {
+            let short = format!("- [ ] fix{n} the tests{n}");
+            let long = format!("- [ ] fix{n} the flaky tests{n} in the notes{n} before the");
+            let tick = |line: &str, tick: bool| if tick { line.replace("[ ]", "[x]") } else { line.to_string() };
+            let (short_ticked, long_ticked) = (rng.below(2) == 0, rng.below(2) == 0);
+            let (mut was, mut my) =
+                ([short.clone(), format!("{long} release{n}")], [tick(&short, short_ticked), tick(&format!("{long} release{n}"), long_ticked)]);
+            let reworded = format!("{long} tag{n}");
+            let mut new = match rng.below(3) {
+                0 => vec![short.clone(), reworded.clone()],
+                1 => vec![reworded.clone()],
+                _ => vec![format!("- [ ] fix{n} the docs{n}"), reworded.clone()],
+            };
+            let kept = new[0] == short;
+            if rng.below(2) == 0 {
+                was.reverse();
+                my.reverse();
+                new.reverse();
+            }
+            base.extend(was);
+            mine.extend(my);
+            theirs.extend(new.clone());
+            ticked.push((tick(&reworded, long_ticked), (short_ticked && (kept || new.len() == 1)).then(|| tick(&short, true))));
+        }
+        for (a, b) in [(&mine, &theirs), (&theirs, &mine)] {
+            let out: Vec<String> = merge(&base, a, b, Clash::Both).into_iter().map(|l| l.text).collect();
+            let told = || format!("seed {seed}: {base:?} {a:?} {b:?} {out:?}");
+            assert_eq!(out.iter().filter(|l| l.contains("flaky")).count(), ticked.len(), "{}", told());
+            for (long, short) in &ticked {
+                assert!(out.contains(long) && short.as_ref().is_none_or(|s| out.contains(s)), "{long:?} {short:?} {}", told());
+            }
+        }
+    }
+}
+
 /// The same with several tasks, long and short, some of them reworded, and such lines put in
 /// anywhere: each task keeps its tick, and no new line gets one.
 #[test]

@@ -153,10 +153,18 @@ fn alike(a: &[Content], b: &[Content], [old, new]: &[HashSet<&str>; 2], left: &m
     let (mut held_a, mut held_b) = (vec![false; a.len()], vec![false; b.len()]);
     for i in (0..a.len()).filter(|&i| gone_a[i]) {
         for j in (0..b.len()).filter(|&j| new_b[j]) {
-            let (share, holds) = likeness(&a[i], &b[j]);
-            like[at(i, j)] = (share, holds);
-            held_a[i] |= holds;
-            held_b[j] |= holds;
+            like[at(i, j)] = likeness(&a[i], &b[j]);
+        }
+    }
+    for j in 0..b.len() {
+        // A line much longer than one of whose words it has all is that one only if it is no
+        // other line edited: that would say more of the same.
+        let edited = (0..a.len()).any(|i| like[at(i, j)].0 > ALIKE);
+        for i in 0..a.len() {
+            let (share, holds) = &mut like[at(i, j)];
+            *holds &= !edited || *share > ALIKE;
+            held_a[i] |= *holds;
+            held_b[j] |= *holds;
         }
     }
     // The most the lines from `i` and `j` on can weigh.

@@ -65,7 +65,7 @@ pub fn split(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `line` after its indent, list mark, number, checkbox or heading mark.
-fn unmarked(line: &str) -> &str {
+pub fn unmarked(line: &str) -> &str {
     let line = line.trim();
     let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
     let after =
