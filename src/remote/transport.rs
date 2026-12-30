@@ -321,6 +321,13 @@ mod tests {
         gone.try_recv().expect("let go once done");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn local_scripts_run_here() {
+        assert_eq!(Transport::Local.output("cat", Some(b"hi")).unwrap(), b"hi");
+        assert!(Transport::Local.output("exit 3", None).is_err());
+    }
+
     /// `sh -c` as the stand-in for a host: stdout, stderr and the exit come back apart.
     #[cfg(unix)]
     #[test]

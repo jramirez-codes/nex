@@ -183,7 +183,8 @@ impl Terminal {
             return None;
         }
         let tagged = self.agent_tag.lock().ok().and_then(|t| t.clone()).filter(|t| !t.is_empty());
-        tagged.or_else(|| self.foreground_job().and_then(|(_, argv)| crate::remote::SshTarget::local_attach_id(argv)))
+        // Not `foreground_job`: a tab started straight on `nex-host attach` has none.
+        tagged.or_else(|| crate::remote::SshTarget::local_attach_id(&self.process_argv))
     }
 
     /// The `nex-host` session this pane shows: the one `nex-host attach` reported (see
