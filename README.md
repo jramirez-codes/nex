@@ -299,6 +299,8 @@ ssh-mic = off        # no mic button in ssh panes
   progress bar. A piece of Liquid Glass marks the selected card and glides from card to card. The
   label in the title bar opens the pane as a tab of its own and tells you at a glance when an
   agent is waiting. Click a card to jump to its pane.
+  On Linux and macOS, the agents and pipelines `nex-host` keeps on this machine are listed too,
+  pane or not (see [nex-host and pipelines](#nex-host-and-pipelines)).
 - **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
   a foldable Notes group in the agent's card, in folders if you like (**Move to folder…** in a
   note's ⋮ menu). A note opens in a tab of its own, as a pane
@@ -386,6 +388,11 @@ ssh into; see [Agents on ssh hosts](#agents-on-ssh-hosts)). Besides keeping agen
 after their pane closes, it lets Claude Code, Codex, Pi and OpenCode agents hand each other work and report
 back, and runs **pipelines**: a plan, build, review and merge run made of agents, defined in a
 TOML file. Everything shows up in the Agents pane, grouped by pipeline.
+
+That includes what you run on your own computer (Linux and macOS) with a `nex-host` in
+`~/.nex/bin`: a click opens a tab attached to the agent, closing the tab leaves it running, and
+Delete stops it. nex doesn't install or start `nex-host` there, and `ssh-agents = false` doesn't
+hide these.
 
 | Command                                         | What it does                                                    |
 | ----------------------------------------------- | --------------------------------------------------------------- |

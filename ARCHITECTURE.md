@@ -86,13 +86,15 @@ src/
 │   │   ├── panes/            the pane store (store.rs), pane drag, sticky panes, note panes,
 │   │   │                     running a note's code block (run_code.rs)
 │   │   ├── draw/             drawing the shown tab's panes, their headers and cell metrics
-│   │   └── agents/           which agents run where (tracking.rs); opening Agents panes and
-│   │                         tabs, jumping to an agent (mod.rs)
+│   │   └── agents/           which agents run where (tracking.rs), those nex-host keeps on a
+│   │                         host or this machine (hosted.rs); opening Agents panes and tabs,
+│   │                         jumping to an agent (mod.rs)
 │   ├── animation/        pane motion, tab close, tab-switch transitions (transition/), sticky
 │   │                     glide, agent panes' titles rolling over (title_roll.rs), a held
 │   │                     header's long title scrolling sideways to be read (title_scroll.rs)
 │   ├── ssh/              following ssh sessions (follow), uploads, the mic button, the hosts
-│   │                     whose agents the Agents pane shows (hosts/), connection sharing (sharing)
+│   │                     whose agents the Agents pane shows, and this machine's own
+│   │                     nex-host daemon (hosts/), connection sharing (sharing)
 │   └── tests/            whole-App tests driven through egui: harness/ (`TestApp` and its
 │                         helpers), then a folder per subject: agents/, explorer/, input/,
 │                         notes/, window/
