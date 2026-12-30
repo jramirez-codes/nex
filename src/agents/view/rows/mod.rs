@@ -200,7 +200,7 @@ impl Row {
             return None;
         }
         match (&self.agent.source, self.agent.cwd.as_deref()) {
-            (Source::Local, Some(dir)) => Some(Folder::local(dir.to_path_buf())),
+            (Source::Local | Source::Daemon { .. }, Some(dir)) => Some(Folder::local(dir.to_path_buf())),
             (Source::Remote { target, .. }, Some(dir)) => Some(Folder::remote(Host::ssh(target.clone()), dir.to_path_buf())),
             _ => None,
         }

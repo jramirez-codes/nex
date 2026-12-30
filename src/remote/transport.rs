@@ -1,16 +1,18 @@
 //! The one choice every script nex runs on a host makes: through the system `ssh` with a
-//! pane's options, or on a channel of nex's own connection (`ssh/`), for the host the window
-//! is connected to itself. [`Transport`] names the way there; [`Transport::spawn`] starts a
-//! script with its stdio piped to this side (a [`Process`], ended through its [`Running`]),
-//! and [`Transport::output`] runs one to its end. `exec.rs`, `mic/` and `host/` build on
-//! these two, whichever way the host is reached.
+//! pane's options, on a channel of nex's own connection (`ssh/`), for the host the window
+//! is connected to itself, or with `sh` on this machine (for its own `nex-host`).
+//! [`Transport`] names the way there; [`Transport::spawn`] starts a script with its stdio
+//! piped to this side (a [`Process`], ended through its [`Running`]), and
+//! [`Transport::output`] runs one to its end. `exec.rs`, `mic/` and `host/` build on these
+//! two, whichever way the host is reached.
 
 use std::io::{Read, Write};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::remote::error::last_line;
 use crate::remote::exec::ExecError;
 use crate::remote::pump;
 use crate::remote::ssh::host::RemoteHost;
@@ -24,6 +26,8 @@ pub enum Transport {
     Ssh(SshTarget),
     /// Over nex's own connection to the host the window is a client of.
     Nex(Arc<RemoteHost>),
+    /// This machine itself: scripts run under `sh -c` (its own `nex-host`).
+    Local,
 }
 
 impl std::fmt::Debug for Transport {
@@ -55,6 +59,8 @@ pub(super) enum Running {
     Ssh { child: Child, target: SshTarget },
     /// A command on nex's own connection. `_keep` (the connection) is held until it's dropped.
     Nex { closer: ExecCloser, status: Arc<Mutex<Option<u32>>>, _keep: Box<dyn Send> },
+    /// An `sh` on this machine.
+    Local { child: Child },
 }
 
 impl Transport {
@@ -67,6 +73,7 @@ impl Transport {
                 format!("ssh:{}:{}", t.opts.join(" "), t.destination)
             }
             Transport::Nex(h) => format!("nex:{}", h.server),
+            Transport::Local => "local".into(),
         }
     }
 
@@ -75,11 +82,12 @@ impl Transport {
         match self {
             Transport::Ssh(t) => t.host().to_string(),
             Transport::Nex(h) => h.server.host.clone(),
+            Transport::Local => "this computer".into(),
         }
     }
 
     /// Start `script` under `sh` on the host, with a pipe for its input if `stdin`, and its
-    /// stdout to read. `ssh`'s stderr is drained on a thread of its own, so it never blocks.
+    /// stdout to read. A process's stderr is drained on a thread of its own, so it never blocks.
     /// On nex's own connection, the host has [`ssh::OPEN_TIMEOUT`] to start it.
     pub(super) fn spawn(&self, script: &str, stdin: bool) -> Result<Process, RemoteError> {
         self.spawn_within(script, stdin, ssh::OPEN_TIMEOUT).map_err(|e| match e {
@@ -89,32 +97,15 @@ impl Transport {
     }
 
     /// [`Self::spawn`], giving the host `within` to start it on nex's own connection (an
-    /// `ssh` is started here, at once), and [`ExecError::Timeout`] if it doesn't.
+    /// `ssh` or a local `sh` is started here, at once), and [`ExecError::Timeout`] if it
+    /// doesn't.
     pub(super) fn spawn_within(&self, script: &str, stdin: bool, within: Duration) -> Result<Process, ExecError> {
         match self {
             Transport::Ssh(target) => {
-                let mut child = target
-                    .batch_command(script)
-                    .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| RemoteError::Other(format!("ssh: {e}")))?;
-                let input = child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>);
-                let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-                    let _ = child.kill();
-                    return Err(RemoteError::from("couldn't talk to ssh").into());
-                };
-                let stderr = match pump::drain("ssh stderr", stderr) {
-                    Ok(stderr) => stderr,
-                    Err(e) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(RemoteError::Other(format!("reading ssh's errors: {e}")).into());
-                    }
-                };
-                Ok(Process { stdin: input, stdout: Box::new(stdout), stderr: Some(stderr), running: Running::Ssh { child, target: target.clone() } })
+                let piped = Piped::start(target.batch_command(script), stdin, "ssh")?;
+                Ok(piped.process(|child| Running::Ssh { child, target: target.clone() }))
             }
+            Transport::Local => Ok(Piped::start(local_command(script), stdin, "sh")?.process(|child| Running::Local { child })),
             Transport::Nex(host) => {
                 let client = connect(host)?;
                 // The command goes through the user's login shell: hand the script to `sh`
@@ -134,19 +125,17 @@ impl Transport {
     pub(super) fn output(&self, script: &str, stdin: Option<&[u8]>) -> Result<Vec<u8>, RemoteError> {
         match self {
             Transport::Ssh(target) => {
-                let mut child = target
-                    .batch_command(script)
-                    .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| RemoteError::Other(format!("ssh: {e}")))?;
-                if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-                    pipe.write_all(bytes).map_err(|e| RemoteError::Other(format!("sending to the host: {e}")))?;
-                }
-                let out = child.wait_with_output().map_err(|e| RemoteError::Other(e.to_string()))?;
+                let out = run_to_end(target.batch_command(script), stdin, "ssh")?;
                 if let Some(failure) = target.batch_failure(&out) {
                     return Err(failure);
+                }
+                Ok(out.stdout)
+            }
+            Transport::Local => {
+                let out = run_to_end(local_command(script), stdin, "sh")?;
+                if !out.status.success() {
+                    let why = last_line(&String::from_utf8_lossy(&out.stderr)).map(|l| format!(": {l}")).unwrap_or_default();
+                    return Err(RemoteError::Other(format!("the script here ended with {}{why}", out.status)));
                 }
                 Ok(out.stdout)
             }
@@ -159,6 +148,65 @@ impl Transport {
             }
         }
     }
+}
+
+/// `script` under `sh` on this machine.
+fn local_command(script: &str) -> Command {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(script);
+    command
+}
+
+/// A started process (`ssh`, or `sh` here) with its pipes taken, its stderr being drained.
+struct Piped {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: ChildStdout,
+    stderr: Receiver<String>,
+}
+
+impl Piped {
+    /// Start `command`, the program `name`, with a pipe for its input if `stdin`.
+    fn start(mut command: Command, stdin: bool, name: &str) -> Result<Piped, RemoteError> {
+        let mut child = command
+            .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| RemoteError::Other(format!("{name}: {e}")))?;
+        let input = child.stdin.take();
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            let _ = child.kill();
+            return Err(RemoteError::Other(format!("couldn't talk to {name}")));
+        };
+        match pump::drain("ssh stderr", stderr) {
+            Ok(stderr) => Ok(Piped { child, stdin: input, stdout, stderr }),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(RemoteError::Other(format!("reading {name}'s errors: {e}")))
+            }
+        }
+    }
+
+    fn process(self, running: impl FnOnce(Child) -> Running) -> Process {
+        let stdin = self.stdin.map(|s| Box::new(s) as Box<dyn Write + Send>);
+        Process { stdin, stdout: Box::new(self.stdout), stderr: Some(self.stderr), running: running(self.child) }
+    }
+}
+
+/// Run `command`, the program `name`, to its end, feeding it `stdin`.
+fn run_to_end(mut command: Command, stdin: Option<&[u8]>, name: &str) -> Result<Output, RemoteError> {
+    let mut child = command
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| RemoteError::Other(format!("{name}: {e}")))?;
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(bytes).map_err(|e| RemoteError::Other(format!("sending to the host: {e}")))?;
+    }
+    child.wait_with_output().map_err(|e| RemoteError::Other(e.to_string()))
 }
 
 /// nex's own connection, logged in again if it dropped.
@@ -182,21 +230,21 @@ impl Process {
 }
 
 impl Running {
-    /// End it now: kill the `ssh`, or close its channel (which also ends its stdout). Returns
+    /// End it now: kill the process, or close its channel (which also ends its stdout). Returns
     /// at once, and does nothing once it has ended.
     pub(super) fn end(&mut self) {
         match self {
-            Running::Ssh { child, .. } => {
+            Running::Ssh { child, .. } | Running::Local { child } => {
                 let _ = child.kill();
             }
             Running::Nex { closer, .. } => closer.close(),
         }
     }
 
-    /// [`end`](Self::end) it, and wait for an `ssh` to go.
+    /// [`end`](Self::end) it, and wait for a process to go.
     pub(super) fn stop(mut self) {
         self.end();
-        if let Running::Ssh { child, .. } = &mut self {
+        if let Running::Ssh { child, .. } | Running::Local { child } = &mut self {
             let _ = child.wait();
         }
     }
@@ -205,7 +253,7 @@ impl Running {
     /// nothing more to go by: it has.
     pub(super) fn exited(&mut self) -> std::io::Result<bool> {
         match self {
-            Running::Ssh { child, .. } => Ok(child.try_wait()?.is_some()),
+            Running::Ssh { child, .. } | Running::Local { child } => Ok(child.try_wait()?.is_some()),
             Running::Nex { .. } => Ok(true),
         }
     }
@@ -216,7 +264,7 @@ impl Running {
     }
 
     /// How it exited, once its stdout has ended: its exit status, and for an `ssh`, how ssh
-    /// failed (see [`RemoteError::of`]) from what it wrote to `stderr`. Waits for an `ssh` to
+    /// failed (see [`RemoteError::of`]) from what it wrote to `stderr`. Waits for a process to
     /// end; a command on nex's own connection is ended on the host too, if it hasn't.
     pub(super) fn exit(self, stderr: &str) -> (Option<i32>, Option<RemoteError>) {
         match self {
@@ -229,6 +277,7 @@ impl Running {
                 let code = *status.locked();
                 (code.map(|c| c as i32), None)
             }
+            Running::Local { mut child } => (child.wait().ok().and_then(|s| s.code()), None),
         }
     }
 }
@@ -272,6 +321,15 @@ mod tests {
         assert!(gone.try_recv().is_err(), "kept while running");
         assert_eq!(p.running.exit(""), (None, None));
         gone.try_recv().expect("let go once done");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_scripts_run_here() {
+        assert_eq!(Transport::Local.output("cat", Some(b"hi")).unwrap(), b"hi");
+        let failed = Transport::Local.output("echo first >&2; echo 'no such agent' >&2; exit 3", None).unwrap_err();
+        let RemoteError::Other(why) = failed else { panic!("{failed:?}") };
+        assert!(why.contains('3') && why.ends_with("no such agent"), "{why}");
     }
 
     /// `sh -c` as the stand-in for a host: stdout, stderr and the exit come back apart.

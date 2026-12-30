@@ -152,6 +152,7 @@ mod tests {
         assert_eq!(command_name("-zsh").as_deref(), Some("zsh"));
         assert_eq!(command_name("/opt/homebrew/bin/yazi").as_deref(), Some("yazi"));
         assert_eq!(command_name("claude").as_deref(), Some("claude"));
+        assert_eq!(command_name("/Users/me/.nex/bin/nex-host").as_deref(), Some("nex-host"));
         assert_eq!(command_name("").as_deref(), None);
     }
 }

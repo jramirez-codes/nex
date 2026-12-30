@@ -24,6 +24,9 @@ pub use backdrop::{backdrop_blurred, set_backdrop};
 /// No unix socket pair or POSIX shell for `nex-host` panes, the explorer or diffs on a host.
 pub const REMOTE_PANES: bool = false;
 
+/// This machine can have a `nex-host` daemon the Agents pane watches.
+pub const LOCAL_AGENTS: bool = false;
+
 /// Terminals start the shell as it is, not as a login shell.
 pub const LOGIN_SHELL: bool = false;
 

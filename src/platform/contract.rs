@@ -16,6 +16,7 @@ const _: bool = backend::SOFT_KEYBOARD;
 const _: bool = backend::SYSTEM_BACK;
 const _: bool = backend::LOCAL_SHELLS;
 const _: bool = backend::REMOTE_PANES;
+const _: bool = backend::LOCAL_AGENTS;
 const _: bool = backend::LOGIN_SHELL;
 const _: bool = backend::SMALL_SCREEN;
 const _: &[&str] = backend::FALLBACK_FAMILIES;

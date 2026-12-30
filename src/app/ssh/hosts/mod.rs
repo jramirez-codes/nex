@@ -7,6 +7,9 @@
 //! (`agent-hosts.json`), so detached agents are back in the Agents pane after restarting nex,
 //! before any pane connects to their host again.
 //!
+//! This machine's own `nex-host` is watched apart from the hosts ([`Hosts::sync_local`]):
+//! whenever it's installed, whatever `ssh-agents` says, except in a window on another host.
+//!
 //! Start here, at [`Hosts`], which watches them. Children: `prompts` (asking the user),
 //! `notes` (the notice for a host that isn't working), `saved` (`agent-hosts.json`) and
 //! `tests`.
@@ -18,6 +21,7 @@ mod saved;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,6 +53,10 @@ impl crate::jobs::Wake for Repaint {
 #[derive(Default)]
 pub(in crate::app) struct Hosts {
     watches: HashMap<SshTarget, Watch>,
+    /// The watch on this machine's own `nex-host`, apart from `watches` (see [`Self::sync_local`]).
+    local: Option<Watch>,
+    /// This machine's `nex-host`, when a test puts it elsewhere.
+    local_bin: Option<PathBuf>,
     /// Hosts with agents, watched with no pane on them.
     remembered: Vec<SshTarget>,
     /// Hosts the shim was declined on (Not Now): not offered again.
@@ -101,6 +109,42 @@ impl Hosts {
         self.loaded = true;
         self.remembered.push(target.clone());
         self.watches.insert(target, Watch::fake(snapshot));
+        self.waker()
+    }
+
+    /// Where this machine's `nex-host` is installed. Tests never find the real one.
+    pub(in crate::app) fn local_bin(&self) -> PathBuf {
+        if let Some(bin) = &self.local_bin {
+            return bin.clone();
+        }
+        let home = if cfg!(test) { None } else { crate::platform::home_dir() };
+        home.unwrap_or_else(|| PathBuf::from("/nonexistent")).join(".nex/bin/nex-host")
+    }
+
+    /// Watch this machine's `nex-host` when it's installed, unless the window is on another
+    /// host (`remote_window`). `ssh-agents` doesn't turn it off.
+    pub(in crate::app) fn sync_local(&mut self, remote_window: bool) {
+        let wanted = crate::platform::LOCAL_AGENTS && !remote_window && self.local_bin().is_file();
+        if !wanted {
+            self.local = None;
+        } else if self.local.is_none() {
+            // Tests never connect anywhere.
+            self.local = Some(if cfg!(test) { Watch::fake(Snapshot::default()) } else { Watch::start_local(self.waker()) });
+        }
+    }
+
+    /// What `read` makes of this machine's `nex-host` snapshot, if it's watched. `read` runs
+    /// with the snapshot locked: only look.
+    pub(in crate::app) fn with_local_snapshot<R>(&self, read: impl FnOnce(&Snapshot) -> R) -> Option<R> {
+        self.local.as_ref().map(|w| w.with_snapshot(read))
+    }
+
+    /// Watch a fake `nex-host` installed at `bin` and showing `snapshot`, as
+    /// [`watch_fake`](Self::watch_fake) does an ssh host.
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn watch_fake_local(&mut self, bin: PathBuf, snapshot: Snapshot) -> impl Fn() + use<> {
+        self.local_bin = Some(bin);
+        self.local = Some(Watch::fake(snapshot));
         self.waker()
     }
 

@@ -9,7 +9,8 @@
 //! agents as JSON lines, for the Agents pane. Starting the watch checks the version first, so
 //! a host that's up to date takes one connection, not a check and then a watch. On the host
 //! the window is connected to itself (Android, `--remote`), the same watch runs over nex's own
-//! connection (see `transport.rs`), where login already put this nex's nex-host.
+//! connection (see `transport.rs`), where login already put this nex's nex-host. This
+//! machine's own `nex-host` is watched the same way, with `sh` here, and never installed.
 //!
 //! - `install.rs`: installing nex-host: the check/install scripts, the binary to send
 //!   (bundled or local) and gzip.
@@ -77,17 +78,21 @@ fn run(transport: &Transport, script: &str, stdin: Option<&[u8]>) -> Result<Stri
 }
 
 /// How nex reaches a host's `nex-host`: by running `ssh` (a pane's host), or over the
-/// window's own connection (the host it is connected to itself: Android, `--remote`).
+/// window's own connection (the host it is connected to itself: Android, `--remote`), or with
+/// `sh` here (this machine's own `nex-host`).
 #[derive(Clone, Copy)]
 pub enum Reach<'a> {
     Ssh(&'a SshTarget),
     Direct(&'a RemoteHost),
+    Local,
 }
 
 /// End session `id` (an agent or a shell) on the host, however nex reaches it. Blocks.
 pub fn kill(reach: Reach<'_>, id: &str) -> Result<(), HostError> {
+    let script = || format!("{REMOTE_BIN_SH} kill {}", posix_quote(id));
     match reach {
-        Reach::Ssh(target) => run(&Transport::Ssh(target.clone()), &format!("{REMOTE_BIN_SH} kill {}", posix_quote(id)), None).map(drop),
+        Reach::Ssh(target) => run(&Transport::Ssh(target.clone()), &script(), None).map(drop),
+        Reach::Local => run(&Transport::Local, &script(), None).map(drop),
         Reach::Direct(host) => {
             let (r, _) = host.ask(&proto::Request::Kill { id: id.into() }).map_err(|e| RemoteError::Other(e.to_string()))?;
             r.into_result().map(drop).map_err(|e| RemoteError::Other(e.to_string()).into())
@@ -97,16 +102,18 @@ pub fn kill(reach: Reach<'_>, id: &str) -> Result<(), HostError> {
 
 /// Send `request` to the host's daemon, however nex reaches it, and read its one-line answer
 /// (a failed answer comes back `Ok`, as the daemon gave it: see `Response::into_result`).
-/// Over ssh it runs `nex-host connect` with the request as its input. Blocks.
+/// Over ssh and on this machine it runs `nex-host connect` with the request as its input. Blocks.
 pub fn ask(reach: Reach<'_>, request: &proto::Request) -> Result<proto::Response, HostError> {
+    let connect = |transport: Transport| -> Result<proto::Response, HostError> {
+        let mut line = Vec::new();
+        proto::write_request(&mut line, request).map_err(|e| RemoteError::Other(e.to_string()))?;
+        let output = transport.output(&format!("{REMOTE_BIN_SH} connect"), Some(&line))?;
+        Ok(answer_of(&output))
+    };
     match reach {
         Reach::Direct(host) => host.ask(request).map(|(response, _)| response).map_err(|e| RemoteError::Other(e.to_string()).into()),
-        Reach::Ssh(target) => {
-            let mut line = Vec::new();
-            proto::write_request(&mut line, request).map_err(|e| RemoteError::Other(e.to_string()))?;
-            let output = Transport::Ssh(target.clone()).output(&format!("{REMOTE_BIN_SH} connect"), Some(&line))?;
-            Ok(answer_of(&output))
-        }
+        Reach::Ssh(target) => connect(Transport::Ssh(target.clone())),
+        Reach::Local => connect(Transport::Local),
     }
 }
 

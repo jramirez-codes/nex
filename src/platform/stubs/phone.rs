@@ -13,6 +13,9 @@ pub const LOCAL_SHELLS: bool = false;
 /// there (a unix socket pair and POSIX shell).
 pub const REMOTE_PANES: bool = true;
 
+/// This machine can have a `nex-host` daemon the Agents pane watches.
+pub const LOCAL_AGENTS: bool = false;
+
 /// Terminals start the shell as it is, not as a login shell.
 pub const LOGIN_SHELL: bool = false;
 

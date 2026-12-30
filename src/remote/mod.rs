@@ -47,7 +47,7 @@ mod transport;
 mod upload;
 
 pub use error::RemoteError;
-pub use target::{SshTarget, subagent_script};
+pub use target::{SshTarget, local_subagent_script, subagent_script};
 pub use upload::{remove_saved, save_png, upload, upload_bytes};
 
 use std::path::PathBuf;

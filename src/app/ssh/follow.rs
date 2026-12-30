@@ -84,6 +84,8 @@ impl App {
                 self.open_terminal(ctx, place, None, None);
                 self.next_remote_cwd = None;
             }
+            // No pane follows a folder this way on this machine; open a shell there.
+            Transport::Local => self.open_terminal(ctx, place, Some(dir.into()), None),
         }
     }
 

@@ -8,6 +8,11 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- Agents pane: the agents and pipelines of this machine's `nex-host` (a `nex-host pipe` run, and the
+  agents `nex-host spawn` starts) are listed like those on ssh hosts, grouped by pipeline. Click one
+  to open a tab attached to it (closing the tab leaves it running, and a restored session attaches
+  again), or press Delete to stop it. Linux
+  and macOS, when `~/.nex/bin/nex-host` is installed; nex never installs or starts it here.
 - Notes: typing the opening ```` ``` ```` of a code block adds the closing one on the line below.
   Backspace on the opening one takes both away while the block is empty.
 - OpenCode agents. The Agents pane lists them, on this machine and on ssh hosts, with what they

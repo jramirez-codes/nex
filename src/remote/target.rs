@@ -12,7 +12,15 @@ use crate::remote::{cd_word, mux, posix_quote, ssh_command};
 /// sub-agent `sub` of agent `id`. A `nex-host` from before it says why there's nothing to
 /// show, and the tab stays (so the click still opens something).
 pub fn subagent_script(id: &str, sub: &str) -> String {
-    let why = "This host's nex-host can't show sub-agents yet. Reconnect to it from nex to update it, then open this one again.";
+    follow_script(id, sub, "This host's nex-host can't show sub-agents yet. Reconnect to it from nex to update it, then open this one again.")
+}
+
+/// [`subagent_script`] for this machine's `nex-host`, which nex never updates.
+pub fn local_subagent_script(id: &str, sub: &str) -> String {
+    follow_script(id, sub, "This computer's nex-host can't show sub-agents. Update ~/.nex/bin/nex-host, then open this one again.")
+}
+
+fn follow_script(id: &str, sub: &str, why: &str) -> String {
     format!(
         "{REMOTE_BIN_SH} subagent {} {} || {{ printf '\\n%s\\n' {}; stty -echo 2>/dev/null; exec cat >/dev/null; }}",
         posix_quote(id),
@@ -174,6 +182,15 @@ impl SshTarget {
         let words: Vec<&str> = argv.last()?.split_whitespace().collect();
         match words.as_slice() {
             [bin, "attach", id] if bin.ends_with("nex-host") => Some(id.trim_matches('\'').to_string()),
+            _ => None,
+        }
+    }
+
+    /// The agent a pane running `argv` on this machine attaches to, if it's this machine's
+    /// `nex-host attach ID`.
+    pub fn local_attach_id(argv: &[String]) -> Option<String> {
+        match argv {
+            [bin, attach, id] if attach == "attach" && std::path::Path::new(bin).file_name().is_some_and(|n| n == "nex-host") => Some(id.clone()),
             _ => None,
         }
     }
@@ -373,6 +390,17 @@ mod tests {
             .unwrap();
         #[cfg(unix)]
         assert!(String::from_utf8_lossy(&out.stdout).contains("can't show sub-agents yet"));
+    }
+
+    #[test]
+    fn local_attach_ids() {
+        let id = |a: &[&str]| SshTarget::local_attach_id(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(id(&["/home/me/.nex/bin/nex-host", "attach", "3fa91c0e"]), Some("3fa91c0e".into()));
+        assert_eq!(id(&["nex-host", "attach", "3fa91c0e"]), Some("3fa91c0e".into()));
+        assert_eq!(id(&["/usr/bin/tmux", "attach", "3fa91c0e"]), None);
+        assert_eq!(id(&["ssh", "-t", "--", "me@devbox", "~/.nex/bin/nex-host attach 3fa91c0e"]), None);
+        assert_eq!(id(&["nex-host", "attach", "3fa91c0e", "--extra"]), None);
+        assert_eq!(id(&["nex-host", "attach"]), None);
     }
 
     #[test]

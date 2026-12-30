@@ -1,5 +1,6 @@
-//! Which agents run where: every agent running in this machine's panes and on the ssh hosts
-//! they connect to, found again each process poll. The files of agents in local panes are
+//! Which agents run where: every agent running in this machine's panes, on the ssh hosts
+//! they connect to and in this machine's own `nex-host` (those two in `hosted.rs`), found
+//! again each process poll. The files of agents in local panes are
 //! read on a background job ([`LocalReads`]).
 
 use std::collections::{HashMap, HashSet};
@@ -9,12 +10,12 @@ use std::time::Instant;
 use nex_host::clis::{self, Cli};
 use nex_host::proto::{Claude, SubAgent};
 
-use crate::agents::model::{AgentKey, AgentKind, Probe, Source, Status, Team, Traffic, remote_key, sub_key};
+use crate::agents::model::{AgentKey, AgentKind, DAEMON_HOST, Probe, Source, Status, Team, Traffic, remote_key};
 use crate::agents::{self, local};
 use crate::jobs::Job;
 use crate::pane::{PaneId, PaneKind};
 use crate::remote::SshTarget;
-use crate::remote::host::State;
+use crate::remote::host::{Snapshot, State};
 use crate::ui::icons;
 
 use crate::app::App;
@@ -57,6 +58,8 @@ struct LocalScan {
     hosts: HashSet<SshTarget>,
     /// The `nex-host` session each ssh pane shows: the pane, its tab, and whether it rang.
     showing: HashMap<String, (PaneId, Option<usize>, bool)>,
+    /// The same for this machine's `nex-host`: the daemon session each local pane shows.
+    attached: HashMap<String, (PaneId, Option<usize>, bool)>,
     /// Each local agent found, as [`LocalReads::request`] wants it: pid, CLI and folder.
     wanted: Vec<(u32, Cli, Option<PathBuf>)>,
     /// Each local agent's card, with what [`LocalReads::get`] knows it by.
@@ -163,36 +166,27 @@ impl App {
         // A sub-agent's tab that was closed shows nothing any more.
         let panes = &self.panes;
         self.agents.sub_views.retain(|_, p| panes.is_terminal(*p));
-        let LocalScan { mut probes, hosts, showing, wanted, leads } = self.scan_panes();
+        let LocalScan { mut probes, hosts, showing, attached, wanted, leads } = self.scan_panes();
         self.ssh.remote_hosts.sync(&hosts, self.connect.host.as_ref(), self.cfg.ssh_agents);
+        self.ssh.remote_hosts.sync_local(self.connect.active || self.connect.host.is_some());
         self.feed_traffic(&leads, now);
         self.offer_shim(&hosts);
         self.offer_sharing(&hosts);
         self.ssh.agent_notes = self.host_notes();
         probes.extend(self.remote_probes(&showing, now));
+        probes.extend(self.daemon_probes(&attached, now));
         self.agents.tracker.update(probes, now);
         wanted
     }
 
     /// One round of [`Traffic`](crate::agents::model::Traffic): what each host being heard from
-    /// reports, and the sub-agents of each local agent whose files have been read.
+    /// (this machine's `nex-host` with them) reports, and the sub-agents of each local agent
+    /// whose files have been read.
     fn feed_traffic(&mut self, leads: &[(AgentKey, u32, Cli)], now: Instant) {
         let traffic = &mut self.agents.traffic;
         traffic.start_round(now);
-        self.ssh.remote_hosts.for_each_snapshot(|target, snap| {
-            // While the connection is down its last line is old: not reported, so that what it
-            // missed by the time it is back isn't taken for new.
-            if snap.state != State::Live {
-                return;
-            }
-            let host = target.host();
-            traffic.host(host, &snap.mail, now);
-            for s in &snap.sessions {
-                if let Some(cli) = clis::by_kind(s.agent_kind()) {
-                    report_subs(traffic, remote_key(host, &s.id), cli, s.claude.as_ref(), &s.subagents, now);
-                }
-            }
-        });
+        self.ssh.remote_hosts.for_each_snapshot(|target, snap| report_host(traffic, target.host(), snap, now));
+        self.ssh.remote_hosts.with_local_snapshot(|snap| report_host(traffic, DAEMON_HOST, snap, now));
         for &(lead, pid, cli) in leads {
             if let Some(read) = self.agents.local_reads.get(pid, cli) {
                 report_subs(traffic, lead, cli, read.session.as_ref(), &read.subagents, now);
@@ -228,6 +222,10 @@ impl App {
                     }
                     continue;
                 }
+                if let Some(session) = t.local_agent() {
+                    scan.attached.entry(session).or_insert((id, index, t.attention));
+                    continue;
+                }
                 let Some((pid, argv)) = t.foreground_job() else { continue };
                 let Some(kind) = AgentKind::detect(&t.process, argv) else { continue };
                 let Some(cli) = kind.cli() else { continue };
@@ -261,52 +259,6 @@ impl App {
         scan
     }
 
-    /// The agents `nex-host` reports on the watched hosts, each once (two panes may reach
-    /// one host under different names), with the pane showing it, if one is (`showing`).
-    fn remote_probes(&self, showing: &HashMap<String, (PaneId, Option<usize>, bool)>, now: Instant) -> Vec<Probe> {
-        let mut probes = Vec::new();
-        let mut listed = HashSet::new();
-        self.ssh.remote_hosts.for_each_snapshot(|target, snap| {
-            let host = target.host().to_string();
-            for s in &snap.sessions {
-                let Some(kind) = AgentKind::from_name(s.agent_kind()) else { continue };
-                // One whose program ended has nothing left to show or attach to.
-                let Some(status) = Status::from_host(s.status) else { continue };
-                if !listed.insert((host.clone(), s.id.clone())) {
-                    continue;
-                }
-                let shown = showing.get(&s.id).copied();
-                let title = s.title.clone().unwrap_or_default();
-                let (mark, rest) = icons::title_mark(kind.process(), &title);
-                let lead = Probe {
-                    pane: remote_key(&host, &s.id),
-                    tab: shown.and_then(|(_, tab, _)| tab),
-                    kind,
-                    title: rest.to_string(),
-                    mark: mark.map(str::to_string),
-                    cwd: Some(PathBuf::from(home_relative(&s.cwd, snap.home.as_deref()))),
-                    session_name: Some(s.name.clone()),
-                    session_status: None,
-                    attention: shown.is_some_and(|(_, _, attention)| attention),
-                    last_output: now,
-                    last_input: now,
-                    source: Source::Remote {
-                        host: host.clone(),
-                        target: target.clone(),
-                        session: s.id.clone(),
-                        pane: shown.map(|(p, _, _)| p),
-                        asleep: s.status == nex_host::proto::Status::Sleeping,
-                    },
-                    reported: Some(status),
-                    team: Team { parent: s.parent.as_deref().map(|p| remote_key(&host, p)), role: s.role.clone(), started: s.started, sub: false },
-                };
-                probes.extend(self.sub_probes(&lead, &s.subagents));
-                probes.push(lead);
-            }
-        });
-        probes
-    }
-
     /// The status of the pipeline terminal pane `id` shows, if it shows one (`nex-host pipe`
     /// on an ssh host, attached to from that pane), as its card says: its tab gets the
     /// pipeline's tile.
@@ -319,7 +271,9 @@ impl App {
     /// showing one `nex-host` keeps. Read every frame, from what the last process poll found.
     pub(in crate::app) fn is_agent_pane(&self, id: PaneId) -> bool {
         let Some(t) = self.panes.terminal(id) else { return false };
-        t.foreground_job().is_some_and(|(_, argv)| AgentKind::detect(&t.process, argv).is_some()) || t.remote_agent().is_some()
+        t.foreground_job().is_some_and(|(_, argv)| AgentKind::detect(&t.process, argv).is_some())
+            || t.remote_agent().is_some()
+            || t.local_agent().is_some()
     }
 
     /// Whether terminal pane `id` shows an agent, wherever it runs: [`is_agent_pane`](Self::is_agent_pane),
@@ -334,33 +288,20 @@ impl App {
             .with_snapshot_of(&direct_target(&remote.host), |snap| snap.sessions.iter().any(|s| s.id == session && runs_agent(s)))
             .unwrap_or(false)
     }
+}
 
-    /// The cards of the sub-agents `lead` is running (see `nex_host::subagents`), each with
-    /// the tab following it, if one is open.
-    fn sub_probes(&self, lead: &Probe, subs: &[nex_host::proto::SubAgent]) -> Vec<Probe> {
-        subs.iter()
-            .map(|sa| {
-                let key = sub_key(lead.pane, &sa.id);
-                let pane = self.agents.sub_views.get(&key).copied().filter(|p| self.panes.is_terminal(*p));
-                let tab = pane.and_then(|p| self.tabs.iter().position(|t| t.contains(p)));
-                Probe {
-                    pane: key,
-                    tab,
-                    kind: lead.kind,
-                    title: sa.name.clone(),
-                    mark: None,
-                    cwd: lead.cwd.clone(),
-                    session_name: None,
-                    session_status: None,
-                    attention: false,
-                    last_output: lead.last_output,
-                    last_input: lead.last_input,
-                    source: Source::Sub { lead: lead.pane, id: sa.id.clone(), pane },
-                    reported: Some(if sa.done { Status::Done } else { Status::Working }),
-                    team: Team { parent: Some(lead.pane), role: sa.role.clone(), started: sa.started, sub: true },
-                }
-            })
-            .collect()
+/// What `host`'s `nex-host` reports: its mail, and its agents' sub-agents.
+fn report_host(traffic: &mut Traffic, host: &str, snap: &Snapshot, now: Instant) {
+    // While the connection is down its last line is old: not reported, so that what it missed
+    // by the time it is back isn't taken for new.
+    if snap.state != State::Live {
+        return;
+    }
+    traffic.host(host, &snap.mail, now);
+    for s in &snap.sessions {
+        if let Some(cli) = clis::by_kind(s.agent_kind()) {
+            report_subs(traffic, remote_key(host, &s.id), cli, s.claude.as_ref(), &s.subagents, now);
+        }
     }
 }
 
@@ -373,20 +314,11 @@ fn report_subs(traffic: &mut Traffic, lead: AgentKey, cli: Cli, session: Option<
     }
 }
 
-/// `dir` on a host whose home is `home`, as `~/…` when it's in there.
-fn home_relative(dir: &str, home: Option<&str>) -> String {
-    match home.filter(|h| h.len() > 1).and_then(|h| dir.strip_prefix(h)) {
-        Some("") => "~".into(),
-        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-        _ => dir.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Claude, LocalRead, LocalReads, SubAgent, home_relative};
+    use super::{Claude, LocalRead, LocalReads, SubAgent};
     use crate::agents::local;
     use crate::agents::model::{AgentKey, sub_key};
     use crate::app::tests::TestApp;
@@ -554,13 +486,5 @@ mod tests {
         }
         let us = |d: Duration| d.as_secs_f64() * 1e6 / f64::from(POLLS);
         eprintln!("per poll on the UI thread: reading {:.1} \u{b5}s, asking the job {:.1} \u{b5}s", us(old), us(new));
-    }
-
-    #[test]
-    fn remote_folders_read_from_the_remote_home() {
-        assert_eq!(home_relative("/home/me/code/nex", Some("/home/me")), "~/code/nex");
-        assert_eq!(home_relative("/home/me", Some("/home/me")), "~");
-        assert_eq!(home_relative("/home/media", Some("/home/me")), "/home/media");
-        assert_eq!(home_relative("/srv/app", None), "/srv/app");
     }
 }
