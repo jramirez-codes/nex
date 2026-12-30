@@ -178,6 +178,15 @@ impl SshTarget {
         }
     }
 
+    /// The agent a pane running `argv` on this machine attaches to, if it's this machine's
+    /// `nex-host attach ID`.
+    pub fn local_attach_id(argv: &[String]) -> Option<String> {
+        match argv {
+            [bin, attach, id] if attach == "attach" && std::path::Path::new(bin).file_name().is_some_and(|n| n == "nex-host") => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     /// The `ssh` command line (program name first) for a pane that runs `remote_cmd` on this
     /// host with a terminal. `RemoteCommand=none` keeps a config file's own command out of
     /// the way; [`normalized`](Self::normalized) takes it back off when the pane is read.
@@ -373,6 +382,17 @@ mod tests {
             .unwrap();
         #[cfg(unix)]
         assert!(String::from_utf8_lossy(&out.stdout).contains("can't show sub-agents yet"));
+    }
+
+    #[test]
+    fn local_attach_ids() {
+        let id = |a: &[&str]| SshTarget::local_attach_id(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(id(&["/home/me/.nex/bin/nex-host", "attach", "3fa91c0e"]), Some("3fa91c0e".into()));
+        assert_eq!(id(&["nex-host", "attach", "3fa91c0e"]), Some("3fa91c0e".into()));
+        assert_eq!(id(&["/usr/bin/tmux", "attach", "3fa91c0e"]), None);
+        assert_eq!(id(&["ssh", "-t", "--", "me@devbox", "~/.nex/bin/nex-host attach 3fa91c0e"]), None);
+        assert_eq!(id(&["nex-host", "attach", "3fa91c0e", "--extra"]), None);
+        assert_eq!(id(&["nex-host", "attach"]), None);
     }
 
     #[test]

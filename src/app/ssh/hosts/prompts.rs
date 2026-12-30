@@ -19,8 +19,8 @@ use crate::ui::theme::Theme;
 pub(in crate::app) enum AgentPrompt {
     /// Offer the shim on this host.
     Shim(SshTarget),
-    /// Stop this agent? `what` names it ("Claude Code · Fix the tests").
-    Stop { target: SshTarget, session: String, what: String },
+    /// Stop this agent (on `target`, else this machine)? `what` names it ("Claude Code · Fix the tests").
+    Stop { target: Option<SshTarget>, session: String, what: String },
     /// Delete note `file` of `folder`, which the row calls `title`?
     DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
     /// Something failed: a title and what went wrong.
@@ -76,8 +76,8 @@ impl App {
         }
     }
 
-    /// Ask before stopping the agent `session` on `target`.
-    pub(in crate::app) fn confirm_stop(&mut self, target: SshTarget, session: String, what: String) {
+    /// Ask before stopping the agent `session` on `target`, or with none, on this machine.
+    pub(in crate::app) fn confirm_stop(&mut self, target: Option<SshTarget>, session: String, what: String) {
         self.ssh.agent_prompt = Some(AgentPrompt::Stop { target, session, what });
     }
 
@@ -122,7 +122,10 @@ impl App {
             AgentPrompt::Stop { what, target, .. } => (
                 AlertIcon::Warning,
                 "Stop this agent?".to_string(),
-                format!("{what} on {} will be ended. Whatever it's in the middle of is lost.", target.host()),
+                match target {
+                    Some(target) => format!("{what} on {} will be ended. Whatever it's in the middle of is lost.", target.host()),
+                    None => format!("{what} will be ended. Whatever it's in the middle of is lost."),
+                },
                 "Stop",
                 Some("Cancel"),
             ),
@@ -143,11 +146,15 @@ impl App {
             (AgentPrompt::Shim(target), AlertChoice::Primary) => self.ssh.remote_hosts.start_shim_install(target),
             (AgentPrompt::Shim(target), AlertChoice::Secondary) => self.ssh.remote_hosts.decline(target),
             (AgentPrompt::Stop { target, session, .. }, AlertChoice::Primary) => {
-                let host = target.host().to_string();
-                let direct = self.ssh.remote_hosts.direct_host(&target);
+                let host = target.as_ref().map_or("this computer", SshTarget::host).to_string();
+                let direct = target.as_ref().and_then(|t| self.ssh.remote_hosts.direct_host(t));
                 self.ssh.remote_hosts.spawn("nex-host-kill", move || {
-                    let result = host::kill(direct.as_deref().map_or(Reach::Ssh(&target), Reach::Direct), &session);
-                    Done::Stop(host, result)
+                    let reach = match (&target, direct.as_deref()) {
+                        (_, Some(direct)) => Reach::Direct(direct),
+                        (Some(target), None) => Reach::Ssh(target),
+                        (None, None) => Reach::Local,
+                    };
+                    Done::Stop(host, host::kill(reach, &session))
                 });
             }
             (AgentPrompt::DeleteNote { folder, file, identity, .. }, AlertChoice::Primary) => self.delete_note(ctx, folder, file, identity),

@@ -176,6 +176,16 @@ impl Terminal {
         self.agent_tag.lock().ok().and_then(|t| t.clone())
     }
 
+    /// The session of this machine's `nex-host` this pane shows: it's running `nex-host`
+    /// (`attach`, or `run`), from the last process poll.
+    pub fn local_agent(&self) -> Option<String> {
+        if self.process != "nex-host" {
+            return None;
+        }
+        let tagged = self.agent_tag.lock().ok().and_then(|t| t.clone()).filter(|t| !t.is_empty());
+        tagged.or_else(|| self.foreground_job().and_then(|(_, argv)| crate::remote::SshTarget::local_attach_id(argv)))
+    }
+
     /// The `nex-host` session this pane shows: the one `nex-host attach` reported (see
     /// [`agent_session`](Self::agent_session)), else the one its `ssh` command line attaches to.
     pub fn remote_agent(&self) -> Option<String> {

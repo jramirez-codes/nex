@@ -36,6 +36,9 @@ pub use backdrop::{backdrop_blurred, set_backdrop};
 /// there (a unix socket pair and POSIX shell).
 pub const REMOTE_PANES: bool = true;
 
+/// This machine can have a `nex-host` daemon the Agents pane watches.
+pub const LOCAL_AGENTS: bool = true;
+
 /// Terminals start the shell as it is, not as a login shell.
 pub const LOGIN_SHELL: bool = false;
 

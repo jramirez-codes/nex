@@ -135,7 +135,7 @@ impl App {
             }
             if let Some(cwd) = &agent.cwd {
                 let folder = match &agent.source {
-                    Source::Local => Folder::local(cwd.clone()),
+                    Source::Local | Source::Daemon { .. } => Folder::local(cwd.clone()),
                     Source::Remote { target, .. } => {
                         let direct = self.ssh.remote_hosts.direct_host(target);
                         Folder::remote(Host { target: target.clone(), direct }, cwd.clone())
