@@ -84,13 +84,19 @@ impl Terminal {
     /// is restored: the foreground job's command line, or `None` at the prompt. An agent CLI
     /// that can (Claude Code) is rewritten to resume the same conversation, and an `ssh`
     /// showing an agent `nex-host` keeps (typed in the pane, or a tab the Agents pane opened,
-    /// which runs `ssh` itself with no shell) to attach to it again.
+    /// which runs `ssh` itself with no shell) to attach to it again, and likewise a pane
+    /// showing one of this machine's `nex-host`.
     /// `resume` rewrites an agent CLI's command line (`argv`, the job's pid) to resume its
     /// conversation, `None` when it can't (the app passes
     /// `crate::agents::local::resume_command`).
     pub fn running_command(&self, resume: impl FnOnce(&[String], u32) -> Option<Vec<String>>) -> Option<Vec<String>> {
         if self.process == "ssh"
             && let Some(cmd) = reattach_command(&self.process_argv, self.agent_session())
+        {
+            return Some(cmd);
+        }
+        if let Some(session) = self.local_agent()
+            && let Some(cmd) = local_reattach_command(&self.process_argv, session)
         {
             return Some(cmd);
         }
@@ -218,10 +224,31 @@ fn reattach_command(argv: &[String], tagged: Option<String>) -> Option<Vec<Strin
     Some(target.normalized().attach_command(&session))
 }
 
+/// The command line that attaches to `session` again, for a `nex-host` running `argv` here
+/// that showed it. A `pipe` is attached to as well: run again, it would give the pipeline its
+/// task twice. A `run` is left as it was typed.
+fn local_reattach_command(argv: &[String], session: String) -> Option<Vec<String>> {
+    match argv {
+        [bin, sub, ..] if sub == "attach" || sub == "pipe" => Some(vec![bin.clone(), "attach".into(), session]),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{process_info_differs, reattach_command};
+    use super::{local_reattach_command, process_info_differs, reattach_command};
     use crate::platform::ProcInfo;
+
+    #[test]
+    fn a_local_attach_or_pipe_is_attached_to_again() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let again = |a: &[&str]| local_reattach_command(&argv(a), "3fa91c0e".into());
+        let attach = argv(&["/home/me/.nex/bin/nex-host", "attach", "3fa91c0e"]);
+        assert_eq!(again(&["/home/me/.nex/bin/nex-host", "attach", "3fa91c0e"]), Some(attach));
+        assert_eq!(again(&["nex-host", "pipe", "feature", "add a thing"]), Some(argv(&["nex-host", "attach", "3fa91c0e"])));
+        assert_eq!(again(&["nex-host", "run", "claude"]), None);
+        assert_eq!(again(&["nex-host"]), None);
+    }
 
     #[test]
     fn a_read_differs_only_where_applying_it_changes_something() {

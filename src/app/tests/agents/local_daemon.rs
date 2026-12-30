@@ -127,6 +127,8 @@ fn a_pane_attached_to_a_daemon_agent_is_its_card() {
     assert_eq!(cards(&h, key), 1);
     assert!(!h.app.agents.tracker.agents().iter().any(|a| a.pane == AgentKey::Pane(pane)), "and no card as a local agent");
     assert!(h.app.is_agent_pane(pane));
+    let saved = h.app.panes.terminal(pane).unwrap().running_command(|_, _| None).expect("a restart runs something");
+    assert_eq!(saved[1..], ["attach", "3fa91c0e"], "it attaches again, not a plain shell: {saved:?}");
 
     h.pass(|app, ctx| app.focus_agent(ctx, key));
     assert_eq!(h.app.tabs.len(), tabs + 1, "focused it, without a new tab");
