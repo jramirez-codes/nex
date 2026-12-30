@@ -12,6 +12,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::remote::error::last_line;
 use crate::remote::exec::ExecError;
 use crate::remote::pump;
 use crate::remote::ssh::host::RemoteHost;
@@ -133,7 +134,8 @@ impl Transport {
             Transport::Local => {
                 let out = run_to_end(local_command(script), stdin, "sh")?;
                 if !out.status.success() {
-                    return Err(RemoteError::Other(format!("the script here ended with {}", out.status)));
+                    let why = last_line(&String::from_utf8_lossy(&out.stderr)).map(|l| format!(": {l}")).unwrap_or_default();
+                    return Err(RemoteError::Other(format!("the script here ended with {}{why}", out.status)));
                 }
                 Ok(out.stdout)
             }
@@ -325,7 +327,9 @@ mod tests {
     #[test]
     fn local_scripts_run_here() {
         assert_eq!(Transport::Local.output("cat", Some(b"hi")).unwrap(), b"hi");
-        assert!(Transport::Local.output("exit 3", None).is_err());
+        let failed = Transport::Local.output("echo first >&2; echo 'no such agent' >&2; exit 3", None).unwrap_err();
+        let RemoteError::Other(why) = failed else { panic!("{failed:?}") };
+        assert!(why.contains('3') && why.ends_with("no such agent"), "{why}");
     }
 
     /// `sh -c` as the stand-in for a host: stdout, stderr and the exit come back apart.

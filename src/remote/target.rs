@@ -12,7 +12,15 @@ use crate::remote::{cd_word, mux, posix_quote, ssh_command};
 /// sub-agent `sub` of agent `id`. A `nex-host` from before it says why there's nothing to
 /// show, and the tab stays (so the click still opens something).
 pub fn subagent_script(id: &str, sub: &str) -> String {
-    let why = "This host's nex-host can't show sub-agents yet. Reconnect to it from nex to update it, then open this one again.";
+    follow_script(id, sub, "This host's nex-host can't show sub-agents yet. Reconnect to it from nex to update it, then open this one again.")
+}
+
+/// [`subagent_script`] for this machine's `nex-host`, which nex never updates.
+pub fn local_subagent_script(id: &str, sub: &str) -> String {
+    follow_script(id, sub, "This computer's nex-host can't show sub-agents. Update ~/.nex/bin/nex-host, then open this one again.")
+}
+
+fn follow_script(id: &str, sub: &str, why: &str) -> String {
     format!(
         "{REMOTE_BIN_SH} subagent {} {} || {{ printf '\\n%s\\n' {}; stty -echo 2>/dev/null; exec cat >/dev/null; }}",
         posix_quote(id),

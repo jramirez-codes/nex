@@ -173,7 +173,7 @@ impl App {
                 self.new_tab(ctx, None, Some(target.subagent_command(session, id)));
             }
             Source::Daemon { session, .. } => {
-                let command = vec!["sh".into(), "-c".into(), crate::remote::subagent_script(session, id)];
+                let command = vec!["sh".into(), "-c".into(), crate::remote::local_subagent_script(session, id)];
                 self.new_tab(ctx, lead_agent.cwd.clone().filter(|d| d.is_dir()), Some(command));
             }
             Source::Local => {

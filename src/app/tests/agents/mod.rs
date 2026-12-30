@@ -13,6 +13,7 @@
 mod attention;
 mod gone_agent;
 mod links;
+#[cfg(unix)]
 mod local_daemon;
 mod pane;
 mod selection;

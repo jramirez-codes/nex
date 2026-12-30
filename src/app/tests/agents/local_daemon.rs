@@ -1,5 +1,5 @@
 //! This machine's own `nex-host` daemon in the Agents pane. Nothing here connects to a real
-//! one: the watch is a fake, and the `nex-host` a pane runs is a script in a temp folder.
+//! one: the watch is a fake, and the `nex-host` a pane runs is a stand-in in a temp folder.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -26,14 +26,16 @@ fn live(sessions: Vec<nex_host::proto::Session>) -> Snapshot {
     Snapshot { state: State::Live, sessions, updated: Some(Instant::now()), ..Default::default() }
 }
 
-/// A file named `nex-host` that says it attached, as the real one does, and then waits.
-fn nex_host_script(dir: &TempDir) -> PathBuf {
+/// A `nex-host` that says it attached, as the real one does, and then waits. It has to be a
+/// binary by that name for the pane's process to go by it (a `#!` script goes by its shell's
+/// on macOS): a link to `bash`, which as `nex-host attach ID` runs the script `attach` in the
+/// pane's folder, the session's `dir`.
+fn fake_nex_host(dir: &TempDir) -> PathBuf {
     let bin = dir.join("nex-host");
-    std::fs::write(&bin, "#!/bin/sh\nprintf '\\033]7700;nex-agent=%s\\007' \"$2\"\nsleep 30\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !bin.exists() {
+        std::os::unix::fs::symlink("/bin/bash", &bin).unwrap();
+        // The last `:` keeps bash from handing its process over to `sleep`.
+        std::fs::write(dir.join("attach"), "printf '\\033]7700;nex-agent=%s\\007' \"$1\"\nsleep 30\n:\n").unwrap();
     }
     bin
 }
@@ -77,7 +79,7 @@ fn a_pipeline_and_its_stages_are_one_group_from_this_machine() {
         // An agent on its own: its row says where it is (a pipeline's says its age).
         session("aaaa0004", "claude", &cwd, None),
     ];
-    let _wake = h.app.ssh.remote_hosts.watch_fake_local(nex_host_script(&dir), live(sessions));
+    let _wake = h.app.ssh.remote_hosts.watch_fake_local(fake_nex_host(&dir), live(sessions));
     h.app.track_agents();
 
     let pipeline = remote_key(DAEMON_HOST, "aaaa0001");
@@ -102,7 +104,7 @@ fn a_pane_attached_to_a_daemon_agent_is_its_card() {
     let dir = TempDir::new("daemon-attach");
     let mut h = app(Config::default());
     let cwd = dir.to_string_lossy().into_owned();
-    let _wake = h.app.ssh.remote_hosts.watch_fake_local(nex_host_script(&dir), live(vec![session("3fa91c0e", "claude", &cwd, None)]));
+    let _wake = h.app.ssh.remote_hosts.watch_fake_local(fake_nex_host(&dir), live(vec![session("3fa91c0e", "claude", &cwd, None)]));
     h.app.track_agents();
     let key = remote_key(DAEMON_HOST, "3fa91c0e");
     let tabs = h.app.tabs.len();
@@ -141,7 +143,7 @@ fn a_pane_attached_to_a_daemon_agent_is_its_card() {
 fn delete_on_a_daemon_agent_asks_before_stopping_it() {
     let dir = TempDir::new("daemon-stop");
     let mut h = app(Config::default());
-    let _wake = h.app.ssh.remote_hosts.watch_fake_local(nex_host_script(&dir), live(vec![session("3fa91c0e", "claude", "", None)]));
+    let _wake = h.app.ssh.remote_hosts.watch_fake_local(fake_nex_host(&dir), live(vec![session("3fa91c0e", "claude", "", None)]));
     h.app.track_agents();
     let key = remote_key(DAEMON_HOST, "3fa91c0e");
     assert_eq!(h.app.agents.tracker.agents().iter().find(|a| a.pane == key).unwrap().cwd, None, "no folder, none shown");
@@ -161,7 +163,7 @@ fn this_machine_is_watched_when_nex_host_is_installed() {
     h.app.ssh.remote_hosts.sync_local(false);
     assert!(!watched(&h), "no nex-host, no watch");
 
-    let bin = nex_host_script(&dir);
+    let bin = fake_nex_host(&dir);
     let _wake = h.app.ssh.remote_hosts.watch_fake_local(bin.clone(), Snapshot::default());
     h.app.ssh.remote_hosts.sync_local(true);
     assert!(!watched(&h), "none in a window on another host");
@@ -177,7 +179,7 @@ fn this_machine_is_watched_when_nex_host_is_installed() {
 fn ssh_agents_off_still_lists_this_machines_agents() {
     let dir = TempDir::new("daemon-no-ssh");
     let mut h = app(Config { ssh_agents: false, ..Config::default() });
-    let _wake = h.app.ssh.remote_hosts.watch_fake_local(nex_host_script(&dir), live(vec![session("3fa91c0e", "claude", "/", None)]));
+    let _wake = h.app.ssh.remote_hosts.watch_fake_local(fake_nex_host(&dir), live(vec![session("3fa91c0e", "claude", "/", None)]));
     h.app.track_agents();
     assert_eq!(cards(&h, remote_key(DAEMON_HOST, "3fa91c0e")), 1);
 }
