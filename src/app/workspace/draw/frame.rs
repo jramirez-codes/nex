@@ -86,6 +86,14 @@ impl App {
         }
         // Carried over from another tab: drawn over this one's panes, not laid out with them.
         let visitor = held.filter(|(id, _)| !rects.iter().any(|(r, _)| r == id));
+        // Pinned panes are where the last tab had them, not where this one last drew them.
+        if self.frame.drawn_tab.replace(tab_uid) != Some(tab_uid)
+            && let Some(tab) = self.tabs.current_mut().filter(|t| t.uid == tab_uid)
+        {
+            for &(id, rect) in rects.iter().filter(|(id, _)| self.sticky.contains(*id)) {
+                tab.motion.settle(id, rect);
+            }
+        }
         if self.collect_views(&ctx, rects, &goals, held, mini, views).is_none() {
             return;
         }

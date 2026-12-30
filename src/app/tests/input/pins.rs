@@ -537,6 +537,7 @@ fn step(s: &mut TestApp, rng: &mut Rng) -> String {
 
 fn check(s: &TestApp) {
     everywhere_the_same(s);
+    assert!(s.app.sticky.sizes_hold(), "{:?}", s.app.sticky);
     let mut listed = Vec::new();
     for t in s.app.tabs.all() {
         let panes = t.root.panes();

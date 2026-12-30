@@ -148,7 +148,26 @@ impl Pins {
     /// Add pin `id` inside the others, taking `frac` of what they leave.
     fn push(&mut self, id: PaneId, side: Direction, frac: f32) {
         let share = frac * self.left_by(self.0.len(), axis_of(side));
-        self.0.push(Pin { pane: id, side, share: share.clamp(MIN_SHARE, MAX_TOTAL) });
+        self.0.push(Pin { pane: id, side, share });
+        self.fit(self.0.len() - 1);
+    }
+
+    /// Cap pin `i`, new along its axis, to what the others there leave, so they keep their
+    /// sizes. Only where that is less than the least a pin gets do they all shrink (see
+    /// [`shares`](Self::shares)).
+    fn fit(&mut self, i: usize) {
+        let axis = axis_of(self.0[i].side);
+        let others: f32 = self.0.iter().enumerate().filter(|&(j, p)| j != i && axis_of(p.side) == axis).map(|(_, p)| p.share).sum();
+        self.0[i].share = self.0[i].share.min(MAX_TOTAL - others).max(MIN_SHARE);
+    }
+
+    /// Whether every pin is drawn at the size it has, or one is at the least there is.
+    #[cfg(test)]
+    pub(in crate::app) fn sizes_hold(&self) -> bool {
+        self.0.iter().zip(self.shares()).all(|(p, drawn)| {
+            let least = self.0.iter().any(|o| axis_of(o.side) == axis_of(p.side) && o.share <= MIN_SHARE + 1e-4);
+            least || (p.share - drawn).abs() < 1e-4
+        })
     }
 
     /// The pins `ids` as the split trees of a saved session have them. A pin goes where the
@@ -253,19 +272,24 @@ impl Pins {
             return self.place_beside(root, target, dir, pane, room);
         };
         let mut pin = self.0[from];
+        let was = axis_of(pin.side);
         let mut others = self.clone();
         others.0.remove(from);
-        if let Some(t) = others.position(target) {
+        let at = if let Some(t) = others.position(target) {
             // Just inside the other pin on its inner edge, else around it.
             let side = others.0[t].side;
             let inside = dir == side.opposite();
             pin.side = if inside { side } else { dir };
-            others.0.insert(t + usize::from(inside), pin);
+            t + usize::from(inside)
         } else {
             let own = root.without(&|p| self.contains(p));
             let Some(side) = own.and_then(|own| others.landing_side(&own, target, dir, room)) else { return false };
             pin.side = side;
-            others.0.push(pin);
+            others.0.len()
+        };
+        others.0.insert(at, pin);
+        if axis_of(pin.side) != was {
+            others.fit(at);
         }
         *self = others;
         self.lay(root);
@@ -330,6 +354,9 @@ impl Pins {
             return false;
         }
         self.0[i].side = side;
+        if axis_of(side) != axis_of(was) {
+            self.fit(i);
+        }
         self.lay(root);
         true
     }

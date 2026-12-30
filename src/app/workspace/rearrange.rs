@@ -24,7 +24,9 @@ impl App {
     /// goes along a whole side, in every tab.
     pub(in crate::app) fn move_pane(&mut self, ctx: &egui::Context, pane: PaneId, target: PaneId, dir: Direction) {
         let (room, mut pins) = (self.pin_room(), self.sticky.clone());
-        if let Some(tab) = self.tab_with(pane).filter(|t| t.contains(target)) {
+        // A pinned target is in every tab: the one meant is the one shown.
+        let elsewhere = pins.contains(target) && self.cur_tab().is_some_and(|t| !t.contains(pane));
+        if !elsewhere && let Some(tab) = self.tab_with(pane).filter(|t| t.contains(target)) {
             if !tab.zoomed && pins.move_beside(&mut tab.root, pane, target, dir, room) {
                 tab.focused = pane;
                 tab.motion.kick_reflow(ctx);
@@ -37,7 +39,6 @@ impl App {
         if self.is_sticky(pane) {
             return;
         }
-        // A pinned target is in every tab: the one meant is the one shown.
         let dst = self.tabs.shown_tab().filter(|&i| self.tabs[i].contains(target)).or_else(|| self.tab_index_with(target));
         let (Some(src), Some(dst)) = (self.tab_index_with(pane), dst) else { return };
         self.transfer(ctx, pane, src, dst, |root| pins.place_beside(root, target, dir, pane, room));
