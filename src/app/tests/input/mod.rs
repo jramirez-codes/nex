@@ -8,12 +8,14 @@
 //! - `edit_menu/`: the floating edit menu over a selection, in a terminal and in a note.
 //! - `drop`: dragging files and pane headers onto panes, edges and tabs.
 //! - `sticky`: pinned panes, which join every tab.
+//! - `pins`: a pinned pane's one side and size, shared by every tab.
 //! - `back`: the system Back key.
 
 mod back;
 mod drop;
 mod edit_menu;
 mod keyboard_button;
+mod pins;
 mod sticky;
 mod tab_scroll;
 mod title_hold;
