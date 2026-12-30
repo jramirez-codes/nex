@@ -79,6 +79,8 @@ pub enum Source {
         /// The pane showing it (its transcript's tab), if one is.
         pane: Option<PaneId>,
     },
+    /// Held by this machine's `nex-host` daemon (a pipeline, or an agent it or `nex-host` started).
+    Daemon { session: String, pane: Option<PaneId>, asleep: bool },
 }
 
 /// What an agent's card goes by. The agent in one of this machine's panes goes by that pane; one
@@ -109,6 +111,9 @@ impl AgentKey {
     }
 }
 
+/// The host name this machine's daemon agents go by in keys: no ssh host's is empty.
+pub const DAEMON_HOST: &str = "";
+
 /// The key a remote agent's card goes by, the same for the same agent every poll.
 pub fn remote_key(host: &str, session: &str) -> AgentKey {
     use std::hash::{Hash, Hasher};
@@ -128,7 +133,7 @@ pub fn sub_key(lead: AgentKey, id: &str) -> AgentKey {
 pub(super) fn shown_pane(key: AgentKey, source: &Source) -> Option<PaneId> {
     match source {
         Source::Local => key.pane(),
-        Source::Remote { pane, .. } | Source::Sub { pane, .. } => *pane,
+        Source::Remote { pane, .. } | Source::Sub { pane, .. } | Source::Daemon { pane, .. } => *pane,
     }
 }
 
@@ -165,9 +170,9 @@ impl Agent {
         shown_pane(self.pane, &self.source)
     }
 
-    /// Whether it's asleep on its ssh host (see [`Source::Remote`]).
+    /// Whether it's asleep in its `nex-host` (see [`Source::Remote`]).
     pub fn asleep(&self) -> bool {
-        matches!(self.source, Source::Remote { asleep: true, .. })
+        matches!(self.source, Source::Remote { asleep: true, .. } | Source::Daemon { asleep: true, .. })
     }
 
     /// What its row calls it (and an agent's pipelines say they're from): its `name`, except

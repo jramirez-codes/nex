@@ -26,9 +26,9 @@ pub use super::unix::{
 pub use crate::platform::stubs::no_dnd::Dnd;
 pub use crate::platform::stubs::no_watch::{DirWatch, on_dir_change};
 pub use crate::platform::stubs::phone::{
-    LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for, clipboard_files,
-    file_manager_service, foreground_job, listen_for_links, mime_type, notify, open_with, opened_from_desktop, proc_info, process_start,
-    set_window_title, shell_env, trim_heap, tune_allocator,
+    LOCAL_AGENTS, LOCAL_SHELLS, LOGIN_SHELL, REMOTE_PANES, SHORTCUTS, SMALL_SCREEN, SOFT_KEYBOARD, align_window_buttons, app_icon, apps_for,
+    clipboard_files, file_manager_service, foreground_job, listen_for_links, mime_type, notify, open_with, opened_from_desktop, proc_info,
+    process_start, set_window_title, shell_env, trim_heap, tune_allocator,
 };
 pub use crate::platform::text::fontdb::{find_font, nerd_mono_families};
 pub use browser::open_uri;

@@ -3,6 +3,7 @@
 //! - `pane`: the pane itself (opening, drawing, jumping, the Agents tab); start here.
 //! - `viewing`: which agents are marked as being looked at.
 //! - `ssh_hosts`: agents on ssh hosts.
+//! - `local_daemon`: agents and pipelines of this machine's own `nex-host`.
 //! - `sub_agents`: sub-agents, each in a tab of its own.
 //! - `attention`: the attention dots, at rest and pulsing.
 //! - `gone_agent`: a thin client's layout whose only agent was stopped meanwhile.
@@ -12,6 +13,7 @@
 mod attention;
 mod gone_agent;
 mod links;
+mod local_daemon;
 mod pane;
 mod selection;
 mod ssh_hosts;

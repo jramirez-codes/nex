@@ -141,6 +141,12 @@ impl Watch {
         Self::over(Transport::Nex(host), wake)
     }
 
+    /// Watch this machine's own `nex-host`. It's only watched when it's installed, and never
+    /// installed here.
+    pub fn start_local(wake: impl Fn() + Send + 'static) -> Self {
+        Self::over(Transport::Local, wake)
+    }
+
     fn over(transport: Transport, wake: impl Fn() + Send + 'static) -> Self {
         let w = Watch::fake(Snapshot::default());
         let (snapshot, stop, running) = (w.snapshot.clone(), w.stop.clone(), w.running.clone());
@@ -186,7 +192,7 @@ impl Drop for Watch {
 fn script(transport: &Transport) -> String {
     match transport {
         Transport::Ssh(_) => watch_script(),
-        Transport::Nex(_) => DIRECT_WATCH.to_string(),
+        Transport::Nex(_) | Transport::Local => DIRECT_WATCH.to_string(),
     }
 }
 
@@ -223,7 +229,7 @@ fn watch(transport: &Transport, snapshot: &Mutex<Snapshot>, stop: &AtomicBool, s
             set_state(State::Failed(RemoteError::Other(STOPPED_ANSWERING.into()).into()));
         } else if failure == Some(RemoteError::NeedsLogin) {
             set_state(State::Failed(RemoteError::NeedsLogin.into()));
-        } else if code == Some(NEEDS_INSTALL) {
+        } else if code == Some(NEEDS_INSTALL) && !matches!(transport, Transport::Local) {
             match install(|script, stdin| run(transport, script, stdin), HostInfo::parse(&check)) {
                 Ok(info) => {
                     if let Ok(mut s) = snapshot.lock() {

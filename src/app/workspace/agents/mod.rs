@@ -2,9 +2,10 @@
 //! jumping to an agent (or opening a pane on one). A sub-agent has no terminal: its tab runs
 //! a follower of its transcript (`nex_host::transcript`), here for an agent in a local pane,
 //! over ssh (`nex-host subagent`) for one on a host. Finding the agents is `tracking.rs`;
-//! this file is what the user does with them. Its tests are `tests.rs`.
+//! this file is what the user does with them. The agents a `nex-host` keeps (on a host or this
+//! machine) are turned into cards in `hosted.rs`. Its tests are `tests.rs`.
 
-use crate::agents::model::{AgentKey, AgentKind, Source, Viewing, remote_key};
+use crate::agents::model::{AgentKey, AgentKind, DAEMON_HOST, Source, Viewing, remote_key};
 use crate::agents::{AgentsPane, local};
 use crate::pane::{Axis, PaneId, PaneKind};
 
@@ -12,6 +13,7 @@ use crate::app::App;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tabs::tab::Tab;
 
+mod hosted;
 #[cfg(test)]
 mod tests;
 pub(in crate::app) mod tracking;
@@ -106,8 +108,8 @@ impl App {
         self.tabs.show_home();
     }
 
-    /// Show the agent behind card `key`: jump to its pane, or, for an agent on an ssh host
-    /// that no pane shows, open a tab attached to it. A sub-agent's is the tab following its
+    /// Show the agent behind card `key`: jump to its pane, or, for an agent `nex-host` keeps
+    /// (on an ssh host, or this machine) that no pane shows, open a tab attached to it. A sub-agent's is the tab following its
     /// transcript: the one already open on it, else a new one.
     pub(in crate::app) fn focus_agent(&mut self, ctx: &egui::Context, key: AgentKey) {
         if let AgentKey::Pane(p) = key {
@@ -117,6 +119,18 @@ impl App {
         let Some(agent) = self.agents.tracker.agents().iter().find(|a| a.pane == key) else { return };
         if let Source::Sub { lead, id, .. } = agent.source.clone() {
             return self.open_sub_agent(ctx, key, lead, &id);
+        }
+        if let Source::Daemon { session, pane, .. } = agent.source.clone() {
+            let cwd = agent.cwd.clone();
+            match pane {
+                Some(p) => self.focus_pane(p),
+                None => {
+                    let bin = self.ssh.remote_hosts.local_bin().to_string_lossy().into_owned();
+                    self.new_tab(ctx, cwd.filter(|d| d.is_dir()), Some(vec![bin, "attach".into(), session]));
+                    self.track_agents();
+                }
+            }
+            return;
         }
         let Source::Remote { target, session, pane, .. } = agent.source.clone() else { return };
         match pane {
@@ -158,6 +172,10 @@ impl App {
             Source::Remote { target, session, .. } => {
                 self.new_tab(ctx, None, Some(target.subagent_command(session, id)));
             }
+            Source::Daemon { session, .. } => {
+                let command = vec!["sh".into(), "-c".into(), crate::remote::subagent_script(session, id)];
+                self.new_tab(ctx, lead_agent.cwd.clone().filter(|d| d.is_dir()), Some(command));
+            }
             Source::Local => {
                 let Some(command) = lead.pane().and_then(|p| self.local_follower(p, id)) else { return self.focus_agent(ctx, lead) };
                 self.new_tab(ctx, lead_agent.cwd.clone(), Some(command));
@@ -187,18 +205,29 @@ impl App {
         follower_command(&path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
-    /// `Delete` on card `key`, for an agent on an ssh host: ask before stopping it.
+    /// `Delete` on card `key`, for an agent `nex-host` keeps: ask before stopping it.
     pub(in crate::app) fn dismiss_agent(&mut self, key: AgentKey) {
         let Some(agent) = self.agents.tracker.agents().iter().find(|a| a.pane == key) else { return };
-        let Source::Remote { target, session, .. } = agent.source.clone() else { return };
+        let (target, session) = match agent.source.clone() {
+            Source::Remote { target, session, .. } => (Some(target), session),
+            Source::Daemon { session, .. } => (None, session),
+            _ => return,
+        };
         let what = format!("{} \u{00b7} {}", agent.kind.label(), agent.name);
         self.confirm_stop(target, session, what);
     }
 
-    /// What the toast says when pane `id` closes while it shows an agent on an ssh host: it
-    /// keeps running there.
+    /// What the toast says when pane `id` closes while it shows an agent `nex-host` keeps, on
+    /// an ssh host or this machine: it keeps running there.
     pub(in crate::app) fn detach_notice(&self, id: PaneId) -> Option<String> {
         let t = self.panes.terminal(id)?;
+        let kind_of = |host: &str, session: &str| {
+            let agent = self.agents.tracker.agents().iter().find(|a| a.pane == remote_key(host, session));
+            agent.map_or("The agent", |a| a.kind.label())
+        };
+        if let Some(session) = t.local_agent() {
+            return Some(format!("{} keeps running \u{00b7} reopen it from Agents", kind_of(DAEMON_HOST, &session)));
+        }
         let (host, session) = match &t.remote {
             Some(remote) if remote.keep => {
                 let session = remote.session.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
@@ -207,8 +236,7 @@ impl App {
             Some(_) => return None,
             None => (t.last_ssh_target()?.host().to_string(), t.remote_agent()?),
         };
-        let agent = self.agents.tracker.agents().iter().find(|a| a.pane == remote_key(&host, &session));
-        let what = agent.map_or("The agent", |a| a.kind.label());
+        let what = kind_of(&host, &session);
         Some(format!("{what} keeps running on {host} \u{00b7} reopen it from Agents"))
     }
 

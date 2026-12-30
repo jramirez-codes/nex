@@ -43,6 +43,7 @@
 //! | `SYSTEM_BACK` | the OS has a Back button or gesture (Android), which nex sees as `Key::BrowserBack`: it closes what Escape would, else goes back a tab |
 //! | `LOCAL_SHELLS` | whether panes can run shells on this machine (not on Android: every pane works on an ssh host) |
 //! | `REMOTE_PANES` | whether panes can run on a `nex-host` session on an ssh host, and the explorer and diffs follow a pane there (they need a unix socket pair and shell: not on Windows) |
+//! | `LOCAL_AGENTS` | whether this machine can have a `nex-host` daemon the Agents pane watches (not on Windows or a phone) |
 //! | `LOGIN_SHELL` | terminals start the user's shell as a login shell (`-l`, macOS) |
 //! | `SMALL_SCREEN` | a phone's screen: settings default to their compact forms (the Agents tab as an icon) |
 //! | `FALLBACK_FAMILIES` | system fonts tried for glyphs the grid font lacks |

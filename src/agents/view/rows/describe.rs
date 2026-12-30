@@ -158,7 +158,9 @@ pub(super) fn agent_meta(a: &Agent, top: bool) -> Vec<Meta> {
     }
     match (a.tab, &a.source) {
         (Some(tab), _) => meta.push(Meta::Tab(tab)),
-        (None, Source::Remote { pane: None, asleep, .. }) if top => meta.push(Meta::Text(if *asleep { "Asleep" } else { "Detached" }.into())),
+        (None, Source::Remote { pane: None, asleep, .. } | Source::Daemon { pane: None, asleep, .. }) if top => {
+            meta.push(Meta::Text(if *asleep { "Asleep" } else { "Detached" }.into()))
+        }
         _ => {}
     }
     meta

@@ -27,6 +27,15 @@ fn a_watch_line_from_an_older_daemon_says_so() {
 }
 
 #[test]
+fn a_protocol_4_watch_line_reads_with_its_fields_only() {
+    let mut snap = Snapshot::default();
+    let line = r#"{"ok":true,"sessions":[{"id":"3fa91c0e","kind":"claude","name":"agent","cwd":"/srv","argv":["claude"],"pid":1,"started":0,"status":"working","last_output":0,"last_input":0}]}"#;
+    snap.update(serde_json::from_str(line).unwrap());
+    assert_eq!((snap.state.clone(), snap.home.as_deref()), (State::Live, None));
+    assert_eq!(snap.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["3fa91c0e"]);
+}
+
+#[test]
 fn a_watch_line_goes_into_the_shared_snapshot() {
     let snapshot = Mutex::new(Snapshot { shim: Some(true), ..Default::default() });
     apply_response(&snapshot, serde_json::from_str(r#"{"ok":true,"sessions":[],"home":"/home/u"}"#).unwrap());
