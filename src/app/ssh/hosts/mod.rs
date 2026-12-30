@@ -141,7 +141,7 @@ impl Hosts {
 
     /// Watch a fake `nex-host` installed at `bin` and showing `snapshot`, as
     /// [`watch_fake`](Self::watch_fake) does an ssh host.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::app) fn watch_fake_local(&mut self, bin: PathBuf, snapshot: Snapshot) -> impl Fn() + use<> {
         self.local_bin = Some(bin);
         self.local = Some(Watch::fake(snapshot));
