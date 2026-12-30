@@ -64,7 +64,7 @@ fn toggle_agents_tab_reuses_a_pinned_agents_pane() {
     let pinned = h.app.focused_pane().unwrap();
     assert!(h.app.panes.agents(pinned).is_some());
     h.app.toggle_sticky(&ctx, pinned);
-    assert_eq!(h.app.sticky, vec![pinned]);
+    assert_eq!(h.app.sticky.ids(), vec![pinned]);
 
     h.app.toggle_agents_tab();
     assert!(h.app.tabs.home_shown());

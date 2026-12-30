@@ -317,7 +317,8 @@ ssh-mic = off        # no mic button in ssh panes
   files); hidden, linked and `node_modules` folders aren't read.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused
   pane, such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many
-  panes as you like; each keeps its own place and size in every tab.
+  panes as you like. Each runs along a whole side of the window and stays put as you switch:
+  move or resize it in one tab and it is the same in all of them.
 - **Agent pipelines.** `nex-host pipe feature "add a stats command"` starts builders in their
   own git worktrees and a reviewer that merges their PRs one at a time. See
   [nex-host and pipelines](#nex-host-and-pipelines).

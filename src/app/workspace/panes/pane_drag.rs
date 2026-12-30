@@ -1,7 +1,8 @@
 //! Dragging a pane by its header. Dropped on the middle of another pane of its tab it swaps
 //! with it; on one of its edges it moves to that side. Dropped on the title bar (or sidebar) it gets a
 //! tab of its own; held over another tab, that tab opens so the pane can be placed in it, and
-//! let go on the tab it goes beside that tab's focused pane.
+//! let go on the tab it goes beside that tab's focused pane. A pinned pane stays in its tab and
+//! only ever goes along a whole side of the window (`pins.rs`); the preview shows which.
 
 use std::collections::HashMap;
 
@@ -274,11 +275,13 @@ impl App {
     fn drop_preview(&self, area: Rect, at_home: bool) -> HashMap<PaneId, Rect> {
         let (Some(d), Some(tab)) = (self.input.pane_drag.as_ref(), self.cur_tab()) else { return HashMap::new() };
         let mut tree = tab.root.clone();
+        let (mut pins, room) = (self.sticky.clone(), self.pin_room());
         let changed = match d.over {
             // The other pane slides into the dragged one's slot.
-            Some(DropTarget::Swap(t)) => return [(t, d.slot)].into(),
-            Some(DropTarget::Edge(t, dir)) if at_home => tree.move_pane(d.pane, t, dir),
-            Some(DropTarget::Edge(t, dir)) => tree.insert(t, dir, d.pane),
+            Some(DropTarget::Swap(t)) if !pins.contains(t) && !pins.contains(d.pane) => return [(t, d.slot)].into(),
+            Some(DropTarget::Swap(t)) => pins.swap(&mut tree, d.pane, t, None, room),
+            Some(DropTarget::Edge(t, dir)) if at_home => pins.move_beside(&mut tree, d.pane, t, dir, room),
+            Some(DropTarget::Edge(t, dir)) => pins.place_beside(&mut tree, t, dir, d.pane, room),
             // Leaving the tab: the others close up.
             Some(DropTarget::Tab(_) | DropTarget::NewTab) if at_home => tree.remove(d.pane),
             _ => false,

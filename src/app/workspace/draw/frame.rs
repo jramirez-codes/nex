@@ -86,10 +86,18 @@ impl App {
         }
         // Carried over from another tab: drawn over this one's panes, not laid out with them.
         let visitor = held.filter(|(id, _)| !rects.iter().any(|(r, _)| r == id));
+        // Pinned panes are where the last tab had them, not where this one last drew them.
+        if self.frame.drawn_tab.replace(tab_uid) != Some(tab_uid)
+            && let Some(tab) = self.tabs.current_mut().filter(|t| t.uid == tab_uid)
+        {
+            for &(id, rect) in rects.iter().filter(|(id, _)| self.sticky.contains(*id)) {
+                tab.motion.settle(id, rect);
+            }
+        }
         if self.collect_views(&ctx, rects, &goals, held, mini, views).is_none() {
             return;
         }
-        let pinned = split_off_overlays(views, lifted, &self.sticky);
+        let pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
         self.paint_ghosts(ui, theme, headers);
         self.pending.extend(dropped);
         for (id, t) in self.panes.terminals() {
@@ -105,8 +113,9 @@ impl App {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         self.anim.switch.end(ui, sheet);
-        blinks |= self.draw_pinned(ui, tab_uid, pinned, theme, blink_on);
-        for pane in lifted.iter() {
+        // Over the sheet: they are in the same place in every tab, so they stay still while
+        // one tab gives way to another.
+        for pane in pinned.iter().chain(lifted.iter()) {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         if let Some((id, card)) = visitor {
@@ -167,23 +176,6 @@ impl App {
         }
     }
 
-    /// Draws the pinned panes, each gliding from where it was in the last tab to its place
-    /// in this one. Returns whether any of them shows something blinking.
-    fn draw_pinned(&mut self, ui: &mut Ui, tab_uid: u64, pinned: Vec<PaneView>, theme: &Theme, blink_on: bool) -> bool {
-        let ctx = ui.ctx().clone();
-        // A pinned pane not drawn this frame (the tab is zoomed on another) appears in place
-        // next time instead of gliding from a stale spot.
-        self.anim.sticky_glide.retain(|id, _| pinned.iter().any(|v| v.id == *id));
-        let mut blinks = false;
-        for mut pane in pinned {
-            let (card, gliding) = self.anim.sticky_glide.entry(pane.id).or_default().frame(&ctx, tab_uid, pane.card);
-            pane.card = card;
-            pane.scale_content |= gliding;
-            blinks |= self.draw_pane(ui, &pane, theme, blink_on);
-        }
-        blinks
-    }
-
     /// A pane dragged here from another tab, held at `card`. Its terminal keeps the size of
     /// its slot back home, and it takes no part in this tab's hit-testing.
     fn visiting_pane(&mut self, ui: &mut Ui, id: PaneId, card: Rect, mini: bool, theme: &Theme, blink_on: bool) {
@@ -235,19 +227,16 @@ impl App {
                     Axis::Horizontal => (pos.x - div.parent.left()) / div.parent.width(),
                     Axis::Vertical => (pos.y - div.parent.top()) / div.parent.height(),
                 };
-                if let Some(r) = self.cur_tab_mut().and_then(|t| t.root.ratio_mut(&div.path)) {
-                    *r = ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
-                }
+                self.set_split_ratio(&div.path, ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO));
             }
         }
     }
 }
 
 /// Takes out of `views` what is drawn after the tab's sheet, so a tab switch doesn't carry
-/// it off with the old tab: returns the pinned panes (each glides to its place in the new
-/// tab) and moves the dragged card into `lifted`.
-fn split_off_overlays(views: &mut Vec<PaneView>, lifted: &mut Vec<PaneView>, sticky: &[PaneId]) -> Vec<PaneView> {
-    let pinned: Vec<PaneView> = views.extract_if(.., |v| sticky.contains(&v.id)).collect();
+/// it off with the old tab: returns the pinned panes and moves the dragged card into `lifted`.
+fn split_off_overlays(views: &mut Vec<PaneView>, lifted: &mut Vec<PaneView>, sticky: impl Fn(PaneId) -> bool) -> Vec<PaneView> {
+    let pinned: Vec<PaneView> = views.extract_if(.., |v| sticky(v.id)).collect();
     if let Some(i) = views.iter().position(|v| v.lifted) {
         lifted.extend(views.drain(i..));
     }

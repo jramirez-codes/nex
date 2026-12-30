@@ -193,6 +193,23 @@ impl PaneMotion {
         placed
     }
 
+    /// Pane `id` belongs at `rect` and is drawn there from now on, whatever is running: for a
+    /// pinned pane in a tab that comes back on screen, where it may have been elsewhere.
+    pub(in crate::app) fn settle(&mut self, id: PaneId, rect: Rect) {
+        self.from.remove(&id);
+        self.appearing.remove(&id);
+        self.top = self.top.filter(|&p| p != id);
+        self.scaling = self.scaling.filter(|&p| p != id);
+        // A pane in neither list counts as new, and would grow in.
+        self.last.insert(id, (rect, rect));
+    }
+
+    /// Where pane `id` was drawn last frame.
+    #[cfg(test)]
+    pub(in crate::app) fn drawn(&self, id: PaneId) -> Option<Rect> {
+        self.last.get(&id).map(|&(drawn, _)| drawn)
+    }
+
     /// Closed panes still fading out, oldest first (paint them under the live panes).
     pub(in crate::app) fn ghosts(&self) -> &[Ghost] {
         &self.ghosts
