@@ -314,7 +314,7 @@ fn only_the_shown_tab_opens_before_the_first_frame() {
 #[test]
 fn lazy_restore_keeps_ids_and_layout() {
     let (_guard, dir) = dir_of("session-ids");
-    // Tab 0 and 1 share the pinned pane (number 0); the shown tab is 1, so it opens it.
+    // Every tab shares the pinned pane (number 0); the shown tab is 1, so it opens it.
     let pin = || {
         PaneNode::Leaf(PaneState {
             kind: PaneKind::Explorer,
@@ -327,21 +327,21 @@ fn lazy_restore_keeps_ids_and_layout() {
         })
     };
     let mut s = terminal_tabs(&dir, 3, 1);
-    for (i, t) in s.tabs.iter_mut().enumerate().take(2) {
-        let root = std::mem::replace(&mut t.root, pin());
-        t.root = PaneNode::Split { axis: Axis::Horizontal, ratio: if i == 0 { 0.3 } else { 0.6 }, a: Box::new(root), b: Box::new(pin()) };
-    }
     s.explorer = Some(TabState { root: leaf(PaneKind::Explorer, &dir, Some(20.0)), focused: 0, zoomed: false });
+    for t in s.tabs.iter_mut().chain(&mut s.explorer) {
+        let root = std::mem::replace(&mut t.root, pin());
+        t.root = PaneNode::Split { axis: Axis::Horizontal, ratio: 0.6, a: Box::new(root), b: Box::new(pin()) };
+    }
     let mut win = TestApp::restoring(crate::config::Config::default(), Some(s.clone()), DESKTOP);
     win.frames(SETTLE);
     // Eagerly: tab 0 leaves 1 2 3, the pin 4... the ids go in order, a tab's own after its leaves.
-    // Tab 0: 1 2 3, pin 4, tab id 5. Tab 1: 6 7 8, pin 4 again, tab id 9. Tab 2: 10 11 12, tab id 13.
-    // Files tab: 14, tab id 15.
+    // Tab 0: 1 2 3, pin 4, tab id 5. Tab 1: 6 7 8, pin 4 again, tab id 9. Tab 2: 10 11 12, pin 4, tab id 13.
+    // Files tab: 14, pin 4, tab id 15.
     let panes: Vec<(u64, Vec<u64>, u64)> = win.app.tabs.iter().map(|t| (t.uid, t.root.panes(), t.focused)).collect();
-    assert_eq!(panes, vec![(5, vec![1, 2, 3, 4], 2), (9, vec![6, 7, 8, 4], 7), (13, vec![10, 11, 12], 11)]);
+    assert_eq!(panes, vec![(5, vec![1, 2, 3, 4], 2), (9, vec![6, 7, 8, 4], 7), (13, vec![10, 11, 12, 4], 11)]);
     let home = win.app.tabs.home().unwrap();
-    assert_eq!((home.uid, home.root.panes(), home.focused), (15, vec![14], 14));
-    assert_eq!(win.app.sticky, vec![4]);
+    assert_eq!((home.uid, home.root.panes(), home.focused), (15, vec![14, 4], 14));
+    assert_eq!(win.app.sticky.ids(), vec![4]);
     assert_eq!(win.app.next_id, 16);
     assert_eq!(win.app.snapshot_session(), Some(s));
 }

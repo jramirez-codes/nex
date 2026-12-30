@@ -1,15 +1,15 @@
 //! Sticky (pinned) panes: panes that follow the user from tab to tab (Shift + the header's ×
 //! turns it into a pin; Ctrl+Shift+P pins the focused pane). Any number can be pinned, and
 //! each is pinned or unpinned on its own. Each is a leaf in every tab's split tree, the Files
-//! tab's too, so each tab keeps its own place and size for every one; a terminal is resized
-//! to whichever tab shows it. On a tab switch each glides to its new card rather than
-//! leaving with the old tab (see `animation/sticky_glide.rs`).
+//! tab's too, in the same place and at the same size in all of them: the window keeps one
+//! list of places (`pins.rs`), and whatever changes it lays every tab out around it again
+//! ([`App::lay_pinned`]).
 
-use crate::app::workspace::layout;
 use crate::pane::{Direction, PaneId};
 
+use crate::app::App;
+use crate::app::workspace::panes::pins::Room;
 use crate::app::workspace::tabs::tab::Tab;
-use crate::app::{App, PANE_GAP};
 
 /// Where a newly sticky pane goes in a tab when there's nothing better to go on (it filled
 /// its tab): a column on the right, beside the tab's panes.
@@ -20,7 +20,7 @@ const MOBILE_PLACE: (Direction, f32) = (Direction::Up, 0.4);
 
 impl App {
     pub(in crate::app) fn is_sticky(&self, id: PaneId) -> bool {
-        self.sticky.contains(&id)
+        self.sticky.contains(id)
     }
 
     /// Whether every pane of `tab` is pinned (it only holds panes every other tab has).
@@ -28,26 +28,42 @@ impl App {
         tab.root.iter().all(|p| self.is_sticky(p))
     }
 
-    /// Every tab: the terminal tabs and the Files tab.
-    fn every_tab_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.tabs.all_mut()
+    /// Lay every tab out around the pinned panes' places.
+    pub(in crate::app) fn lay_pinned(&mut self) {
+        for t in self.tabs.all_mut() {
+            self.sticky.lay(&mut t.root);
+        }
+    }
+
+    /// What pinned panes' places are worked out against.
+    pub(in crate::app) fn pin_room(&self) -> Room {
+        Room { area: self.frame.content_area, stacks: self.sticky_stacks() }
+    }
+
+    /// Give the split at `path` of the shown tab `ratio`: in every tab, if it is a pinned
+    /// pane's.
+    pub(in crate::app) fn set_split_ratio(&mut self, path: &[bool], ratio: f32) {
+        if self.sticky.set_ratio(path, ratio) {
+            self.lay_pinned();
+        } else if let Some(r) = self.cur_tab_mut().and_then(|t| t.root.ratio_mut(path)) {
+            *r = ratio;
+        }
     }
 
     /// Pin pane `id` (of the shown tab) so it follows the user to every tab, or unpin it.
-    /// The other pinned panes stay pinned. In tabs that already hold them, it goes along the
-    /// same edge as in the shown tab, around everything else there.
+    /// The other pinned panes stay pinned, and where they are.
     pub(in crate::app) fn toggle_sticky(&mut self, ctx: &egui::Context, id: PaneId) {
         if self.is_sticky(id) {
             self.unstick(id);
             ctx.request_repaint();
             return;
         }
-        let Some(tab) = self.cur_tab().filter(|t| t.contains(id)) else { return };
-        let (home, (dir, frac)) = (tab.uid, self.place_in(tab, id));
-        for t in self.every_tab_mut().filter(|t| t.uid != home) {
-            t.root.wrap_edge(id, dir, frac);
-        }
-        self.sticky.push(id);
+        let (room, default) = (self.pin_room(), self.default_place());
+        let Some(tab) = self.tabs.current_mut().filter(|t| t.contains(id)) else { return };
+        self.sticky.pin(&tab.root, id, room, default);
+        // It moves to a whole side if it wasn't along one.
+        tab.motion.kick_reflow(ctx);
+        self.lay_pinned();
         ctx.request_repaint();
     }
 
@@ -58,49 +74,33 @@ impl App {
     }
 
     /// Where a sticky pane goes when nothing says where.
-    fn default_place(&self) -> (Direction, f32) {
+    pub(in crate::app) fn default_place(&self) -> (Direction, f32) {
         if self.sticky_stacks() { MOBILE_PLACE } else { DEFAULT_PLACE }
     }
 
-    /// Where pane `id` sits in `tab`: the edge of the pane area it runs along and its share.
-    fn place_in(&self, tab: &Tab, id: PaneId) -> (Direction, f32) {
-        let mut rects = Vec::new();
-        tab.root.layout(self.frame.content_area, PANE_GAP, &mut rects, &mut Vec::new());
-        rects
-            .iter()
-            .find(|(p, _)| *p == id)
-            .and_then(|&(_, r)| layout::edge_placement(r, self.frame.content_area, self.sticky_stacks()))
-            .unwrap_or_else(|| self.default_place())
-    }
-
-    /// `tab` (just made) with the pinned panes in it, each placed as it is in the shown tab
-    /// (the last pinned outermost, as in tabs that were open while they were pinned).
+    /// `tab` (just made) with the pinned panes in their places.
     pub(in crate::app) fn with_sticky(&self, mut tab: Tab) -> Tab {
-        for &id in &self.sticky {
-            if tab.contains(id) {
-                continue;
-            }
-            let place = self.cur_tab().filter(|t| t.contains(id)).map_or_else(|| self.default_place(), |t| self.place_in(t, id));
-            tab.root.wrap_edge(id, place.0, place.1);
-        }
+        self.sticky.lay(&mut tab.root);
         tab
     }
 
     /// Pane `id` stops being sticky: it stays in the shown tab only (or, if that one doesn't
     /// have it, the first that does). Other pinned panes stay pinned.
     pub(in crate::app) fn unstick(&mut self, id: PaneId) {
-        let Some(i) = self.sticky.iter().position(|&p| p == id) else { return };
-        self.sticky.remove(i);
+        if !self.is_sticky(id) {
+            return;
+        }
+        self.sticky.remove(id);
         let keep = self.cur_tab().filter(|t| t.contains(id)).or_else(|| self.tabs.all().find(|t| t.contains(id))).map(|t| t.uid);
         let mut lone = Vec::new();
-        for t in self.every_tab_mut().filter(|t| Some(t.uid) != keep) {
+        for t in self.tabs.all_mut().filter(|t| Some(t.uid) != keep) {
             if !t.drop_leaf(id) {
                 lone.push(t.uid);
             }
         }
         // Tabs that had only it (there shouldn't be any: see `prune_sticky_tabs`).
         self.drop_tabs(&lone);
-        self.anim.sticky_glide.remove(&id);
+        self.lay_pinned();
     }
 
     /// No tab holds only pinned panes: such a tab (its last other pane closed or moved away)
@@ -121,7 +121,6 @@ impl App {
         }
         let keep = self.cur_tab().map(|t| t.uid);
         self.sticky.clear();
-        self.anim.sticky_glide.clear();
         self.drop_tabs(&lone.into_iter().filter(|&u| Some(u) != keep).collect::<Vec<_>>());
     }
 
@@ -141,12 +140,11 @@ impl App {
         let (title, process) = self.pane_label_owned(id);
         let shapes = self.panes.terminal_mut(id).map(|t| t.take_shapes()).unwrap_or_default();
         self.forget_pane(id);
-        self.sticky.retain(|&p| p != id);
-        self.anim.sticky_glide.remove(&id);
+        self.sticky.remove(id);
         let shown = self.cur_tab().map(|t| t.uid);
         let mut lone = Vec::new();
         let mut shapes = Some(shapes);
-        for t in self.every_tab_mut() {
+        for t in self.tabs.all_mut() {
             if Some(t.uid) == shown {
                 if t.remove_pane(id) {
                     let shapes = shapes.take().unwrap_or_default();
@@ -159,14 +157,14 @@ impl App {
             }
         }
         self.drop_tabs(&lone);
+        self.lay_pinned();
         self.prune_sticky_tabs();
     }
 
     /// After closing tab panes: the pinned panes outlive a tab, unless no tab is left.
     pub(in crate::app) fn forget_sticky_if_alone(&mut self) {
         if self.tabs.is_empty() && self.tabs.home().is_none() {
-            self.anim.sticky_glide.clear();
-            for id in std::mem::take(&mut self.sticky) {
+            for id in std::mem::take(&mut self.sticky).ids() {
                 self.forget_pane(id);
             }
         }

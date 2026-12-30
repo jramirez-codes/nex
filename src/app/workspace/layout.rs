@@ -191,9 +191,20 @@ impl Node {
         }
     }
 
+    /// This tree without the panes `gone` picks (each one's sibling takes its place), or
+    /// `None` if that is all of them.
+    pub fn without(&self, gone: &impl Fn(PaneId) -> bool) -> Option<Node> {
+        match self {
+            Node::Leaf(id) => (!gone(*id)).then_some(Node::Leaf(*id)),
+            Node::Split { axis, ratio, a, b } => match (a.without(gone), b.without(gone)) {
+                (Some(a), Some(b)) => Some(Node::Split { axis: *axis, ratio: *ratio, a: Box::new(a), b: Box::new(b) }),
+                (one, other) => one.or(other),
+            },
+        }
+    }
+
     /// Put `pane` along the whole `dir` edge of this tree, taking `frac` of the space.
     pub fn wrap_edge(&mut self, pane: PaneId, dir: Direction, frac: f32) {
-        let frac = frac.clamp(0.1, 0.9);
         let axis = match dir {
             Direction::Left | Direction::Right => Axis::Horizontal,
             Direction::Up | Direction::Down => Axis::Vertical,
@@ -262,21 +273,20 @@ impl Node {
         best
     }
 
-    /// Grow the pane `target` toward `dir` by `amount` (fraction of the split).
-    pub fn resize(&mut self, target: PaneId, dir: Direction, amount: f32) {
+    /// What growing the pane `target` toward `dir` by `amount` (fraction of the split) comes to:
+    /// the path of the split to change, and its new ratio.
+    pub fn resized(&mut self, target: PaneId, dir: Direction, amount: f32) -> Option<(Vec<bool>, f32)> {
         let axis = match dir {
             Direction::Left | Direction::Right => Axis::Horizontal,
             Direction::Up | Direction::Down => Axis::Vertical,
         };
-        if let Some((path, _)) = self.enclosing_split(target, axis)
-            && let Some(r) = self.ratio_mut(&path)
-        {
-            let delta = match dir {
-                Direction::Right | Direction::Down => amount,
-                Direction::Left | Direction::Up => -amount,
-            };
-            *r = (*r + delta).clamp(0.1, 0.9);
-        }
+        let (path, _) = self.enclosing_split(target, axis)?;
+        let delta = match dir {
+            Direction::Right | Direction::Down => amount,
+            Direction::Left | Direction::Up => -amount,
+        };
+        let ratio = (*self.ratio_mut(&path)? + delta).clamp(0.1, 0.9);
+        Some((path, ratio))
     }
 
     /// Lay out panes in `rect`, leaving `gap` between siblings.

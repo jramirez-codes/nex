@@ -118,12 +118,12 @@ impl App {
                 }
             }
             Action::ResizeSplit(dir) => {
-                if let (Some(id), Some(tab)) = (focused, self.cur_tab_mut()) {
-                    tab.root.resize(id, dir, RESIZE_STEP);
+                if let Some((path, ratio)) = focused.and_then(|id| self.cur_tab_mut()?.root.resized(id, dir, RESIZE_STEP)) {
+                    self.set_split_ratio(&path, ratio);
                 }
             }
             Action::Swap(dir) => self.swap_direction(ctx, dir),
-            Action::SwapPanes(a, b) => self.swap_panes(ctx, a, b),
+            Action::SwapPanes(a, b) => self.swap_panes(ctx, a, b, None),
             Action::MovePane(pane, target, dir) => self.move_pane(ctx, pane, target, dir),
             Action::PaneToTab(pane, uid) => self.pane_to_tab(ctx, pane, uid),
             Action::PaneToNewTab(pane) => self.pane_to_new_tab(ctx, pane),
@@ -174,14 +174,16 @@ impl App {
         if let Some(id) = self.focused_pane()
             && let Some(next) = layout::neighbor(&self.frame.card_rects, id, dir)
         {
-            self.swap_panes(ctx, id, next);
+            // A pinned pane crosses to the other pane's side, whichever of the two has focus.
+            let pin_to = if self.is_sticky(id) { dir } else { dir.opposite() };
+            self.swap_panes(ctx, id, next, Some(pin_to));
         }
     }
 
-    /// Give every pane of the tab an equal share.
+    /// Give every pane of the tab an equal share of what the pinned ones leave.
     fn equalize_splits(&mut self, ctx: &egui::Context) {
-        if let Some(tab) = self.cur_tab_mut() {
-            tab.root.equalize();
+        if let Some(tab) = self.tabs.current_mut() {
+            self.sticky.equalize(&mut tab.root);
             tab.motion.kick_reflow(ctx);
         }
     }

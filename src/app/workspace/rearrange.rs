@@ -7,22 +7,31 @@ use crate::pane::{Direction, PaneId};
 
 impl App {
     /// Swap panes `a` and `b` (in the shown tab). Focus stays on whichever was focused, now
-    /// in its new slot; both cards glide there.
-    pub(in crate::app) fn swap_panes(&mut self, ctx: &egui::Context, a: PaneId, b: PaneId) {
-        let Some(tab) = self.cur_tab_mut() else { return };
-        if tab.zoomed || !tab.root.swap(a, b) {
+    /// in its new slot; both cards glide there. A pinned pane can't trade slots with one that
+    /// isn't: it goes to side `pin_to`, else to the one nearest the other pane.
+    pub(in crate::app) fn swap_panes(&mut self, ctx: &egui::Context, a: PaneId, b: PaneId, pin_to: Option<Direction>) {
+        let room = self.pin_room();
+        let Some(tab) = self.tabs.current_mut() else { return };
+        if tab.zoomed || !self.sticky.swap(&mut tab.root, a, b, pin_to, room) {
             return;
         }
         tab.motion.kick_reflow(ctx);
+        self.lay_pinned();
     }
 
     /// Move `pane` to the `dir` side of `target`, focusing it. From another tab, that tab
-    /// loses it (closing if it was its last pane) and `target`'s tab is shown.
+    /// loses it (closing if it was its last pane) and `target`'s tab is shown. A pinned pane
+    /// goes along a whole side, in every tab.
     pub(in crate::app) fn move_pane(&mut self, ctx: &egui::Context, pane: PaneId, target: PaneId, dir: Direction) {
-        if let Some(tab) = self.tab_with(pane).filter(|t| t.contains(target)) {
-            if !tab.zoomed && tab.root.move_pane(pane, target, dir) {
+        let (room, mut pins) = (self.pin_room(), self.sticky.clone());
+        // A pinned target is in every tab: the one meant is the one shown.
+        let elsewhere = pins.contains(target) && self.cur_tab().is_some_and(|t| !t.contains(pane));
+        if !elsewhere && let Some(tab) = self.tab_with(pane).filter(|t| t.contains(target)) {
+            if !tab.zoomed && pins.move_beside(&mut tab.root, pane, target, dir, room) {
                 tab.focused = pane;
                 tab.motion.kick_reflow(ctx);
+                self.sticky = pins;
+                self.lay_pinned();
             }
             return;
         }
@@ -30,8 +39,9 @@ impl App {
         if self.is_sticky(pane) {
             return;
         }
-        let (Some(src), Some(dst)) = (self.tab_index_with(pane), self.tab_index_with(target)) else { return };
-        self.transfer(ctx, pane, src, dst, |root| root.insert(target, dir, pane));
+        let dst = self.tabs.shown_tab().filter(|&i| self.tabs[i].contains(target)).or_else(|| self.tab_index_with(target));
+        let (Some(src), Some(dst)) = (self.tab_index_with(pane), dst) else { return };
+        self.transfer(ctx, pane, src, dst, |root| pins.place_beside(root, target, dir, pane, room));
     }
 
     /// Move `pane` into the tab with `uid`, beside its focused pane: to the right of a wide
@@ -47,7 +57,8 @@ impl App {
         tab.root.layout(self.frame.content_area, PANE_GAP, &mut rects, &mut Vec::new());
         let tall = rects.iter().find(|(id, _)| *id == target).is_some_and(|(_, r)| r.height() > r.width());
         let dir = if tall { Direction::Down } else { Direction::Right };
-        self.transfer(ctx, pane, src, dst, |root| root.insert(target, dir, pane));
+        let (room, pins) = (self.pin_room(), self.sticky.clone());
+        self.transfer(ctx, pane, src, dst, |root| pins.place_beside(root, target, dir, pane, room));
     }
 
     /// Give `pane` a tab of its own, just after the one it leaves (which keeps its others).

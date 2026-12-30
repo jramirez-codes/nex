@@ -4,7 +4,7 @@
 use egui::Rect;
 
 use crate::app::actions::Action;
-use crate::app::tests::{DESKTOP, TestApp};
+use crate::app::tests::{DESKTOP, SETTLE, TestApp};
 use crate::app::workspace::layout::Node;
 use crate::pane::{Axis, PaneId, PaneKind};
 
@@ -32,13 +32,13 @@ impl TestApp {
         s.act(Action::Split(Axis::Horizontal));
         let sticky = s.focused();
         s.act(Action::ToggleSticky(sticky));
-        assert_eq!(s.app.sticky, vec![sticky]);
+        assert_eq!(s.app.sticky.ids(), vec![sticky]);
         (s, left, sticky)
     }
 }
 
 #[test]
-fn pinned_pane_joins_every_tab_on_its_side_with_its_own_size_in_each() {
+fn pinned_pane_joins_every_tab_on_its_side_at_one_size() {
     let (mut s, _, sticky) = TestApp::pinned();
     s.act(Action::NewTab);
     s.act(Action::NewTab);
@@ -51,14 +51,14 @@ fn pinned_pane_joins_every_tab_on_its_side_with_its_own_size_in_each() {
     assert!((ratio - 0.5).abs() < 0.02, "ratio {ratio}");
     assert!(matches!(**b, Node::Leaf(id) if id == sticky));
 
-    // Sizing it in one tab leaves the others alone.
-    *s.app.tabs[1].root.ratio_mut(&[]).unwrap() = 0.8;
-    s.act(Action::GotoTab(0));
-    let r = |s: &TestApp, i: usize| match s.app.tabs[i].root {
-        Node::Split { ratio, .. } => ratio,
-        _ => panic!("not split"),
-    };
-    assert!((r(&s, 0) - 0.5).abs() < 0.02 && r(&s, 1) == 0.8);
+    // Sizing it in one tab sizes it in all.
+    s.act(Action::GotoTab(1));
+    s.app.set_split_ratio(&[], 0.8);
+    s.frames(2);
+    for tab in s.app.tabs.all() {
+        let (_, share, first) = sticky_half(&tab.root, sticky);
+        assert!((share - 0.2).abs() < 0.001 && !first, "share {share}");
+    }
 
     // There's one terminal for it, sized for the tab shown.
     assert_eq!(s.app.panes.ids(PaneKind::Terminal).filter(|&id| id == sticky).count(), 1);
@@ -88,7 +88,7 @@ fn pinned_split(cfg: crate::config::Config, split: Option<Axis>) -> (Axis, f32, 
     }
     let sticky = s.focused();
     s.act(Action::ToggleSticky(sticky));
-    assert_eq!(s.app.sticky, vec![sticky]);
+    assert_eq!(s.app.sticky.ids(), vec![sticky]);
     sticky_half(&s.app.tabs[1].root, sticky)
 }
 
@@ -136,7 +136,7 @@ fn a_tab_down_to_the_sticky_pane_closes_and_the_pane_lives_on() {
     s.act(Action::ClosePane(other));
     assert_eq!(s.app.tabs.len(), 1);
     assert!(s.app.panes.is_terminal(sticky));
-    assert_eq!(s.app.sticky, vec![sticky]);
+    assert_eq!(s.app.sticky.ids(), vec![sticky]);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn it_survives_a_restart_as_one_pane() {
     let snap = s.app.snapshot_session().unwrap();
     let mut r = TestApp::restoring(crate::config::Config::default(), Some(snap), DESKTOP);
     r.frames(3);
-    let [pinned] = r.app.sticky[..] else { panic!("one pinned pane, not {:?}", r.app.sticky) };
+    let [pinned] = r.app.sticky.ids()[..] else { panic!("one pinned pane, not {:?}", r.app.sticky.ids()) };
     assert_eq!(r.app.tabs.len(), 2);
     assert!(r.everywhere(pinned));
     // Two tabs of two panes each, three panes in all.
@@ -202,7 +202,7 @@ impl TestApp {
         let right = s.focused();
         s.act(Action::ToggleSticky(middle));
         s.act(Action::ToggleSticky(right));
-        assert_eq!(s.app.sticky, vec![middle, right]);
+        assert_eq!(s.app.sticky.ids(), vec![middle, right]);
         (s, left, [middle, right])
     }
 
@@ -223,25 +223,23 @@ fn several_panes_pin_at_once_and_each_joins_every_tab_in_its_place() {
     s.act(Action::ToggleExplorer);
     assert!(s.everywhere(middle) && s.everywhere(right));
     assert!(!s.app.tabs[1].contains(left));
-    // In the new tab both stay on the right, the right one rightmost and as wide as it was,
-    // the middle one roughly (it is placed by its share of the window, around the new pane).
+    // In the new tab both stay on the right: the one pinned first outermost, the other just
+    // inside it, each as wide as it was.
     s.act(Action::GotoTab(1));
     let (m1, r1) = (s.rect_of(middle), s.rect_of(right));
-    assert!(m1.max.x <= r1.min.x + 1.0 && m1.min.x > s.app.frame.content_area.center().x - 100.0, "middle {m1:?} right {r1:?}");
-    assert!((r1.width() - r0.width()).abs() < 10.0 && (m1.width() - m0.width()).abs() < 100.0, "{m0:?} {r0:?} / {m1:?} {r1:?}");
+    assert!(r1.max.x <= m1.min.x && (m1.max.x - s.app.frame.content_area.max.x).abs() < 1.0, "middle {m1:?} right {r1:?}");
+    assert!((r1.width() - r0.width()).abs() < 1.0 && (m1.width() - m0.width()).abs() < 1.0, "{m0:?} {r0:?} / {m1:?} {r1:?}");
     // One terminal each, however many tabs list them.
     let terms: Vec<PaneId> = s.app.panes.ids(PaneKind::Terminal).collect();
     assert_eq!(terms.iter().filter(|&&id| id == middle || id == right).count(), 2);
 
-    // Sizing one in one tab leaves the other tab alone.
-    let ratio = |s: &TestApp, i: usize| match s.app.tabs[i].root {
-        Node::Split { ratio, .. } => ratio,
-        _ => panic!("not split"),
-    };
-    let before = ratio(&s, 0);
-    *s.app.tabs[1].root.ratio_mut(&[]).unwrap() = 0.3;
+    // Sizing one in one tab sizes it in all.
+    s.app.set_split_ratio(&[], 0.6);
     s.frames(2);
-    assert_eq!(ratio(&s, 0), before);
+    let width = s.rect_of(middle).width();
+    assert!(width > m1.width() + 50.0, "{width} from {m1:?}");
+    s.act(Action::GotoTab(0));
+    assert_eq!(s.rect_of(middle).width(), width);
 }
 
 #[test]
@@ -249,7 +247,7 @@ fn unpinning_one_leaves_the_others_pinned() {
     let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::ToggleSticky(middle));
-    assert_eq!(s.app.sticky, vec![right]);
+    assert_eq!(s.app.sticky.ids(), vec![right]);
     assert!(s.app.tabs[1].contains(middle) && !s.app.tabs[0].contains(middle), "kept in the shown tab only");
     assert!(s.everywhere(right));
     // A tab opened now gets only the one still pinned.
@@ -262,7 +260,7 @@ fn closing_one_pinned_pane_leaves_the_others() {
     let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
     s.act(Action::ClosePane(right));
-    assert_eq!(s.app.sticky, vec![middle]);
+    assert_eq!(s.app.sticky.ids(), vec![middle]);
     assert_eq!(s.app.tabs.len(), 2);
     assert!(s.app.tabs.iter().all(|t| !t.contains(right)));
     assert!(s.everywhere(middle));
@@ -275,7 +273,7 @@ fn a_tab_down_to_pinned_panes_closes_unless_it_is_the_last() {
     let other = s.app.tabs[1].root.panes().into_iter().find(|&id| !s.app.is_sticky(id)).unwrap();
     s.act(Action::ClosePane(other));
     assert_eq!(s.app.tabs.len(), 1);
-    assert_eq!(s.app.sticky, vec![middle, right]);
+    assert_eq!(s.app.sticky.ids(), vec![middle, right]);
     // The last tab down to them keeps them as plain panes.
     s.act(Action::ClosePane(left));
     assert!(s.app.sticky.is_empty());
@@ -284,18 +282,17 @@ fn a_tab_down_to_pinned_panes_closes_unless_it_is_the_last() {
 }
 
 #[test]
-fn every_pinned_card_glides_on_a_tab_switch() {
+fn every_pinned_card_is_where_it_was_on_the_first_frame_of_another_tab() {
     let (mut s, _, [middle, right]) = TestApp::two_pinned();
     s.act(Action::NewTab);
+    let own = s.focused();
     s.act(Action::GotoTab(0));
-    let mut glides: Vec<PaneId> = s.app.anim.sticky_glide.keys().copied().collect();
-    glides.sort();
-    let mut want = vec![middle, right];
-    want.sort();
-    assert_eq!(glides, want);
-    // Unpinned, its glide goes.
-    s.act(Action::ToggleSticky(middle));
-    assert_eq!(s.app.anim.sticky_glide.keys().copied().collect::<Vec<_>>(), vec![right]);
+    s.frames(SETTLE);
+    let before = [s.card(middle), s.card(right)];
+    s.app.pending.push(Action::GotoTab(1));
+    s.frame(Vec::new());
+    assert!(s.app.frame.card_rects.iter().any(|&(id, _)| id == own), "the other tab is drawn");
+    assert_eq!([s.card(middle), s.card(right)], before);
 }
 
 #[test]
@@ -306,15 +303,15 @@ fn several_pinned_panes_survive_a_restart_each_as_one_pane() {
     let json = snap.to_json();
     assert!(json.contains("\"pin\": 1"), "the second pin is numbered: {json}");
     let mut r = TestApp::restored(crate::session::Session::from_json(&json).unwrap());
-    assert_eq!(r.app.sticky.len(), 2);
+    assert_eq!(r.app.sticky.ids().len(), 2);
     assert_eq!(r.app.tabs.len(), 2);
-    assert!(r.app.sticky.iter().all(|&id| r.everywhere(id)));
+    assert!(r.app.sticky.ids().iter().all(|&id| r.everywhere(id)));
     // Three panes in the first tab, one more in the second: four in all.
     assert_eq!(r.app.panes.ids(PaneKind::Terminal).count(), 4);
     // Pinned in the same order: unpinning the first leaves the second.
-    let first = r.app.sticky[0];
+    let first = r.app.sticky.ids()[0];
     r.act(Action::ToggleSticky(first));
-    assert_eq!(r.app.sticky.len(), 1);
+    assert_eq!(r.app.sticky.ids().len(), 1);
 }
 
 #[test]
@@ -330,7 +327,7 @@ fn an_old_session_with_one_sticky_pane_loads_as_before() {
     let tab = |cwd: &str| serde_json::json!({ "root": { "axis": "horizontal", "ratio": 0.6, "a": leaf(cwd, false), "b": leaf("/tmp", true) } });
     let json = serde_json::json!({ "version": 1, "tabs": [tab("/"), tab("/")], "active": 0 }).to_string();
     let r = TestApp::restored(crate::session::Session::from_json(&json).unwrap());
-    let [pinned] = r.app.sticky[..] else { panic!("one pinned pane, not {:?}", r.app.sticky) };
+    let [pinned] = r.app.sticky.ids()[..] else { panic!("one pinned pane, not {:?}", r.app.sticky.ids()) };
     assert!(r.everywhere(pinned));
     assert_eq!(r.app.panes.ids(PaneKind::Terminal).count(), 3);
     // And it saves the same way again.
@@ -386,16 +383,16 @@ fn the_shortcut_pins_and_unpins_the_focused_pane() {
     s.act(Action::Split(Axis::Horizontal));
     let right = s.focused();
     s.act(Action::ToggleSticky(0));
-    assert_eq!(s.app.sticky, vec![right]);
+    assert_eq!(s.app.sticky.ids(), vec![right]);
     s.act(Action::NewTab);
     assert!(s.everywhere(right));
     // From another pane it pins that one too; from a pinned pane it unpins just that one.
     s.act(Action::ToggleSticky(0));
     let other = s.focused();
     assert_ne!(other, right);
-    assert_eq!(s.app.sticky, vec![right, other]);
+    assert_eq!(s.app.sticky.ids(), vec![right, other]);
     s.act(Action::ToggleSticky(0));
-    assert_eq!(s.app.sticky, vec![right]);
+    assert_eq!(s.app.sticky.ids(), vec![right]);
 }
 
 /// The Agents panes in the Agents tab.
@@ -411,7 +408,7 @@ fn the_agents_tab_opens_on_a_pinned_agents_pane_without_adding_another() {
     let pinned = s.focused();
     assert!(s.app.panes.agents(pinned).is_some());
     s.act(Action::ToggleSticky(pinned));
-    assert_eq!(s.app.sticky, vec![pinned]);
+    assert_eq!(s.app.sticky.ids(), vec![pinned]);
 
     s.act(Action::ToggleAgentsTab);
     assert!(s.app.tabs.home_shown());

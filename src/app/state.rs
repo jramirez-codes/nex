@@ -51,10 +51,10 @@ pub struct App {
     pub(in crate::app) history: workspace::tabs::history::TabHistory,
     /// The system Back key goes back a tab (`platform::SYSTEM_BACK`; tests turn it on).
     pub(in crate::app) system_back: bool,
-    /// The sticky (pinned) panes, in the order they were pinned: each follows the user from
-    /// tab to tab, a leaf in every tab's split tree (each tab keeps its own place and size
-    /// for it). See `workspace/panes/sticky.rs`.
-    pub(in crate::app) sticky: Vec<PaneId>,
+    /// The sticky (pinned) panes and their places, outermost first: each follows the user from
+    /// tab to tab, a leaf in every tab's split tree, in the same place and at the same size in
+    /// all of them. See `workspace/panes/sticky.rs`.
+    pub(in crate::app) sticky: workspace::panes::pins::Pins,
     /// Drag and drop with other windows, where the platform needs nex to do it (Wayland).
     pub(in crate::app) dnd: Option<crate::platform::Dnd>,
     /// Uploads, the shared mic, watched agents and their dialogs (see `ssh/`).
@@ -123,7 +123,7 @@ impl App {
             bindings: keybindings(),
             history: Default::default(),
             system_back: crate::platform::SYSTEM_BACK,
-            sticky: Vec::new(),
+            sticky: Default::default(),
             dnd: crate::platform::Dnd::new(cc),
             ssh: ssh::SshState::default(),
             project_notes: crate::project_notes::Library::new(),

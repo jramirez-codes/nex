@@ -9,6 +9,7 @@ use crate::app::restore::{Pending, PendingPane, PendingTab};
 use crate::app::workspace::Location;
 use crate::app::workspace::layout::Node;
 use crate::app::workspace::panes::Pane;
+use crate::app::workspace::panes::pins::Pins;
 use crate::app::workspace::tabs::tab::Tab;
 use crate::app::workspace::tabs::tab_set::TabSet;
 use crate::pane::{PaneId, PaneKind};
@@ -68,7 +69,11 @@ impl App {
         let home = if s.explorer.is_some() { built.pop() } else { None };
         self.tabs = TabSet::restored(built, home, s.active, s.explorer_active);
         pins.sort_by_key(|&(n, _)| n);
-        self.sticky = pins.into_iter().map(|(_, id)| id).collect();
+        let pins: Vec<PaneId> = pins.into_iter().map(|(_, id)| id).collect();
+        // Where the tabs disagree on a pinned pane's place, the one shown wins.
+        let trees = self.tabs.current().into_iter().chain(self.tabs.all()).map(|t| &t.root);
+        self.sticky = Pins::read(trees, &pins, self.pin_room(), self.default_place());
+        self.lay_pinned();
         self.session.pending = pending;
 
         self.open_shown_pending(ctx);
@@ -167,7 +172,7 @@ impl App {
             if !self.open_pending_pane(ctx, p) {
                 self.session.pending.failed.push(p.id);
                 // A pinned pane that didn't open isn't pinned.
-                self.sticky.retain(|&s| s != p.id);
+                self.sticky.remove(p.id);
                 self.drop_failed_pane(p.id);
             }
         }
@@ -224,6 +229,7 @@ impl App {
                 self.tabs.remove(i);
             }
         }
+        self.lay_pinned();
         self.prune_sticky_tabs();
     }
 

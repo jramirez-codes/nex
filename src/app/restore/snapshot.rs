@@ -41,7 +41,7 @@ impl App {
             Node::Leaf(id) => {
                 let n = *leaf;
                 *leaf += 1;
-                let sticky = self.sticky.iter().position(|p| p == id).map(|i| i as u32);
+                let sticky = self.sticky.position(*id).map(|i| i as u32);
                 if self.panes.get(*id).is_none()
                     && let Some(p) = self.session.pending.panes.iter().find(|p| p.id == *id)
                 {
