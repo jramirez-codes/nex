@@ -92,7 +92,7 @@ impl App {
             return;
         }
         if self.tabs.home().is_none() {
-            let tab = match self.sticky.iter().copied().find(|&id| self.panes.agents(id).is_some()) {
+            let tab = match self.sticky.ids().into_iter().find(|&id| self.panes.agents(id).is_some()) {
                 // The pinned Agents pane already shows every agent: a second one would repeat it.
                 Some(pinned) => self.with_sticky(Tab::new(pinned, pinned)),
                 None => {

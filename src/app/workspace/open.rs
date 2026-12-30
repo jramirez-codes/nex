@@ -7,6 +7,7 @@ use egui::{Pos2, Rect};
 
 use crate::app::ssh::follow::Place;
 use crate::app::workspace::Location;
+use crate::app::workspace::layout::Node;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tabs::tab::Tab;
 use crate::app::{App, PANE_GAP};
@@ -129,6 +130,7 @@ impl App {
 
     /// Where a pane split off `target` will land: the half of its card on the new side.
     fn split_card(&self, target: PaneId, axis: Axis) -> Rect {
+        let target = self.cur_tab().and_then(|t| self.sticky.stand_in(&t.root, target, self.pin_room())).unwrap_or(target);
         self.frame
             .card_rects
             .iter()
@@ -141,14 +143,26 @@ impl App {
     }
 
     /// Put `new` beside `target` in whichever tab holds it, and focus it. The new pane slides
-    /// out of `target`'s far edge.
+    /// out of `target`'s far edge. Split off a pinned pane, it goes with the tab's other
+    /// panes, beside the one next to the pinned pane.
     pub(in crate::app) fn attach_split(&mut self, ctx: &egui::Context, target: PaneId, axis: Axis, new: PaneId) {
+        let (room, pins) = (self.pin_room(), self.sticky.clone());
         match self.tab_with(target) {
             Some(tab) => {
-                tab.root.split(target, axis, new);
+                match pins.stand_in(&tab.root, target, room) {
+                    Some(own) => {
+                        tab.root.split(own, axis, new);
+                        tab.motion.kick_split(ctx, own, axis, new);
+                    }
+                    // Only pinned panes here: it gets the space they leave.
+                    None => {
+                        tab.root = Node::Leaf(new);
+                        pins.lay(&mut tab.root);
+                        tab.motion.kick_reflow(ctx);
+                    }
+                }
                 tab.focused = new;
                 tab.zoomed = false;
-                tab.motion.kick_split(ctx, target, axis, new);
             }
             None => self.forget_pane(new),
         }
