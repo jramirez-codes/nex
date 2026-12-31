@@ -72,8 +72,9 @@ impl App {
         let pins: Vec<PaneId> = pins.into_iter().map(|(_, id)| id).collect();
         // Where the tabs disagree on a pinned pane's place, the one shown wins.
         let trees = self.tabs.current().into_iter().chain(self.tabs.all()).map(|t| &t.root);
-        self.sticky = Pins::read(trees, &pins, self.pin_room(), self.default_place());
-        self.lay_pinned();
+        let pins = Pins::read(trees, &pins, self.pin_room(), self.default_place());
+        self.sticky = pins.clone();
+        self.set_pins(pins, None);
         self.session.pending = pending;
 
         self.open_shown_pending(ctx);
@@ -172,7 +173,7 @@ impl App {
             if !self.open_pending_pane(ctx, p) {
                 self.session.pending.failed.push(p.id);
                 // A pinned pane that didn't open isn't pinned.
-                self.sticky.remove(p.id);
+                self.forget_pin(p.id);
                 self.drop_failed_pane(p.id);
             }
         }
@@ -229,7 +230,6 @@ impl App {
                 self.tabs.remove(i);
             }
         }
-        self.lay_pinned();
         self.prune_sticky_tabs();
     }
 

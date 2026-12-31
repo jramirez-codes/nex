@@ -203,17 +203,17 @@ impl Node {
         }
     }
 
-    /// Put `pane` along the whole `dir` edge of this tree, taking `frac` of the space.
-    pub fn wrap_edge(&mut self, pane: PaneId, dir: Direction, frac: f32) {
+    /// Put `edge` along the whole `dir` edge of this tree, taking `frac` of the space.
+    pub fn wrap_edge(&mut self, edge: Node, dir: Direction, frac: f32) {
         let axis = match dir {
             Direction::Left | Direction::Right => Axis::Horizontal,
             Direction::Up | Direction::Down => Axis::Vertical,
         };
         let rest = Box::new(std::mem::replace(self, Node::Leaf(0)));
-        let leaf = Box::new(Node::Leaf(pane));
+        let edge = Box::new(edge);
         *self = match dir {
-            Direction::Left | Direction::Up => Node::Split { axis, ratio: frac, a: leaf, b: rest },
-            Direction::Right | Direction::Down => Node::Split { axis, ratio: 1.0 - frac, a: rest, b: leaf },
+            Direction::Left | Direction::Up => Node::Split { axis, ratio: frac, a: edge, b: rest },
+            Direction::Right | Direction::Down => Node::Split { axis, ratio: 1.0 - frac, a: rest, b: edge },
         };
     }
 
@@ -493,13 +493,13 @@ mod tests {
     #[test]
     fn wrap_edge_puts_the_pane_on_that_side() {
         let mut n = split(Axis::Vertical, 0.5, Node::Leaf(1), Node::Leaf(2));
-        n.wrap_edge(9, Direction::Right, 0.3);
+        n.wrap_edge(Node::Leaf(9), Direction::Right, 0.3);
         let Node::Split { axis, ratio, b, .. } = &n else { panic!() };
         assert_eq!(*axis, Axis::Horizontal);
         assert!((ratio - 0.7).abs() < 1e-6);
         assert!(matches!(**b, Node::Leaf(9)));
         let mut n = Node::Leaf(1);
-        n.wrap_edge(9, Direction::Up, 0.25);
+        n.wrap_edge(Node::Leaf(9), Direction::Up, 0.25);
         assert_eq!(n.panes(), vec![9, 1]);
         let Node::Split { axis, ratio, .. } = n else { panic!() };
         assert_eq!((axis, ratio), (Axis::Vertical, 0.25));

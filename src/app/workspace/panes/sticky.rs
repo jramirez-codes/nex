@@ -1,14 +1,14 @@
 //! Sticky (pinned) panes: panes that follow the user from tab to tab (Shift + the header's ×
 //! turns it into a pin; Ctrl+Shift+P pins the focused pane). Any number can be pinned, and
 //! each is pinned or unpinned on its own. Each is a leaf in every tab's split tree, the Files
-//! tab's too, in the same place and at the same size in all of them: the window keeps one
-//! list of places (`pins.rs`), and whatever changes it lays every tab out around it again
-//! ([`App::lay_pinned`]).
+//! tab's too, along the same side and as thick in all of them: the window keeps one list of
+//! places (`pins/`), and whatever changes it lays every tab out around it again
+//! ([`App::set_pins`]). A tab may have panes of its own share a pinned one's length.
 
 use crate::pane::{Direction, PaneId};
 
 use crate::app::App;
-use crate::app::workspace::panes::pins::Room;
+use crate::app::workspace::panes::pins::{Pins, Room};
 use crate::app::workspace::tabs::tab::Tab;
 
 /// Where a newly sticky pane goes in a tab when there's nothing better to go on (it filled
@@ -28,11 +28,20 @@ impl App {
         tab.root.iter().all(|p| self.is_sticky(p))
     }
 
-    /// Lay every tab out around the pinned panes' places.
-    pub(in crate::app) fn lay_pinned(&mut self) {
-        for t in self.tabs.all_mut() {
-            self.sticky.lay(&mut t.root);
+    /// Make `pins` the window's pinned panes, and lay every tab out around them, but for the
+    /// tab with uid `laid`, which is already.
+    pub(in crate::app) fn set_pins(&mut self, pins: Pins, laid: Option<u64>) {
+        let old = std::mem::replace(&mut self.sticky, pins);
+        for t in self.tabs.all_mut().filter(|t| Some(t.uid) != laid) {
+            self.sticky.relay(&old, &mut t.root);
         }
+    }
+
+    /// Pane `id` isn't a pinned one any more, but still in every tab's tree.
+    pub(in crate::app) fn forget_pin(&mut self, id: PaneId) {
+        let mut pins = self.sticky.clone();
+        pins.remove(id);
+        self.set_pins(pins, None);
     }
 
     /// What pinned panes' places are worked out against.
@@ -43,8 +52,9 @@ impl App {
     /// Give the split at `path` of the shown tab `ratio`: in every tab, if it is a pinned
     /// pane's.
     pub(in crate::app) fn set_split_ratio(&mut self, path: &[bool], ratio: f32) {
-        if self.sticky.set_ratio(path, ratio) {
-            self.lay_pinned();
+        let mut pins = self.sticky.clone();
+        if self.cur_tab().is_some_and(|t| pins.set_ratio(&t.root, path, ratio)) {
+            self.set_pins(pins, None);
         } else if let Some(r) = self.cur_tab_mut().and_then(|t| t.root.ratio_mut(path)) {
             *r = ratio;
         }
@@ -60,10 +70,11 @@ impl App {
         }
         let (room, default) = (self.pin_room(), self.default_place());
         let Some(tab) = self.tabs.current_mut().filter(|t| t.contains(id)) else { return };
-        self.sticky.pin(&tab.root, id, room, default);
+        let mut pins = self.sticky.clone();
+        pins.pin(&tab.root, id, room, default);
         // It moves to a whole side if it wasn't along one.
         tab.motion.kick_reflow(ctx);
-        self.lay_pinned();
+        self.set_pins(pins, None);
         ctx.request_repaint();
     }
 
@@ -90,7 +101,7 @@ impl App {
         if !self.is_sticky(id) {
             return;
         }
-        self.sticky.remove(id);
+        self.forget_pin(id);
         let keep = self.cur_tab().filter(|t| t.contains(id)).or_else(|| self.tabs.all().find(|t| t.contains(id))).map(|t| t.uid);
         let mut lone = Vec::new();
         for t in self.tabs.all_mut().filter(|t| Some(t.uid) != keep) {
@@ -100,7 +111,6 @@ impl App {
         }
         // Tabs that had only it (there shouldn't be any: see `prune_sticky_tabs`).
         self.drop_tabs(&lone);
-        self.lay_pinned();
     }
 
     /// No tab holds only pinned panes: such a tab (its last other pane closed or moved away)
@@ -140,7 +150,7 @@ impl App {
         let (title, process) = self.pane_label_owned(id);
         let shapes = self.panes.terminal_mut(id).map(|t| t.take_shapes()).unwrap_or_default();
         self.forget_pane(id);
-        self.sticky.remove(id);
+        self.forget_pin(id);
         let shown = self.cur_tab().map(|t| t.uid);
         let mut lone = Vec::new();
         let mut shapes = Some(shapes);
@@ -157,7 +167,6 @@ impl App {
             }
         }
         self.drop_tabs(&lone);
-        self.lay_pinned();
         self.prune_sticky_tabs();
     }
 

@@ -1,6 +1,11 @@
 //! A pinned pane's side and size: one of each, the same in every tab, however the panes are
 //! moved, sized, split and saved.
 
+mod band;
+mod beside;
+mod random;
+mod restart;
+
 use egui::{Pos2, Rect, Vec2};
 
 use crate::app::PANE_GAP;
@@ -96,21 +101,44 @@ fn along(space: Rect, pin: Rect) -> Option<(Direction, Rect)> {
     Some((side, left))
 }
 
-/// Every tab with panes of its own gives each pin the same rect, along a whole side of what
-/// the pins outside it leave. Returns each pin's side and rect, outermost first.
+/// The band of the pin at `pin`, along `side` of `space`: as thick as the pin, as long as `space`.
+fn band(space: Rect, side: Direction, pin: Rect) -> Rect {
+    let mut band = space;
+    match side {
+        Direction::Left => band.max.x = pin.right(),
+        Direction::Right => band.min.x = pin.left(),
+        Direction::Up => band.max.y = pin.bottom(),
+        Direction::Down => band.min.y = pin.top(),
+    }
+    band
+}
+
+/// Every tab with panes outside the pins' bands gives each pin the same band, along a whole
+/// side of what the bands outside it leave. The pin is as thick as its band, and as long
+/// except where panes of the tab share it; every pane is in one band or outside them all.
+/// Returns each pin's side and band, outermost first.
 fn everywhere_the_same(s: &TestApp) -> Vec<(Direction, Rect)> {
     let pins = s.app.sticky.ids();
     let mut first: Option<Vec<(Direction, Rect)>> = None;
-    for tab in s.app.tabs.all().filter(|t| t.root.iter().any(|p| !pins.contains(&p))) {
+    for tab in s.app.tabs.all().filter(|t| s.app.sticky.outside(&t.root).is_some()) {
         let rects = laid_out(s, &tab.root);
         let mut space = s.app.frame.content_area;
         let got: Vec<(Direction, Rect)> = pins
             .iter()
             .map(|&id| {
                 let r = rects.iter().find(|&&(p, _)| p == id).unwrap_or_else(|| panic!("pin {id} is missing from tab {}", tab.uid)).1;
-                let (side, left) = along(space, r).unwrap_or_else(|| panic!("pin {id} at {r:?} isn't along a side of {space:?}"));
+                let band = band(space, s.app.sticky.place(id).unwrap().0, r);
+                let (side, left) = along(space, band).unwrap_or_else(|| panic!("the band {band:?} of pin {id} isn't along a side of {space:?}"));
+                let (company, others): (Vec<_>, Vec<_>) =
+                    rects.iter().filter(|&&(p, _)| p != id).partition(|(_, r)| band.expand(1.0).contains_rect(*r));
+                assert!(company.iter().all(|(p, _)| !pins.contains(p)), "two pins in the band of {id}");
+                assert!(others.iter().all(|(_, r)| !band.shrink(1.0).intersects(*r)), "a pane is half in the band of {id}: {rects:?}");
+                assert!(band.expand(1.0).contains_rect(r), "pin {id} at {r:?} sticks out of its band {band:?}");
+                let (thick, long) = (across(side, r) - across(side, band), r.area() - band.area());
+                assert!(thick.abs() < 1.0, "pin {id} at {r:?} doesn't reach across its band {band:?}");
+                assert_eq!(long < -1000.0, !company.is_empty(), "pin {id} at {r:?} in its band {band:?} with {company:?}");
                 space = left;
-                (side, r)
+                (side, band)
             })
             .collect();
         match &first {
@@ -441,144 +469,9 @@ fn moves_that_cant_be_made_change_nothing() {
             assert_eq!(shape(&s), before, "{pane} to the {dir:?} of {target}");
         }
     }
-    // The tab's only own pane is beside the pin already.
-    for dir in SIDES {
+    // The tab's only own pane is beside the pin already, unless it goes above or below it.
+    for dir in [Direction::Left, Direction::Right] {
         s.act(Action::MovePane(left, pin, dir));
         assert_eq!(shape(&s), before, "the only own pane to the {dir:?} of the pin");
-    }
-}
-
-/// The xorshift of the note editor's random rules.
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
-    }
-
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-        of[self.below(of.len())]
-    }
-}
-
-const MAX_TABS: usize = 5;
-const MAX_OWN: usize = 6;
-
-fn live(s: &TestApp) -> Vec<PaneId> {
-    let mut ids: Vec<PaneId> = PaneKind::ALL.iter().flat_map(|&k| s.app.panes.ids(k)).collect();
-    ids.sort_unstable();
-    ids
-}
-
-/// How many panes of its own the tab with `uid` has.
-fn own_panes(s: &TestApp, uid: u64) -> usize {
-    s.app.tabs.all().find(|t| t.uid == uid).map_or(0, |t| t.root.iter().filter(|&p| !s.app.sticky.contains(p)).count())
-}
-
-/// One random thing done to the window, within the caps: what it was.
-fn step(s: &mut TestApp, rng: &mut Rng) -> String {
-    let Some(shown) = s.app.cur_tab() else {
-        s.act(Action::NewTab);
-        return "NewTab, with nothing shown".into();
-    };
-    let (uid, here) = (shown.uid, shown.root.panes());
-    let all = live(s);
-    let tabs: Vec<u64> = s.app.tabs.iter().map(|t| t.uid).collect();
-    let room = own_panes(s, uid) < MAX_OWN;
-    let more_tabs = tabs.len() < MAX_TABS;
-    let (any, a, b) = (rng.pick(&all), rng.pick(&here), rng.pick(&here));
-    let dir = rng.pick(&SIDES);
-    let axis = rng.pick(&[Axis::Horizontal, Axis::Vertical]);
-    let (name, action) = match rng.below(20) {
-        0 if more_tabs => ("NewTab".to_string(), Action::NewTab),
-        1 if !tabs.is_empty() => {
-            let i = rng.below(tabs.len());
-            (format!("GotoTab({i})"), Action::GotoTab(i))
-        }
-        2 if room => (format!("Split({axis:?})"), Action::Split(axis)),
-        3 if room => (format!("SplitPane({a}, {axis:?})"), Action::SplitPane(a, axis)),
-        4 | 5 => (format!("ToggleSticky({a})"), Action::ToggleSticky(a)),
-        6 if room => (format!("MovePane({any}, {a}, {dir:?})"), Action::MovePane(any, a, dir)),
-        7 => (format!("MovePane({a}, {b}, {dir:?})"), Action::MovePane(a, b, dir)),
-        8 => (format!("SwapPanes({a}, {b})"), Action::SwapPanes(a, b)),
-        9 => (format!("Swap({dir:?})"), Action::Swap(dir)),
-        10 => (format!("ResizeSplit({dir:?})"), Action::ResizeSplit(dir)),
-        11 => ("Equalize".to_string(), Action::Equalize),
-        // Never down to nothing: the window would close.
-        12 if all.len() > 2 && (tabs.len() > 1 || own_panes(s, uid) > 1) => (format!("ClosePane({a})"), Action::ClosePane(a)),
-        13 => ("ToggleExplorer".to_string(), Action::ToggleExplorer),
-        14 => ("ToggleAgentsTab".to_string(), Action::ToggleAgentsTab),
-        15 if !tabs.is_empty() => {
-            let to = rng.pick(&tabs);
-            if own_panes(s, to) >= MAX_OWN {
-                return "nothing".into();
-            }
-            (format!("PaneToTab({any}, {to})"), Action::PaneToTab(any, to))
-        }
-        16 if more_tabs => (format!("PaneToNewTab({any})"), Action::PaneToNewTab(any)),
-        17 => (format!("ToggleZoomPane({a})"), Action::ToggleZoomPane(a)),
-        18 => (format!("FocusPane({a})"), Action::FocusPane(a)),
-        // A divider of the shown tab, dragged.
-        19 => {
-            let path: Vec<bool> = (0..rng.below(3)).map(|_| rng.below(2) == 1).collect();
-            let ratio = 0.1 + rng.below(81) as f32 / 100.0;
-            s.app.set_split_ratio(&path, ratio);
-            s.frames(2);
-            return format!("set_split_ratio({path:?}, {ratio})");
-        }
-        _ => return "nothing".into(),
-    };
-    s.act(action);
-    name
-}
-
-fn check(s: &TestApp) {
-    everywhere_the_same(s);
-    assert!(s.app.sticky.sizes_hold(), "{:?}", s.app.sticky);
-    let mut listed = Vec::new();
-    for t in s.app.tabs.all() {
-        let panes = t.root.panes();
-        for pin in s.app.sticky.ids() {
-            assert_eq!(panes.iter().filter(|&&p| p == pin).count(), 1, "pin {pin} in tab {}", t.uid);
-        }
-        let mut once = panes.clone();
-        once.sort_unstable();
-        once.dedup();
-        assert_eq!(once.len(), panes.len(), "tab {} lists a pane twice: {panes:?}", t.uid);
-        assert!(panes.contains(&t.focused), "tab {} has focus on {}, not in it", t.uid, t.focused);
-        listed.extend(panes);
-    }
-    for id in live(s) {
-        assert!(listed.contains(&id), "pane {id} is in no tab");
-    }
-}
-
-/// Says which run and step was going when a check failed.
-struct Failing(u64, usize, String);
-
-impl Drop for Failing {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!("seed {}, step {}: {}", self.0, self.1, self.2);
-        }
-    }
-}
-
-#[test]
-fn whatever_is_done_every_tab_agrees_on_the_pins() {
-    for seed in [1_u64, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] {
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut s = desktop();
-        let mut at = Failing(seed, 0, String::new());
-        for i in 0..60 {
-            (at.1, at.2) = (i, "running".into());
-            at.2 = step(&mut s, &mut rng);
-            check(&s);
-        }
-        at.2 = format!("restored after {}", at.2);
-        everywhere_the_same(&reopened(&s));
     }
 }

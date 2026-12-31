@@ -8,15 +8,17 @@ use crate::pane::{Direction, PaneId};
 impl App {
     /// Swap panes `a` and `b` (in the shown tab). Focus stays on whichever was focused, now
     /// in its new slot; both cards glide there. A pinned pane can't trade slots with one that
-    /// isn't: it goes to side `pin_to`, else to the one nearest the other pane.
+    /// isn't, unless that one shares its band: it goes to side `pin_to`, else to the one
+    /// nearest the other pane.
     pub(in crate::app) fn swap_panes(&mut self, ctx: &egui::Context, a: PaneId, b: PaneId, pin_to: Option<Direction>) {
-        let room = self.pin_room();
+        let (room, mut pins) = (self.pin_room(), self.sticky.clone());
         let Some(tab) = self.tabs.current_mut() else { return };
-        if tab.zoomed || !self.sticky.swap(&mut tab.root, a, b, pin_to, room) {
+        if tab.zoomed || !pins.swap(&mut tab.root, a, b, pin_to, room) {
             return;
         }
         tab.motion.kick_reflow(ctx);
-        self.lay_pinned();
+        let uid = tab.uid;
+        self.set_pins(pins, Some(uid));
     }
 
     /// Move `pane` to the `dir` side of `target`, focusing it. From another tab, that tab
@@ -30,8 +32,8 @@ impl App {
             if !tab.zoomed && pins.move_beside(&mut tab.root, pane, target, dir, room) {
                 tab.focused = pane;
                 tab.motion.kick_reflow(ctx);
-                self.sticky = pins;
-                self.lay_pinned();
+                let uid = tab.uid;
+                self.set_pins(pins, Some(uid));
             }
             return;
         }
@@ -45,7 +47,7 @@ impl App {
     }
 
     /// Move `pane` into the tab with `uid`, beside its focused pane: to the right of a wide
-    /// pane, below a tall one.
+    /// pane, below a tall one. It never shares a pinned pane's band for that: it goes next to it.
     pub(in crate::app) fn pane_to_tab(&mut self, ctx: &egui::Context, pane: PaneId, uid: u64) {
         let (Some(src), Some(dst)) = (self.tab_index_with(pane), self.tabs.index_of_uid(uid)) else { return };
         if src == dst || self.is_sticky(pane) {
@@ -58,6 +60,7 @@ impl App {
         let tall = rects.iter().find(|(id, _)| *id == target).is_some_and(|(_, r)| r.height() > r.width());
         let dir = if tall { Direction::Down } else { Direction::Right };
         let (room, pins) = (self.pin_room(), self.sticky.clone());
+        let (target, dir) = pins.outside_beside(&self.tabs[dst].root, target, dir, room);
         self.transfer(ctx, pane, src, dst, |root| pins.place_beside(root, target, dir, pane, room));
     }
 
