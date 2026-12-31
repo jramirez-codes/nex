@@ -82,7 +82,9 @@ impl App {
                 let ids: Vec<PaneId> = pins.iter().map(|&(_, id, _)| id).collect();
                 // Where the tabs disagree on a pinned pane's place, the one shown wins.
                 let trees = self.tabs.current().into_iter().chain(self.tabs.all()).map(|t| &t.root);
-                Pins::read(trees, &ids, self.pin_room(), self.default_place())
+                let pins = Pins::read(trees, &ids, self.pin_room(), self.default_place());
+                self.tabs.all_mut().for_each(|t| pins.unfill(&mut t.root));
+                pins
             }
         };
         self.sticky = pins.clone();

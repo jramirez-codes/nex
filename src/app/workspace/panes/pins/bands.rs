@@ -84,6 +84,16 @@ impl Pins {
         self.parts(root).bands.iter().any(|b| b.len() > 1)
     }
 
+    /// Take the pins out of `root`, from a session saved without their places, if it has
+    /// nothing outside the bands: it had them on other sides then.
+    pub(in crate::app) fn unfill(&self, root: &mut Node) {
+        if self.outside(root).is_none()
+            && let Some(own) = self.own(root)
+        {
+            *root = own;
+        }
+    }
+
     /// Put every pin in its place in `root`, adding those it lacks.
     pub(in crate::app) fn lay(&self, root: &mut Node) {
         self.relay(self, root);
