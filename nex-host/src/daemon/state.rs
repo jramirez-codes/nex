@@ -79,7 +79,11 @@ impl State {
     }
 
     pub(super) fn peers(&self) -> Vec<Peer> {
-        self.agents.locked().values().map(|a| Peer { id: a.id.clone(), name: a.name.clone(), parent: a.parent.clone(), exited: a.exited() }).collect()
+        self.agents
+            .locked()
+            .values()
+            .map(|a| Peer { id: a.id.clone(), name: a.name.clone(), shown: a.shown_name(), parent: a.parent.clone(), exited: a.exited() })
+            .collect()
     }
 
     /// Every agent's session, oldest first. The agents lock is let go before they're built:
