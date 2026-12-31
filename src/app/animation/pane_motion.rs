@@ -106,8 +106,14 @@ impl PaneMotion {
     fn restart(&mut self, now: f64) {
         self.from = self.last.iter().map(|(id, (drawn, _))| (*id, *drawn)).collect();
         self.start = now;
-        // They go on from where they are, with the others.
-        self.arrivals.clear();
+        // They go on from where they are, with the others, but are still arriving: their
+        // content is drawn accordingly until they are there.
+        let last = &self.last;
+        self.arrivals.retain(|id, a| {
+            let Some(&(drawn, _)) = last.get(id) else { return false };
+            (a.from, a.start, a.length) = (drawn, now, PANE_ANIM);
+            true
+        });
     }
 
     /// `new` was split off `target`: it grows out of `target`'s far edge as `target` shrinks.
@@ -191,7 +197,14 @@ impl PaneMotion {
             self.scaling = None;
         }
         let animations = glide::animations(ctx);
-        self.arrivals.retain(|id, a| animations && now - a.start < a.length && targets.iter().any(|(t, _)| t == id));
+        // One stopped short of its place by a drop preview hasn't arrived while that lasts.
+        let mut easing = false;
+        self.arrivals.retain(|id, a| {
+            let Some(&(_, target)) = targets.iter().find(|(t, _)| t == id) else { return false };
+            let running = now - a.start < a.length;
+            easing |= animations && running;
+            animations && (running || goals.get(id).is_some_and(|g| *g != target))
+        });
         let running = !self.from.is_empty();
         let e = ease_out(t);
         let placed: Vec<Placed> = targets
@@ -206,7 +219,7 @@ impl PaneMotion {
                 let arrival = self.arrivals.get(&id);
                 let card = match (held, arrival) {
                     (Some((h, r)), _) if h == id => r,
-                    (_, Some(a)) => a.from.lerp_towards(&goal, ease_out(((now - a.start) / a.length) as f32)),
+                    (_, Some(a)) => a.from.lerp_towards(&goal, ease_out(((now - a.start) / a.length).min(1.0) as f32)),
                     _ => self.from.get(&id).map_or(goal, |f| f.lerp_towards(&goal, e)),
                 };
                 let alpha = if self.appearing.contains(&id) { e } else { 1.0 };
@@ -222,7 +235,7 @@ impl PaneMotion {
         for g in self.ghosts.iter_mut().filter(|g| g.to.is_none()) {
             g.to = Some(collapse(g.card, targets));
         }
-        if !self.from.is_empty() || !self.ghosts.is_empty() || !self.arrivals.is_empty() {
+        if !self.from.is_empty() || !self.ghosts.is_empty() || easing {
             ctx.request_repaint();
         }
         placed
