@@ -47,7 +47,36 @@ struct ProbeKey {
 /// An agent's last probe (see [`Probe`]).
 pub type ProbeCache = Mutex<Option<Probe>>;
 
+/// The name an agent's CLI last gave it, kept while the CLI can't say: asleep, its program
+/// is gone, and waking, it hasn't said yet.
+#[derive(Default)]
+pub struct CliName {
+    name: Option<String>,
+    /// Which program gave it (see [`Agent::launched`]).
+    launched: u64,
+}
+
+impl CliName {
+    /// Take in what its CLI says now (`claude`), and give the name to list it under, if not
+    /// the one it was spawned with.
+    fn update(&mut self, key: ProbeKey, shell: bool, claude: Option<&Claude>) -> Option<String> {
+        if let Some(name) = claude.and_then(|c| c.name.clone()) {
+            *self = CliName { name: Some(name), launched: key.launched };
+        } else if key.exit.is_some() || shell || (claude.is_some() && self.launched == key.launched) {
+            // Ended, a shell whose agent may have quit, or the program that gave the name
+            // no longer has one: back to the spawn name.
+            self.name = None;
+        }
+        self.name.clone()
+    }
+}
+
 impl Agent {
+    /// The name its CLI gave it, as last listed (see [`CliName`]); reads nothing.
+    pub fn shown_name(&self) -> Option<String> {
+        self.cli_name.locked().name.clone()
+    }
+
     /// The session as `list` and `watch` report it. What its CLI's files, foreground job and
     /// screen say may be up to [`PROBE_TTL`] old; the rest is as it is now.
     pub fn session(&self, now: u64) -> Session {
@@ -66,15 +95,17 @@ impl Agent {
         };
         let p = cache.insert(probe);
         let (running, claude, subagents, dialog) = (p.running.clone(), p.claude.clone(), p.subagents.clone(), p.dialog);
-        drop(cache);
         // What its program says itself is as it is now, and beats looking at its screen.
         let said = clis::by_kind(running.as_deref().unwrap_or(&self.kind)).filter(|_| exit.is_none() && !resting).and_then(|c| self.said(c));
         let dialog = dialog && said.is_none();
         let claude = said.or(claude);
+        // Still under the probe's lock: an older name can't be stored over a newer one.
+        let name = self.cli_name.locked().update(key, self.kind == proto::SHELL_KIND, claude.as_ref()).unwrap_or_else(|| self.name.clone());
+        drop(cache);
         let mut s = Session {
             id: self.id.clone(),
             kind: self.kind.clone(),
-            name: claude.as_ref().and_then(|c| c.name.clone()).unwrap_or_else(|| self.name.clone()),
+            name,
             cwd: self.cwd.clone(),
             argv: self.argv.clone(),
             pid: key.pid,
@@ -304,5 +335,22 @@ mod tests {
 
         kill_all(&state);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_clis_name_is_kept_while_it_cant_say() {
+        let key = |launched, exit, resting| ProbeKey { pid: 1, launched, exit, resting };
+        let says = |name: Option<&str>| Claude { name: name.map(Into::into), ..Claude::default() };
+        let named = || {
+            let mut n = CliName::default();
+            assert_eq!(n.update(key(1, None, false), false, Some(&says(Some("one")))).as_deref(), Some("one"));
+            n
+        };
+        assert_eq!(named().update(key(1, None, true), false, None).as_deref(), Some("one"), "asleep");
+        assert_eq!(named().update(key(2, None, false), false, Some(&says(None))).as_deref(), Some("one"), "woken, not named yet");
+        assert_eq!(named().update(key(2, None, false), false, Some(&says(Some("two")))).as_deref(), Some("two"));
+        assert_eq!(named().update(key(1, None, false), false, Some(&says(None))), None, "its program dropped it");
+        assert_eq!(named().update(key(1, None, false), true, None), None, "a shell");
+        assert_eq!(named().update(key(1, Some(0), false), false, None), None, "ended");
     }
 }

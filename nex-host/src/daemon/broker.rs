@@ -25,6 +25,8 @@ use crate::util::Locked;
 pub struct Peer {
     pub id: String,
     pub name: String,
+    /// The name its CLI gave it, which is what it is listed under.
+    pub shown: Option<String>,
     pub parent: Option<String>,
     pub exited: bool,
 }
@@ -34,7 +36,8 @@ pub struct Peer {
 /// - `user`: someone at a shell (taken with `recv`)
 /// - `@me`, `@parent`, `@children`
 /// - `@task`: whoever gave `me` its current task; its parent, or `user`, if nobody did
-/// - an id, or a name (one of `me`'s children first, then anyone's)
+/// - an id, or a name (one of `me`'s children first, then anyone's): the name it was spawned
+///   with, or, if no running agent has that one, the name it is listed under
 pub fn resolve(peers: &[Peer], me: Option<&str>, task_from: Option<&str>, to: &str) -> Result<Vec<String>, String> {
     let to = to.trim();
     let mine = || me.and_then(|m| peers.iter().find(|p| p.id == m));
@@ -57,7 +60,13 @@ pub fn resolve(peers: &[Peer], me: Option<&str>, task_from: Option<&str>, to: &s
             if let Some(p) = peers.iter().find(|p| p.id == to) {
                 return if p.exited { Err(format!("{} ({}) has exited", p.name, p.id)) } else { Ok(vec![p.id.clone()]) };
             }
-            let named: Vec<&Peer> = peers.iter().filter(|p| p.name == to).collect();
+            let mut named: Vec<&Peer> = peers.iter().filter(|p| p.name == to).collect();
+            if named.iter().all(|p| p.exited) {
+                let shown: Vec<&Peer> = peers.iter().filter(|p| !p.exited && p.shown.as_deref() == Some(to)).collect();
+                if !shown.is_empty() {
+                    named = shown;
+                }
+            }
             let live: Vec<&Peer> = named.iter().copied().filter(|p| !p.exited).collect();
             let kids: Vec<&Peer> = live.iter().copied().filter(|p| me.is_some() && p.parent.as_deref() == me).collect();
             match (kids.as_slice(), live.as_slice()) {
@@ -74,12 +83,16 @@ pub fn resolve(peers: &[Peer], me: Option<&str>, task_from: Option<&str>, to: &s
 }
 
 /// The one agent `who` (an id or a name) means, exited or not: `me`'s child of that name
-/// first, then a running one, then any.
+/// first, then a running one, then any. A name is the one it was spawned with; only if no
+/// agent at all has that one, the name it is listed under.
 pub fn lookup(peers: &[Peer], me: Option<&str>, who: &str) -> Option<String> {
     if let Some(p) = peers.iter().find(|p| p.id == who) {
         return Some(p.id.clone());
     }
-    let named: Vec<&Peer> = peers.iter().filter(|p| p.name == who).collect();
+    let mut named: Vec<&Peer> = peers.iter().filter(|p| p.name == who).collect();
+    if named.is_empty() {
+        named = peers.iter().filter(|p| p.shown.as_deref() == Some(who)).collect();
+    }
     let pick = |f: &dyn Fn(&Peer) -> bool| -> Option<String> {
         match named.iter().filter(|p| f(p)).collect::<Vec<_>>().as_slice() {
             [one] => Some(one.id.clone()),
@@ -339,7 +352,7 @@ mod tests {
     use super::*;
 
     fn peer(id: &str, name: &str, parent: Option<&str>) -> Peer {
-        Peer { id: id.into(), name: name.into(), parent: parent.map(Into::into), exited: false }
+        Peer { id: id.into(), name: name.into(), shown: None, parent: parent.map(Into::into), exited: false }
     }
 
     fn peers() -> Vec<Peer> {
@@ -381,6 +394,25 @@ mod tests {
         assert_eq!(lookup(&p, None, "reviewer"), None, "two of them");
         assert_eq!(lookup(&p, None, "bld1"), Some("bld1".into()));
         assert_eq!(lookup(&p, None, "nobody"), None);
+    }
+
+    fn shown(id: &str, name: &str, shown: &str, parent: Option<&str>) -> Peer {
+        Peer { shown: Some(shown.into()), ..peer(id, name, parent) }
+    }
+
+    #[test]
+    fn a_listed_name_finds_an_agent_that_no_spawn_name_does() {
+        let both = |p: &[Peer], me: Option<&str>, who: &str| (resolve(p, me, None, who).ok(), lookup(p, me, who));
+        let found = |id: &str| (Some(vec![id.to_string()]), Some(id.to_string()));
+        assert_eq!(both(&[shown("a1", "one", "Project", None)], None, "Project"), found("a1"));
+        let mut p = [shown("a1", "one", "two", None), peer("a2", "two", None)];
+        assert_eq!(both(&p, None, "two"), found("a2"), "a spawn name beats a listed one");
+        p[1].exited = true;
+        assert_eq!(both(&p, None, "two"), (Some(vec!["a1".into()]), Some("a2".into())), "send wants a running one");
+        let p = [shown("a1", "one", "Project", Some("lead1")), shown("a2", "two", "Project", Some("lead2"))];
+        assert!(resolve(&p, None, None, "Project").unwrap_err().contains("a1, a2"));
+        assert_eq!(lookup(&p, None, "Project"), None);
+        assert_eq!(both(&p, Some("lead2"), "Project"), found("a2"), "my own child first");
     }
 
     fn broker() -> Broker {
