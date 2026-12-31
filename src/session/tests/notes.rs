@@ -9,6 +9,7 @@ fn note_leaf(cwd: &str, file: &str) -> PaneNode {
         font_size: None,
         command: None,
         sticky: None,
+        place: None,
         note: Some(file.into()),
         note_host: None,
     })
@@ -61,6 +62,7 @@ fn a_remote_note_leaf_round_trips_with_its_host() {
         font_size: None,
         command: None,
         sticky: None,
+        place: None,
         note: Some("plan.md".into()),
         note_host: Some(remote_target()),
     });

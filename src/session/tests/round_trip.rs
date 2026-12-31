@@ -2,6 +2,7 @@
 //! numbers written short.
 
 use super::*;
+use crate::pane::Direction;
 
 #[test]
 fn sticky_round_trips_and_defaults_off() {
@@ -11,6 +12,7 @@ fn sticky_round_trips_and_defaults_off() {
         font_size: None,
         command: None,
         sticky: Some(0),
+        place: None,
         note: None,
         note_host: None,
     });
@@ -30,6 +32,7 @@ fn several_pins_round_trip_and_an_unnumbered_one_is_the_first() {
             font_size: None,
             command: None,
             sticky: Some(n),
+            place: None,
             note: None,
             note_host: None,
         })
@@ -45,6 +48,37 @@ fn several_pins_round_trip_and_an_unnumbered_one_is_the_first() {
 }
 
 #[test]
+fn a_pins_place_round_trips_and_a_bad_one_is_dropped() {
+    let mut pinned = term("/s");
+    let PaneNode::Leaf(p) = &mut pinned else { unreachable!() };
+    p.sticky = Some(0);
+    let s = |root| Session { tabs: vec![tab(root)], active: 0, explorer: None, explorer_active: false };
+    let without = s(pinned.clone()).to_json();
+    assert!(!without.contains("\"side\"") && !without.contains("\"share\""), "{without}");
+    for side in [Direction::Left, Direction::Right, Direction::Up, Direction::Down] {
+        let PaneNode::Leaf(p) = &mut pinned else { unreachable!() };
+        p.place = Some((side, 0.4));
+        let saved = s(pinned.clone());
+        let json = saved.to_json();
+        assert!(json.contains("\"share\": 0.4") && json.contains("\"side\": \""), "{json}");
+        assert_eq!(Session::from_json(&json).unwrap(), saved);
+    }
+
+    let bad = [
+        json!({ "kind": "terminal", "sticky": true, "side": "middle", "share": 0.4 }),
+        json!({ "kind": "terminal", "sticky": true, "side": "left", "share": 0 }),
+        json!({ "kind": "terminal", "sticky": true, "side": "left", "share": 1 }),
+        json!({ "kind": "terminal", "sticky": true, "side": "left", "share": "0.4" }),
+        json!({ "kind": "terminal", "sticky": true, "side": "left" }),
+        json!({ "kind": "terminal", "side": "left", "share": 0.4 }),
+    ];
+    for leaf in bad {
+        let s = Session::from_json(&one_tab(leaf.clone())).unwrap();
+        assert!(matches!(&s.tabs[0].root, PaneNode::Leaf(p) if p.place.is_none()), "{leaf}");
+    }
+}
+
+#[test]
 fn round_trip() {
     let s = Session {
         tabs: vec![
@@ -56,6 +90,7 @@ fn round_trip() {
                     font_size: Some(18.5),
                     command: None,
                     sticky: None,
+                    place: None,
                     note: None,
                     note_host: None,
                 }),
@@ -81,6 +116,7 @@ fn commands_round_trip() {
             font_size: None,
             command,
             sticky: None,
+            place: None,
             note: None,
             note_host: None,
         })
@@ -115,6 +151,7 @@ fn explorer_tab_round_trip() {
             font_size: None,
             command: None,
             sticky: None,
+            place: None,
             note: None,
             note_host: None,
         })
@@ -141,6 +178,7 @@ fn floats_are_written_short() {
                     font_size: Some(13.3),
                     command: None,
                     sticky: None,
+                    place: None,
                     note: None,
                     note_host: None,
                 }),

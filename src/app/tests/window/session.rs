@@ -15,7 +15,7 @@ fn restored(s: Session) -> TestApp {
 }
 
 fn leaf(kind: PaneKind, cwd: &std::path::Path, font_size: Option<f32>) -> PaneNode {
-    PaneNode::Leaf(PaneState { kind, cwd: Some(cwd.to_path_buf()), font_size, command: None, sticky: None, note: None, note_host: None })
+    PaneNode::Leaf(PaneState { kind, cwd: Some(cwd.to_path_buf()), font_size, command: None, sticky: None, place: None, note: None, note_host: None })
 }
 
 #[test]
@@ -322,6 +322,7 @@ fn lazy_restore_keeps_ids_and_layout() {
             font_size: None,
             command: None,
             sticky: Some(0),
+            place: None,
             note: None,
             note_host: None,
         })

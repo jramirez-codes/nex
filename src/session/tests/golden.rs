@@ -9,6 +9,7 @@ fn leaf(kind: PaneKind, cwd: Option<&str>, font_size: Option<f32>, command: Opti
         font_size,
         command: command.map(|c| c.iter().map(|s| s.to_string()).collect()),
         sticky,
+        place: None,
         note: None,
         note_host: None,
     })
