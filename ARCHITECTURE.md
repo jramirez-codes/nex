@@ -84,7 +84,8 @@ src/
 │   │   │                 directional focus (layout.rs)
 │   │   ├── tabs/             a tab, the set of them, Back to the previous tab (history.rs)
 │   │   ├── panes/            the pane store (store.rs), pane drag, sticky panes and the
-│   │   │                     places every tab shares for them (pins.rs), note panes, running
+│   │   │                     places every tab shares for them (pins/, which also keeps the
+│   │   │                     panes a tab has sharing a pinned one's side), note panes, running
 │   │   │                     a note's code block (run_code.rs)
 │   │   ├── draw/             drawing the shown tab's panes, their headers and cell metrics
 │   │   └── agents/           which agents run where (tracking.rs), those nex-host keeps on a
