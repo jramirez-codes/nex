@@ -4,7 +4,8 @@
 //! comes on screen eases there from where the last tab drew it.
 //!
 //! Only the cards move. Terminals are laid out (and their PTYs sized) at the target rect
-//! once; while a card is in motion its cached shapes are just translated and clipped.
+//! once; while a card is in motion its cached shapes are just translated and clipped. A pinned
+//! card arriving at a shorter place gets that size once it is there (`draw/terminal.rs`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -55,6 +56,8 @@ pub(in crate::app) struct Placed {
     pub(in crate::app) on_top: bool,
     /// Its content scales with the card instead of being clipped (zoom).
     pub(in crate::app) scale_content: bool,
+    /// A pinned pane easing here from its place in the last tab.
+    pub(in crate::app) arriving: bool,
 }
 
 /// A closed pane still fading out: what it looked like when it closed.
@@ -208,7 +211,7 @@ impl PaneMotion {
                 };
                 let alpha = if self.appearing.contains(&id) { e } else { 1.0 };
                 let scale_content = self.scaling == Some(id) || arrival.is_some_and(|a| a.scaled);
-                Placed { id, card, target, alpha, on_top: self.top == Some(id), scale_content }
+                Placed { id, card, target, alpha, on_top: self.top == Some(id), scale_content, arriving: arrival.is_some() }
             })
             .collect();
 

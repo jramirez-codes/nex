@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::Rect;
+use egui::{Color32, Rect, Shape};
 
 use super::{phone, pinned, split};
 use crate::app::actions::Action;
@@ -174,6 +174,46 @@ fn its_terminal_is_resized_once_to_its_final_size() {
         }
         assert_eq!(changes, 1, "{before:?} to {last:?}");
         assert!(moving > 4, "the card eased meanwhile");
+    }
+}
+
+/// Where the frame `out` painted a cursor in the band of `pin`: its top.
+fn cursor_top(s: &TestApp, out: &egui::FullOutput, pin: PaneId) -> f32 {
+    let left = s.card(pin).left();
+    let mut tops = out.shapes.iter().rev().filter_map(|cs| match &cs.shape {
+        Shape::Rect(r) if (r.fill == CURSOR || r.stroke.color == CURSOR) && r.rect.left() > left => Some(r.rect.top()),
+        _ => None,
+    });
+    // Pinned panes are painted after the tab's own.
+    tops.next().expect("no cursor painted")
+}
+
+const CURSOR: Color32 = Color32::from_rgb(255, 0, 255);
+
+#[test]
+fn its_text_moves_with_the_card_and_never_jumps() {
+    let (mut s, left, _, pin) = sharing(Config { cursor_color: CURSOR, cursor_blink: false, ..quiet_shell() });
+    s.act(Action::FocusPane(left));
+    // More than a screen of output: the cursor is on the last row, in either length.
+    let lines: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
+    s.print(pin, &lines);
+    s.app.panes.terminal_mut(pin).unwrap().generation += 1;
+    let row = s.app.frame.metrics.values().map(|m| m.height).fold(0.0, f32::max);
+    for tab in [1, 0, 1] {
+        s.frames(SETTLE);
+        let out = s.frame(Vec::new());
+        let mut last = cursor_top(&s, &out, pin);
+        let (start, down) = (last, tab == 1);
+        s.app.pending.push(Action::GotoTab(tab));
+        for f in 0..SETTLE {
+            let before = drawn(&s, pin);
+            let out = s.frame(Vec::new());
+            let (now, step) = (cursor_top(&s, &out, pin), (drawn(&s, pin).bottom() - before.bottom()).abs());
+            assert!((now - last).abs() <= step + row + 0.5, "to {tab}, frame {f}: {last} to {now}, the card by {step}");
+            assert!(if down { now >= last - 0.5 } else { now <= last + 0.5 }, "to {tab}, frame {f}: back from {last} to {now}");
+            last = now;
+        }
+        assert!((last - start).abs() > 100.0, "it moved: {start} to {last}");
     }
 }
 

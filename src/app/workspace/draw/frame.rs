@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use egui::{CursorIcon, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{CursorIcon, Id, Painter, Pos2, Rect, Sense, Shape, Ui, Vec2};
 use egui_glass::Material;
 
 use crate::app::animation::handoff::FocusedCard;
 use crate::app::animation::pane_motion::{DrawnCard, Ghost};
 use crate::app::animation::tab_switch::Shown;
 use crate::app::animation::transition;
+use crate::app::workspace::draw::cut::cut_out;
 use crate::app::workspace::draw::header::{TitleStyle, header_label};
 use crate::app::workspace::draw::pane::{CARD_BORDER, glass_focus};
 use crate::app::workspace::draw::{DrawBuffers, PANE_RADIUS, PaneView};
@@ -73,6 +74,7 @@ impl App {
             vertical: self.cfg.sidebar(),
             style: self.cfg.tab_animation,
         };
+        let sheets = ui.painter().add(Shape::Noop);
         let sheet = self.anim.switch.begin(ui, &shown);
         bufs.clear();
         let DrawBuffers { rects, dividers, views, lifted } = bufs;
@@ -118,6 +120,8 @@ impl App {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         self.anim.switch.end(ui, sheet);
+        let moving: Vec<Rect> = pinned.iter().filter(|p| p.arriving && !p.lifted).map(|p| p.card.expand(PANE_GAP)).collect();
+        cut_out(ui, sheets, &moving);
         // Over the sheet: they don't leave with the old tab, but stay still while it gives way
         // to another, or ease to their length in that one, over the panes sharing their band.
         for pane in pinned.iter().chain(lifted.iter()) {
@@ -160,6 +164,7 @@ impl App {
                 lifted: Some(p.id) == dragging,
                 alpha: p.alpha,
                 on_top: p.on_top,
+                arriving: p.arriving,
                 scale_content: p.scale_content || (mini && Some(p.id) == dragging),
             });
         }
@@ -185,8 +190,19 @@ impl App {
     /// its slot back home, and it takes no part in this tab's hit-testing.
     fn visiting_pane(&mut self, ui: &mut Ui, id: PaneId, card: Rect, mini: bool, theme: &Theme, blink_on: bool) {
         let Some(slot) = self.input.pane_drag.as_ref().map(|d| d.slot) else { return };
-        let pane =
-            PaneView { id, card, target: slot, focused: false, focus: 1.0, multi: true, lifted: true, alpha: 1.0, on_top: true, scale_content: mini };
+        let pane = PaneView {
+            id,
+            card,
+            target: slot,
+            focused: false,
+            focus: 1.0,
+            multi: true,
+            lifted: true,
+            alpha: 1.0,
+            on_top: true,
+            arriving: false,
+            scale_content: mini,
+        };
         let Some(kind) = self.pane_kind(id) else { return };
         self.draw_content(ui, kind, &pane, theme, blink_on);
         // It takes no part in this tab's mouse hit-testing.

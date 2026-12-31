@@ -6,6 +6,7 @@
 //! while something is blinking.
 //!
 //! - `frame.rs`: one frame of the pane area, the order things are painted in, closing panes.
+//! - `cut.rs`: keeping the tabs' panes out from under a pinned card on the move.
 //! - `pane.rs`: what every pane kind shares, and the panes that aren't terminals.
 //! - `terminal.rs`: a terminal pane, its search field and scrollback badge.
 //! - `header.rs`: a pane's header (its title and buttons).
@@ -26,6 +27,7 @@ use crate::render::cursor::CursorCell;
 use crate::render::glyphs::GlyphCache;
 use crate::render::moved::Moved;
 
+mod cut;
 mod frame;
 pub(in crate::app) mod header;
 pub(in crate::app) mod metrics;
@@ -58,6 +60,8 @@ pub(super) struct PaneView {
     alpha: f32,
     /// Drawn over the other panes (shrinking back from a zoom).
     on_top: bool,
+    /// A pinned pane easing here from its place in the last tab.
+    arriving: bool,
     /// The content scales with the card rather than being clipped by it (zooming).
     scale_content: bool,
 }
