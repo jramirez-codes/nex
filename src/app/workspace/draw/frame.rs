@@ -9,8 +9,9 @@ use egui::{CursorIcon, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
 use egui_glass::Material;
 
 use crate::app::animation::handoff::FocusedCard;
-use crate::app::animation::pane_motion::Ghost;
+use crate::app::animation::pane_motion::{DrawnCard, Ghost};
 use crate::app::animation::tab_switch::Shown;
+use crate::app::animation::transition;
 use crate::app::workspace::draw::header::{TitleStyle, header_label};
 use crate::app::workspace::draw::pane::{CARD_BORDER, glass_focus};
 use crate::app::workspace::draw::{DrawBuffers, PANE_RADIUS, PaneView};
@@ -86,17 +87,21 @@ impl App {
         }
         // Carried over from another tab: drawn over this one's panes, not laid out with them.
         let visitor = held.filter(|(id, _)| !rects.iter().any(|(r, _)| r == id));
-        // Pinned panes are where the last tab had them, not where this one last drew them.
+        // Pinned panes start where the last tab drew them, not where this one last did.
         if self.frame.drawn_tab.replace(tab_uid) != Some(tab_uid)
             && let Some(tab) = self.tabs.current_mut().filter(|t| t.uid == tab_uid)
         {
             for &(id, rect) in rects.iter().filter(|(id, _)| self.sticky.contains(*id)) {
-                tab.motion.settle(id, rect);
+                let from = self.frame.drawn_cards.iter().find(|d| d.id == id).copied();
+                tab.motion.arrive(&ctx, id, rect, from, tab.zoomed, transition::length(shown.style));
             }
         }
         if self.collect_views(&ctx, rects, &goals, held, mini, views).is_none() {
             return;
         }
+        let zoomed = self.cur_tab().is_some_and(|t| t.zoomed);
+        self.frame.drawn_cards.clear();
+        self.frame.drawn_cards.extend(views.iter().map(|v| DrawnCard { id: v.id, card: v.card, scaled: v.scale_content || zoomed }));
         let pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
         self.paint_ghosts(ui, theme, headers);
         self.pending.extend(dropped);
@@ -113,8 +118,8 @@ impl App {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         self.anim.switch.end(ui, sheet);
-        // Over the sheet: they are in the same place in every tab, so they stay still while
-        // one tab gives way to another.
+        // Over the sheet: they don't leave with the old tab, but stay still while it gives way
+        // to another, or ease to their length in that one, over the panes sharing their band.
         for pane in pinned.iter().chain(lifted.iter()) {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }

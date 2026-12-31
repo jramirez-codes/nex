@@ -3,7 +3,7 @@
 //! sheet and calls into one of these; the `tab-animation` config key picks which.
 //!
 //! Adding a style: a `TabAnimation` variant (and its config value), a module here
-//! implementing `Transition`, and an arm in `start`.
+//! implementing `Transition`, and an arm in `start` and in `length`.
 
 mod glide;
 mod ink;
@@ -14,7 +14,9 @@ use egui::epaint::{ClippedShape, Tessellator};
 use egui::layers::PaintList;
 use egui::{Painter, Pos2, Rect, Vec2};
 
+use crate::app::animation::pane_motion::PANE_ANIM;
 use crate::config::TabAnimation;
+use crate::ui::surfaces::ink::INK_ANIM;
 
 /// A tab switch that just happened.
 pub(in crate::app) struct Switch {
@@ -52,6 +54,16 @@ pub(in crate::app) fn start(style: TabAnimation, switch: Switch) -> Option<Box<d
         TabAnimation::Ink => Some(Box::new(ink::InkSwitch::new(switch))),
         TabAnimation::Glide => Some(Box::new(glide::GlideSwitch::new(switch))),
         TabAnimation::None => None,
+    }
+}
+
+/// How long a pinned pane takes to its length in the new tab, in seconds: as long as the
+/// switch, or as any other change of layout where the tabs switch at once.
+pub(in crate::app) fn length(style: TabAnimation) -> f64 {
+    match style {
+        TabAnimation::Ink => INK_ANIM,
+        TabAnimation::Glide => glide::GLIDE_ANIM,
+        TabAnimation::None => PANE_ANIM,
     }
 }
 

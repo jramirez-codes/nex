@@ -1,5 +1,6 @@
 //! What pinned panes do to each other (nothing: each keeps its size when another is pinned or
-//! moved) and to panes brought to them from another tab, and that none glides on a tab switch.
+//! moved) and to panes brought to them from another tab, and that none glides on a switch to a
+//! tab where it has the same place (`switch.rs` has those where it hasn't).
 
 use egui::Rect;
 

@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use egui::Rect;
 
+use crate::app::animation::pane_motion::DrawnCard;
 use crate::app::workspace::draw::metrics::MetricsKey;
 use crate::app::workspace::layout::Divider;
 use crate::pane::PaneId;
@@ -79,6 +80,8 @@ pub(in crate::app) struct FrameLayout {
     pub(in crate::app) focused_card: Option<crate::app::animation::handoff::FocusedCard>,
     /// The tab (by uid) drawn last frame, to tell when another comes on screen.
     pub(in crate::app) drawn_tab: Option<u64>,
+    /// Its cards as they were drawn: a pinned one starts from there in the next tab.
+    pub(in crate::app) drawn_cards: Vec<DrawnCard>,
     /// Area available for panes in the current window (used to size new terminals).
     pub(in crate::app) content_area: Rect,
     /// Where each character's bitmap is in egui's font atlas (shared by all panes).
@@ -103,6 +106,7 @@ impl Default for FrameLayout {
             draw_bufs: Default::default(),
             focused_card: None,
             drawn_tab: None,
+            drawn_cards: Vec::new(),
             content_area: Rect::NOTHING,
             glyphs: GlyphCache::default(),
             cursors: HashMap::new(),

@@ -38,7 +38,8 @@ All notable changes to nex are documented here. The format follows
   of the window: dropped next to one pane, it takes the nearest side, and splitting it puts the new
   pane with the tab's others. Drop another pane on its top or bottom edge (its left or right one,
   for a pinned pane along the top or bottom) and the two share that side in this tab; the other tabs
-  keep the pinned pane at its full length. Several pinned panes keep their order in every tab, and
+  keep the pinned pane at its full length, and it eases from one length to the other as you switch.
+  Several pinned panes keep their order in every tab, and
   equalizing the splits leaves them at their size. Where the tabs of a saved session disagree, the
   one on screen wins.
 - The trailer on the website and in the README opens with the agents and the project notes, and gives

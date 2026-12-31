@@ -1,6 +1,7 @@
 //! Pane layout transitions: a split slides the new pane out of the seam, a closed pane
 //! collapses toward its outer edge and fades while its neighbor takes the space, and focus
-//! dimming fades instead of switching.
+//! dimming fades instead of switching. A pinned pane whose length differs in the tab that
+//! comes on screen eases there from where the last tab drew it.
 //!
 //! Only the cards move. Terminals are laid out (and their PTYs sized) at the target rect
 //! once; while a card is in motion its cached shapes are just translated and clipped.
@@ -13,11 +14,33 @@ use crate::pane::{Axis, PaneId};
 use crate::ui::motion::glide::{self, Glide, ease_out};
 
 /// Length of a split / close transition, in seconds.
-const PANE_ANIM: f64 = 0.18;
+pub(super) const PANE_ANIM: f64 = 0.18;
 /// Length of the focus dim / ring fade, in seconds.
 const FOCUS_FADE: f64 = 0.12;
 /// A pane coming back on screen mid-transition (unzoom) grows in from this scale.
 const APPEAR_SCALE: f32 = 0.97;
+
+/// A card less than this from its place is there: rounding, not a move to animate.
+const STILL: f32 = 0.5;
+
+/// A card as the last frame drew it, in whichever tab was shown.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DrawnCard {
+    pub(in crate::app) id: PaneId,
+    pub(in crate::app) card: Rect,
+    /// It was zoomed, or its content scaled with it.
+    pub(in crate::app) scaled: bool,
+}
+
+/// A pinned pane on its way from where the last tab drew it to its place in this one.
+struct Arrival {
+    from: Rect,
+    start: f64,
+    /// In seconds.
+    length: f64,
+    /// Its content scales with its card (it is, or was, zoomed).
+    scaled: bool,
+}
 
 /// Where a pane is drawn this frame.
 pub(in crate::app) struct Placed {
@@ -63,6 +86,8 @@ pub(in crate::app) struct PaneMotion {
     /// Start rects of the running transition.
     from: HashMap<PaneId, Rect>,
     start: f64,
+    /// Pinned panes easing in from their place in the last tab, each on a clock of its own.
+    arrivals: HashMap<PaneId, Arrival>,
     ghosts: Vec<Ghost>,
     focus: HashMap<PaneId, Glide>,
     /// Panes that came on screen during the running transition: they fade in.
@@ -78,6 +103,8 @@ impl PaneMotion {
     fn restart(&mut self, now: f64) {
         self.from = self.last.iter().map(|(id, (drawn, _))| (*id, *drawn)).collect();
         self.start = now;
+        // They go on from where they are, with the others.
+        self.arrivals.clear();
     }
 
     /// `new` was split off `target`: it grows out of `target`'s far edge as `target` shrinks.
@@ -160,6 +187,8 @@ impl PaneMotion {
             self.top = None;
             self.scaling = None;
         }
+        let animations = glide::animations(ctx);
+        self.arrivals.retain(|id, a| animations && now - a.start < a.length && targets.iter().any(|(t, _)| t == id));
         let running = !self.from.is_empty();
         let e = ease_out(t);
         let placed: Vec<Placed> = targets
@@ -171,12 +200,15 @@ impl PaneMotion {
                     self.from.insert(id, Rect::from_center_size(goal.center(), goal.size() * APPEAR_SCALE));
                     self.appearing.insert(id);
                 }
-                let card = match held {
-                    Some((h, r)) if h == id => r,
+                let arrival = self.arrivals.get(&id);
+                let card = match (held, arrival) {
+                    (Some((h, r)), _) if h == id => r,
+                    (_, Some(a)) => a.from.lerp_towards(&goal, ease_out(((now - a.start) / a.length) as f32)),
                     _ => self.from.get(&id).map_or(goal, |f| f.lerp_towards(&goal, e)),
                 };
                 let alpha = if self.appearing.contains(&id) { e } else { 1.0 };
-                Placed { id, card, target, alpha, on_top: self.top == Some(id), scale_content: self.scaling == Some(id) }
+                let scale_content = self.scaling == Some(id) || arrival.is_some_and(|a| a.scaled);
+                Placed { id, card, target, alpha, on_top: self.top == Some(id), scale_content }
             })
             .collect();
 
@@ -187,15 +219,27 @@ impl PaneMotion {
         for g in self.ghosts.iter_mut().filter(|g| g.to.is_none()) {
             g.to = Some(collapse(g.card, targets));
         }
-        if !self.from.is_empty() || !self.ghosts.is_empty() {
+        if !self.from.is_empty() || !self.ghosts.is_empty() || !self.arrivals.is_empty() {
             ctx.request_repaint();
         }
         placed
     }
 
-    /// Pane `id` belongs at `rect` and is drawn there from now on, whatever is running: for a
-    /// pinned pane in a tab that comes back on screen, where it may have been elsewhere.
-    pub(in crate::app) fn settle(&mut self, id: PaneId, rect: Rect) {
+    /// The tab came on screen with pinned pane `id`, whose place in it is `rect`: ease its card
+    /// there over `length` seconds from where the last frame drew it (`from`), or have it there
+    /// at once if that is the same place or it wasn't on screen. Where this tab itself last had
+    /// it doesn't matter: it may have been moved since. `zoomed`: `rect` is the whole tab's.
+    pub(in crate::app) fn arrive(&mut self, ctx: &egui::Context, id: PaneId, rect: Rect, from: Option<DrawnCard>, zoomed: bool, length: f64) {
+        self.settle(id, rect);
+        let moved = |d: &DrawnCard| (d.card.min - rect.min).abs().max_elem() > STILL || (d.card.max - rect.max).abs().max_elem() > STILL;
+        if let Some(d) = from.filter(moved).filter(|_| glide::animations(ctx)) {
+            self.arrivals.insert(id, Arrival { from: d.card, start: ctx.input(|i| i.time), length, scaled: d.scaled || zoomed });
+        }
+    }
+
+    /// Pane `id` belongs at `rect` and is drawn there from now on, whatever is running.
+    fn settle(&mut self, id: PaneId, rect: Rect) {
+        self.arrivals.remove(&id);
         self.from.remove(&id);
         self.appearing.remove(&id);
         self.top = self.top.filter(|&p| p != id);
