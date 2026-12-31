@@ -99,14 +99,11 @@ impl App {
                 tab.motion.arrive(&ctx, id, rect, from, tab.zoomed, transition::length(shown.style));
             }
         }
-        if self.collect_views(&ctx, rects, &goals, held, mini, views).is_none() {
-            return;
-        }
-        let zoomed = self.cur_tab().is_some_and(|t| t.zoomed);
+        let Some(zoomed) = self.collect_views(&ctx, tab_uid, rects, &goals, held, mini, views) else { return };
         self.frame.drawn_cards.clear();
         self.frame.drawn_cards.extend(views.iter().map(|v| DrawnCard { id: v.id, card: v.card, scaled: v.scale_content || zoomed }));
         let pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
-        self.paint_ghosts(ui, theme, headers);
+        self.paint_ghosts(ui, tab_uid, theme, headers);
         self.pending.extend(dropped);
         for (id, t) in self.panes.terminals() {
             t.set_visible(rects.iter().any(|(r, _)| *r == id) || visitor.is_some_and(|(v, _)| v == id));
@@ -139,19 +136,22 @@ impl App {
         }
     }
 
-    /// Fills `views` with the shown tab's panes where its motion puts them this frame, in
-    /// paint order. `None` if there is no tab to show.
+    /// Fills `views` with the panes of tab `uid`, laid out at `rects`, where its motion puts
+    /// them this frame, in paint order. Returns whether it is zoomed; `None` if it is gone. It
+    /// may not be the shown tab any more: a pane drag shows another one mid-frame.
+    #[allow(clippy::too_many_arguments)]
     fn collect_views(
         &mut self,
         ctx: &egui::Context,
+        uid: u64,
         rects: &[(PaneId, Rect)],
         goals: &HashMap<PaneId, Rect>,
         held: Option<(PaneId, Rect)>,
         mini: bool,
         views: &mut Vec<PaneView>,
-    ) -> Option<()> {
+    ) -> Option<bool> {
         let dragging = held.map(|(id, _)| id);
-        let tab = self.cur_tab_mut()?;
+        let tab = self.tabs.all_mut().find(|t| t.uid == uid)?;
         let focused = tab.focused;
         let multi = rects.len() > 1;
         for p in tab.motion.frame(ctx, rects, goals, held) {
@@ -172,16 +172,16 @@ impl App {
         // The dragged card goes over the others (and a pane shrinking out of a zoom over
         // the panes fading back in).
         views.sort_by_key(|v| (v.lifted, v.on_top));
-        Some(())
+        Some(tab.zoomed)
     }
 
-    /// Closed panes fade out underneath the panes growing into their space.
-    fn paint_ghosts(&self, ui: &Ui, theme: &Theme, headers: Option<f32>) {
+    /// Closed panes of tab `uid` fade out underneath the panes growing into their space.
+    fn paint_ghosts(&self, ui: &Ui, uid: u64, theme: &Theme, headers: Option<f32>) {
         // Closing panes are unfocused glass over the wallpaper.
         let backdrop = Backdrop::get(ui.ctx());
         let ghost_glass = backdrop.wallpaper.then(|| paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, 0.0));
         let now = ui.input(|i| i.time);
-        let Some(tab) = self.cur_tab() else { return };
+        let Some(tab) = self.tabs.all().find(|t| t.uid == uid) else { return };
         for g in tab.motion.ghosts() {
             paint_ghost(ui.painter(), g, now, theme, headers, ghost_glass);
         }

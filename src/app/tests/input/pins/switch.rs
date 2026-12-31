@@ -482,6 +482,37 @@ fn a_pin_coming_from_a_zoom_goes_on_scaling_through_a_split() {
 }
 
 #[test]
+fn a_pane_held_over_a_tab_and_let_go_on_nothing_takes_the_pin_back_without_a_jump() {
+    // Let go at once, mid-way or after the pin has settled in the tab that opened.
+    for wait in [0, 5, SETTLE] {
+        let (mut s, left, _, pin, mut last) = full_pin();
+        let other = s.app.tabs[1].uid;
+        let home = s.shown_uid();
+        let (from, over) = (s.header(left), s.tab_at(other));
+        s.grab(from, over);
+        for _ in 0..200 {
+            steadily(&mut s, pin, &mut last, 1, "held");
+            if s.app.frame.drawn_tab == Some(other) {
+                break;
+            }
+        }
+        assert_eq!(s.app.frame.drawn_tab, Some(other));
+        steadily(&mut s, pin, &mut last, wait, "opened");
+        let own = s.tab_at(home);
+        s.frame(vec![Event::PointerMoved(own)]);
+        steadily(&mut s, pin, &mut last, 1, "over its own tab");
+        // The frame of the release is one of those looked at.
+        let out = s.frame(vec![btn(own, false)]);
+        let now = (drawn_on_screen(&s, pin), cursor_top(&s, &out, pin));
+        assert!((now.0.bottom() - last.0.bottom()).abs() < 110.0, "let go after {wait}: {:?} to {:?}", last.0, now.0);
+        last = now;
+        steadily(&mut s, pin, &mut last, SETTLE, "let go");
+        assert_eq!(s.shown_uid(), home);
+        assert_eq!(drawn(&s, pin), s.card(pin));
+    }
+}
+
+#[test]
 fn a_drop_preview_mid_way_does_not_make_its_text_jump() {
     let (mut s, left, _, pin, mut last) = full_pin();
     let other = s.app.tabs[1].uid;

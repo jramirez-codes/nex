@@ -248,6 +248,8 @@ impl App {
         };
         // Let go on nothing after opening another tab: back to the pane's own.
         if dropped.is_none() && !s.at_home {
+            // This frame still draws the tab being left: its cards go on from where they are.
+            self.kick_shown(ctx);
             self.show_tab_uid(home);
         }
         self.kick_shown(ctx);
