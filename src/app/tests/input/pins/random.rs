@@ -32,6 +32,12 @@ fn own_panes(s: &TestApp, uid: u64) -> usize {
     s.app.tabs.all().find(|t| t.uid == uid).map_or(0, |t| t.root.iter().filter(|&p| !s.app.sticky.contains(p)).count())
 }
 
+/// The panes of the tab with tree `root` that share a pin's band.
+fn company(s: &TestApp, root: &Node) -> Vec<PaneId> {
+    let outside = s.app.sticky.outside(root).map_or_else(Vec::new, |n| n.panes());
+    root.iter().filter(|&p| !s.app.sticky.contains(p) && !outside.contains(&p)).collect()
+}
+
 /// One random thing done to the window, within the caps: what it was.
 fn step(s: &mut TestApp, rng: &mut Rng) -> String {
     let Some(shown) = s.app.cur_tab() else {
@@ -46,7 +52,16 @@ fn step(s: &mut TestApp, rng: &mut Rng) -> String {
     let (any, a, b) = (rng.pick(&all), rng.pick(&here), rng.pick(&here));
     let dir = rng.pick(&SIDES);
     let axis = rng.pick(&[Axis::Horizontal, Axis::Vertical]);
-    let (name, action) = match rng.below(20) {
+    // A pin of the shown tab, an ordinary pane there or (with room) anywhere, and a pane
+    // sharing a band there.
+    let (pins, sharing) = (s.app.sticky.ids(), company(s, &shown.root));
+    let own: Vec<PaneId> = here.iter().copied().filter(|p| !pins.contains(p)).collect();
+    let anywhere: Vec<PaneId> = all.iter().copied().filter(|p| !pins.contains(p)).collect();
+    let pin = (!pins.is_empty()).then(|| rng.pick(&pins));
+    let beside = (!sharing.is_empty()).then(|| rng.pick(&sharing));
+    let mine = (!own.is_empty()).then(|| rng.pick(&own));
+    let brought = (room && !anywhere.is_empty()).then(|| rng.pick(&anywhere));
+    let (name, action) = match rng.below(26) {
         0 if more_tabs => ("NewTab".to_string(), Action::NewTab),
         1 if !tabs.is_empty() => {
             let i = rng.below(tabs.len());
@@ -83,6 +98,16 @@ fn step(s: &mut TestApp, rng: &mut Rng) -> String {
             s.frames(2);
             return format!("set_split_ratio({path:?}, {ratio})");
         }
+        // An ordinary pane dropped on an edge of a pin, or of a pane sharing its band.
+        n @ 20..=25 => {
+            let (pane, target) = match n {
+                20..=22 => (mine, pin),
+                23 => (brought, pin),
+                _ => (mine, beside),
+            };
+            let (Some(pane), Some(target)) = (pane, target) else { return "nothing".into() };
+            (format!("MovePane({pane}, {target}, {dir:?})"), Action::MovePane(pane, target, dir))
+        }
         _ => return "nothing".into(),
     };
     s.act(action);
@@ -92,7 +117,7 @@ fn step(s: &mut TestApp, rng: &mut Rng) -> String {
 fn check(s: &TestApp) {
     everywhere_the_same(s);
     assert!(s.app.sticky.sizes_hold(), "{:?}", s.app.sticky);
-    let mut listed = Vec::new();
+    let (mut listed, mut own) = (Vec::new(), Vec::new());
     for t in s.app.tabs.all() {
         let panes = t.root.panes();
         for pin in s.app.sticky.ids() {
@@ -103,8 +128,13 @@ fn check(s: &TestApp) {
         once.dedup();
         assert_eq!(once.len(), panes.len(), "tab {} lists a pane twice: {panes:?}", t.uid);
         assert!(panes.contains(&t.focused), "tab {} has focus on {}, not in it", t.uid, t.focused);
+        own.extend(panes.iter().copied().filter(|&p| !s.app.sticky.contains(p)));
         listed.extend(panes);
     }
+    let count = own.len();
+    own.sort_unstable();
+    own.dedup();
+    assert_eq!(own.len(), count, "a pane is in two tabs");
     for id in live(s) {
         assert!(listed.contains(&id), "pane {id} is in no tab");
     }
@@ -123,16 +153,24 @@ impl Drop for Failing {
 
 #[test]
 fn whatever_is_done_every_tab_agrees_on_the_pins() {
+    let mut shared = 0;
     for seed in [1_u64, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut s = desktop();
         let mut at = Failing(seed, 0, String::new());
         for i in 0..60 {
             (at.1, at.2) = (i, "running".into());
+            let before = live(&s);
             at.2 = step(&mut s, &mut rng);
             check(&s);
+            let after = live(&s);
+            for id in before {
+                assert!(after.contains(&id) || at.2 == format!("ClosePane({id})"), "pane {id} is lost");
+            }
+            shared += usize::from(s.app.tabs.all().any(|t| s.app.sticky.shared(&t.root)));
         }
         at.2 = format!("restored after {}", at.2);
         everywhere_the_same(&reopened(&s));
     }
+    assert!(shared > 150, "shared bands in only {shared} steps");
 }
