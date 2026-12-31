@@ -37,7 +37,8 @@ pub struct Peer {
 /// - `@me`, `@parent`, `@children`
 /// - `@task`: whoever gave `me` its current task; its parent, or `user`, if nobody did
 /// - an id, or a name (one of `me`'s children first, then anyone's): the name it was spawned
-///   with, or, if no running agent has that one, the name it is listed under
+///   with, or, only if no agent at all (exited ones included) has that one, the name it is
+///   listed under
 pub fn resolve(peers: &[Peer], me: Option<&str>, task_from: Option<&str>, to: &str) -> Result<Vec<String>, String> {
     let to = to.trim();
     let mine = || me.and_then(|m| peers.iter().find(|p| p.id == m));
@@ -61,11 +62,8 @@ pub fn resolve(peers: &[Peer], me: Option<&str>, task_from: Option<&str>, to: &s
                 return if p.exited { Err(format!("{} ({}) has exited", p.name, p.id)) } else { Ok(vec![p.id.clone()]) };
             }
             let mut named: Vec<&Peer> = peers.iter().filter(|p| p.name == to).collect();
-            if named.iter().all(|p| p.exited) {
-                let shown: Vec<&Peer> = peers.iter().filter(|p| !p.exited && p.shown.as_deref() == Some(to)).collect();
-                if !shown.is_empty() {
-                    named = shown;
-                }
+            if named.is_empty() {
+                named = peers.iter().filter(|p| p.shown.as_deref() == Some(to)).collect();
             }
             let live: Vec<&Peer> = named.iter().copied().filter(|p| !p.exited).collect();
             let kids: Vec<&Peer> = live.iter().copied().filter(|p| me.is_some() && p.parent.as_deref() == me).collect();
@@ -408,7 +406,8 @@ mod tests {
         let mut p = [shown("a1", "one", "two", None), peer("a2", "two", None)];
         assert_eq!(both(&p, None, "two"), found("a2"), "a spawn name beats a listed one");
         p[1].exited = true;
-        assert_eq!(both(&p, None, "two"), (Some(vec!["a1".into()]), Some("a2".into())), "send wants a running one");
+        assert_eq!(resolve(&p, None, None, "two"), Err("two has exited".into()), "not another agent listed as that");
+        assert_eq!(lookup(&p, None, "two"), Some("a2".into()));
         let p = [shown("a1", "one", "Project", Some("lead1")), shown("a2", "two", "Project", Some("lead2"))];
         assert!(resolve(&p, None, None, "Project").unwrap_err().contains("a1, a2"));
         assert_eq!(lookup(&p, None, "Project"), None);
