@@ -75,6 +75,9 @@ pub(in crate::app) struct FrameLayout {
     pub(in crate::app) metrics_key: Option<MetricsKey>,
     /// Terminal (content) rects from the current frame, used for mouse hit-testing.
     pub(in crate::app) term_rects: Vec<(PaneId, Rect)>,
+    /// What shows of the terminals (pinned ones easing to their place) whose rect in
+    /// `term_rects` starts above that: the mouse is over them only there.
+    pub(in crate::app) term_views: Vec<(PaneId, Rect)>,
     /// Card rects (including header), used for directional focus.
     pub(in crate::app) card_rects: Vec<(PaneId, Rect)>,
     /// The lists drawing the panes fills each frame, kept for their allocations.
@@ -106,6 +109,7 @@ impl Default for FrameLayout {
             metrics: HashMap::new(),
             metrics_key: None,
             term_rects: Vec::new(),
+            term_views: Vec::new(),
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
             focused_card: None,

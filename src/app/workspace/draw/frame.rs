@@ -57,6 +57,7 @@ impl App {
     /// [`Self::panes_area`], with the frame's lists in `bufs`.
     fn panes_area_with(&mut self, ui: &mut Ui, area: Rect, theme: &Theme, bufs: &mut DrawBuffers) {
         self.frame.term_rects.clear();
+        self.frame.term_views.clear();
         self.frame.card_rects.clear();
         self.frame.focused_card = None;
         let ctx = ui.ctx().clone();

@@ -4,11 +4,11 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Rect, Shape};
+use egui::{Color32, Event, Pos2, Rect, Shape, Vec2};
 
 use super::{phone, pinned, split};
 use crate::app::actions::Action;
-use crate::app::tests::{DESKTOP, PHONE, SETTLE, TestApp, quiet_shell, repaint_delay};
+use crate::app::tests::{DESKTOP, PHONE, SETTLE, TestApp, btn, quiet_shell, repaint_delay};
 use crate::config::{Config, TabAnimation};
 use crate::pane::{Axis, Direction, PaneId};
 
@@ -215,6 +215,88 @@ fn its_text_moves_with_the_card_and_never_jumps() {
         }
         assert!((last - start).abs() > 100.0, "it moved: {start} to {last}");
     }
+}
+
+/// The text a double click at `pos` selects in terminal `id`.
+fn word_at(s: &mut TestApp, id: PaneId, pos: Pos2) -> Option<String> {
+    s.click(pos);
+    s.click(pos);
+    s.app.panes.terminal(id).unwrap().selection_text()
+}
+
+#[test]
+fn the_mouse_hits_the_row_it_is_over_while_the_card_eases() {
+    let (mut s, _, _, pin) = sharing(Config { cursor_color: CURSOR, cursor_blink: false, ..quiet_shell() });
+    let lines: String = (0..100).map(|i| format!("line{i}\r\n")).collect();
+    s.print(pin, &(lines + "last"));
+    s.app.panes.terminal_mut(pin).unwrap().generation += 1;
+    s.frames(SETTLE);
+    for tab in [1, 0] {
+        go(&mut s, Action::GotoTab(tab));
+        let out = s.frame(Vec::new());
+        assert_ne!(drawn(&s, pin), s.card(pin), "to {tab}: on its way");
+        // The cursor is painted just after the word on the last row.
+        let y = cursor_top(&s, &out, pin) + 4.0;
+        let (_, rect) = s.app.terminal_at(Pos2::new(s.card(pin).left() + 30.0, y)).expect("the pin's text");
+        let t = s.app.panes.terminal(pin).unwrap();
+        let m = s.app.pane_metrics(pin);
+        let (point, ..) = crate::render::point_at(Pos2::new(rect.left() + 2.0, y), rect, m, t);
+        assert_eq!(point.line, t.term.lock().grid().cursor.point.line, "to {tab}");
+        s.frames(SETTLE);
+    }
+    // A double click right after a switch takes the word under it.
+    go(&mut s, Action::GotoTab(1));
+    let out = s.frame(Vec::new());
+    let at = Pos2::new(s.card(pin).left() + 20.0, cursor_top(&s, &out, pin) + 4.0);
+    assert!(word_at(&mut s, pin, at).is_some_and(|w| w.starts_with("last") || w.starts_with("line")), "a word of the rows there");
+}
+
+#[test]
+fn while_the_card_eases_only_what_shows_of_its_terminal_takes_the_mouse() {
+    let (mut s, _, company, pin) = sharing(quiet_shell());
+    let lines: String = (0..100).map(|i| format!("line{i}\r\n")).collect();
+    s.print(pin, &lines);
+    for tab in [1, 0] {
+        go(&mut s, Action::GotoTab(tab));
+        let mut covered = 0;
+        for f in 0..SETTLE {
+            let (card, x) = (drawn(&s, pin), drawn(&s, pin).center().x);
+            let hit = |y: f32| s.app.terminal_at(Pos2::new(x, y)).map(|(id, _)| id);
+            assert_ne!(hit(card.top() + 6.0), Some(pin), "to {tab}, frame {f}: its header");
+            assert_eq!(hit(card.top() + 60.0), Some(pin), "to {tab}, frame {f}");
+            // Over the pane under it, in what the card still covers of it.
+            assert_eq!(hit(card.bottom() - 20.0), Some(pin), "to {tab}, frame {f}: the card's end");
+            assert_ne!(hit(card.bottom() + 2.0), Some(pin), "to {tab}, frame {f}: below the card");
+            if tab == 0 {
+                let header = s.card(company).top() + 6.0;
+                covered += usize::from(header < card.bottom());
+                if header > card.bottom() {
+                    assert_eq!(hit(header), None, "frame {f}: the header of the pane below");
+                }
+            }
+            s.frames(1);
+        }
+        assert!(tab == 1 || covered > 0, "the card covered the other pane at first");
+    }
+}
+
+#[test]
+fn a_drag_across_the_easing_ends_on_the_row_it_is_let_go_over() {
+    let (mut s, _, _, pin) = sharing(quiet_shell());
+    let lines: String = (0..100).map(|i| format!("line{i}\r\n")).collect();
+    s.print(pin, &lines);
+    go(&mut s, Action::GotoTab(1));
+    let at = drawn(&s, pin).left_top() + Vec2::new(12.0, 120.0);
+    s.frame(vec![Event::PointerMoved(at), btn(at, true)]);
+    s.frames(SETTLE);
+    let to = at + Vec2::new(30.0, 0.0);
+    s.frame(vec![Event::PointerMoved(to)]);
+    let (_, rect) = s.app.terminal_at(to).unwrap();
+    let t = s.app.panes.terminal(pin).unwrap();
+    let (point, ..) = crate::render::point_at(to, rect, s.app.pane_metrics(pin), t);
+    let term = t.term.lock();
+    let range = term.selection.as_ref().and_then(|r| r.to_range(&term)).expect("a selection");
+    assert!(range.start.line == point.line || range.end.line == point.line, "{range:?} {point:?}");
 }
 
 #[test]

@@ -64,7 +64,7 @@ impl App {
             } else {
                 press.gesture = TouchGesture::Selecting;
                 let (id, rect, origin) = (press.id, press.rect, press.origin);
-                self.start_touch_selection(id, rect, origin);
+                self.start_touch_selection(id, self.rect_now(id, rect), origin);
             }
         }
         if let Some(f) = self.input.mouse.fling.as_mut() {

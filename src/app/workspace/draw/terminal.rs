@@ -40,13 +40,15 @@ const BADGE_ALPHA: u8 = 140;
 
 /// Where a terminal pane's content goes, and the cell size it is laid out with.
 struct Placement {
-    /// In the pane's slot: what the terminal is sized and hit-tested against.
+    /// In the pane's slot: what the terminal is sized and (but for `easing`) hit-tested against.
     term_rect: Rect,
     /// In the card where it is drawn.
     card_term: Rect,
     m: CellMetrics,
     /// How many of its top rows are out of view above the card's content area.
     rows_above: usize,
+    /// A pinned card easing to its place, its content clipped by it rather than scaled.
+    easing: bool,
 }
 
 impl App {
@@ -112,7 +114,15 @@ impl App {
         if offset > 0 {
             scrollback_badge(painter, pane.card, content_top, offset, theme);
         }
-        self.frame.term_rects.push((id, term_rect));
+        if at.easing {
+            // The mouse goes by what is painted: the grid where it was moved to, and only as
+            // much of it as the card shows.
+            let origin = term_rect.min + content_shift(pane, &at);
+            self.frame.term_rects.push((id, Rect::from_min_max(origin, at.card_term.max)));
+            self.frame.term_views.push((id, at.card_term));
+        } else {
+            self.frame.term_rects.push((id, term_rect));
+        }
         cursor_blinks || caret_blinks
     }
 
@@ -148,7 +158,7 @@ impl App {
         }
         let rows_above = if easing { rows_above(t, rows_in(card_term.height())) } else { 0 };
         let typing = t.last_input.elapsed() < BLINK_INTERVAL;
-        Some((Placement { term_rect, card_term, m, rows_above }, typing))
+        Some((Placement { term_rect, card_term, m, rows_above, easing }, typing))
     }
 }
 
@@ -230,7 +240,7 @@ fn paint_contents(
 /// it while zooming, shifted with its corner while gliding, `None` once it is in place.
 fn content_transform(pane: &PaneView, at: &Placement) -> Option<TSTransform> {
     let term_rect = at.term_rect;
-    let shift = pane.card.min - pane.target.min - Vec2::new(0.0, at.rows_above as f32 * at.m.height);
+    let shift = content_shift(pane, at);
     if pane.scale_content && pane.card != pane.target {
         let at = at.card_term;
         let scale = (at.width() / term_rect.width()).min(at.height() / term_rect.height()).max(0.0);
@@ -240,6 +250,12 @@ fn content_transform(pane: &PaneView, at: &Placement) -> Option<TSTransform> {
     } else {
         None
     }
+}
+
+/// How far unscaled content is moved from its slot: with the card's corner, and up by the rows
+/// above the view.
+fn content_shift(pane: &PaneView, at: &Placement) -> Vec2 {
+    pane.card.min - pane.target.min - Vec2::new(0.0, at.rows_above as f32 * at.m.height)
 }
 
 /// Whether a pane's cursor blinks: only the focused pane's, in a focused window, when the

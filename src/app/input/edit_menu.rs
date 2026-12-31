@@ -143,7 +143,9 @@ impl App {
     /// Where pane `id`'s body is on screen, for keeping its menu inside.
     fn menu_bounds(&self, id: PaneId, target: Target) -> Option<Rect> {
         let rects = if target == Target::Note { &self.frame.card_rects } else { &self.frame.term_rects };
-        rects.iter().find(|(p, _)| *p == id).map(|(_, r)| *r)
+        let rect = rects.iter().find(|(p, _)| *p == id)?.1;
+        let view = self.frame.term_views.iter().find(|(p, _)| *p == id && target == Target::Terminal);
+        Some(view.map_or(rect, |(_, v)| rect.intersect(*v)))
     }
 
     /// Whether pane `id` has a selection.
