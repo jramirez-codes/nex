@@ -12,8 +12,11 @@ use crate::app::workspace::panes::Pane;
 use crate::app::workspace::panes::pins::Pins;
 use crate::app::workspace::tabs::tab::Tab;
 use crate::app::workspace::tabs::tab_set::TabSet;
-use crate::pane::{PaneId, PaneKind};
+use crate::pane::{Direction, PaneId, PaneKind};
 use crate::session::{PaneState, Session};
+
+/// A pinned pane of a saved session: its number, the id it takes and its saved place.
+type SavedPin = (u32, PaneId, Option<(Direction, f32)>);
 
 /// How many of the other tabs' panes open on a frame.
 const RESTORE_PANES_PER_FRAME: usize = 2;
@@ -27,15 +30,18 @@ impl App {
         let saved = saved_tabs(&s);
         // The pinned panes met so far, by their saved number: every tab lists each one, the
         // first leaf with a number takes an id and the rest share it.
-        let mut pins: Vec<(u32, PaneId)> = Vec::new();
+        let mut pins: Vec<SavedPin> = Vec::new();
         let mut reserved: Vec<(Vec<PaneId>, u64)> = Vec::new();
         for t in &saved {
             let mut ids = Vec::new();
             for p in t.root.leaves() {
-                let shared = p.sticky.and_then(|n| pins.iter().find(|(m, _)| *m == n)).map(|&(_, id)| id);
+                let shared = p.sticky.and_then(|n| pins.iter_mut().find(|(m, ..)| *m == n)).map(|(_, id, place)| {
+                    *place = place.or(p.place);
+                    *id
+                });
                 let id = shared.unwrap_or_else(|| self.alloc_pane_id());
                 if let (Some(n), None) = (p.sticky, shared) {
-                    pins.push((n, id));
+                    pins.push((n, id, p.place));
                 }
                 ids.push(id);
             }
@@ -68,12 +74,21 @@ impl App {
         }
         let home = if s.explorer.is_some() { built.pop() } else { None };
         self.tabs = TabSet::restored(built, home, s.active, s.explorer_active);
-        pins.sort_by_key(|&(n, _)| n);
-        let pins: Vec<PaneId> = pins.into_iter().map(|(_, id)| id).collect();
-        // Where the tabs disagree on a pinned pane's place, the one shown wins.
-        let trees = self.tabs.current().into_iter().chain(self.tabs.all()).map(|t| &t.root);
-        self.sticky = Pins::read(trees, &pins, self.pin_room(), self.default_place());
-        self.lay_pinned();
+        pins.sort_by_key(|&(n, ..)| n);
+        let placed: Option<Vec<_>> = pins.iter().map(|&(_, id, place)| place.map(|(side, share)| (id, side, share))).collect();
+        let pins = match placed {
+            Some(places) => Pins::placed(places),
+            None => {
+                let ids: Vec<PaneId> = pins.iter().map(|&(_, id, _)| id).collect();
+                // Where the tabs disagree on a pinned pane's place, the one shown wins.
+                let trees = self.tabs.current().into_iter().chain(self.tabs.all()).map(|t| &t.root);
+                let pins = Pins::read(trees, &ids, self.pin_room(), self.default_place());
+                self.tabs.all_mut().for_each(|t| pins.unfill(&mut t.root));
+                pins
+            }
+        };
+        self.sticky = pins.clone();
+        self.set_pins(pins, None);
         self.session.pending = pending;
 
         self.open_shown_pending(ctx);
@@ -172,7 +187,7 @@ impl App {
             if !self.open_pending_pane(ctx, p) {
                 self.session.pending.failed.push(p.id);
                 // A pinned pane that didn't open isn't pinned.
-                self.sticky.remove(p.id);
+                self.forget_pin(p.id);
                 self.drop_failed_pane(p.id);
             }
         }
@@ -229,7 +244,6 @@ impl App {
                 self.tabs.remove(i);
             }
         }
-        self.lay_pinned();
         self.prune_sticky_tabs();
     }
 

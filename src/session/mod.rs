@@ -18,7 +18,7 @@ use serde::de::{IgnoredAny, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::pane::Axis;
+use crate::pane::{Axis, Direction};
 
 /// Format version written to and required in the file.
 pub const VERSION: u32 = 1;
@@ -74,6 +74,9 @@ pub struct PaneState {
     /// one pane, opened once. Saved as `"sticky": true` plus `"pin": n` when `n` isn't 0, so
     /// a session with one pinned pane reads and writes as before multiple pins.
     pub sticky: Option<u32>,
+    /// A pinned leaf's side and share of the window, saved only when a tab's panes share a
+    /// pinned pane's band, as such a tab's tree may not tell; `None` otherwise.
+    pub place: Option<(Direction, f32)>,
     /// A note pane's file in its folder (`cwd`): `plan.md`. `None` for every other kind.
     pub note: Option<String>,
     /// A note pane's host when its folder (`cwd`) is on one; `None` for a local note and
@@ -176,6 +179,10 @@ impl Serialize for NodeOut<'_> {
             #[serde(skip_serializing_if = "Option::is_none")]
             pin: Option<u32>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            share: Option<Short>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            side: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             sticky: Option<bool>,
         }
         #[derive(Serialize)]
@@ -199,6 +206,8 @@ impl Serialize for NodeOut<'_> {
                 note: p.note.as_deref().filter(|_| p.kind == PaneKind::Note),
                 note_host: p.note_host.as_ref().filter(|_| p.kind == PaneKind::Note).map(|h| HostOut { destination: &h.destination, opts: &h.opts }),
                 pin: p.sticky.filter(|&n| n != 0),
+                share: p.place.filter(|_| p.sticky.is_some()).map(|(_, share)| Short(share)),
+                side: p.place.filter(|_| p.sticky.is_some()).and_then(|(side, _)| SIDES.iter().find(|s| s.0 == side)).map(|s| s.1),
                 sticky: p.sticky.map(|_| true),
             }
             .serialize(s),
@@ -322,6 +331,8 @@ struct RawNode {
     note_host: Loose<Obj<RawHost>>,
     pin: Loose<u64>,
     ratio: Loose<f64>,
+    share: Loose<f64>,
+    side: Loose<String>,
     sticky: Loose<bool>,
 }
 
@@ -358,6 +369,15 @@ fn sanitize_tab(raw: Loose<Obj<RawTab>>) -> Option<TabState> {
     Some(TabState { root, focused, zoomed: raw.zoomed.ok().unwrap_or(false) })
 }
 
+const SIDES: [(Direction, &str); 4] = [(Direction::Left, "left"), (Direction::Right, "right"), (Direction::Up, "up"), (Direction::Down, "down")];
+
+/// A pinned leaf's place, if both halves of it read well.
+fn sanitize_place(side: Loose<String>, share: Loose<f64>) -> Option<(Direction, f32)> {
+    let (name, share) = (side.ok()?, share.ok()? as f32);
+    let side = SIDES.iter().find(|s| s.1 == name)?.0;
+    (share > 0.0 && share < 1.0).then_some((side, share))
+}
+
 /// Deepest split tree accepted; a real window never gets near it.
 const MAX_DEPTH: usize = 64;
 
@@ -383,6 +403,7 @@ fn sanitize_node(raw: RawNode, depth: usize) -> Option<PaneNode> {
         };
         let command = raw.command.ok().filter(|_| kind == PaneKind::Terminal).and_then(sanitize_command);
         let sticky = raw.sticky.ok().filter(|&s| s).map(|_| raw.pin.ok().and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+        let place = sticky.and_then(|_| sanitize_place(raw.side, raw.share));
         // A note leaf names its file, a plain `.md` name in its folder: else it isn't restored.
         let note = if kind == PaneKind::Note { Some(raw.note.ok().filter(|f| note_file_ok(f))?) } else { None };
         // Its host, if the folder is on one: a bad one drops the leaf too, as a note pane on
@@ -393,7 +414,7 @@ fn sanitize_node(raw: RawNode, depth: usize) -> Option<PaneNode> {
             Loose::Ok(h) => Some(sanitize_host(h.0)?),
             Loose::Bad => return None,
         };
-        return Some(PaneNode::Leaf(PaneState { kind, cwd, font_size, command, sticky, note, note_host }));
+        return Some(PaneNode::Leaf(PaneState { kind, cwd, font_size, command, sticky, place, note, note_host }));
     }
     let axis = match raw.axis.ok()?.as_str() {
         "horizontal" => Axis::Horizontal,

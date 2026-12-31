@@ -7,7 +7,6 @@ use egui::{Pos2, Rect};
 
 use crate::app::ssh::follow::Place;
 use crate::app::workspace::Location;
-use crate::app::workspace::layout::Node;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tabs::tab::Tab;
 use crate::app::{App, PANE_GAP};
@@ -149,17 +148,10 @@ impl App {
         let (room, pins) = (self.pin_room(), self.sticky.clone());
         match self.tab_with(target) {
             Some(tab) => {
-                match pins.stand_in(&tab.root, target, room) {
-                    Some(own) => {
-                        tab.root.split(own, axis, new);
-                        tab.motion.kick_split(ctx, own, axis, new);
-                    }
-                    // Only pinned panes here: it gets the space they leave.
-                    None => {
-                        tab.root = Node::Leaf(new);
-                        pins.lay(&mut tab.root);
-                        tab.motion.kick_reflow(ctx);
-                    }
+                match pins.split(&mut tab.root, target, axis, new, room) {
+                    Some(own) => tab.motion.kick_split(ctx, own, axis, new),
+                    // Nothing outside the pinned panes' bands: it gets the space they leave.
+                    None => tab.motion.kick_reflow(ctx),
                 }
                 tab.focused = new;
                 tab.zoomed = false;

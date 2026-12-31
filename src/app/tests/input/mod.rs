@@ -17,7 +17,6 @@ mod drop;
 mod edit_menu;
 mod keyboard_button;
 mod pins;
-mod pins_beside;
 mod sticky;
 mod tab_scroll;
 mod title_hold;

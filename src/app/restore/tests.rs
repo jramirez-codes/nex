@@ -20,7 +20,16 @@ fn focus_falls_back_to_the_nearest_open_pane() {
 fn a_failed_leaf_hands_its_split_to_its_sibling() {
     use crate::pane::Axis;
     let leaf = || {
-        PaneNode::Leaf(PaneState { kind: PaneKind::Explorer, cwd: None, font_size: None, command: None, sticky: None, note: None, note_host: None })
+        PaneNode::Leaf(PaneState {
+            kind: PaneKind::Explorer,
+            cwd: None,
+            font_size: None,
+            command: None,
+            sticky: None,
+            place: None,
+            note: None,
+            note_host: None,
+        })
     };
     let split = |a, b| PaneNode::Split { axis: Axis::Horizontal, ratio: 0.3, a: Box::new(a), b: Box::new(b) };
     let tree = split(leaf(), split(leaf(), leaf()));
@@ -31,7 +40,16 @@ fn a_failed_leaf_hands_its_split_to_its_sibling() {
 
 fn terminal(argv: &[&str]) -> PaneNode {
     let command = (!argv.is_empty()).then(|| argv.iter().map(|a| a.to_string()).collect());
-    PaneNode::Leaf(PaneState { kind: PaneKind::Terminal, cwd: None, font_size: None, command, sticky: None, note: None, note_host: None })
+    PaneNode::Leaf(PaneState {
+        kind: PaneKind::Terminal,
+        cwd: None,
+        font_size: None,
+        command,
+        sticky: None,
+        place: None,
+        note: None,
+        note_host: None,
+    })
 }
 
 fn two_shells_and_files(argv: &[&str]) -> Session {
@@ -101,6 +119,7 @@ fn restore_opens_the_shown_tab_first() {
                 font_size: None,
                 command: None,
                 sticky: None,
+                place: None,
                 note: None,
                 note_host: None,
             })),
@@ -110,6 +129,7 @@ fn restore_opens_the_shown_tab_first() {
                 font_size: None,
                 command: None,
                 sticky: None,
+                place: None,
                 note: None,
                 note_host: None,
             })),

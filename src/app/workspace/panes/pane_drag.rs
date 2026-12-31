@@ -195,7 +195,14 @@ impl App {
         // The middle of a pane swaps with it in the pane's own tab; brought from another
         // tab, the pane moves in beside it (right of a wide pane, below a tall one).
         if area.contains(at) {
-            rects.iter().find(|(id, r)| *id != s.pane && r.contains(at)).map(|&(id, r)| slot_target(id, r, at, s.at_home))
+            let (id, r) = *rects.iter().find(|(id, r)| *id != s.pane && r.contains(at))?;
+            let over = slot_target(id, r, at, s.at_home);
+            if let (DropTarget::Edge(id, dir), None, Some(tab)) = (over, zone(r, at), self.cur_tab()) {
+                // The middle of a pinned pane isn't an edge that shares its band.
+                let (id, dir) = self.sticky.outside_beside(&tab.root, id, dir, self.pin_room());
+                return Some(DropTarget::Edge(id, dir));
+            }
+            Some(over)
         } else if s.roams {
             self.strip_target(at, s.shown, s.home)
         } else {
