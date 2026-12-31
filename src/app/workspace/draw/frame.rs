@@ -5,12 +5,14 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use egui::{CursorIcon, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{CursorIcon, Id, Painter, Pos2, Rect, Sense, Shape, Ui, Vec2};
 use egui_glass::Material;
 
 use crate::app::animation::handoff::FocusedCard;
-use crate::app::animation::pane_motion::Ghost;
+use crate::app::animation::pane_motion::{DrawnCard, Ghost};
 use crate::app::animation::tab_switch::Shown;
+use crate::app::animation::transition;
+use crate::app::workspace::draw::cut::cut_out;
 use crate::app::workspace::draw::header::{TitleStyle, header_label};
 use crate::app::workspace::draw::pane::{CARD_BORDER, glass_focus};
 use crate::app::workspace::draw::{DrawBuffers, PANE_RADIUS, PaneView};
@@ -55,6 +57,7 @@ impl App {
     /// [`Self::panes_area`], with the frame's lists in `bufs`.
     fn panes_area_with(&mut self, ui: &mut Ui, area: Rect, theme: &Theme, bufs: &mut DrawBuffers) {
         self.frame.term_rects.clear();
+        self.frame.term_views.clear();
         self.frame.card_rects.clear();
         self.frame.focused_card = None;
         let ctx = ui.ctx().clone();
@@ -72,6 +75,7 @@ impl App {
             vertical: self.cfg.sidebar(),
             style: self.cfg.tab_animation,
         };
+        let sheets = ui.painter().add(Shape::Noop);
         let sheet = self.anim.switch.begin(ui, &shown);
         bufs.clear();
         let DrawBuffers { rects, dividers, views, lifted } = bufs;
@@ -86,19 +90,22 @@ impl App {
         }
         // Carried over from another tab: drawn over this one's panes, not laid out with them.
         let visitor = held.filter(|(id, _)| !rects.iter().any(|(r, _)| r == id));
-        // Pinned panes are where the last tab had them, not where this one last drew them.
+        // Pinned panes start where the last tab drew them, not where this one last did.
         if self.frame.drawn_tab.replace(tab_uid) != Some(tab_uid)
             && let Some(tab) = self.tabs.current_mut().filter(|t| t.uid == tab_uid)
         {
             for &(id, rect) in rects.iter().filter(|(id, _)| self.sticky.contains(*id)) {
-                tab.motion.settle(id, rect);
+                let from = self.frame.drawn_cards.iter().find(|d| d.id == id).copied();
+                tab.motion.arrive(&ctx, id, rect, from, tab.zoomed, transition::length(shown.style));
             }
         }
-        if self.collect_views(&ctx, rects, &goals, held, mini, views).is_none() {
-            return;
-        }
-        let pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
-        self.paint_ghosts(ui, theme, headers);
+        let Some(zoomed) = self.collect_views(&ctx, tab_uid, rects, &goals, held, mini, views) else { return };
+        self.frame.drawn_cards.clear();
+        self.frame.drawn_cards.extend(views.iter().map(|v| DrawnCard { id: v.id, card: v.card, scaled: v.scale_content || zoomed }));
+        let mut pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
+        // One on the move goes over those in their place (it may come from a zoom).
+        pinned.sort_by_key(|p| p.arriving);
+        self.paint_ghosts(ui, tab_uid, theme, headers);
         self.pending.extend(dropped);
         for (id, t) in self.panes.terminals() {
             t.set_visible(rects.iter().any(|(r, _)| *r == id) || visitor.is_some_and(|(v, _)| v == id));
@@ -113,9 +120,12 @@ impl App {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         self.anim.switch.end(ui, sheet);
-        // Over the sheet: they are in the same place in every tab, so they stay still while
-        // one tab gives way to another.
+        // Over the sheet: they don't leave with the old tab, but stay still while it gives way
+        // to another, or ease to their length in that one, over the panes sharing their band.
         for pane in pinned.iter().chain(lifted.iter()) {
+            if pane.arriving && !pane.lifted {
+                cut_out(ui, sheets, pane.card.expand(PANE_GAP));
+            }
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         if let Some((id, card)) = visitor {
@@ -129,19 +139,22 @@ impl App {
         }
     }
 
-    /// Fills `views` with the shown tab's panes where its motion puts them this frame, in
-    /// paint order. `None` if there is no tab to show.
+    /// Fills `views` with the panes of tab `uid`, laid out at `rects`, where its motion puts
+    /// them this frame, in paint order. Returns whether it is zoomed; `None` if it is gone. It
+    /// may not be the shown tab any more: a pane drag shows another one mid-frame.
+    #[allow(clippy::too_many_arguments)]
     fn collect_views(
         &mut self,
         ctx: &egui::Context,
+        uid: u64,
         rects: &[(PaneId, Rect)],
         goals: &HashMap<PaneId, Rect>,
         held: Option<(PaneId, Rect)>,
         mini: bool,
         views: &mut Vec<PaneView>,
-    ) -> Option<()> {
+    ) -> Option<bool> {
         let dragging = held.map(|(id, _)| id);
-        let tab = self.cur_tab_mut()?;
+        let tab = self.tabs.all_mut().find(|t| t.uid == uid)?;
         let focused = tab.focused;
         let multi = rects.len() > 1;
         for p in tab.motion.frame(ctx, rects, goals, held) {
@@ -155,22 +168,23 @@ impl App {
                 lifted: Some(p.id) == dragging,
                 alpha: p.alpha,
                 on_top: p.on_top,
+                arriving: p.arriving,
                 scale_content: p.scale_content || (mini && Some(p.id) == dragging),
             });
         }
         // The dragged card goes over the others (and a pane shrinking out of a zoom over
         // the panes fading back in).
         views.sort_by_key(|v| (v.lifted, v.on_top));
-        Some(())
+        Some(tab.zoomed)
     }
 
-    /// Closed panes fade out underneath the panes growing into their space.
-    fn paint_ghosts(&self, ui: &Ui, theme: &Theme, headers: Option<f32>) {
+    /// Closed panes of tab `uid` fade out underneath the panes growing into their space.
+    fn paint_ghosts(&self, ui: &Ui, uid: u64, theme: &Theme, headers: Option<f32>) {
         // Closing panes are unfocused glass over the wallpaper.
         let backdrop = Backdrop::get(ui.ctx());
         let ghost_glass = backdrop.wallpaper.then(|| paint::pane_material(self.cfg.background, self.cfg.background_opacity, backdrop.blurred, 0.0));
         let now = ui.input(|i| i.time);
-        let Some(tab) = self.cur_tab() else { return };
+        let Some(tab) = self.tabs.all().find(|t| t.uid == uid) else { return };
         for g in tab.motion.ghosts() {
             paint_ghost(ui.painter(), g, now, theme, headers, ghost_glass);
         }
@@ -180,8 +194,19 @@ impl App {
     /// its slot back home, and it takes no part in this tab's hit-testing.
     fn visiting_pane(&mut self, ui: &mut Ui, id: PaneId, card: Rect, mini: bool, theme: &Theme, blink_on: bool) {
         let Some(slot) = self.input.pane_drag.as_ref().map(|d| d.slot) else { return };
-        let pane =
-            PaneView { id, card, target: slot, focused: false, focus: 1.0, multi: true, lifted: true, alpha: 1.0, on_top: true, scale_content: mini };
+        let pane = PaneView {
+            id,
+            card,
+            target: slot,
+            focused: false,
+            focus: 1.0,
+            multi: true,
+            lifted: true,
+            alpha: 1.0,
+            on_top: true,
+            arriving: false,
+            scale_content: mini,
+        };
         let Some(kind) = self.pane_kind(id) else { return };
         self.draw_content(ui, kind, &pane, theme, blink_on);
         // It takes no part in this tab's mouse hit-testing.

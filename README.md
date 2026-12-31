@@ -321,7 +321,7 @@ ssh-mic = off        # no mic button in ssh panes
   such as the Agents pane, so it shows beside whatever tab you switch to. Pin as many panes as you
   like. Each runs along a whole side of the window and stays put as you switch: move or resize it in
   one tab and it is the same in all of them. Drop another pane above or below one and they share its
-  column, in that tab only.
+  column, in that tab only; the pinned pane eases to its new height as you switch.
 - **Agent pipelines.** `nex-host pipe feature "add a stats command"` starts builders in their
   own git worktrees and a reviewer that merges their PRs one at a time. See
   [nex-host and pipelines](#nex-host-and-pipelines).

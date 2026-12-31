@@ -211,7 +211,9 @@ impl App {
             self.on_touch_move(ctx, pos);
             return;
         }
-        if let Some((id, rect)) = self.input.mouse.capture {
+        if let Some((id, held)) = self.input.mouse.capture {
+            let rect = self.rect_now(id, held);
+            self.input.mouse.capture = Some((id, rect));
             self.on_drag(ctx, id, rect, pos);
             return;
         }

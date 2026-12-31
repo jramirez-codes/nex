@@ -40,11 +40,15 @@ const BADGE_ALPHA: u8 = 140;
 
 /// Where a terminal pane's content goes, and the cell size it is laid out with.
 struct Placement {
-    /// In the pane's slot: what the terminal is sized and hit-tested against.
+    /// In the pane's slot: what the terminal is sized and (but for `easing`) hit-tested against.
     term_rect: Rect,
     /// In the card where it is drawn.
     card_term: Rect,
     m: CellMetrics,
+    /// How many of its top rows are out of view above the card's content area.
+    rows_above: usize,
+    /// A pinned card easing to its place, its content clipped by it rather than scaled.
+    easing: bool,
 }
 
 impl App {
@@ -110,7 +114,15 @@ impl App {
         if offset > 0 {
             scrollback_badge(painter, pane.card, content_top, offset, theme);
         }
-        self.frame.term_rects.push((id, term_rect));
+        if at.easing {
+            // The mouse goes by what is painted: the grid where it was moved to, and only as
+            // much of it as the card shows.
+            let origin = term_rect.min + content_shift(pane, &at);
+            self.frame.term_rects.push((id, Rect::from_min_max(origin, at.card_term.max)));
+            self.frame.term_views.push((id, at.card_term));
+        } else {
+            self.frame.term_rects.push((id, term_rect));
+        }
         cursor_blinks || caret_blinks
     }
 
@@ -126,18 +138,40 @@ impl App {
     /// whether it got input too recently for its cursor to blink. `None` without a terminal.
     fn size_terminal(&mut self, ctx: &egui::Context, pane: &PaneView) -> Option<(Placement, bool)> {
         // Sized for where the layout puts the pane, so an animating card never resizes the PTY.
-        let term_rect = self.term_rect_for(pane.target, ctx.pixels_per_point());
+        let mut term_rect = self.term_rect_for(pane.target, ctx.pixels_per_point());
         // Where the content is drawn mid-zoom, scaled to fit the card.
         let card_term = self.term_rect_for(pane.card, ctx.pixels_per_point());
         let m = self.pane_metrics(pane.id);
         let cell_px = cell_px(ctx, m);
         let cols = ((term_rect.width() / m.width).floor() as usize).max(2);
-        let lines = ((term_rect.height() / m.height).floor() as usize).max(1);
+        let rows_in = |height: f32| ((height / m.height).floor() as usize).max(1);
+        let lines = rows_in(term_rect.height());
         let t = self.panes.terminal_mut(pane.id)?;
-        t.resize(GridSize { cols, lines }, cell_px);
+        let easing = pane.arriving && !pane.scale_content;
+        // A pinned card on its way to fewer rows keeps the rows it has until it is there: they
+        // are still in view. Fewer columns would wrap differently, so those come at once.
+        let held = Some(t.size()).filter(|s| easing && s.cols == cols && s.lines > lines);
+        t.resize(GridSize { cols, lines: held.map_or(lines, |s| s.lines) }, cell_px);
+        if let Some(s) = held {
+            // The rect is that of the grid drawn: its shapes are kept until one of them changes.
+            term_rect.set_height(s.lines as f32 * m.height);
+        }
+        let rows_above = if easing { rows_above(t, rows_in(card_term.height())) } else { 0 };
         let typing = t.last_input.elapsed() < BLINK_INTERVAL;
-        Some((Placement { term_rect, card_term, m }, typing))
+        Some((Placement { term_rect, card_term, m, rows_above, easing }, typing))
     }
+}
+
+/// How many of `t`'s top rows scroll out of a view of `rows` rows that keeps the cursor's in
+/// sight: as many as resizing it to `rows` would push into its scrollback, so the text of an
+/// easing card moves as if it were resized every frame. None while scrolled back.
+fn rows_above(t: &Terminal, rows: usize) -> usize {
+    let term = t.term.lock();
+    let grid = term.grid();
+    if grid.display_offset() > 0 {
+        return 0;
+    }
+    (grid.cursor.point.line.0.max(0) as usize + 1).saturating_sub(rows)
 }
 
 /// What a frame reads from the terminal, under one lock: the pane's search (brought up to
@@ -178,7 +212,12 @@ fn paint_contents(
     let mut over = if under.is_empty() { Vec::new() } else { under.split_off(1) };
     // Mid-animation the content rides along with the card's corner, clipped to the card;
     // while zooming it scales with the card too.
-    let clip = painter.with_clip_rect(pane.card.shrink(CARD_BORDER));
+    let mut inside = pane.card.shrink(CARD_BORDER);
+    if at.rows_above > 0 {
+        // The rows above the view stay out of the header.
+        inside.min.y = at.card_term.top();
+    }
+    let clip = painter.with_clip_rect(inside);
     let transform = content_transform(pane, at);
     if let Some(t) = transform {
         // New shapes, so nothing shared to copy.
@@ -201,7 +240,7 @@ fn paint_contents(
 /// it while zooming, shifted with its corner while gliding, `None` once it is in place.
 fn content_transform(pane: &PaneView, at: &Placement) -> Option<TSTransform> {
     let term_rect = at.term_rect;
-    let shift = pane.card.min - pane.target.min;
+    let shift = content_shift(pane, at);
     if pane.scale_content && pane.card != pane.target {
         let at = at.card_term;
         let scale = (at.width() / term_rect.width()).min(at.height() / term_rect.height()).max(0.0);
@@ -211,6 +250,12 @@ fn content_transform(pane: &PaneView, at: &Placement) -> Option<TSTransform> {
     } else {
         None
     }
+}
+
+/// How far unscaled content is moved from its slot: with the card's corner, and up by the rows
+/// above the view.
+fn content_shift(pane: &PaneView, at: &Placement) -> Vec2 {
+    pane.card.min - pane.target.min - Vec2::new(0.0, at.rows_above as f32 * at.m.height)
 }
 
 /// Whether a pane's cursor blinks: only the focused pane's, in a focused window, when the

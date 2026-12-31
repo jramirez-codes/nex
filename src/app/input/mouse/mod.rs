@@ -143,9 +143,17 @@ impl App {
         }
     }
 
-    /// The terminal under `pos`, with its content rect.
+    /// The terminal under `pos`, with its content rect: the topmost, as a pinned card easing to
+    /// its place covers the pane beside it for a moment.
     pub(in crate::app) fn terminal_at(&self, pos: Pos2) -> Option<(PaneId, Rect)> {
-        self.frame.term_rects.iter().find(|(_, r)| r.contains(pos)).copied()
+        let shows = |id: PaneId| self.frame.term_views.iter().all(|(v, r)| *v != id || r.contains(pos));
+        self.frame.term_rects.iter().rev().find(|(id, r)| r.contains(pos) && shows(*id)).copied()
+    }
+
+    /// Terminal `id`'s content rect now, or `held`, the one it had at the press, if it isn't
+    /// drawn: a pinned card may have moved since.
+    fn rect_now(&self, id: PaneId, held: Rect) -> Rect {
+        self.frame.term_rects.iter().find(|(p, _)| *p == id).map_or(held, |(_, r)| *r)
     }
 
     /// A text cursor over terminals, unless the program handles the mouse itself.

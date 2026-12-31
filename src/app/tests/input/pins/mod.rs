@@ -5,6 +5,7 @@ mod band;
 mod beside;
 mod random;
 mod restart;
+mod switch;
 
 use egui::{Pos2, Rect, Vec2};
 

@@ -6,6 +6,7 @@
 //! while something is blinking.
 //!
 //! - `frame.rs`: one frame of the pane area, the order things are painted in, closing panes.
+//! - `cut.rs`: keeping the tabs' panes out from under a pinned card on the move.
 //! - `pane.rs`: what every pane kind shares, and the panes that aren't terminals.
 //! - `terminal.rs`: a terminal pane, its search field and scrollback badge.
 //! - `header.rs`: a pane's header (its title and buttons).
@@ -17,6 +18,7 @@ use std::collections::HashMap;
 
 use egui::Rect;
 
+use crate::app::animation::pane_motion::DrawnCard;
 use crate::app::workspace::draw::metrics::MetricsKey;
 use crate::app::workspace::layout::Divider;
 use crate::pane::PaneId;
@@ -25,6 +27,7 @@ use crate::render::cursor::CursorCell;
 use crate::render::glyphs::GlyphCache;
 use crate::render::moved::Moved;
 
+mod cut;
 mod frame;
 pub(in crate::app) mod header;
 pub(in crate::app) mod metrics;
@@ -57,6 +60,8 @@ pub(super) struct PaneView {
     alpha: f32,
     /// Drawn over the other panes (shrinking back from a zoom).
     on_top: bool,
+    /// A pinned pane easing here from its place in the last tab.
+    arriving: bool,
     /// The content scales with the card rather than being clipped by it (zooming).
     scale_content: bool,
 }
@@ -70,6 +75,9 @@ pub(in crate::app) struct FrameLayout {
     pub(in crate::app) metrics_key: Option<MetricsKey>,
     /// Terminal (content) rects from the current frame, used for mouse hit-testing.
     pub(in crate::app) term_rects: Vec<(PaneId, Rect)>,
+    /// What shows of the terminals (pinned ones easing to their place) whose rect in
+    /// `term_rects` starts above that: the mouse is over them only there.
+    pub(in crate::app) term_views: Vec<(PaneId, Rect)>,
     /// Card rects (including header), used for directional focus.
     pub(in crate::app) card_rects: Vec<(PaneId, Rect)>,
     /// The lists drawing the panes fills each frame, kept for their allocations.
@@ -79,6 +87,8 @@ pub(in crate::app) struct FrameLayout {
     pub(in crate::app) focused_card: Option<crate::app::animation::handoff::FocusedCard>,
     /// The tab (by uid) drawn last frame, to tell when another comes on screen.
     pub(in crate::app) drawn_tab: Option<u64>,
+    /// Its cards as they were drawn: a pinned one starts from there in the next tab.
+    pub(in crate::app) drawn_cards: Vec<DrawnCard>,
     /// Area available for panes in the current window (used to size new terminals).
     pub(in crate::app) content_area: Rect,
     /// Where each character's bitmap is in egui's font atlas (shared by all panes).
@@ -99,10 +109,12 @@ impl Default for FrameLayout {
             metrics: HashMap::new(),
             metrics_key: None,
             term_rects: Vec::new(),
+            term_views: Vec::new(),
             card_rects: Vec::new(),
             draw_bufs: Default::default(),
             focused_card: None,
             drawn_tab: None,
+            drawn_cards: Vec::new(),
             content_area: Rect::NOTHING,
             glyphs: GlyphCache::default(),
             cursors: HashMap::new(),

@@ -18,7 +18,7 @@ use crate::ui::motion::glide::{ease_out, smoothstep};
 use super::{Switch, Transition};
 
 /// Length of the glide, in seconds.
-const GLIDE_ANIM: f64 = 0.32;
+pub(super) const GLIDE_ANIM: f64 = 0.32;
 /// How far the sheets drift, as a fraction of the pane area along the way they move...
 const DRIFT: f32 = 0.2;
 /// ...but never more than this, in points, so wide windows stay subtle.
