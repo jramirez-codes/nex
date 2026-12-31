@@ -1,28 +1,24 @@
-//! Keeps the two tabs' panes out from under a pinned card easing to its place in the tab
-//! switched to. The card is see-through glass, and slides over the pane that shares its band
-//! in one of them, whose text would show through its own.
+//! Keeps other panes out from under a pinned card easing to its place in the tab switched to.
+//! The card is see-through glass, and slides over the pane that shares its band in one of the
+//! tabs (or, coming from a zoom, over all of them, other pinned ones too), whose text would
+//! show through its own.
 
 use egui::layers::{PaintList, ShapeIdx};
 use egui::{Rect, Shape, Ui};
 
-/// Clips what `ui`'s layer has painted since `start` to outside each of `holes`.
-pub(super) fn cut_out(ui: &Ui, start: ShapeIdx, holes: &[Rect]) {
-    if holes.is_empty() {
-        return;
-    }
+/// Clips what `ui`'s layer has painted since `start` to outside `hole`.
+pub(super) fn cut_out(ui: &Ui, start: ShapeIdx, hole: Rect) {
     ui.ctx().graphics_mut(|g| {
         let list: &mut PaintList = g.entry(ui.layer_id());
         for i in start.0..list.next_idx().0 {
             list.mutate_shape(ShapeIdx(i), |cs| {
-                for &hole in holes {
-                    let seen = cs.shape.visual_bounding_rect().intersect(cs.clip_rect);
-                    if !seen.is_positive() || !seen.intersect(hole).is_positive() {
-                        continue;
-                    }
-                    match beside(seen, hole) {
-                        Some(clip) => cs.clip_rect = clip,
-                        None => cs.shape = Shape::Noop,
-                    }
+                let seen = cs.shape.visual_bounding_rect().intersect(cs.clip_rect);
+                if !seen.is_positive() || !seen.intersect(hole).is_positive() {
+                    return;
+                }
+                match beside(seen, hole) {
+                    Some(clip) => cs.clip_rect = clip,
+                    None => cs.shape = Shape::Noop,
                 }
             });
         }
@@ -73,7 +69,7 @@ mod tests {
                 for r in [card, clear, rect(60.0, 10.0, 90.0, 60.0)] {
                     fill(r);
                 }
-                cut_out(ui, start, &[rect(50.0, 0.0, 100.0, 70.0)]);
+                cut_out(ui, start, rect(50.0, 0.0, 100.0, 70.0));
             });
         });
         let seen: Vec<Rect> = out

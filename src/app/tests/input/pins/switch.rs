@@ -538,6 +538,39 @@ fn a_drop_preview_mid_way_does_not_make_its_text_jump() {
     }
 }
 
+#[test]
+fn a_pin_shrinking_from_a_zoom_goes_over_the_other_pin_and_hides_it() {
+    let (mut s, _, m, r) = super::two_pins();
+    s.app.cfg.cursor_color = CURSOR;
+    for (zoomed, still) in [(m, r), (r, m)] {
+        for (_, t) in s.app.panes.terminals_mut() {
+            t.generation += 1;
+        }
+        s.act(Action::GotoTab(0));
+        s.act(Action::ToggleZoomPane(zoomed));
+        s.frames(SETTLE);
+        go(&mut s, Action::GotoTab(1));
+        let mut covered = 0;
+        for f in 0..SETTLE {
+            let out = s.frame(Vec::new());
+            let card = drawn(&s, zoomed);
+            if card == s.card(zoomed) {
+                break;
+            }
+            covered += usize::from(card.intersect(s.card(still)).is_positive());
+            assert_eq!(s.app.frame.card_rects.last().unwrap().0, zoomed, "frame {f}: painted last");
+            let cursors = out.shapes.iter().filter(|cs| match &cs.shape {
+                Shape::Rect(r) => (r.fill == CURSOR || r.stroke.color == CURSOR) && r.rect.intersect(cs.clip_rect).intersect(card).is_positive(),
+                _ => false,
+            });
+            assert_eq!(cursors.count(), 1, "frame {f}: only its own cursor shows in it");
+        }
+        assert!(covered > 3, "it covered the other pin");
+        s.act(Action::GotoTab(0));
+        s.act(Action::ToggleZoomPane(zoomed));
+    }
+}
+
 /// Where the last frame drew pane `id`, whichever tab is shown now.
 fn drawn_on_screen(s: &TestApp, id: PaneId) -> Rect {
     s.app.frame.drawn_cards.iter().find(|d| d.id == id).expect("not drawn").card

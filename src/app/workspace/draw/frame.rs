@@ -102,7 +102,9 @@ impl App {
         let Some(zoomed) = self.collect_views(&ctx, tab_uid, rects, &goals, held, mini, views) else { return };
         self.frame.drawn_cards.clear();
         self.frame.drawn_cards.extend(views.iter().map(|v| DrawnCard { id: v.id, card: v.card, scaled: v.scale_content || zoomed }));
-        let pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
+        let mut pinned = split_off_overlays(views, lifted, |id| self.is_sticky(id));
+        // One on the move goes over those in their place (it may come from a zoom).
+        pinned.sort_by_key(|p| p.arriving);
         self.paint_ghosts(ui, tab_uid, theme, headers);
         self.pending.extend(dropped);
         for (id, t) in self.panes.terminals() {
@@ -118,11 +120,12 @@ impl App {
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         self.anim.switch.end(ui, sheet);
-        let moving: Vec<Rect> = pinned.iter().filter(|p| p.arriving && !p.lifted).map(|p| p.card.expand(PANE_GAP)).collect();
-        cut_out(ui, sheets, &moving);
         // Over the sheet: they don't leave with the old tab, but stay still while it gives way
         // to another, or ease to their length in that one, over the panes sharing their band.
         for pane in pinned.iter().chain(lifted.iter()) {
+            if pane.arriving && !pane.lifted {
+                cut_out(ui, sheets, pane.card.expand(PANE_GAP));
+            }
             blinks |= self.draw_pane(ui, pane, theme, blink_on);
         }
         if let Some((id, card)) = visitor {
