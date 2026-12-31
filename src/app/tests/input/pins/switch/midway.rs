@@ -1,13 +1,14 @@
 //! A pinned pane easing after a tab switch when something else happens on the way: a pane drag
 //! opens a tab or goes back, a split or a close, a drop preview, another pin in its path.
 
-use egui::{Event, Pos2, Rect, Shape};
+use egui::{Event, Pos2, Rect, Shape, Vec2};
 
 use super::super::{focused, pinned, two_pins};
 use super::{CURSOR, cursor_top, drawn, drawn_on_screen, go, near, sharing};
+use crate::app::PANE_GAP;
 use crate::app::actions::Action;
 use crate::app::tests::{DESKTOP, SETTLE, TestApp, btn, quiet_shell};
-use crate::config::Config;
+use crate::config::{Config, TabAnimation};
 use crate::pane::{Axis, PaneId};
 
 #[test]
@@ -60,6 +61,45 @@ fn in_a_tab_opened_by_a_pane_held_over_it_it_eases() {
         s.frames(SETTLE);
         assert_eq!(drawn(&s, pin), s.card(pin));
     }
+}
+
+#[test]
+fn a_pane_the_pin_covers_a_corner_of_keeps_all_the_rest_of_its_card() {
+    // The preview has the pin across the whole width, over the company. In the tab that opens it
+    // eases to its column, off the pane beside it, while it grows down.
+    let (mut s, left, _, pin) = sharing(Config { tab_animation: TabAnimation::None, ..quiet_shell() });
+    let other = s.app.tabs[1].uid;
+    let (from, over) = (s.header(left), s.tab_at(other));
+    s.grab(from, over);
+    let mut corners = 0;
+    for f in 0..200 {
+        let out = s.frame(Vec::new());
+        if s.app.frame.drawn_tab != Some(other) {
+            continue;
+        }
+        let hole = drawn(&s, pin).expand(PANE_GAP);
+        if near(drawn(&s, pin), s.card(pin)) {
+            break;
+        }
+        let own = s.order().into_iter().find(|p| *p != pin).unwrap();
+        let card = drawn(&s, own);
+        corners += usize::from(hole.min.x > card.min.x + 1.0 && hole.min.x < card.max.x - 1.0 && hole.max.y < card.max.y - 1.0);
+        // The card's background: its shadow, tint and rim in one shape.
+        let is_card = |s: &Shape| {
+            matches!(s, Shape::Vec(_)) && s.visual_bounding_rect().contains_rect(card) && card.expand(20.0).contains_rect(s.visual_bounding_rect())
+        };
+        let fills: Vec<Rect> = out.shapes.iter().filter(|cs| is_card(&cs.shape)).map(|cs| cs.clip_rect).collect();
+        for (x, y) in (0..40).flat_map(|x| (0..40).map(move |y| (x, y))) {
+            let p = card.min + card.size() * Vec2::new((x as f32 + 0.5) / 40.0, (y as f32 + 0.5) / 40.0);
+            // Not on the cut itself.
+            if hole.expand(0.5).contains(p) != hole.shrink(0.5).contains(p) {
+                continue;
+            }
+            let layers = fills.iter().filter(|c| c.contains(p)).count();
+            assert_eq!(layers, usize::from(!hole.contains(p)), "frame {f}: at {p:?}, the pin over {hole:?}");
+        }
+    }
+    assert!(corners > 3, "the pin covered a corner in only {corners} frames");
 }
 
 /// `n` frames, each of which moves the pin's card by at most a frame's worth of easing and its
