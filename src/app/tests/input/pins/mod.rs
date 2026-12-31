@@ -417,6 +417,12 @@ fn where_saved_tabs_disagree_the_one_shown_wins() {
         assert_eq!(s.app.tabs.home_shown(), files.is_some());
         let got = place(&s);
         assert!(got.0 == side && (got.1 - share).abs() < 0.02, "active {active}: {got:?}, not {side:?} {share}");
+        // In every tab, one with nothing beside the pin's band too.
+        let (pin, band) = (s.app.sticky.ids()[0], everywhere_the_same(&s)[0].1);
+        for t in s.app.tabs.all() {
+            let r = laid_out(&s, &t.root).into_iter().find(|&(p, _)| p == pin).unwrap().1;
+            assert_eq!(r, band, "active {active}, tab {}", t.uid);
+        }
     }
 }
 

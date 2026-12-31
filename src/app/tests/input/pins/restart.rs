@@ -121,20 +121,6 @@ fn an_old_file_with_a_shared_band_opens_with_the_pin_on_its_side() {
 }
 
 #[test]
-fn where_old_tabs_disagree_the_others_are_laid_out_as_the_one_shown() {
-    for (active, side) in [(0, Direction::Right), (1, Direction::Up)] {
-        let s = disagreeing(active, None);
-        assert_eq!(places(&s)[0].0, side);
-        let pin = s.app.sticky.ids()[0];
-        for t in s.app.tabs.all() {
-            assert!(!s.app.sticky.shared(&t.root) && s.app.sticky.outside(&t.root).is_some(), "{side:?}: {}", shape(&s));
-        }
-        assert_eq!(rect_in(&s, 0, pin), rect_in(&s, 1, pin), "{side:?}");
-        everywhere_the_same(&s);
-    }
-}
-
-#[test]
 fn a_pin_listed_twice_in_a_tab_is_there_once() {
     let pin = || serde_json::json!({ "kind": "terminal", "cwd": "/", "sticky": true });
     let own = serde_json::json!({ "kind": "terminal", "cwd": "/" });
