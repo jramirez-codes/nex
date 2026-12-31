@@ -32,11 +32,13 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
-- A pinned pane stays put when you switch tabs: its side and its width (its height, along the top
-  or bottom) are the same in every tab, the Agents and Files tabs too, so moving or resizing it in
-  one does it in all of them, and its terminal no longer reflows on a switch. It always runs along
-  a whole side of the window: dropped next to one pane, it takes the nearest side, and splitting it
-  puts the new pane with the tab's others. Several pinned panes keep their order in every tab, and
+- A pinned pane stays put when you switch tabs: its side and its width (its height, along the top or
+  bottom) are the same in every tab, the Agents and Files tabs too, so moving or resizing it in one
+  does it in all of them, and its terminal no longer reflows on a switch. It runs along a whole side
+  of the window: dropped next to one pane, it takes the nearest side, and splitting it puts the new
+  pane with the tab's others. Drop another pane on its top or bottom edge (its left or right one,
+  for a pinned pane along the top or bottom) and the two share that side in this tab; the other tabs
+  keep the pinned pane at its full length. Several pinned panes keep their order in every tab, and
   equalizing the splits leaves them at their size. Where the tabs of a saved session disagree, the
   one on screen wins.
 - The trailer on the website and in the README opens with the agents and the project notes, and gives

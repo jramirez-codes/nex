@@ -24,6 +24,7 @@ fn term(cwd: &str) -> PaneNode {
         font_size: None,
         command: None,
         sticky: None,
+        place: None,
         note: None,
         note_host: None,
     })
