@@ -133,3 +133,17 @@ fn where_old_tabs_disagree_the_others_are_laid_out_as_the_one_shown() {
         everywhere_the_same(&s);
     }
 }
+
+#[test]
+fn a_pin_listed_twice_in_a_tab_is_there_once() {
+    let pin = || serde_json::json!({ "kind": "terminal", "cwd": "/", "sticky": true });
+    let own = serde_json::json!({ "kind": "terminal", "cwd": "/" });
+    let twice = serde_json::json!({ "axis": "vertical", "ratio": 0.5, "a": pin(), "b": pin() });
+    let root = serde_json::json!({ "axis": "horizontal", "ratio": 0.6, "a": own, "b": twice });
+    let mut s = restored(&serde_json::json!({ "version": 1, "tabs": [{ "root": root }] }).to_string());
+    let id = s.app.sticky.ids()[0];
+    let listed = |s: &TestApp| s.app.tabs[0].root.iter().filter(|&p| p == id).count();
+    assert_eq!(listed(&s), 1, "{}", shape(&s));
+    s.act(Action::ClosePane(id));
+    assert_eq!(listed(&s), 0);
+}

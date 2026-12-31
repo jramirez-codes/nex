@@ -47,8 +47,8 @@ impl Pins {
         }
     }
 
-    /// Whether `tree` can be the band of `pin`: it holds no other pin, and `pin` reaches
-    /// across all of it, sharing only its length.
+    /// Whether `tree` can be the band of `pin`: it holds `pin` once and no other, and
+    /// `pin` reaches across all of it, sharing only its length.
     fn is_band(&self, pin: Pin, tree: &Node) -> bool {
         fn across(tree: &Node, pin: Pin) -> bool {
             match tree {
@@ -56,7 +56,7 @@ impl Pins {
                 Node::Split { axis, a, b, .. } => *axis != axis_of(pin.side) && (across(a, pin) || across(b, pin)),
             }
         }
-        across(tree, pin) && tree.iter().all(|p| p == pin.pane || !self.contains(p))
+        across(tree, pin) && tree.iter().filter(|&p| self.contains(p)).count() == 1
     }
 
     /// The tree of `parts`: the bands in their places around what is outside them.
