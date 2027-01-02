@@ -97,6 +97,26 @@ fn a_code_block_a_paragraph_and_a_whole_section_move_as_one() {
 }
 
 #[test]
+fn an_item_moved_past_something_edited_is_marked_and_not_the_rest_of_that() {
+    let old = "# Backlog\n\n- [ ] p\n  - k1\n  - k2\n- [ ] x\n";
+    let past = "# Backlog\n\n- [ ] x\n- [x] p (done)\n  - k1\n  - k2\n";
+    assert_eq!(marked("past-reworded", old, past), ["- [ ] x", "- [x] p (done)"]);
+    // The edited one is what moved.
+    let old = "# Backlog\n\n- [ ] x\n- [ ] p\n  - k1\n  - k2\n";
+    let up = "# Backlog\n\n- [x] p (done)\n  - k1\n  - k2\n- [ ] x\n";
+    assert_eq!(marked("reworded-up", old, up), ["- [x] p (done)", "  - k1", "  - k2"]);
+    let up = "# Backlog\n\n- [ ] p\n  - k1\n  - k2\n  - k3\n- [ ] x\n";
+    assert_eq!(marked("extended-up", old, up), ["- [ ] p", "  - k1", "  - k2", "  - k3"]);
+
+    let (table, edited) = ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n", "| a | b |\n|---|---|\n| 1 | 9 |\n| 3 | 4 |\n");
+    let (above, below) = (|t: &str| format!("# Backlog\n\n- [ ] x\n\n{t}\n- [ ] y\n"), |t: &str| format!("# Backlog\n\n{t}\n- [ ] x\n- [ ] y\n"));
+    assert_eq!(marked("table-up", &below(table), &above(edited)), ["- [ ] x", "| 1 | 9 |"]);
+    assert_eq!(marked("table-down", &above(table), &below(edited)), ["| 1 | 9 |", "- [ ] x"]);
+    let code = |line: &str| format!("```sh\none\n{line}\nthree\n```\n");
+    assert_eq!(marked("code-up", &below(&code("two")), &above(&code("2"))), ["- [ ] x", "2"]);
+}
+
+#[test]
 fn lines_you_move_are_never_marked() {
     let dir = tmp("moves-yours");
     create(&dir, "Backlog", NOTE, &Author::You, now_ms()).unwrap();

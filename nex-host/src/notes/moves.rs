@@ -25,6 +25,8 @@ pub(super) struct Moves {
 /// any number of lines inside others.
 const HEADING: u64 = 1 << 40;
 const TOP: u64 = 1 << 20;
+/// A paragraph, table or code block: of one and an item that changed places, the item moved.
+const BLOCK: u64 = TOP + 1;
 
 /// With more parts than this none is taken to have moved: finding out takes their number squared.
 const MOST: usize = 10_000;
@@ -32,8 +34,8 @@ const MOST: usize = 10_000;
 /// What moved between `old`, the hashes of a text's lines, and `new`, those of `texts`. Only
 /// parts that are once in each count: of equal ones it can't be told which went where.
 ///
-/// Of two neighbours that changed places either can have moved; it is taken to be the one that
-/// went up.
+/// Of two neighbouring items that changed places either can have moved; it is taken to be the one
+/// that went up.
 pub(super) fn find(old: &[u64], new: &[u64], texts: &[&str]) -> Moves {
     let mut parts =
         Parts { old, new, texts, fences: fences(texts), old_at: places(old), new_at: places(new), used: vec![false; old.len()], runs: Vec::new() };
@@ -122,6 +124,16 @@ fn other_tick(line: &str) -> Option<u64> {
     Some(line_hash(&format!("{marker}[{mark}{}", rest.get(1..)?)))
 }
 
+/// Have the `pieces` of a part that was changed weigh `weight` together, as the whole would: most
+/// of it on the item's own line if that is the first of them (`by_first_line`), else evenly.
+fn share(pieces: &mut [Run], weight: u64, by_first_line: bool) {
+    let count = pieces.len() as u64;
+    let Some((first, rest)) = pieces.split_first_mut() else { return };
+    let each = if by_first_line { 1 } else { (weight / count).max(1) };
+    rest.iter_mut().for_each(|run| run.weight = each);
+    first.weight = weight.saturating_sub(each * (count - 1)).max(1);
+}
+
 struct Parts<'a> {
     old: &'a [u64],
     new: &'a [u64],
@@ -144,20 +156,26 @@ impl Parts<'_> {
                 continue;
             }
             let prose = self.fences[i] == 0;
+            let item = prose && is_item(self.texts[i]);
             let weight = match top {
                 _ if prose && is_heading(self.texts[i]) => HEADING,
-                true => TOP,
+                true if item => TOP,
+                true => BLOCK,
                 false => 1,
             };
             let stop = self.end_of(i, end);
             if !self.pair(i, stop - i, weight) && stop - i > 1 {
-                if prose && is_item(self.texts[i]) {
-                    self.pair(i, 1, weight);
+                let first = self.runs.len();
+                let by_first_line = item && self.pair(i, 1, 1);
+                if item {
                     self.walk(i + 1, stop, false);
                 } else {
                     for line in i..stop {
                         self.pair(line, 1, 1);
                     }
+                }
+                if top {
+                    share(&mut self.runs[first..], weight, by_first_line);
                 }
             }
             i = stop;
