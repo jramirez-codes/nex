@@ -15,7 +15,10 @@ fn local_claude(h: &mut TestApp, dir: &crate::app::tests::harness::TempDir) -> (
     std::os::unix::fs::symlink("/bin/bash", &bin).unwrap();
     let (script, out) = (dir.join("script"), dir.join("pid"));
     std::fs::write(&script, format!("setsid sleep 300 &\necho $! > '{}.new'\nmv '{0}.new' '{0}'\nwait\n:\n", out.display())).unwrap();
-    let command = vec![bin.to_string_lossy().into_owned(), script.to_string_lossy().into_owned()];
+    // With job control, as in the shell it's typed into: run straight, it would be the pane's own
+    // program, not a job.
+    let typed = format!("set -m; '{}' '{}'; sleep 300", bin.display(), script.display());
+    let command = vec!["bash".to_string(), "-c".into(), typed];
     h.pass(|app, ctx| app.new_tab(ctx, None, Some(command.clone())));
     let pane = h.app.focused_pane().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);

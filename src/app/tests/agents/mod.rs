@@ -11,7 +11,6 @@
 //! - `selection`: selecting with the mouse over an agent that takes the mouse.
 
 mod attention;
-mod delete_and_spawn;
 mod gone_agent;
 mod links;
 #[cfg(unix)]
