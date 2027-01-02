@@ -187,6 +187,12 @@ impl KeyboardButton {
         self.press.is_some()
     }
 
+    /// Whether the screen was asked to stay on, and not yet let go.
+    #[cfg(test)]
+    pub(in crate::app) fn keeps_screen_on(&self) -> bool {
+        self.screen_kept
+    }
+
     /// Whether the button is being used as a joystick.
     fn stick_active(&self) -> bool {
         self.press.as_ref().is_some_and(|p| p.stick.is_some())
@@ -211,11 +217,16 @@ impl App {
     /// What the keyboard and the button are for this frame: a focused terminal, Agents pane
     /// or note being read, with nothing in the way (a drag, a dialog, a pinch).
     pub(in crate::app) fn keyboard_target(&self, ctx: &egui::Context) -> Option<Target> {
-        if !self.chrome.soft_keyboard
-            || self.input.pane_drag.is_some()
-            || self.input.mouse.pinching()
-            || ctx.memory(|m| m.top_modal_layer()).is_some()
-        {
+        if self.input.pane_drag.is_some() || self.input.mouse.pinching() {
+            return None;
+        }
+        self.target_behind_gestures(ctx)
+    }
+
+    /// [`keyboard_target`](Self::keyboard_target), also while a pane drag or a pinch hides the
+    /// button: talking goes on through those.
+    fn target_behind_gestures(&self, ctx: &egui::Context) -> Option<Target> {
+        if !self.chrome.soft_keyboard || ctx.memory(|m| m.top_modal_layer()).is_some() {
             return None;
         }
         let keys = self.pane_kind(self.focused_pane()?)?.soft_keys()?;
@@ -256,13 +267,18 @@ impl App {
         } else {
             0.0
         };
+        let now = ctx.input(|i| i.time);
         let Some(target) = target else {
             let kb = &mut self.chrome.keyboard_button;
             kb.rect = None;
             kb.press = None;
             kb.pending_tap = None;
-            kb.talk = None;
-            self.keep_screen_on_while_talking();
+            if self.target_behind_gestures(ctx) == Some(Target::Terminal) {
+                self.hold_to_talk(ctx, now);
+                self.keep_screen_on_while_talking();
+            } else {
+                self.end_talking();
+            }
             return;
         };
         let rect = button_rect(self.frame.content_area);
@@ -274,7 +290,6 @@ impl App {
             kb.talk = None;
             kb.pending_tap = None;
         }
-        let now = ctx.input(|i| i.time);
 
         self.button_pointer_events(ctx, rect, now, target);
         if self.chrome.keyboard_button.press.is_some() && !ctx.input(|i| i.pointer.any_down()) {
@@ -286,6 +301,13 @@ impl App {
         self.repeat_arrow(ctx, now, target);
         self.settle_pending_tap(ctx, now, target);
         self.paint_keyboard_button(ctx, rect, fade, target, now);
+        self.keep_screen_on_while_talking();
+    }
+
+    /// Stop talking at once and let the screen sleep again: there is no terminal to talk to.
+    /// For frames that don't get as far as [`keyboard_button`](Self::keyboard_button), too.
+    pub(in crate::app) fn end_talking(&mut self) {
+        self.chrome.keyboard_button.talk = None;
         self.keep_screen_on_while_talking();
     }
 

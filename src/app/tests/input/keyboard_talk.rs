@@ -2,7 +2,7 @@
 //! listening, and a tap stops it. Every finger lifts as on a phone: the release and
 //! `PointerGone` in one frame.
 
-use egui::{Event, Pos2, Vec2};
+use egui::{Event, Pos2, TouchPhase, Vec2};
 
 use super::keyboard_button::{phone, sent, wait};
 use crate::app::actions::Action;
@@ -225,6 +225,70 @@ fn a_press_cut_off_by_being_suspended_never_starts_it() {
     crate::platform::note_suspended();
     assert!(sent_over(&mut s, HOLD + 0.5).is_empty());
     assert!(!listening(&s));
+}
+
+#[test]
+fn the_screen_stays_on_only_while_it_talks() {
+    let mut s = talker();
+    assert!(!s.app.chrome.keyboard_button.keeps_screen_on());
+    hold(&mut s);
+    assert!(s.app.chrome.keyboard_button.keeps_screen_on());
+    tap(&mut s);
+    assert_stops(&mut s);
+    assert!(!s.app.chrome.keyboard_button.keeps_screen_on());
+}
+
+#[test]
+fn closing_the_last_pane_ends_it_on_the_connect_screen() {
+    let mut s = talker();
+    // A thin client, as the phones are: with nothing open it shows the connect screen.
+    s.app.connect.active = true;
+    hold(&mut s);
+    s.act(Action::ClosePane(0));
+    wait(&mut s, 0.1);
+    assert!(s.app.tabs.is_empty(), "on the connect screen");
+    assert!(!listening(&s));
+    assert!(!s.app.chrome.keyboard_button.keeps_screen_on());
+}
+
+#[test]
+fn a_pinch_on_the_terminal_leaves_it_listening() {
+    let mut s = talker();
+    hold(&mut s);
+    let p = s.app.frame.term_rects[0].1.center();
+    let q = p + Vec2::new(60.0, 60.0);
+    s.touch(0, TouchPhase::Start, p);
+    s.touch(1, TouchPhase::Start, q);
+    s.touch(1, TouchPhase::Move, q + Vec2::new(4.0, 4.0));
+    assert!(s.app.input.mouse.pinching());
+    let during = sent_over(&mut s, 0.5);
+    assert!(only_spaces(&during), "{during:?}");
+    s.touch(1, TouchPhase::End, q);
+    s.touch(0, TouchPhase::End, p);
+    wait(&mut s, 0.1);
+    assert!(listening(&s));
+    assert!(only_spaces(&sent_over(&mut s, 0.5)));
+    // And a tap still stops it.
+    tap(&mut s);
+    assert_stops(&mut s);
+}
+
+#[test]
+fn dragging_the_pane_by_its_header_leaves_it_listening() {
+    let mut s = talker();
+    // A tab's only pane can't be dragged. The stand-in `phone` ran is gone by now: the new pane
+    // gets a shell.
+    s.app.cfg.command = None;
+    s.act(Action::Split(Axis::Vertical));
+    wait(&mut s, 1.0);
+    hold(&mut s);
+    let from = s.header(s.app.focused_pane().unwrap());
+    let to = from + Vec2::new(0.0, 200.0);
+    s.grab(from, to);
+    assert!(s.app.input.pane_drag.is_some());
+    assert!(only_spaces(&sent_over(&mut s, 0.5)));
+    s.release(to);
+    assert!(listening(&s));
 }
 
 #[test]

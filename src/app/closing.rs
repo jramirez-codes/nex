@@ -27,6 +27,7 @@ impl App {
             if self.forgets_session_when_empty() {
                 self.forget_session();
             }
+            self.end_talking();
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return true;
         }
