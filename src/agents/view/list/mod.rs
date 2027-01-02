@@ -319,7 +319,11 @@ impl AgentsPane {
         let hovered = hit.as_ref().is_some_and(|h| h.hovered()) || ui.rect_contains_pointer(rect.intersect(h.clip));
         let held = self.hold(hit.as_ref(), hovered, Held::Row(key), l.now);
         if !holding && hit.as_ref().is_some_and(|h| h.clicked()) {
+            let asked = self.requests.len();
             self.activate(key);
+            if self.same_tab_key.held(ui.input(|i| i.modifiers)) {
+                self.ask_for_this_tab(asked);
+            }
             ui.ctx().request_repaint();
         }
         Pointer { hovered, held, hit }

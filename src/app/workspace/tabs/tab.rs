@@ -15,6 +15,9 @@ pub(in crate::app) struct Tab {
     /// The terminal last focused in this tab, which names the tab while an Agents, Files or
     /// Changes pane has focus (see [`Tab::header_pane`]).
     pub(in crate::app) last_terminal: Option<PaneId>,
+    /// The pane last focused in this tab that isn't an Agents pane: what an Agents pane opens
+    /// into the tab goes beside it.
+    pub(in crate::app) last_worked: Option<PaneId>,
     /// Split / close transitions and focus fades of this tab's panes.
     pub(in crate::app) motion: PaneMotion,
     /// Pane-icon deck in the tab header: rotation (in cards) of the stack, plus the focus and
@@ -32,6 +35,7 @@ impl Tab {
             focused: pane,
             zoomed: false,
             last_terminal: None,
+            last_worked: None,
             motion: PaneMotion::default(),
             deck: Glide::new(0.28),
             deck_focus: pane,

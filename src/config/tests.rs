@@ -181,3 +181,15 @@ fn parse_collects_warnings_with_line_numbers() {
     assert_eq!(cfg.warnings, ["nex.conf:2: expected `key = value`", "nex.conf:3: invalid copy-on-select `flase` (true, false or clipboard)"]);
     assert!(!cfg.glass);
 }
+
+#[test]
+fn agents_same_tab_key_is_a_key_or_none() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.agents_same_tab_key, SameTabKey::Shift);
+    for (word, key) in [("ctrl", SameTabKey::Ctrl), ("alt", SameTabKey::Alt), ("none", SameTabKey::None), ("shift", SameTabKey::Shift)] {
+        cfg.apply("agents-same-tab-key", word).unwrap();
+        assert_eq!(cfg.agents_same_tab_key, key);
+    }
+    assert!(cfg.apply("agents-same-tab-key", "super").is_err());
+    assert_eq!(cfg.agents_same_tab_key, SameTabKey::Shift, "a bad word changes nothing");
+}

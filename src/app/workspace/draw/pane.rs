@@ -138,7 +138,10 @@ impl App {
         self.pane_body(ui, pane, theme, true, |app, painter, content| {
             let viewing = app.viewing(id);
             let shown_note = app.shown_note();
+            // A phone has no such key, and little room for splits (an armed Ctrl isn't it).
+            let same_tab_key = if crate::platform::SOFT_KEYBOARD { crate::config::SameTabKey::None } else { app.cfg.agents_same_tab_key };
             if let Some(a) = app.panes.agents_mut(id) {
+                a.same_tab_key = same_tab_key;
                 let args = crate::agents::PaintArgs {
                     pane: id,
                     focused,

@@ -8,6 +8,9 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- Agents pane: Shift+click opens an agent, a sub-agent, a note or `+ New note` in the tab you're on
+  instead of a new one, beside the pane you were last working in. One open in another tab moves
+  over. `agents-same-tab-key` (`shift`, `ctrl`, `alt` or `none`) picks the key.
 - Agents pane: the agents and pipelines of this machine's `nex-host` (a `nex-host pipe` run, and the
   agents `nex-host spawn` starts) are listed like those on ssh hosts, grouped by pipeline. Click one
   to open a tab attached to it (closing the tab leaves it running, and a restored session attaches

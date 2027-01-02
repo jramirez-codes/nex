@@ -135,7 +135,7 @@ impl App {
     }
 
     /// Take the tabs with these uids out of the window, keeping their panes alive.
-    fn drop_tabs(&mut self, uids: &[u64]) {
+    pub(in crate::app) fn drop_tabs(&mut self, uids: &[u64]) {
         if self.tabs.home().is_some_and(|t| uids.contains(&t.uid)) {
             self.tabs.take_home();
         }

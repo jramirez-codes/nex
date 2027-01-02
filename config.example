@@ -43,6 +43,7 @@ tab-animation = glide       # switching tabs: glide | ink | none
 explorer-view = list        # file explorer layout: list | grid
 tab-bar = top               # top | sidebar (phone-sized touch screens: a left sidebar, bigger buttons)
 agents-tab = full           # full | icon (just the dog, with a bubble counting agents that need you; Android's default)
+agents-same-tab-key = shift  # held while clicking in the Agents pane, opens the agent or note in this tab: shift | ctrl | alt | none
 
 cursor-style = block        # block | bar | underline
 cursor-style-blink = true

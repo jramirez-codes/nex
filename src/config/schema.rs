@@ -126,6 +126,33 @@ pub enum AgentShim {
 
 config_enum!(AgentShim { "off" | "false" => Off, "ask" => Ask, "on" | "true" => On });
 
+/// The key that, held while clicking in the Agents pane, opens what is clicked in the tab on
+/// screen rather than one of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SameTabKey {
+    #[default]
+    Shift,
+    /// Ctrl, or Cmd on macOS, as for a link.
+    Ctrl,
+    Alt,
+    /// No key does.
+    None,
+}
+
+config_enum!(SameTabKey { "shift" => Shift, "ctrl" => Ctrl, "alt" => Alt, "none" => None });
+
+impl SameTabKey {
+    /// Whether the key is down, going by `modifiers`.
+    pub fn held(self, modifiers: egui::Modifiers) -> bool {
+        match self {
+            Self::Shift => modifiers.shift,
+            Self::Ctrl => modifiers.ctrl || modifiers.command,
+            Self::Alt => modifiers.alt,
+            Self::None => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub font_family: String,
@@ -167,6 +194,9 @@ pub struct Config {
     pub tab_bar: TabBar,
     /// The Agents tab as the dog with a summary, or the dog alone (`agents-tab = full | icon`).
     pub agents_tab: AgentsTab,
+    /// Held while clicking in the Agents pane, opens the agent or note in the tab on screen
+    /// (`agents-same-tab-key = shift | ctrl | alt | none`).
+    pub agents_same_tab_key: SameTabKey,
 
     pub cursor_style: CursorStyle,
     pub cursor_blink: bool,
@@ -252,6 +282,7 @@ impl Default for Config {
             explorer_view: View::List,
             tab_bar: TabBar::Top,
             agents_tab: if crate::platform::SMALL_SCREEN { AgentsTab::Icon } else { AgentsTab::Full },
+            agents_same_tab_key: SameTabKey::Shift,
 
             cursor_style: CursorStyle::Block,
             cursor_blink: true,
