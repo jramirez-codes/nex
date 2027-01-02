@@ -8,6 +8,12 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- Agents pane: right-clicking an agent opens the same glass menu as a note's, with **Spawn
+  sub-agent**, **New note** and **Delete agent…**. Spawn sub-agent starts another agent of the same
+  CLI under it, in its folder and on its machine, and opens a tab on it; it's for agents `nex-host`
+  keeps, so not for one typed into a plain local pane. Delete (also the Delete key) now works on an
+  agent in a local pane too: it ends the agent and closes its pane. Deleting an agent also ends the
+  commands it was running.
 - Agents pane: the agents and pipelines of this machine's `nex-host` (a `nex-host pipe` run, and the
   agents `nex-host spawn` starts) are listed like those on ssh hosts, grouped by pipeline. Click one
   to open a tab attached to it (closing the tab leaves it running, and a restored session attaches

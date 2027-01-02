@@ -16,6 +16,7 @@
 //!   (bundled or local) and gzip.
 //! - `mod.rs` itself: `kill`, and `ask`, which sends one request to the host's daemon (the
 //!   notes use it).
+//! - `start.rs`: starting an agent under another one (`Spawn sub-agent`).
 //! - `watch.rs`: watching its agents: `Snapshot`, `Backoff`, `Watch` and the thread that reads
 //!   `nex-host watch`.
 //! - `tests.rs`: the tests for both.
@@ -27,6 +28,7 @@ use crate::remote::transport::Transport;
 use crate::remote::{RemoteError, SshTarget, posix_quote};
 
 mod install;
+mod start;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -38,6 +40,7 @@ pub use install::ensure_with;
 // Nothing outside this folder names these now; they stay reachable here as before.
 #[allow(unused_imports)]
 pub use install::{HostInfo, local_binary, target_triple};
+pub use start::start_under;
 pub use watch::{Snapshot, State, Watch};
 
 /// Where the program goes on the host, for the remote shell (which expands `~`). This and

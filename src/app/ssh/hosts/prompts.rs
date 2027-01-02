@@ -6,10 +6,11 @@ use std::collections::HashSet;
 use egui::Id;
 
 use crate::app::App;
-use crate::app::ssh::hosts::Done;
+use crate::app::ssh::hosts::{Done, reach};
 use crate::app::ssh::sharing::SharingPrompt;
 use crate::config::AgentShim;
-use crate::remote::host::{self, Reach};
+use crate::pane::PaneId;
+use crate::remote::host;
 use crate::remote::{self, SshTarget};
 use crate::ui::overlays::alert::{Alert, AlertChoice, AlertIcon};
 use crate::ui::theme::Theme;
@@ -19,13 +20,20 @@ use crate::ui::theme::Theme;
 pub(in crate::app) enum AgentPrompt {
     /// Offer the shim on this host.
     Shim(SshTarget),
-    /// Stop this agent (on `target`, else this machine)? `what` names it ("Claude Code · Fix the tests").
-    Stop { target: Option<SshTarget>, session: String, what: String },
+    /// End this agent or `pipeline` that `nex-host` keeps (on `target`, else this machine)?
+    /// `what` names it ("Claude Code · Fix the tests").
+    Stop { target: Option<SshTarget>, session: String, what: String, pipeline: bool },
+    /// End the agent running as `pid` in local pane `pane`, and close the pane?
+    End { pane: PaneId, pid: u32, what: String },
     /// Delete note `file` of `folder`, which the row calls `title`?
     DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
     /// Something failed: a title and what went wrong.
     Failed(String, String),
 }
+
+/// What the alert says goes when an agent is ended, and what doesn't.
+const ENDS_WITH_IT: &str = "with the commands it's running, its sub-agents and its helpers. \
+     Files it changed and its saved conversation stay.";
 
 impl App {
     /// After the hosts are synced: offer the shim on a host a pane is on (or, with
@@ -77,11 +85,11 @@ impl App {
     }
 
     /// Ask before stopping the agent `session` on `target`, or with none, on this machine.
-    pub(in crate::app) fn confirm_stop(&mut self, target: Option<SshTarget>, session: String, what: String) {
-        self.ssh.agent_prompt = Some(AgentPrompt::Stop { target, session, what });
+    pub(in crate::app) fn confirm_stop(&mut self, target: Option<SshTarget>, session: String, what: String, pipeline: bool) {
+        self.ssh.agent_prompt = Some(AgentPrompt::Stop { target, session, what, pipeline });
     }
 
-    /// Results of the shim and stop jobs: toasts, and alerts when they failed.
+    /// Results of the shim, stop and spawn jobs: a sub-agent's tab, toasts, and alerts when they failed.
     pub(in crate::app) fn poll_agent_jobs(&mut self, ctx: &egui::Context) {
         for (_, d) in self.ssh.remote_hosts.jobs.poll() {
             let Some(d) = d else { continue };
@@ -99,7 +107,12 @@ impl App {
                 }
                 Done::Stop(_, Ok(())) => {}
                 Done::Stop(host, Err(e)) => {
-                    self.ssh.agent_prompt = Some(AgentPrompt::Failed(format!("Couldn't stop it on {host}"), e.to_string()));
+                    self.ssh.agent_prompt = Some(AgentPrompt::Failed(format!("Couldn't delete it on {host}"), e.to_string()));
+                }
+                Done::Spawned { target, parent, started: Ok(session) } => self.show_sub_agent(ctx, target.as_ref(), parent, session),
+                Done::Spawned { target, started: Err(e), .. } => {
+                    let host = target.as_ref().map_or("this computer", SshTarget::host);
+                    self.ssh.agent_prompt = Some(AgentPrompt::Failed(format!("Couldn't start a sub-agent on {host}"), e.to_string()));
                 }
             }
         }
@@ -119,14 +132,20 @@ impl App {
                 "Set Up",
                 Some("Not Now"),
             ),
-            AgentPrompt::Stop { what, target, .. } => (
+            AgentPrompt::Stop { what, target, pipeline, .. } => {
+                let what = target.as_ref().map_or(what.clone(), |t| format!("{what} on {}", t.host()));
+                let (title, body) = if *pipeline {
+                    ("Delete this pipeline?", format!("{what} will be ended, with the agents of its stages. Files they changed stay."))
+                } else {
+                    ("Delete this agent?", format!("{what} will be ended, {ENDS_WITH_IT}"))
+                };
+                (AlertIcon::Warning, title.to_string(), body, "Delete", Some("Cancel"))
+            }
+            AgentPrompt::End { what, .. } => (
                 AlertIcon::Warning,
-                "Stop this agent?".to_string(),
-                match target {
-                    Some(target) => format!("{what} on {} will be ended. Whatever it's in the middle of is lost.", target.host()),
-                    None => format!("{what} will be ended. Whatever it's in the middle of is lost."),
-                },
-                "Stop",
+                "Delete this agent?".to_string(),
+                format!("{what} will be ended and its pane closed, {ENDS_WITH_IT}"),
+                "Delete",
                 Some("Cancel"),
             ),
             AgentPrompt::DeleteNote { folder, title, .. } => (
@@ -148,15 +167,11 @@ impl App {
             (AgentPrompt::Stop { target, session, .. }, AlertChoice::Primary) => {
                 let host = target.as_ref().map_or("this computer", SshTarget::host).to_string();
                 let direct = target.as_ref().and_then(|t| self.ssh.remote_hosts.direct_host(t));
-                self.ssh.remote_hosts.spawn("nex-host-kill", move || {
-                    let reach = match (&target, direct.as_deref()) {
-                        (_, Some(direct)) => Reach::Direct(direct),
-                        (Some(target), None) => Reach::Ssh(target),
-                        (None, None) => Reach::Local,
-                    };
-                    Done::Stop(host, host::kill(reach, &session))
-                });
+                self.ssh
+                    .remote_hosts
+                    .spawn("nex-host-kill", move || Done::Stop(host, host::kill(reach(target.as_ref(), direct.as_deref()), &session)));
             }
+            (AgentPrompt::End { pane, pid, .. }, AlertChoice::Primary) => self.end_local_agent(ctx, pane, pid),
             (AgentPrompt::DeleteNote { folder, file, identity, .. }, AlertChoice::Primary) => self.delete_note(ctx, folder, file, identity),
             _ => {}
         }

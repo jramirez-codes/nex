@@ -1,0 +1,89 @@
+//! An agent's menu in the app: `Delete agent…` and what `Spawn sub-agent` opens.
+
+use std::time::{Duration, Instant};
+
+use crate::agents::model::{AgentKey, AgentKind, Source, Status, remote_key};
+use crate::app::ssh::hosts::AgentPrompt;
+use crate::app::tests::agents::{probe, shell_with_agents_pane};
+use crate::app::tests::harness::TestApp;
+use crate::pane::PaneId;
+
+/// A tab whose pane runs a stand-in `claude`, which has started a command of its own.
+#[cfg(target_os = "linux")]
+fn local_claude(h: &mut TestApp, dir: &crate::app::tests::harness::TempDir) -> (PaneId, u32, i32) {
+    let bin = dir.join("claude");
+    std::os::unix::fs::symlink("/bin/bash", &bin).unwrap();
+    let (script, out) = (dir.join("script"), dir.join("pid"));
+    std::fs::write(&script, format!("setsid sleep 300 &\necho $! > '{}.new'\nmv '{0}.new' '{0}'\nwait\n:\n", out.display())).unwrap();
+    let command = vec![bin.to_string_lossy().into_owned(), script.to_string_lossy().into_owned()];
+    h.pass(|app, ctx| app.new_tab(ctx, None, Some(command.clone())));
+    let pane = h.app.focused_pane().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "the stand-in never ran");
+        std::thread::sleep(Duration::from_millis(10));
+        h.app.panes.terminal_mut(pane).unwrap().refresh_process_info();
+        let t = h.app.panes.terminal(pane).unwrap();
+        let agent = t.foreground_job().filter(|(_, argv)| AgentKind::detect(&t.process, argv).is_some()).map(|(pid, _)| pid);
+        let started = std::fs::read_to_string(&out).ok().and_then(|p| p.trim().parse().ok());
+        if let (Some(pid), Some(child)) = (agent, started) {
+            h.app.track_agents();
+            return (pane, pid, child);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deleting_an_agent_in_a_local_pane_asks_then_ends_it_with_its_commands_and_closes_the_pane() {
+    let dir = crate::app::tests::harness::TempDir::new("delete-local");
+    let mut h = shell_with_agents_pane();
+    let tabs = h.app.tabs.len();
+    let (pane, pid, child) = local_claude(&mut h, &dir);
+    h.app.dismiss_agent(AgentKey::Pane(pane));
+    assert!(matches!(&h.app.ssh.agent_prompt, Some(AgentPrompt::End { pane: p, pid: q, .. }) if (*p, *q) == (pane, pid)), "asks first");
+    assert!(h.app.panes.is_terminal(pane), "nothing has ended yet");
+
+    // Another program has the pane by the time it is answered: it is left alone.
+    h.pass(|app, ctx| app.end_local_agent(ctx, pane, pid + 1));
+    assert!(h.app.panes.is_terminal(pane));
+
+    h.pass(|app, ctx| app.end_local_agent(ctx, pane, pid));
+    assert!(!h.app.panes.is_terminal(pane), "its pane is closed");
+    assert_eq!(h.app.tabs.len(), tabs);
+    let gone = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(gone(pid as i32) && gone(child)) {
+        assert!(Instant::now() < deadline, "the agent or its command still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_sub_agent_inside_another_and_an_agent_gone_from_its_pane_have_nothing_to_delete() {
+    let mut h = shell_with_agents_pane();
+    let (lead, sub) = (AgentKey::Pane(1), crate::agents::model::sub_key(AgentKey::Pane(1), "s1"));
+    let inside = crate::agents::model::Probe {
+        pane: sub,
+        source: Source::Sub { lead, id: "s1".into(), pane: None },
+        reported: Some(Status::Working),
+        ..probe(1, None, AgentKind::CLAUDE, "busy")
+    };
+    h.app.agents.tracker.update(vec![probe(1, None, AgentKind::CLAUDE, "busy"), inside], Instant::now());
+    h.app.dismiss_agent(sub);
+    assert!(h.app.ssh.agent_prompt.is_none());
+    h.app.dismiss_agent(lead);
+    assert!(h.app.ssh.agent_prompt.is_none(), "its pane is at a shell's prompt");
+}
+
+#[test]
+fn a_started_sub_agent_opens_in_a_focused_tab() {
+    let mut h = shell_with_agents_pane();
+    let (tabs, before) = (h.app.tabs.len(), h.app.focused_pane());
+    let target = crate::remote::SshTarget { opts: vec![], destination: "nex-test.invalid".into() };
+    let parent = remote_key("nex-test.invalid", "3fa91c0e");
+    h.pass(|app, ctx| app.show_sub_agent(ctx, Some(&target), parent, "9c04d1aa".into()));
+    assert_eq!(h.app.tabs.len(), tabs + 1);
+    let pane = h.app.focused_pane().expect("a focused pane");
+    assert!(Some(pane) != before && h.app.panes.is_terminal(pane), "the keys go to it");
+}
