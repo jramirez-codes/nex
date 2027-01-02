@@ -21,7 +21,6 @@ pub(super) fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
 /// The note `file` with `text`, as `entry` records it; `mtime` is the file's, to notice an
 /// edit made outside nex (none: trust the entry).
 pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Option<u64>) -> Note {
-    let entry = entry.filter(|e| e.is_recorded());
     let (checked, boxes) = checkboxes(text);
     let name = split(file).1;
     let stem = name.strip_suffix(".md").unwrap_or(name);
@@ -166,7 +165,7 @@ pub(super) fn read_around(dir: &Path, file: &str, between: impl FnOnce()) -> io:
     between();
     let path = notes_dir(dir).join(file);
     let mut index = load_index(dir);
-    if outside::is_news(index.notes.get(file), &text) && path.exists() {
+    if outside::is_news(index.known(file), &text) && path.exists() {
         // Where the index can't be written, it is read all the same.
         if let Ok(Some(taken)) = outside::take_in(dir, file) {
             text = taken;
@@ -180,8 +179,8 @@ pub(super) fn read_around(dir: &Path, file: &str, between: impl FnOnce()) -> io:
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
     }
     let mut note = note_of(file, &text, entry, mtime);
-    if let Some(entry) = entry {
-        note.fresh = settled(&text, &entry.unread.marks);
+    if let Some(unread) = index.unread(file) {
+        note.fresh = settled(&text, &unread.marks);
     }
     Ok((text, Some(note)))
 }

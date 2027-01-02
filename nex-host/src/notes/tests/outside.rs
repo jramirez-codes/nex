@@ -70,6 +70,76 @@ fn reading_a_note_nothing_recorded_doesnt_let_a_changed_one_be_deleted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A folder with the hand-made note `hand.md`, holding `text`, which nex has read.
+fn read_by_hand(name: &str, text: &str) -> std::path::PathBuf {
+    let dir = tmp(name);
+    std::fs::create_dir_all(notes_dir(&dir)).unwrap();
+    write(&dir, "hand.md", text);
+    assert!(marked(&dir, "hand.md").is_empty());
+    dir
+}
+
+#[test]
+fn reading_a_note_nothing_recorded_records_nothing_an_older_nex_would_see() {
+    let dir = read_by_hand("outside-older-reader", "# Hand\n");
+    assert!(load_index(&dir).notes.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_name_of_a_note_that_was_read_and_removed_is_free() {
+    let dir = read_by_hand("outside-name-free", "# Hand\nold\n");
+    std::fs::remove_file(notes_dir(&dir).join("hand.md")).unwrap();
+    assert_eq!(create(&dir, "Hand", "new\n", &Author::You, now_ms()).unwrap().file, "hand.md");
+    assert!(marked(&dir, "hand.md").is_empty(), "compared with the new one, not with the old");
+
+    // Nor does a retitled or moved note find what was known of another by its name.
+    std::fs::create_dir_all(notes_dir(&dir).join("plans")).unwrap();
+    for file in ["other.md", "plans/hand.md"] {
+        write(&dir, file, "# Other\nold\n");
+        assert!(marked(&dir, file).is_empty());
+        std::fs::remove_file(notes_dir(&dir).join(file)).unwrap();
+    }
+    let moved = move_if(&dir, "hand.md", &Identity::of(&list(&dir).unwrap()[0]), "plans").unwrap();
+    assert_eq!((moved.file.as_str(), marked(&dir, "plans/hand.md")), ("plans/hand.md", vec![]));
+    let note = create(&dir, "Made", "", &Author::You, now_ms()).unwrap();
+    assert_eq!(save(&dir, &note.file, "# Other\nmine\n", &Author::You, now_ms()).unwrap().file, "other.md");
+    assert!(marked(&dir, "other.md").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_note_that_was_only_read_keeps_its_name_without_its_heading() {
+    let dir = read_by_hand("outside-heading", "# Project plan\n\none\n");
+    assert_eq!(save(&dir, "hand.md", "one\n", &Author::You, now_ms()).unwrap().file, "hand.md");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_marks_of_a_note_nothing_recorded_follow_it_and_go_with_it() {
+    let dir = read_by_hand("outside-follow", "# Hand\none\n");
+    write(&dir, "hand.md", "# Hand\none\ntheirs\n");
+    assert_eq!(marked(&dir, "hand.md"), [2]);
+    let id = |file: &str| Identity::of(&read_with_note(&dir, file).unwrap().1.unwrap());
+    assert_eq!(move_if(&dir, "hand.md", &id("hand.md"), "plans").unwrap().file, "plans/hand.md");
+    assert_eq!(marked(&dir, "plans/hand.md"), [2]);
+    write(&dir, "plans/hand.md", "# Hand\none\ntheirs\nmore\n");
+    assert_eq!(marked(&dir, "plans/hand.md"), [2, 3]);
+    // Read, by id.
+    let first = read_with_note(&dir, "plans/hand.md").unwrap().1.unwrap().fresh[0].id;
+    seen(&dir, &[first]).unwrap();
+    assert_eq!(marked(&dir, "plans/hand.md"), [3]);
+    // Saved by you, it is recorded, its marks too.
+    save(&dir, "plans/hand.md", "# Hand\none\ntheirs\nmore\nmine\n", &Author::You, now_ms()).unwrap();
+    assert_eq!(marked(&dir, "plans/hand.md"), [3]);
+
+    write(&dir, "gone.md", "# Gone\n");
+    assert!(marked(&dir, "gone.md").is_empty());
+    delete(&dir, "gone.md").unwrap();
+    assert!(!std::fs::read_to_string(notes_dir(&dir).join(INDEX)).unwrap().contains("gone.md"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_file_emptied_for_a_moment_marks_nothing() {
     let dir = plan("outside-emptied");

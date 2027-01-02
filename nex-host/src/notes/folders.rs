@@ -143,8 +143,7 @@ fn put_in(dir: &Path, note: &Note, to: &str) -> io::Result<Note> {
     std::fs::rename(&old, &new).inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })?;
-    if let Some(entry) = index.notes.remove(&note.file) {
-        index.notes.insert(file.clone(), entry);
+    if index.rename(&note.file, &file) {
         // Without its entry the note would lose who started it: back where it was.
         store_index(dir, &mut index).inspect_err(|_| {
             let _ = std::fs::rename(&new, &old);

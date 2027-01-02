@@ -34,12 +34,13 @@ pub(super) struct Entry {
     pub(super) known: Option<Known>,
 }
 
-impl Entry {
-    /// Whether nex made or saved the note. One it only read has an entry for the lines it knows,
-    /// which says nothing of who started it and when.
-    pub(super) fn is_recorded(&self) -> bool {
-        self.edited_by.is_some()
-    }
+/// The lines of a note nex read but never made or saved, as in its [`Entry`] if it had one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Unrecorded {
+    #[serde(default, skip_serializing_if = "Unread::is_empty")]
+    pub(super) unread: Unread,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) known: Option<Known>,
 }
 
 /// The sidecar's contents.
@@ -49,9 +50,51 @@ pub(super) struct Index {
     pub(super) version: u32,
     #[serde(default)]
     pub(super) notes: BTreeMap<String, Entry>,
+    /// The notes nex only read. Apart from `notes`, which says who started a note and when, keeps
+    /// its name taken, and is all an older nex knows: to that they are notes with no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) unrecorded: BTreeMap<String, Unrecorded>,
     /// The highest id a [`Mark`](super::fresh::Mark) was given, 0 before the first: none is given twice.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) last_mark: u64,
+}
+
+impl Index {
+    /// The unread lines of note `file`, recorded or only read.
+    pub(super) fn unread(&self, file: &str) -> Option<&Unread> {
+        self.notes.get(file).map(|e| &e.unread).or_else(|| self.unrecorded.get(file).map(|u| &u.unread))
+    }
+
+    /// The lines note `file` had when nex last wrote or read it.
+    pub(super) fn known(&self, file: &str) -> Option<&Known> {
+        self.notes.get(file).map(|e| &e.known).or_else(|| self.unrecorded.get(file).map(|u| &u.known))?.as_ref()
+    }
+
+    /// Record `file` as `entry`: whatever was known of an unrecorded note by that name is over.
+    pub(super) fn record(&mut self, file: String, entry: Entry) {
+        self.unrecorded.remove(&file);
+        self.notes.insert(file, entry);
+    }
+
+    /// Forget note `file`: whether there was anything.
+    pub(super) fn forget(&mut self, file: &str) -> bool {
+        let unrecorded = self.unrecorded.remove(file).is_some();
+        self.notes.remove(file).is_some() || unrecorded
+    }
+
+    /// Note `from` is called `to` now: whether that changes anything.
+    pub(super) fn rename(&mut self, from: &str, to: &str) -> bool {
+        let stale = self.unrecorded.remove(to).is_some();
+        if let Some(entry) = self.notes.remove(from) {
+            self.unrecorded.remove(from);
+            self.notes.insert(to.to_string(), entry);
+        } else if let Some(lines) = self.unrecorded.remove(from) {
+            self.unrecorded.insert(to.to_string(), lines);
+        } else {
+            return stale;
+        }
+        true
+    }
 }
 
 fn is_zero(n: &u64) -> bool {

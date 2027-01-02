@@ -114,7 +114,8 @@ pub fn version(text: &str) -> String {
 /// The first id a save at `now` (unix ms) may give: above every one in `index`, and above those
 /// given before, also when they have been read and forgotten since.
 pub(super) fn first_id(index: &Index, now: u64) -> u64 {
-    let last = index.notes.values().flat_map(|e| &e.unread.marks).map(|m| m.id).max();
+    let unread = index.notes.values().map(|e| &e.unread).chain(index.unrecorded.values().map(|u| &u.unread));
+    let last = unread.map(Unread::last_id).max();
     (now << 20).max(last.unwrap_or(0).max(index.last_mark) + 1)
 }
 
@@ -360,7 +361,7 @@ fn by_line(lines: &[u64], marks: &[Mark]) -> Vec<Option<u64>> {
 /// their notes' files are called by now. Only the index is written. An id nothing has (read
 /// already, or its line was changed) is no error, and neither is a folder without notes.
 pub fn seen(dir: &Path, ids: &[u64]) -> io::Result<()> {
-    let has_any = |index: &Index| index.notes.values().any(|e| e.unread.has_any(ids));
+    let has_any = |index: &Index| index.notes.values().any(|e| e.unread.has_any(ids)) || index.unrecorded.values().any(|u| u.unread.has_any(ids));
     // Looked at before locking, which would leave a lock file behind.
     if !notes_dir(dir).is_dir() || !has_any(&load_index(dir)) {
         return Ok(());
@@ -370,8 +371,8 @@ pub fn seen(dir: &Path, ids: &[u64]) -> io::Result<()> {
     if !has_any(&index) {
         return Ok(());
     }
-    for entry in index.notes.values_mut() {
-        entry.unread.forget(ids);
+    for unread in index.notes.values_mut().map(|e| &mut e.unread).chain(index.unrecorded.values_mut().map(|u| &mut u.unread)) {
+        unread.forget(ids);
     }
     store_index(dir, &mut index)
 }

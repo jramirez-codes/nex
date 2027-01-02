@@ -61,7 +61,7 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
     }
     // What was changed outside nex before this save isn't `by`'s.
     outside::mark(&mut index, file, &current, now);
-    let old = index.notes.get(file).cloned();
+    let unread = index.unread(file).cloned().unwrap_or_default();
     let (inside, name) = split(file);
     let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| base_stem(name));
     let stem = name.strip_suffix(".md").unwrap_or(name);
@@ -80,17 +80,17 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
     let entry = Entry {
         title,
         started_by: old.as_ref().and_then(|e| e.started_by.clone()),
-        started_at: old.as_ref().filter(|e| e.is_recorded()).map_or(first_seen, |e| e.started_at),
+        started_at: old.as_ref().map_or(first_seen, |e| e.started_at),
         edited_by: Some(by.clone()),
         edited_at: now,
         key: old.as_ref().and_then(|e| e.key.clone()),
-        unread: after_save(&current, text, &old.as_ref().map(|e| e.unread.clone()).unwrap_or_default(), by, now, first_id(&index, now)),
+        unread: after_save(&current, text, &unread, by, now, first_id(&index, now)),
         known: Some(Known::of(text)),
     };
     index.last_mark = index.last_mark.max(entry.unread.last_id());
-    index.notes.remove(file);
+    index.forget(file);
     let note = note_of(&new_file, text, Some(&entry), None);
-    index.notes.insert(new_file, entry);
+    index.record(new_file, entry);
     store_index(dir, &mut index)?;
     Ok(Saved::Written(note))
 }

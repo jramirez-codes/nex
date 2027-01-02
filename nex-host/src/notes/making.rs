@@ -98,7 +98,7 @@ fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64, key: Optio
         known: Some(Known::of(text)),
     };
     let note = note_of(&file, text, Some(&entry), None);
-    index.notes.insert(file, entry);
+    index.record(file, entry);
     store_index(dir, &mut index)?;
     Ok(note)
 }

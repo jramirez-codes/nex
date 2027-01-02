@@ -53,7 +53,7 @@ fn remove_locked(dir: &Path, file: &str) -> io::Result<()> {
     let mut index = load_index(dir);
     // The file is gone either way; an index that can't be written only keeps a stale entry,
     // which `list` ignores, so it never fails a delete that happened.
-    if index.notes.remove(file).is_some() {
+    if index.forget(file) {
         let _ = store_index(dir, &mut index);
     }
     if gone {
