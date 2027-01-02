@@ -219,6 +219,41 @@ fn an_index_that_cant_be_written_leaves_no_temporary_file() {
 
 #[cfg(unix)]
 #[test]
+fn a_save_whose_index_cant_be_written_changes_nothing_and_isnt_taken_for_an_agents() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = plan("outside-save-fails");
+    let id = Identity::of(&list(&dir).unwrap()[0]);
+    // In a folder of its own, the note can be written where the index can't.
+    move_if(&dir, "plan.md", &id, "plans").unwrap();
+    let old = read(&dir, "plans/plan.md").unwrap();
+    let in_plans = || {
+        let mut names: Vec<_> = std::fs::read_dir(notes_dir(&dir).join("plans")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let allow = |mode| std::fs::set_permissions(notes_dir(&dir), std::fs::Permissions::from_mode(mode)).unwrap();
+    for (new, file) in [("# Plan\n\nmine\ntyped\n", "plans/plan.md"), ("# Better\n\nmine\ntyped\n", "plans/better.md")] {
+        let base = read(&dir, "plans/plan.md").unwrap();
+        allow(0o555);
+        let failed = save_over(&dir, "plans/plan.md", &base, new, &Author::You, now_ms());
+        allow(0o755);
+        assert!(failed.is_err());
+        assert_eq!(read(&dir, "plans/plan.md").unwrap(), base);
+        assert_eq!(in_plans(), ["plan.md"]);
+        assert!(marked(&dir, "plans/plan.md").is_empty());
+        // Tried again, as the pane does.
+        let Saved::Written(note) = save_over(&dir, "plans/plan.md", &base, new, &Author::You, now_ms()).unwrap() else {
+            panic!("the file is as it was");
+        };
+        assert_eq!(note.file, file);
+        assert!(marked(&dir, file).is_empty(), "typed here");
+    }
+    assert_ne!(read(&dir, "plans/better.md").unwrap(), old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_note_whose_index_cant_be_written_is_read_all_the_same() {
     use std::os::unix::fs::PermissionsExt;
     let dir = plan("outside-read-only");
