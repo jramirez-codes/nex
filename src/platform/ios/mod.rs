@@ -37,7 +37,7 @@ pub use haptics::haptic;
 pub use keyboard::{sync_soft_keyboard, typed_text};
 pub use links::{open_url as ios_open_url, opened_links};
 pub use mic::{ask_mic, mic_allowed, prepare_mic};
-pub use screen::{content_rect_px, soft_keyboard_visible};
+pub use screen::{content_rect_px, keep_screen_on, soft_keyboard_visible};
 
 use super::WindowDefaults;
 

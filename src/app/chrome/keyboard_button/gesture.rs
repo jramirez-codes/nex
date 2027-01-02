@@ -23,9 +23,9 @@ pub(super) const SPRING_TIME: f64 = 0.45;
 /// While talking, a space goes to the terminal this often: faster than a held key repeats,
 /// which is what Claude Code listens for.
 pub(super) const SPACE_REPEAT: f64 = 0.03;
-/// Spaces go on this long after letting go: the share sends audio 0.2 s late
+/// Spaces go on this long after talking is stopped: the share sends audio 0.2 s late
 /// (`remote::mic`'s `LEAD`), and recording stops when the spaces do.
-pub(super) const TALK_TAIL: f64 = 0.35;
+pub(in crate::app) const TALK_TAIL: f64 = 0.35;
 /// Turned this far round in one go, the joystick is being spun (for Esc), not pointed: its
 /// arrows stop. More than a half turn, so swinging from one side to the other still moves.
 pub(super) const SPIN_QUIET: f32 = 200.0 * PI / 180.0;
@@ -39,7 +39,7 @@ const SETTLE_TURN: f32 = 25.0 * PI / 180.0;
 pub(super) struct Talk {
     /// When the next space is due.
     next: f64,
-    /// Let go: spaces stop at this time.
+    /// Stopped: spaces end at this time.
     pub(super) until: Option<f64>,
 }
 
@@ -48,7 +48,7 @@ impl Talk {
         Self { next: now, until: None }
     }
 
-    /// The finger lifted at `now`: the tail starts.
+    /// Stopped at `now`: the tail starts.
     pub(super) fn release(&mut self, now: f64) {
         self.until.get_or_insert(now + TALK_TAIL);
     }
@@ -80,19 +80,24 @@ pub(super) fn hold_turns_to_talk(down_at: f64, still: bool, now: f64) -> bool {
 pub(super) enum Lift {
     /// The end of a joystick drag.
     Stick,
-    /// The end of a hold to talk.
+    /// The end of the hold that started it: it goes on listening.
     Talk,
+    /// A press that began while it was listening: it stops.
+    StopTalk,
     /// The second tap of a double-tap.
     DoubleTap,
     /// A tap (acted on once no second one follows).
     Tap,
 }
 
-/// The press lifting at `now` was a joystick (`stick`) or a hold to talk (`talking`), or a
-/// plain press; `pending_tap` is when the tap before it lifted, if it's still waiting.
-pub(super) fn lift(stick: bool, talking: bool, pending_tap: Option<f64>, now: f64) -> Lift {
+/// The press lifting at `now` was a joystick (`stick`), one that stops talking (`stops`), a
+/// hold to talk (`talking`), or a plain press; `pending_tap` is when the tap before it
+/// lifted, if it's still waiting.
+pub(super) fn lift(stick: bool, talking: bool, stops: bool, pending_tap: Option<f64>, now: f64) -> Lift {
     if stick {
         Lift::Stick
+    } else if stops {
+        Lift::StopTalk
     } else if talking {
         Lift::Talk
     } else if pending_tap.is_some_and(|at| now - at < DOUBLE_TAP) {
@@ -341,13 +346,17 @@ mod tests {
 
     #[test]
     fn lifting_tells_taps_double_taps_drags_and_talk_apart() {
-        assert_eq!(lift(false, false, None, 1.0), Lift::Tap);
-        assert_eq!(lift(false, false, Some(1.0), 1.0 + DOUBLE_TAP / 2.0), Lift::DoubleTap);
-        assert_eq!(lift(false, false, Some(1.0), 1.0 + DOUBLE_TAP), Lift::Tap);
-        assert_eq!(lift(true, false, Some(1.0), 1.1), Lift::Stick);
-        // A release while talking is never a tap, even right after one.
-        assert_eq!(lift(false, true, Some(1.0), 1.1), Lift::Talk);
-        assert_eq!(lift(false, true, None, 9.0), Lift::Talk);
+        assert_eq!(lift(false, false, false, None, 1.0), Lift::Tap);
+        assert_eq!(lift(false, false, false, Some(1.0), 1.0 + DOUBLE_TAP / 2.0), Lift::DoubleTap);
+        assert_eq!(lift(false, false, false, Some(1.0), 1.0 + DOUBLE_TAP), Lift::Tap);
+        assert_eq!(lift(true, false, false, Some(1.0), 1.1), Lift::Stick);
+        // The release of the hold that started talking is never a tap, even right after one.
+        assert_eq!(lift(false, true, false, Some(1.0), 1.1), Lift::Talk);
+        assert_eq!(lift(false, true, false, None, 9.0), Lift::Talk);
+        // A press that stops talking beats `talking` and a waiting tap. A stick still wins.
+        assert_eq!(lift(false, true, true, None, 9.0), Lift::StopTalk);
+        assert_eq!(lift(false, false, true, Some(1.0), 1.1), Lift::StopTalk);
+        assert_eq!(lift(true, false, true, None, 9.0), Lift::Stick);
     }
 
     #[test]
@@ -367,7 +376,7 @@ mod tests {
                 pending = None;
                 acted += 1;
             }
-            let l = lift(false, false, pending, now);
+            let l = lift(false, false, false, pending, now);
             pending = if l == Lift::Tap { Some(now) } else { None };
             lifts.push(l);
         }
@@ -430,10 +439,10 @@ mod tests {
     }
 
     #[test]
-    fn spaces_trail_on_after_letting_go_then_stop() {
+    fn spaces_trail_on_after_stopping_then_end() {
         let mut t = Talk::new(0.0);
         t.release(1.0);
-        // Letting go twice doesn't stretch the tail.
+        // Stopping twice doesn't stretch the tail.
         t.release(1.2);
         let mut talk = Some(t);
         let sent = run(&mut talk, 1.0, 3.0, 0.01, true);
@@ -443,16 +452,5 @@ mod tests {
         let mut t = Talk::new(0.0);
         t.release(0.0);
         assert_eq!(t.tick(TALK_TAIL - 0.01, false).1, Some(TALK_TAIL - 0.01 + SPACE_REPEAT).map(|w: f64| w.min(TALK_TAIL)));
-    }
-
-    #[test]
-    fn pressing_again_in_the_tail_goes_on_talking() {
-        let mut t = Talk::new(0.0);
-        t.release(1.0);
-        // What a new press does.
-        t.until = None;
-        let mut talk = Some(t);
-        assert!(!run(&mut talk, 1.5, 2.0, 0.016, true).is_empty());
-        assert!(talk.is_some());
     }
 }

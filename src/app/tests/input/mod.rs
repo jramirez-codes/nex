@@ -5,6 +5,7 @@
 //! - `title_hold`: holding a long pane title to scroll it.
 //! - `keyboard_button`: the round button that toggles the on-screen keyboard, sends arrows
 //!   and arms Ctrl.
+//! - `keyboard_talk`: holding that button to talk, and tapping it to stop.
 //! - `edit_menu/`: the floating edit menu over a selection, in a terminal and in a note.
 //! - `drop`: dragging files and pane headers onto panes, edges and tabs.
 //! - `sticky`: pinned panes, which join every tab.
@@ -16,6 +17,7 @@ mod back;
 mod drop;
 mod edit_menu;
 mod keyboard_button;
+mod keyboard_talk;
 mod pins;
 mod sticky;
 mod tab_scroll;

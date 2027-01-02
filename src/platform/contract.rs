@@ -30,6 +30,7 @@ const _: fn() -> Option<bool> = backend::soft_keyboard_visible;
 const _: fn() = backend::listen_for_links;
 const _: fn(&egui::Context) -> Vec<String> = backend::opened_links;
 const _: fn(Haptic) = backend::haptic;
+const _: fn(bool) = backend::keep_screen_on;
 const _: fn() -> Option<String> = backend::clipboard_text;
 const _: fn(&egui::Context) = backend::mirror_copies;
 const _: fn() -> Option<ClipboardFiles> = backend::clipboard_files;

@@ -212,6 +212,7 @@ impl ApplicationHandler<UserEvent> for WinitApp<'_> {
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        crate::platform::note_suspended();
         self.eframe.suspended(event_loop);
     }
 

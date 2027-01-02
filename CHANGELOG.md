@@ -32,6 +32,9 @@ All notable changes to nex are documented here. The format follows
 
 ### Changed
 
+- Phones: after you hold the keyboard button to talk to Claude Code, letting go leaves it
+  listening, and a tap on the button stops it. Switching to another pane or leaving nex stops it
+  too, and the screen stays on meanwhile.
 - A pinned pane stays put when you switch tabs: its side and its width (its height, along the top or
   bottom) are the same in every tab, the Agents and Files tabs too, so moving or resizing it in one
   does it in all of them, and its terminal no longer reflows on a switch. It runs along a whole side

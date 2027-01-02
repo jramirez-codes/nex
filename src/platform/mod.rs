@@ -52,6 +52,7 @@
 //! | `process_start(pid)` | when a process started, as Claude Code's session file records it |
 //! | `content_rect_px()` | the part of the window system bars leave free (Android: the window covers the whole screen) |
 //! | `typed_text()` / `sync_soft_keyboard(ctx)` / `soft_keyboard_visible()` / `haptic(kind)` | text the on-screen keyboard typed or pasted, showing or hiding it, whether it's up, and haptic feedback |
+//! | `keep_screen_on(on)` | keep a phone's screen from dimming and locking while nex listens with no finger on it (nothing on desktops) |
 //! | `listen_for_links()` | start taking the `nex://` links the OS opens nex with, once, before the event loop runs (macOS: Apple Events, `macos/links.rs`; the phones do it in their setup; a no-op elsewhere) |
 //! | `opened_links(ctx)` | `nex://` links the OS opened nex with since last asked, oldest first, as text for `crate::link` (Android, iOS and macOS; on Linux and Windows only those fed in with the hidden `--link-feed=PATH`, `stubs/desktop.rs`); `ctx` is repainted when one arrives |
 //! | `clipboard_text()` / `mirror_copies(ctx)` | the system clipboard where egui has none (Android): pasting into text fields, and copies mirrored to it |
@@ -89,6 +90,7 @@
 //! |---|---|
 //! | `WinitApp` / `vsync(..)` | eframe on nex's own winit event loop (`event_loop/winit_app.rs`) |
 //! | `paste_key_pressed(..)` / `take_paste_key()` | the paste shortcut, noted by `event_loop/winit_app.rs` before egui sees it |
+//! | `note_suspended()` / `take_suspended()` | the OS suspended the app (phones), noted by `event_loop/winit_app.rs`: egui has no event for it |
 //! | `bundled_nex_host(triple)` | the `nex-host` build compiled into the app (phones; `None` elsewhere), from `files/bundled.rs` |
 //! | `save_image(bytes, prefix, ext)` | image bytes saved to a fresh temp folder as `<prefix>-<local time>.<ext>`, to upload (`files/pasted_image.rs`) |
 //! | `gl_context(cc)` | eframe's GL context for `egui_glass::install` (none on iOS: wgpu) |
@@ -112,6 +114,7 @@ mod unix;
 pub use drag::{DragImage, dnd_log};
 pub use event_loop::gl::gl_context;
 pub use event_loop::paste_key::{paste_key_pressed, take_paste_key};
+pub use event_loop::suspended::{note_suspended, take_suspended};
 pub use event_loop::winit_app::{WinitApp, vsync};
 pub use files::bundled::bundled_nex_host;
 #[cfg(any(target_os = "android", target_os = "ios"))]

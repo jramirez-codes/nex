@@ -93,6 +93,7 @@ impl eframe::App for App {
 
         // A thin client (Android, `--remote`) with nothing open: connect, then open the panes.
         if self.connect.active && self.tabs.is_empty() {
+            self.end_talking();
             self.connect_screen(ctx);
             // Just connected: the workspace draws in this same frame, under the handoff, so no
             // empty frame comes between the connect screen's last and the workspace's first.
