@@ -25,7 +25,8 @@
 //! screen, and folded on the others; folding one folds the folder's group on every card (kept
 //! here for the session, [`AgentsPane`]'s `notes_open`). A click, or Enter or Space, on a note
 //! asks the app to open it ([`Request::OpenNote`]), on `+ New note` to make one
-//! ([`Request::NewNote`]), on the Notes row folds it. The notes' folders are rows nested as
+//! ([`Request::NewNote`]), on the Notes row folds it. With `agents-same-tab-key` held, a click
+//! on a note or an agent opens it in the tab on screen ([`Request::InThisTab`]). The notes' folders are rows nested as
 //! on disk, open until a click closes them (on every card of that notes folder); a note's ⋮
 //! menu moves it to another or deletes it.
 //!
@@ -47,6 +48,7 @@ use std::collections::{HashMap, HashSet};
 use egui::{Key, Modifiers, Rect};
 
 use crate::agents::model::AgentKey;
+use crate::config::SameTabKey;
 use crate::pane::PaneId;
 use crate::ui::motion::scroll::ScrollView;
 use crate::ui::nav::NavKey;
@@ -59,12 +61,16 @@ pub enum Request {
     Focus(AgentKey),
     /// `Delete` on this agent: for one on an ssh host, stop it (after asking).
     Dismiss(AgentKey),
-    /// Open note `file` of folder `folder` in a pane beside the Agents pane, or focus the
-    /// pane already showing it.
+    /// Open note `file` of folder `folder` in a tab of its own, or focus the pane already
+    /// showing it.
     OpenNote { folder: crate::project_notes::Folder, file: String },
     /// Make a note `Untitled` in folder `folder`, open it as [`Request::OpenNote`] does, with
     /// the caret in its title.
     NewNote { folder: crate::project_notes::Folder },
+    /// A [`Focus`](Request::Focus), [`OpenNote`](Request::OpenNote) or
+    /// [`NewNote`](Request::NewNote), but in the tab on screen: what is open in another tab
+    /// moves here, what isn't open is split into it.
+    InThisTab(Box<Request>),
     /// `Delete` on a note row: delete note `file` of `folder` (after asking), `title` being
     /// what the row calls it and `identity` which note it showed.
     DeleteNote { folder: crate::project_notes::Folder, file: String, title: String, identity: crate::project_notes::store::Identity },
@@ -89,6 +95,9 @@ pub struct AgentsPane {
     pub requests: Vec<Request>,
     /// Where the pane was opened from, for focus to return to when it closes.
     pub origin: Option<PaneId>,
+    /// The key that, held while clicking, opens the row in the tab on screen. The app sets it
+    /// before each paint.
+    pub same_tab_key: SameTabKey,
     scroll: ScrollView,
     /// What the keys move through, as drawn last frame in reading order: each shown row,
     /// with its rect (content coordinates).
@@ -119,6 +128,7 @@ impl AgentsPane {
             selected: None,
             requests: Vec::new(),
             origin: None,
+            same_tab_key: SameTabKey::default(),
             scroll: ScrollView::default(),
             targets: Vec::new(),
             expanded: HashSet::new(),
@@ -254,6 +264,13 @@ impl AgentsPane {
         self.selected = Some(pane);
         self.view.jumped_to(pane);
         self.requests.push(Request::Focus(pane));
+    }
+
+    /// What was asked for since there were `asked` requests is to open in the tab on screen.
+    fn ask_for_this_tab(&mut self, asked: usize) {
+        for request in &mut self.requests[asked..] {
+            *request = Request::InThisTab(Box::new(request.clone()));
+        }
     }
 
     /// Open or close the team `lead` leads. Closing it moves the keyboard from a member up to

@@ -3,17 +3,19 @@
 //! a follower of its transcript (`nex_host::transcript`), here for an agent in a local pane,
 //! over ssh (`nex-host subagent`) for one on a host. Finding the agents is `tracking.rs`;
 //! this file is what the user does with them. The agents a `nex-host` keeps (on a host or this
-//! machine) are turned into cards in `hosted.rs`. Its tests are `tests.rs`.
+//! machine) are turned into cards in `hosted.rs`. Which tab what is picked opens in is `opens.rs`. Its tests are `tests.rs`.
 
 use crate::agents::model::{AgentKey, AgentKind, DAEMON_HOST, Source, Viewing, remote_key};
 use crate::agents::{AgentsPane, local};
 use crate::pane::{Axis, PaneId, PaneKind};
 
 use crate::app::App;
+use crate::app::workspace::agents::opens::Opens;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tabs::tab::Tab;
 
 mod hosted;
+pub(in crate::app) mod opens;
 #[cfg(test)]
 mod tests;
 pub(in crate::app) mod tracking;
@@ -32,8 +34,8 @@ impl App {
     }
 
     /// Whether the special tab is worth keeping the window open for once the terminal tabs
-    /// are gone: it has a terminal or a file explorer (an Agents pane alone has nothing
-    /// left to watch).
+    /// are gone: it has a terminal, a file explorer or a note (an Agents pane alone has
+    /// nothing left to watch).
     pub(in crate::app) fn home_keeps_window(&self) -> bool {
         self.tabs.home().is_some_and(|t| t.root.iter().any(|id| self.pane_kind(id).is_some_and(PaneKind::keeps_window)))
     }
@@ -112,21 +114,26 @@ impl App {
     /// (on an ssh host, or this machine) that no pane shows, open a tab attached to it. A sub-agent's is the tab following its
     /// transcript: the one already open on it, else a new one.
     pub(in crate::app) fn focus_agent(&mut self, ctx: &egui::Context, key: AgentKey) {
+        self.open_agent(ctx, key, Opens::OwnTab);
+    }
+
+    /// [`focus_agent`](Self::focus_agent), in a tab of its own or the one on screen (`opens`).
+    pub(in crate::app) fn open_agent(&mut self, ctx: &egui::Context, key: AgentKey, opens: Opens) {
         if let AgentKey::Pane(p) = key {
-            self.focus_pane(p);
+            self.show_open_pane(ctx, p, opens);
             return;
         }
         let Some(agent) = self.agents.tracker.agents().iter().find(|a| a.pane == key) else { return };
         if let Source::Sub { lead, id, .. } = agent.source.clone() {
-            return self.open_sub_agent(ctx, key, lead, &id);
+            return self.open_sub_agent(ctx, key, lead, &id, opens);
         }
         if let Source::Daemon { session, pane, .. } = agent.source.clone() {
             let cwd = agent.cwd.clone();
             match pane {
-                Some(p) => self.focus_pane(p),
+                Some(p) => self.show_open_pane(ctx, p, opens),
                 None => {
                     let bin = self.ssh.remote_hosts.local_bin().to_string_lossy().into_owned();
-                    self.new_tab(ctx, cwd.filter(|d| d.is_dir()), Some(vec![bin, "attach".into(), session]));
+                    self.open_agent_terminal(ctx, cwd.filter(|d| d.is_dir()), Some(vec![bin, "attach".into(), session]), opens);
                     self.track_agents();
                 }
             }
@@ -134,17 +141,17 @@ impl App {
         }
         let Source::Remote { target, session, pane, .. } = agent.source.clone() else { return };
         match pane {
-            Some(p) => self.focus_pane(p),
+            Some(p) => self.show_open_pane(ctx, p, opens),
             None if self.connect.active => {
                 // On the host the window is connected to: a pane attached to the session,
                 // which closing only detaches.
                 self.launch.attach_next = Some(session);
-                self.new_tab(ctx, None, None);
+                self.open_agent_terminal(ctx, None, None, opens);
                 self.launch.attach_next = None;
                 self.track_agents();
             }
             None => {
-                self.new_tab(ctx, None, Some(target.attach_command(&session)));
+                self.open_agent_terminal(ctx, None, Some(target.attach_command(&session)), opens);
                 self.track_agents();
             }
         }
@@ -152,37 +159,33 @@ impl App {
 
     /// Show sub-agent `id` (card `key`) of the agent with card `lead`: focus the tab already
     /// following it, else open one, like a pipeline stage's: a terminal tab, closing which
-    /// only closes the view. Should none open, its agent's pane is shown instead.
-    fn open_sub_agent(&mut self, ctx: &egui::Context, key: AgentKey, lead: AgentKey, id: &str) {
+    /// only closes the view. Should none open, its agent's pane is shown instead, where it is.
+    fn open_sub_agent(&mut self, ctx: &egui::Context, key: AgentKey, lead: AgentKey, id: &str, opens: Opens) {
         if let Some(&p) = self.agents.sub_views.get(&key)
             && self.panes.is_terminal(p)
         {
-            self.focus_pane(p);
+            self.show_open_pane(ctx, p, opens);
             return;
         }
         let Some(lead_agent) = self.agents.tracker.agents().iter().find(|a| a.pane == lead).cloned() else { return };
-        let before = self.focused_pane();
-        let opened_tabs = self.tabs.len();
-        match &lead_agent.source {
+        let opened = match &lead_agent.source {
             Source::Remote { session, .. } if self.connect.active => {
                 self.launch.launch_next = Some(vec!["sh".into(), "-c".into(), crate::remote::subagent_script(session, id)]);
-                self.new_tab(ctx, None, None);
+                let opened = self.open_agent_terminal(ctx, None, None, opens);
                 self.launch.launch_next = None;
+                opened
             }
-            Source::Remote { target, session, .. } => {
-                self.new_tab(ctx, None, Some(target.subagent_command(session, id)));
-            }
+            Source::Remote { target, session, .. } => self.open_agent_terminal(ctx, None, Some(target.subagent_command(session, id)), opens),
             Source::Daemon { session, .. } => {
                 let command = vec!["sh".into(), "-c".into(), crate::remote::local_subagent_script(session, id)];
-                self.new_tab(ctx, lead_agent.cwd.clone().filter(|d| d.is_dir()), Some(command));
+                self.open_agent_terminal(ctx, lead_agent.cwd.clone().filter(|d| d.is_dir()), Some(command), opens)
             }
             Source::Local => {
                 let Some(command) = lead.pane().and_then(|p| self.local_follower(p, id)) else { return self.focus_agent(ctx, lead) };
-                self.new_tab(ctx, lead_agent.cwd.clone(), Some(command));
+                self.open_agent_terminal(ctx, lead_agent.cwd.clone(), Some(command), opens)
             }
             Source::Sub { .. } => return self.focus_agent(ctx, lead),
-        }
-        let opened = (self.tabs.len() > opened_tabs).then(|| self.focused_pane()).flatten().filter(|p| Some(*p) != before);
+        };
         match opened {
             Some(p) => {
                 // Titled with its task: the follower sets the terminal's title to it.

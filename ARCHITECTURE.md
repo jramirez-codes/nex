@@ -90,7 +90,9 @@ src/
 │   │   ├── draw/             drawing the shown tab's panes, their headers and cell metrics
 │   │   └── agents/           which agents run where (tracking.rs), those nex-host keeps on a
 │   │                         host or this machine (hosted.rs); opening Agents panes and tabs,
-│   │                         jumping to an agent (mod.rs)
+│   │                         showing an agent (mod.rs); carrying out what an Agents pane
+│   │                         asks for, in a tab of its own or the one on screen, and where
+│   │                         in that one it goes (opens.rs)
 │   ├── animation/        pane motion, tab close, tab-switch transitions (transition/),
 │   │                     agent panes' titles rolling over (title_roll.rs), a held header's
 │   │                     long title scrolling sideways to be read (title_scroll.rs)

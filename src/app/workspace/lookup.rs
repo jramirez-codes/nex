@@ -124,12 +124,15 @@ impl App {
 
     /// Note each tab's focused terminal (the Agents tab's too), so its header keeps that name
     /// while another kind of pane has focus, and its Agents pane knows which terminal is
-    /// beside it. Run once a frame, it catches focus however it moved.
+    /// beside it. Likewise the pane last worked in, of any kind but that. Run once a frame, it catches focus however it moved.
     pub(in crate::app) fn remember_terminal_focus(&mut self) {
         let panes = &self.panes;
         for tab in self.tabs.all_mut() {
             if panes.is_terminal(tab.focused) {
                 tab.last_terminal = Some(tab.focused);
+            }
+            if panes.kind(tab.focused).is_some_and(|k| k != crate::pane::PaneKind::Agents) {
+                tab.last_worked = Some(tab.focused);
             }
         }
     }

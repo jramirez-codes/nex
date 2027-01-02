@@ -54,8 +54,8 @@ impl PaneKind {
     /// Agents or Changes pane alone has nothing left to watch).
     pub fn keeps_window(self) -> bool {
         match self {
-            PaneKind::Terminal | PaneKind::Explorer => true,
-            PaneKind::Diff | PaneKind::Agents | PaneKind::Note => false,
+            PaneKind::Terminal | PaneKind::Explorer | PaneKind::Note => true,
+            PaneKind::Diff | PaneKind::Agents => false,
         }
     }
 
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(PaneKind::Note.soft_keys(), Some(SoftKeys::Shell));
         assert_eq!(PaneKind::Explorer.soft_keys(), None);
         assert_eq!(PaneKind::Diff.soft_keys(), None);
-        assert!(PaneKind::Terminal.keeps_window() && PaneKind::Explorer.keeps_window());
-        assert!(!PaneKind::Agents.keeps_window() && !PaneKind::Diff.keeps_window() && !PaneKind::Note.keeps_window());
+        assert!(PaneKind::Terminal.keeps_window() && PaneKind::Explorer.keeps_window() && PaneKind::Note.keeps_window());
+        assert!(!PaneKind::Agents.keeps_window() && !PaneKind::Diff.keeps_window());
     }
 }
