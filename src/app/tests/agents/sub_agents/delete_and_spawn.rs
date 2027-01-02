@@ -73,11 +73,24 @@ mod local_pane {
         }
     }
 
+    /// Whether process `pid` ignores SIGHUP (signal 1, the lowest bit of its `SigIgn` mask).
+    fn ignores_hangups(pid: i32) -> bool {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"));
+        mask.and_then(|m| u64::from_str_radix(m.trim(), 16).ok()).is_some_and(|m| m & 1 == 1)
+    }
+
     #[test]
     fn quitting_right_after_a_delete_still_ends_a_command_that_ignores_hangups() {
         let dir = crate::app::tests::harness::TempDir::new("delete-quit");
         let mut h = shell_with_agents_pane();
         let (pane, pid, child) = local_claude_running(&mut h, &dir, "nohup setsid sleep 300 >/dev/null 2>&1");
+        // Its pid is known from the fork on, which can be before `nohup` has done its work.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ignores_hangups(child) {
+            assert!(Instant::now() < deadline, "nohup never took effect");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         h.pass(|app, ctx| app.end_local_agent(ctx, pane, pid));
         assert!(!nex_host::tree::ended(child as u32), "it ignores the hangup");
         // What `on_exit` ends with (all of it would write the real session file).
