@@ -42,9 +42,10 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<!-- Hold the keyboard button to talk: the phone's mic is shared with the ssh host. -->
+	<!-- Hold the keyboard button to start talking, tap it to stop: the phone's mic is shared
+	     with the ssh host. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>nex shares your microphone with the ssh host while you hold the keyboard button, for voice input in apps like Claude Code.</string>
+	<string>nex shares your microphone with the ssh host for voice input in apps like Claude Code. Hold the keyboard button to start; nex listens until you tap it to stop, switch to another pane or leave nex.</string>
 	<!-- One window scene, run by NexSceneDelegate (scene.m): apps built with the iOS 27 SDK
 	     must use the scene life cycle. -->
 	<key>UIApplicationSceneManifest</key>

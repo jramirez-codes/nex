@@ -47,7 +47,7 @@ ANY AGENT, ON YOUR SERVER
 Run Claude Code, Codex, Pi, OpenCode or any CLI agent in a pane and leave it working. The Agents pane gathers your Claude Code, Codex, Pi and OpenCode sessions in one place, flags the ones waiting on you, and takes you straight to them.
 
 HOLD TO TALK
-Hold the keyboard button to speak. Your phone's microphone is shared with the server while you hold it, so voice input in your agent (like Claude Code's voice mode) works from your phone.
+Hold the keyboard button to start speaking, then let go. nex listens until you tap the button to stop, switch to another pane or leave nex. Your phone's microphone is shared with the server, so voice input in your agent (like Claude Code's voice mode) works from your phone.
 
 A KEYBOARD MADE FOR THE COMMAND LINE
 • Drag the keyboard button like a joystick for arrow keys that speed up the further you push
