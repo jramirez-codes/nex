@@ -34,6 +34,14 @@ pub(super) struct Entry {
     pub(super) known: Option<Known>,
 }
 
+impl Entry {
+    /// Whether nex made or saved the note. One it only read has an entry for the lines it knows,
+    /// which says nothing of who started it and when.
+    pub(super) fn is_recorded(&self) -> bool {
+        self.edited_by.is_some()
+    }
+}
+
 /// The sidecar's contents.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Index {

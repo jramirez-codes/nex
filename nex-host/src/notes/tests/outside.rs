@@ -55,6 +55,22 @@ fn a_note_nothing_recorded_is_marked_from_its_first_read_on() {
 }
 
 #[test]
+fn reading_a_note_nothing_recorded_doesnt_let_a_changed_one_be_deleted() {
+    let dir = tmp("outside-delete");
+    std::fs::create_dir_all(notes_dir(&dir)).unwrap();
+    write(&dir, "hand.md", "# Hand\none\n");
+    let path = notes_dir(&dir).join("hand.md");
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(an_hour_ago).unwrap();
+    let asked = Identity::of(&read_with_note(&dir, "hand.md").unwrap().1.unwrap());
+    write(&dir, "hand.md", "# Hand\nchanged\n");
+    assert_eq!(marked(&dir, "hand.md"), [1]);
+    assert!(delete_if(&dir, "hand.md", &asked).is_err());
+    assert!(path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_file_emptied_for_a_moment_marks_nothing() {
     let dir = plan("outside-emptied");
     write(&dir, "plan.md", "");

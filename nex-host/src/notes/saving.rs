@@ -80,7 +80,7 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
     let entry = Entry {
         title,
         started_by: old.as_ref().and_then(|e| e.started_by.clone()),
-        started_at: old.as_ref().map_or(first_seen, |e| e.started_at),
+        started_at: old.as_ref().filter(|e| e.is_recorded()).map_or(first_seen, |e| e.started_at),
         edited_by: Some(by.clone()),
         edited_at: now,
         key: old.as_ref().and_then(|e| e.key.clone()),

@@ -65,8 +65,8 @@ pub(super) fn mark(index: &mut Index, file: &str, text: &str, now: u64) {
     entry.known = Some(now_known);
 }
 
-/// Mark what was changed outside nex in note `file`, and record the note if nothing has yet: the
-/// text that was marked, or `None` if there was nothing to mark after all.
+/// Mark what was changed outside nex in note `file`, which gets an entry if it has none: the text
+/// that was marked, or `None` if there was nothing to mark after all.
 pub(super) fn take_in(dir: &Path, file: &str) -> io::Result<Option<String>> {
     ensure_dir(dir)?;
     let _lock = lock(dir)?;
@@ -77,7 +77,7 @@ pub(super) fn take_in(dir: &Path, file: &str) -> io::Result<Option<String>> {
         return Ok(None);
     }
     if !index.notes.contains_key(file) {
-        // As a listing shows it: started when its file was last written, by nobody known.
+        // By nobody: it stays a note nothing recorded (`Entry::is_recorded`).
         let at = mtime_ms(&std::fs::metadata(&path)?);
         let name = split(file).1;
         let title = title_of(&text).unwrap_or_else(|| name.strip_suffix(".md").unwrap_or(name).to_string());

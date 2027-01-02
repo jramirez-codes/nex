@@ -1,6 +1,8 @@
 //! The lines an agent changed, from its save to being read: through the index, the pane and the
 //! editor.
 
+mod moved;
+
 use super::*;
 use nex_host::notes::{FreshLine, line_hash};
 
@@ -14,14 +16,14 @@ const SHORTCUT: Modifiers = match crate::platform::SHORTCUTS {
 };
 
 /// Draws a pane, at times of its own.
-pub(super) struct Screen {
+struct Screen {
     ctx: egui::Context,
     theme: Theme,
     time: f64,
 }
 
 impl Screen {
-    pub(super) fn new(ctx: &egui::Context) -> Screen {
+    fn new(ctx: &egui::Context) -> Screen {
         let config = crate::config::Config::default();
         crate::render::fonts::install(ctx, &config);
         Screen { ctx: ctx.clone(), theme: Theme::from_config(&config), time: 0.0 }
@@ -49,7 +51,7 @@ impl Screen {
     }
 
     /// Look at `pane` for `seconds`: whether it still highlights anything.
-    pub(super) fn look(&mut self, pane: &mut NotePane, seconds: f64) -> bool {
+    fn look(&mut self, pane: &mut NotePane, seconds: f64) -> bool {
         let until = self.time + seconds;
         let mut lit = false;
         while self.time < until {
@@ -59,7 +61,7 @@ impl Screen {
     }
 }
 
-pub(super) fn fresh_of(dir: &Path) -> Vec<FreshLine> {
+fn fresh_of(dir: &Path) -> Vec<FreshLine> {
     notes::read_with_note(dir, "plan.md").unwrap().1.expect("the note").fresh
 }
 
@@ -99,7 +101,7 @@ fn told(ctx: &egui::Context, pane: &mut NotePane, result: impl FnOnce() -> io::R
 }
 
 /// Have the pane look at its file again now.
-pub(super) fn reread(ctx: &egui::Context, pane: &mut NotePane) {
+fn reread(ctx: &egui::Context, pane: &mut NotePane) {
     pane.read_at = Instant::now().checked_sub(Duration::from_secs(10)).expect("a time before now");
     pane.refresh_if_stale();
     assert!(pane.reread.running());

@@ -21,6 +21,7 @@ pub(super) fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
 /// The note `file` with `text`, as `entry` records it; `mtime` is the file's, to notice an
 /// edit made outside nex (none: trust the entry).
 pub(super) fn note_of(file: &str, text: &str, entry: Option<&Entry>, mtime: Option<u64>) -> Note {
+    let entry = entry.filter(|e| e.is_recorded());
     let (checked, boxes) = checkboxes(text);
     let name = split(file).1;
     let stem = name.strip_suffix(".md").unwrap_or(name);

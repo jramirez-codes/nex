@@ -1,7 +1,6 @@
 //! What an agent moved is highlighted where it landed, in an open note and in one opened later,
 //! whether it went through `notes::save` or was written straight to the file. What you move isn't.
 
-use super::seen::{Screen, fresh_of, reread};
 use super::*;
 
 const PLAN: &str = "# Plan\n\n## Scheduled\n\n- [ ] first\n- [ ] second\n\n## My Ideas\n\n- [ ] glass\n- [ ] moved\n  - why\n  - how\n- [ ] last\n";

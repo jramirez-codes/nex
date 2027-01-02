@@ -1,7 +1,6 @@
 //! Tests of the notes pane: `layout` (where things go), `load` (getting the text in), `save`,
-//! `merge` (changes made outside), `close`, `close_merge`, `delete`, `identity` (which note a pane shows), `moving` (to another folder), `seen`
-//! (an agent's lines, highlighted until they're read) and `moved_lines` (the same for lines it moved).
-//! The fixtures they share are here.
+//! `merge` (changes made outside), `close`, `close_merge`, `delete`, `identity` (which note a pane shows), `moving` (to another folder) and `seen`
+//! (an agent's lines, highlighted until they're read; `seen/moved` those it moved). The fixtures they share are here.
 
 mod close;
 mod close_merge;
@@ -10,7 +9,6 @@ mod identity;
 mod layout;
 mod load;
 mod merge;
-mod moved_lines;
 mod moving;
 mod save;
 mod seen;
