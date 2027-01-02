@@ -120,6 +120,7 @@ impl Config {
             "explorer-view" => self.explorer_view = word(key, value)?,
             "tab-bar" => self.tab_bar = word(key, value)?,
             "agents-tab" => self.agents_tab = word(key, value)?,
+            "agents-same-tab-key" => self.agents_same_tab_key = word(key, value)?,
             // The old name of `tab-bar`, still read so existing configs keep working.
             "mobile" => self.tab_bar = if boolean(value)? { TabBar::Sidebar } else { TabBar::Top },
             "cursor-style" => self.cursor_style = word(key, value)?,

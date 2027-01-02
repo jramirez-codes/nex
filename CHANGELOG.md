@@ -8,6 +8,9 @@ All notable changes to nex are documented here. The format follows
 
 ### Added
 
+- Agents pane: Shift+click opens an agent, a sub-agent, a note or `+ New note` in the tab you're on
+  instead of a new one, beside the pane you were last working in. One open in another tab moves
+  over. `agents-same-tab-key` (`shift`, `ctrl`, `alt` or `none`) picks the key.
 - Agents pane: the agents and pipelines of this machine's `nex-host` (a `nex-host pipe` run, and the
   agents `nex-host spawn` starts) are listed like those on ssh hosts, grouped by pipeline. Click one
   to open a tab attached to it (closing the tab leaves it running, and a restored session attaches
@@ -72,6 +75,9 @@ All notable changes to nex are documented here. The format follows
   that went up is highlighted.
 - Notes: the text of a list item is level with its bullet, number or checkbox. It sat a few pixels
   too high, as all of a note's text did in its line.
+- nex-host: an agent that is asleep, going to sleep or waking keeps the name its CLI gave it in
+  the list, instead of going back to the one it was spawned with, and `send`, `read` and
+  `recv --from` find it by that name.
 
 ## [0.21.0] - 2026-12-24
 

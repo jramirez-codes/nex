@@ -298,7 +298,8 @@ ssh-mic = off        # no mic button in ssh panes
   age, task, and its folder and tab, and a pipeline's card shows the run as one segmented
   progress bar. A piece of Liquid Glass marks the selected card and glides from card to card. The
   label in the title bar opens the pane as a tab of its own and tells you at a glance when an
-  agent is waiting. Click a card to jump to its pane.
+  agent is waiting. Click a card to jump to its pane, or Shift+click it to bring it into the tab
+  you're on.
   On Linux and macOS, the agents and pipelines `nex-host` keeps on this machine are listed too,
   pane or not (see [nex-host and pipelines](#nex-host-and-pipelines)).
 - **Project notes.** Markdown notes for the folder an agent works in (`.nex/notes/`), shown as
@@ -674,6 +675,7 @@ tab-animation = ink                          # switching tabs: glide (default) |
 explorer-view = grid                         # file explorers open as a grid (default: list)
 tab-bar = sidebar                            # tabs in a left sidebar, for touch screens (default: top)
 agents-tab = icon                            # the Agents tab as just the dog, with a needs-you count (default: full; icon on Android)
+agents-same-tab-key = alt                    # held while clicking in the Agents pane, opens it in this tab: shift (default) | ctrl | alt | none
 restore-session = false                      # start with one fresh shell instead of the last window
 system-notifications = true                  # notify when an agent needs you or a pipeline finishes (default: off)
 command = fish                               # defaults to your login shell
@@ -831,6 +833,13 @@ its own status color that keeps changing shape, livelier the more agents are at 
 still disc with `animations = false`). A pipeline's card shows the run as one segmented progress bar, a segment per
 stage grouped under its steps, such as `Plan ✓  Build 1 of 3 in  Merge`; a finished run says how it
 ended in words, with a check or a red cross.
+
+A click opens an agent, a sub-agent or a note in a tab of its own, or goes to the tab it is open
+in. Hold Shift while clicking to have it in the tab you're on instead: it is split off the pane you
+were last working in (to the right of a wide pane, below a tall one), and one open in another tab
+moves over, closing that tab if nothing is left in it. One that is in this tab already, or pinned,
+is only focused. `+ New note` works the same way. `agents-same-tab-key` picks another key (`ctrl`,
+which is also Cmd on macOS, or `alt`), or `none`. On a phone a tap is always a plain click.
 
 One piece of accent-tinted Liquid Glass is the highlight: it sits under the card of the agent you
 are viewing (the one in the focused pane) and glides to the next as you jump. Clicking to fold a

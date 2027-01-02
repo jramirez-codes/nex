@@ -103,12 +103,29 @@ fn frame_library(
     library: &Library,
     open: Option<(&crate::project_notes::Folder, &str)>,
 ) {
+    frame_input(ctx, pane, agents, time, events, viewing, notes, library, open, egui::Modifiers::NONE);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame_input(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    events: Vec<egui::Event>,
+    viewing: &Viewing,
+    notes: &[crate::ui::overlays::notice::Notice],
+    library: &Library,
+    open: Option<(&crate::project_notes::Folder, &str)>,
+    modifiers: egui::Modifiers,
+) {
     *time += 0.05;
     let theme = Theme::from_config(&crate::config::Config::default());
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
         time: Some(*time),
         events,
+        modifiers,
         ..Default::default()
     };
     let _ = ctx.run(input, |ctx| {
@@ -132,6 +149,21 @@ fn frame_library(
             );
         });
     });
+}
+
+/// A frame of `pane` with the folders' project `library`, the keys `held` down.
+#[allow(clippy::too_many_arguments)]
+fn frame_held(
+    ctx: &egui::Context,
+    pane: &mut AgentsPane,
+    agents: &Agents,
+    time: &mut f64,
+    events: Vec<egui::Event>,
+    held: egui::Modifiers,
+    viewing: &Viewing,
+    library: &Library,
+) {
+    frame_input(ctx, pane, agents, time, events, viewing, &[], library, None, held);
 }
 
 fn click(ctx: &egui::Context, pane: &mut AgentsPane, agents: &Agents, time: &mut f64, at: Pos2) {
