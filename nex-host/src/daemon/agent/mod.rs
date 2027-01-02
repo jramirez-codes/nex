@@ -458,6 +458,10 @@ impl Agent {
                 return;
             }
         }
+        // Ended and waited for: its pid may be another process's by now.
+        if self.exited() {
+            return;
+        }
         let pgid = self.pid() as i32;
         // Looked up first: once the program ends its children can't be found.
         let below = Below::of(self.pid());
