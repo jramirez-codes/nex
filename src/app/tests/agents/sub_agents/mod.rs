@@ -1,6 +1,8 @@
 //! Sub-agents in the Agents pane: each opens in a tab of its own, which a second click
 //! focuses, and closing that tab closes only the view.
 
+mod delete_and_spawn;
+
 use std::time::{Duration, Instant};
 
 use egui::Vec2;

@@ -29,6 +29,7 @@ const COD_SPLIT_VERTICAL: char = '\u{eb57}';
 const COD_TRASH: char = '\u{ea81}';
 const COD_PLAY: char = '\u{eb2c}';
 const COD_PAUSE: char = '\u{ead1}';
+const COD_SOURCE_CONTROL: char = '\u{ea68}';
 
 /// The font the codicons come from. Made once: naming a family allocates, cloning one doesn't.
 fn icons_family() -> FontFamily {
@@ -149,6 +150,11 @@ pub fn icon_pause(p: &Painter, r: Rect, c: Color32) {
 /// A trash can (delete).
 pub fn icon_trash(p: &Painter, r: Rect, c: Color32) {
     codicon(p, r, c, COD_TRASH);
+}
+
+/// A branch (codicon `git-branch`).
+pub fn icon_branch(p: &Painter, r: Rect, c: Color32) {
+    codicon(p, r, c, COD_SOURCE_CONTROL);
 }
 
 #[cfg(test)]

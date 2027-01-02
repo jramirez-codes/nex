@@ -3,22 +3,32 @@
 //! a follower of its transcript (`nex_host::transcript`), here for an agent in a local pane,
 //! over ssh (`nex-host subagent`) for one on a host. Finding the agents is `tracking.rs`;
 //! this file is what the user does with them. The agents a `nex-host` keeps (on a host or this
-//! machine) are turned into cards in `hosted.rs`. Which tab what is picked opens in is `opens.rs`. Its tests are `tests.rs`.
+//! machine) are turned into cards in `hosted.rs`; `spawn_sub.rs` starts one under another.
+//! Which tab what is picked opens in is `opens.rs`. Its tests are `tests.rs`.
+
+use std::path::PathBuf;
 
 use crate::agents::model::{AgentKey, AgentKind, DAEMON_HOST, Source, Viewing, remote_key};
 use crate::agents::{AgentsPane, local};
 use crate::pane::{Axis, PaneId, PaneKind};
+use crate::remote::SshTarget;
 
 use crate::app::App;
+use crate::app::ssh::hosts::AgentPrompt;
 use crate::app::workspace::agents::opens::Opens;
 use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tabs::tab::Tab;
 
 mod hosted;
 pub(in crate::app) mod opens;
+mod spawn_sub;
 #[cfg(test)]
 mod tests;
 pub(in crate::app) mod tracking;
+
+/// How long an agent ended in a local pane has to finish before it is killed.
+#[cfg(unix)]
+const END_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl App {
     /// Whether the title bar (or sidebar) label is the Agents one this frame: it is unless
@@ -131,30 +141,37 @@ impl App {
             let cwd = agent.cwd.clone();
             match pane {
                 Some(p) => self.show_open_pane(ctx, p, opens),
-                None => {
-                    let bin = self.ssh.remote_hosts.local_bin().to_string_lossy().into_owned();
-                    self.open_agent_terminal(ctx, cwd.filter(|d| d.is_dir()), Some(vec![bin, "attach".into(), session]), opens);
-                    self.track_agents();
-                }
+                None => self.open_attached(ctx, None, session, cwd, opens),
             }
             return;
         }
         let Source::Remote { target, session, pane, .. } = agent.source.clone() else { return };
         match pane {
             Some(p) => self.show_open_pane(ctx, p, opens),
-            None if self.connect.active => {
+            None => self.open_attached(ctx, Some(&target), session, None, opens),
+        }
+    }
+
+    /// Open a terminal attached to agent `session` of the `nex-host` on `target`, else of this
+    /// machine's (starting in `cwd`). Closing it leaves the agent running.
+    fn open_attached(&mut self, ctx: &egui::Context, target: Option<&SshTarget>, session: String, cwd: Option<PathBuf>, opens: Opens) {
+        match target {
+            None => {
+                let bin = self.ssh.remote_hosts.local_bin().to_string_lossy().into_owned();
+                self.open_agent_terminal(ctx, cwd.filter(|d| d.is_dir()), Some(vec![bin, "attach".into(), session]), opens);
+            }
+            Some(_) if self.connect.active => {
                 // On the host the window is connected to: a pane attached to the session,
                 // which closing only detaches.
                 self.launch.attach_next = Some(session);
                 self.open_agent_terminal(ctx, None, None, opens);
                 self.launch.attach_next = None;
-                self.track_agents();
             }
-            None => {
+            Some(target) => {
                 self.open_agent_terminal(ctx, None, Some(target.attach_command(&session)), opens);
-                self.track_agents();
             }
         }
+        self.track_agents();
     }
 
     /// Show sub-agent `id` (card `key`) of the agent with card `lead`: focus the tab already
@@ -208,16 +225,53 @@ impl App {
         follower_command(&path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
-    /// `Delete` on card `key`, for an agent `nex-host` keeps: ask before stopping it.
+    /// `Delete` on card `key`: ask before ending its agent (or pipeline). A sub-agent inside
+    /// another agent's process can't be ended on its own.
     pub(in crate::app) fn dismiss_agent(&mut self, key: AgentKey) {
         let Some(agent) = self.agents.tracker.agents().iter().find(|a| a.pane == key) else { return };
-        let (target, session) = match agent.source.clone() {
-            Source::Remote { target, session, .. } => (Some(target), session),
-            Source::Daemon { session, .. } => (None, session),
-            _ => return,
-        };
         let what = format!("{} \u{00b7} {}", agent.kind.label(), agent.name);
-        self.confirm_stop(target, session, what);
+        let pipeline = agent.kind == AgentKind::Pipeline;
+        match agent.source.clone() {
+            Source::Remote { target, session, .. } => self.confirm_stop(Some(target), session, what, pipeline),
+            Source::Daemon { session, .. } => self.confirm_stop(None, session, what, pipeline),
+            Source::Local => {
+                let Some(pane) = key.pane() else { return };
+                if let Some(pid) = self.local_agent_pid(pane) {
+                    self.ssh.agent_prompt = Some(AgentPrompt::End { pane, pid, what });
+                }
+            }
+            Source::Sub { .. } => {}
+        }
+    }
+
+    /// The pid of the agent in the foreground of local pane `pane`, if one is: asked of the OS
+    /// now, as the last process poll can be seconds old.
+    fn local_agent_pid(&mut self, pane: PaneId) -> Option<u32> {
+        let t = self.panes.terminal_mut(pane)?;
+        t.refresh_process_info();
+        let (pid, argv) = t.foreground_job()?;
+        AgentKind::detect(&t.process, argv).map(|_| pid)
+    }
+
+    /// End the agent running as `pid` in local pane `pane`, with all it started, and close the
+    /// pane. Nothing when it ended while the alert was up: the pane is someone's shell again.
+    pub(in crate::app) fn end_local_agent(&mut self, ctx: &egui::Context, pane: PaneId, pid: u32) {
+        if self.local_agent_pid(pane) != Some(pid) {
+            return;
+        }
+        // Before the pane goes: its hangup would end the agent, and what it started couldn't be
+        // found from it any more.
+        #[cfg(unix)]
+        nex_host::tree::end_tree(pid, END_GRACE);
+        self.close_pane(ctx, pane);
+        self.track_agents();
+    }
+
+    /// On quit: what a deleted agent left behind is killed now, not when its grace is over, as
+    /// nothing of nex is there to do it then.
+    pub(in crate::app) fn finish_ending_agents() {
+        #[cfg(unix)]
+        nex_host::tree::finish_kills(std::time::Duration::from_secs(1));
     }
 
     /// What the toast says when pane `id` closes while it shows an agent `nex-host` keeps, on

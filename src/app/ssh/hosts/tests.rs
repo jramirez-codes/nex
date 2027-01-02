@@ -176,3 +176,23 @@ fn measure_visitor() {
     }
     println!("for_each_snapshot: {:?} (live {live})", start.elapsed());
 }
+
+#[test]
+fn a_sub_agent_that_cant_start_is_an_alert_and_no_tab() {
+    let mut h = crate::app::tests::TestApp::new(crate::config::Config::default(), egui::Vec2::new(1400.0, 800.0));
+    h.frames(1);
+    let tabs = h.app.tabs.len();
+    h.app.ssh.remote_hosts.spawn("test-spawn", || Done::Spawned {
+        target: None,
+        parent: AgentKey::Pane(1),
+        started: Err(RemoteError::Other("sh: codex: not found".into()).into()),
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.app.ssh.agent_prompt.is_none() {
+        assert!(std::time::Instant::now() < deadline, "the alert never came");
+        h.frames(1);
+    }
+    let Some(AgentPrompt::Failed(title, why)) = &h.app.ssh.agent_prompt else { panic!("{:?}", h.app.ssh.agent_prompt) };
+    assert!(title.contains("sub-agent") && why.contains("codex: not found"), "{title}: {why}");
+    assert_eq!(h.app.tabs.len(), tabs);
+}

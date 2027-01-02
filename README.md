@@ -394,7 +394,7 @@ TOML file. Everything shows up in the Agents pane, grouped by pipeline.
 
 That includes what you run on your own computer (Linux and macOS) with a `nex-host` in
 `~/.nex/bin`: a click opens a tab attached to the agent, closing the tab leaves it running, and
-Delete stops it. nex doesn't install or start `nex-host` there, and `ssh-agents = false` doesn't
+Delete ends it. nex doesn't install or start `nex-host` there, and `ssh-agents = false` doesn't
 hide these.
 
 | Command                                         | What it does                                                    |
@@ -841,6 +841,17 @@ moves over, closing that tab if nothing is left in it. One that is in this tab a
 is only focused. `+ New note` works the same way. `agents-same-tab-key` picks another key (`ctrl`,
 which is also Cmd on macOS, or `alt`), or `none`. On a phone a tap is always a plain click.
 
+Right-click an agent for its menu:
+
+- **Spawn sub-agent** starts another agent of the same CLI under it, in the same folder and on the
+  same machine, and opens a tab on it. It starts fresh, with no task, and ends when its parent does.
+  For agents `nex-host` keeps, not one you typed into a plain local pane.
+- **New note** makes a note in its folder.
+- **Delete agent…** asks, then ends the agent with the commands it's running, its sub-agents and its
+  helpers. Files it changed and its saved conversation stay, and pipelines it started keep running.
+  For one you typed into a plain local pane it also closes the pane, but agents it started through
+  `nex-host` keep running: `nex-host` doesn't know they are its own.
+
 One piece of accent-tinted Liquid Glass is the highlight: it sits under the card of the agent you
 are viewing (the one in the focused pane) and glides to the next as you jump. Clicking to fold a
 card or open a note leaves it there. An arrow key shows it on the row the keyboard is on instead,
@@ -886,7 +897,7 @@ messages, so an older one still running shows only its sub-agents' until it hand
 | ---------------------------- | ----------------------------------------------------- |
 | Pick an agent                | Arrows (or `h` / `j` / `k` / `l`), `Home` / `End`     |
 | Jump to its pane (a sub-agent's tab) | `Enter` or `Space`, click                     |
-| Stop an agent on an ssh host, or delete a note (asks first) | `Delete`, on the row highlighted with the arrow keys |
+| Delete an agent or a note (asks first) | `Delete`, on the row highlighted with the arrow keys |
 
 #### Agents on ssh hosts
 

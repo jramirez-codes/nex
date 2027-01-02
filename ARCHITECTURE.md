@@ -89,7 +89,8 @@ src/
 │   │   │                     a note's code block (run_code.rs)
 │   │   ├── draw/             drawing the shown tab's panes, their headers and cell metrics
 │   │   └── agents/           which agents run where (tracking.rs), those nex-host keeps on a
-│   │                         host or this machine (hosted.rs); opening Agents panes and tabs,
+│   │                         host or this machine (hosted.rs), starting one under another
+│   │                         (spawn_sub.rs); opening Agents panes and tabs,
 │   │                         showing an agent (mod.rs); carrying out what an Agents pane
 │   │                         asks for, in a tab of its own or the one on screen, and where
 │   │                         in that one it goes (opens.rs)

@@ -36,6 +36,7 @@ impl App {
                 }
             }
             Request::Dismiss(target) => self.dismiss_agent(target),
+            Request::SpawnSub(parent) => self.spawn_sub_agent(parent),
             Request::OpenNote { folder, file } => self.open_note(ctx, pane, folder, file, opens),
             Request::NewNote { folder } => self.new_note(ctx, pane, folder, opens),
             Request::DeleteNote { folder, file, title, identity } => self.confirm_delete_note(folder, file, title, identity),

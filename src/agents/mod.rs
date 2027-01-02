@@ -59,8 +59,11 @@ pub enum Request {
     /// Show this agent's pane: switch to its tab and focus it (for an agent on an ssh host
     /// that no pane shows, open one on it; for a sub-agent, its transcript's tab).
     Focus(AgentKey),
-    /// `Delete` on this agent: for one on an ssh host, stop it (after asking).
+    /// `Delete` on this agent (the key, or its menu's `Delete agent…`): end it, after asking.
     Dismiss(AgentKey),
+    /// `Spawn sub-agent` on this agent, one `nex-host` keeps: start another of its CLI under
+    /// it, in its folder and on its machine, and open a tab on that one.
+    SpawnSub(AgentKey),
     /// Open note `file` of folder `folder` in a tab of its own, or focus the pane already
     /// showing it.
     OpenNote { folder: crate::project_notes::Folder, file: String },
@@ -145,8 +148,9 @@ impl AgentsPane {
 
     /// Arrow keys (and j / k / h / l) move through the rows, Home and End to the first and
     /// last. Enter jumps to the agent, Space opens or closes a team (on a sub-agent's row, or
-    /// any other, it jumps, a sub-agent's being its tab), Delete stops one on an ssh host
-    /// or deletes a note (after asking). Delete acts only on a row seen to be highlighted: where
+    /// any other, it jumps, a sub-agent's being its tab), Delete ends an agent (one on an ssh
+    /// host, one `nex-host` keeps here, or one in a plain local pane) or deletes a note (after
+    /// asking). Delete acts only on a row seen to be highlighted: where
     /// a click left the keyboard doesn't show, so there it does nothing, and a highlighted row
     /// scrolled out of view is only scrolled back (the next Delete acts). Returns whether the
     /// key was used.
@@ -218,6 +222,11 @@ impl AgentsPane {
     pub fn highlight(&mut self, key: AgentKey) {
         self.selected = Some(key);
         self.view.keyed = true;
+    }
+
+    /// Opens the card `key` is in, so its row shows: a nested helper's lead's.
+    pub fn unfold(&mut self, key: AgentKey) {
+        self.expanded.insert(self.team_of.get(&key).copied().unwrap_or(key));
     }
 
     /// What Enter (or Space on a row that isn't a team's) does on `key`: a notes row does as a

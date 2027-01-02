@@ -1,6 +1,7 @@
 //! Agents on ssh hosts (see `remote::host`): which hosts are watched, remembering the ones
 //! with agents between runs, putting `nex-host`'s shim on them (see `nex-host/src/agent_setup/shim.rs`),
-//! offering connection sharing for hosts that want a password, and stopping an agent.
+//! offering connection sharing for hosts that want a password, stopping an agent and
+//! starting one under another.
 //!
 //! A host is watched while a pane is connected to it, or while it has agents. Hosts with
 //! agents, and hosts where the shim was declined, are saved next to the session file
@@ -25,8 +26,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use nex_host::clis::Cli;
+
+use crate::agents::model::AgentKey;
 use crate::jobs::Jobs;
-use crate::remote::host::{self, HostError, Snapshot, State, Watch};
+use crate::remote::host::{self, HostError, Reach, Snapshot, State, Watch};
 use crate::remote::ssh::host::RemoteHost;
 use crate::remote::{RemoteError, SshTarget};
 
@@ -37,6 +41,22 @@ use saved::{load, save};
 enum Done {
     Shim(SshTarget, Result<(), HostError>),
     Stop(String, Result<(), HostError>),
+    /// A sub-agent started under card `parent`, on `target` (else this machine): its session.
+    Spawned {
+        target: Option<SshTarget>,
+        parent: AgentKey,
+        started: Result<String, HostError>,
+    },
+}
+
+/// How a job reaches the `nex-host` on `target` (none: this machine's), which is the window's
+/// own host when `direct` is given.
+fn reach<'a>(target: Option<&'a SshTarget>, direct: Option<&'a RemoteHost>) -> Reach<'a> {
+    match (target, direct) {
+        (_, Some(direct)) => Reach::Direct(direct),
+        (Some(target), None) => Reach::Ssh(target),
+        (None, None) => Reach::Local,
+    }
 }
 
 /// Wakes the window when a job finishes, once it's known.
@@ -271,6 +291,15 @@ impl Hosts {
     /// Run `job` on a worker thread; its result comes back through [`App::poll_agent_jobs`](crate::app::App::poll_agent_jobs).
     fn spawn(&mut self, name: &str, job: impl FnOnce() -> Done + Send + 'static) {
         self.jobs.push(name, Repaint(self.ctx.clone()), (), job);
+    }
+
+    /// Start an agent of `cli` under `session` (card `parent`) on `target`, else this machine.
+    pub(in crate::app) fn start_sub_agent(&mut self, target: Option<SshTarget>, session: String, cli: Cli, parent: AgentKey) {
+        let direct = target.as_ref().and_then(|t| self.direct_host(t));
+        self.spawn("nex-host-spawn", move || {
+            let started = host::start_under(reach(target.as_ref(), direct.as_deref()), cli, &session);
+            Done::Spawned { target, parent, started }
+        });
     }
 
     fn start_shim_install(&mut self, target: SshTarget) {

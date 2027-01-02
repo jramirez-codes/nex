@@ -37,7 +37,7 @@ mod moving;
 mod rows;
 mod same_tab;
 
-const DIR: &str = "/tmp/demo";
+pub(super) const DIR: &str = "/tmp/demo";
 
 fn identity(started_at: u64, started_by: Option<Author>) -> Identity {
     Identity { started_at, started_by }
@@ -58,7 +58,7 @@ fn note(file: &str, title: &str, by: Option<Author>, edited_at: u64, checked: us
 }
 
 /// A library with three notes in `/tmp/demo`: the latest edited first.
-fn library() -> Library {
+pub(super) fn library() -> Library {
     let mut l = Library::new();
     l.set(
         Folder::local(PathBuf::from(DIR)),

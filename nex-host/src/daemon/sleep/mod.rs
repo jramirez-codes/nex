@@ -38,6 +38,7 @@ use nex_host::awake;
 use nex_host::clis;
 use nex_host::proto::{self, Status};
 use nex_host::sys;
+use nex_host::tree::{children, ended};
 
 use crate::daemon::agent::Agent;
 use crate::daemon::log;
@@ -147,67 +148,6 @@ pub(super) fn working(pid: u32) -> bool {
         }
     }
     false
-}
-
-/// Whether `pid` has ended and is waiting for its parent to see so (a zombie).
-#[cfg(target_os = "linux")]
-fn ended(pid: u32) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    stat.rfind(')').and_then(|i| stat[i + 1..].split_whitespace().next()).is_none_or(|state| state == "Z" || state == "X")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn ended(_pid: u32) -> bool {
-    false
-}
-
-/// The processes whose parent is `pid`: `/proc/<pid>/task/*/children`, or where the kernel
-/// doesn't keep those, every process's parent from `/proc/*/stat`.
-#[cfg(target_os = "linux")]
-fn children(pid: u32) -> Vec<u32> {
-    let words = |text: &str| text.split_whitespace().filter_map(|w| w.parse().ok()).collect::<Vec<u32>>();
-    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
-        let mut out = Vec::new();
-        let mut any = false;
-        for task in tasks.flatten() {
-            if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
-                any = true;
-                out.extend(words(&text));
-            }
-        }
-        if any {
-            return out;
-        }
-    }
-    let Ok(all) = std::fs::read_dir("/proc") else { return Vec::new() };
-    all.flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|&p| {
-            let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
-            // After `(comm)`: state, then the parent's pid.
-            stat.rfind(')').and_then(|i| stat[i + 1..].split_whitespace().nth(1)?.parse::<u32>().ok()) == Some(pid)
-        })
-        .collect()
-}
-
-/// The processes whose parent is `pid`, from libproc's `proc_listpids`.
-#[cfg(target_os = "macos")]
-fn children(pid: u32) -> Vec<u32> {
-    unsafe extern "C" {
-        fn proc_listpids(kind: u32, typeinfo: u32, buffer: *mut libc::c_void, size: libc::c_int) -> libc::c_int;
-    }
-    const PROC_PPID_ONLY: u32 = 6;
-    let mut buf = vec![0 as libc::pid_t; 4096];
-    let size = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
-    // SAFETY: `buf` is valid for `size` bytes, and the call writes at most that many.
-    let n = unsafe { proc_listpids(PROC_PPID_ONLY, pid, buf.as_mut_ptr().cast(), size) };
-    buf.truncate(n.max(0) as usize / size_of::<libc::pid_t>());
-    buf.into_iter().filter(|&p| p > 0).map(|p| p as u32).collect()
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn children(_pid: u32) -> Vec<u32> {
-    Vec::new()
 }
 
 #[cfg(test)]
