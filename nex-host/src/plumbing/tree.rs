@@ -19,7 +19,9 @@ pub fn end_tree(pid: u32, grace: Duration) {
     all.signal(libc::SIGHUP);
     std::thread::spawn(move || {
         std::thread::sleep(grace);
+        let since = all.again();
         all.signal(libc::SIGKILL);
+        since.signal(libc::SIGKILL);
     });
 }
 
@@ -55,13 +57,25 @@ impl Below {
         Below(found)
     }
 
+    /// What those still running have below them now: with what they started since, which a
+    /// signal to the ones remembered doesn't reach. Asked before they are killed, as what they
+    /// started can't be found from them afterwards.
+    pub fn again(&self) -> Below {
+        Below(self.0.iter().filter(|p| p.is_same()).flat_map(|p| Below::of(p.pid).0).collect())
+    }
+
     /// Send `signal` to each of them that is still the process remembered.
     pub fn signal(&self, signal: i32) {
-        for p in &self.0 {
-            if p.started.is_some() && started(p.pid) == p.started {
-                sys::kill(p.pid as i32, signal);
-            }
+        for p in self.0.iter().filter(|p| p.is_same()) {
+            sys::kill(p.pid as i32, signal);
         }
+    }
+}
+
+impl Process {
+    /// Whether its pid is still this process's.
+    fn is_same(&self) -> bool {
+        self.started.is_some() && started(self.pid) == self.started
     }
 }
 
@@ -224,6 +238,21 @@ mod tests {
         assert_eq!(line.trim(), "ready");
         end_tree(sh.id(), Duration::from_millis(100));
         assert_eq!(reap(&mut sh).signal(), Some(libc::SIGKILL));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_one_ignoring_hangups_starts_during_the_grace_is_killed_too() {
+        let script = "trap '' HUP; echo ready; sleep 0.3; setsid sleep 300 & echo $!; wait";
+        let script = script.replace("sleep 0.3; setsid", "sleep 0.3\nsetsid");
+        let mut sh = Command::new("sh").args(["-c", &script]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = BufReader::new(sh.stdout.take().unwrap()).lines();
+        assert_eq!(out.next().unwrap().unwrap(), "ready");
+        end_tree(sh.id(), Duration::from_millis(1500));
+        let late: u32 = out.next().unwrap().unwrap().trim().parse().unwrap();
+        assert!(!ended(late), "started after the hangup");
+        assert_eq!(reap(&mut sh).signal(), Some(libc::SIGKILL));
+        wait_for("what it started to end", WAIT, || ended(late));
     }
 
     #[test]

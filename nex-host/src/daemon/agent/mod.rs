@@ -473,10 +473,15 @@ impl Agent {
         let me = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(KILL_GRACE);
+            // What was started since the hangup, found before its parents are killed.
+            let since = below.again();
             if !me.exited() {
+                let own = Below::of(pgid as u32);
                 nex_host::sys::kill_group(pgid, libc::SIGKILL);
+                own.signal(libc::SIGKILL);
             }
             below.signal(libc::SIGKILL);
+            since.signal(libc::SIGKILL);
         });
     }
 }

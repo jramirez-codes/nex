@@ -381,6 +381,25 @@ mod tests {
         kill_all(&state);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_command_ignoring_the_hangup_starts_ends_too() {
+        let state = state();
+        // The command, in a session of its own, starts another half a second after it is ready.
+        let command = "trap \"\" HUP; echo ready; sleep 0.5\nsetsid sleep 300 & echo $!; wait";
+        let a = start(&state, "p1", "boss", &["sh", "-c", &format!("setsid sh -c '{command}'")], None);
+        wait_for("the command to start", WAIT, || a.last_words(40).contains("ready"));
+        a.kill();
+        let mut late = 0;
+        wait_for("what it started", WAIT, || {
+            late = a.last_words(40).lines().last().and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+            late != 0
+        });
+        assert!(!nex_host::tree::ended(late));
+        wait_for("it to end", WAIT, || nex_host::tree::ended(late));
+        kill_all(&state);
+    }
+
     fn start_pipeline(state: &Arc<State>) -> Arc<Agent> {
         crate::daemon::testing::start_kind(state, "pl", "pipeline", &["sleep", "30"], Some("p1"), proto::PIPELINE_KIND)
     }
