@@ -1,10 +1,11 @@
 //! What takes clicks and hovers inside a row, over its own click: the chevron, a note's ⋮
-//! menu, the worktree's full path on hover, and the card's "New note" menu. Also what deleting
+//! menu, the worktree's full path on hover, and an agent's right-click menu. Also what deleting
 //! a note asks for ([`AgentsPane::delete_note_request`]), which the Delete key uses too.
 
-use egui::{Rect, Response, Sense};
+use egui::{Pos2, Rect, Response, Sense, Vec2};
 
 use crate::agents::model::AgentKey;
+use crate::agents::view::list::agent_menu::{self, Item};
 use crate::agents::view::list::{List, Shown};
 use crate::agents::view::paint::RowHits;
 use crate::agents::view::rows::NoteItem;
@@ -32,9 +33,7 @@ impl AgentsPane {
 
     /// The clicks and hovers inside a row, over its own click (`hit`): the later one takes it.
     pub(super) fn row_clicks(&mut self, l: &List, shown: &Shown, hits: RowHits, hit: Option<Response>) {
-        if let Some(c) = hits.chevron {
-            self.chevron_click(l, shown, c);
-        }
+        let chevron = hits.chevron.and_then(|c| self.chevron_click(l, shown, c));
         if let Some(more) = hits.more {
             self.note_menu(l, shown.key, more, hit.as_ref());
         }
@@ -45,14 +44,15 @@ impl AgentsPane {
             }
         }
         if let Some(resp) = hit {
-            self.card_menu(shown, resp);
+            self.card_menu(l, shown, resp, chevron.as_ref());
         }
     }
 
-    /// The chevron at `c`: folds its team, the Notes group or a folder of notes.
-    fn chevron_click(&mut self, l: &List, shown: &Shown, c: Rect) {
+    /// The chevron at `c`: folds its team, the Notes group or a folder of notes. Returns what
+    /// the pointer does with it.
+    fn chevron_click(&mut self, l: &List, shown: &Shown, c: Rect) -> Option<Response> {
         let key = shown.key;
-        let Some(resp) = l.h.interact(c, ("chevron", key)) else { return };
+        let resp = l.h.interact(c, ("chevron", key))?;
         if resp.clicked() {
             if shown.row.note.is_some() {
                 self.note_click(key);
@@ -62,7 +62,7 @@ impl AgentsPane {
             }
             l.f.ui.ctx().request_repaint();
         }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        Some(resp.on_hover_cursor(egui::CursorIcon::PointingHand))
     }
 
     /// A note's ⋮ at `more`: its glass menu moves or deletes the note. A mouse right-click on the row
@@ -93,25 +93,38 @@ impl AgentsPane {
         button.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
-    /// Right-click on an agent's card: make a note in its folder. Only where the card has its
-    /// Notes group, so never for a host that can't keep notes (an older nex-host) or hasn't
-    /// been listed yet. Not a finger's long press, which is the hold that scrolls cut-off
-    /// lines (and egui would take it for a right click too).
-    fn card_menu(&mut self, shown: &Shown, resp: Response) {
-        let (data, row) = (&shown.item.data, shown.row);
-        let finger = self.view.reveal.is_some_and(|r| r.touch);
-        if let Some(folder) = data.rows.new_note_folder(shown.placed.row).filter(|_| !finger) {
-            let card = data.rows.teams[row.team].key;
-            resp.context_menu(|ui| {
-                if ui.button("New note").clicked() {
+    /// An agent's menu (see [`agent_menu::items`]): the glass menu of a note's ⋮, at the same
+    /// place, opened by a mouse's right click on the row (`hit`) or its `chevron`. Not by a
+    /// finger's long press, which is the hold that scrolls cut-off lines (and egui would take
+    /// it for a right click too).
+    fn card_menu(&mut self, l: &List, shown: &Shown, hit: Response, chevron: Option<&Response>) {
+        let (data, row, key, placed) = (&shown.item.data, shown.row, shown.key, &shown.placed);
+        let items = agent_menu::items(row, data.rows.new_note_folder(placed.row));
+        if !items.is_empty() {
+            let ui = l.f.ui;
+            let at = Pos2::new(placed.rect.right() - l.m.pad - 6.0, placed.avatar.center().y);
+            // Hover only: a click there is the row's or the chevron's, and never toggles the menu.
+            let anchor = ui.interact(Rect::from_center_size(at, Vec2::splat(32.0)), l.f.id(("agent-menu", key)), Sense::hover());
+            let finger = self.view.reveal.is_some_and(|r| r.touch);
+            let right_clicked = [Some(&hit), chevron].into_iter().flatten().any(|r| r.secondary_clicked() && !r.long_touched()) && !finger;
+            if right_clicked {
+                egui::Popup::open_id(ui.ctx(), dropdown_id(&anchor));
+                self.selected = Some(key);
+                ui.ctx().request_repaint();
+            }
+            let entries: Vec<DropdownItem> = items.iter().map(|i| i.shown(row)).collect();
+            match dropdown(&anchor, &entries).and_then(|i| items.get(i)) {
+                Some(Item::SpawnSub) => self.requests.push(Request::SpawnSub(key)),
+                Some(Item::NewNote(folder)) => {
                     self.requests.push(Request::NewNote { folder: folder.clone() });
                     // Open the card and its group, so the new note shows.
-                    self.expanded.insert(card);
+                    self.expanded.insert(data.rows.teams[row.team].key);
                     self.notes_open.insert(folder.clone(), true);
-                    ui.close();
                 }
-            });
+                Some(Item::Delete) => self.requests.push(Request::Dismiss(key)),
+                None => {}
+            }
         }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 }

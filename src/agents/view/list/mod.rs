@@ -5,9 +5,11 @@
 //! Start at [`AgentsPane::paint_list`].
 //!
 //! - `row_clicks`: what takes clicks inside a row: the chevron, a note's ⋮ menu, the
-//!   worktree's hover and the card's "New note" menu; and what deleting a note asks for,
+//!   worktree's hover and an agent's right-click menu; and what deleting a note asks for,
 //!   from its menu or the Delete key.
+//! - `agent_menu`: which items an agent's right-click menu has.
 
+pub(in crate::agents::view) mod agent_menu;
 mod row_clicks;
 
 use std::collections::HashMap;

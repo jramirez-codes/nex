@@ -2,6 +2,7 @@
 //! through egui to check what's drawn, where clicks go and how things move. Shared helpers
 //! are here; a file for each of the view's:
 //!
+//! - `agent_menu`: an agent's right-click menu.
 //! - `rows`: what the list's rows show, worked out once per list.
 //! - `text`: the rows' words.
 //! - `layout`: sections, rows, groups, separators and connectors.
@@ -24,6 +25,7 @@ use crate::agents::model::{Agent, AgentKey, AgentKind, Source, Status, Team};
 use crate::project_notes::Library;
 use egui::Pos2;
 
+mod agent_menu;
 mod blob;
 mod connectors;
 mod frame;
