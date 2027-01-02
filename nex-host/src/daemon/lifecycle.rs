@@ -364,6 +364,23 @@ mod tests {
         kill_all(&state);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn killing_an_agent_ends_what_it_started_in_other_sessions() {
+        let state = state();
+        let parent = start(&state, "p1", "boss", &["sh", "-c", "setsid sleep 300 & echo $!; wait"], None);
+        let pipeline = start_pipeline(&state);
+        let mut child = 0;
+        wait_for("a child in a group of its own", WAIT, || {
+            child = parent.last_words(40).trim().parse().unwrap_or(0);
+            child != 0 && nex_host::sys::getpgid(child) == Some(child as i32)
+        });
+        parent.kill();
+        wait_for("its child to end", WAIT, || nex_host::tree::ended(child));
+        assert!(!pipeline.exited(), "a pipeline it asked for runs on");
+        kill_all(&state);
+    }
+
     fn start_pipeline(state: &Arc<State>) -> Arc<Agent> {
         crate::daemon::testing::start_kind(state, "pl", "pipeline", &["sleep", "30"], Some("p1"), proto::PIPELINE_KIND)
     }

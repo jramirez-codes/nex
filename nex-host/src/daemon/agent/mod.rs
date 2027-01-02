@@ -44,6 +44,7 @@ use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use nex_host::clis;
 use nex_host::program_status::{ProgramStatus, osc::OscScanner};
 use nex_host::proto;
+use nex_host::tree::Below;
 
 use crate::daemon::{log, pty};
 use crate::util::{Locked, now_ms};
@@ -440,8 +441,8 @@ impl Agent {
         self.meta.locked().program.up(foreground)
     }
 
-    /// Hang up on its program (its whole process group), then kill it if it hasn't ended
-    /// after a grace period.
+    /// Hang up on its program (its whole process group) and everything it started, in
+    /// whatever session, then kill what is still there after a grace period.
     pub fn kill(self: &Arc<Self>) {
         self.killed.store(true, Ordering::Relaxed);
         // Asleep: there's no program to end, only the agent.
@@ -458,13 +459,17 @@ impl Agent {
             }
         }
         let pgid = self.pid() as i32;
+        // Looked up first: once the program ends its children can't be found.
+        let below = Below::of(self.pid());
         nex_host::sys::kill_group(pgid, libc::SIGHUP);
+        below.signal(libc::SIGHUP);
         let me = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(KILL_GRACE);
             if !me.exited() {
                 nex_host::sys::kill_group(pgid, libc::SIGKILL);
             }
+            below.signal(libc::SIGKILL);
         });
     }
 }
