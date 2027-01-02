@@ -66,6 +66,9 @@ All notable changes to nex are documented here. The format follows
 
 - Notes: the text of a list item is level with its bullet, number or checkbox. It sat a few pixels
   too high, as all of a note's text did in its line.
+- nex-host: an agent that is asleep, going to sleep or waking keeps the name its CLI gave it in
+  the list, instead of going back to the one it was spawned with, and `send`, `read` and
+  `recv --from` find it by that name.
 
 ## [0.21.0] - 2026-12-24
 

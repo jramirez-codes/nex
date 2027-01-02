@@ -36,6 +36,7 @@ mod with_a_fake_claude {
     use crate::daemon::testing::{env, kill_all, start, start_kind, state, wait_for};
 
     mod limits;
+    mod names;
 
     /// How long these agents are idle before they sleep.
     const AFTER: Duration = Duration::from_millis(300);
@@ -51,7 +52,9 @@ if [ -n "$FAKE_SLOW" ]; then case " $* " in *" --resume "*) sleep "$FAKE_SLOW";;
 if [ -n "$FAKE_LATEST" ]; then case " $* " in *" --continue "*) FAKE_SESSION=$FAKE_LATEST;; esac; fi
 start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
 mkdir -p "$FAKE_DIR/home/sessions"
-printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"}' "$$" "$start" "$FAKE_SESSION" > "$FAKE_DIR/home/sessions/$$.json"
+name=
+if [ -e "$FAKE_DIR/name" ]; then name=",\"name\":\"$(cat "$FAKE_DIR/name")\""; fi
+printf '{"pid":%s,"procStart":"%s","sessionId":"%s","status":"idle"%s}' "$$" "$start" "$FAKE_SESSION" "$name" > "$FAKE_DIR/home/sessions/$$.json"
 # Its conversation's transcript (cwd `/` is project folder `-`), unless saving is off.
 if [ -z "$FAKE_NO_SAVE" ]; then mkdir -p "$FAKE_DIR/home/projects/-" && : >> "$FAKE_DIR/home/projects/-/$FAKE_SESSION.jsonl"; fi
 if [ -e "$FAKE_DIR/refuse-resume" ]; then
@@ -96,8 +99,17 @@ done
             self.start_with(state, id, parent, extra, &[])
         }
 
+        /// [`Fake::start`], spawned under `name` rather than its id.
+        fn start_named(&self, state: &Arc<State>, id: &str, name: &str) -> Arc<Agent> {
+            self.launch_as(state, id, name, None, &[], &[])
+        }
+
         /// [`Fake::start`], with `flags` on its command line.
         fn start_with(&self, state: &Arc<State>, id: &str, parent: Option<&str>, extra: &[(&str, &str)], flags: &[&str]) -> Arc<Agent> {
+            self.launch_as(state, id, id, parent, extra, flags)
+        }
+
+        fn launch_as(&self, state: &Arc<State>, id: &str, name: &str, parent: Option<&str>, extra: &[(&str, &str)], flags: &[&str]) -> Arc<Agent> {
             let mut env = env().unwrap();
             env.push(("FAKE_DIR".into(), self.dir.to_string_lossy().into_owned()));
             env.push(("FAKE_SESSION".into(), SESSION.into()));
@@ -110,7 +122,7 @@ done
                 ]
                 .concat(),
                 kind: Some("claude".into()),
-                name: Some(id.into()),
+                name: Some(name.into()),
                 cwd: "/".into(),
                 cols: 80,
                 rows: 24,
