@@ -2,6 +2,8 @@
 //! `Spawn sub-agent` in the Agents pane does. It goes as a plain `launch` request with a
 //! `parent`, which every nex-host since pipelines understands, so a host needs no update.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use nex_host::clis::Cli;
@@ -19,17 +21,34 @@ const LOOK: Duration = Duration::from_millis(300);
 /// session id once it is up. One that ends right away (its CLI isn't installed, say) is an
 /// error, saying what it showed. Blocks.
 pub fn start_under(reach: Reach<'_>, cli: Cli, parent: &str) -> Result<String, HostError> {
-    start_with(|request| ask(reach, request), cli, parent, LOOK, UP_WITHIN)
+    start_with(|request| ask(reach, request), cli, parent, &turn_on(reach), LOOK, UP_WITHIN)
+}
+
+/// Held from looking up which names a host has to the launch with one that is free: starts on
+/// the same host run side by side, and nex-host takes a name twice.
+type Turn = Arc<Mutex<()>>;
+
+/// The one [`Turn`] of the host `reach` goes to.
+fn turn_on(reach: Reach<'_>) -> Turn {
+    static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
+    let host = match reach {
+        Reach::Ssh(target) => format!("ssh {:?} {}", target.opts, target.destination),
+        Reach::Direct(host) => format!("direct {}@{}:{}", host.server.user, host.server.host, host.server.port),
+        Reach::Local => String::new(),
+    };
+    TURNS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().entry(host).or_default().clone()
 }
 
 fn start_with(
     mut ask: impl FnMut(&Request) -> Result<Response, HostError>,
     cli: Cli,
     parent: &str,
+    turn: &Mutex<()>,
     look: Duration,
     up_within: Duration,
 ) -> Result<String, HostError> {
     let mut ask = |request: &Request| ask(request)?.into_result().map_err(|e| failed(e.to_string()));
+    let turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
     let sessions = ask(&Request::List)?.sessions.unwrap_or_default();
     // An unknown parent would be ignored: the new agent would end up on its own.
     let Some(lead) = sessions.iter().find(|s| s.id == parent && s.exit.is_none()) else {
@@ -47,6 +66,7 @@ fn start_with(
         parent: Some(parent.into()),
     };
     let id = ask(&launch)?.id.ok_or_else(|| failed("nex-host didn't say what it started".into()))?;
+    drop(turn);
     let deadline = Instant::now() + up_within;
     let mut shown = false;
     loop {
@@ -117,7 +137,7 @@ mod tests {
                 _ => Response::ok(),
             })
         };
-        let r = start_with(answer, nex_host::clis::CODEX, "p1", Duration::from_millis(1), Duration::from_millis(40));
+        let r = start_with(answer, nex_host::clis::CODEX, "p1", &Mutex::new(()), Duration::from_millis(1), Duration::from_millis(40));
         (r.map_err(|e| e.to_string()), asked)
     }
 
@@ -132,6 +152,34 @@ mod tests {
         assert_eq!((kind.as_deref(), cwd.as_deref(), parent.as_deref()), (Some("codex"), Some("/srv/demo"), Some("p1")));
         assert_eq!(name.as_deref(), Some("sub-agent-2"), "the other name is taken");
         assert_eq!(asked.iter().filter(|r| matches!(r, Request::List)).count(), 3, "seen alive twice once it showed something");
+    }
+
+    #[test]
+    fn two_started_at_once_get_names_of_their_own() {
+        let host = Mutex::new(vec![session("p1", "lead", 10, None)]);
+        let answer = |request: &Request| {
+            // Slow, as over ssh: without turns both would list before either launches.
+            std::thread::sleep(Duration::from_millis(20));
+            let mut all = host.lock().unwrap();
+            Ok(match request {
+                Request::List => Response::sessions(all.clone()),
+                Request::Launch { name, .. } => {
+                    let id = format!("c{}", all.len());
+                    all.push(session(&id, name.as_deref().unwrap(), 20, None));
+                    Response::ok().with_id(&id)
+                }
+                _ => Response::ok(),
+            })
+        };
+        let turn = turn_on(Reach::Local);
+        assert!(Arc::ptr_eq(&turn, &turn_on(Reach::Local)));
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| start_with(answer, nex_host::clis::CODEX, "p1", &turn, Duration::from_millis(1), Duration::from_millis(40)).unwrap());
+            }
+        });
+        let names: Vec<String> = host.lock().unwrap().iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["lead", "sub-agent", "sub-agent-2"]);
     }
 
     #[test]
