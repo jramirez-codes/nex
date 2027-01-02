@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::fresh::Unread;
+use super::outside::Known;
 use super::{Author, GITIGNORE, INDEX, notes_dir};
 
 /// What [`ensure_dir`] writes to [`GITIGNORE`]: nex's files, never the notes.
@@ -27,6 +28,10 @@ pub(super) struct Entry {
     /// The lines agents changed that you haven't read yet, as of the last save or `seen`.
     #[serde(default, skip_serializing_if = "Unread::is_empty")]
     pub(super) unread: Unread,
+    /// The lines it had when nex last wrote or read it, to tell what was changed outside nex
+    /// since. `None` when an older nex wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) known: Option<Known>,
 }
 
 /// The sidecar's contents.

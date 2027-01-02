@@ -22,6 +22,8 @@
 //! deleting.rs  which note is which, and removing one
 //! folders.rs   the folders notes are in, and moving a note into one
 //! fresh.rs     the lines agents changed that you haven't read
+//! moves.rs     which lines an agent's change moved, and which it only moved them past
+//! outside.rs   changes made to the files by anything but nex, marked as an agent's
 //! tests/       the tests that need a notes folder
 //! ```
 //!
@@ -33,6 +35,8 @@ mod fresh;
 mod index;
 mod listing;
 mod making;
+mod moves;
+mod outside;
 mod saving;
 #[cfg(test)]
 mod tests;

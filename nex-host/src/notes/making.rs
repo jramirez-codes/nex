@@ -7,6 +7,7 @@ use super::folders::join;
 use super::fresh::Unread;
 use super::index::{Entry, Index, ensure_dir, load_index, lock, store_index};
 use super::listing::note_of;
+use super::outside::Known;
 use super::text::{slug, title_of, title_of_leading};
 use super::{Author, Note, UNTITLED, notes_dir};
 
@@ -94,6 +95,7 @@ fn make(dir: &Path, title: String, text: &str, by: &Author, now: u64, key: Optio
         edited_at: now,
         key: key.map(String::from),
         unread: Unread::default(),
+        known: Some(Known::of(text)),
     };
     let note = note_of(&file, text, Some(&entry), None);
     index.notes.insert(file, entry);

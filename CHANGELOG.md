@@ -61,6 +61,15 @@ All notable changes to nex are documented here. The format follows
 
 ### Fixed
 
+- Notes: the lines an agent changed by writing the `.md` file itself are highlighted too, not only
+  those it changed with `nex-host note edit`, also in a note that was closed at the time. What
+  you type in nex never is, but an edit you make in another editor is: nex can't tell who made it.
+  A note is compared with how nex last saved or opened it, so one it has done neither with
+  (or only an older nex has) is highlighted from the next change on. On an ssh host this needs the
+  host's nex-host to be this version.
+- Notes: when an agent moves an item, the item is highlighted where it landed, with its sub-bullets,
+  and no longer the heading or the items it went past. Of two neighbours that swap places, the one
+  that went up is highlighted.
 - Notes: the text of a list item is level with its bullet, number or checkbox. It sat a few pixels
   too high, as all of a note's text did in its line.
 

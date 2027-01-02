@@ -45,7 +45,7 @@ pub(super) fn title_of_leading(body: &str) -> Option<String> {
 }
 
 /// Whether `line` is a checkbox list item, and if so whether it's ticked.
-fn checkbox(line: &str) -> Option<bool> {
+pub(super) fn checkbox(line: &str) -> Option<bool> {
     let t = line.trim_start_matches([' ', '\t']);
     let after_marker = match t.as_bytes().first()? {
         b'-' | b'*' | b'+' => &t[1..],

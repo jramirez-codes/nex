@@ -5,6 +5,8 @@
 //! saving.rs    saving and renaming
 //! deleting.rs  deleting, and following a renamed note
 //! fresh.rs     the lines agents changed that you haven't read
+//! moves.rs     what an agent moved, marked where it landed
+//! outside.rs   changes made to a file by anything but nex
 //! listing.rs   listing, reading and finding
 //! folders.rs   notes in folders, and moving them
 //! guards.rs    what is and isn't read: names, links, the limit
@@ -19,7 +21,9 @@ mod fresh;
 mod guards;
 mod listing;
 mod making;
+mod moves;
 mod moving;
+mod outside;
 mod saving;
 
 use std::io::{self, Write};
