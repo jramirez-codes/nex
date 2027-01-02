@@ -307,7 +307,13 @@ impl App {
         // The app is suspended in between, so the frame after coming back may say focused again:
         // the event counts too.
         let left = ctx.input(|i| !i.focused || i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
-        if left {
+        // iOS suspends nex without always saying the focus went. A press from before is over too:
+        // it mustn't turn to talking on return.
+        let suspended = platform::take_suspended();
+        if suspended {
+            self.chrome.keyboard_button.press = None;
+        }
+        if left || suspended {
             self.chrome.keyboard_button.talk = None;
         }
         let focus = self.focused_pane();

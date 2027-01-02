@@ -90,6 +90,7 @@
 //! |---|---|
 //! | `WinitApp` / `vsync(..)` | eframe on nex's own winit event loop (`event_loop/winit_app.rs`) |
 //! | `paste_key_pressed(..)` / `take_paste_key()` | the paste shortcut, noted by `event_loop/winit_app.rs` before egui sees it |
+//! | `note_suspended()` / `take_suspended()` | the OS suspended the app (phones), noted by `event_loop/winit_app.rs`: egui has no event for it |
 //! | `bundled_nex_host(triple)` | the `nex-host` build compiled into the app (phones; `None` elsewhere), from `files/bundled.rs` |
 //! | `save_image(bytes, prefix, ext)` | image bytes saved to a fresh temp folder as `<prefix>-<local time>.<ext>`, to upload (`files/pasted_image.rs`) |
 //! | `gl_context(cc)` | eframe's GL context for `egui_glass::install` (none on iOS: wgpu) |
@@ -113,6 +114,7 @@ mod unix;
 pub use drag::{DragImage, dnd_log};
 pub use event_loop::gl::gl_context;
 pub use event_loop::paste_key::{paste_key_pressed, take_paste_key};
+pub use event_loop::suspended::{note_suspended, take_suspended};
 pub use event_loop::winit_app::{WinitApp, vsync};
 pub use files::bundled::bundled_nex_host;
 #[cfg(any(target_os = "android", target_os = "ios"))]

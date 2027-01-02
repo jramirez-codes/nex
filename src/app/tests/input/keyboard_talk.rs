@@ -205,6 +205,28 @@ fn leaving_nex_ends_it_for_good() {
     assert!(!listening(&s));
 }
 
+/// iOS says it suspends nex, and may say nothing of the focus.
+#[test]
+fn being_suspended_ends_it_for_good() {
+    let mut s = talker();
+    hold(&mut s);
+    crate::platform::note_suspended();
+    assert!(sent_over(&mut s, 1.0).is_empty());
+    assert!(!listening(&s));
+    // Once: the next hold talks as usual.
+    hold(&mut s);
+    assert!(only_spaces(&sent_over(&mut s, 1.0)));
+}
+
+#[test]
+fn a_press_cut_off_by_being_suspended_never_starts_it() {
+    let mut s = talker();
+    press(&mut s);
+    crate::platform::note_suspended();
+    assert!(sent_over(&mut s, HOLD + 0.5).is_empty());
+    assert!(!listening(&s));
+}
+
 #[test]
 fn focusing_another_pane_ends_it() {
     let mut s = talker();
