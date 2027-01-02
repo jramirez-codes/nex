@@ -244,9 +244,11 @@ impl App {
         }
     }
 
-    /// The pid of the agent in the foreground of local pane `pane`, if one is.
-    fn local_agent_pid(&self, pane: PaneId) -> Option<u32> {
-        let t = self.panes.terminal(pane)?;
+    /// The pid of the agent in the foreground of local pane `pane`, if one is: asked of the OS
+    /// now, as the last process poll can be seconds old.
+    fn local_agent_pid(&mut self, pane: PaneId) -> Option<u32> {
+        let t = self.panes.terminal_mut(pane)?;
+        t.refresh_process_info();
         let (pid, argv) = t.foreground_job()?;
         AgentKind::detect(&t.process, argv).map(|_| pid)
     }

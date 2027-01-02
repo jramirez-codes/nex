@@ -67,6 +67,27 @@ mod local_pane {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    #[test]
+    fn an_agent_that_ended_since_the_last_poll_leaves_its_pane_open() {
+        let dir = crate::app::tests::harness::TempDir::new("delete-ended");
+        let mut h = shell_with_agents_pane();
+        let (pane, pid, child) = local_claude(&mut h, &dir);
+        h.app.dismiss_agent(AgentKey::Pane(pane));
+        assert!(h.app.ssh.agent_prompt.is_some());
+        // It ends with the alert up, and the pane's shell goes on to its next command.
+        assert!(nex_host::sys::kill(pid as i32, 9));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            assert!(Instant::now() < deadline, "the stand-in never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        nex_host::sys::kill(child, 9);
+        let seen = h.app.panes.terminal(pane).unwrap().foreground_job().map(|(pid, _)| pid);
+        assert_eq!(seen, Some(pid), "no poll has seen it end");
+        h.pass(|app, ctx| app.end_local_agent(ctx, pane, pid));
+        assert!(h.app.panes.is_terminal(pane), "the pane is the shell's again");
+    }
 }
 
 #[test]
