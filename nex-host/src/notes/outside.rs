@@ -4,7 +4,7 @@
 //! ([`fresh`](super::fresh)).
 
 use super::fresh::{after_change, first_id, line_hash};
-use super::index::{Index, ensure_dir, load_index, lock, store_index};
+use super::index::{Index, ensure_dir, lock, store_index, try_load_index};
 use super::notes_dir;
 use crate::util::now_ms;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -76,7 +76,7 @@ pub(super) fn take_in(dir: &Path, file: &str) -> io::Result<Option<String>> {
     let _lock = lock(dir)?;
     let path = notes_dir(dir).join(file);
     let text = settled_text(&path)?;
-    let mut index = load_index(dir);
+    let mut index = try_load_index(dir)?;
     if !is_news(index.known(file), &text) {
         return Ok(None);
     }

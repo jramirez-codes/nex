@@ -151,7 +151,17 @@ pub(super) fn lock(_dir: &Path) -> io::Result<Lock> {
 
 /// The index of `dir`'s notes; empty when it's missing or doesn't parse.
 pub(super) fn load_index(dir: &Path) -> Index {
-    std::fs::read_to_string(notes_dir(dir).join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    try_load_index(dir).unwrap_or_default()
+}
+
+/// The index of `dir`'s notes, empty only when there is none: an error when it can't be read or
+/// doesn't parse, for a change nobody asked for, which mustn't replace it then.
+pub(super) fn try_load_index(dir: &Path) -> io::Result<Index> {
+    match std::fs::read_to_string(notes_dir(dir).join(INDEX)) {
+        Ok(text) => serde_json::from_str(&text).map_err(io::Error::from),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Index::default()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Write the index: to a temporary file in the same folder, then over the real one.

@@ -191,6 +191,20 @@ fn a_moved_or_renamed_note_is_compared_with_what_nex_wrote() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reading_a_note_never_replaces_an_index_that_doesnt_load() {
+    let dir = plan("outside-corrupt");
+    let index = notes_dir(&dir).join(INDEX);
+    for bytes in [&b"{ \"notes\": half of"[..], b"\xff\xfe"] {
+        std::fs::write(&index, bytes).unwrap();
+        write(&dir, "plan.md", "# Plan\n\nmine\ntheirs\n");
+        let (text, note) = read_with_note(&dir, "plan.md").unwrap();
+        assert_eq!((text.as_str(), note.unwrap().fresh), ("# Plan\n\nmine\ntheirs\n", vec![]));
+        assert_eq!(std::fs::read(&index).unwrap(), bytes);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_note_whose_index_cant_be_written_is_read_all_the_same() {
