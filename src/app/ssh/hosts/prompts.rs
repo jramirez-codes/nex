@@ -31,8 +31,14 @@ pub(in crate::app) enum AgentPrompt {
     Failed(String, String),
 }
 
-/// What the alert says goes when an agent is ended, and what doesn't.
+/// What the alert says goes when an agent `nex-host` keeps is ended, and what doesn't.
 const ENDS_WITH_IT: &str = "with the commands it's running, its sub-agents and its helpers. \
+     Files it changed and its saved conversation stay.";
+
+/// The same for one in a plain local pane: `nex-host` doesn't know that it started the agents it
+/// did, so they stay.
+const ENDS_WITH_LOCAL: &str = "with the commands it's running and its built-in sub-agents. \
+     Agents it started through nex-host keep running. \
      Files it changed and its saved conversation stay.";
 
 impl App {
@@ -144,7 +150,7 @@ impl App {
             AgentPrompt::End { what, .. } => (
                 AlertIcon::Warning,
                 "Delete this agent?".to_string(),
-                format!("{what} will be ended and its pane closed, {ENDS_WITH_IT}"),
+                format!("{what} will be ended and its pane closed, {ENDS_WITH_LOCAL}"),
                 "Delete",
                 Some("Cancel"),
             ),

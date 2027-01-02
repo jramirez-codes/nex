@@ -12,8 +12,8 @@ All notable changes to nex are documented here. The format follows
   sub-agent**, **New note** and **Delete agent…**. Spawn sub-agent starts another agent of the same
   CLI under it, in its folder and on its machine, and opens a tab on it; it's for agents `nex-host`
   keeps, so not for one typed into a plain local pane. Delete (also the Delete key) now works on an
-  agent in a local pane too: it ends the agent and closes its pane. Deleting an agent also ends the
-  commands it was running.
+  agent in a local pane too: it ends the agent and closes its pane, though agents that one started
+  through `nex-host` keep running. Deleting an agent also ends the commands it was running.
 - Agents pane: Shift+click opens an agent, a sub-agent, a note or `+ New note` in the tab you're on
   instead of a new one, beside the pane you were last working in. One open in another tab moves
   over. `agents-same-tab-key` (`shift`, `ctrl`, `alt` or `none`) picks the key.

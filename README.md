@@ -848,8 +848,9 @@ Right-click an agent for its menu:
   For agents `nex-host` keeps, not one you typed into a plain local pane.
 - **New note** makes a note in its folder.
 - **Delete agent…** asks, then ends the agent with the commands it's running, its sub-agents and its
-  helpers, and closes its pane if it's in a plain local one. Files it changed and its saved
-  conversation stay, and pipelines it started keep running.
+  helpers. Files it changed and its saved conversation stay, and pipelines it started keep running.
+  For one you typed into a plain local pane it also closes the pane, but agents it started through
+  `nex-host` keep running: `nex-host` doesn't know they are its own.
 
 One piece of accent-tinted Liquid Glass is the highlight: it sits under the card of the agent you
 are viewing (the one in the focused pane) and glides to the next as you jump. Clicking to fold a
