@@ -52,7 +52,7 @@ fn start_with(
     let sessions = ask(&Request::List)?.sessions.unwrap_or_default();
     // An unknown parent would be ignored: the new agent would end up on its own.
     let Some(lead) = sessions.iter().find(|s| s.id == parent && s.exit.is_none()) else {
-        return Err(failed("the agent to start it under has ended".into()));
+        return Err(parent_ended());
     };
     let argv = std::iter::once(cli.kind()).chain(cli.report_args().iter().copied()).map(str::to_string).collect();
     let launch = Request::Launch {
@@ -73,7 +73,18 @@ fn start_with(
         std::thread::sleep(look);
         // It was started: a look that fails (the connection dropped) doesn't undo that.
         let Ok(list) = ask(&Request::List) else { return Ok(id) };
-        let Some(s) = list.sessions.unwrap_or_default().into_iter().find(|s| s.id == id) else {
+        let sessions = list.sessions.unwrap_or_default();
+        let new = sessions.iter().find(|s| s.id == id);
+        // Ended between the first look and the launch, the parent isn't there to end it: nex-host
+        // starts it under no one, or under one whose end has been dealt with.
+        let led = sessions.iter().any(|s| s.id == parent && s.exit.is_none());
+        if !led || new.is_some_and(|s| s.parent.as_deref() != Some(parent)) {
+            if new.is_some() {
+                ask(&Request::Kill { id })?;
+            }
+            return Err(parent_ended());
+        }
+        let Some(s) = new else {
             return Err(failed("it ended as it started".into()));
         };
         if let Some(code) = s.exit {
@@ -86,6 +97,10 @@ fn start_with(
         }
         shown = s.last_output > s.started;
     }
+}
+
+fn parent_ended() -> HostError {
+    failed("the agent to start it under has ended".into())
 }
 
 fn failed(why: String) -> HostError {
@@ -115,7 +130,7 @@ mod tests {
     fn session(id: &str, name: &str, last_output: u64, exit: Option<i32>) -> Session {
         serde_json::from_value(serde_json::json!({
             "id": id, "kind": "codex", "name": name, "cwd": "/srv/demo", "argv": ["codex", "--model", "big"], "pid": 1,
-            "started": 10, "last_output": last_output, "last_input": 0, "exit": exit,
+            "parent": id.starts_with('c').then_some("p1"), "started": 10, "last_output": last_output, "last_input": 0, "exit": exit,
             "status": if exit.is_some() { "exited" } else { "working" }
         }))
         .unwrap()
@@ -205,6 +220,19 @@ mod tests {
             let (started, asked) = start(vec![list], Response::ok().with_id("c1"));
             assert!(started.is_err());
             assert_eq!(asked.len(), 1, "only looked: {asked:?}");
+        }
+    }
+
+    #[test]
+    fn one_whose_parent_ended_before_the_launch_is_ended_too() {
+        let lead = session("p1", "lead", 10, None);
+        let new = session("c1", "sub-agent", 20, None);
+        let orphan = Session { parent: None, ..new.clone() };
+        let over = session("p1", "lead", 10, Some(0));
+        for after in [vec![orphan.clone()], vec![over, new], vec![lead.clone(), orphan]] {
+            let (started, asked) = start(vec![vec![lead.clone()], after], Response::ok().with_id("c1"));
+            assert_eq!(started, Err("the agent to start it under has ended".into()));
+            assert!(matches!(asked.last(), Some(Request::Kill { id }) if id == "c1"), "{asked:?}");
         }
     }
 
