@@ -134,6 +134,12 @@ pub fn content_rect_px() -> Option<[f32; 4]> {
     (r > l && bottom > t).then(|| [l, t, r, bottom].map(|v| (v * scale) as f32))
 }
 
+/// Stop the screen from dimming and locking (`on`), or let it again.
+pub fn keep_screen_on(on: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    UIApplication::sharedApplication(mtm).setIdleTimerDisabled(on);
+}
+
 /// Whether the on-screen keyboard is up, as far as the system has said (`None` before it has).
 pub fn soft_keyboard_visible() -> Option<bool> {
     *KEYBOARD_UP.locked()

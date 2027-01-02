@@ -20,9 +20,11 @@
 //!   Space is held: a terminal sees that as fast repeated spaces, and the on-screen keyboard
 //!   can't send them (holding its Space moves its cursor). After [`HOLD_TO_TALK`] the button
 //!   turns red, the microphone is shared with the pane's host (`app/ssh/mic.rs`), and once the
-//!   host can record, a space goes to the terminal every [`SPACE_REPEAT`](gesture::SPACE_REPEAT). Letting go keeps
-//!   them coming for [`TALK_TAIL`](gesture::TALK_TAIL), so the last words get through the share's delay. Pressing
-//!   again during that tail goes on talking.
+//!   host can record, a space goes to the terminal every [`SPACE_REPEAT`](gesture::SPACE_REPEAT). Letting go
+//!   leaves it listening, and a tap stops it (a long press or a drag does too). The spaces go on
+//!   for [`TALK_TAIL`](gesture::TALK_TAIL) after that, so the last words get through the share's delay. A tap
+//!   during the tail does nothing, and a hold starts again. It also stops when another pane is
+//!   focused or nex is left, and the screen stays on meanwhile.
 //!
 //! While the focused note is being read the button plays and pauses it (play and pause are its
 //! glyphs), and the keyboard stays down; once the reading closes the keyboard is as it was. Every
@@ -56,6 +58,8 @@ use crate::project_notes::editor::reading::ReadingState;
 use crate::ui::motion::glide::{animations, damped_spring};
 
 pub(in crate::app) use crate::app::chrome::keyboard_button::gesture::SETTLE;
+#[cfg(test)]
+pub(in crate::app) use crate::app::chrome::keyboard_button::gesture::TALK_TAIL;
 
 /// Apple's minimum tap target.
 pub(in crate::app) const SIZE: f32 = 44.0;
@@ -115,8 +119,10 @@ pub(in crate::app) struct KeyboardButton {
     armed_at: f64,
     /// When the joystick last sent an arrow, for its chevron's tick.
     tick_at: f64,
-    /// Hold-to-talk is sending spaces (through the tail after letting go, too).
+    /// Hold-to-talk is sending spaces (through the tail after it's stopped, too).
     talk: Option<Talk>,
+    /// The screen was asked to stay on, for talking.
+    screen_kept: bool,
     /// The button was for a reading last frame: a press doesn't carry across the change.
     reading: bool,
 }
@@ -130,9 +136,12 @@ struct Press {
     stick: Option<Stick>,
     /// When it went down.
     down_at: f64,
-    /// It was held still long enough to talk (even if the share was refused): letting go
-    /// isn't a tap.
+    /// It was held still long enough to talk (even if the share was refused), or went down
+    /// while listening: lifting it isn't a tap.
     talking: bool,
+    /// It went down while listening, or in the tail after: lifting it stops (or does nothing
+    /// more), and isn't a tap.
+    stops: bool,
 }
 
 struct Stick {
@@ -165,6 +174,17 @@ impl KeyboardButton {
             // The keyboard is as it was once the reading closes.
             Target::Reading => {}
         }
+    }
+
+    /// Whether talking is on, and not yet stopped.
+    pub(in crate::app) fn listening(&self) -> bool {
+        self.talk.is_some_and(|t| t.until.is_none())
+    }
+
+    /// Whether a finger is on the button, as far as it knows.
+    #[cfg(test)]
+    pub(in crate::app) fn pressed(&self) -> bool {
+        self.press.is_some()
     }
 
     /// Whether the button is being used as a joystick.
@@ -226,7 +246,7 @@ impl App {
     pub(in crate::app) fn keyboard_button(&mut self, ctx: &egui::Context) {
         let target = self.keyboard_target(ctx);
         self.follow_system_keyboard(target);
-        let reading = self.forget_stale_button_state(target);
+        let reading = self.forget_stale_button_state(ctx, target);
         // It waits for the connect handoff to finish, then fades in as usual.
         let shown = target.is_some() && self.anim.handoff.is_none();
         let fade = if animations(ctx) {
@@ -242,6 +262,7 @@ impl App {
             kb.press = None;
             kb.pending_tap = None;
             kb.talk = None;
+            self.keep_screen_on_while_talking();
             return;
         };
         let rect = button_rect(self.frame.content_area);
@@ -265,12 +286,30 @@ impl App {
         self.repeat_arrow(ctx, now, target);
         self.settle_pending_tap(ctx, now, target);
         self.paint_keyboard_button(ctx, rect, fade, target, now);
+        self.keep_screen_on_while_talking();
+    }
+
+    /// No finger holds the screen awake while talking, so nex asks for it.
+    fn keep_screen_on_while_talking(&mut self) {
+        let kb = &mut self.chrome.keyboard_button;
+        let talking = kb.talk.is_some();
+        if talking != kb.screen_kept {
+            kb.screen_kept = talking;
+            platform::keep_screen_on(talking);
+        }
     }
 
     /// Drops what the button was in the middle of when what it acts on changed: Ctrl armed or
     /// talking when the focus moved to another pane, and a press or a tap from before a
-    /// reading opened or closed. Returns whether the button is over a reading.
-    fn forget_stale_button_state(&mut self, target: Option<Target>) -> bool {
+    /// reading opened or closed. Talking also ends when nex is left, so that it doesn't start
+    /// listening again by itself on return. Returns whether the button is over a reading.
+    fn forget_stale_button_state(&mut self, ctx: &egui::Context, target: Option<Target>) -> bool {
+        // The app is suspended in between, so the frame after coming back may say focused again:
+        // the event counts too.
+        let left = ctx.input(|i| !i.focused || i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
+        if left {
+            self.chrome.keyboard_button.talk = None;
+        }
         let focus = self.focused_pane();
         if focus != self.chrome.keyboard_button.last_focus {
             self.chrome.keyboard_button.last_focus = focus;
@@ -297,15 +336,8 @@ impl App {
                 egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
                     if rect.contains(pos) {
                         let kb = &mut self.chrome.keyboard_button;
-                        // Pressed again while the spaces trail off: go on talking.
-                        let talking = match kb.talk.as_mut() {
-                            Some(talk) => {
-                                talk.until = None;
-                                true
-                            }
-                            None => false,
-                        };
-                        kb.press = Some(Press { origin: pos, offset: Vec2::ZERO, stick: None, down_at: now, talking });
+                        let (talking, stops) = (kb.listening(), kb.talk.is_some());
+                        kb.press = Some(Press { origin: pos, offset: Vec2::ZERO, stick: None, down_at: now, talking, stops });
                         kb.spring = None;
                     }
                 }
@@ -339,6 +371,7 @@ impl App {
         {
             if hold_turns_to_talk(press.down_at, press.stick.is_none(), now) {
                 press.talking = true;
+                press.stops = false;
                 self.chrome.keyboard_button.pending_tap = None;
                 if self.share_mic_for_talk(ctx) {
                     self.chrome.keyboard_button.talk = Some(Talk::new(now));
@@ -449,21 +482,27 @@ impl App {
         platform::haptic(Haptic::Tick);
     }
 
-    /// The finger lifted: a tap (or the second of a double-tap), the end of a drag, or of a
-    /// hold to talk.
+    /// The finger lifted: a tap (or the second of a double-tap), the end of a drag or of the
+    /// hold that started talking, or a press that stops it.
     fn release(&mut self, ctx: &egui::Context, now: f64, target: Target) {
         let kb = &mut self.chrome.keyboard_button;
         let Some(press) = kb.press.take() else { return };
         let mut arrow = None;
         let mut play = false;
-        match lift(press.stick.is_some(), press.talking, kb.pending_tap, now) {
+        match lift(press.stick.is_some(), press.talking, press.stops, kb.pending_tap, now) {
             Lift::Stick => {
                 kb.spring = Some((knob_travel(press.offset), now));
                 arrow = press.stick.as_ref().and_then(|s| nudge(s.sent, s.spin.most, s.dir));
             }
-            Lift::Talk => {
+            // It goes on listening.
+            Lift::Talk => {}
+            Lift::StopTalk => {
+                let listening = kb.listening();
                 if let Some(talk) = kb.talk.as_mut() {
                     talk.release(now);
+                }
+                if listening {
+                    platform::haptic(Haptic::Release);
                 }
             }
             // Reading: every tap plays or pauses at once, so a double-tap does both.
@@ -497,11 +536,10 @@ impl App {
         }
     }
 
-    /// The touch ended without a release (the system took it): no tap, and talking stops at
-    /// once.
+    /// The touch ended without a release (the system took it): no tap. It stops no talking:
+    /// phones send this after every lift too, in the same frame as the release.
     fn cancel_button_press(&mut self, now: f64) {
         let kb = &mut self.chrome.keyboard_button;
-        kb.talk = None;
         if let Some(press) = kb.press.take()
             && press.stick.is_some()
         {

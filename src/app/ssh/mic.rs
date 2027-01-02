@@ -48,6 +48,9 @@ pub(in crate::app) struct Mics {
     /// is still connected to them.
     skip: HashSet<SshTarget>,
     last_check: Option<Instant>,
+    /// A share the tests talk through, and whether it's ready.
+    #[cfg(test)]
+    pub(in crate::app) pretend_ready: Option<bool>,
 }
 
 /// What a pane header's mic button shows.
@@ -125,6 +128,10 @@ impl App {
     /// `off`. False when there's no share to talk through (nothing to share with, `off`, or
     /// the app may not use the mic yet).
     pub(in crate::app) fn share_mic_for_talk(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(test)]
+        if self.ssh.mics.pretend_ready.is_some() {
+            return true;
+        }
         if self.cfg.ssh_mic == SshMic::Off {
             return false;
         }
@@ -142,6 +149,10 @@ impl App {
     /// Whether the focused pane's host can record from the mic yet: `Some(true)` once its share
     /// has said `Waiting` or `Live`, `None` when it has no share (it failed, or was stopped).
     pub(in crate::app) fn mic_ready_for_talk(&self) -> Option<bool> {
+        #[cfg(test)]
+        if self.ssh.mics.pretend_ready.is_some() {
+            return self.ssh.mics.pretend_ready;
+        }
         let target = self.mic_target(self.panes.terminal(self.focused_pane()?)?)?;
         self.ssh.mics.shares.get(&target).map(|s| s.ready)
     }

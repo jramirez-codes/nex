@@ -20,7 +20,7 @@ const TRACK: f32 = 76.0;
 struct Phases {
     /// Pressed (not as a joystick).
     press: f32,
-    /// Held to talk.
+    /// Listening (talking).
     talk: f32,
     /// The joystick's track opened out.
     track: f32,

@@ -17,7 +17,7 @@ use crate::platform::ShortcutStyle;
 use crate::ui::overlays::painted;
 
 /// Frames with nothing happening for `secs`; whether the last asked for the keyboard.
-fn wait(s: &mut TestApp, secs: f64) -> bool {
+pub(super) fn wait(s: &mut TestApp, secs: f64) -> bool {
     let mut ime = false;
     for _ in 0..(secs / STEP).ceil() as usize {
         ime = s.frame_wants_keyboard(vec![]);
@@ -37,7 +37,7 @@ fn tap_and_settle(s: &mut TestApp, pos: Pos2) -> bool {
 /// Its terminal runs a stand-in that ignores Ctrl-C, not the login shell: a `^C` the tests
 /// type would end a shell still starting up (on a busy machine), closing the pane under
 /// them. It's waited for until it ignores it.
-fn phone() -> TestApp {
+pub(super) fn phone() -> TestApp {
     // Only Unix sets the stand-in in it.
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = crate::config::Config::default();
@@ -73,7 +73,7 @@ fn phone() -> TestApp {
 }
 
 /// What the focused terminal has been sent (and forget it).
-fn sent(app: &mut App) -> Vec<u8> {
+pub(super) fn sent(app: &mut App) -> Vec<u8> {
     let id = app.focused_pane().unwrap();
     std::mem::take(&mut *app.panes.terminal(id).unwrap().written.lock().unwrap())
 }

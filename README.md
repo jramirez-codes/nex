@@ -240,9 +240,11 @@ sound card): ALSA reads the shared mic in `arecord`'s block size.
 voice mode (run `/voice` first). Claude Code records while Space is held, which the phone's
 keyboard can't do (holding its Space moves its cursor), so the button does it: after about
 half a second it turns red, shares the phone's microphone with the host over the app's own
-connection, and sends Space as if held until you let go (and a moment longer, so your last
-words arrive). The first time, Android asks to let nex use the microphone; allow it and hold
-again. Taps, double-taps and drags work as before. `ssh-mic = off` turns this off too.
+connection, and sends Space as if held. Let go and it keeps listening; tap the button to stop
+(Space goes on a moment longer, so your last words arrive). It also stops when you switch to
+another pane or leave nex, and the screen stays on meanwhile. The first time, Android asks to
+let nex use the microphone; allow it and hold again. Otherwise taps, double-taps and drags
+work as before. `ssh-mic = off` turns this off too.
 
 ### Following your remote folder
 
@@ -512,9 +514,12 @@ your home server, and nothing else runs on the device.
   `$TMPDIR` over the app's own connection and types its path, so a program there can open it.
   An image on the clipboard wins over text there, as on desktops; `ssh-upload = false` turns
   it off.
-- **Talk to Claude Code.** Hold the keyboard button to use Claude Code's voice mode: the
-  phone's microphone is shared with the host while Space is held for you (see
-  [Sharing your microphone](#sharing-your-microphone-experimental)).
+- **Talk to Claude Code.** To use Claude Code's voice mode, hold the keyboard button about
+  half a second until it turns red, then let go: it keeps listening until you tap it (Space goes
+  on a moment longer so the last words arrive). The phone's microphone is shared with the host
+  while Space is held for you (see
+  [Sharing your microphone](#sharing-your-microphone-experimental)). It also stops when you
+  switch to another pane or leave nex, and the screen stays on meanwhile.
 - **Swipe typing** on the on-screen keyboard types into the terminal, with corrections.
 - **Tabs for a small screen.** The tab strip scrolls sideways; long-press a tab, then drag,
   to reorder it. Swipe sideways on a pane for the next or previous tab.

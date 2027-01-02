@@ -29,6 +29,9 @@ pub fn typed_text() -> Vec<crate::platform::Typed> {
 /// Desktops have no haptics to play.
 pub fn haptic(_kind: crate::platform::Haptic) {}
 
+/// Desktops are left to sleep as the system sees fit.
+pub fn keep_screen_on(_on: bool) {}
+
 pub fn sync_soft_keyboard(_ctx: &egui::Context) {}
 
 /// Links handed over by the OS (macOS, `macos/links.rs`) or fed in by `--link-feed`
