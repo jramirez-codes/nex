@@ -43,6 +43,7 @@ impl App {
         }
         let dst = self.tabs.shown_tab().filter(|&i| self.tabs[i].contains(target)).or_else(|| self.tab_index_with(target));
         let (Some(src), Some(dst)) = (self.tab_index_with(pane), dst) else { return };
+        let (src, dst) = (self.tabs[src].uid, self.tabs[dst].uid);
         self.transfer(ctx, pane, src, dst, |root| pins.place_beside(root, target, dir, pane, room));
     }
 
@@ -61,7 +62,8 @@ impl App {
         let dir = if tall { Direction::Down } else { Direction::Right };
         let (room, pins) = (self.pin_room(), self.sticky.clone());
         let (target, dir) = pins.outside_beside(&self.tabs[dst].root, target, dir, room);
-        self.transfer(ctx, pane, src, dst, |root| pins.place_beside(root, target, dir, pane, room));
+        let src = self.tabs[src].uid;
+        self.transfer(ctx, pane, src, uid, |root| pins.place_beside(root, target, dir, pane, room));
     }
 
     /// Give `pane` a tab of its own, just after the one it leaves (which keeps its others).
@@ -83,25 +85,28 @@ impl App {
         self.prune_sticky_tabs();
     }
 
-    /// Move `pane` from tab `src` into tab `dst`, where `place` puts it in the split tree.
-    /// It is focused there and that tab is shown; `src` closes if it was its last pane (the
-    /// pane lives on).
-    fn transfer(&mut self, ctx: &egui::Context, pane: PaneId, src: usize, dst: usize, place: impl FnOnce(&mut Node) -> bool) {
-        if src == dst || !place(&mut self.tabs[dst].root) {
+    /// Move `pane` from the tab with uid `src` into the one with uid `dst` (the home tab can be
+    /// either), where `place` puts it in the split tree. It is focused there and that tab is
+    /// shown; `src` closes if it was its last pane (the pane lives on).
+    pub(super) fn transfer(&mut self, ctx: &egui::Context, pane: PaneId, src: u64, dst: u64, place: impl FnOnce(&mut Node) -> bool) {
+        if src == dst {
             return;
         }
-        let uid = self.tabs[dst].uid;
-        let to = &mut self.tabs[dst];
+        let Some(to) = self.tabs.all_mut().find(|t| t.uid == dst) else { return };
+        if !place(&mut to.root) {
+            return;
+        }
         to.focused = pane;
         to.zoomed = false;
         to.motion.kick_reflow(ctx);
-        let from = &mut self.tabs[src];
-        if from.remove_pane(pane) {
+        let Some(from) = self.tabs.all_mut().find(|t| t.uid == src) else { return };
+        let stays = from.remove_pane(pane);
+        if stays {
             from.motion.kick_reflow(ctx);
         } else {
-            self.take_tab(src);
+            self.drop_tabs(&[src]);
         }
-        self.show_tab_uid(uid);
+        self.show_tab_uid(dst);
         self.prune_sticky_tabs();
     }
 

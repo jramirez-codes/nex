@@ -116,7 +116,11 @@ impl AgentsPane {
             match dropdown(&anchor, &entries).and_then(|i| items.get(i)) {
                 Some(Item::SpawnSub) => self.requests.push(Request::SpawnSub(key)),
                 Some(Item::NewNote(folder)) => {
+                    let asked = self.requests.len();
                     self.requests.push(Request::NewNote { folder: folder.clone() });
+                    if self.same_tab_key.held(ui.input(|i| i.modifiers)) {
+                        self.ask_for_this_tab(asked);
+                    }
                     // Open the card and its group, so the new note shows.
                     self.expanded.insert(data.rows.teams[row.team].key);
                     self.notes_open.insert(folder.clone(), true);

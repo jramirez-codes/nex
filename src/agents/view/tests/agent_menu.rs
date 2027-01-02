@@ -51,6 +51,8 @@ struct Stage {
     lib: Library,
     time: f64,
     viewing: Viewing,
+    /// The modifier keys held down.
+    held: Modifiers,
 }
 
 impl Stage {
@@ -58,7 +60,7 @@ impl Stage {
     fn new() -> Stage {
         let viewing = Viewing { panes: vec![], primary: None, pinned: vec![] };
         let agents = Agents::new(everyone());
-        let mut s = Stage { ctx: context(false), pane: AgentsPane::new(), agents, lib: library(), time: 0.0, viewing };
+        let mut s = Stage { ctx: context(false), pane: AgentsPane::new(), agents, lib: library(), time: 0.0, viewing, held: Modifiers::NONE };
         s.pane.expanded.extend([LOCAL, DAEMON, PIPE].map(key));
         s.settle();
         s
@@ -68,7 +70,7 @@ impl Stage {
         self.time += 0.05;
         let theme = Theme::from_config(&crate::config::Config::default());
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 1600.0));
-        let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, modifiers: self.held, ..Default::default() };
         let Stage { ctx, pane, agents, lib, viewing, .. } = self;
         ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
@@ -370,6 +372,20 @@ fn new_note_opens_the_card_and_its_notes() {
     assert_eq!(s.pane.requests, vec![Request::NewNote { folder: folder() }]);
     assert!(s.pane.expanded.contains(&key(LOCAL)));
     assert_eq!(s.pane.notes_open.get(&folder()), Some(&true));
+}
+
+#[test]
+fn new_note_with_shift_held_asks_for_this_tab_and_the_other_items_dont() {
+    for (i, item) in Stage::new().items_of(key(LOCAL)).iter().enumerate() {
+        let mut s = Stage::new();
+        s.right_click(s.on(key(LOCAL)));
+        s.held = Modifiers::SHIFT;
+        let n = s.items_of(key(LOCAL)).len();
+        s.click(s.item_at(i, n));
+        let plain = request(item, key(LOCAL));
+        let want = if matches!(item, Item::NewNote(_)) { Request::InThisTab(Box::new(plain)) } else { plain };
+        assert_eq!(s.pane.requests, vec![want]);
+    }
 }
 
 #[test]

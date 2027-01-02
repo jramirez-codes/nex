@@ -18,7 +18,7 @@ pub use load::{modified, set_path};
 /// Only tests name it outside this folder; the app asks [`Config::sidebar`].
 #[cfg(test)]
 pub use schema::TabBar;
-pub use schema::{AgentShim, AgentsTab, BackgroundStyle, Config, CursorStyle, SshMic, TabAnimation, View};
+pub use schema::{AgentShim, AgentsTab, BackgroundStyle, Config, CursorStyle, SameTabKey, SshMic, TabAnimation, View};
 
 /// The smallest and largest font size, in points: for the config, zooming a pane and a
 /// saved session alike.

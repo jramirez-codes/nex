@@ -194,6 +194,8 @@ pub struct Agent {
     exited: AtomicBool,
     /// Its last probe, shared by everything that asks for its session (see `status.rs`).
     pub(super) probe: crate::daemon::status::ProbeCache,
+    /// The name its CLI last gave it, which it keeps while asleep (see `status.rs`).
+    pub(super) cli_name: Mutex<crate::daemon::status::CliName>,
     inner: Mutex<Inner>,
 }
 
@@ -260,6 +262,7 @@ impl Agent {
             on_end: Box::new(on_end),
             exited: AtomicBool::new(false),
             probe: Mutex::new(None),
+            cli_name: Mutex::default(),
             inner: Mutex::new(Inner {
                 screen: Screen { term, parser: Processor::new(), cols, rows },
                 osc: OscScanner::default(),

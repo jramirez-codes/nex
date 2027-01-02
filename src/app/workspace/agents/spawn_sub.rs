@@ -4,6 +4,7 @@
 
 use crate::agents::model::{AgentKey, Source};
 use crate::app::App;
+use crate::app::workspace::agents::opens::Opens;
 use crate::pane::PaneKind;
 use crate::remote::SshTarget;
 
@@ -25,7 +26,7 @@ impl App {
     /// on it, and unfold its parent's card in every Agents pane.
     pub(in crate::app) fn show_sub_agent(&mut self, ctx: &egui::Context, target: Option<&SshTarget>, parent: AgentKey, session: String) {
         let cwd = self.agents.tracker.agents().iter().find(|a| a.pane == parent).and_then(|a| a.cwd.clone());
-        self.open_attached(ctx, target, session, cwd);
+        self.open_attached(ctx, target, session, cwd, Opens::OwnTab);
         let panes: Vec<_> = self.panes.ids(PaneKind::Agents).collect();
         for id in panes {
             if let Some(a) = self.panes.agents_mut(id) {

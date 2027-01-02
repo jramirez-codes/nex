@@ -4,7 +4,6 @@
 use alacritty_terminal::grid::Scroll;
 use egui::ViewportCommand;
 
-use crate::agents;
 use crate::app::workspace::layout;
 use crate::file_explorer;
 use crate::git_diff;
@@ -14,6 +13,7 @@ use crate::terminal::search::Search;
 use crate::app::App;
 use crate::app::input::zoom::EXPLORER_ZOOM_STEP;
 use crate::app::ssh::follow::Place;
+use crate::app::workspace::agents::opens::Opens;
 use crate::app::workspace::panes::{Pane, PaneRequest, Zoom};
 use crate::app::workspace::tabs::tab_set::Shown;
 
@@ -357,25 +357,8 @@ impl App {
                 PaneRequest::Explorer(file_explorer::Request::NeedsLogin(host)) | PaneRequest::Diff(git_diff::Request::NeedsLogin(host)) => {
                     self.remote_pane_login_failed(ctx, &host)
                 }
-                PaneRequest::Agents(agents::Request::Focus(target)) => {
-                    // A jump that moved nothing (no pane for it, nothing opened) is over.
-                    let before = (self.focused_pane(), self.tabs.len());
-                    self.focus_agent(ctx, target);
-                    if (self.focused_pane(), self.tabs.len()) == before
-                        && let Some(a) = self.panes.get_mut(pane).and_then(Pane::agents_mut)
-                    {
-                        a.jump_missed();
-                    }
-                }
+                PaneRequest::Agents(request) => self.agents_request(ctx, pane, request, Opens::OwnTab),
                 PaneRequest::RunCode(code) => self.run_code_block(ctx, pane, code),
-                PaneRequest::Agents(agents::Request::Dismiss(target)) => self.dismiss_agent(target),
-                PaneRequest::Agents(agents::Request::SpawnSub(parent)) => self.spawn_sub_agent(parent),
-                PaneRequest::Agents(agents::Request::OpenNote { folder, file }) => self.open_note(ctx, pane, folder, file),
-                PaneRequest::Agents(agents::Request::NewNote { folder }) => self.new_note(ctx, pane, folder),
-                PaneRequest::Agents(agents::Request::DeleteNote { folder, file, title, identity }) => {
-                    self.confirm_delete_note(folder, file, title, identity)
-                }
-                PaneRequest::Agents(agents::Request::MoveNote { folder, file, title, identity }) => self.ask_move_note(folder, file, title, identity),
             }
         }
     }

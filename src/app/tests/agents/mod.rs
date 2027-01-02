@@ -17,6 +17,7 @@ mod links;
 #[cfg(unix)]
 mod local_daemon;
 mod pane;
+mod same_tab;
 mod selection;
 mod ssh_hosts;
 mod sub_agents;

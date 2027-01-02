@@ -35,6 +35,7 @@ mod layout;
 mod menu;
 mod moving;
 mod rows;
+mod same_tab;
 
 pub(super) const DIR: &str = "/tmp/demo";
 
