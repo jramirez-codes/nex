@@ -205,6 +205,18 @@ fn reading_a_note_never_replaces_an_index_that_doesnt_load() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn an_index_that_cant_be_written_leaves_no_temporary_file() {
+    let dir = plan("outside-leftover");
+    let mut index = load_index(&dir);
+    // What a file can't be renamed over: a folder with something in it.
+    std::fs::remove_file(notes_dir(&dir).join(INDEX)).unwrap();
+    std::fs::create_dir_all(notes_dir(&dir).join(INDEX).join("in the way")).unwrap();
+    assert!(super::super::index::store_index(&dir, &mut index).is_err());
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_note_whose_index_cant_be_written_is_read_all_the_same() {

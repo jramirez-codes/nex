@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -166,10 +166,36 @@ pub(super) fn try_load_index(dir: &Path) -> io::Result<Index> {
 
 /// Write the index: to a temporary file in the same folder, then over the real one.
 pub(super) fn store_index(dir: &Path, index: &mut Index) -> io::Result<()> {
+    stage_index(dir, index)?.put()
+}
+
+/// An index written to its temporary file, which goes unless it is [`put`](Self::put).
+pub(super) struct Staged {
+    tmp: PathBuf,
+    to: PathBuf,
+}
+
+impl Staged {
+    /// Put it over the real one.
+    pub(super) fn put(self) -> io::Result<()> {
+        std::fs::rename(&self.tmp, &self.to)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // Renamed by now, or of no use.
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
+/// The part of [`store_index`] that can well fail (a full disk), for what is to happen only once
+/// that is done.
+pub(super) fn stage_index(dir: &Path, index: &mut Index) -> io::Result<Staged> {
     index.version = 1;
     let folder = notes_dir(dir);
-    let tmp = folder.join(tmp_name(INDEX));
     let json = serde_json::to_string_pretty(index).map_err(io::Error::other)?;
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, folder.join(INDEX))
+    let staged = Staged { tmp: folder.join(tmp_name(INDEX)), to: folder.join(INDEX) };
+    std::fs::write(&staged.tmp, json)?;
+    Ok(staged)
 }
