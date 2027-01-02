@@ -215,7 +215,6 @@ impl AgentsPane {
     }
 
     /// Opens the card `key` is in, so its row shows: a nested helper's lead's.
-    #[allow(dead_code)]
     pub fn unfold(&mut self, key: AgentKey) {
         self.expanded.insert(self.team_of.get(&key).copied().unwrap_or(key));
     }
