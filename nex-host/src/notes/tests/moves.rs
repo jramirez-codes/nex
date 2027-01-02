@@ -37,7 +37,7 @@ fn marked(name: &str, old: &str, new: &str) -> Vec<String> {
         marked
     };
     let saved = by("save", &|dir| drop(save(dir, "backlog.md", new, &agent(), now_ms()).unwrap()));
-    let written = by("write", &|dir| std::fs::write(notes_dir(dir).join("backlog.md"), new).unwrap());
+    let written = by("write", &|dir| write_earlier(&notes_dir(dir).join("backlog.md"), new));
     assert_eq!(saved, written, "{name}");
     saved
 }

@@ -33,7 +33,7 @@ fn plan(name: &str, text: &str) -> std::path::PathBuf {
 }
 
 fn write(dir: &Path, file: &str, text: &str) {
-    std::fs::write(notes_dir(dir).join(file), text).unwrap();
+    write_earlier(&notes_dir(dir).join(file), text);
 }
 
 #[test]

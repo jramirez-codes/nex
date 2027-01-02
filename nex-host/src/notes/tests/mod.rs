@@ -43,6 +43,14 @@ fn agent() -> Author {
     Author::Agent { name: "builder".into(), cli: Some("claude".into()) }
 }
 
+/// Write `text` to a note's file as something else than nex does, a second ago: a read doesn't
+/// wait for more of it.
+fn write_earlier(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    let earlier = std::time::SystemTime::now() - Duration::from_secs(1);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(earlier).unwrap();
+}
+
 fn leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(notes_dir(dir)).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect()
 }

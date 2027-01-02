@@ -155,15 +155,18 @@ fn a_file_still_being_written_is_waited_for() {
     let dir = plan("outside-slow");
     let long: String = (0..50).map(|i| format!("line {i}\n")).collect();
     save(&dir, "plan.md", &format!("# Plan\n{long}"), &Author::You, now_ms()).unwrap();
-    write(&dir, "plan.md", "# Plan\nline 0\n");
-    let path = notes_dir(&dir).join("plan.md");
+    // In three parts, with a pause longer than one look takes.
+    let mut file = std::fs::File::create(notes_dir(&dir).join("plan.md")).unwrap();
+    file.write_all(b"# Plan\nline 0\n").unwrap();
     let writer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(5));
-        std::fs::write(path, format!("# Plan\n{long}theirs\n")).unwrap();
+        for part in [&long["line 0\n".len()..], "theirs\n"] {
+            std::thread::sleep(Duration::from_millis(60));
+            file.write_all(part.as_bytes()).unwrap();
+        }
     });
     let _ = read_with_note(&dir, "plan.md").unwrap();
     writer.join().unwrap();
-    assert!(marked(&dir, "plan.md").contains(&51));
+    assert_eq!(marked(&dir, "plan.md"), [51]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

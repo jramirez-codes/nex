@@ -39,9 +39,9 @@ impl<'de> Deserialize<'de> for Known {
 
 /// A file written this lately may still be being written.
 const SETTLES: Duration = Duration::from_millis(200);
-/// How long it is given between two looks, and how many it gets at most.
+/// How long it is given between two looks, and how many it gets at most (a second in all).
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
-const LOOKS: usize = 10;
+const LOOKS: usize = 50;
 
 /// Whether `text`, in the file of a note whose lines were `known`, has something nex doesn't know
 /// of. An emptied file doesn't: it is most likely about to be written, and all of it would be new
@@ -70,14 +70,22 @@ pub(super) fn mark(index: &mut Index, file: &str, text: &str, now: u64) {
 }
 
 /// Mark what was changed outside nex in note `file`, and know its lines from now on: the text
-/// that was marked, or `None` if there was nothing to mark after all.
+/// that was marked, or `None` if there was nothing to mark after all, or the file is still being
+/// written: with half of it known, the other half would be new. The next read marks it then.
 pub(super) fn take_in(dir: &Path, file: &str) -> io::Result<Option<String>> {
+    let path = notes_dir(dir).join(file);
+    // Waited for without the lock, which others' saves need.
+    for _ in 0..LOOKS {
+        if is_quiet(&path)? {
+            break;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
     ensure_dir(dir)?;
     let _lock = lock(dir)?;
-    let path = notes_dir(dir).join(file);
-    let text = settled_text(&path)?;
+    let text = std::fs::read_to_string(&path)?;
     let mut index = try_load_index(dir)?;
-    if !is_news(index.known(file), &text) {
+    if !is_quiet(&path)? || !is_news(index.known(file), &text) {
         return Ok(None);
     }
     mark(&mut index, file, &text, now_ms());
@@ -85,21 +93,9 @@ pub(super) fn take_in(dir: &Path, file: &str) -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// The text of the file at `path`, once whoever may be writing it is done: with half of it
-/// known, the other half would be new.
-fn settled_text(path: &Path) -> io::Result<String> {
-    let mut text = std::fs::read_to_string(path)?;
-    for _ in 0..LOOKS {
-        let written = std::fs::metadata(path)?.modified().ok();
-        if written.and_then(|at| SystemTime::now().duration_since(at).ok()).is_none_or(|ago| ago > SETTLES) {
-            break;
-        }
-        std::thread::sleep(LOOK_AGAIN);
-        let again = std::fs::read_to_string(path)?;
-        if again == text {
-            break;
-        }
-        text = again;
-    }
-    Ok(text)
+/// Whether the file at `path` was last written more than [`SETTLES`] ago.
+fn is_quiet(path: &Path) -> io::Result<bool> {
+    let written = std::fs::metadata(path)?.modified().ok();
+    // A time still to come says nothing: another machine's clock.
+    Ok(written.and_then(|at| SystemTime::now().duration_since(at).ok()).is_none_or(|ago| ago > SETTLES))
 }
