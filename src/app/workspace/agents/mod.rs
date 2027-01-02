@@ -34,8 +34,8 @@ impl App {
     }
 
     /// Whether the special tab is worth keeping the window open for once the terminal tabs
-    /// are gone: it has a terminal or a file explorer (an Agents pane alone has nothing
-    /// left to watch).
+    /// are gone: it has a terminal, a file explorer or a note (an Agents pane alone has
+    /// nothing left to watch).
     pub(in crate::app) fn home_keeps_window(&self) -> bool {
         self.tabs.home().is_some_and(|t| t.root.iter().any(|id| self.pane_kind(id).is_some_and(PaneKind::keeps_window)))
     }

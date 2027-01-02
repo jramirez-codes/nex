@@ -238,6 +238,31 @@ fn a_note_and_a_new_note_open_as_splits_and_an_open_note_moves_here() {
     assert_split(&h, was[&note], note, new);
 }
 
+#[test]
+fn the_last_tabs_note_moved_into_the_agents_tab_keeps_the_window_open() {
+    let (mut h, shell, _) = window();
+    h.act(Action::ToggleAgentsTab);
+    let agents = h.app.focused_pane().unwrap();
+    let dir = TempDir::new("same-tab-last");
+    let file = notes::create(dir.path(), "Plan", "first words\n", &Author::You, now_ms()).expect("a note").file;
+    let note = h.open_note(agents, dir.path(), file.clone());
+    let with_shell = h.app.tabs.iter().position(|t| t.contains(shell)).unwrap();
+    h.app.close_tab(with_shell);
+    h.act(Action::ToggleAgentsTab);
+    assert!(h.app.tabs.home_shown());
+    assert_eq!(h.app.tabs.len(), 1, "only the note's tab is left");
+
+    let open = Request::OpenNote { folder: Folder::local(dir.path().to_path_buf()), file };
+    h.app.pane_requests.push((agents, PaneRequest::Agents(Request::InThisTab(Box::new(open)))));
+    for _ in 0..3 {
+        let out = h.frame(vec![]);
+        let closes = out.viewport_output.values().flat_map(|v| &v.commands).any(|c| *c == egui::ViewportCommand::Close);
+        assert!(!closes, "the window stays open");
+    }
+    assert!(h.app.tabs.is_empty() && h.app.tabs.home_shown());
+    assert_eq!(h.app.focused_pane(), Some(note));
+}
+
 /// Where `text` is painted.
 fn text_at(h: &mut TestApp, text: &str) -> Pos2 {
     fn find(shape: &Shape, text: &str) -> Option<Pos2> {
