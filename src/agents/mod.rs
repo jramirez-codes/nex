@@ -57,8 +57,11 @@ pub enum Request {
     /// Show this agent's pane: switch to its tab and focus it (for an agent on an ssh host
     /// that no pane shows, open one on it; for a sub-agent, its transcript's tab).
     Focus(AgentKey),
-    /// `Delete` on this agent: for one on an ssh host, stop it (after asking).
+    /// `Delete` on this agent (the key, or its menu's `Delete agent…`): end it, after asking.
     Dismiss(AgentKey),
+    /// `Spawn sub-agent` on this agent, one `nex-host` keeps: start another of its CLI under
+    /// it, in its folder and on its machine, and open a tab on that one.
+    SpawnSub(AgentKey),
     /// Open note `file` of folder `folder` in a pane beside the Agents pane, or focus the
     /// pane already showing it.
     OpenNote { folder: crate::project_notes::Folder, file: String },

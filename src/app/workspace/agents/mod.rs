@@ -14,6 +14,7 @@ use crate::app::workspace::panes::Pane;
 use crate::app::workspace::tabs::tab::Tab;
 
 mod hosted;
+mod spawn_sub;
 #[cfg(test)]
 mod tests;
 pub(in crate::app) mod tracking;

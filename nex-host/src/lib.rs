@@ -37,9 +37,9 @@ pub mod program_status;
 pub mod proto;
 pub mod subagents;
 
-#[cfg(unix)]
-pub use plumbing::sys;
 #[doc(hidden)]
 pub use plumbing::testing;
 pub use plumbing::{awake, paths, util};
+#[cfg(unix)]
+pub use plumbing::{sys, tree};
 pub use subagents::transcript;

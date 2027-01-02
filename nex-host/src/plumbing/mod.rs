@@ -8,6 +8,7 @@
 //!   paths.rs     where nex-host keeps its files (~/.nex, ~/.nex/run); start here
 //!   sys.rs       the raw system calls used in more than one place, each a safe function:
 //!                terminal size and modes, file lock, signals, process groups
+//!   tree.rs      the processes a program started, and ending them with it
 //!   util.rs      small helpers for both sides: a lock a panicked thread left poisoned, the
 //!                clock, shell quoting, durations, a file's first line, the home folder
 //!   awake.rs     time awake and time on the clock: when the computer was suspended
@@ -21,4 +22,6 @@ pub mod paths;
 pub mod sys;
 #[doc(hidden)]
 pub mod testing;
+#[cfg(unix)]
+pub mod tree;
 pub mod util;
