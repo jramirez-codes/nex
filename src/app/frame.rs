@@ -34,6 +34,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_mics();
         self.quit_notes(Self::save_session_on_exit);
+        Self::finish_ending_agents();
     }
 
     /// The same on iOS, where eframe draws with wgpu (no glow context to pass).
@@ -41,6 +42,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.stop_mics();
         self.quit_notes(Self::save_session_on_exit);
+        Self::finish_ending_agents();
     }
 
     /// Files dragged in from another window, reported as winit does on X11, and the system

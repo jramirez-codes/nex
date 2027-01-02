@@ -267,6 +267,13 @@ impl App {
         self.track_agents();
     }
 
+    /// On quit: what a deleted agent left behind is killed now, not when its grace is over, as
+    /// nothing of nex is there to do it then.
+    pub(in crate::app) fn finish_ending_agents() {
+        #[cfg(unix)]
+        nex_host::tree::finish_kills(std::time::Duration::from_secs(1));
+    }
+
     /// What the toast says when pane `id` closes while it shows an agent `nex-host` keeps, on
     /// an ssh host or this machine: it keeps running there.
     pub(in crate::app) fn detach_notice(&self, id: PaneId) -> Option<String> {

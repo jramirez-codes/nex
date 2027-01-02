@@ -18,10 +18,15 @@ mod local_pane {
 
     /// A tab whose pane runs a stand-in `claude`, which has started a command of its own.
     fn local_claude(h: &mut TestApp, dir: &crate::app::tests::harness::TempDir) -> (PaneId, u32, i32) {
+        local_claude_running(h, dir, "setsid sleep 300")
+    }
+
+    /// [`local_claude`], its command being `command`.
+    fn local_claude_running(h: &mut TestApp, dir: &crate::app::tests::harness::TempDir, command: &str) -> (PaneId, u32, i32) {
         let bin = dir.join("claude");
         std::os::unix::fs::symlink("/bin/bash", &bin).unwrap();
         let (script, out) = (dir.join("script"), dir.join("pid"));
-        std::fs::write(&script, format!("setsid sleep 300 &\necho $! > '{}.new'\nmv '{0}.new' '{0}'\nwait\n:\n", out.display())).unwrap();
+        std::fs::write(&script, format!("{command} &\necho $! > '{}.new'\nmv '{0}.new' '{0}'\nwait\n:\n", out.display())).unwrap();
         // With job control, as in the shell it's typed into: run straight, it would be the pane's own
         // program, not a job.
         let typed = format!("set -m; '{}' '{}'; sleep 300", bin.display(), script.display());
@@ -65,6 +70,22 @@ mod local_pane {
         while !(gone(pid as i32) && gone(child)) {
             assert!(Instant::now() < deadline, "the agent or its command still runs");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn quitting_right_after_a_delete_still_ends_a_command_that_ignores_hangups() {
+        let dir = crate::app::tests::harness::TempDir::new("delete-quit");
+        let mut h = shell_with_agents_pane();
+        let (pane, pid, child) = local_claude_running(&mut h, &dir, "nohup setsid sleep 300 >/dev/null 2>&1");
+        h.pass(|app, ctx| app.end_local_agent(ctx, pane, pid));
+        assert!(!nex_host::tree::ended(child as u32), "it ignores the hangup");
+        // What `on_exit` ends with (all of it would write the real session file).
+        crate::app::App::finish_ending_agents();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while !nex_host::tree::ended(child as u32) {
+            assert!(Instant::now() < deadline, "nex has quit and it still runs");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

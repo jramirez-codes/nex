@@ -2,27 +2,76 @@
 //! sessions of their own, so a signal to the agent's process group doesn't reach them.
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::sys;
 
 /// End program `pid` and everything it started: hang up on it all now (before this returns),
-/// then, `grace` later and on a thread of its own, kill what is still there.
+/// then, `grace` later and on a thread of its own, kill what is still there. A program that
+/// may quit before that calls [`finish_kills`] as it does.
 pub fn end_tree(pid: u32, grace: Duration) {
-    if pid == 0 {
-        return;
+    KILLS.end_tree(pid, grace);
+}
+
+/// Before this process exits: kill what [`end_tree`] hung up on and is still there, without
+/// waiting for its grace to be over, only up to `limit` for what is ending by itself.
+pub fn finish_kills(limit: Duration) {
+    KILLS.finish(limit);
+}
+
+static KILLS: Kills = Kills::new();
+
+/// The trees hung up on whose grace isn't over.
+struct Kills(Mutex<Pending>);
+
+struct Pending {
+    next: u64,
+    trees: Vec<(u64, Below)>,
+}
+
+impl Kills {
+    const fn new() -> Kills {
+        Kills(Mutex::new(Pending { next: 0, trees: Vec::new() }))
     }
-    // Looked up first: once the program ends its children are reparented and can't be found.
-    let mut all = Below::of(pid);
-    // By pid, not its group: in a pane the group may hold other parts of a shell pipeline.
-    all.0.push(Process { pid, started: started(pid) });
-    all.signal(libc::SIGHUP);
-    std::thread::spawn(move || {
-        std::thread::sleep(grace);
-        let since = all.again();
-        all.signal(libc::SIGKILL);
-        since.signal(libc::SIGKILL);
-    });
+
+    fn pending(&self) -> MutexGuard<'_, Pending> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn end_tree(&'static self, pid: u32, grace: Duration) {
+        if pid == 0 {
+            return;
+        }
+        // Looked up first: once the program ends its children are reparented and can't be found.
+        let mut all = Below::of(pid);
+        // By pid, not its group: in a pane the group may hold other parts of a shell pipeline.
+        all.0.push(Process { pid, started: started(pid) });
+        all.signal(libc::SIGHUP);
+        let mut pending = self.pending();
+        let id = pending.next;
+        pending.next += 1;
+        pending.trees.push((id, all));
+        drop(pending);
+        std::thread::spawn(move || {
+            std::thread::sleep(grace);
+            // Killed under the lock: `finish` must not return, and the process exit, in between.
+            let mut pending = self.pending();
+            if let Some(i) = pending.trees.iter().position(|(n, _)| *n == id) {
+                pending.trees.swap_remove(i).1.kill();
+            }
+        });
+    }
+
+    fn finish(&self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline && self.pending().trees.iter().any(|(_, t)| t.running()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for (_, tree) in self.pending().trees.drain(..) {
+            tree.kill();
+        }
+    }
 }
 
 /// What a program has running: every process below it, each remembered with when it started, so
@@ -62,6 +111,18 @@ impl Below {
     /// started can't be found from them afterwards.
     pub fn again(&self) -> Below {
         Below(self.0.iter().filter(|p| p.is_same()).flat_map(|p| Below::of(p.pid).0).collect())
+    }
+
+    /// Kill them, and what they started since they were remembered.
+    fn kill(&self) {
+        let since = self.again();
+        self.signal(libc::SIGKILL);
+        since.signal(libc::SIGKILL);
+    }
+
+    /// Whether any of them still runs.
+    fn running(&self) -> bool {
+        self.0.iter().any(|p| p.is_same() && !ended(p.pid))
     }
 
     /// Send `signal` to each of them that is still the process remembered.
@@ -253,6 +314,29 @@ mod tests {
         assert!(!ended(late), "started after the hangup");
         assert_eq!(reap(&mut sh).signal(), Some(libc::SIGKILL));
         wait_for("what it started to end", WAIT, || ended(late));
+    }
+
+    /// With its own [`Kills`]: finishing everyone's would cut the other tests' grace short.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quitting_kills_one_ignoring_hangups_without_waiting_for_the_grace() {
+        static KILLS: Kills = Kills::new();
+        let mut sh = Command::new("sh").args(["-c", "trap '' HUP; echo ready; sleep 300"]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(sh.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+        KILLS.end_tree(sh.id(), Duration::from_secs(600));
+        KILLS.finish(Duration::from_millis(50));
+        assert_eq!(reap(&mut sh).signal(), Some(libc::SIGKILL));
+        assert!(KILLS.pending().trees.is_empty());
+
+        // One that ends at the hangup isn't killed, nor waited for longer than it takes.
+        let script = "trap 'sleep 0.2; exit 7' HUP; echo ready; while :; do sleep 0.01; done";
+        let mut sh = Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(sh.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+        KILLS.end_tree(sh.id(), Duration::from_secs(600));
+        KILLS.finish(WAIT);
+        assert_eq!(reap(&mut sh).code(), Some(7));
     }
 
     #[test]
