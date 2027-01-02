@@ -8,7 +8,7 @@ use super::folders::{MAX_DEPTH, join, split};
 use super::fresh::settled;
 use super::index::{Entry, load_index};
 use super::text::{checkboxes, title_of};
-use super::{Note, check_path, notes_dir};
+use super::{Note, check_path, notes_dir, outside};
 
 /// How far past the recorded edit a file's mtime may be before it counts as changed outside
 /// nex (writing the file and recording the edit are not at the same instant).
@@ -152,24 +152,35 @@ pub fn find(dir: &Path, name: &str) -> io::Result<Option<Note>> {
 /// ([`Note::fresh`]): exactly that file's, never one of the same name in another folder
 /// ([`find`] is for a name someone typed). `NotFound` too when it is renamed or moved away
 /// during the read: what is left to say of it then is who started it, wrongly nobody.
+///
+/// Of the lines changed outside nex since it last read or wrote the note, those in the index
+/// are told from then on ([`outside`]): the first read of a note puts it there.
 pub fn read_with_note(dir: &Path, file: &str) -> io::Result<(String, Option<Note>)> {
     read_around(dir, file, || {})
 }
 
 /// [`read_with_note`], with `between` run after the text is read, for a test to rename it then.
 pub(super) fn read_around(dir: &Path, file: &str, between: impl FnOnce()) -> io::Result<(String, Option<Note>)> {
-    let text = read(dir, file)?;
+    let mut text = read(dir, file)?;
     between();
-    let mtime = std::fs::metadata(notes_dir(dir).join(file)).ok().map(|m| mtime_ms(&m));
-    let index = load_index(dir);
+    let path = notes_dir(dir).join(file);
+    let mut index = load_index(dir);
+    if outside::is_news(index.known(file), &text) && path.exists() {
+        // Where the index can't be written, it is read all the same.
+        if let Ok(Some(taken)) = outside::take_in(dir, file) {
+            text = taken;
+        }
+        index = load_index(dir);
+    }
+    let mtime = std::fs::metadata(&path).ok().map(|m| mtime_ms(&m));
     let entry = index.notes.get(file);
     // The file goes before its entry does, so with neither it went during this read.
-    if entry.is_none() && !notes_dir(dir).join(file).exists() {
+    if entry.is_none() && !path.exists() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no note {file}")));
     }
     let mut note = note_of(file, &text, entry, mtime);
-    if let Some(entry) = entry {
-        note.fresh = settled(&text, &entry.unread.marks);
+    if let Some(unread) = index.unread(file) {
+        note.fresh = settled(&text, &unread.marks);
     }
     Ok((text, Some(note)))
 }

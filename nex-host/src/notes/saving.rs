@@ -5,9 +5,10 @@ use std::path::Path;
 
 use super::folders::{join, split};
 use super::fresh::{after_save, first_id};
-use super::index::{Entry, ensure_dir, load_index, lock, store_index, tmp_name};
+use super::index::{Entry, ensure_dir, load_index, lock, stage_index, tmp_name};
 use super::listing::{mtime_ms, note_of};
 use super::making::write_new;
+use super::outside::{self, Known};
 use super::text::{slug, title_of};
 use super::{Author, Note, check_path, notes_dir};
 
@@ -58,20 +59,26 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         let note = note_of(file, &current, old.as_ref(), mtime);
         return Ok(Saved::Changed { text: current, note });
     }
+    // What was changed outside nex before this save isn't `by`'s.
+    outside::mark(&mut index, file, &current, now);
+    let unread = index.unread(file).cloned().unwrap_or_default();
     let (inside, name) = split(file);
     let title = title_of(text).or_else(|| old.as_ref().map(|e| e.title.clone())).unwrap_or_else(|| base_stem(name));
     let stem = name.strip_suffix(".md").unwrap_or(name);
-    let new_file = if is_stem_of(stem, &slug(&title)) {
+    // The text goes to a file of its own first, and in place of the old one only once the index is
+    // written too: with an index that didn't hear of it, it would be taken for a change made
+    // outside nex.
+    let keeps_name = is_stem_of(stem, &slug(&title));
+    let (new_file, written) = if keeps_name {
         let tmp = folder.join(join(inside, &tmp_name(name)));
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
+        std::fs::write(&tmp, text).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;
-        file.to_string()
+        (file.to_string(), tmp)
     } else {
         let name = write_new(dir, &index, inside, &slug(&title), text)?;
-        std::fs::remove_file(&path)?;
-        name
+        let written = folder.join(&name);
+        (name, written)
     };
     let entry = Entry {
         title,
@@ -80,13 +87,22 @@ fn save_checked(dir: &Path, file: &str, base: Option<&str>, text: &str, by: &Aut
         edited_by: Some(by.clone()),
         edited_at: now,
         key: old.as_ref().and_then(|e| e.key.clone()),
-        unread: after_save(&current, text, &old.as_ref().map(|e| e.unread.clone()).unwrap_or_default(), by, now, first_id(&index, now)),
+        unread: after_save(&current, text, &unread, by, now, first_id(&index, now)),
+        known: Some(Known::of(text)),
     };
-    index.last_mark = entry.unread.marks.iter().map(|m| m.id).fold(index.last_mark, u64::max);
-    index.notes.remove(file);
+    index.last_mark = index.last_mark.max(entry.unread.last_id());
+    index.forget(file);
     let note = note_of(&new_file, text, Some(&entry), None);
-    index.notes.insert(new_file, entry);
-    store_index(dir, &mut index)?;
+    index.record(new_file, entry);
+    let staged = stage_index(dir, &mut index).and_then(|staged| {
+        if keeps_name { std::fs::rename(&written, &path) } else { std::fs::remove_file(&path) }?;
+        Ok(staged)
+    });
+    staged
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&written);
+        })?
+        .put()?;
     Ok(Saved::Written(note))
 }
 

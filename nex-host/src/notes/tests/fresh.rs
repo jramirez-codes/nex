@@ -33,7 +33,7 @@ fn plan(name: &str, text: &str) -> std::path::PathBuf {
 }
 
 fn write(dir: &Path, file: &str, text: &str) {
-    std::fs::write(notes_dir(dir).join(file), text).unwrap();
+    write_earlier(&notes_dir(dir).join(file), text);
 }
 
 #[test]
@@ -150,13 +150,13 @@ fn a_note_an_agent_made_has_nothing_fresh() {
 }
 
 #[test]
-fn an_edit_outside_nex_moves_and_drops_marks_and_makes_none() {
-    let dir = plan("fresh-outside", "# Plan\n");
-    save(&dir, "plan.md", "# Plan\none\ntwo\n", &agent(), now_ms()).unwrap();
-    write(&dir, "plan.md", "# Plan\noutside\none\n2\n");
-    assert_eq!(at(&fresh(&dir, "plan.md")), [2]);
-    save(&dir, "plan.md", "# Plan\noutside\none\n2\nagent\n", &agent(), now_ms()).unwrap();
-    assert_eq!(at(&fresh(&dir, "plan.md")), [2, 4]);
+fn an_edit_outside_nex_moves_drops_and_makes_marks() {
+    let dir = plan("fresh-outside", "# Plan\nmine\n");
+    save(&dir, "plan.md", "# Plan\nmine\none\ntwo\n", &agent(), now_ms()).unwrap();
+    write(&dir, "plan.md", "# Plan\noutside\nmine\none\n2\n");
+    assert_eq!(at(&fresh(&dir, "plan.md")), [1, 3, 4]);
+    save(&dir, "plan.md", "# Plan\noutside\nmine\none\n2\nagent\n", &agent(), now_ms()).unwrap();
+    assert_eq!(at(&fresh(&dir, "plan.md")), [1, 3, 4, 5]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -271,7 +271,7 @@ fn a_rewrite_too_big_for_the_table_still_matches_the_lines_kept() {
     assert_eq!(after(&text("old"), &[(&agent(), &text("new"))]), changed);
 }
 
-/// Who writes a step of a history.
+/// Who writes a step of a history. What is written outside nex counts as an agent's.
 #[derive(Clone, Copy, PartialEq)]
 enum Writer {
     Agent,
@@ -302,8 +302,8 @@ fn common(line: &str) -> Option<usize> {
 /// Lines of a note: each one's text, and whether an agent wrote it and you haven't read it.
 type Lines = Vec<(String, bool)>;
 
-/// One to three changes of `lines` by `writer`: lines put in, taken out, replaced, and (not by an
-/// agent, whose moved line is a new one, and it's open which one moved) moved. How many of each of
+/// One to three changes of `lines` by `writer`: lines put in, taken out, replaced, and (only by
+/// you: an agent's moved line is a new one, and it's open which one moved) moved. How many of each of
 /// [`COMMON`] were put in, and whether anything moved.
 ///
 /// Of one text, lines are only put in or only taken out: one replaced by an equal one is no
@@ -314,7 +314,7 @@ fn change(random: &mut Random, lines: &mut Lines, writer: Writer, written: &mut 
         // The heading stays, so the note keeps its name.
         let at = 1 + random.below(lines.len());
         let kind = random.below(4);
-        if kind == 3 && writer != Writer::Agent {
+        if kind == 3 && writer == Writer::You {
             if at < lines.len() {
                 let line = lines.remove(at);
                 lines.insert(1 + random.below(lines.len()), line);
@@ -344,7 +344,7 @@ fn change(random: &mut Random, lines: &mut Lines, writer: Writer, written: &mut 
                 if let Some(i) = common(&line) {
                     put[i] += 1;
                 }
-                lines.insert(at + i, (line, writer == Writer::Agent));
+                lines.insert(at + i, (line, writer != Writer::You));
             }
         }
     }
@@ -421,16 +421,13 @@ fn history(seed: u64, dir: Option<&Path>) {
                 undo = Some(was);
             }
             let new: String = lines.iter().map(|(line, _)| format!("{line}\n")).collect();
-            let by = if writer == Writer::Agent { agent() } else { Author::You };
+            let by = if writer == Writer::You { Author::You } else { agent() };
             match dir {
                 Some(dir) if writer == Writer::Outside => write(dir, "prop.md", &new),
                 Some(dir) => drop(save(dir, "prop.md", &new, &by, now_ms()).unwrap()),
-                None if writer == Writer::Outside => {}
                 None => kept = after_save(&text, &new, &kept, &by, (step + 1) * 1000, (step + 1) * 1000),
             }
-            if writer != Writer::Outside {
-                by_save = Some((writer, put, moved, is_undo));
-            }
+            by_save = Some((writer, put, moved, is_undo));
             text = new;
         }
         got = match dir {
@@ -451,17 +448,15 @@ fn history(seed: u64, dir: Option<&Path>) {
             let ((had, had_unread), (n, unread)) = (before[i], now[i]);
             let (least, most) = match by_save {
                 // Whatever it was, all of them are the agent's.
-                Some((Writer::Agent, ..)) if had_unread == had => (n, n),
+                Some((Writer::Agent | Writer::Outside, ..)) if had_unread == had => (n, n),
                 Some((_, _, false, _)) if n == had => (had_unread, had_unread),
-                Some((Writer::Agent, put, ..)) => (put[i], unread),
+                Some((Writer::Agent | Writer::Outside, put, ..)) => (put[i], unread),
                 Some((_, put, _, false)) if had_unread == had && put[i] == 0 => (n, n),
                 // Yours moved to where the agent's was taken out looks like yours taken out.
                 Some((_, _, true, _)) => (0, had_unread + lost.iter().filter(|hash| **hash == line_hash(COMMON[i])).count()),
                 Some(_) => (0, unread + lost.iter().filter(|hash| **hash == line_hash(COMMON[i])).count()),
-                // An edit outside nex hides the marks while there are more or fewer lines than
-                // the save left, and what was read is gone.
-                None if n == saved[i].0 => (saved[i].1, saved[i].1),
-                None => (0, 0),
+                // What was read is gone.
+                None => (saved[i].1, saved[i].1),
             };
             assert!((least..=most).contains(&marked), "{marked} of {least} to {most} {:?}: {}", COMMON[i], context());
             if by_save.is_some() {

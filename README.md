@@ -314,8 +314,8 @@ ssh-mic = off        # no mic button in ssh panes
   another common shell with bracketed paste, so not nu or dash). It works as a paste does: after
   a command that opens another shell (`ssh devbox`, `docker exec -it db bash`), the lines below it
   run in your own shell once that one ends, not inside it. Agents keep their own notes with
-  `nex-host note`, and the lines one adds or changes that way are highlighted until you've read
-  them. Agents on an ssh host get their notes too, read and saved through that host's nex-host. Every
+  `nex-host note`, and the lines one adds, changes or moves, that way or in the file itself, are
+  highlighted until you've read them. Agents on an ssh host get their notes too, read and saved through that host's nex-host. Every
   `.md` under `.nex/notes/` is a note, 8 folders deep and up to 1000 in folders (among 10,000
   files); hidden, linked and `node_modules` folders aren't read.
 - **Pin a pane to every tab.** `Ctrl+Shift+P` (or Shift + the header's ×) pins the focused pane,

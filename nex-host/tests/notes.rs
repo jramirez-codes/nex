@@ -191,3 +191,34 @@ fn the_commands_told_to_an_agent_work_in_any_folder_and_for_any_name() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[test]
+fn an_agent_moves_an_item_and_only_it_is_marked() {
+    const PLAN: &str = "## Scheduled\n\n- [ ] first\n- [ ] second\n\n## My Ideas\n\n- [ ] glass\n- [ ] moved\n  - why\n  - how\n- [ ] last\n";
+    const SECTION: &str =
+        "# Plan\n\n## Scheduled\n\n- [ ] first\n- [ ] second\n- [ ] moved\n  - why\n  - how\n\n## My Ideas\n\n- [ ] glass\n- [ ] last\n";
+    const REORDER: &str =
+        "# Plan\n\n## Scheduled\n\n- [ ] first\n- [ ] second\n\n## My Ideas\n\n- [ ] moved\n  - why\n  - how\n- [ ] glass\n- [ ] last\n";
+    let marked = |dir: &Path| -> Vec<String> {
+        let (text, note) = nex_host::notes::read_with_note(dir, "plan.md").unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        note.unwrap().fresh.iter().map(|f| lines[f.line].to_string()).collect()
+    };
+    let moved = ["- [ ] moved", "  - why", "  - how"];
+    let (edited, written) = (nex_host::testing::tmp("note-cli-moved"), nex_host::testing::tmp("note-cli-moved-file"));
+    for dir in [&edited, &written] {
+        let made = note(dir, &["new", "Plan", "-"], PLAN);
+        assert!(made.status.success(), "{}", err(&made));
+        assert_eq!(marked(dir), Vec::<String>::new());
+    }
+
+    let saved = note_run_by(Some("CLAUDECODE"), &edited, &["edit", "plan", "-"], SECTION);
+    assert!(saved.status.success(), "{}", err(&saved));
+    assert_eq!(marked(&edited), moved);
+
+    std::fs::write(nex_host::notes::notes_dir(&written).join("plan.md"), REORDER).unwrap();
+    assert_eq!(marked(&written), moved);
+    for dir in [&edited, &written] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

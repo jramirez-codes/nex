@@ -1,6 +1,8 @@
 //! The lines an agent changed, from its save to being read: through the index, the pane and the
 //! editor.
 
+mod moved;
+
 use super::*;
 use nex_host::notes::{FreshLine, line_hash};
 
