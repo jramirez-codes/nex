@@ -52,6 +52,7 @@
 //! | `process_start(pid)` | when a process started, as Claude Code's session file records it |
 //! | `content_rect_px()` | the part of the window system bars leave free (Android: the window covers the whole screen) |
 //! | `typed_text()` / `sync_soft_keyboard(ctx)` / `soft_keyboard_visible()` / `haptic(kind)` | text the on-screen keyboard typed or pasted, showing or hiding it, whether it's up, and haptic feedback |
+//! | `keep_screen_on(on)` | keep a phone's screen from dimming and locking while nex listens with no finger on it (nothing on desktops) |
 //! | `listen_for_links()` | start taking the `nex://` links the OS opens nex with, once, before the event loop runs (macOS: Apple Events, `macos/links.rs`; the phones do it in their setup; a no-op elsewhere) |
 //! | `opened_links(ctx)` | `nex://` links the OS opened nex with since last asked, oldest first, as text for `crate::link` (Android, iOS and macOS; on Linux and Windows only those fed in with the hidden `--link-feed=PATH`, `stubs/desktop.rs`); `ctx` is repainted when one arrives |
 //! | `clipboard_text()` / `mirror_copies(ctx)` | the system clipboard where egui has none (Android): pasting into text fields, and copies mirrored to it |
